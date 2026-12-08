@@ -1,61 +1,117 @@
-"""PostgreSQL connections and tenant-scoped transactions."""
+"""PostgreSQL connection pool and tenant-scoped transactions."""
 
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 import asyncpg
 
+from mantle.core.roles import APP_ROLE, SCHEMA_HEAD
 from mantle.core.tenancy import TenantContext
 
 from .protocol import require_tenant
 
+CONNECTION_ERRORS = (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError)
 
-@asynccontextmanager
-async def _connect(dsn: str) -> AsyncIterator[asyncpg.Connection]:
+_ROLE_CHECK = """
+    SELECT current_user = $1 AND session_user = $1 AND NOT rolsuper AND NOT rolbypassrls
+    FROM pg_catalog.pg_roles WHERE rolname = current_user
+"""
+
+
+class WrongDatabaseRole(RuntimeError):
+    """The connection is not the unprivileged application role."""
+
+
+def asyncpg_dsn(dsn: str) -> str:
     if dsn.startswith("postgresql+psycopg://"):
-        dsn = "postgresql://" + dsn.removeprefix("postgresql+psycopg://")
-    connection = await asyncpg.connect(dsn, timeout=5, command_timeout=5)
+        return "postgresql://" + dsn.removeprefix("postgresql+psycopg://")
+    return dsn
+
+
+async def _verify_app_role(connection: asyncpg.Connection) -> None:
+    if not await connection.fetchval(_ROLE_CHECK, APP_ROLE):
+        raise WrongDatabaseRole("Tenant repositories require the mantle_app database role")
+
+
+async def _schema_is_current(connection: asyncpg.Connection) -> bool:
+    if await connection.fetchval("SELECT to_regclass('public.alembic_version')") is None:
+        return False
+    versions = await connection.fetch("SELECT version_num FROM public.alembic_version")
+    return [row["version_num"] for row in versions] == [SCHEMA_HEAD]
+
+
+async def check_database(dsn: str) -> bool:
+    """Check with a one-off connection that the app role reaches the current schema."""
     try:
-        yield connection
+        connection = await asyncpg.connect(asyncpg_dsn(dsn), timeout=5, command_timeout=5)
+    except CONNECTION_ERRORS:
+        return False
+    try:
+        return bool(await connection.fetchval(_ROLE_CHECK, APP_ROLE)) and await _schema_is_current(
+            connection
+        )
+    except CONNECTION_ERRORS:
+        return False
     finally:
         await connection.close(timeout=5)
 
 
-async def check_database(dsn: str) -> bool:
-    """Check that the application role can reach the migrated database."""
-    try:
-        async with _connect(dsn) as connection:
-            return bool(
-                await connection.fetchval(
-                    """
-                    SELECT current_user = 'mantle_app' AND session_user = 'mantle_app'
-                        AND NOT rolsuper AND NOT rolbypassrls
-                        AND to_regclass('public.scopes') IS NOT NULL
-                    FROM pg_roles WHERE rolname = current_user
-                    """
-                )
-            )
-    except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError):
-        return False
+class Database:
+    """A pool of application-role connections.
 
+    Each connection proves it is ``mantle_app`` when the pool opens it, so a misconfigured
+    URL fails at start-up instead of running tenant queries with the wrong privileges.
+    Tenant settings are transaction-local, so they never survive a connection's return
+    to the pool.
+    """
 
-class TenantRepository:
-    def __init__(self, dsn: str) -> None:
-        self._dsn = dsn
+    def __init__(self, pool: asyncpg.Pool) -> None:
+        self._pool = pool
+
+    @classmethod
+    async def open(cls, dsn: str, *, min_size: int = 1, max_size: int = 10) -> "Database":
+        pool = await asyncpg.create_pool(
+            asyncpg_dsn(dsn),
+            min_size=min_size,
+            max_size=max_size,
+            timeout=5,
+            command_timeout=5,
+            init=_verify_app_role,
+        )
+        return cls(pool)
+
+    async def close(self) -> None:
+        await self._pool.close()
+
+    async def schema_ready(self) -> bool:
+        try:
+            async with self._pool.acquire(timeout=2) as connection:
+                return await _schema_is_current(connection)
+        except CONNECTION_ERRORS:
+            return False
 
     @asynccontextmanager
-    async def transaction(self, context: TenantContext | None) -> AsyncIterator[asyncpg.Connection]:
+    async def tenant_transaction(
+        self, context: TenantContext | None
+    ) -> AsyncIterator[asyncpg.Connection]:
         tenant = require_tenant(context)
-        async with _connect(self._dsn) as connection, connection.transaction():
-            is_app_role = await connection.fetchval(
+        async with self._pool.acquire() as connection, connection.transaction():
+            await connection.fetchval(
                 """
-                SELECT current_user = 'mantle_app' AND session_user = 'mantle_app',
-                       set_config('mantle.user_id', $1::text, true),
+                SELECT set_config('mantle.user_id', $1::text, true),
                        set_config('mantle.group_ids', ($2::uuid[])::text, true)
                 """,
                 str(tenant.user_id),
                 tenant.group_ids,
             )
-            if not is_app_role:
-                raise RuntimeError("Tenant repositories require the mantle_app database role")
             yield connection
+
+
+class TenantRepository:
+    def __init__(self, database: Database) -> None:
+        self._database = database
+
+    def transaction(
+        self, context: TenantContext | None
+    ) -> AbstractAsyncContextManager[asyncpg.Connection]:
+        return self._database.tenant_transaction(context)

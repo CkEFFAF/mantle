@@ -17,11 +17,11 @@ uv run lint-imports
 uv run pytest tests/unit
 ```
 
-运行 `uv run mantle-server` 后可打开 `http://127.0.0.1:8000/v1/docs`。`GET /v1/health` 检测进程是否在线。`GET /v1/ready` 要求通过 `MANTLE_DATABASE_URL` 访问已迁移的 PostgreSQL，并在 `MANTLE_STORAGE_PATH` 指定的目录中完成写入探测。直接运行时，先创建该目录，默认路径为 `data/storage`。下方的 Compose 环境会同时准备这两项依赖。
+运行 `uv run mantle-server` 后可打开 `http://127.0.0.1:8000/v1/docs`。`GET /v1/health` 检测进程是否在线。`GET /v1/ready` 要求通过 `MANTLE_DATABASE_URL` 以 `mantle_app` 角色连接 PostgreSQL，且数据库已迁移到代码要求的版本（`mantle.core.roles.SCHEMA_HEAD`，落后时报告 `migrations`），并在 `MANTLE_STORAGE_PATH` 指定的目录中完成写入探测。直接运行时，先创建该目录，默认路径为 `data/storage`。下方的 Compose 环境会同时准备这两项依赖。
 
 ## 运行开发环境
 
-复制 `.env.example` 为 `.env`，填写三个独立的 URL 安全密码，例如用 `openssl rand -hex 24` 生成。需要 Docker Compose v2。
+复制 `.env.example` 为 `.env`，填写四个独立的 URL 安全密码，例如用 `openssl rand -hex 24` 生成。需要 Docker Compose v2。
 
 ```sh
 docker compose up --build --wait
@@ -29,6 +29,6 @@ curl --fail http://127.0.0.1:8000/v1/ready
 docker compose down
 ```
 
-数据库初始化时创建独立的 `mantle_owner` 和 `mantle_app` 角色。迁移使用前者，应用使用后者。更改密码时也要更新数据库角色，因为初始化只在新数据库卷上运行。`mantle-worker` 在 M0 提供进程入口，任务调度在后续里程碑实施。
+数据库初始化时创建四个角色：`mantle_owner` 运行迁移，`mantle_app` 供应用使用，二者都受强制行级安全约束；`mantle_maintenance` 不能登录、可绕过行级安全，只能由 `mantle_owner` 通过 `SET ROLE` 切换，用于跨租户的数据迁移（见 `migrations/rls.py` 的 `maintenance()`）；`mantle_backup` 只读并可绕过行级安全，供 `pg_dump` 备份。更改密码时也要更新数据库角色，因为初始化只在新数据库卷上运行。`mantle-worker` 在 M0 提供进程入口，任务调度在后续里程碑实施。
 
-使用 `uv run pytest tests/integration` 运行数据库隔离套件。有 Docker 时测试可以启动临时 PostgreSQL，也可以用 `MANTLE_TEST_ADMIN_DATABASE_URL`、`MANTLE_TEST_MIGRATION_DATABASE_URL`、`MANTLE_TEST_DATABASE_URL` 指向可供测试重置的数据库。模拟器和基准分别见 [sim](sim/README.md) 和 [bench](bench/README.md)。
+使用 `uv run pytest tests/integration` 运行数据库隔离套件。有 Docker 时测试可以启动临时 PostgreSQL，也可以用 `MANTLE_TEST_ADMIN_DATABASE_URL`、`MANTLE_TEST_MIGRATION_DATABASE_URL`、`MANTLE_TEST_DATABASE_URL`、`MANTLE_TEST_BACKUP_DATABASE_URL` 指向可供测试重置的数据库。模拟器和基准分别见 [sim](sim/README.md) 和 [bench](bench/README.md)。

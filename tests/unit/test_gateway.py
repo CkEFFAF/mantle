@@ -1,12 +1,13 @@
 from pathlib import Path
 from uuid import UUID
 
-from fastapi import Request
+from fastapi import Request, WebSocket
 from fastapi.testclient import TestClient
 
 from mantle.core.settings import Settings
 from mantle.gateway.app import create_app
 from mantle.gateway.fakes import FakeReadiness
+from mantle.gateway.readiness import DependencyReadiness
 
 
 def test_health_readiness_and_openapi() -> None:
@@ -72,3 +73,35 @@ def test_unexpected_failure_does_not_return_raw_exception_text() -> None:
         assert response.status_code == 500
         assert response.json()["error"]["code"] == "internal_error"
         assert "private database details" not in response.text
+
+
+class _StaleDatabase:
+    async def schema_ready(self) -> bool:
+        return False
+
+
+class _StaleDatabases:
+    async def get(self) -> _StaleDatabase:
+        return _StaleDatabase()
+
+
+def test_readiness_reports_a_database_behind_the_expected_migration(tmp_path: Path) -> None:
+    settings = Settings(database_url=None, storage_path=tmp_path)
+    probe = DependencyReadiness(settings, _StaleDatabases())  # type: ignore[arg-type]
+    with TestClient(create_app(settings, readiness=probe)) as client:
+        response = client.get("/v1/ready")
+        assert response.status_code == 503
+        assert response.json()["error"]["details"] == {"dependencies": ["migrations"]}
+
+
+def test_request_id_is_set_for_websocket_connections() -> None:
+    app = create_app(readiness=FakeReadiness())
+
+    @app.websocket("/test-socket")
+    async def socket(websocket: WebSocket) -> None:
+        await websocket.accept()
+        await websocket.send_text(websocket.state.request_id)
+        await websocket.close()
+
+    with TestClient(app) as client, client.websocket_connect("/test-socket") as connection:
+        assert UUID(connection.receive_text()).version == 7

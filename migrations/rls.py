@@ -1,18 +1,36 @@
-"""Apply the tenant policy each time a migration creates a tenant table."""
+"""Tenant policies and maintenance access shared by every migration."""
 
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 from alembic import op
 
+GLOBAL_OWNER_ID = "00000000-0000-0000-0000-000000000000"
+_IDENTIFIER = re.compile(r"[a-z][a-z0-9_]{0,62}")
+
+
+def _identifier(name: str) -> str:
+    if not _IDENTIFIER.fullmatch(name):
+        raise ValueError("Expected a single lowercase PostgreSQL identifier")
+    return name
+
 
 def enable_tenant_rls(table: str) -> None:
-    if not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", table):
-        raise ValueError("Expected a single PostgreSQL table name")
+    """Force row-level security with the tenant policies on a new table.
 
-    relation = f'public."{table}"'
+    Global rows must use the nil owner id so every branch of the read policy compares
+    ``owner_id`` and the planner can serve tenant filters from the ``owner_id`` index.
+    """
+    name = _identifier(table)
+    relation = f'public."{name}"'
     personal_owner = (
         "owner_kind = 'user' AND owner_id = "
-        "nullif(current_setting('mantle.user_id', true), '')::uuid"
+        "pg_catalog.nullif(pg_catalog.current_setting('mantle.user_id', true), '')::uuid"
+    )
+    op.execute(
+        f"ALTER TABLE {relation} ADD CONSTRAINT {name}_global_owner_check "
+        f"CHECK (owner_kind <> 'global' OR owner_id = '{GLOBAL_OWNER_ID}'::uuid)"
     )
     op.execute(f"ALTER TABLE {relation} ENABLE ROW LEVEL SECURITY")
     op.execute(f"ALTER TABLE {relation} FORCE ROW LEVEL SECURITY")
@@ -32,3 +50,18 @@ def enable_tenant_rls(table: str) -> None:
         f"CREATE POLICY tenant_delete ON {relation} FOR DELETE TO mantle_app "
         f"USING ({personal_owner})"
     )
+
+
+@contextmanager
+def maintenance() -> Iterator[None]:
+    """Run data changes across every tenant inside the current migration transaction.
+
+    ``mantle_owner`` is subject to forced row-level security like every other role, so
+    a data migration run as the owner sees no rows. ``mantle_maintenance`` bypasses
+    row-level security and is only reachable through ``SET ROLE`` from the owner.
+    """
+    op.execute("SET LOCAL ROLE mantle_maintenance")
+    try:
+        yield
+    finally:
+        op.execute("RESET ROLE")

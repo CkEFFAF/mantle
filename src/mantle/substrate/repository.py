@@ -4,9 +4,11 @@ from mantle.core.tenancy import TenantContext
 
 from .database import TenantRepository
 from .protocol import require_tenant, validate_scope_limit
+from .registry import tenant_query
 
 
 class PostgresScopeRepository(TenantRepository):
+    @tenant_query
     async def list_ids(self, context: TenantContext | None, *, limit: int = 50) -> list[str]:
         tenant = require_tenant(context)
         validate_scope_limit(limit)

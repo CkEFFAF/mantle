@@ -1,4 +1,6 @@
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from http import HTTPStatus
 
 import uvicorn
@@ -6,18 +8,18 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, JsonValue
 from starlette.exceptions import HTTPException
-from starlette.middleware.base import RequestResponseEndpoint
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse
 
-from mantle.core.errors import ErrorBody, ErrorCode, ErrorEnvelope, MantleError
+from mantle.core import context
+from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.ids import UUID7Source
 from mantle.core.protocol import IdSource
 from mantle.core.settings import Settings
 
+from .middleware import RequestContextMiddleware, error_json
 from .protocol import Readiness
-from .readiness import DependencyReadiness
+from .readiness import DatabaseProvider, DependencyReadiness
 
-_LOGGER = logging.getLogger(__name__)
 _HTTP_CODES = {
     400: ErrorCode.VALIDATION_FAILED,
     401: ErrorCode.UNAUTHENTICATED,
@@ -35,15 +37,9 @@ class HealthResponse(BaseModel):
 
 
 def _error_response(request: Request, error: MantleError) -> JSONResponse:
-    envelope = ErrorEnvelope(
-        error=ErrorBody(
-            code=error.code,
-            message=error.message,
-            details=error.details,
-            request_id=request.state.request_id,
-        )
+    return error_json(
+        error.code, error.message, error.status_code, request.state.request_id, error.details
     )
-    return JSONResponse(envelope.model_dump(mode="json"), status_code=error.status_code)
 
 
 def create_app(
@@ -53,33 +49,28 @@ def create_app(
     ids: IdSource | None = None,
 ) -> FastAPI:
     config = settings if settings is not None else Settings()
-    probe = readiness if readiness is not None else DependencyReadiness(config)
+    databases = DatabaseProvider(config)
+    probe = readiness if readiness is not None else DependencyReadiness(config, databases)
     next_id = ids if ids is not None else UUID7Source()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        app.state.databases = databases
+        try:
+            yield
+        finally:
+            await databases.close()
+
     app = FastAPI(
         title="Mantle",
         version="0.1.0.dev0",
         openapi_url="/v1/openapi.json",
         docs_url="/v1/docs",
         redoc_url=None,
+        lifespan=lifespan,
     )
+    app.add_middleware(RequestContextMiddleware, ids=next_id)
     api = APIRouter(prefix="/v1")
-
-    @app.middleware("http")
-    async def request_context(request: Request, call_next: RequestResponseEndpoint) -> Response:
-        request_id = str(next_id())
-        request.state.request_id = request_id
-        if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-            request.state.idempotency_key = request.headers.get("Idempotency-Key")
-        try:
-            response = await call_next(request)
-        except Exception as error:
-            _LOGGER.error("Unhandled %s for request %s", type(error).__name__, request_id)
-            response = _error_response(
-                request,
-                MantleError(ErrorCode.INTERNAL_ERROR, "Internal server error", status_code=500),
-            )
-        response.headers["X-Request-ID"] = request_id
-        return response
 
     @app.exception_handler(MantleError)
     async def mantle_error(request: Request, error: MantleError) -> JSONResponse:
@@ -143,6 +134,18 @@ def create_app(
     return app
 
 
+class _RequestIdFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        setattr(record, "request_id", context.request_id.get() or "-")
+        return True
+
+
 def main() -> None:
     settings = Settings()
-    uvicorn.run(create_app(settings), host=settings.host, port=settings.port)
+    handler = logging.StreamHandler()
+    handler.addFilter(_RequestIdFilter())
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(name)s [%(request_id)s] %(message)s")
+    )
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
+    uvicorn.run(create_app(settings), host=settings.host, port=settings.port, log_config=None)
