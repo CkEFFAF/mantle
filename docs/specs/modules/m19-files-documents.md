@@ -1,0 +1,74 @@
+# m19 文件、文档与评论
+
+里程碑：M4 · 包：`mantle.files`、`mantle.documents`、设备端 `device/mantle_device/files.py`、前端查看器 · 依赖：m04（设备能力）、m24、m12（Yjs 同步）、m11（路径，M6 前仅直连设备） · 技术设计：[模块 19](../../mantle/design/technical-design.md#module-19-files-and-documents)
+
+## 1. 范围
+
+浏览与查看设备和资料库中的文件；协同编辑文档；对文件与文档的选区评论与建议；办公文档集成。
+
+## 2. 数据模型
+
+- **0025** `comments`：`id`、`owner_*`、`target jsonb`（`{library_item, version}` 或 `{device_id, path, content_hash}` 或 `{document_id}`）、`anchor jsonb`（§4.4）、`thread_root`、`author_kind`、`author_id`、`body`、`kind`（`comment|suggestion`）、`suggestion jsonb`（替换文本）、`status`（`open|resolved|accepted|rejected|orphaned`）、`trust`、时间戳。
+- `documents`（同迁移）：`id`、`owner_*`、`library_item_id`、`format`（`markdown|richtext`）、`ydoc_state bytea`（压缩的 Yjs 更新合并状态）、`state_vector bytea`、`snapshot_version_id`、`updated_at`。增量更新表 `document_updates`（`document_id`、`seq`、`update bytea`、`author`），定期压缩进 `ydoc_state`。
+
+## 3. 接口
+
+### 3.1 设备文件服务（能力 `files.read`、`files.write`，经设备协议 `invoke`）
+
+| 操作 | 参数 | 返回 |
+| --- | --- | --- |
+| `files.list` | `path`、`cursor`、`limit≤1000` | 条目（名称、类型、大小、修改时间）、`next_cursor` |
+| `files.stat` | `path` | 元数据、内容哈希（按需计算，大文件分块哈希） |
+| `files.read` | `path`、`offset`、`length≤4 MB` | 字节（大于 4 MB 走传输服务 m23） |
+| `files.search` | `root`、`query`（文件名 glob 或内容正则）、`limit` | 匹配列表（内容搜索仅限文本文件，单文件 ≤ 10 MB） |
+| `files.write` | `path`、`base_hash`、`content` 或传输句柄 | 新哈希；`base_hash` 不符返回 `conflict` |
+
+设备端只在用户配置的根目录内操作（默认家目录，可设排除列表）；拒绝符号链接逃逸与 `..`。
+
+### 3.2 HTTP
+
+`GET /v1/devices/{id}/files?path=`、`GET /v1/devices/{id}/files/content?path=&offset=&length=`、`POST /v1/devices/{id}/files/search`、`PUT /v1/devices/{id}/files/content`（需 `files.write` 权限与 m08 判定）；`/v1/documents`（创建、打开）；WebSocket 频道 `document:<id>`（Yjs 同步协议：`sync step1/2`、`update`、`awareness`）；`/v1/comments`（增删改、解决、接受建议）。
+
+## 4. 行为
+
+### 4.1 查看器（M4-05）
+
+文本与代码（语法高亮、大文件按需分页加载）、Markdown（渲染与源码切换）、日志（尾随模式，经设备 `files.read` 轮询或订阅）、PDF（pdf.js）、图片、表格（CSV/TSV、xlsx 只读，虚拟滚动）、Jupyter 笔记本（只读渲染输出）。
+
+### 4.2 协同文档（M4-06）
+
+- Markdown 与富文本基于 Yjs（前端 `yjs` + `y-prosemirror`/CodeMirror 绑定）；服务端用 `pycrdt` 合并与持久化。
+- 每条更新追加到 `document_updates`；每 200 条或 5 分钟压缩；关闭后生成资料库版本快照。
+- 机器人编辑文档时以建议模式提交（生成 `suggestion` 评论），除非用户授权直接编辑。
+
+### 4.3 办公文档（M4-08）
+
+选型：Collabora Online（WOPI，自托管容器，Compose profile `office`）；Mantle 实现 WOPI 宿主端点（`CheckFileInfo`、`GetFile`、`PutFile`、锁）；访问令牌短期、绑定文件与用户。未部署时 Office 文件只读预览（服务端转换为 PDF，后台作业）。选型结论写入 `docs/development/m4-office-editor.md`。
+
+### 4.4 评论锚点
+
+- 文本：`{quote, prefix, suffix, start, end, content_hash}`（W3C 文本引用选择器思路）；内容变化后先按位置与哈希定位，失败则按 `quote + prefix/suffix` 模糊匹配（编辑距离 ≤ 10%），再失败为 `orphaned`（保留引用文本）。
+- Yjs 文档：使用 Yjs 相对位置，天然随编辑移动。
+- PDF：页码 + 文本选区或矩形；表格：单元格区域；办公文档：经 WOPI 内置评论，不由 Mantle 锚定。
+- 对选区 `@bot` 触发机器人任务，上下文包含选区引用与周围内容；机器人以建议回复（旅程 6）。
+
+## 5. 权限与安全
+
+- 设备文件访问需要设备属主或含 `files.read`/`files.write` 的授权；写操作经 m08 权限判定（`file.write` 类别）。
+- 文件内容为 `untrusted`。
+- PDF 与笔记本渲染在沙箱中（无脚本执行；笔记本 HTML 输出用 sandbox iframe）。
+
+## 6. 性能
+
+1,000 项列表 < 300 ms、文档首页 < 1 s（局域网）；协同编辑更新往返 < 100 ms（同区域）。
+
+## 7. 测试与验收
+
+- 设备文件服务：根目录限制、符号链接逃逸、`base_hash` 冲突、大文件分页。
+- 锚点：随机编辑序列下的重定位属性测试（未被删除的引用文本必须找到）。
+- Yjs：并发编辑收敛（两个客户端 + 服务器重启）；压缩前后状态一致。
+- 旅程 6（m30）。
+
+## 8. 工作项
+
+M4-04 至 M4-08。

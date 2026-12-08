@@ -81,6 +81,7 @@ M1 全部交付：注册（三种模式、首位管理员、邀请码、邮件�
 | `POST /v1/auth/passkey/options`、`/v1/auth/passkey/login` | WebAuthn | 同登录 | `unauthenticated` |
 | `POST /v1/auth/step-up` | `password` 或 `code` | 204 | `unauthenticated`、`rate_limited` |
 | `POST /v1/auth/logout` | — | 204，清除 Cookie | — |
+| `GET /v1/auth/session` | — | 200 `{user_id, mfa_pending, csrf_token}`（页面刷新后取回 CSRF 令牌；每次调用轮换并使旧 CSRF 令牌失效） | `unauthenticated` |
 | `POST /v1/auth/password-reset` | `email` | 202（无论是否存在） | `rate_limited` |
 | `POST /v1/auth/password-reset/confirm` | `token`、`password`、`code?` | 204 | `not_found`、`validation_failed`、`mfa_required` |
 | `GET /v1/me`、`PATCH /v1/me` | `locale`、`time_zone` | `Me` | |
