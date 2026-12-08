@@ -1,0 +1,7 @@
+{
+  "p95_ms": {
+    "/v1/health": 50,
+    "/v1/openapi.json": 50
+  },
+  "max_regression_percent": 10
+}

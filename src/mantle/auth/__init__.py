@@ -1,0 +1,1 @@
+"""Mantle auth package."""

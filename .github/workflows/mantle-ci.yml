@@ -1,0 +1,49 @@
+name: Mantle CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  m0:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.10.9"
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run --locked ruff check .
+      - run: uv run --locked ruff format --check .
+      - run: uv run --locked mypy
+      - run: uv run --locked lint-imports
+      - run: uv run --locked pytest tests/unit
+      - name: Generate credentials for the disposable database
+        run: |
+          for role in POSTGRES_PASSWORD MANTLE_OWNER_PASSWORD MANTLE_APP_PASSWORD; do
+            password=$(openssl rand -hex 24)
+            echo "::add-mask::$password"
+            echo "$role=$password" >> "$GITHUB_ENV"
+          done
+      - name: Start PostgreSQL, gateway and worker
+        run: docker compose up --build --wait --wait-timeout 90
+      - name: API contract
+        run: uv run --locked schemathesis run --max-examples 10 http://127.0.0.1:8000/v1/openapi.json
+      - name: Benchmark smoke test
+        run: |
+          uv run --locked mantle-bench generate --size smoke --output bench-data.jsonl
+          uv run --locked mantle-bench run --base-url http://127.0.0.1:8000 --samples 20 --budgets bench/budgets.json --output bench-results.json
+      - name: PostgreSQL isolation suite
+        env:
+          MANTLE_REQUIRE_DATABASE_TESTS: "1"
+        run: uv run --locked pytest tests/integration -rs
+      - name: Stop development stack
+        if: always() && env.POSTGRES_PASSWORD != ''
+        run: docker compose down --volumes

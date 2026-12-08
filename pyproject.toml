@@ -1,0 +1,120 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mantle"
+version = "0.1.0.dev0"
+description = "A self-hosted personal context server"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "alembic>=1.14,<2",
+    "asyncpg>=0.30,<1",
+    "fastapi>=0.115,<1",
+    "psycopg[binary]>=3.2,<4",
+    "pydantic-settings>=2.7,<3",
+    "sqlalchemy>=2,<3",
+    "uvicorn>=0.34,<1",
+    "uvloop>=0.21,<1; sys_platform != 'win32' and platform_python_implementation == 'CPython'",
+    "websockets>=14,<17",
+]
+
+[project.scripts]
+mantle-bench = "mantle.bench.cli:main"
+mantle-server = "mantle.gateway.app:main"
+mantle-worker = "mantle.ops.worker:main"
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28,<1",
+    "hypothesis>=6.123,<7",
+    "import-linter>=2.3,<3",
+    "mypy>=1.14,<3",
+    "pytest>=8.3,<10",
+    "pytest-asyncio>=0.25,<2",
+    "ruff>=0.9,<1",
+    "schemathesis>=4,<5",
+    "testcontainers[postgres]>=4.10,<5",
+    "asyncpg-stubs>=0.30,<1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mantle"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+extend-exclude = ["docs/mantle"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src", "sim", "migrations"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["integration: requires an actual PostgreSQL 16 or newer with pgvector"]
+
+[tool.importlinter]
+root_package = "mantle"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Core and infrastructure do not depend on feature packages"
+type = "forbidden"
+source_modules = ["mantle.core", "mantle.substrate"]
+forbidden_modules = [
+    "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
+    "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention",
+    "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.gateway", "mantle.bench",
+]
+
+[[tool.importlinter.contracts]]
+name = "Core does not depend on substrate"
+type = "forbidden"
+source_modules = ["mantle.core"]
+forbidden_modules = ["mantle.substrate"]
+
+[[tool.importlinter.contracts]]
+name = "Domain packages do not import each other"
+type = "independence"
+modules = [
+    "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
+    "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention",
+    "mantle.plugins", "mantle.importer", "mantle.ops",
+]
+
+[[tool.importlinter.contracts]]
+name = "Feature packages only use the substrate protocol"
+type = "forbidden"
+source_modules = [
+    "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
+    "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention",
+    "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.bench",
+]
+forbidden_modules = ["mantle.substrate"]
+ignore_imports = ["mantle.* -> mantle.substrate.protocol", "mantle.** -> mantle.substrate.protocol"]
+unmatched_ignore_imports_alerting = "none"
+
+[[tool.importlinter.contracts]]
+name = "The gateway is the top-level composition root"
+type = "forbidden"
+source_modules = [
+    "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
+    "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention",
+    "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.bench",
+]
+forbidden_modules = ["mantle.gateway"]
+
+[[tool.importlinter.contracts]]
+name = "Mantle is independent of Octopus packages"
+type = "forbidden"
+source_modules = ["mantle"]
+forbidden_modules = ["octop", "octopus", "octopus3"]

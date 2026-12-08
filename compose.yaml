@@ -1,0 +1,62 @@
+x-mantle-image: &mantle-image
+  build: .
+  image: mantle-dev
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: mantle
+      POSTGRES_USER: mantle_admin
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      MANTLE_OWNER_PASSWORD: ${MANTLE_OWNER_PASSWORD:?Set MANTLE_OWNER_PASSWORD in .env}
+      MANTLE_APP_PASSWORD: ${MANTLE_APP_PASSWORD:?Set MANTLE_APP_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${MANTLE_POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./migrations/bootstrap.sh:/docker-entrypoint-initdb.d/10-mantle-roles.sh:ro
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, mantle_admin, -d, mantle]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    <<: *mantle-image
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      MANTLE_MIGRATION_DATABASE_URL: postgresql://mantle_owner:${MANTLE_OWNER_PASSWORD}@postgres:5432/mantle
+    command: [alembic, upgrade, head]
+
+  mantle-server:
+    <<: *mantle-image
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      MANTLE_DATABASE_URL: postgresql://mantle_app:${MANTLE_APP_PASSWORD}@postgres:5432/mantle
+      MANTLE_STORAGE_PATH: /var/lib/mantle/storage
+      MANTLE_HOST: 0.0.0.0
+    ports:
+      - "127.0.0.1:${MANTLE_HTTP_PORT:-8000}:8000"
+    volumes:
+      - storage:/var/lib/mantle/storage
+    healthcheck:
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/v1/ready', timeout=3).close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+  mantle-worker:
+    <<: *mantle-image
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    command: [mantle-worker]
+
+volumes:
+  postgres:
+  storage:

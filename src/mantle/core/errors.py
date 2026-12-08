@@ -1,0 +1,53 @@
+from enum import StrEnum
+
+from pydantic import BaseModel, JsonValue
+
+
+class ErrorCode(StrEnum):
+    UNAUTHENTICATED = "unauthenticated"
+    MFA_REQUIRED = "mfa_required"
+    STEP_UP_REQUIRED = "step_up_required"
+    SLIDER_REQUIRED = "slider_required"
+    SLIDER_FAILED = "slider_failed"
+    FORBIDDEN = "forbidden"
+    SCOPE_FORBIDDEN = "scope_forbidden"
+    APPROVAL_REQUIRED = "approval_required"
+    NOT_FOUND = "not_found"
+    VERSION_CONFLICT = "version_conflict"
+    VALIDATION_FAILED = "validation_failed"
+    RATE_LIMITED = "rate_limited"
+    USAGE_LIMIT_REACHED = "usage_limit_reached"
+    PROVIDER_UNAVAILABLE = "provider_unavailable"
+    DEVICE_UNAVAILABLE = "device_unavailable"
+    LOCKED = "locked"
+    METHOD_NOT_ALLOWED = "method_not_allowed"
+    HTTP_ERROR = "http_error"
+    SERVICE_UNAVAILABLE = "service_unavailable"
+    INTERNAL_ERROR = "internal_error"
+
+
+class ErrorBody(BaseModel):
+    code: ErrorCode
+    message: str
+    details: dict[str, JsonValue]
+    request_id: str
+
+
+class ErrorEnvelope(BaseModel):
+    error: ErrorBody
+
+
+class MantleError(Exception):
+    def __init__(
+        self,
+        code: ErrorCode,
+        message: str,
+        *,
+        status_code: int,
+        details: dict[str, JsonValue] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status_code = status_code
+        self.details = details if details is not None else {}
