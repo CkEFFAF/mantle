@@ -27,7 +27,7 @@ jobs:
       - run: uv run --locked pytest tests/unit
       - name: Generate credentials for the disposable database
         run: |
-          for role in POSTGRES_PASSWORD MANTLE_OWNER_PASSWORD MANTLE_APP_PASSWORD; do
+          for role in POSTGRES_PASSWORD MANTLE_OWNER_PASSWORD MANTLE_APP_PASSWORD MANTLE_BACKUP_PASSWORD; do
             password=$(openssl rand -hex 24)
             echo "::add-mask::$password"
             echo "$role=$password" >> "$GITHUB_ENV"
@@ -44,6 +44,9 @@ jobs:
         env:
           MANTLE_REQUIRE_DATABASE_TESTS: "1"
         run: uv run --locked pytest tests/integration -rs
+      - name: Show service logs
+        if: failure() && env.POSTGRES_PASSWORD != ''
+        run: docker compose logs --no-color
       - name: Stop development stack
         if: always() && env.POSTGRES_PASSWORD != ''
         run: docker compose down --volumes

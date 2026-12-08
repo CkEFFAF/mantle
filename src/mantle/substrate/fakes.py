@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable
 
-from mantle.core.tenancy import TenantContext
+from mantle.core.tenancy import GLOBAL_OWNER_ID, TenantContext
 
 from .protocol import ScopeOwner, require_tenant, validate_scope_limit
 
@@ -17,7 +17,7 @@ class InMemoryScopeRepository:
         return sorted(
             scope.id
             for scope in self._scopes.values()
-            if scope.owner_kind == "global"
+            if (scope.owner_kind == "global" and scope.owner_id == GLOBAL_OWNER_ID)
             or (scope.owner_kind == "user" and scope.owner_id == tenant.user_id)
             or (scope.owner_kind == "group" and scope.owner_id in tenant.group_ids)
         )[:limit]

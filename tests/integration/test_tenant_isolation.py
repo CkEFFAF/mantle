@@ -1,68 +1,98 @@
-"""Run every registered tenant read against two users and both implementations."""
+"""Run every registered tenant query against two users and both implementations."""
 
-import asyncio
-from collections.abc import Awaitable, Callable
+import inspect
+from collections.abc import AsyncIterator, Awaitable, Callable
+from uuid import UUID
 
 import asyncpg
 import psycopg
 import pytest
-from conftest import ALICE, BOB, SEED_SCOPES, TEAM, DatabaseUrls, psycopg_url
+from conftest import (
+    ALICE,
+    ALICE_ROOT,
+    BOB,
+    BOB_ROOT,
+    GLOBAL_ROOT,
+    SEED_SCOPES,
+    TEAM,
+    TEAM_ROOT,
+    DatabaseUrls,
+    psycopg_url,
+)
 
+import mantle.substrate.repository as repositories
 from mantle.core.tenancy import TenantContext
-from mantle.substrate.database import TenantRepository, check_database
+from mantle.substrate.database import Database, WrongDatabaseRole, check_database
 from mantle.substrate.fakes import InMemoryScopeRepository
 from mantle.substrate.protocol import MissingTenantContext, ScopeRepository
+from mantle.substrate.registry import TENANT_QUERIES, TENANT_QUERY_MARKER
 from mantle.substrate.repository import PostgresScopeRepository
 
 ALICE_CONTEXT = TenantContext(user_id=ALICE, group_ids=(TEAM,))
 BOB_CONTEXT = TenantContext(user_id=BOB, group_ids=())
+ALICE_VIEW = sorted([ALICE_ROOT, GLOBAL_ROOT, TEAM_ROOT])
+BOB_VIEW = sorted([BOB_ROOT, GLOBAL_ROOT])
 
+# One cross-tenant case per registered query, keyed by the query's qualified name.
 TENANT_READS: dict[str, Callable[[ScopeRepository, TenantContext], Awaitable[list[str]]]] = {
-    "list_ids": lambda repository, context: repository.list_ids(context),
+    "PostgresScopeRepository.list_ids": lambda repository, context: repository.list_ids(context),
 }
+
+
+@pytest.fixture
+async def app_database(migrated_database: DatabaseUrls) -> AsyncIterator[Database]:
+    database = await Database.open(migrated_database.app, min_size=1, max_size=2)
+    try:
+        yield database
+    finally:
+        await database.close()
 
 
 @pytest.fixture(params=("fake", pytest.param("postgres", marks=pytest.mark.integration)))
 def scope_repository(request: pytest.FixtureRequest) -> ScopeRepository:
     if request.param == "postgres":
-        database = request.getfixturevalue("migrated_database")
-        return PostgresScopeRepository(database.app)
+        return PostgresScopeRepository(request.getfixturevalue("app_database"))
     return InMemoryScopeRepository(SEED_SCOPES)
 
 
+def test_every_postgres_repository_method_is_registered_and_covered() -> None:
+    public_methods = {
+        f"{cls.__name__}.{name}"
+        for cls_name, cls in inspect.getmembers(repositories, inspect.isclass)
+        if cls_name.startswith("Postgres") and cls.__module__ == repositories.__name__
+        for name, method in vars(cls).items()
+        if not name.startswith("_") and inspect.iscoroutinefunction(method)
+    }
+    unregistered = set()
+    for qualified in public_methods:
+        class_name, method_name = qualified.split(".")
+        method = vars(getattr(repositories, class_name))[method_name]
+        if not getattr(method, TENANT_QUERY_MARKER, False):
+            unregistered.add(qualified)
+    assert not unregistered, f"Register these with @tenant_query: {sorted(unregistered)}"
+    assert set(TENANT_READS) == set(TENANT_QUERIES), "Add a cross-tenant case per query"
+
+
 @pytest.mark.parametrize("query_name", TENANT_READS)
-def test_registered_read_isolated(scope_repository: ScopeRepository, query_name: str) -> None:
-    async def run() -> None:
-        query = TENANT_READS[query_name]
-        assert await query(scope_repository, ALICE_CONTEXT) == [
-            "alice-private",
-            "global-settings",
-            "team-project",
-        ]
-        assert await query(scope_repository, BOB_CONTEXT) == ["bob-private", "global-settings"]
-
-    asyncio.run(run())
+async def test_registered_read_isolated(scope_repository: ScopeRepository, query_name: str) -> None:
+    query = TENANT_READS[query_name]
+    assert await query(scope_repository, ALICE_CONTEXT) == ALICE_VIEW
+    assert await query(scope_repository, BOB_CONTEXT) == BOB_VIEW
 
 
-def test_scope_list_bounds_and_context(scope_repository: ScopeRepository) -> None:
-    async def run() -> None:
-        with pytest.raises(MissingTenantContext):
-            await scope_repository.list_ids(None)
-        with pytest.raises(ValueError):
-            await scope_repository.list_ids(ALICE_CONTEXT, limit=0)
-        assert await scope_repository.list_ids(BOB_CONTEXT, limit=1) == ["bob-private"]
-
-    asyncio.run(run())
+async def test_scope_list_bounds_and_context(scope_repository: ScopeRepository) -> None:
+    with pytest.raises(MissingTenantContext):
+        await scope_repository.list_ids(None)
+    with pytest.raises(ValueError):
+        await scope_repository.list_ids(ALICE_CONTEXT, limit=0)
+    assert await scope_repository.list_ids(BOB_CONTEXT, limit=1) == BOB_VIEW[:1]
 
 
-def test_transaction_refuses_missing_context_before_opening_connection() -> None:
-    async def run() -> None:
-        repository = TenantRepository("not-a-connection-url")
-        with pytest.raises(MissingTenantContext):
-            async with repository.transaction(None):
-                pytest.fail("The body of a tenant transaction requires a context")
-
-    asyncio.run(run())
+@pytest.mark.integration
+async def test_transaction_refuses_missing_context(app_database: Database) -> None:
+    with pytest.raises(MissingTenantContext):
+        async with app_database.tenant_transaction(None):
+            pytest.fail("The body of a tenant transaction requires a context")
 
 
 @pytest.mark.integration
@@ -72,79 +102,227 @@ def test_catalog_forces_isolation_on_all_application_tables(
     with psycopg.connect(psycopg_url(migrated_database.admin)) as connection:
         extensions = connection.execute("SELECT extname FROM pg_extension").fetchall()
         assert {"vector", "pg_trgm", "citext"} <= {extension[0] for extension in extensions}
-        columns = connection.execute(
+        tables = connection.execute(
             """
             SELECT relation.relname, relation.relrowsecurity, relation.relforcerowsecurity,
               EXISTS (SELECT FROM pg_attribute WHERE attrelid = relation.oid
                       AND attname = 'owner_id' AND NOT attisdropped),
               EXISTS (SELECT FROM pg_attribute WHERE attrelid = relation.oid
                       AND attname = 'owner_kind' AND NOT attisdropped),
-              EXISTS (SELECT FROM pg_policy WHERE polrelid = relation.oid AND polname = 'tenant')
+              EXISTS (SELECT FROM pg_policy WHERE polrelid = relation.oid AND polname = 'tenant'),
+              EXISTS (SELECT FROM pg_constraint WHERE conrelid = relation.oid
+                      AND conname = relation.relname || '_global_owner_check')
             FROM pg_class AS relation JOIN pg_namespace AS schema ON schema.oid = relation.relnamespace
             WHERE schema.nspname = 'public' AND relation.relkind IN ('r', 'p')
               AND relation.relname <> 'alembic_version'
             """
         ).fetchall()
-        assert any(table[0] == "scopes" for table in columns)
-        for name, *checks in columns:
-            assert all(checks), f"{name} lacks an owner column or its forced tenant policy"
+        assert any(table[0] == "scopes" for table in tables)
+        for name, *checks in tables:
+            assert all(checks), f"{name} lacks owner columns, its tenant policy or owner check"
+
+        # Referential checks ignore row-level security, so a foreign key into a tenant table
+        # must include owner_id; otherwise rows can attach to another tenant's data.
+        unsafe_keys = connection.execute(
+            """
+            SELECT constraint_.conname FROM pg_constraint AS constraint_
+            JOIN pg_namespace AS schema ON schema.oid = constraint_.connamespace
+            WHERE schema.nspname = 'public' AND constraint_.contype = 'f'
+              AND EXISTS (SELECT FROM pg_attribute WHERE attrelid = constraint_.confrelid
+                          AND attname = 'owner_id' AND NOT attisdropped)
+              AND NOT EXISTS (SELECT FROM pg_attribute AS column_
+                              WHERE column_.attrelid = constraint_.conrelid
+                                AND column_.attname = 'owner_id'
+                                AND column_.attnum = ANY (constraint_.conkey))
+            """
+        ).fetchall()
+        assert unsafe_keys == []
+
+        # A SQL function with a SET clause or SECURITY DEFINER is never inlined, which
+        # would hide owner_id from the planner and force a scan of every tenant's rows.
+        assert connection.execute(
+            """
+            SELECT proconfig IS NULL, NOT prosecdef, provolatile = 's',
+                   (SELECT lanname FROM pg_language WHERE oid = prolang) = 'sql'
+            FROM pg_proc WHERE proname = 'mantle_can_read'
+            """
+        ).fetchone() == (True, True, True, True)
+
         assert connection.execute(
             """
             SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolreplication,
-                   pg_has_role(rolname, 'mantle_owner', 'MEMBER')
+                   pg_has_role(rolname, 'mantle_owner', 'MEMBER'),
+                   pg_has_role(rolname, 'mantle_maintenance', 'MEMBER')
             FROM pg_roles WHERE rolname = 'mantle_app'
             """
-        ).fetchone() == (False, False, False, False, False, False)
+        ).fetchone() == (False, False, False, False, False, False, False)
 
 
 @pytest.mark.integration
-def test_role_access_and_database_readiness(migrated_database: DatabaseUrls) -> None:
+async def test_role_access_and_database_readiness(
+    migrated_database: DatabaseUrls, app_database: Database
+) -> None:
     for dsn in (migrated_database.owner, migrated_database.app):
         with psycopg.connect(psycopg_url(dsn)) as connection:
             assert connection.execute("SELECT id FROM public.scopes").fetchall() == []
-    assert asyncio.run(check_database(migrated_database.app))
-    assert not asyncio.run(check_database(migrated_database.owner))
-    repository = PostgresScopeRepository(migrated_database.admin)
-    with pytest.raises(RuntimeError, match="require the mantle_app database role"):
-        asyncio.run(repository.list_ids(ALICE_CONTEXT))
+    assert await check_database(migrated_database.app)
+    assert not await check_database(migrated_database.owner)
+    assert await app_database.schema_ready()
+    with pytest.raises(WrongDatabaseRole, match="require the mantle_app database role"):
+        await Database.open(migrated_database.admin, min_size=1, max_size=1)
 
 
 @pytest.mark.integration
-def test_database_enforces_writes_and_rolls_back(migrated_database: DatabaseUrls) -> None:
-    async def run() -> None:
-        repository = PostgresScopeRepository(migrated_database.app)
-        with pytest.raises(asyncpg.InsufficientPrivilegeError):
-            async with repository.transaction(ALICE_CONTEXT) as connection:
+async def test_readiness_requires_the_expected_schema_head(
+    migrated_database: DatabaseUrls, app_database: Database
+) -> None:
+    with psycopg.connect(psycopg_url(migrated_database.admin), autocommit=True) as connection:
+        (version,) = connection.execute("SELECT version_num FROM alembic_version").fetchone() or ()
+        connection.execute("UPDATE alembic_version SET version_num = 'behind'")
+        try:
+            assert not await app_database.schema_ready()
+            assert not await check_database(migrated_database.app)
+        finally:
+            connection.execute("UPDATE alembic_version SET version_num = %s", (version,))
+    assert await app_database.schema_ready()
+
+
+@pytest.mark.integration
+async def test_database_enforces_writes_and_rolls_back(app_database: Database) -> None:
+    repository = PostgresScopeRepository(app_database)
+    with pytest.raises(asyncpg.InsufficientPrivilegeError):
+        async with repository.transaction(ALICE_CONTEXT) as connection:
+            await connection.execute(
+                "INSERT INTO public.scopes (id, owner_kind, owner_id, kind) "
+                "VALUES ($1, 'user', $2, 'project')",
+                f"{BOB_ROOT}/other-write",
+                BOB,
+            )
+
+    with pytest.raises(RuntimeError, match="rollback sample transaction"):
+        async with repository.transaction(ALICE_CONTEXT) as connection:
+            assert (
+                await connection.execute("DELETE FROM public.scopes WHERE id = $1", GLOBAL_ROOT)
+                == "DELETE 0"
+            )
+            assert (
                 await connection.execute(
-                    "INSERT INTO public.scopes (id, owner_kind, owner_id, kind) "
-                    "VALUES ('other-write', 'user', $1, 'project')",
-                    BOB,
+                    "UPDATE public.scopes SET title = 'updated' WHERE id = $1", BOB_ROOT
                 )
+                == "UPDATE 0"
+            )
+            await connection.execute(
+                "INSERT INTO public.scopes (id, owner_kind, owner_id, kind, parent_id) "
+                "VALUES ($1, 'user', $2, 'project', $3)",
+                f"{ALICE_ROOT}/rollback-target",
+                ALICE,
+                ALICE_ROOT,
+            )
+            raise RuntimeError("rollback sample transaction")
 
-        with pytest.raises(RuntimeError, match="rollback sample transaction"):
-            async with repository.transaction(ALICE_CONTEXT) as connection:
-                assert (
-                    await connection.execute(
-                        "DELETE FROM public.scopes WHERE id = 'global-settings'"
-                    )
-                    == "DELETE 0"
-                )
-                assert (
-                    await connection.execute(
-                        "UPDATE public.scopes SET title = 'updated' WHERE id = 'bob-private'"
-                    )
-                    == "UPDATE 0"
-                )
-                await connection.execute(
-                    "INSERT INTO public.scopes (id, owner_kind, owner_id, kind) "
-                    "VALUES ('rollback-target', 'user', $1, 'project')",
-                    ALICE,
-                )
-                raise RuntimeError("rollback sample transaction")
+    assert f"{ALICE_ROOT}/rollback-target" not in await repository.list_ids(ALICE_CONTEXT)
 
-        assert "rollback-target" not in await repository.list_ids(ALICE_CONTEXT)
 
-    asyncio.run(run())
+@pytest.mark.integration
+async def test_scopes_cannot_attach_to_or_probe_other_tenants(app_database: Database) -> None:
+    async def insert(scope_id: str, owner: UUID, parent: str | None) -> None:
+        async with app_database.tenant_transaction(ALICE_CONTEXT) as connection:
+            await connection.execute(
+                "INSERT INTO public.scopes (id, owner_kind, owner_id, kind, parent_id) "
+                "VALUES ($1, 'user', $2, 'project', $3)",
+                scope_id,
+                owner,
+                parent,
+            )
+            raise AssertionError(f"Inserted {scope_id} under {parent}")
+
+    # The foreign key includes the owner, so another tenant's parent is never found,
+    # whether or not it exists.
+    for parent in (BOB_ROOT, f"{BOB_ROOT}/missing"):
+        with pytest.raises(asyncpg.ForeignKeyViolationError):
+            await insert(f"{ALICE_ROOT}/child", ALICE, parent)
+    # Ids carry their owner, so reusing another tenant's id fails the same way either way.
+    for taken in (BOB_ROOT, f"user:{UUID(int=99)}"):
+        with pytest.raises(asyncpg.CheckViolationError):
+            await insert(taken, ALICE, None)
+
+
+@pytest.mark.integration
+def test_global_rows_use_the_nil_owner(migrated_database: DatabaseUrls) -> None:
+    with psycopg.connect(psycopg_url(migrated_database.admin)) as connection:
+        with pytest.raises(psycopg.errors.CheckViolation):
+            connection.execute(
+                "INSERT INTO public.scopes (id, owner_kind, owner_id, kind) "
+                "VALUES (%s, 'global', %s, 'settings')",
+                (f"global:{ALICE}", ALICE),
+            )
+
+
+@pytest.mark.integration
+async def test_tenant_filter_uses_the_owner_index(
+    migrated_database: DatabaseUrls, app_database: Database
+) -> None:
+    rows = [(f"user:{UUID(int=index + 1000)}", UUID(int=index + 1000)) for index in range(20_000)]
+    with psycopg.connect(psycopg_url(migrated_database.admin)) as connection:
+        with connection.cursor() as cursor:
+            cursor.executemany(
+                "INSERT INTO public.scopes (id, owner_kind, owner_id, kind) "
+                "VALUES (%s, 'user', %s, 'user')",
+                rows,
+            )
+        connection.execute("ANALYZE public.scopes")
+    try:
+        async with app_database.tenant_transaction(ALICE_CONTEXT) as connection:
+            plan = "\n".join(
+                row[0] for row in await connection.fetch("EXPLAIN SELECT id FROM public.scopes")
+            )
+            assert "scopes_owner_parent_idx" in plan, plan
+            assert "Seq Scan" not in plan, plan
+            assert (
+                sorted(row["id"] for row in await connection.fetch("SELECT id FROM public.scopes"))
+                == ALICE_VIEW
+            )
+    finally:
+        with psycopg.connect(psycopg_url(migrated_database.admin)) as connection:
+            connection.execute(
+                "DELETE FROM public.scopes WHERE kind = 'user' AND id <> ALL (%s)",
+                ([scope.id for scope in SEED_SCOPES],),
+            )
+
+
+@pytest.mark.integration
+def test_maintenance_and_backup_roles_reach_every_tenant(migrated_database: DatabaseUrls) -> None:
+    seeded = len(SEED_SCOPES)
+    with psycopg.connect(psycopg_url(migrated_database.owner)) as connection:
+        assert connection.execute("UPDATE public.scopes SET title = title").rowcount == 0
+        connection.execute("SET LOCAL ROLE mantle_maintenance")
+        assert connection.execute("UPDATE public.scopes SET title = title").rowcount == seeded
+        connection.rollback()
+
+    with psycopg.connect(psycopg_url(migrated_database.owner)) as connection:
+        connection.execute("SET row_security = off")
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            connection.execute("SELECT count(*) FROM public.scopes")
+
+    with psycopg.connect(psycopg_url(migrated_database.backup)) as connection:
+        connection.execute("SET row_security = off")
+        assert connection.execute("SELECT count(*) FROM public.scopes").fetchone() == (seeded,)
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            connection.execute("DELETE FROM public.scopes")
+
+    with psycopg.connect(psycopg_url(migrated_database.app)) as connection:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            connection.execute("SET ROLE mantle_maintenance")
+
+
+@pytest.mark.integration
+async def test_pooled_connections_do_not_keep_tenant_settings(app_database: Database) -> None:
+    async with app_database.tenant_transaction(ALICE_CONTEXT) as connection:
+        assert len(await connection.fetch("SELECT id FROM public.scopes")) == len(ALICE_VIEW)
+    # The pool has one or two connections, so this reuses the connection above.
+    for _ in range(3):
+        async with app_database._pool.acquire() as connection:
+            assert await connection.fetch("SELECT id FROM public.scopes") == []
 
 
 @pytest.mark.integration
