@@ -13,11 +13,17 @@ from mantle_plugin import Plugin, tool, record_schema, on_event, Context
 
 plugin = Plugin()
 
+
 @record_schema("experiment", version=1)
-class Experiment(BaseModel): name: str; status: Literal["planned","running","done"]; metrics: dict[str, float] = {}
+class Experiment(BaseModel):
+    name: str
+    status: Literal["planned", "running", "done"]
+    metrics: dict[str, float] = {}
+
 
 @tool("experiments.log_metric", action_class="record.write")
 async def log_metric(ctx: Context, experiment_id: str, name: str, value: float) -> None: ...
+
 
 @on_event("run.ended")
 async def on_run_ended(ctx: Context, event) -> None: ...
