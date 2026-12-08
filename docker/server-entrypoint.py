@@ -27,6 +27,9 @@ def main() -> None:
     os.setgroups([])
     os.setgid(account.pw_gid)
     os.setuid(account.pw_uid)
+    # Libraries such as asyncpg look for ~/.pgpass and ~/.postgresql; keep them away from
+    # root's home directory, which the unprivileged account cannot read.
+    os.environ.update(HOME=account.pw_dir, USER=account.pw_name, LOGNAME=account.pw_name)
     load_secrets(destination)
     os.execvp(sys.argv[1], sys.argv[1:])
 
