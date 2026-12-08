@@ -15,6 +15,8 @@ class ErrorCode(StrEnum):
     NOT_FOUND = "not_found"
     VERSION_CONFLICT = "version_conflict"
     VALIDATION_FAILED = "validation_failed"
+    IDEMPOTENCY_MISMATCH = "idempotency_mismatch"
+    IDEMPOTENCY_IN_PROGRESS = "idempotency_in_progress"
     RATE_LIMITED = "rate_limited"
     USAGE_LIMIT_REACHED = "usage_limit_reached"
     PROVIDER_UNAVAILABLE = "provider_unavailable"

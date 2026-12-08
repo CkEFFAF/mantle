@@ -12,7 +12,7 @@ from pydantic import JsonValue
 
 from mantle.core.tenancy import TenantContext
 
-from .protocol import Owner, TenantUnitOfWork
+from .protocol import Owner, UnitOfWork
 
 type ActorKind = Literal["user", "bot", "device", "system", "plugin", "app"]
 type ActorVia = Literal["session", "pat", "device", "agent", "internal"]
@@ -94,7 +94,7 @@ class ForbiddenEventOwner(PermissionError):
 
 class EventLog(Protocol):
     async def append(
-        self, ctx: TenantContext | None, event: EventDraft, *, uow: TenantUnitOfWork | None = None
+        self, ctx: TenantContext | None, event: EventDraft, *, uow: UnitOfWork | None = None
     ) -> Event: ...
 
     async def list(
@@ -105,7 +105,7 @@ class EventLog(Protocol):
         types: Set[str] | None = None,
         after: int | None = None,
         limit: int = 50,
-        uow: TenantUnitOfWork | None = None,
+        uow: UnitOfWork | None = None,
     ) -> list[Event]: ...
 
 

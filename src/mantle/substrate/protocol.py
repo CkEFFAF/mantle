@@ -56,9 +56,9 @@ class InvalidUnitOfWork(RuntimeError):
     """A repository was given an inactive or mismatched transaction."""
 
 
-class TenantUnitOfWork(Protocol):
+class UnitOfWork(Protocol):
     @property
-    def tenant(self) -> TenantContext: ...
+    def tenant(self) -> TenantContext | None: ...
 
 
 def require_tenant(context: TenantContext | None) -> TenantContext:

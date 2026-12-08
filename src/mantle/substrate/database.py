@@ -30,16 +30,18 @@ class WrongDatabaseRole(RuntimeError):
 class DatabaseUnitOfWork:
     """Bind repository calls to the same tenant transaction."""
 
-    def __init__(self, database: "Database", tenant: TenantContext, connection: Connection) -> None:
+    def __init__(
+        self, database: "Database", tenant: TenantContext | None, connection: Connection
+    ) -> None:
         self._database = database
         self._tenant = tenant
         self._connection: Connection | None = connection
 
     @property
-    def tenant(self) -> TenantContext:
+    def tenant(self) -> TenantContext | None:
         return self._tenant
 
-    def connection_for(self, database: "Database", tenant: TenantContext) -> Connection:
+    def connection_for(self, database: "Database", tenant: TenantContext | None) -> Connection:
         connection = self._connection
         if (
             connection is None
@@ -186,6 +188,15 @@ class Database:
         """
         async with self._pool.acquire() as connection, connection.transaction():
             yield connection
+
+    @asynccontextmanager
+    async def unscoped_unit_of_work(self) -> AsyncIterator[DatabaseUnitOfWork]:
+        async with self.unscoped_transaction() as connection:
+            unit = DatabaseUnitOfWork(self, None, connection)
+            try:
+                yield unit
+            finally:
+                unit._release()
 
 
 class TenantRepository:

@@ -19,7 +19,7 @@ from .events_protocol import (
     validate_event_id,
     validate_page,
 )
-from .protocol import InvalidUnitOfWork, Owner, TenantUnitOfWork, require_tenant
+from .protocol import InvalidUnitOfWork, Owner, UnitOfWork, require_tenant
 
 
 def _visible(ctx: TenantContext, owner: Owner) -> bool:
@@ -56,7 +56,7 @@ class InMemoryEventLog:
             finally:
                 unit.active = False
 
-    def _check_unit(self, ctx: TenantContext, uow: TenantUnitOfWork) -> _MemoryUnitOfWork:
+    def _check_unit(self, ctx: TenantContext, uow: UnitOfWork) -> _MemoryUnitOfWork:
         if (
             not isinstance(uow, _MemoryUnitOfWork)
             or uow.store is not self
@@ -84,7 +84,7 @@ class InMemoryEventLog:
         return record
 
     async def append(
-        self, ctx: TenantContext | None, event: EventDraft, *, uow: TenantUnitOfWork | None = None
+        self, ctx: TenantContext | None, event: EventDraft, *, uow: UnitOfWork | None = None
     ) -> Event:
         tenant = require_tenant(ctx)
         require_event_owner(tenant, event.owner)
@@ -101,7 +101,7 @@ class InMemoryEventLog:
         types: Set[str] | None = None,
         after: int | None = None,
         limit: int = 50,
-        uow: TenantUnitOfWork | None = None,
+        uow: UnitOfWork | None = None,
     ) -> list[Event]:
         tenant = require_tenant(ctx)
         validate_page(after, limit)

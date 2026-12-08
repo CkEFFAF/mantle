@@ -27,6 +27,8 @@ from mantle.substrate.database import Database, WrongDatabaseRole, check_databas
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_protocol import EventActor, EventDraft, ForbiddenEventOwner
 from mantle.substrate.fakes import InMemoryScopeRepository
+from mantle.substrate.idempotency import PostgresIdempotencyStore
+from mantle.substrate.idempotency_protocol import IdempotencyScope, StoredResponse
 from mantle.substrate.protocol import MissingTenantContext, Owner, ScopeRepository
 from mantle.substrate.registry import TENANT_QUERIES, TENANT_QUERY_MARKER
 from mantle.substrate.repository import PostgresScopeRepository
@@ -42,6 +44,7 @@ TENANT_READS: dict[str, Callable[[ScopeRepository, TenantContext], Awaitable[lis
 }
 TENANT_EVENT_READS = {"PostgresEventLog.list"}
 TENANT_WRITES = {"PostgresEventLog.append"}
+TENANT_IDEMPOTENCY = {"PostgresIdempotencyStore.hold"}
 
 
 @pytest.fixture
@@ -78,8 +81,38 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         if not getattr(method, TENANT_QUERY_MARKER, False)
     }
     assert not unregistered, f"Register these with @tenant_query: {sorted(unregistered)}"
-    covered = set(TENANT_READS) | TENANT_EVENT_READS | TENANT_WRITES
+    assert getattr(PostgresIdempotencyStore.hold, TENANT_QUERY_MARKER, False)
+    covered = set(TENANT_READS) | TENANT_EVENT_READS | TENANT_WRITES | TENANT_IDEMPOTENCY
     assert covered == set(TENANT_QUERIES), "Add a cross-tenant case per query"
+
+
+@pytest.mark.integration
+async def test_idempotency_rows_remain_in_their_user_or_anonymous_scope(
+    app_database: Database,
+) -> None:
+    from datetime import timedelta
+
+    now = SystemClock().now()
+    store = PostgresIdempotencyStore(app_database)
+    scopes = [IdempotencyScope(ALICE_CONTEXT), IdempotencyScope(None, "1" * 64)]
+    for scope in scopes:
+        async with store.hold(scope, "isolation") as holding:
+            assert holding is not None
+            await holding.claim(b"h" * 32, now + timedelta(hours=1))
+            await holding.finish(StoredResponse(200, {"ok": True}))
+    for scope in (IdempotencyScope(BOB_CONTEXT), IdempotencyScope(None, "2" * 64)):
+        async with store.hold(scope, "isolation") as holding:
+            assert holding is not None
+            assert await holding.lookup(now) is None
+    async with app_database.unscoped_transaction() as conn:
+        assert await conn.fetchval("SELECT count(*) FROM public.idempotency_keys") == 0
+    async with app_database.tenant_transaction(ALICE_CONTEXT) as conn:
+        assert (
+            await conn.fetchval(
+                "SELECT count(*) FROM public.idempotency_keys WHERE owner_kind = 'global'"
+            )
+            == 0
+        )
 
 
 @pytest.mark.parametrize("query_name", TENANT_READS)

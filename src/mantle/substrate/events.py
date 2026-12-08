@@ -22,7 +22,7 @@ from .events_protocol import (
     validate_event_id,
     validate_page,
 )
-from .protocol import InvalidUnitOfWork, Owner, TenantUnitOfWork, require_tenant
+from .protocol import InvalidUnitOfWork, Owner, UnitOfWork, require_tenant
 from .registry import tenant_query
 
 
@@ -48,7 +48,7 @@ class PostgresEventLog:
 
     @asynccontextmanager
     async def _connection(
-        self, ctx: TenantContext, uow: TenantUnitOfWork | None
+        self, ctx: TenantContext, uow: UnitOfWork | None
     ) -> AsyncIterator[Connection]:
         if uow is None:
             async with self._database.tenant_transaction(ctx) as connection:
@@ -60,7 +60,7 @@ class PostgresEventLog:
 
     @tenant_query
     async def append(
-        self, ctx: TenantContext | None, event: EventDraft, *, uow: TenantUnitOfWork | None = None
+        self, ctx: TenantContext | None, event: EventDraft, *, uow: UnitOfWork | None = None
     ) -> Event:
         tenant = require_tenant(ctx)
         require_event_owner(tenant, event.owner)
@@ -102,7 +102,7 @@ class PostgresEventLog:
         types: Set[str] | None = None,
         after: int | None = None,
         limit: int = 50,
-        uow: TenantUnitOfWork | None = None,
+        uow: UnitOfWork | None = None,
     ) -> list[Event]:
         tenant = require_tenant(ctx)
         validate_page(after, limit)
