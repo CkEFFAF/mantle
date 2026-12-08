@@ -10,6 +10,8 @@ from pydantic import BaseModel, JsonValue
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 
+from mantle.auth.credential_cipher import CredentialCipher
+from mantle.auth.passwords import PasswordHasher
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.ids import UUID7Source
 from mantle.core.protocol import IdSource
@@ -57,7 +59,10 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        app.state.secrets = load_secrets(config.secrets_dir)
+        secrets = load_secrets(config.secrets_dir)
+        app.state.secrets = secrets
+        app.state.password_hasher = PasswordHasher(secrets.password_pepper, config.password_kdf)
+        app.state.credential_cipher = CredentialCipher(secrets.data_key)
         app.state.databases = databases
         await databases.get()
         try:

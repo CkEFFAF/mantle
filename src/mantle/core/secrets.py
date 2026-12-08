@@ -1,5 +1,7 @@
 """Load and initialize the keys required by Mantle's identity features."""
 
+import hashlib
+import hmac
 import os
 import re
 import secrets
@@ -29,6 +31,29 @@ class KeyRing:
 
     active: SecretBytes
     previous: Mapping[str, SecretBytes]
+
+    @property
+    def active_id(self) -> str:
+        return _key_id(self.active)
+
+    def keys_by_id(self) -> Mapping[str, SecretBytes]:
+        keys: dict[str, SecretBytes] = {}
+        for key in (self.active, *self.previous.values()):
+            key_id = _key_id(key)
+            existing = keys.get(key_id)
+            if existing is not None and not hmac.compare_digest(
+                existing.get_secret_value(), key.get_secret_value()
+            ):
+                raise SecretError("The key ring contains an ambiguous key id.")
+            keys[key_id] = key
+        return MappingProxyType(keys)
+
+
+def _key_id(key: SecretBytes) -> str:
+    material = key.get_secret_value()
+    if len(material) != KEY_BYTES:
+        raise SecretError("Keys must contain exactly 32 bytes.")
+    return hashlib.sha256(material).hexdigest()[:8]
 
 
 @dataclass(frozen=True, slots=True)
