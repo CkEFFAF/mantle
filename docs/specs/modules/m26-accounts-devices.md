@@ -1,0 +1,210 @@
+# m26 账户、会话与设备登记
+
+里程碑：M1 · 包：`mantle.auth`（服务）、`mantle.substrate.auth*`（存储）、`mantle.gateway.routes.auth|me|admin|devices` · 依赖：m01（事件）、m06（令牌、幂等）、m04（设备协议） · 技术设计：[模块 26](../../mantle/design/technical-design.md#module-26-accounts-sessions-and-device-enrollment)、[设备共享](../../mantle/design/technical-design.md#device-sharing-by-invitation) · 细化规格：[0001](../0001-m1-accounts-and-enrollment.md)、[0004](../0004-m1-admin.md)、[0005](../0005-m1-platform.md)
+
+## 1. 范围
+
+M1 全部交付：注册（三种模式、首位管理员、邀请码、邮件验证或审批）、滑块挑战、口令策略、登录限速与锁定、服务端会话与 CSRF、TOTP、恢复码、通行密钥、二次确认、个人访问令牌、密码重置、管理员用户生命周期、设备登记令牌、设备证书、设备邀请与授权。
+
+不包含：单点登录（OIDC/LDAP，M7 之后按需）、代理会话令牌签发（M5，结构在本规格中定义）、插件令牌（M7）、设备上的访客沙箱执行（M6）。
+
+## 2. 数据模型
+
+### 2.1 已有（迁移 0002–0004，冻结）
+
+- `admin.instance_settings`（单例，`settings` jsonb：`registration_mode` ∈ `open|invite|closed`，默认 `invite`；`mfa_required` ∈ `none|admins|all`，默认 `none`；`first_admin_id`），`version`。
+- `admin.invite_codes`（`id`、`code_hash`（32 字节）、`created_by`、`created_at`、`expires_at`、`used_at`、`used_by`、`revoked_at`）。
+- `admin` 函数：`registration_policy()`、`claim_first_admin(uuid)`、`update_settings(int, jsonb)`、`issue_invite(...)`、`consume_invite(bytea, uuid)`、`revoke_invite(uuid)`、`list_invites(int)`。
+- `auth.users`、`auth.login_sessions`、`auth.credentials`、`auth.one_time_tokens`、`auth.slider_challenges`、`auth.rate_buckets`（列见迁移 0004 与 `substrate/auth_protocol.py`）。
+
+### 2.2 新增
+
+**0007 `public.access_tokens`**（租户表，属主为用户）
+
+| 列 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | uuid PK | |
+| `owner_kind`, `owner_id` | | 用户 |
+| `kind` | text | `personal`、`agent_session`、`plugin` |
+| `name` | text ≤ 100 | 用户起的名字 |
+| `prefix` | text UNIQUE | 8 个 base32 字符，用于查找与展示 |
+| `secret_hash` | bytea(32) | `HMAC-SHA256(token_hmac_key, secret)` |
+| `key_id` | text | 计算哈希所用密钥的 kid |
+| `expires_at` | timestamptz NOT NULL | 个人令牌最长一年 |
+| `revoked_at`, `last_used_at` | timestamptz | `last_used_at` 批量异步更新（精度 1 分钟） |
+| `created_by_session` | uuid | 创建时的会话 |
+
+**0007 `public.token_grants`**（租户表）：`id`、`owner_*`、`token_id`（复合外键到 `access_tokens(id, owner_kind, owner_id)`，级联删除）、`scope_pattern`（作用域路径，可带结尾 `/**`）、`ops text[]`（见 m06 操作清单）、`confirm`（`never|first|always`）。
+
+令牌查找发生在认证之前，没有租户上下文：新增 `admin` 风格的 `SECURITY DEFINER` 函数 `public.mantle_resolve_token(p_prefix text)`，返回 `id, owner_id, secret_hash, key_id, expires_at, revoked_at, kind`，只授权给 `mantle_app`；授予列表在认证成功后用租户事务读取。
+
+**0009 设备**（租户表）：`devices`、`device_enrollment_tokens`、`capability_ads`，列见 [数据库模式 0003 节](../../mantle/design/database-schema.md#0003-devices)，补充：`devices.public_key bytea`、`cert_serial text UNIQUE`、`last_inventory_at`、`inventory_hash bytea`；`device_enrollment_tokens` 加 `owner_kind`；所有指向 `devices` 的外键为 `(device_id, owner_id)` 复合键。登记时按令牌查找同样经 `SECURITY DEFINER` 函数 `public.mantle_claim_enrollment(p_token_hash bytea, p_now timestamptz)`（原子消费，返回令牌属主和建议的名称与标签）。
+
+**0010 设备共享**：`device_invitations`、`device_grants`，列见数据库模式。设备、能力广告、运行增加“持有有效授权者可读”的 SELECT 策略（技术设计中的 `guest` 策略），授权表本身对授予者与被授予者都可读（两条 SELECT 策略）。领取邀请码经 `SECURITY DEFINER` 函数 `public.mantle_redeem_invitation(p_code_hash bytea, p_grantee uuid, p_now timestamptz)`。
+
+## 3. 接口
+
+### 3.1 服务（`mantle.auth.service.AuthService`）
+
+构造依赖：`AuthStore`、`InstanceAdmin`、`PasswordHasher`、`Mailer`、`MantleSecrets`、`Clock`、`IdSource`、`AuthSettings`（公开地址、会话时长等）。所有方法异步，失败抛 `MantleError`。
+
+| 方法 | 说明 |
+| --- | --- |
+| `create_slider(binding: bytes) -> SliderChallenge` | 返回 id、背景图与拼块（PNG，base64）、拼块 y 坐标、宽度、过期时间 |
+| `register(req, binding, client_ip) -> RegisterResult` | 见 §4.2 |
+| `verify_email(token) -> None` | |
+| `login(req, binding, client_ip, user_agent) -> LoginResult` | 返回会话令牌、CSRF 令牌、`mfa_required` |
+| `complete_mfa(session_token, code) -> LoginResult` | TOTP 或恢复码；轮换会话 |
+| `authenticate_session(token, csrf, method, now) -> Principal` | 网关依赖项调用 |
+| `authenticate_bearer(token) -> Principal` | 个人访问令牌 |
+| `step_up(principal, password | code) -> None` | |
+| `logout`、`list_sessions`、`revoke_session`、`revoke_all` | |
+| `begin_totp`、`confirm_totp`、`disable_totp`、`regenerate_recovery_codes` | |
+| `begin_passkey`、`finish_passkey`、`passkey_login_options`、`passkey_login` | WebAuthn |
+| `request_password_reset(email)`、`reset_password(token, new)`、`change_password`、`change_email` | |
+| `create_token`、`list_tokens`、`revoke_token` | 个人访问令牌 |
+| 管理：`list_users`、`create_user`、`approve_user`、`suspend_user`、`reset_user`、`delete_user`、`issue_reset_link` | 只经管理员路由调用 |
+
+### 3.2 HTTP 端点
+
+所有请求与响应模型为 Pydantic，进入 OpenAPI。“↑”表示需要 10 分钟内的二次确认；“幂等”表示由 `idempotency_keys` 保证。
+
+| 方法与路径 | 请求 | 成功响应 | 错误码 |
+| --- | --- | --- | --- |
+| `GET /v1/auth/config` | — | `registration_mode`、`mail_enabled`、`mfa_methods`、`slider_required` | — |
+| `POST /v1/auth/slider` | — | 201 `SliderChallenge` | `rate_limited` |
+| `POST /v1/auth/slider/{id}/email-fallback` | `email` | 202 | `rate_limited` |
+| `POST /v1/auth/register`（幂等） | `username`、`email`、`password`、`invite_code?`、`slider: {challenge_id, x, trace}` | 201 `{user_id, status}` | `validation_failed`（字段级）、`slider_required`、`slider_failed`、`forbidden`（注册关闭或邀请码无效）、`already_exists`（409，用户名或邮箱已用，`details.field`） |
+| `POST /v1/auth/verify-email` | `token` | 204 | `not_found`（无效或过期，统一） |
+| `POST /v1/auth/login` | `login`、`password`、`slider?` | 200 `{mfa_required, csrf_token}` + Cookie | `unauthenticated`（统一）、`slider_required`、`slider_failed`、`locked`、`rate_limited` |
+| `POST /v1/auth/mfa` | `code` 或 `recovery_code` | 200 `{csrf_token}` + 新 Cookie | `unauthenticated`、`rate_limited` |
+| `POST /v1/auth/passkey/options`、`/v1/auth/passkey/login` | WebAuthn | 同登录 | `unauthenticated` |
+| `POST /v1/auth/step-up` | `password` 或 `code` | 204 | `unauthenticated`、`rate_limited` |
+| `POST /v1/auth/logout` | — | 204，清除 Cookie | — |
+| `POST /v1/auth/password-reset` | `email` | 202（无论是否存在） | `rate_limited` |
+| `POST /v1/auth/password-reset/confirm` | `token`、`password`、`code?` | 204 | `not_found`、`validation_failed`、`mfa_required` |
+| `GET /v1/me`、`PATCH /v1/me` | `locale`、`time_zone` | `Me` | |
+| `POST /v1/me/password` ↑ | `current`、`new` | 204 | `unauthenticated`、`validation_failed` |
+| `POST /v1/me/email` ↑ | `email` | 202（发验证） | `already_exists` |
+| `GET /v1/me/sessions` | — | 会话列表（当前标记 `current`） | |
+| `DELETE /v1/me/sessions/{id}` | — | 204 | `not_found` |
+| `DELETE /v1/me/sessions` | `keep_current?` | 204 | |
+| `POST /v1/me/totp` ↑ | — | `{secret, otpauth_uri}` | |
+| `POST /v1/me/totp/confirm` ↑ | `code` | `{recovery_codes: [10]}` | `validation_failed` |
+| `DELETE /v1/me/totp` ↑ | — | 204 | |
+| `POST /v1/me/recovery-codes` ↑ | — | `{recovery_codes}` | |
+| `POST /v1/me/passkeys/options` ↑、`POST /v1/me/passkeys` ↑、`DELETE /v1/me/passkeys/{id}` ↑ | WebAuthn | | |
+| `GET /v1/tokens`、`POST /v1/tokens` ↑、`DELETE /v1/tokens/{id}` | `name`、`expires_at`、`grants[]` | 创建时返回一次 `token` | `validation_failed`、`scope_forbidden` |
+| `POST /v1/devices/enrollment-tokens` ↑ | `name?`、`labels?`、`projects?`、`ttl_minutes`（15–1440） | `{token, expires_at, commands: {linux, macos, windows}, qr_payload, link}` | |
+| `POST /v1/devices/enroll` | `token`、`public_key`（Ed25519，原始 32 字节 base64）、`csr`、`inventory`、`client_version`、`protocol_versions` | 201 `{device_id, certificate_pem, ca_pem, device_endpoint}` | `not_found`（令牌无效，统一）、`validation_failed` |
+| `POST /v1/devices/{id}/revoke` ↑ | — | 204 | `not_found` |
+| `POST /v1/devices/{id}/invitations` ↑ | 权限、`access_ends_at?`、`code_ttl_hours`、`max_uses`、`requires_confirmation` | `{code, link}` | |
+| `POST /v1/invitations/redeem` | `code` | 202 `{status}` | `not_found`、`rate_limited` |
+| `POST /v1/invitations/{id}/confirm` | `approve: bool` | 204 | `not_found` |
+| `GET /v1/devices/{id}/grants`、`PATCH /v1/grants/{id}`、`POST /v1/grants/{id}/revoke` | | | |
+| 管理 `/admin/v1/...` | 见 [0004](../0004-m1-admin.md)：设置、邀请码、用户列表/创建/审批/停用/重置/删除、重置链接 | | `forbidden`（非管理员） |
+
+Cookie：`__Host-mantle_session`（`HttpOnly; Secure; SameSite=Lax; Path=/`），浏览器绑定 Cookie `__Host-mantle_browser`（随机 32 字节，一年，用于滑块绑定与“陌生浏览器”判断，服务端只存其 SHA-256）。
+
+### 3.3 事件类型
+
+`user.registered`、`user.verified`、`user.approved`、`user.suspended`、`user.deleted`、`login.succeeded`、`login.failed`、`account.locked`、`session.created`、`session.revoked`、`credential.added`、`credential.removed`、`password.changed`、`password.reset`、`email.changed`、`token.created`、`token.revoked`、`device.enrollment_token.created`、`device.enrolled`、`device.revoked`、`invitation.created`、`invitation.redeemed`、`invitation.confirmed`、`grant.created`、`grant.changed`、`grant.revoked`、`access.denied`。负载只含标识、结果与非敏感元数据（客户端 IP 的 /24 或 /48 前缀、用户代理摘要）。
+
+## 4. 行为
+
+### 4.1 口令
+
+- 长度 10–1024 个字符（按 Unicode 码点），任意字符；NFKC 规范化后计算。
+- 拒绝内置泄露口令表中的口令（`src/mantle/auth/data/common-passwords.txt`，至少 10,000 条，SHA-1 前缀集合存储；测试中可用小表）与包含用户名或邮箱本地部分的口令。
+- 存储格式：`$mantle$v1$<kid>$<argon2id 编码串>`，Argon2 输入为 `HMAC-SHA256(pepper, password)`；参数 `time_cost=3, memory_cost=65536, parallelism=1`，由配置覆盖。
+- 校验在线程池中执行，进程内信号量限制并发（默认 4）；用户不存在时也对固定假哈希校验一次，使耗时一致。
+- 参数或 pepper 变化时，登录成功后在同一请求中重新哈希。
+
+### 4.2 注册
+
+1. 读取 `registration_policy()`。`closed` 且已有管理员 → `forbidden`。
+2. 校验滑块（§4.4）。
+3. 校验用户名（3–32，`[A-Za-z0-9][A-Za-z0-9_.-]*`）、邮箱（语法 + 长度）、口令（§4.1）。
+4. 状态判定：
+   - 尚无管理员（`claim_first_admin` 成功）→ `active` + `is_admin`，无需邀请与验证。
+   - `invite` 模式：`consume_invite(hash(code))` 失败 → `forbidden`；成功 → 邮件可用时 `pending_verification`，否则 `active`。
+   - `open` 模式：邮件可用 → `pending_verification`；否则 `pending_approval`。
+5. 用户插入与邀请消费、首位管理员判定在**同一事务**中（需要 `AuthStore` 提供事务单元，或把三者放进一个 `SECURITY DEFINER` 注册函数；实现须保证任一步失败全部回滚，并有并发测试）。
+6. `pending_verification` 时发送验证邮件（链接含 32 字节随机令牌，30 分钟，单次）。
+
+### 4.3 登录、限速、锁定
+
+- 计数键：`login:user:<id>`、`login:ip:<ip 前缀>`（IPv4 /32，IPv6 /64），窗口 15 分钟。
+- 账户：失败 3 次后要求滑块；失败 10 次锁定 15 分钟并发邮件；成功后清零。
+- IP：15 分钟内失败 50 次 → `rate_limited`（`Retry-After`）。
+- 错误统一为 `unauthenticated`，不区分用户不存在、口令错误、账户未激活；`locked` 只在口令正确时返回（防止通过锁定状态枚举）。
+- 状态非 `active` 的账户口令正确时返回 `forbidden` 与 `details.status`（`pending_verification` 等），以便界面引导。
+- 用户开启了二次验证：创建 `mfa_pending` 会话（5 分钟），只能调用 `/v1/auth/mfa` 与登出。
+- 新浏览器（浏览器绑定 Cookie 未见过该用户）登录成功：发新登录提醒邮件并写事件。
+
+### 4.4 滑块
+
+- 图片：Pillow 生成 320×160 背景（随机渐变 + 噪声 + 随机几何形状），缺口为 44×44 带凸起的拼块形状，x ∈ [60, 260]。
+- 挑战 2 分钟有效、绑定浏览器、只能提交一次（`take_challenge` 原子）。
+- 通过条件：|x − gap_x| ≤ 6；轨迹 ≥ 8 个点、时间单调、总时长 300 ms–20 s、x 大体单调（回退 ≤ 15 px）、速度变异系数 ≥ 0.15（拒绝匀速直线）。判定原因写入 `verdict`。
+- 替代入口：向输入的邮箱发送 6 位验证码（10 分钟），验证码等价于通过滑块；限速每邮箱每小时 3 次。
+
+### 4.5 会话
+
+- 令牌 32 字节随机数（base64url），数据库存 SHA-256；CSRF 令牌另取 32 字节，存 SHA-256。
+- 闲置 14 天、绝对 30 天；每次认证若距上次更新超过 1 分钟则更新 `last_seen_at` 与 `idle_expires_at`（异步，不阻塞请求）。
+- 登录、完成二次验证、提权时轮换：新建会话、撤销旧会话。
+- 改口令、重置口令、停用账户：撤销该用户全部会话（改口令时保留当前会话）。
+- `authenticate_session` 拒绝：已撤销、过期、`mfa_pending`（除 mfa 端点）、用户非 `active`；强制二次验证而用户未配置时只允许 `/v1/me`、`/v1/me/totp*`、`/v1/me/passkeys*`、登出。
+
+### 4.6 TOTP、恢复码、通行密钥
+
+- TOTP：RFC 6238，SHA-1，6 位，30 秒，允许 ±1 步；种子 20 字节，以 `data_key` AES-GCM 加密（AAD = 凭证 id），`key_version` 存 kid；`public_data.last_step` 拒绝重放。
+- 恢复码：10 个，每个 10 个 base32 字符（显示为 `xxxxx-xxxxx`），存 `HMAC-SHA256(token_hmac_key, 规范化值)`，使用原子单次。
+- 通行密钥：`webauthn` 库；RP ID 为公开地址的主机名；只允许 `ES256` 与 `EdDSA`；`sign_count` 回退视为克隆，拒绝并通知。
+
+### 4.7 二次确认
+
+`step_up_at` 在 10 分钟内有效。表 §3.2 中标“↑”的端点，以及 m06 中声明 `step_up=True` 的端点，过期返回 `401 step_up_required`。个人访问令牌不能用于标“↑”的端点。
+
+### 4.8 个人访问令牌
+
+格式：`mtl_pat_<prefix 8>_<secret 32 字节 base32>`。认证：按 prefix 查找 → 比较 HMAC（尝试 kid 对应的密钥）→ 检查过期与撤销 → 读授权。到期必填，最长 365 天。授权的 `scope_pattern` 必须在令牌属主可写的作用域之内（创建时校验）。
+
+### 4.9 设备登记与证书
+
+- 登记令牌：32 字节随机数，存 SHA-256，默认 15 分钟（最长 24 小时），单次。
+- 登记请求附 CSR（Ed25519）；服务端用设备 CA 签发 90 天证书，主题 `CN=<device_id>`，扩展中带 `owner_id`（自定义 OID）；吊销以 `devices.revoked_at` 为准。
+- 证书剩余三分之一寿命时，设备通过协议帧 `renew` 提交新 CSR；服务端签发并更新 `cert_serial`。
+- 撤销：更新 `revoked_at`，通知连接服务立即以 4401 关闭现有连接，后续握手拒绝。
+
+### 4.10 设备邀请
+
+- 邀请码 10 个 base32 字符，存 SHA-256；默认 24 小时有效、单次、需确认。
+- 领取：码绑定第一个领取账户；需要确认时进入 `pending_confirmation` 并通知拥有者。
+- 权限键：`device.view`、`files.read`（可带路径列表）、`files.write`、`exec`、`capability.use:<name>`、`relay`、`device.manage`；预设 `view`、`use`、`full`。
+- 撤销：`revoking` 状态在 `grace_seconds`（默认 600）内只允许收尾，之后 `revoked`。
+- 领取错误码限速：每账户每小时 10 次失败。
+
+## 5. 权限与安全
+
+- 管理员不能读取任何用户内容；管理路由测试遍历全部非管理路由断言管理员访问他人数据得到 404。
+- 所有秘密比较用 `hmac.compare_digest`。
+- 日志扫描测试：运行本模块全部测试时捕获日志与事件，断言不含测试口令、令牌、验证码、恢复码、Cookie 值。
+- 邮件内容只包含链接与必要说明，不包含账户是否存在的差异（重置请求对不存在的邮箱不发信但返回相同响应）。
+
+## 6. 性能
+
+- `GET /v1/me` p95 < 50 ms；会话认证在 2 ms 内完成（不含数据库往返）。
+- 登录 p95 < 400 ms（含 Argon2），并发 50 时排队可见于指标 `mantle_auth_hash_queue`。
+
+## 7. 测试与验收
+
+- 存储契约测试（已有 `test_auth_store.py`）扩展到新增方法。
+- 服务单元测试：§4 每条规则一个以上用例，包括并发首位管理员、并发邀请消费、限速阈值边界、锁定、枚举一致性（响应体逐字节相同；耗时用分布比较，阈值宽松）、会话轮换、CSRF 缺失与错误、二次确认过期、TOTP 重放、恢复码单次、令牌授权外操作、登记令牌重放、证书吊销后握手失败、邀请过期与超次。
+- 路由测试：每个端点的成功、认证缺失、校验失败、跨租户 404。
+- API 端到端（A-16）：首位管理员注册 → 设为邀请制 → 发邀请码 → 第二个用户注册与验证 → 登录 → 开启 TOTP → 二次确认 → 创建令牌 → 用令牌访问 `/v1/me` → 撤销令牌后失败 → 全部退出。
+
+## 8. 工作项
+
+路线图 M1 阶段 A：A-02 至 A-16；阶段 B：B-02、B-03、B-04、B-07。
