@@ -62,7 +62,7 @@ HTTP：`/v1/providers`（↑ 创建、修改、删除）、`POST /v1/providers/{
 
 ### 4.1 凭证
 
-- 信封加密：每个用户一个数据密钥（DEK，AES-256-GCM），以实例密钥（KEK，`MANTLE_SECRETS_DIR/instance_key`）包装；凭证密文的 AAD 为 `account_id`。
+- 信封加密：每个用户一个数据密钥（DEK，AES-256-GCM），以实例数据密钥（KEK，`MANTLE_SECRETS_DIR/data_key`，按 kid 选择版本）包装；凭证密文的 AAD 为 `account_id`。
 - 只有模型网关解密；凭证从不出现在日志、事件、错误、模型上下文中；响应只返回 `masked_hint`。
 - 保存时测试（调用列表或最小请求），失败仍保存但状态为 `invalid`。
 

@@ -1,0 +1,46 @@
+# m23 文件传输服务
+
+里程碑：M6 · 包：`mantle.transfer`、设备端 `device/mantle_device/transfer.py` · 依赖：m04、m11（路径）、m24（服务器端存储） · 技术设计：[模块 23](../../mantle/design/technical-design.md#module-23-file-transfer)
+
+## 1. 范围
+
+在设备之间、设备与服务器之间移动大文件（数据集、检查点、结果）：分块、校验、断点续传，优先局域网直连，必要时经服务器或中继。
+
+## 2. 数据模型（迁移 0036）
+
+| 表 | 关键列 |
+| --- | --- |
+| `transfers` | `id`、`owner_*`、`source jsonb`（设备与路径或资料库项）、`dest jsonb`、`size`、`chunk_size`（默认 8 MB）、`manifest_sha256`、`status`（`pending|negotiating|running|paused|verifying|done|failed|cancelled`）、`route`（`direct_lan|via_server|via_relay`）、`bytes_done`、`error_code`、`run_id`、时间戳 |
+| `transfer_chunks` | `transfer_id`、`owner_id`、`index`、`sha256`、`verified_at`（只记录已验证块，用于续传） |
+
+## 3. 接口
+
+HTTP：`POST /v1/transfers`、`GET /v1/transfers/{id}`、`POST /v1/transfers/{id}/pause|resume|cancel`。设备协议操作：`transfer.offer`（清单）、`transfer.accept`（缺失块列表）、`transfer.endpoint`（直连地址与一次性令牌）、`transfer.progress`、`transfer.complete`。
+
+## 4. 行为
+
+1. 源端计算清单（块大小与每块 SHA-256，整体哈希为清单的哈希）；大文件边读边算，进度可见。
+2. 路由协商：同一局域网（双方报告的子网与可达性探测成功）→ 目标设备开启临时 HTTPS 端点（自签证书，指纹经服务器下发给源端，令牌一次性、绑定传输 id），源端直接推送；否则经服务器中转（服务器流式转发，不落盘，除非目标是资料库）；目标只能经中继到达时走中继路径（m11）。
+3. 每块写入临时文件对应偏移并校验；已验证块记录在 `transfer_chunks`，中断后只请求缺失块。
+4. 全部完成后校验整体哈希，原子重命名到目标路径（目标已存在时按 `on_conflict: fail|rename|overwrite` 处理，`overwrite` 需要 `files.write` 判定）。
+5. 并发：每设备同时最多 3 个传输；块并行度 4。
+
+## 5. 权限与安全
+
+- 源与目标都需要相应的文件读写授权；跨用户传输（访客从共享设备取结果）只能在授权路径内。
+- 直连端点只接受该传输令牌，传输结束立即关闭；不监听除报告子网外的接口。
+- 服务器中转时不记录内容。
+
+## 6. 性能
+
+局域网直传 ≥ 链路速度 90%；续传不重发已验证块（m29）。
+
+## 7. 测试与验收
+
+- Toxiproxy：中途断开、限速、丢包后续传；块损坏检测与重传。
+- 路由选择：同网、不同网、仅中继三种拓扑。
+- 1 GB 文件局域网基准（每周）。
+
+## 8. 工作项
+
+M6-05。

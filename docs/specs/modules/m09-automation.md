@@ -1,0 +1,85 @@
+# m09 自动化：触发器、工作流与审批
+
+里程碑：M5 · 包：`mantle.automation` · 依赖：m01（事件）、m08（权限与放置）、m22（任务）、m29（作业队列、定时器、分发器）、m25 §25.3 · 技术设计：[模块 9](../../mantle/design/technical-design.md#module-9-automation-and-workflows)
+
+## 1. 范围
+
+让机器人在用户不在时可靠地工作：触发器把事件与时间转为任务；持久工作流编排多步工作（含计时器与等待）；审批让高风险步骤在用户确认后继续。
+
+## 2. 数据模型
+
+| 迁移 | 表 | 关键列 |
+| --- | --- | --- |
+| 0030 | `approvals` | `id`、`owner_*`、`bot_id`、`run_id`、`action jsonb`（m08 `ActionRequest` 快照）、`summary`、`tainted_by`、`status`（`pending|approved|denied|expired|cancelled`）、`decided_by`、`decided_via`（`ui|reply|rule`）、`expires_at`、`remember jsonb`（“以后同类自动允许”生成的规则） |
+| 0031 | `triggers` | `id`、`owner_*`、`bot_id`、`name`、`kind`（`schedule|event|absence|webhook|manual`）、`spec jsonb`、`task_template jsonb`、`enabled`、`next_fire_at`、`last_fired_at`、`last_result`、`fire_count`、`version` |
+| 0031 | `trigger_fires` | `trigger_id`、`owner_id`、`fired_at`、`dedupe_key`（唯一）、`task_id`、`outcome` |
+| 0032 | `workflows`、`workflow_runs`、`workflow_steps` | 定义（`graph jsonb`、版本）；运行（状态、输入、当前节点集合、变量 `jsonb`）；步骤（节点 id、尝试、状态、输入、输出、开始结束、`wake_at`） |
+| 0033 | `leases` | 若 `runs` 上的租约列不足以支撑工作流步骤与设备作业，独立租约表（`resource`、`holder`、`epoch`、`expires_at`）；M5-02 决定 |
+
+## 3. 接口
+
+```python
+class TriggerEngine(Protocol):            # 持久消费者（m29 §4），单进程选主
+    async def on_event(self, event) -> None
+    async def tick(self, now) -> None     # 计时器轮调用：到期的 schedule 与 absence
+
+class WorkflowEngine(Protocol):
+    async def start(self, ctx, workflow_id, inputs) -> WorkflowRunId
+    async def signal(self, ctx, run_id, name, payload) -> None   # 审批结果、外部回调
+    async def cancel(self, ctx, run_id) -> None
+
+class Approvals(Protocol):
+    async def request(self, ctx, action: ActionRequest, summary) -> Approval
+    async def decide(self, ctx, approval_id, approve: bool, *, via, remember=False) -> None
+```
+
+HTTP：`/v1/triggers`（增删改、启停、`POST /{id}/fire` 手动触发、`GET /{id}/fires`）、`POST /v1/hooks/{trigger_id}/{secret}`（Webhook 入口，秘密 HMAC 比较）、`/v1/workflows`、`/v1/workflow-runs`、`/v1/approvals`（列表、`POST /{id}/approve|deny`）。
+
+## 4. 行为
+
+### 4.1 触发器
+
+- `schedule`：cron（5 字段）+ 时区；错过的触发（服务器停机）按 `catch_up: none|last|all`（默认 `last`）补发。
+- `event`：事件类型 + 条件表达式（受限表达式语言：比较、逻辑、`in`、字段访问；用 `cel-python`，不允许任意代码）；例如 `run.ended where status == "failed" and bot == $self`。
+- `absence`：在窗口内“某事未发生”（如每晚 23:00 前实验未产生结果记录）。
+- `webhook`：外部 POST；负载 `untrusted`；限速每触发器 60/分钟。
+- 去重：`dedupe_key = trigger_id + 计划时刻或事件 id`，唯一约束保证一次。
+- 触发 → 按 `task_template` 创建任务（m22），注入触发上下文；连续 5 次失败自动停用并通知。
+
+### 4.2 工作流
+
+- 节点：`task`（机器人任务）、`tool`（直接工具调用）、`wait`（计时或条件）、`approval`、`branch`（条件）、`parallel` / `join`、`loop`（带最大次数与停止条件）、`notify`。
+- 持久：每个步骤状态变化写表并发事件；引擎崩溃后从表恢复；计时器由作业队列 `run_after` 实现。
+- 步骤幂等：每个步骤带 `(workflow_run_id, node_id, attempt)` 键，下游动作使用该键作为幂等键。
+- 停止条件（夜间实验循环）：最大轮数、截止时间、预算（m27 限额）、指标阈值（读取记录字段）。
+- 导入转换器（M5-09）：从 n8n、GitHub Actions 风格 YAML 的子集转换为图；不支持的节点列出并拒绝整体导入。
+
+### 4.3 审批
+
+- 来源：权限引擎判定 `ask`（m08）或工作流 `approval` 节点。
+- 投递：收件箱 + 通知（m25 §25.3）；卡片显示动作、目标、费用估计、污染来源。
+- 自然语言回复（M5-05）：用户在聊天或外部渠道回复“可以”“不要”“只批准第一个”；分类器（档案 `classify`）映射到具体审批与决定，置信度 < 0.9 时追问确认；含糊回复不执行。
+- 过期：默认 24 小时（可配置），过期视为拒绝，运行 `waiting` 转为 `failed` 或按工作流分支。
+- “记住此选择”生成自定义权限规则（m08），需二次确认，且不能覆盖污染规则。
+
+## 5. 权限与安全
+
+- 触发器创建的任务以触发器属主身份运行，权限与手动任务相同。
+- Webhook 秘密只在创建时显示；URL 中的秘密不写日志（网关路由模板脱敏）。
+- 审批决定只能由属主做出（群组中他人的审批请求不可代批）。
+
+## 6. 性能
+
+触发 → 运行开始 p95 < 1 s；计时器精度 ±5 s；1 万个启用的触发器下 tick < 100 ms。
+
+## 7. 测试与验收
+
+- 模拟时钟：cron 与时区（含夏令时）、补发策略、缺席检测。
+- 去重：并发事件、引擎重启、分发器至少一次投递下只触发一次。
+- 工作流：崩溃恢复（在每个节点后终止进程）、并行与汇合、循环停止条件、幂等步骤。
+- 审批：自然语言标注集（≥ 150 条），含糊样本必须追问；过期；“记住”生成的规则只收紧不放宽污染约束。
+- 旅程 2（m30）：夜间实验循环。
+
+## 8. 工作项
+
+M5-01（审批部分）、M5-03、M5-04、M5-05、M5-09。
