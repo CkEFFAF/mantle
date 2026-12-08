@@ -1,0 +1,146 @@
+"""Audit persistence and metadata-only outbox contracts."""
+
+import re
+from collections.abc import Mapping, Set
+from dataclasses import dataclass
+from datetime import datetime
+from types import MappingProxyType
+from typing import Literal, Protocol
+from uuid import UUID
+
+from pydantic import JsonValue
+
+from mantle.core.tenancy import TenantContext
+
+from .protocol import Owner, TenantUnitOfWork
+
+type ActorKind = Literal["user", "bot", "device", "system", "plugin", "app"]
+type ActorVia = Literal["session", "pat", "device", "agent", "internal"]
+type EventTrust = Literal["trusted", "internal", "untrusted"]
+_CONSUMER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
+_SCOPE_SUFFIX = re.compile(
+    r"(?:/(?:(?:user|group|global|domain|project|task|agent|device|session):)?[a-z0-9-]{1,64})*"
+)
+_BIGINT_MAX = (1 << 63) - 1
+
+
+@dataclass(frozen=True, slots=True)
+class EventActor:
+    kind: ActorKind
+    id: UUID | None
+    via: ActorVia | None = None
+
+    def __post_init__(self) -> None:
+        if self.kind not in ("user", "bot", "device", "system", "plugin", "app"):
+            raise ValueError("Unknown event actor kind")
+        if self.id is None:
+            if self.kind != "system":
+                raise ValueError("An event actor id is required")
+        elif not isinstance(self.id, UUID):
+            raise TypeError("Event actor id must be a UUID")
+        if self.via not in (None, "session", "pat", "device", "agent", "internal"):
+            raise ValueError("Unknown event authentication channel")
+
+
+@dataclass(frozen=True, slots=True)
+class EventDraft:
+    owner: Owner
+    actor: EventActor
+    type: str
+    payload: Mapping[str, JsonValue]
+    scope_id: str | None = None
+    request_id: UUID | None = None
+    trust: EventTrust = "internal"
+
+    def __post_init__(self) -> None:
+        if self.scope_id is not None:
+            prefix = f"{self.owner.kind}:{self.owner.id}"
+            if (
+                not self.scope_id.startswith(prefix)
+                or _SCOPE_SUFFIX.fullmatch(self.scope_id, len(prefix)) is None
+            ):
+                raise ValueError("Event scope must be a valid path for the event owner")
+        if self.trust not in ("trusted", "internal", "untrusted"):
+            raise ValueError("Unknown event trust level")
+
+
+@dataclass(frozen=True, slots=True)
+class Event:
+    id: int
+    ts: datetime
+    owner: Owner
+    actor: EventActor
+    type: str
+    payload: Mapping[str, JsonValue]
+    scope_id: str | None
+    request_id: UUID | None
+    trust: EventTrust
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "payload", MappingProxyType(dict(self.payload)))
+
+
+@dataclass(frozen=True, slots=True)
+class OutboxEvent:
+    id: int
+    owner: Owner
+    scope_id: str | None
+    type: str
+
+
+class ForbiddenEventOwner(PermissionError):
+    """The tenant may not append events for the requested owner."""
+
+
+class EventLog(Protocol):
+    async def append(
+        self, ctx: TenantContext | None, event: EventDraft, *, uow: TenantUnitOfWork | None = None
+    ) -> Event: ...
+
+    async def list(
+        self,
+        ctx: TenantContext | None,
+        *,
+        scope_id: str | None = None,
+        types: Set[str] | None = None,
+        after: int | None = None,
+        limit: int = 50,
+        uow: TenantUnitOfWork | None = None,
+    ) -> list[Event]: ...
+
+
+class Outbox(Protocol):
+    async def cursor(self, consumer: str) -> int: ...
+
+    async def advance_cursor(self, consumer: str, event_id: int) -> int: ...
+
+    async def events_after(self, after: int, limit: int = 50) -> list[OutboxEvent]: ...
+
+
+def require_event_owner(ctx: TenantContext, owner: Owner) -> None:
+    if owner.kind == "user" and owner.id == ctx.user_id:
+        return
+    if owner.kind == "group" and owner.id in ctx.group_write_ids:
+        return
+    raise ForbiddenEventOwner("The tenant cannot write events for this owner")
+
+
+def validate_event_id(event_id: int) -> None:
+    if (
+        not isinstance(event_id, int)
+        or isinstance(event_id, bool)
+        or not 0 <= event_id <= _BIGINT_MAX
+    ):
+        raise ValueError("Event id must be a nonnegative bigint")
+
+
+def validate_page(after: int | None, limit: int) -> None:
+    if after is not None:
+        validate_event_id(after)
+    if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 200:
+        raise ValueError("Event page limit must be between 1 and 200")
+
+
+def validate_consumer(consumer: str) -> None:
+    if _CONSUMER.fullmatch(consumer) is None:
+        raise ValueError("Invalid outbox consumer name")

@@ -21,8 +21,11 @@ from conftest import (
 )
 
 import mantle.substrate.repository as repositories
+from mantle.core.clock import SystemClock
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.database import Database, WrongDatabaseRole, check_database
+from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.events_protocol import EventActor, EventDraft, ForbiddenEventOwner
 from mantle.substrate.fakes import InMemoryScopeRepository
 from mantle.substrate.protocol import MissingTenantContext, Owner, ScopeRepository
 from mantle.substrate.registry import TENANT_QUERIES, TENANT_QUERY_MARKER
@@ -37,6 +40,8 @@ BOB_VIEW = sorted([BOB_ROOT, GLOBAL_ROOT])
 TENANT_READS: dict[str, Callable[[ScopeRepository, TenantContext], Awaitable[list[str]]]] = {
     "PostgresScopeRepository.list_ids": lambda repository, context: repository.list_ids(context),
 }
+TENANT_EVENT_READS = {"PostgresEventLog.list"}
+TENANT_WRITES = {"PostgresEventLog.append"}
 
 
 @pytest.fixture
@@ -56,21 +61,25 @@ def scope_repository(request: pytest.FixtureRequest) -> ScopeRepository:
 
 
 def test_every_postgres_repository_method_is_registered_and_covered() -> None:
-    public_methods = {
-        f"{cls.__name__}.{name}"
+    scope_classes = {
+        cls
         for cls_name, cls in inspect.getmembers(repositories, inspect.isclass)
         if cls_name.startswith("Postgres") and cls.__module__ == repositories.__name__
+    }
+    public_methods = {
+        f"{cls.__name__}.{name}": method
+        for cls in scope_classes | {PostgresEventLog}
         for name, method in vars(cls).items()
         if not name.startswith("_") and inspect.iscoroutinefunction(method)
     }
-    unregistered = set()
-    for qualified in public_methods:
-        class_name, method_name = qualified.split(".")
-        method = vars(getattr(repositories, class_name))[method_name]
-        if not getattr(method, TENANT_QUERY_MARKER, False):
-            unregistered.add(qualified)
+    unregistered = {
+        qualified
+        for qualified, method in public_methods.items()
+        if not getattr(method, TENANT_QUERY_MARKER, False)
+    }
     assert not unregistered, f"Register these with @tenant_query: {sorted(unregistered)}"
-    assert set(TENANT_READS) == set(TENANT_QUERIES), "Add a cross-tenant case per query"
+    covered = set(TENANT_READS) | TENANT_EVENT_READS | TENANT_WRITES
+    assert covered == set(TENANT_QUERIES), "Add a cross-tenant case per query"
 
 
 @pytest.mark.parametrize("query_name", TENANT_READS)
@@ -78,6 +87,28 @@ async def test_registered_read_isolated(scope_repository: ScopeRepository, query
     query = TENANT_READS[query_name]
     assert await query(scope_repository, ALICE_CONTEXT) == ALICE_VIEW
     assert await query(scope_repository, BOB_CONTEXT) == BOB_VIEW
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("query_name", sorted(TENANT_EVENT_READS | TENANT_WRITES))
+async def test_registered_event_queries_are_tenant_scoped(
+    app_database: Database, query_name: str
+) -> None:
+    event_log = PostgresEventLog(app_database, SystemClock())
+    event = EventDraft(
+        owner=Owner.user(ALICE),
+        actor=EventActor("user", ALICE),
+        type="user.registered",
+        payload={},
+        scope_id=ALICE_ROOT,
+    )
+    if query_name == "PostgresEventLog.append":
+        with pytest.raises(ForbiddenEventOwner):
+            await event_log.append(BOB_CONTEXT, event)
+    else:
+        appended = await event_log.append(ALICE_CONTEXT, event)
+        assert await event_log.list(ALICE_CONTEXT, after=appended.id - 1) == [appended]
+        assert await event_log.list(BOB_CONTEXT, after=appended.id - 1) == []
 
 
 async def test_scope_list_bounds_and_context(scope_repository: ScopeRepository) -> None:
@@ -111,7 +142,12 @@ def test_catalog_forces_isolation_on_all_application_tables(
                       AND attname = 'owner_kind' AND NOT attisdropped),
               EXISTS (SELECT FROM pg_policy WHERE polrelid = relation.oid AND polname = 'tenant'),
               EXISTS (SELECT FROM pg_constraint WHERE conrelid = relation.oid
-                      AND conname = relation.relname || '_global_owner_check')
+                      AND (conname = relation.relname || '_global_owner_check'
+                        OR (coninhcount > 0 AND EXISTS (
+                              SELECT FROM pg_inherits AS ancestry
+                              JOIN pg_class AS parent ON parent.oid = ancestry.inhparent
+                              WHERE ancestry.inhrelid = relation.oid
+                                AND conname = parent.relname || '_global_owner_check'))))
             FROM pg_class AS relation JOIN pg_namespace AS schema ON schema.oid = relation.relnamespace
             WHERE schema.nspname = 'public' AND relation.relkind IN ('r', 'p')
               AND relation.relname <> 'alembic_version'

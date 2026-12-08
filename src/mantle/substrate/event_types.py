@@ -1,0 +1,175 @@
+"""The m26 audit event registry and its constrained JSON payloads."""
+
+from collections.abc import Mapping
+from ipaddress import ip_network
+from types import MappingProxyType
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    JsonValue,
+    StringConstraints,
+    ValidationError,
+)
+
+from mantle.core.redaction import is_sensitive_field
+
+
+class EventValidationError(ValueError):
+    """A safe explanation of why an event cannot be stored."""
+
+
+def _network_prefix(value: str) -> str:
+    network = ip_network(value, strict=True)
+    if (network.version, network.prefixlen) not in {(4, 24), (6, 48)}:
+        raise ValueError("Expected an IPv4 /24 or IPv6 /48 network")
+    return str(network)
+
+
+type _NetworkPrefix = Annotated[
+    str,
+    StringConstraints(max_length=42, pattern=r"^[0-9a-fA-F:.]+/(24|48)$"),
+    AfterValidator(_network_prefix),
+]
+type _Sha256Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+type _Result = Literal["succeeded", "failed", "denied", "allowed", "pending"]
+type _Operation = Literal[
+    "scopes.read",
+    "scopes.write",
+    "records.read",
+    "records.write",
+    "memory.recall",
+    "memory.write",
+    "events.read",
+    "tasks.read",
+    "tasks.write",
+    "messages.write",
+    "sessions.open",
+    "triggers.write",
+    "files.read",
+    "files.write",
+    "devices.read",
+    "jobs.submit",
+    "library.read",
+    "library.write",
+    "usage.read",
+    "import.run",
+]
+type _DenialReason = Literal[
+    "unauthenticated",
+    "forbidden",
+    "scope_forbidden",
+    "not_found",
+    "step_up_required",
+    "mfa_required",
+    "approval_required",
+    "rate_limited",
+    "locked",
+    "usage_limit_reached",
+]
+
+
+class _UserPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    user_id: UUID | None = None
+    result: _Result | None = None
+
+
+class _AccessPayload(_UserPayload):
+    client_ip_prefix: _NetworkPrefix | None = None
+    user_agent_digest: _Sha256Digest | None = None
+
+
+class _DeniedPayload(_AccessPayload):
+    operation: _Operation
+    reason: _DenialReason
+
+
+class _SessionPayload(_UserPayload):
+    session_id: UUID | None = None
+
+
+class _CredentialPayload(_UserPayload):
+    credential_id: UUID | None = None
+
+
+class _TokenPayload(_UserPayload):
+    token_id: UUID | None = None
+
+
+class _DevicePayload(_UserPayload):
+    device_id: UUID | None = None
+
+
+class _EnrollmentPayload(_DevicePayload):
+    token_id: UUID | None = None
+
+
+class _InvitationPayload(_DevicePayload):
+    invitation_id: UUID | None = None
+
+
+class _GrantPayload(_DevicePayload):
+    grant_id: UUID | None = None
+    grantee_id: UUID | None = None
+
+
+_EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
+    {
+        "user.registered": _UserPayload,
+        "user.verified": _UserPayload,
+        "user.approved": _UserPayload,
+        "user.suspended": _UserPayload,
+        "user.deleted": _UserPayload,
+        "login.succeeded": _AccessPayload,
+        "login.failed": _AccessPayload,
+        "account.locked": _AccessPayload,
+        "session.created": _SessionPayload,
+        "session.revoked": _SessionPayload,
+        "credential.added": _CredentialPayload,
+        "credential.removed": _CredentialPayload,
+        "password.changed": _UserPayload,
+        "password.reset": _UserPayload,
+        "email.changed": _UserPayload,
+        "token.created": _TokenPayload,
+        "token.revoked": _TokenPayload,
+        "device.enrollment_token.created": _EnrollmentPayload,
+        "device.enrolled": _DevicePayload,
+        "device.revoked": _DevicePayload,
+        "invitation.created": _InvitationPayload,
+        "invitation.redeemed": _InvitationPayload,
+        "invitation.confirmed": _InvitationPayload,
+        "grant.created": _GrantPayload,
+        "grant.changed": _GrantPayload,
+        "grant.revoked": _GrantPayload,
+        "access.denied": _DeniedPayload,
+    }
+)
+EVENT_SCHEMAS: Mapping[str, dict[str, JsonValue]] = MappingProxyType(
+    {name: model.model_json_schema() for name, model in _EVENT_MODELS.items()}
+)
+
+
+def validate_event_payload(
+    event_type: str, payload: Mapping[str, JsonValue]
+) -> dict[str, JsonValue]:
+    """Drop recognizable secret fields and return only schema-validated JSON metadata."""
+
+    model = _EVENT_MODELS.get(event_type)
+    if model is None:
+        raise EventValidationError("Unregistered audit event type")
+    sanitized: dict[str, JsonValue] = {}
+    for key, value in payload.items():
+        if not isinstance(key, str):
+            raise EventValidationError("Invalid audit event payload")
+        # A permitted credential identifier is an opaque UUID, not credential material.
+        if key in model.model_fields or not is_sensitive_field(key):
+            sanitized[key] = value
+    try:
+        return model.model_validate(sanitized).model_dump(mode="json", exclude_none=True)
+    except ValidationError:
+        raise EventValidationError("Invalid audit event payload") from None
