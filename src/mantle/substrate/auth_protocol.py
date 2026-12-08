@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from hashlib import sha256
 from ipaddress import IPv4Address, IPv6Address, ip_network
-from typing import Literal, Protocol
+from typing import Literal, Protocol, TypedDict
 from uuid import UUID
 
 from mantle.core.protocol import JsonObject
@@ -146,12 +146,14 @@ class LoginWindow:
 def login_audit(ip: ClientAddress | None, user_agent: str | None) -> JsonObject:
     metadata: JsonObject = {}
     if ip is not None:
-        metadata["client_ip_prefix"] = str(
-            ip_network((ip, 24 if ip.version == 4 else 48), strict=False)
-        )
+        metadata["client_ip_prefix"] = client_network(ip)
     if user_agent is not None:
         metadata["user_agent_digest"] = sha256(user_agent.encode()).hexdigest()
     return metadata
+
+
+def client_network(ip: ClientAddress) -> str:
+    return str(ip_network((ip, 24 if ip.version == 4 else 48), strict=False))
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,6 +173,43 @@ class SessionIdentity:
     session: SessionRecord
     is_admin: bool
     mfa_enabled: bool
+
+
+@dataclass(frozen=True, slots=True)
+class AccountProfile:
+    user_id: UUID
+    username: str
+    email: str
+    email_verified_at: datetime | None
+    is_admin: bool
+    mfa_enabled: bool
+    locale: str | None
+    time_zone: str | None
+
+
+class ProfileChanges(TypedDict, total=False):
+    locale: str | None
+    time_zone: str | None
+
+
+class UnknownTimeZone(ValueError):
+    """The requested time zone is absent from the database time zone catalog."""
+
+
+class AccountStore(Protocol):
+    async def profile(self, user_id: UUID) -> AccountProfile | None: ...
+
+    async def update_profile(
+        self, user_id: UUID, changes: ProfileChanges, now: datetime
+    ) -> AccountProfile | None: ...
+
+    async def list_sessions(self, user_id: UUID, now: datetime) -> list[SessionRecord]: ...
+
+    async def revoke_session(self, user_id: UUID, session_id: UUID, now: datetime) -> bool: ...
+
+    async def revoke_all_sessions(
+        self, user_id: UUID, now: datetime, *, keep: UUID | None = None
+    ) -> int: ...
 
 
 class LoginStore(Protocol):

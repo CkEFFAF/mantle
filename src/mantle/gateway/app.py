@@ -24,7 +24,7 @@ from mantle.core.settings import Settings
 from .middleware import RequestContextMiddleware, error_json
 from .protocol import Readiness
 from .readiness import DatabaseProvider, DependencyReadiness
-from .routes import login, registration, slider
+from .routes import account, login, registration, slider
 from .telemetry import JsonLogFormatter, Metrics, MetricsMiddleware, RequestLogFilter, serve_metrics
 
 _HTTP_CODES = {
@@ -180,6 +180,7 @@ def create_app(
             app, clock=clock, ids=next_id, mailer=mailer, public_url=config.public_url
         )
         login.install(app, clock=clock, ids=next_id, mailer=mailer, metrics=observed)
+        account.install(app)
     return app
 
 

@@ -9,7 +9,8 @@
   "service_p95_ms": {
     "auth.password.verify": 400,
     "auth.login": 400,
-    "auth.session.authenticate": 2
+    "auth.session.authenticate": 2,
+    "auth.account.profile": 50
   },
   "max_regression_percent": 10
 }

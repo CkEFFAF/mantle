@@ -21,6 +21,7 @@ from .auth_protocol import (
     SESSION_TOUCH_INTERVAL,
     SESSION_UPDATABLE,
     USER_UPDATABLE,
+    AccountProfile,
     ChallengeRecord,
     ClientAddress,
     CredentialKind,
@@ -30,10 +31,12 @@ from .auth_protocol import (
     LoginFailure,
     LoginWindow,
     OneTimePurpose,
+    ProfileChanges,
     RegistrationDraft,
     RegistrationForbidden,
     SessionIdentity,
     SessionRecord,
+    UnknownTimeZone,
     UserRecord,
     check_fields,
     login_audit,
@@ -78,6 +81,18 @@ _USER_BY_LOGIN = (
     "WHERE username = $1::text::public.citext OR email = $1::text::public.citext"
 )
 _LIST_USERS = f"SELECT {_USER_COLUMNS} FROM auth.users ORDER BY created_at, id LIMIT $1"
+_PROFILE_COLUMNS = (
+    "id AS user_id, username, email, email_verified_at, is_admin, mfa_enabled, locale, time_zone"
+)
+_PROFILE = f"SELECT {_PROFILE_COLUMNS} FROM auth.users WHERE id = $1 AND status = 'active'"
+_UPDATE_PROFILE = f"""
+    UPDATE auth.users SET
+      locale = CASE WHEN $2 THEN $3 ELSE locale END,
+      time_zone = CASE WHEN $4 THEN $5 ELSE time_zone END,
+      updated_at = $6
+    WHERE id = $1 AND status = 'active'
+    RETURNING {_PROFILE_COLUMNS}
+"""
 _INSERT_SESSION = (
     f"INSERT INTO auth.login_sessions ({_SESSION_COLUMNS}) "
     "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)"
@@ -713,3 +728,85 @@ class PostgresLoginStore:
                 now + SESSION_IDLE,
                 now - SESSION_TOUCH_INTERVAL,
             )
+
+
+class PostgresAccountStore:
+    def __init__(self, database: Database, events: PostgresEventLog) -> None:
+        self._database = database
+        self._auth = PostgresAuthStore(database)
+        self._events = events
+
+    async def profile(self, user_id: UUID) -> AccountProfile | None:
+        async with self._database.unscoped_transaction() as connection:
+            row = await connection.fetchrow(_PROFILE, user_id)
+        return AccountProfile(**dict(row)) if row is not None else None
+
+    async def update_profile(
+        self, user_id: UUID, changes: ProfileChanges, now: datetime
+    ) -> AccountProfile | None:
+        if not changes:
+            return await self.profile(user_id)
+        async with self._database.unscoped_transaction() as connection:
+            zone = changes.get("time_zone")
+            if zone is not None and not await connection.fetchval(
+                "SELECT EXISTS (SELECT FROM pg_catalog.pg_timezone_names WHERE name = $1)", zone
+            ):
+                raise UnknownTimeZone("Unknown time zone")
+            row = await connection.fetchrow(
+                _UPDATE_PROFILE,
+                user_id,
+                "locale" in changes,
+                changes.get("locale"),
+                "time_zone" in changes,
+                zone,
+                now,
+            )
+        return AccountProfile(**dict(row)) if row is not None else None
+
+    async def list_sessions(self, user_id: UUID, now: datetime) -> list[SessionRecord]:
+        return await self._auth.list_sessions(user_id, now)
+
+    async def revoke_session(self, user_id: UUID, session_id: UUID, now: datetime) -> bool:
+        async with self._database.unscoped_unit_of_work() as work:
+            connection = work.connection_for(self._database, None)
+            retired = await connection.fetchval(
+                """
+                UPDATE auth.login_sessions SET revoked_at = $3
+                WHERE user_id = $1 AND id = $2 AND revoked_at IS NULL
+                  AND idle_expires_at > $3 AND absolute_expires_at > $3
+                RETURNING id
+                """,
+                user_id,
+                session_id,
+                now,
+            )
+            if retired is None:
+                return False
+            await self._events._append_account_event(
+                work, user_id, "session.revoked", {"session_id": str(retired)}
+            )
+            return True
+
+    async def revoke_all_sessions(
+        self, user_id: UUID, now: datetime, *, keep: UUID | None = None
+    ) -> int:
+        async with self._database.unscoped_unit_of_work() as work:
+            connection = work.connection_for(self._database, None)
+            # Serialize with session issuance for this account.
+            await connection.fetchval("SELECT id FROM auth.users WHERE id = $1 FOR UPDATE", user_id)
+            rows = await connection.fetch(
+                """
+                UPDATE auth.login_sessions SET revoked_at = $2
+                WHERE user_id = $1 AND id IS DISTINCT FROM $3 AND revoked_at IS NULL
+                  AND idle_expires_at > $2 AND absolute_expires_at > $2
+                RETURNING id
+                """,
+                user_id,
+                now,
+                keep,
+            )
+            for row in rows:
+                await self._events._append_account_event(
+                    work, user_id, "session.revoked", {"session_id": str(row["id"])}
+                )
+            return len(rows)

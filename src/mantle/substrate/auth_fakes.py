@@ -1,5 +1,6 @@
 """In-memory authentication store with the same rules as the PostgreSQL implementation."""
 
+from collections.abc import Collection
 from dataclasses import replace
 from datetime import datetime, timedelta
 from hmac import compare_digest
@@ -17,6 +18,7 @@ from .auth_protocol import (
     SESSION_TOUCH_INTERVAL,
     SESSION_UPDATABLE,
     USER_UPDATABLE,
+    AccountProfile,
     ChallengeRecord,
     ClientAddress,
     CredentialKind,
@@ -26,10 +28,12 @@ from .auth_protocol import (
     LoginFailure,
     LoginWindow,
     OneTimePurpose,
+    ProfileChanges,
     RegistrationDraft,
     RegistrationForbidden,
     SessionIdentity,
     SessionRecord,
+    UnknownTimeZone,
     UserRecord,
     check_fields,
     login_audit,
@@ -41,6 +45,7 @@ from .protocol import InvalidUnitOfWork, UnitOfWork
 class InMemoryAuthStore:
     def __init__(self) -> None:
         self.users: dict[UUID, UserRecord] = {}
+        self.profile_settings: dict[UUID, ProfileChanges] = {}
         self.sessions: dict[UUID, SessionRecord] = {}
         self.credential_rows: dict[UUID, CredentialRecord] = {}
         self.one_time: dict[bytes, tuple[UUID, OneTimePurpose, datetime, datetime | None]] = {}
@@ -492,3 +497,71 @@ class InMemoryLoginStore:
             last_seen_at=now,
             idle_expires_at=min(session.absolute_expires_at, now + SESSION_IDLE),
         )
+
+
+class InMemoryAccountStore:
+    def __init__(
+        self,
+        auth: InMemoryAuthStore,
+        events: InMemoryEventLog,
+        *,
+        time_zones: Collection[str] = ("UTC",),
+    ) -> None:
+        self._auth = auth
+        self._events = events
+        self._time_zones = frozenset(time_zones)
+
+    async def profile(self, user_id: UUID) -> AccountProfile | None:
+        user = self._auth.users.get(user_id)
+        if user is None or user.status != "active":
+            return None
+        settings = self._auth.profile_settings.get(user_id, {})
+        return AccountProfile(
+            user.id,
+            user.username,
+            user.email,
+            user.email_verified_at,
+            user.is_admin,
+            user.mfa_enabled,
+            settings.get("locale"),
+            settings.get("time_zone"),
+        )
+
+    async def update_profile(
+        self, user_id: UUID, changes: ProfileChanges, now: datetime
+    ) -> AccountProfile | None:
+        zone = changes.get("time_zone")
+        if zone is not None and zone not in self._time_zones:
+            raise UnknownTimeZone("Unknown time zone")
+        if await self.profile(user_id) is None:
+            return None
+        self._auth.profile_settings.setdefault(user_id, {}).update(changes)
+        return await self.profile(user_id)
+
+    async def list_sessions(self, user_id: UUID, now: datetime) -> list[SessionRecord]:
+        return await self._auth.list_sessions(user_id, now)
+
+    async def revoke_session(self, user_id: UUID, session_id: UUID, now: datetime) -> bool:
+        async with self._events._unit_of_work(None) as work:
+            session = self._auth.sessions.get(session_id)
+            if session is None or session.user_id != user_id or not session.active_at(now):
+                return False
+            self._events._append_account_event(
+                work, user_id, "session.revoked", {"session_id": str(session.id)}
+            )
+            await self._auth.revoke_session(user_id, session_id, now)
+            return True
+
+    async def revoke_all_sessions(
+        self, user_id: UUID, now: datetime, *, keep: UUID | None = None
+    ) -> int:
+        async with self._events._unit_of_work(None) as work:
+            sessions = await self._auth.list_sessions(user_id, now)
+            revoked = [session for session in sessions if session.id != keep]
+            for session in revoked:
+                self._events._append_account_event(
+                    work, user_id, "session.revoked", {"session_id": str(session.id)}
+                )
+            for session in revoked:
+                await self._auth.revoke_session(user_id, session.id, now)
+            return len(revoked)

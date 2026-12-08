@@ -21,6 +21,8 @@ M1 全部交付：注册（三种模式、首位管理员、邀请码、邮件�
 
 **登录浏览器绑定（A-08）**：`auth.login_sessions.browser_binding_hash` 存 32 字节 SHA-256，可为空以兼容已有会话。按 `(user_id, browser_binding_hash)` 建部分索引。判断陌生浏览器时包括该用户已经撤销或过期的会话。
 
+**个人资料（A-09）**：`auth.users` 增加可空的 `locale`、`time_zone`。已有或新注册账户未设置时返回 `null`。仅修改 PATCH 中出现的字段，显式 `null` 清除设置。语言使用 BCP 47 形式的标签，时区由 PostgreSQL 时区目录校验。
+
 **A-14 `public.access_tokens`**（租户表，属主为用户。迁移编号按合并顺序分配）
 
 | 列 | 类型 | 说明 |
@@ -82,16 +84,16 @@ M1 全部交付：注册（三种模式、首位管理员、邀请码、邮件�
 | `POST /v1/auth/mfa` | `code` 或 `recovery_code` | 200 `{csrf_token}` + 新 Cookie | `unauthenticated`、`rate_limited` |
 | `POST /v1/auth/passkey/options`、`/v1/auth/passkey/login` | WebAuthn | 同登录 | `unauthenticated` |
 | `POST /v1/auth/step-up` | `password` 或 `code` | 204 | `unauthenticated`、`rate_limited` |
-| `POST /v1/auth/logout` | — | 204，清除 Cookie | — |
+| `POST /v1/auth/logout` | — | 204，撤销当前会话并清除 Cookie。没有有效会话时也清除 Cookie | `forbidden`（有效会话缺少或提供了无效 CSRF） |
 | `GET /v1/auth/session` | — | 200 `{user_id, mfa_pending, csrf_token}`（页面刷新后取回 CSRF 令牌；每次调用轮换并使旧 CSRF 令牌失效） | `unauthenticated` |
 | `POST /v1/auth/password-reset` | `email` | 202（无论是否存在） | `rate_limited` |
 | `POST /v1/auth/password-reset/confirm` | `token`、`password`、`code?` | 204 | `not_found`、`validation_failed`、`mfa_required` |
-| `GET /v1/me`、`PATCH /v1/me` | `locale`、`time_zone` | `Me` | |
+| `GET /v1/me`、`PATCH /v1/me` | PATCH `{locale?, time_zone?}` | `{user_id, username, email, email_verified_at, is_admin, mfa_enabled, locale, time_zone}` | `unauthenticated`、`forbidden`、`validation_failed` |
 | `POST /v1/me/password` ↑ | `current`、`new` | 204 | `unauthenticated`、`validation_failed` |
 | `POST /v1/me/email` ↑ | `email` | 202（发验证） | `already_exists` |
-| `GET /v1/me/sessions` | — | 会话列表（当前标记 `current`） | |
+| `GET /v1/me/sessions` | — | 当前账户的有效会话，按最近活动排序，当前标记 `current` | `unauthenticated` |
 | `DELETE /v1/me/sessions/{id}` | — | 204 | `not_found` |
-| `DELETE /v1/me/sessions` | `keep_current?` | 204 | |
+| `DELETE /v1/me/sessions` | 查询参数 `keep_current`，默认 `false` | 204 | `unauthenticated`、`forbidden` |
 | `POST /v1/me/totp` ↑ | — | `{secret, otpauth_uri}` | |
 | `POST /v1/me/totp/confirm` ↑ | `code` | `{recovery_codes: [10]}` | `validation_failed` |
 | `DELETE /v1/me/totp` ↑ | — | 204 | |
@@ -176,6 +178,7 @@ Cookie：`__Host-mantle_session`（`HttpOnly; Secure; SameSite=Lax; Path=/`）�
 - 改口令、重置口令、停用账户：撤销该用户全部会话（改口令时保留当前会话）。
 - `authenticate_session` 拒绝已撤销、过期或账户非 `active` 的会话。待二次验证会话只能读取自己的会话状态、调用 MFA 验证或登出。强制二次验证而用户未配置时，另外允许读取 `/v1/me` 与访问二次验证配置入口。
 - Cookie 会话写请求使用 `X-CSRF-Token`，缺失或不匹配返回 `403 forbidden`。`GET /v1/auth/session` 只返回当前会话的状态及新 CSRF 令牌，轮换 SQL 同时校验会话有效期和账户状态。
+- 会话列表包含标识、创建与最后活动时间、闲置与绝对到期、二次验证状态、浏览器用户代理和 IPv4 /24 或 IPv6 /48 前缀。撤销只作用于当前账户的有效会话。其他用户、过期或已撤销的会话统一返回 `not_found`。撤销与审计同事务提交，撤销当前会话时清除会话 Cookie。
 
 ### 4.6 TOTP、恢复码、通行密钥
 
