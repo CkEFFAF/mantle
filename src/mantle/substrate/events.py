@@ -1,12 +1,12 @@
 """PostgreSQL tenant event log and internal outbox cursor repository."""
 
-from collections.abc import AsyncIterator, Set
+from collections.abc import AsyncIterator, Mapping, Set
 from contextlib import asynccontextmanager
 from datetime import UTC
-from typing import Literal
 from uuid import UUID
 
 import asyncpg
+from pydantic import JsonValue
 
 from mantle.core.protocol import Clock
 from mantle.core.tenancy import TenantContext
@@ -14,6 +14,7 @@ from mantle.core.tenancy import TenantContext
 from .database import Connection, Database, DatabaseUnitOfWork
 from .event_types import validate_event_payload
 from .events_protocol import (
+    AccountEventType,
     Event,
     EventActor,
     EventDraft,
@@ -73,11 +74,12 @@ class PostgresEventLog:
         self,
         work: DatabaseUnitOfWork,
         user_id: UUID,
-        event_type: Literal["user.registered", "user.verified"],
+        event_type: AccountEventType,
+        metadata: Mapping[str, JsonValue] | None = None,
     ) -> Event:
         """Write an identity audit event for a row just changed by the auth store."""
         connection = work.connection_for(self._database, None)
-        event = account_event(user_id, event_type)
+        event = account_event(user_id, event_type, metadata)
         # This temporary identity is confined to one audit append on the same connection.
         async with connection.transaction():
             bound = await connection.fetchval(

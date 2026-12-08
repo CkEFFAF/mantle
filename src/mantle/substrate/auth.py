@@ -4,6 +4,7 @@ This is the only module that may reference the ``auth`` schema in SQL.
 """
 
 from datetime import datetime, timedelta
+from hmac import compare_digest
 from typing import Any
 from uuid import UUID
 
@@ -12,20 +13,32 @@ import asyncpg
 from .admin import PostgresInstanceAdmin
 from .auth_protocol import (
     CREDENTIAL_UPDATABLE,
+    LOGIN_IP_LIMIT,
+    LOGIN_LOCK_AFTER,
+    LOGIN_SLIDER_AFTER,
+    LOGIN_WINDOW,
+    SESSION_IDLE,
+    SESSION_TOUCH_INTERVAL,
     SESSION_UPDATABLE,
     USER_UPDATABLE,
     ChallengeRecord,
+    ClientAddress,
     CredentialKind,
     CredentialRecord,
     DuplicateUser,
+    LoginCommit,
+    LoginFailure,
+    LoginWindow,
     OneTimePurpose,
     RegistrationDraft,
     RegistrationForbidden,
+    SessionIdentity,
     SessionRecord,
     UserRecord,
     check_fields,
+    login_audit,
 )
-from .database import Database, DatabaseUnitOfWork
+from .database import Connection, Database, DatabaseUnitOfWork
 from .events import PostgresEventLog
 from .protocol import InvalidUnitOfWork, UnitOfWork
 
@@ -35,7 +48,8 @@ _USER_COLUMNS = (
 )
 _SESSION_COLUMNS = (
     "id, user_id, token_hash, csrf_hash, created_at, last_seen_at, idle_expires_at, "
-    "absolute_expires_at, step_up_at, mfa_pending, revoked_at, user_agent, client_ip"
+    "absolute_expires_at, step_up_at, mfa_pending, revoked_at, user_agent, client_ip, "
+    "browser_binding_hash"
 )
 _CREDENTIAL_COLUMNS = (
     "id, user_id, kind, created_at, label, secret, key_version, public_data, confirmed_at, "
@@ -58,6 +72,7 @@ _INSERT_USER = (
     "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"
 )
 _USER_BY_ID = f"SELECT {_USER_COLUMNS} FROM auth.users WHERE id = $1"
+_LOCK_USER = f"SELECT {_USER_COLUMNS} FROM auth.users WHERE id = $1 FOR UPDATE"
 _USER_BY_LOGIN = (
     f"SELECT {_USER_COLUMNS} FROM auth.users "
     "WHERE username = $1::text::public.citext OR email = $1::text::public.citext"
@@ -65,7 +80,7 @@ _USER_BY_LOGIN = (
 _LIST_USERS = f"SELECT {_USER_COLUMNS} FROM auth.users ORDER BY created_at, id LIMIT $1"
 _INSERT_SESSION = (
     f"INSERT INTO auth.login_sessions ({_SESSION_COLUMNS}) "
-    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)"
+    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)"
 )
 _SESSION_BY_HASH = f"SELECT {_SESSION_COLUMNS} FROM auth.login_sessions WHERE token_hash = $1"
 _LIST_SESSIONS = (
@@ -182,8 +197,10 @@ class PostgresAuthStore:
         return [_user(row) for row in rows]
 
     # Sessions
-    async def create_session(self, session: SessionRecord) -> None:
-        async with self._database.unscoped_transaction() as connection:
+    async def create_session(
+        self, session: SessionRecord, *, work: UnitOfWork | None = None
+    ) -> None:
+        async with self._database.unscoped_transaction(work) as connection:
             await connection.execute(
                 _INSERT_SESSION,
                 session.id,
@@ -199,6 +216,7 @@ class PostgresAuthStore:
                 session.revoked_at,
                 session.user_agent,
                 session.client_ip,
+                session.browser_binding_hash,
             )
 
     async def session_by_token_hash(self, token_hash: bytes) -> SessionRecord | None:
@@ -392,8 +410,8 @@ class PostgresAuthStore:
             )
 
     # Throttling
-    async def hit(self, key: str, window_start: datetime) -> int:
-        async with self._database.unscoped_transaction() as connection:
+    async def hit(self, key: str, window_start: datetime, *, work: UnitOfWork | None = None) -> int:
+        async with self._database.unscoped_transaction(work) as connection:
             hits = await connection.fetchval(
                 "INSERT INTO auth.rate_buckets (key, window_start, hits) VALUES ($1, $2, 1) "
                 "ON CONFLICT (key, window_start) DO UPDATE SET hits = auth.rate_buckets.hits + 1 "
@@ -490,3 +508,208 @@ class PostgresRegistrationStore:
             )
             await self._events._append_account_event(work, user_id, "user.verified")
             return True
+
+
+class PostgresLoginStore:
+    def __init__(self, database: Database, events: PostgresEventLog) -> None:
+        self._database = database
+        self._auth = PostgresAuthStore(database)
+        self._events = events
+
+    async def user_by_login(self, login: str) -> UserRecord | None:
+        return await self._auth.user_by_login(login)
+
+    async def login_failures(self, window: LoginWindow) -> tuple[int, int]:
+        async with self._database.unscoped_transaction() as connection:
+            counts = await self._counts(
+                connection, window.started_at, window.ip_key, window.identifier_key
+            )
+        return counts.get(window.ip_key, 0), counts.get(window.identifier_key, 0)
+
+    @staticmethod
+    async def _counts(connection: Connection, start: datetime, *keys: str) -> dict[str, int]:
+        rows = await connection.fetch(
+            "SELECT key, hits FROM auth.rate_buckets WHERE window_start = $1 AND key = ANY($2::text[])",
+            start,
+            list(keys),
+        )
+        return {row["key"]: row["hits"] for row in rows}
+
+    @staticmethod
+    async def _current_account(connection: Connection, expected: UserRecord) -> UserRecord | None:
+        row = await connection.fetchrow(_LOCK_USER, expected.id)
+        if row is None:
+            return None
+        current = _user(row)
+        if not compare_digest(current.password_hash.encode(), expected.password_hash.encode()):
+            return None
+        return current
+
+    async def fail_login(
+        self,
+        window: LoginWindow,
+        user: UserRecord | None,
+        now: datetime,
+        *,
+        ip: ClientAddress,
+        user_agent: str | None,
+    ) -> LoginFailure:
+        async with self._database.unscoped_unit_of_work() as work:
+            connection = work.connection_for(self._database, None)
+            account = await self._current_account(connection, user) if user is not None else None
+            ip_count = await self._auth.hit(window.ip_key, window.started_at, work=work)
+            await self._auth.hit(window.identifier_key, window.started_at, work=work)
+            if account is None or account.status == "deleted":
+                return LoginFailure(ip_count)
+
+            metadata = login_audit(ip, user_agent)
+            await self._events._append_account_event(work, account.id, "login.failed", metadata)
+            if account.status != "active":
+                return LoginFailure(ip_count)
+
+            count = await self._auth.hit(
+                window.account_key(account.id), window.started_at, work=work
+            )
+            already_locked = account.locked_until is not None and account.locked_until > now
+            newly_locked = count >= LOGIN_LOCK_AFTER and not already_locked
+            until = now + LOGIN_WINDOW if newly_locked else account.locked_until
+            await connection.execute(
+                "UPDATE auth.users SET failed_logins = $2, locked_until = $3, updated_at = $4 "
+                "WHERE id = $1",
+                account.id,
+                count,
+                until,
+                now,
+            )
+            if newly_locked:
+                await self._events._append_account_event(
+                    work, account.id, "account.locked", metadata
+                )
+            return LoginFailure(ip_count, newly_locked)
+
+    async def finish_login(
+        self,
+        window: LoginWindow,
+        user: UserRecord,
+        session: SessionRecord,
+        *,
+        challenge_passed: bool,
+        replacement_hash: str | None,
+        previous_token_hash: bytes | None,
+    ) -> LoginCommit:
+        now = session.created_at
+        async with self._database.unscoped_unit_of_work() as work:
+            connection = work.connection_for(self._database, None)
+            account = await self._current_account(connection, user)
+            if (
+                account is None
+                or account.status != "active"
+                or account.mfa_enabled != user.mfa_enabled
+                or session.user_id != account.id
+            ):
+                return LoginCommit("stale")
+            if account.locked_until is not None and account.locked_until > now:
+                return LoginCommit("locked")
+            account_key = window.account_key(account.id)
+            counts = await self._counts(
+                connection, window.started_at, window.ip_key, window.identifier_key, account_key
+            )
+            if counts.get(window.ip_key, 0) >= LOGIN_IP_LIMIT:
+                return LoginCommit("rate_limited")
+            if (
+                not challenge_passed
+                and max(counts.get(account_key, 0), counts.get(window.identifier_key, 0))
+                >= LOGIN_SLIDER_AFTER
+            ):
+                return LoginCommit("slider_required")
+
+            known_browser = await connection.fetchval(
+                "SELECT EXISTS (SELECT FROM auth.login_sessions "
+                "WHERE user_id = $1 AND browser_binding_hash = $2)",
+                account.id,
+                session.browser_binding_hash,
+            )
+            await connection.execute(
+                "UPDATE auth.users SET password_hash = coalesce($2, password_hash), "
+                "failed_logins = 0, locked_until = NULL, updated_at = $3 WHERE id = $1",
+                account.id,
+                replacement_hash,
+                now,
+            )
+            await connection.execute(
+                "DELETE FROM auth.rate_buckets WHERE window_start = $1 AND key IN ($2, $3)",
+                window.started_at,
+                window.identifier_key,
+                account_key,
+            )
+            if previous_token_hash is not None:
+                retired = await connection.fetchval(
+                    "UPDATE auth.login_sessions SET revoked_at = $3 "
+                    "WHERE user_id = $1 AND token_hash = $2 AND revoked_at IS NULL RETURNING id",
+                    account.id,
+                    previous_token_hash,
+                    now,
+                )
+                if retired is not None:
+                    await self._events._append_account_event(
+                        work, account.id, "session.revoked", {"session_id": str(retired)}
+                    )
+            await self._auth.create_session(session, work=work)
+            metadata = login_audit(session.client_ip, session.user_agent)
+            metadata["new_browser"] = not known_browser
+            await self._events._append_account_event(work, account.id, "login.succeeded", metadata)
+            await self._events._append_account_event(
+                work, account.id, "session.created", {"session_id": str(session.id)}
+            )
+            return LoginCommit("created", new_browser=not known_browser)
+
+    async def active_session(self, token_hash: bytes, now: datetime) -> SessionIdentity | None:
+        async with self._database.unscoped_transaction() as connection:
+            row = await connection.fetchrow(
+                """
+                SELECT s.*, u.is_admin, u.mfa_enabled
+                FROM auth.login_sessions AS s JOIN auth.users AS u ON u.id = s.user_id
+                WHERE s.token_hash = $1 AND s.revoked_at IS NULL
+                  AND s.idle_expires_at > $2 AND s.absolute_expires_at > $2 AND u.status = 'active'
+                """,
+                token_hash,
+                now,
+            )
+        if row is None:
+            return None
+        fields = dict(row)
+        is_admin = fields.pop("is_admin")
+        mfa_enabled = fields.pop("mfa_enabled")
+        return SessionIdentity(SessionRecord(**fields), is_admin, mfa_enabled)
+
+    async def rotate_csrf(self, session_id: UUID, csrf_hash: bytes, now: datetime) -> bool:
+        async with self._database.unscoped_transaction() as connection:
+            status = await connection.execute(
+                """
+                UPDATE auth.login_sessions AS s SET csrf_hash = $2 FROM auth.users AS u
+                WHERE s.id = $1 AND s.revoked_at IS NULL
+                  AND s.idle_expires_at > $3 AND s.absolute_expires_at > $3
+                  AND u.id = s.user_id AND u.status = 'active'
+                """,
+                session_id,
+                csrf_hash,
+                now,
+            )
+        return _count(status) == 1
+
+    async def touch_session(self, session_id: UUID, now: datetime) -> None:
+        async with self._database.unscoped_transaction() as connection:
+            await connection.execute(
+                """
+                UPDATE auth.login_sessions AS s SET last_seen_at = $2,
+                  idle_expires_at = least(absolute_expires_at, $3)
+                FROM auth.users AS u
+                WHERE s.id = $1 AND s.revoked_at IS NULL AND NOT s.mfa_pending
+                  AND s.idle_expires_at > $2 AND s.absolute_expires_at > $2 AND s.last_seen_at < $4
+                  AND u.id = s.user_id AND u.status = 'active'
+                """,
+                session_id,
+                now,
+                now + SESSION_IDLE,
+                now - SESSION_TOUCH_INTERVAL,
+            )

@@ -7,7 +7,9 @@
     "events.append": 5
   },
   "service_p95_ms": {
-    "auth.password.verify": 400
+    "auth.password.verify": 400,
+    "auth.login": 400,
+    "auth.session.authenticate": 2
   },
   "max_regression_percent": 10
 }

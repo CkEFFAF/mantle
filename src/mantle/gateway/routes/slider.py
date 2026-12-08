@@ -5,15 +5,18 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from mantle.auth.slider import (
     BROWSER_COOKIE,
     BROWSER_MAX_AGE,
     EmailChallenge,
+    EmailProof,
     SliderChallenge,
     SliderCodeMailer,
     SliderService,
+    TracePoint,
+    VisualProof,
     browser_binding,
     new_browser_cookie,
 )
@@ -25,6 +28,51 @@ from mantle.substrate.auth import PostgresAuthStore
 from ..readiness import DatabaseProvider
 
 router = APIRouter(prefix="/v1/auth", tags=["auth"])
+
+
+class PointerSample(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    x: float
+    t_ms: float
+
+
+class VisualAttempt(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    challenge_id: UUID
+    x: float
+    trace: list[PointerSample] = Field(max_length=2048)
+
+    def to_proof(self) -> VisualProof:
+        return VisualProof(
+            self.challenge_id,
+            self.x,
+            tuple(TracePoint(point.x, point.t_ms) for point in self.trace),
+        )
+
+
+class EmailAttempt(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    challenge_id: UUID
+    code: SecretStr = Field(max_length=64)
+    proof: SecretStr = Field(max_length=256)
+
+    def to_proof(self) -> EmailProof:
+        return EmailProof(self.challenge_id, self.code, self.proof)
+
+
+def set_browser_cookie(response: Response, cookie: str) -> None:
+    response.set_cookie(
+        BROWSER_COOKIE,
+        cookie,
+        max_age=BROWSER_MAX_AGE,
+        path="/",
+        secure=True,
+        httponly=True,
+        samesite="lax",
+    )
 
 
 class EmailFallbackRequest(BaseModel):
@@ -57,15 +105,7 @@ async def issue_slider(
         cookie = new_browser_cookie()
         binding = browser_binding(cookie)
         assert binding is not None
-        response.set_cookie(
-            BROWSER_COOKIE,
-            cookie,
-            max_age=BROWSER_MAX_AGE,
-            path="/",
-            secure=True,
-            httponly=True,
-            samesite="lax",
-        )
+        set_browser_cookie(response, cookie)
     response.headers["Cache-Control"] = "no-store"
     return await service.issue(binding, request.state.client_ip)
 

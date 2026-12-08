@@ -9,14 +9,12 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr
 from mantle.auth.mail import Mailer
 from mantle.auth.passwords import PasswordHasher
 from mantle.auth.registration import (
-    EmailProof,
     RegistrationConfig,
     RegistrationInput,
     RegistrationResult,
     RegistrationService,
-    VisualProof,
 )
-from mantle.auth.slider import BROWSER_COOKIE, SliderService, TracePoint, browser_binding
+from mantle.auth.slider import BROWSER_COOKIE, SliderService, browser_binding
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.secrets import MantleSecrets
@@ -28,34 +26,12 @@ from mantle.substrate.protocol import UnitOfWork
 
 from ..idempotency import IdempotentRequest, WriteResponse
 from ..readiness import DatabaseProvider
+from .slider import EmailAttempt, VisualAttempt
 
 router = APIRouter(prefix="/v1/auth", tags=["auth"])
 _PUBLIC = {"x-mantle-public": True}
 _STORAGE_UNAVAILABLE = {"model": ErrorEnvelope, "description": "Registration storage unavailable"}
 _INVALID_INPUT = {"model": ErrorEnvelope, "description": "Invalid request"}
-
-
-class PointerSample(BaseModel):
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-
-    x: float
-    t_ms: float
-
-
-class VisualAttempt(BaseModel):
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-
-    challenge_id: UUID
-    x: float
-    trace: list[PointerSample] = Field(max_length=2048)
-
-
-class EmailAttempt(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    challenge_id: UUID
-    code: SecretStr = Field(max_length=64)
-    proof: SecretStr = Field(max_length=256)
 
 
 class RegisterRequest(BaseModel):
@@ -68,15 +44,7 @@ class RegisterRequest(BaseModel):
     slider: VisualAttempt | EmailAttempt | None = None
 
     def to_input(self) -> RegistrationInput:
-        proof: VisualProof | EmailProof | None = None
-        if isinstance(self.slider, VisualAttempt):
-            proof = VisualProof(
-                self.slider.challenge_id,
-                self.slider.x,
-                tuple(TracePoint(point.x, point.t_ms) for point in self.slider.trace),
-            )
-        elif isinstance(self.slider, EmailAttempt):
-            proof = EmailProof(self.slider.challenge_id, self.slider.code, self.slider.proof)
+        proof = self.slider.to_proof() if self.slider is not None else None
         return RegistrationInput(self.username, self.email, self.password, self.invite_code, proof)
 
 

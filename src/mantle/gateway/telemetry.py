@@ -85,16 +85,11 @@ class Metrics:
         )
         for state in ("idle", "in_use"):
             self.pool.labels(state).set(0)
-
-    def observe_pool(self, databases: DatabaseProvider) -> None:
-        """Read pool sizes when metrics are scraped, so idle periods are reported correctly."""
-
-        def in_use() -> float:
-            size, idle = databases.pool_sizes()
-            return size - idle
-
-        self.pool.labels("idle").set_function(lambda: databases.pool_sizes()[1])
-        self.pool.labels("in_use").set_function(in_use)
+        self.password_queue = Gauge(
+            "mantle_auth_hash_queue",
+            "Requests waiting for password hashing",
+            registry=self.registry,
+        )
         self.logins = Counter(
             "mantle_auth_logins_total",
             "Login attempts by outcome",
@@ -106,6 +101,16 @@ class Metrics:
         self.lockouts = Counter(
             "mantle_auth_lockouts_total", "Account lockouts", registry=self.registry
         )
+
+    def observe_pool(self, databases: DatabaseProvider) -> None:
+        """Read pool sizes when metrics are scraped, so idle periods are reported correctly."""
+
+        def in_use() -> float:
+            size, idle = databases.pool_sizes()
+            return size - idle
+
+        self.pool.labels("idle").set_function(lambda: databases.pool_sizes()[1])
+        self.pool.labels("in_use").set_function(in_use)
 
 
 class MetricsMiddleware:

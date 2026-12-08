@@ -19,7 +19,9 @@ M1 全部交付：注册（三种模式、首位管理员、邀请码、邮件�
 
 ### 2.2 新增
 
-**0007 `public.access_tokens`**（租户表，属主为用户）
+**登录浏览器绑定（A-08）**：`auth.login_sessions.browser_binding_hash` 存 32 字节 SHA-256，可为空以兼容已有会话。按 `(user_id, browser_binding_hash)` 建部分索引。判断陌生浏览器时包括该用户已经撤销或过期的会话。
+
+**A-14 `public.access_tokens`**（租户表，属主为用户。迁移编号按合并顺序分配）
 
 | 列 | 类型 | 说明 |
 | --- | --- | --- |
@@ -34,7 +36,7 @@ M1 全部交付：注册（三种模式、首位管理员、邀请码、邮件�
 | `revoked_at`, `last_used_at` | timestamptz | `last_used_at` 批量异步更新（精度 1 分钟） |
 | `created_by_session` | uuid | 创建时的会话 |
 
-**0007 `public.token_grants`**（租户表）：`id`、`owner_*`、`token_id`（复合外键到 `access_tokens(id, owner_kind, owner_id)`，级联删除）、`scope_pattern`（作用域路径，可带结尾 `/**`）、`ops text[]`（见 m06 操作清单）、`confirm`（`never|first|always`）。
+**A-14 `public.token_grants`**（租户表）：`id`、`owner_*`、`token_id`（复合外键到 `access_tokens(id, owner_kind, owner_id)`，级联删除）、`scope_pattern`（作用域路径，可带结尾 `/**`）、`ops text[]`（见 m06 操作清单）、`confirm`（`never|first|always`）。
 
 令牌查找发生在认证之前，没有租户上下文：新增 `admin` 风格的 `SECURITY DEFINER` 函数 `public.mantle_resolve_token(p_prefix text)`，返回 `id, owner_id, secret_hash, key_id, expires_at, revoked_at, kind`，只授权给 `mantle_app`；授予列表在认证成功后用租户事务读取。
 
@@ -76,7 +78,7 @@ M1 全部交付：注册（三种模式、首位管理员、邀请码、邮件�
 | `POST /v1/auth/slider/{id}/email-fallback` | `email`、已有的浏览器绑定 Cookie | 202 `{id, proof, expires_at}`（`id` 是新的邮件挑战） | `slider_failed`、`validation_failed`、`rate_limited`、`service_unavailable` |
 | `POST /v1/auth/register`（幂等） | `username`、`email`、`password`、`invite_code?`、`slider: {challenge_id, x, trace}` 或 `{challenge_id, code, proof}` | 201 `{user_id, status}` | `validation_failed`（字段级）、`slider_required`、`slider_failed`、`forbidden`（注册关闭或邀请码无效）、`already_exists`（409，用户名或邮箱已用，`details.field`） |
 | `POST /v1/auth/verify-email` | `token` | 204 | `not_found`（无效或过期，统一） |
-| `POST /v1/auth/login` | `login`、`password`、`slider?` | 200 `{mfa_required, csrf_token}` + Cookie | `unauthenticated`（统一）、`slider_required`、`slider_failed`、`locked`、`rate_limited` |
+| `POST /v1/auth/login` | `login`、`password`、`slider?` | 200 `{mfa_required, csrf_token}` + Cookie | `unauthenticated`（统一）、`forbidden`（正确口令且账户未激活）、`slider_required`、`slider_failed`、`locked`、`rate_limited` |
 | `POST /v1/auth/mfa` | `code` 或 `recovery_code` | 200 `{csrf_token}` + 新 Cookie | `unauthenticated`、`rate_limited` |
 | `POST /v1/auth/passkey/options`、`/v1/auth/passkey/login` | WebAuthn | 同登录 | `unauthenticated` |
 | `POST /v1/auth/step-up` | `password` 或 `code` | 204 | `unauthenticated`、`rate_limited` |
@@ -148,13 +150,14 @@ Cookie：`__Host-mantle_session`（`HttpOnly; Secure; SameSite=Lax; Path=/`）�
 
 ### 4.3 登录、限速、锁定
 
-- 计数键：`login:user:<id>`、`login:ip:<ip 前缀>`（IPv4 /32，IPv6 /64），窗口 15 分钟。
-- 账户：失败 3 次后要求滑块；失败 10 次锁定 15 分钟并发邮件；成功后清零。
+- PostgreSQL 以 UTC 固定 15 分钟窗口记录失败数，分别按账户 ID、登录标识和可信来源前缀计数。登录标识与来源键用 HMAC。IPv4 按 /32，IPv6 按 /64。进程内每个来源最多突发 50 次，每秒补充 5 次。没有可信来源的请求返回 503。
+- 同一登录标识失败 3 次后要求滑块，存在与不存在的账号适用相同规则。切换用户名或邮箱时，如果账户已有 3 次失败，只在口令正确时提示补做滑块。使用邮件挑战时，登录标识填写发放验证码所用的邮箱。
+- 账户在窗口内失败 10 次锁定 15 分钟。锁定期间的失败不延长原锁。锁定通知在事务提交后发送一次。登录成功清零账户及此次登录标识的失败计数，保留来源计数。
 - IP：15 分钟内失败 50 次 → `rate_limited`（`Retry-After`）。
 - 错误统一为 `unauthenticated`，不区分用户不存在、口令错误、账户未激活；`locked` 只在口令正确时返回（防止通过锁定状态枚举）。
 - 状态非 `active` 的账户口令正确时返回 `forbidden` 与 `details.status`（`pending_verification` 等），以便界面引导。
 - 用户开启了二次验证：创建 `mfa_pending` 会话（5 分钟），只能调用 `/v1/auth/mfa` 与登出。
-- 新浏览器（浏览器绑定 Cookie 未见过该用户）登录成功：发新登录提醒邮件并写事件。
+- 新浏览器（浏览器绑定 Cookie 未见过该用户）登录成功：发新登录提醒邮件并写事件。会话写入、旧会话撤销、口令重哈希与成功审计在同一事务提交。未知账号只写限速计数。
 
 ### 4.4 滑块
 
@@ -171,7 +174,8 @@ Cookie：`__Host-mantle_session`（`HttpOnly; Secure; SameSite=Lax; Path=/`）�
 - 闲置 14 天、绝对 30 天；每次认证若距上次更新超过 1 分钟则更新 `last_seen_at` 与 `idle_expires_at`（异步，不阻塞请求）。
 - 登录、完成二次验证、提权时轮换：新建会话、撤销旧会话。
 - 改口令、重置口令、停用账户：撤销该用户全部会话（改口令时保留当前会话）。
-- `authenticate_session` 拒绝：已撤销、过期、`mfa_pending`（除 mfa 端点）、用户非 `active`；强制二次验证而用户未配置时只允许 `/v1/me`、`/v1/me/totp*`、`/v1/me/passkeys*`、登出。
+- `authenticate_session` 拒绝已撤销、过期或账户非 `active` 的会话。待二次验证会话只能读取自己的会话状态、调用 MFA 验证或登出。强制二次验证而用户未配置时，另外允许读取 `/v1/me` 与访问二次验证配置入口。
+- Cookie 会话写请求使用 `X-CSRF-Token`，缺失或不匹配返回 `403 forbidden`。`GET /v1/auth/session` 只返回当前会话的状态及新 CSRF 令牌，轮换 SQL 同时校验会话有效期和账户状态。
 
 ### 4.6 TOTP、恢复码、通行密钥
 

@@ -16,6 +16,8 @@ from statistics import mean, pstdev
 from typing import Protocol
 from uuid import UUID
 
+from pydantic import SecretStr
+
 from mantle.core.errors import ErrorCode, MantleError
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.secrets import KeyRing
@@ -65,6 +67,20 @@ class EmailChallenge:
 class TracePoint:
     x: float
     t_ms: float
+
+
+@dataclass(frozen=True, slots=True)
+class VisualProof:
+    challenge_id: UUID
+    x: float
+    trace: tuple[TracePoint, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class EmailProof:
+    challenge_id: UUID
+    code: SecretStr
+    proof: SecretStr
 
 
 def _encoded(value: bytes) -> str:
@@ -205,6 +221,28 @@ class SliderService:
         return SliderChallenge(
             challenge.id, background, piece, y, PIECE_WIDTH, challenge.expires_at
         )
+
+    async def verify_proof(
+        self,
+        proof: VisualProof | EmailProof,
+        binding: bytes | None,
+        email: str,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> None:
+        if binding is None:
+            raise _failed()
+        if isinstance(proof, VisualProof):
+            await self.verify_slider(proof.challenge_id, binding, proof.x, proof.trace, work=work)
+        else:
+            await self.verify_email(
+                proof.challenge_id,
+                binding,
+                email,
+                proof.code.get_secret_value(),
+                proof.proof.get_secret_value(),
+                work=work,
+            )
 
     async def verify_slider(
         self,

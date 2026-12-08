@@ -1,18 +1,20 @@
 """In-memory event log and outbox with commit and rollback behavior."""
 
 import asyncio
-from collections.abc import AsyncIterator, Set
+from collections.abc import AsyncIterator, Mapping, Set
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC
-from typing import Literal
 from uuid import UUID
+
+from pydantic import JsonValue
 
 from mantle.core.protocol import Clock
 from mantle.core.tenancy import TenantContext
 
 from .event_types import validate_event_payload
 from .events_protocol import (
+    AccountEventType,
     Event,
     EventDraft,
     OutboxEvent,
@@ -94,9 +96,12 @@ class InMemoryEventLog:
         self,
         work: _MemoryUnitOfWork,
         user_id: UUID,
-        event_type: Literal["user.registered", "user.verified"],
+        event_type: AccountEventType,
+        metadata: Mapping[str, JsonValue] | None = None,
     ) -> Event:
-        return self._append(self._check_unit(None, work), account_event(user_id, event_type))
+        return self._append(
+            self._check_unit(None, work), account_event(user_id, event_type, metadata)
+        )
 
     async def append(
         self, ctx: TenantContext | None, event: EventDraft, *, uow: UnitOfWork | None = None

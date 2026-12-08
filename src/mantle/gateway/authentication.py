@@ -1,16 +1,66 @@
 from http import HTTPStatus
 from typing import Annotated
 
-from fastapi import Depends
+from fastapi import BackgroundTasks, Depends, Request
 
+from mantle.auth.sessions import CSRF_HEADER, SESSION_COOKIE, SessionService, session_digest
 from mantle.core import context
 from mantle.core.errors import ErrorCode, MantleError
 from mantle.core.principal import Principal
+from mantle.core.protocol import Clock
+from mantle.substrate.admin import PostgresInstanceAdmin
+from mantle.substrate.auth import PostgresLoginStore
+from mantle.substrate.auth_protocol import SESSION_TOUCH_INTERVAL, SessionIdentity
+from mantle.substrate.database import Database
+from mantle.substrate.events import PostgresEventLog
+
+from .readiness import DatabaseProvider
 
 
-async def resolve_principal() -> Principal | None:
-    """Return an anonymous identity until a credential resolver is installed."""
-    return None
+async def identity_database(request: Request) -> Database:
+    provider: DatabaseProvider = request.app.state.databases
+    database = await provider.get()
+    if database is None:
+        raise MantleError(
+            ErrorCode.SERVICE_UNAVAILABLE, "Authentication storage unavailable", status_code=503
+        )
+    return database
+
+
+async def cookie_session(
+    request: Request, background: BackgroundTasks
+) -> tuple[SessionService, SessionIdentity] | None:
+    clock: Clock | None = getattr(request.app.state, "login_clock", None)
+    if clock is None or request.headers.getlist("Authorization"):
+        return None
+    token = request.cookies.get(SESSION_COOKIE)
+    if session_digest(token) is None:
+        return None
+    database = await identity_database(request)
+    store = PostgresLoginStore(database, PostgresEventLog(database, clock))
+    service = SessionService(store, PostgresInstanceAdmin(database), clock)
+    csrf_values = request.headers.getlist(CSRF_HEADER)
+    csrf = csrf_values[0] if len(csrf_values) == 1 else None
+    now = clock.now()
+    identity = await service.authenticate(
+        token, csrf, method=request.method, path=request.url.path, now=now
+    )
+    if identity is None:
+        return None
+    session = identity.session
+    if not session.mfa_pending and now - session.last_seen_at > SESSION_TOUCH_INTERVAL:
+        background.add_task(service.touch, session.id, now)
+    return service, identity
+
+
+CookieSession = Annotated[tuple[SessionService, SessionIdentity] | None, Depends(cookie_session)]
+
+
+async def resolve_principal(authenticated: CookieSession) -> Principal | None:
+    if authenticated is None:
+        return None
+    service, identity = authenticated
+    return service.principal(identity)
 
 
 async def current_principal(

@@ -24,7 +24,7 @@ from mantle.core.settings import Settings
 from .middleware import RequestContextMiddleware, error_json
 from .protocol import Readiness
 from .readiness import DatabaseProvider, DependencyReadiness
-from .routes import registration, slider
+from .routes import login, registration, slider
 from .telemetry import JsonLogFormatter, Metrics, MetricsMiddleware, RequestLogFilter, serve_metrics
 
 _HTTP_CODES = {
@@ -56,9 +56,11 @@ class _SliderMailer:
 
 
 def _error_response(request: Request, error: MantleError) -> JSONResponse:
-    return error_json(
+    response = error_json(
         error.code, error.message, error.status_code, request.state.request_id, error.details
     )
+    response.headers.update(error.headers)
+    return response
 
 
 def create_app(
@@ -74,12 +76,16 @@ def create_app(
     databases = DatabaseProvider(config)
     probe = readiness if readiness is not None else DependencyReadiness(config, databases)
     next_id = ids if ids is not None else UUID7Source()
+    observed = metrics or Metrics()
+    observed.observe_pool(databases)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         secrets = load_secrets(config.secrets_dir)
         app.state.secrets = secrets
-        app.state.password_hasher = PasswordHasher(secrets.password_pepper, config.password_kdf)
+        passwords = PasswordHasher(secrets.password_pepper, config.password_kdf)
+        app.state.password_hasher = passwords
+        observed.password_queue.set_function(lambda: passwords.waiting)
         app.state.credential_cipher = CredentialCipher(secrets.data_key)
         app.state.databases = databases
         app.state.mailer = mailer
@@ -100,8 +106,6 @@ def create_app(
     app.add_middleware(
         RequestContextMiddleware, ids=next_id, trusted_proxies=config.trusted_proxies
     )
-    observed = metrics or Metrics()
-    observed.observe_pool(databases)
     app.add_middleware(MetricsMiddleware, metrics=observed)
     api = APIRouter(prefix="/v1")
 
@@ -175,6 +179,7 @@ def create_app(
         registration.install(
             app, clock=clock, ids=next_id, mailer=mailer, public_url=config.public_url
         )
+        login.install(app, clock=clock, ids=next_id, mailer=mailer, metrics=observed)
     return app
 
 

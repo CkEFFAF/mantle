@@ -84,6 +84,10 @@ class _AccessPayload(_UserPayload):
     user_agent_digest: _Sha256Digest | None = None
 
 
+class _LoginPayload(_AccessPayload):
+    new_browser: bool | None = None
+
+
 class _DeniedPayload(_AccessPayload):
     operation: _Operation
     reason: _DenialReason
@@ -125,7 +129,7 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "user.approved": _UserPayload,
         "user.suspended": _UserPayload,
         "user.deleted": _UserPayload,
-        "login.succeeded": _AccessPayload,
+        "login.succeeded": _LoginPayload,
         "login.failed": _AccessPayload,
         "account.locked": _AccessPayload,
         "session.created": _SessionPayload,

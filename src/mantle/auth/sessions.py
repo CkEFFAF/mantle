@@ -1,0 +1,115 @@
+"""Cookie session authentication, CSRF and idle expiry."""
+
+import logging
+import re
+import secrets
+from dataclasses import dataclass, field
+from datetime import datetime
+from hashlib import sha256
+from hmac import compare_digest
+from uuid import UUID
+
+from mantle.core.errors import ErrorCode, MantleError
+from mantle.core.principal import Principal, PrincipalKind
+from mantle.core.protocol import Clock
+from mantle.substrate.admin_protocol import InstanceAdmin
+from mantle.substrate.auth_protocol import LoginStore, SessionIdentity
+
+from .principal import _issue_principal
+
+SESSION_COOKIE = "__Host-mantle_session"
+CSRF_HEADER = "X-CSRF-Token"
+_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
+_LIMITED_SESSION_ROUTES = frozenset(
+    {
+        ("GET", "/v1/auth/session"),
+        ("POST", "/v1/auth/mfa"),
+        ("POST", "/v1/auth/logout"),
+    }
+)
+_MFA_SETUP_PATHS = ("/v1/me/totp", "/v1/me/passkeys")
+_LOGGER = logging.getLogger(__name__)
+
+
+def session_digest(value: str | None) -> bytes | None:
+    if value is None or _TOKEN.fullmatch(value) is None:
+        return None
+    return sha256(value.encode("ascii")).digest()
+
+
+def new_secret() -> tuple[str, bytes]:
+    value = secrets.token_urlsafe(32)
+    return value, sha256(value.encode("ascii")).digest()
+
+
+def authentication_required() -> MantleError:
+    return MantleError(ErrorCode.UNAUTHENTICATED, "Authentication required", status_code=401)
+
+
+@dataclass(frozen=True, slots=True)
+class SessionStatus:
+    user_id: UUID
+    mfa_pending: bool
+    csrf_token: str = field(repr=False)
+
+
+class SessionService:
+    def __init__(self, store: LoginStore, admin: InstanceAdmin, clock: Clock) -> None:
+        self._store = store
+        self._admin = admin
+        self._clock = clock
+
+    async def authenticate(
+        self, token: str | None, csrf: str | None, *, method: str, path: str, now: datetime
+    ) -> SessionIdentity | None:
+        digest = session_digest(token)
+        if digest is None:
+            return None
+        identity = await self._store.active_session(digest, now)
+        if identity is None:
+            return None
+        if method not in _SAFE_METHODS:
+            supplied = session_digest(csrf)
+            if supplied is None or not compare_digest(supplied, identity.session.csrf_hash):
+                raise MantleError(ErrorCode.FORBIDDEN, "CSRF token is invalid", status_code=403)
+        if (method, path) in _LIMITED_SESSION_ROUTES:
+            return identity
+        if identity.session.mfa_pending:
+            raise MantleError(
+                ErrorCode.MFA_REQUIRED, "Second-factor verification required", status_code=401
+            )
+        if not identity.mfa_enabled:
+            policy = (await self._admin.registration_policy()).mfa_required
+            requires_setup = policy == "all" or (policy == "admins" and identity.is_admin)
+            setup_path = any(
+                path == route or path.startswith(route + "/") for route in _MFA_SETUP_PATHS
+            )
+            if requires_setup and not (setup_path or (method, path) == ("GET", "/v1/me")):
+                raise MantleError(
+                    ErrorCode.MFA_REQUIRED, "Second factor must be configured", status_code=401
+                )
+        return identity
+
+    async def refresh_csrf(self, identity: SessionIdentity) -> SessionStatus:
+        secret, digest = new_secret()
+        if not await self._store.rotate_csrf(identity.session.id, digest, self._clock.now()):
+            raise authentication_required()
+        return SessionStatus(identity.session.user_id, identity.session.mfa_pending, secret)
+
+    async def touch(self, session_id: UUID, now: datetime) -> None:
+        try:
+            await self._store.touch_session(session_id, now)
+        except Exception:
+            _LOGGER.warning("Session idle expiry update failed")
+
+    @staticmethod
+    def principal(identity: SessionIdentity) -> Principal:
+        session = identity.session
+        return _issue_principal(
+            kind=PrincipalKind.SESSION,
+            user_id=session.user_id,
+            session_id=session.id,
+            is_admin=identity.is_admin,
+            step_up_at=session.step_up_at,
+        )

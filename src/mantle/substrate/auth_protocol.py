@@ -6,7 +6,8 @@ no tenant row-level security. Only the authentication service uses this contract
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from ipaddress import IPv4Address, IPv6Address
+from hashlib import sha256
+from ipaddress import IPv4Address, IPv6Address, ip_network
 from typing import Literal, Protocol
 from uuid import UUID
 
@@ -116,6 +117,94 @@ class SessionRecord:
     revoked_at: datetime | None = None
     user_agent: str | None = None
     client_ip: ClientAddress | None = None
+    browser_binding_hash: bytes | None = field(default=None, repr=False)
+
+    def active_at(self, now: datetime) -> bool:
+        return self.revoked_at is None and min(self.idle_expires_at, self.absolute_expires_at) > now
+
+
+LOGIN_SLIDER_AFTER = 3
+LOGIN_LOCK_AFTER = 10
+LOGIN_IP_LIMIT = 50
+LOGIN_WINDOW = timedelta(minutes=15)
+SESSION_IDLE = timedelta(days=14)
+SESSION_ABSOLUTE = timedelta(days=30)
+SESSION_TOUCH_INTERVAL = timedelta(minutes=1)
+MFA_PENDING_TTL = timedelta(minutes=5)
+
+
+@dataclass(frozen=True, slots=True)
+class LoginWindow:
+    started_at: datetime
+    ip_key: str
+    identifier_key: str
+
+    def account_key(self, user_id: UUID) -> str:
+        return f"login:user:{user_id}"
+
+
+def login_audit(ip: ClientAddress | None, user_agent: str | None) -> JsonObject:
+    metadata: JsonObject = {}
+    if ip is not None:
+        metadata["client_ip_prefix"] = str(
+            ip_network((ip, 24 if ip.version == 4 else 48), strict=False)
+        )
+    if user_agent is not None:
+        metadata["user_agent_digest"] = sha256(user_agent.encode()).hexdigest()
+    return metadata
+
+
+@dataclass(frozen=True, slots=True)
+class LoginFailure:
+    ip_failures: int
+    newly_locked: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class LoginCommit:
+    status: Literal["created", "stale", "locked", "rate_limited", "slider_required"]
+    new_browser: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class SessionIdentity:
+    session: SessionRecord
+    is_admin: bool
+    mfa_enabled: bool
+
+
+class LoginStore(Protocol):
+    async def user_by_login(self, login: str) -> UserRecord | None: ...
+
+    async def login_failures(self, window: LoginWindow) -> tuple[int, int]:
+        """Return the source and presented identifier's failure counts."""
+
+    async def fail_login(
+        self,
+        window: LoginWindow,
+        user: UserRecord | None,
+        now: datetime,
+        *,
+        ip: ClientAddress,
+        user_agent: str | None,
+    ) -> LoginFailure: ...
+
+    async def finish_login(
+        self,
+        window: LoginWindow,
+        user: UserRecord,
+        session: SessionRecord,
+        *,
+        challenge_passed: bool,
+        replacement_hash: str | None,
+        previous_token_hash: bytes | None,
+    ) -> LoginCommit: ...
+
+    async def active_session(self, token_hash: bytes, now: datetime) -> SessionIdentity | None: ...
+
+    async def rotate_csrf(self, session_id: UUID, csrf_hash: bytes, now: datetime) -> bool: ...
+
+    async def touch_session(self, session_id: UUID, now: datetime) -> None: ...
 
 
 @dataclass(frozen=True, slots=True)

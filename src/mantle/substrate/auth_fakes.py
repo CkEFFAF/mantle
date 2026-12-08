@@ -9,18 +9,30 @@ from uuid import UUID
 from .admin_fakes import InMemoryInstanceAdmin
 from .auth_protocol import (
     CREDENTIAL_UPDATABLE,
+    LOGIN_IP_LIMIT,
+    LOGIN_LOCK_AFTER,
+    LOGIN_SLIDER_AFTER,
+    LOGIN_WINDOW,
+    SESSION_IDLE,
+    SESSION_TOUCH_INTERVAL,
     SESSION_UPDATABLE,
     USER_UPDATABLE,
     ChallengeRecord,
+    ClientAddress,
     CredentialKind,
     CredentialRecord,
     DuplicateUser,
+    LoginCommit,
+    LoginFailure,
+    LoginWindow,
     OneTimePurpose,
     RegistrationDraft,
     RegistrationForbidden,
+    SessionIdentity,
     SessionRecord,
     UserRecord,
     check_fields,
+    login_audit,
 )
 from .events_fakes import InMemoryEventLog
 from .protocol import InvalidUnitOfWork, UnitOfWork
@@ -324,3 +336,159 @@ class InMemoryRegistrationStore:
             await self._users.consume_one_time("verify_email", token_hash, now)
             await self._users.update_user(user_id, {"status": "active", "email_verified_at": now})
             return True
+
+
+class InMemoryLoginStore:
+    def __init__(self, auth: InMemoryAuthStore, events: InMemoryEventLog) -> None:
+        self._auth = auth
+        self._events = events
+
+    async def user_by_login(self, login: str) -> UserRecord | None:
+        return await self._auth.user_by_login(login)
+
+    def _count(self, window: LoginWindow, key: str) -> int:
+        return self._auth.buckets.get((key, window.started_at), 0)
+
+    async def login_failures(self, window: LoginWindow) -> tuple[int, int]:
+        return self._count(window, window.ip_key), self._count(window, window.identifier_key)
+
+    def _current_account(self, expected: UserRecord | None) -> UserRecord | None:
+        current = self._auth.users.get(expected.id) if expected is not None else None
+        if expected is None or current is None:
+            return None
+        if not compare_digest(current.password_hash.encode(), expected.password_hash.encode()):
+            return None
+        return current
+
+    async def fail_login(
+        self,
+        window: LoginWindow,
+        user: UserRecord | None,
+        now: datetime,
+        *,
+        ip: ClientAddress,
+        user_agent: str | None,
+    ) -> LoginFailure:
+        async with self._events._unit_of_work(None) as work:
+            account = self._current_account(user)
+            ip_count = await self._auth.hit(window.ip_key, window.started_at)
+            await self._auth.hit(window.identifier_key, window.started_at)
+            if account is None or account.status == "deleted":
+                return LoginFailure(ip_count)
+            metadata = login_audit(ip, user_agent)
+            self._events._append_account_event(work, account.id, "login.failed", metadata)
+            if account.status != "active":
+                return LoginFailure(ip_count)
+
+            count = await self._auth.hit(window.account_key(account.id), window.started_at)
+            already_locked = account.locked_until is not None and account.locked_until > now
+            newly_locked = count >= LOGIN_LOCK_AFTER and not already_locked
+            until = now + LOGIN_WINDOW if newly_locked else account.locked_until
+            if newly_locked:
+                self._events._append_account_event(work, account.id, "account.locked", metadata)
+            self._auth.users[account.id] = replace(account, failed_logins=count, locked_until=until)
+            return LoginFailure(ip_count, newly_locked)
+
+    async def finish_login(
+        self,
+        window: LoginWindow,
+        user: UserRecord,
+        session: SessionRecord,
+        *,
+        challenge_passed: bool,
+        replacement_hash: str | None,
+        previous_token_hash: bytes | None,
+    ) -> LoginCommit:
+        now = session.created_at
+        async with self._events._unit_of_work(None) as work:
+            account = self._current_account(user)
+            if (
+                account is None
+                or account.status != "active"
+                or account.mfa_enabled != user.mfa_enabled
+                or session.user_id != account.id
+            ):
+                return LoginCommit("stale")
+            if account.locked_until is not None and account.locked_until > now:
+                return LoginCommit("locked")
+            if self._count(window, window.ip_key) >= LOGIN_IP_LIMIT:
+                return LoginCommit("rate_limited")
+            account_key = window.account_key(account.id)
+            if (
+                not challenge_passed
+                and max(
+                    self._count(window, account_key), self._count(window, window.identifier_key)
+                )
+                >= LOGIN_SLIDER_AFTER
+            ):
+                return LoginCommit("slider_required")
+
+            known_browser = session.browser_binding_hash is not None and any(
+                item.user_id == account.id
+                and item.browser_binding_hash == session.browser_binding_hash
+                for item in self._auth.sessions.values()
+            )
+            previous = (
+                await self._auth.session_by_token_hash(previous_token_hash)
+                if previous_token_hash is not None
+                else None
+            )
+            if (
+                previous is not None
+                and previous.user_id == account.id
+                and previous.revoked_at is None
+            ):
+                self._events._append_account_event(
+                    work, account.id, "session.revoked", {"session_id": str(previous.id)}
+                )
+                await self._auth.revoke_session(account.id, previous.id, now)
+            metadata = login_audit(session.client_ip, session.user_agent)
+            metadata["new_browser"] = not known_browser
+            self._events._append_account_event(work, account.id, "login.succeeded", metadata)
+            self._events._append_account_event(
+                work, account.id, "session.created", {"session_id": str(session.id)}
+            )
+            await self._auth.create_session(session)
+            self._auth.users[account.id] = replace(
+                account,
+                failed_logins=0,
+                locked_until=None,
+                password_hash=account.password_hash
+                if replacement_hash is None
+                else replacement_hash,
+            )
+            self._auth.buckets.pop((window.identifier_key, window.started_at), None)
+            self._auth.buckets.pop((account_key, window.started_at), None)
+            return LoginCommit("created", new_browser=not known_browser)
+
+    def _identity(self, session: SessionRecord, now: datetime) -> SessionIdentity | None:
+        user = self._auth.users.get(session.user_id)
+        if user is None or user.status != "active" or not session.active_at(now):
+            return None
+        return SessionIdentity(session, user.is_admin, user.mfa_enabled)
+
+    async def active_session(self, token_hash: bytes, now: datetime) -> SessionIdentity | None:
+        session = await self._auth.session_by_token_hash(token_hash)
+        return self._identity(session, now) if session is not None else None
+
+    async def rotate_csrf(self, session_id: UUID, csrf_hash: bytes, now: datetime) -> bool:
+        session = self._auth.sessions.get(session_id)
+        if session is None or self._identity(session, now) is None:
+            return False
+        self._auth.sessions[session_id] = replace(session, csrf_hash=csrf_hash)
+        return True
+
+    async def touch_session(self, session_id: UUID, now: datetime) -> None:
+        session = self._auth.sessions.get(session_id)
+        if (
+            session is None
+            or session.mfa_pending
+            or now - session.last_seen_at <= SESSION_TOUCH_INTERVAL
+            or self._identity(session, now) is None
+        ):
+            return
+        self._auth.sessions[session_id] = replace(
+            session,
+            last_seen_at=now,
+            idle_expires_at=min(session.absolute_expires_at, now + SESSION_IDLE),
+        )

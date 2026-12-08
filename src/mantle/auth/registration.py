@@ -23,25 +23,11 @@ from mantle.substrate.protocol import UnitOfWork
 
 from .mail import MailDeliveryError, Mailer, MailMessage
 from .passwords import InvalidPassword, PasswordHasher
-from .slider import SliderService, TracePoint, normalize_email_address
+from .slider import EmailProof, SliderService, VisualProof, normalize_email_address
 
 _LOGGER = logging.getLogger(__name__)
 _USERNAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{2,31}")
 _VERIFICATION_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
-
-
-@dataclass(frozen=True, slots=True)
-class VisualProof:
-    challenge_id: UUID
-    x: float
-    trace: tuple[TracePoint, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class EmailProof:
-    challenge_id: UUID
-    code: SecretStr
-    proof: SecretStr
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,23 +103,7 @@ class RegistrationService:
         proof = data.slider
         if proof is None:
             raise MantleError(ErrorCode.SLIDER_REQUIRED, "A challenge is required", status_code=400)
-        if binding is None:
-            raise MantleError(
-                ErrorCode.SLIDER_FAILED, "Challenge verification failed", status_code=400
-            )
-        if isinstance(proof, VisualProof):
-            await self._slider.verify_slider(
-                proof.challenge_id, binding, proof.x, proof.trace, work=work
-            )
-        else:
-            await self._slider.verify_email(
-                proof.challenge_id,
-                binding,
-                data.email,
-                proof.code.get_secret_value(),
-                proof.proof.get_secret_value(),
-                work=work,
-            )
+        await self._slider.verify_proof(proof, binding, data.email, work=work)
 
     async def register_prepared(
         self, data: RegistrationInput, *, work: UnitOfWork | None = None

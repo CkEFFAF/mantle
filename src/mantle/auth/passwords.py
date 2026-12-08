@@ -131,9 +131,14 @@ class PasswordHasher:
         )
         self._dummy = _dummy_hash(settings)
         self._slots = asyncio.Semaphore(settings.concurrency)
+        self.waiting = 0
 
     async def _run(self, operation: Callable[[], _Result]) -> _Result:
-        await self._slots.acquire()
+        self.waiting += 1
+        try:
+            await self._slots.acquire()
+        finally:
+            self.waiting -= 1
         worker = asyncio.create_task(asyncio.to_thread(operation))
 
         def release_slot(done: asyncio.Future[_Result]) -> None:

@@ -18,6 +18,15 @@ from .protocol import Owner, UnitOfWork
 type ActorKind = Literal["user", "bot", "device", "system", "plugin", "app"]
 type ActorVia = Literal["session", "pat", "device", "agent", "internal"]
 type EventTrust = Literal["trusted", "internal", "untrusted"]
+type AccountEventType = Literal[
+    "user.registered",
+    "user.verified",
+    "login.succeeded",
+    "login.failed",
+    "account.locked",
+    "session.created",
+    "session.revoked",
+]
 _CONSUMER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 _SCOPE_SUFFIX = re.compile(
     r"(?:/(?:(?:user|group|global|domain|project|task|agent|device|session):)?[a-z0-9-]{1,64})*"
@@ -66,16 +75,24 @@ class EventDraft:
 
 
 def account_event(
-    user_id: UUID, event_type: Literal["user.registered", "user.verified"]
+    user_id: UUID, event_type: AccountEventType, metadata: Mapping[str, JsonValue] | None = None
 ) -> EventDraft:
-    if event_type not in ("user.registered", "user.verified"):
+    if event_type not in (
+        "user.registered",
+        "user.verified",
+        "login.succeeded",
+        "login.failed",
+        "account.locked",
+        "session.created",
+        "session.revoked",
+    ):
         raise ValueError("Account audit type is not allowed")
     request_id = context.request_id.get()
     return EventDraft(
         owner=Owner.user(user_id),
         actor=EventActor("system", None, "internal"),
         type=event_type,
-        payload={"user_id": str(user_id)},
+        payload={**(metadata or {}), "user_id": str(user_id)},
         request_id=UUID(request_id) if request_id else None,
     )
 

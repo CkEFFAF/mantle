@@ -48,9 +48,11 @@ class MantleError(Exception):
         *,
         status_code: int,
         details: dict[str, JsonValue] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.status_code = status_code
         self.details = details if details is not None else {}
+        self.headers = headers if headers is not None else {}
