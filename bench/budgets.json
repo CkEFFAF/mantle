@@ -3,5 +3,8 @@
     "/v1/health": 50,
     "/v1/openapi.json": 50
   },
-  "max_regression_percent": 10
+  "max_regression_percent": 10,
+  "service_p95_ms": {
+    "auth.password.verify": 400
+  }
 }
