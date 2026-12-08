@@ -120,6 +120,9 @@ Cookie：`__Host-mantle_session`（`HttpOnly; Secure; SameSite=Lax; Path=/`）�
 - 存储格式：`$mantle$v1$<kid>$<argon2id 编码串>`，Argon2 输入为 `HMAC-SHA256(pepper, password)`；参数 `time_cost=3, memory_cost=65536, parallelism=1`，由配置覆盖。
 - 校验在线程池中执行，进程内信号量限制并发（默认 4）；用户不存在时也对固定假哈希校验一次，使耗时一致。
 - 参数或 pepper 变化时，登录成功后在同一请求中重新哈希。
+- A-04 只实现密码和密钥原语。注册和改密调用 `PasswordHasher.hash_new` 校验新口令，登录调用 `verify` 并在登录成功后保存返回的替换哈希。校验已存哈希时只做 NFKC 与基础长度校验，拒绝表用于设置新口令。
+- `MANTLE_PASSWORD_KDF` 接受 JSON 对象，用 `time_cost`、`memory_cost_kib`、`parallelism` 和 `concurrency` 覆盖默认值。已存哈希含完整的 Argon2id v19 PHC 字符串（包括开头的 `$`），因此 kid 后有连续两个 `$`。损坏、超出计算上限或找不到 pepper 的哈希按缺失哈希处理。线程结束后才释放并发名额，即使调用方已取消请求。
+- 拒绝表存放 10,000 条符合长度策略、经 NFKC 规范化后计算的 SHA-1 前 16 个十六进制字符。口令长度按规范化后的字符计数，用户名与邮箱本地部分以 Unicode casefold 后的子串检查。拒绝表查询在本地完成。
 
 ### 4.2 注册
 
@@ -160,7 +163,7 @@ Cookie：`__Host-mantle_session`（`HttpOnly; Secure; SameSite=Lax; Path=/`）�
 
 ### 4.6 TOTP、恢复码、通行密钥
 
-- TOTP：RFC 6238，SHA-1，6 位，30 秒，允许 ±1 步；种子 20 字节，以 `data_key` AES-GCM 加密（AAD = 凭证 id），`key_version` 存 kid；`public_data.last_step` 拒绝重放。
+- TOTP：RFC 6238，SHA-1，6 位，30 秒，允许 ±1 步；种子 20 字节，以 `data_key` AES-256-GCM 加密（AAD 为凭证 UUID 的 16 字节网络序表示），密文编码为 12 字节随机 nonce、加密数据及 16 字节认证标签，`key_version` 存 kid；旧密钥只用于解密；`public_data.last_step` 拒绝重放。
 - 恢复码：10 个，每个 10 个 base32 字符（显示为 `xxxxx-xxxxx`），存 `HMAC-SHA256(token_hmac_key, 规范化值)`，使用原子单次。
 - 通行密钥：`webauthn` 库；RP ID 为公开地址的主机名；只允许 `ES256` 与 `EdDSA`；`sign_count` 回退视为克隆，拒绝并通知。
 

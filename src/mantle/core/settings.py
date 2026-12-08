@@ -2,10 +2,33 @@ from ipaddress import IPv4Network, IPv6Network
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, PostgresDsn, SecretStr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PostgresDsn,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 type TrustedProxies = tuple[IPv4Network | IPv6Network, ...]
+
+
+class PasswordKdfSettings(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    time_cost: int = Field(default=3, ge=1, le=10)
+    memory_cost_kib: int = Field(default=65536, ge=8, le=262144)
+    parallelism: int = Field(default=1, ge=1, le=8)
+    concurrency: int = Field(default=4, ge=1, le=16)
+
+    @model_validator(mode="after")
+    def validate_memory_per_lane(self) -> "PasswordKdfSettings":
+        if self.memory_cost_kib < 8 * self.parallelism:
+            raise ValueError("Argon2 needs at least 8 KiB per lane")
+        return self
 
 
 class Settings(BaseSettings):
@@ -14,6 +37,7 @@ class Settings(BaseSettings):
     database_url: SecretStr | None = None
     storage_path: Path = Path("data/storage")
     secrets_dir: Path = Path("data/secrets")
+    password_kdf: PasswordKdfSettings = Field(default_factory=PasswordKdfSettings)
     log_format: Literal["json", "text"] = "json"
     metrics_bind: str = "127.0.0.1:9090"
     host: str = "127.0.0.1"

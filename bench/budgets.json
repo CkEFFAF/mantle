@@ -6,5 +6,8 @@
   "transaction_overhead_p95_ms": {
     "events.append": 5
   },
+  "service_p95_ms": {
+    "auth.password.verify": 400
+  },
   "max_regression_percent": 10
 }
