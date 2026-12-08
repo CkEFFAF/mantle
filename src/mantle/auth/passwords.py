@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from importlib.resources import files
+from typing import TypeVar
 from unicodedata import normalize
 
 from argon2 import PasswordHasher as Argon2Hasher
@@ -21,12 +22,15 @@ from mantle.core.settings import PasswordKdfSettings
 
 _MIN_LENGTH = 10
 _MAX_LENGTH = 1024
-_PEPPER_PREFIX = "$mantle$v1$"
+_PEPPER_PREFIX = "$mantle$v2$"
+_PEPPER_DOMAIN = b"Mantle password pepper v2\x00"
+_DENYLIST_DOMAIN = b"Mantle password denylist v1"
 _DENYLIST_PREFIX = re.compile(r"[0-9a-f]{16}")
 _PHC = re.compile(
     r"\$argon2id\$v=19\$m=[1-9][0-9]{0,5},t=[1-9][0-9]?,p=[1-9]"
     r"\$[A-Za-z0-9+/]{22}\$[A-Za-z0-9+/]{43}"
 )
+_Result = TypeVar("_Result")
 
 
 class InvalidPassword(ValueError):
@@ -64,11 +68,14 @@ def _bundled_denylist() -> frozenset[str]:
 
 
 def _denylist_prefix(password: bytes) -> str:
-    return hashlib.sha1(password, usedforsecurity=False).hexdigest()[:16]
+    return hashlib.scrypt(password, salt=_DENYLIST_DOMAIN, n=4096, r=8, p=1, dklen=8).hex()
 
 
 def _peppered(pepper: SecretBytes, password: bytes) -> bytes:
-    return hmac.digest(pepper.get_secret_value(), password, "sha256")
+    # Keep the pepper as the PRF key. The normalized candidate is part of the context.
+    return hashlib.pbkdf2_hmac(
+        "sha256", pepper.get_secret_value(), _PEPPER_DOMAIN + password, 100_000, dklen=32
+    )
 
 
 def _dummy_hash(settings: PasswordKdfSettings) -> str:
@@ -125,11 +132,11 @@ class PasswordHasher:
         self._dummy = _dummy_hash(settings)
         self._slots = asyncio.Semaphore(settings.concurrency)
 
-    async def _run[T](self, operation: Callable[[], T]) -> T:
+    async def _run(self, operation: Callable[[], _Result]) -> _Result:
         await self._slots.acquire()
         worker = asyncio.create_task(asyncio.to_thread(operation))
 
-        def release_slot(done: asyncio.Future[T]) -> None:
+        def release_slot(done: asyncio.Future[_Result]) -> None:
             self._slots.release()
             if not done.cancelled():
                 done.exception()
@@ -144,6 +151,11 @@ class PasswordHasher:
             raise PasswordHashError("Password hashing failed") from None
         return f"{_PEPPER_PREFIX}{self._active_id}${encoded}"
 
+    def _encode_new(self, password: bytes) -> str:
+        if _denylist_prefix(password) in self._denied_prefixes:
+            raise InvalidPassword("Password is on the compromised-password denylist")
+        return self._encode(password)
+
     async def hash_new(self, password: str, *, username: str, email: str) -> str:
         normalized = _normalize_password(password)
         folded = normalized.casefold()
@@ -151,9 +163,7 @@ class PasswordHasher:
             if identifier and normalize("NFKC", identifier).casefold() in folded:
                 raise InvalidPassword("Password must not contain account identifiers")
         encoded = normalized.encode("utf-8")
-        if _denylist_prefix(encoded) in self._denied_prefixes:
-            raise InvalidPassword("Password is on the compromised-password denylist")
-        return await self._run(lambda: self._encode(encoded))
+        return await self._run(lambda: self._encode_new(encoded))
 
     def _verify(self, password: str, stored_hash: str | None) -> PasswordVerification:
         try:
