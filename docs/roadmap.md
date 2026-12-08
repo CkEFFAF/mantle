@@ -1,0 +1,323 @@
+# Mantle 开发路线图
+
+状态：已批准 · 版本：2026-12-08 · 维护：每个合并的 PR 同步更新本文件中对应工作项的状态
+
+本文件规定**做什么、按什么顺序做、做到什么程度算完成**。怎么做见 [系统设计](system-design.md) 与 [模块规格](specs/modules/README.md)；协作方式见仓库根目录的 [`AGENTS.md`](../AGENTS.md)。
+
+---
+
+## 0. 当前状态与起点
+
+| 里程碑 | 状态 |
+| --- | --- |
+| M0 基础设施 | ✅ 完成（`main`） |
+| M1.0 平台硬化 | ✅ 完成（PR #2：就绪退避、属主值对象、群组写入、`admin` 函数、属主不可变、密钥目录、主体、JSON 日志与指标、可信代理、CI 供应链） |
+| M1 阶段 A 身份 | 🔶 进行中：A-00（`admin` 函数、属主不可变）与 A-01（`auth` 模式与存储）已完成于 PR #2 |
+| M1 阶段 B 设备、阶段 C 界面 | ⬜ 未开始 |
+| M2–M7 | ⬜ 未开始 |
+
+**起点：先合并 PR #2**（`claude/m1-stage-a`，CI 全绿，迁移头 `0004`），之后所有工作从 `main` 开分支。
+
+---
+
+## 1. 工作方式
+
+1. **一个工作项一个 PR**，分支名 `m<里程碑>/<工作项编号>-<简短描述>`，例如 `m1/A-04-login`。
+2. **先规格后代码。** 工作项引用的模块规格中如有“待定”且影响本项，先在 PR 中补齐规格。
+3. **每个 PR 必须 CI 全绿**（Mantle CI、CodeQL）；不得跳过、禁用或放宽已有测试与检查。
+4. **完成定义**见 §7。合并时把本文件中该项的状态改为 ✅ 并附 PR 编号。
+5. **功能开关**：每个里程碑的用户可见功能放在 `MANTLE_FEATURES`（逗号分隔）后面，退出门槛通过前默认关闭。
+6. **评审检查点**（§5）由 Claude 对整个代码库做一次全面评审；涉及迁移、RLS、认证、加密、设备协议的 PR 合并前单独请求评审。
+
+---
+
+## 2. 里程碑总览
+
+| 里程碑 | 交付 | 退出门槛 | 单人全职估计 |
+| --- | --- | --- | --- |
+| **M1 账户与设备** | 模块 26 全部；设备令牌登记、协议 v4 核心、设备私有与邀请；管理员；最小 Web 界面；设备客户端 | 三台真实设备登记并在线 24 小时；隔离套件全绿；API 目标达标；Playwright 旅程（注册→登记→邀请→撤销）通过 | 6–8 周（剩余） |
+| **M2 会话与模型** | 底座记忆/记录/引用（模块 1、25.1）；群组；模型网关与 OpenAI 兼容、DeepSeek、OpenCode Go 适配器、用量卡片与限额（模块 27）；机器人、监督器、并发运行与路由（模块 3、8 的机器人部分、22）；会话与摘要（模块 20）；WebSocket 中枢；聊天界面 | 与多个机器人并发聊天不阻塞；用量与供应商报告的误差在设定容差内；旅程 7 通过 | 8–10 周 |
+| **M3 记忆与导入** | 编译器与蒸馏器（模块 2）；生命周期与评估（14）；来源与污染（13）；导入技能与 ChatGPT、Claude、Octopus 配方（28）；Octopus 数据迁移 | 记忆评估门槛通过；每轮提示词 token 比 Octopus 低至少 30% 且质量不降；Octopus 数据导入并审阅；旅程 5 通过 | 6–8 周 |
+| **M4 工作区与文档** | 布局系统（7）；文件、查看器、编辑、评论、办公编辑器（19）；资料库（24）；命令面板、注意力、撤销、在场、模板（25.2–25.7）；移动视图（25.8） | 旅程 5、6 通过；前端目标达标 | 8–10 周 |
+| **M5 自动化** | 放置与权限模式（8）；触发器、工作流、审批（9）；唤醒包（18）；任务与触发器面板（21）；通知渠道与摘要推送 | 旅程 2 在模拟的一周中通过 | 6–8 周 |
+| **M6 设备网络** | 外部代理（10）；中继与私有网络（11）；离线与同步（12）；文件传输（23）；共享设备的访客沙箱 | 旅程 1、3、4 在设备实验室通过 | 8–10 周 |
+| **M7 平台与发布** | 升级（15）；备份、恢复、导出（16）；插件 SDK 与首方插件 Experiments、Papers（5、17）；公开 API 与 MCP（6）；全面安全评审 | 旅程 7、8 通过；模块 29 全部目标达标；恢复演练通过；发布 1.0 | 6–8 周 |
+
+端到端旅程的定义见 [模块 30 规格 §4](specs/modules/m30-testing.md#4-端到端旅程)。
+
+---
+
+## 3. 工作分解
+
+状态图例：✅ 完成 · 🔶 进行中 · ⬜ 未开始。“规格”列指向主要依据的模块规格。
+
+### M1 账户与设备
+
+#### 阶段 A：身份
+
+| 编号 | 内容 | 规格 | 前置 | 状态 |
+| --- | --- | --- | --- | --- |
+| A-00 | `admin` 函数、属主不可变、语句超时 | [m26](specs/modules/m26-accounts-devices.md) | — | ✅ PR #2 |
+| A-01 | `auth` 模式与认证存储 | m26 | A-00 | ✅ PR #2 |
+| A-02 | 事件表与 outbox 最小实现、审计事件类型（迁移 0005） | [m01](specs/modules/m01-substrate.md) §事件 | A-01 | ⬜ |
+| A-03 | 幂等键（迁移 0006）与依赖项 | [m06](specs/modules/m06-gateway-api.md) | A-02 | ⬜ |
+| A-04 | 密码哈希（Argon2id + pepper + kid）、口令策略与泄露口令表、数据密钥加密（AES-GCM） | m26 | A-01 | ⬜ |
+| A-05 | 邮件：`Mailer` 协议、SMTP 实现、记录型 fake、Mailpit 开发容器 | m26 | — | ⬜ |
+| A-06 | 滑块挑战：图片生成、单次尝试、浏览器绑定、轨迹判定、邮件替代 | m26 | A-01 | ⬜ |
+| A-07 | 注册：首位管理员、注册模式、邀请码、邮件验证或审批 | m26 | A-03 A-04 A-05 A-06 | ⬜ |
+| A-08 | 登录：限速、锁定、枚举防护、会话创建与 Cookie、CSRF、`resolve_principal` 接入会话 | m26 | A-07 | ⬜ |
+| A-09 | 会话管理：`/v1/me`、会话列表、撤销、全部退出、登出 | m26 | A-08 | ⬜ |
+| A-10 | 密码重置、改口令、改邮箱 | m26 | A-08 A-05 | ⬜ |
+| A-11 | TOTP 与恢复码；强制二次验证模式 | m26 | A-08 | ⬜ |
+| A-12 | 二次确认（step-up） | m26 | A-11 | ⬜ |
+| A-13 | 通行密钥（WebAuthn） | m26 | A-12 | ⬜ |
+| A-14 | 个人访问令牌与授权（迁移 0007）；`resolve_principal` 接入令牌 | m26、m06 | A-12 | ⬜ |
+| A-15 | 管理员接口 `/admin/v1` | m26 | A-12 A-14 | ⬜ |
+| A-16 | 身份 API 端到端测试与基准 | [m30](specs/modules/m30-testing.md)、[m29](specs/modules/m29-performance-platform.md) | A-15 | ⬜ |
+
+#### 阶段 B：设备
+
+| 编号 | 内容 | 规格 | 前置 | 状态 |
+| --- | --- | --- | --- | --- |
+| B-01 | `packages/mantle-protocol`：v4 帧定义与编解码 | [m04](specs/modules/m04-capability-fabric.md)、m26 | — | ⬜ |
+| B-02 | 设备 CA 与证书签发、续期、吊销 | m26 | A-04 | ⬜ |
+| B-03 | 设备、登记令牌、能力广告表（迁移 0009）与存储 | m26、m04 | A-02 | ⬜ |
+| B-04 | 登记令牌签发（step-up）与 `/v1/devices/enroll` | m26 | B-02 B-03 A-12 | ⬜ |
+| B-05 | 设备连接服务：独立 TLS 端口、握手、心跳、在线状态、撤销断开、签名挑战模式 | m04 | B-01 B-04 | ⬜ |
+| B-06 | 库存与能力广告推导；设备 API | m04 | B-05 | ⬜ |
+| B-07 | 设备邀请与授权（迁移 0010）、访客可见性 | m26 | B-06 | ⬜ |
+| B-08 | `device/`：设备客户端与 CLI（登记、库存、连接、服务模式） | m04 | B-01 B-04 | ⬜ |
+| B-09 | 设备模拟器升级为协议参考实现；1,000 设备基准 | m30、m29 | B-05 | ⬜ |
+| B-10 | 三台真实设备验收 | m30 | B-07 B-08 | ⬜ |
+
+#### 阶段 C：Web 与收尾
+
+| 编号 | 内容 | 规格 | 前置 | 状态 |
+| --- | --- | --- | --- | --- |
+| C-01 | `clients/web/` 工程、设计令牌、OpenAPI 生成的客户端、CI（ESLint、类型检查、Vitest、构建体积） | [m07](specs/modules/m07-workspace-ui.md) | A-09 | ⬜ |
+| C-02 | 认证页面：注册（滑块）、验证、登录、二次验证、重置 | m07、m26 | C-01 A-13 | ⬜ |
+| C-03 | 账户安全页：会话、凭证、令牌 | m07 | C-02 A-14 | ⬜ |
+| C-04 | 设备页：列表、登记弹窗、详情、邀请与授权 | m07 | C-03 B-07 | ⬜ |
+| C-05 | 管理员页 | m07 | C-03 A-15 | ⬜ |
+| C-06 | Playwright 旅程与夜间工作流 | m30 | C-04 C-05 | ⬜ |
+| C-07 | 作业队列（迁移 0011）与 worker 定时器：清理过期挑战、限速窗口、分区维护 | m29 | A-02 | ⬜ |
+
+### M2 会话与模型
+
+| 编号 | 内容 | 规格 | 前置 |
+| --- | --- | --- | --- |
+| M2-01 | 群组与成员（迁移 0012）；`Principal` 群组集合由成员关系计算 | m01 | M1 |
+| M2-02 | 作用域 API（树、创建项目与任务作用域） | m01 | M2-01 |
+| M2-03 | 记录、记录模式、版本、链接（迁移 0013） | m01 | M2-02 |
+| M2-04 | 记忆条目与嵌入表（迁移 0014）、写入与检索（全文 + 向量，嵌入异步） | m01、[m14](specs/modules/m14-memory-quality.md) | M2-02 C-07 |
+| M2-05 | 引用与置顶（迁移 0015）、解析服务、反向链接 | [m25](specs/modules/m25-cross-cutting.md) §25.1 | M2-03 |
+| M2-06 | 事件订阅 API 与 WebSocket 中枢 | m06、m01 | A-02 |
+| M2-07 | 中文全文分词选型（zhparser / pg_bigm 基准）并落地 | m29 | M2-04 |
+| M2-08 | 供应商账户、信封加密、模型目录（迁移 0016） | [m27](specs/modules/m27-model-gateway.md) | M1 |
+| M2-09 | 适配器：OpenAI 兼容、DeepSeek、OpenCode Go、Anthropic；录制回放；流式 | m27 | M2-08 |
+| M2-10 | 用量记录、小时汇总、配额窗口、用户限额（迁移 0017）；对账 | m27 | M2-09 |
+| M2-11 | 路由档案、绑定条件、熔断与故障转移、令牌桶 | m27 | M2-10 |
+| M2-12 | 用量卡片 API（OpenCode Go、DeepSeek 专用） | m27 | M2-10 |
+| M2-13 | 机器人记录、角色模板、模型档案（迁移 0018） | [m08](specs/modules/m08-bots-placement-permissions.md) | M2-03 |
+| M2-14 | 任务与运行（迁移 0019）、状态机、并发上限 | [m22](specs/modules/m22-async-interaction.md)、[m21](specs/modules/m21-task-trigger-panels.md) | M2-13 |
+| M2-15 | 代理运行时：工具循环、工具注册表、底座工具 | [m03](specs/modules/m03-agent-runtime.md) | M2-11 M2-14 |
+| M2-16 | 会话、线程、消息、摘要（迁移 0020） | [m20](specs/modules/m20-conversations.md) | M2-14 |
+| M2-17 | 监督器：消息路由、转向、控制、兄弟运行上下文 | m22 | M2-15 M2-16 |
+| M2-18 | 空闲与手动摘要 | m20 | M2-16 C-07 |
+| M2-19 | Web：聊天面板、任务卡片、用量与供应商页 | m07 | M2-17 M2-12 |
+| M2-20 | 退出门槛验证 | m30 | 以上 |
+
+### M3 记忆与导入
+
+| 编号 | 内容 | 规格 |
+| --- | --- | --- |
+| M3-01 | 来源与信任级别贯穿事件、消息、记忆、记录 | [m13](specs/modules/m13-trust.md) |
+| M3-02 | 上下文编译器：槽位、预算、评分、MMR、缓存前缀、解释 | [m02](specs/modules/m02-context-compiler.md) |
+| M3-03 | 蒸馏器：抽取、放置、去重、冲突、闸门、提交 | m02 |
+| M3-04 | 审阅队列 API 与界面 | m14、m07 |
+| M3-05 | 记忆生命周期与夜间整理 | m14 |
+| M3-06 | 污染会话规则与隔离读取器 | m13 |
+| M3-07 | 评估框架：公开基准、个人金标准集、场景测试、回放对比 | m14 |
+| M3-08 | 嵌入模型选型 | m14、m29 |
+| M3-09 | 导入任务（迁移 0022）、导入包、管线 | [m28](specs/modules/m28-knowledge-import.md) |
+| M3-10 | 配方：ChatGPT、Claude、Octopus | m28 |
+| M3-11 | Octopus 数据迁移演练与正式迁移 | m28 |
+
+### M4 工作区与文档
+
+| 编号 | 内容 | 规格 |
+| --- | --- | --- |
+| M4-01 | 布局系统：分割、标签组、保存布局、独立链接 | m07 |
+| M4-02 | 面板契约与 SDK；首方面板迁移 | m07、[m05](specs/modules/m05-plugin-system.md) |
+| M4-03 | blob、资料库条目、文件版本（迁移 0024）；对象存储 | [m24](specs/modules/m24-library.md) |
+| M4-04 | 设备文件服务：列表、范围读取、搜索、写回 | [m19](specs/modules/m19-files-documents.md) |
+| M4-05 | 查看器：文本、代码、Markdown、日志、PDF、图片、表格、笔记本 | m19 |
+| M4-06 | 编辑与协同文档（Yjs） | m19、[m12](specs/modules/m12-offline-sync.md) |
+| M4-07 | 评论、锚点、建议（迁移 0025） | m19 |
+| M4-08 | 办公编辑器（WOPI）选型与集成 | m19 |
+| M4-09 | 命令面板与全局搜索 | m25 §25.2 |
+| M4-10 | 注意力与收件箱（迁移 0027） | m25 §25.3 |
+| M4-11 | 动作日志与撤销（迁移 0028） | m25 §25.4 |
+| M4-12 | 交接、模板库（迁移 0029）、在场 | m25 §25.5–25.7 |
+| M4-13 | 移动视图 | m25 §25.8、m07 |
+
+### M5 自动化
+
+| 编号 | 内容 | 规格 |
+| --- | --- | --- |
+| M5-01 | 权限模式与动作判定引擎；审批（迁移 0030） | m08 |
+| M5-02 | 放置引擎、租约与纪元、迁移类别 | m08、m04 |
+| M5-03 | 触发器（迁移 0031）：条件求值、调度、缺席检测 | [m09](specs/modules/m09-automation.md) |
+| M5-04 | 持久工作流引擎（迁移 0032）：节点、计时器、停止条件 | m09 |
+| M5-05 | 自然语言审批回复 | m09 |
+| M5-06 | 唤醒包 | [m18](specs/modules/m18-wake-context.md) |
+| M5-07 | 任务与触发器面板 | m21 |
+| M5-08 | 通知渠道（邮件、浏览器推送、Telegram、QQ 等适配器）与离开期间摘要 | m25 §25.3 |
+| M5-09 | 工作流导入转换器 | m09 |
+
+### M6 设备网络
+
+| 编号 | 内容 | 规格 |
+| --- | --- | --- |
+| M6-01 | 外部代理：适配器目录、发现、ACP/CLI/终端三级、隔离、交付、提权 | [m10](specs/modules/m10-external-agents.md) |
+| M6-02 | 设备侧 MCP 服务器 | m10、m06 |
+| M6-03 | 设备图与中继、SSH 链路（迁移 0034） | [m11](specs/modules/m11-private-networks.md) |
+| M6-04 | 设备离线：本地缓存、outbox、纪元围栏 | m12 |
+| M6-05 | 文件传输服务（迁移 0036） | [m23](specs/modules/m23-file-transfer.md) |
+| M6-06 | 共享设备访客沙箱 | m26、m04 |
+| M6-07 | 代理视图（TensorBoard、Jupyter 经路径打开） | m11 |
+
+### M7 平台与发布
+
+| 编号 | 内容 | 规格 |
+| --- | --- | --- |
+| M7-01 | 插件清单 v2、宿主、沙箱、权限（迁移 0038） | m05、[m17](specs/modules/m17-plugin-sdk.md) |
+| M7-02 | Python 与 TypeScript SDK、开发工具 | m17 |
+| M7-03 | 首方插件 Experiments、Papers | m05、[插件规格](mantle/design/experiments-plugin-spec.md) |
+| M7-04 | 公开 API 收口、MCP 服务器、ACP 服务端 | m06 |
+| M7-05 | 备份目的地、备份运行、恢复演练（迁移 0039）、导出与导入 | [m16](specs/modules/m16-backup-export.md) |
+| M7-06 | 升级流程、设备客户端分阶段更新、签名 | [m15](specs/modules/m15-upgrades.md) |
+| M7-07 | 每用户数据密钥（可选加密，迁移 0040） | m16 |
+| M7-08 | 全面安全评审与修复 | 系统设计 §5 |
+| M7-09 | 1.0 发布 | m30 |
+
+---
+
+## 4. 模块与里程碑对照
+
+| 模块 | 规格 | 主要里程碑 |
+| --- | --- | --- |
+| 1 底座 | [m01](specs/modules/m01-substrate.md) | M1（事件）、M2 |
+| 2 编译器与蒸馏器 | [m02](specs/modules/m02-context-compiler.md) | M3 |
+| 3 代理运行时 | [m03](specs/modules/m03-agent-runtime.md) | M2 |
+| 4 能力网络 | [m04](specs/modules/m04-capability-fabric.md) | M1、M5、M6 |
+| 5 插件系统 | [m05](specs/modules/m05-plugin-system.md) | M4（面板）、M7 |
+| 6 网关与 API | [m06](specs/modules/m06-gateway-api.md) | 全部 |
+| 7 工作区界面 | [m07](specs/modules/m07-workspace-ui.md) | M1、M2、M4 |
+| 8 机器人、放置、权限 | [m08](specs/modules/m08-bots-placement-permissions.md) | M2、M5 |
+| 9 触发器与工作流 | [m09](specs/modules/m09-automation.md) | M5 |
+| 10 外部代理 | [m10](specs/modules/m10-external-agents.md) | M6 |
+| 11 私有网络 | [m11](specs/modules/m11-private-networks.md) | M6 |
+| 12 离线与同步 | [m12](specs/modules/m12-offline-sync.md) | M4（CRDT）、M6 |
+| 13 信任 | [m13](specs/modules/m13-trust.md) | M3 |
+| 14 记忆质量 | [m14](specs/modules/m14-memory-quality.md) | M2、M3 |
+| 15 升级 | [m15](specs/modules/m15-upgrades.md) | M7 |
+| 16 备份与导出 | [m16](specs/modules/m16-backup-export.md) | M7 |
+| 17 插件 SDK | [m17](specs/modules/m17-plugin-sdk.md) | M7 |
+| 18 唤醒上下文 | [m18](specs/modules/m18-wake-context.md) | M5 |
+| 19 文件与文档 | [m19](specs/modules/m19-files-documents.md) | M4 |
+| 20 会话管理 | [m20](specs/modules/m20-conversations.md) | M2 |
+| 21 任务与触发器面板 | [m21](specs/modules/m21-task-trigger-panels.md) | M2、M5 |
+| 22 异步交互 | [m22](specs/modules/m22-async-interaction.md) | M2 |
+| 23 文件传输 | [m23](specs/modules/m23-file-transfer.md) | M6 |
+| 24 资料库 | [m24](specs/modules/m24-library.md) | M4 |
+| 25 横切能力 | [m25](specs/modules/m25-cross-cutting.md) | M2、M4、M5 |
+| 26 账户与设备登记 | [m26](specs/modules/m26-accounts-devices.md) | M1 |
+| 27 模型网关 | [m27](specs/modules/m27-model-gateway.md) | M2 |
+| 28 知识导入 | [m28](specs/modules/m28-knowledge-import.md) | M3 |
+| 29 性能与平台 | [m29](specs/modules/m29-performance-platform.md) | 全部 |
+| 30 测试 | [m30](specs/modules/m30-testing.md) | 全部 |
+
+---
+
+## 5. 评审检查点
+
+| 检查点 | 时机 | 内容 |
+| --- | --- | --- |
+| R-A | M1 阶段 A 完成（A-16 合并后） | 身份全链路、密码学、会话安全、`auth`/`admin` 边界 |
+| R-M1 | M1 退出门槛前 | 全代码库评审 + 设备协议与证书 |
+| R-M2 … R-M7 | 每个里程碑退出门槛前 | 全代码库评审，重点为该里程碑模块 |
+| 即时评审 | 任何触及迁移、RLS、`auth`、`admin`、密钥、加密、设备协议、沙箱的 PR | 合并前评审 |
+
+评审结论写入 `docs/development/review-<检查点>.md`，发现的问题进入本文件对应里程碑作为新工作项。
+
+---
+
+## 6. 迁移编号分配
+
+编号按**合并顺序**取下一个可用数字；下表是预期顺序，实际编号在合并时写回本表。`SCHEMA_HEAD`（`mantle.core.roles`）随每个迁移更新。
+
+| 编号 | 内容 | 工作项 |
+| --- | --- | --- |
+| 0001 | 扩展、租户函数、`scopes` | M0（已冻结） |
+| 0002 | `admin` 模式、群组写入策略 | M1.0（已冻结） |
+| 0003 | `admin` 函数、属主不可变触发器 | A-00（已冻结） |
+| 0004 | `auth` 模式 | A-01（已冻结） |
+| 0005 | `events`（分区）、`event_cursors` | A-02 |
+| 0006 | `idempotency_keys` | A-03 |
+| 0007 | `access_tokens`、`token_grants` | A-14 |
+| 0008 | `auth.users` 与 `admin.invite_codes` 的外键、审计视图（如需要） | A-15 |
+| 0009 | `devices`、`device_enrollment_tokens`、`capability_ads` | B-03 |
+| 0010 | `device_invitations`、`device_grants`、设备访客策略 | B-07 |
+| 0011 | `jobs` 队列 | C-07 |
+| 0012 | `groups`、`group_members` | M2-01 |
+| 0013 | `records`、`record_schemas`、`record_versions`、`record_links` | M2-03 |
+| 0014 | `memory_items`、`memory_embeddings` | M2-04 |
+| 0015 | `refs`、`pins` | M2-05 |
+| 0016 | `provider_accounts`、`models`、`model_enablement` | M2-08 |
+| 0017 | `usage_records`（分区）、`usage_hourly`、`quota_windows`、`usage_limits` | M2-10 |
+| 0018 | `bots` | M2-13 |
+| 0019 | `tasks`、`runs` | M2-14 |
+| 0020 | `conversations`、`threads`、`messages`、`summaries` | M2-16 |
+| 0021 | 中文全文配置与 `tsv` 列 | M2-07 |
+| 0022 | `import_jobs`、记忆谱系与评估用例 | M3 |
+| 0023–0029 | 资料库、评论、布局、通知、动作日志、模板 | M4 |
+| 0030–0033 | 权限规则与审批、触发器、工作流、租约 | M5 |
+| 0034–0037 | 设备链路、外部代理注册、传输、同步纪元 | M6 |
+| 0038–0040 | 插件安装、备份、每用户密钥 | M7 |
+
+---
+
+## 7. 完成定义
+
+每个 PR：
+
+- [ ] 实现与规格一致；与规格不同的地方已在同一 PR 中更新规格。
+- [ ] 新行为有测试：服务逻辑单元测试、存储契约测试（fake 与 PostgreSQL）、HTTP 路由测试；必要时有 Hypothesis 属性测试。
+- [ ] 新表：属于 `public` 时调用 `enable_tenant_rls` 与 `protect_owner`，外键为复合键，仓储方法用 `@tenant_query` 注册并有跨租户用例；属于 `auth`/`admin` 时更新白名单测试。
+- [ ] 新端点：出现在 OpenAPI，错误使用统一信封与 `ErrorCode`，跨租户返回 404，写端点声明是否幂等，需要二次确认的已标注。
+- [ ] 日志、事件、错误响应中没有口令、令牌、验证码、Cookie、密钥。
+- [ ] `ruff`、`mypy --strict`、`lint-imports`、单元测试、集成测试、Schemathesis、基准冒烟全部通过。
+- [ ] 本路线图中该工作项状态已更新。
+
+每个里程碑：
+
+- [ ] 所有工作项 ✅。
+- [ ] 退出门槛逐项验证，记录在 `docs/development/<里程碑>-exit.md`。
+- [ ] 评审检查点完成，问题已关闭或明确推迟。
+- [ ] 功能开关默认打开。
+
+---
+
+## 8. 待定决定
+
+| 编号 | 问题 | 推荐 | 截止 |
+| --- | --- | --- | --- |
+| D3 | 双向 TLS 在哪里终止 | Mantle 独立端口直接终止；签名挑战作为代理后备 | B-05 开工前 |
+| D5 | M1 Web 界面范围 | 阶段 C 的最小界面（认证、账户安全、设备、管理员） | C-01 开工前 |
+| D7 | 设备客户端形态 | Python，本仓库 `device/`，`uv tool install` 分发；单文件打包推迟到 M6 | B-08 开工前 |
+| D8 | 设备 CA | 实例生成 Ed25519 CA，密钥在密钥目录；吊销以数据库为准 | B-02 开工前 |
+| Q1 | 中文分词 | zhparser 与 pg_bigm 基准后选定 | M2-07 |
+| Q2 | 嵌入模型 | 中英混合记忆基准后选定 | M3-08 |
+| Q3 | 办公编辑器 | OnlyOffice 或 Collabora，看许可与性能 | M4-08 |
+| Q4 | 每用户静态加密与服务端搜索的取舍 | M7 决定 | M7-07 |
