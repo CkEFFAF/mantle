@@ -4,7 +4,6 @@ The application role has no privileges on the admin tables; every operation is o
 SECURITY DEFINER function (migration 0003). These are not tenant queries.
 """
 
-import json
 from collections.abc import Mapping
 from datetime import datetime
 from uuid import UUID
@@ -46,7 +45,7 @@ class PostgresInstanceAdmin:
                 version = await connection.fetchval(
                     "SELECT admin.update_settings($1, $2::jsonb)",
                     expected_version,
-                    json.dumps(dict(patch)),
+                    dict(patch),
                 )
             except asyncpg.InvalidParameterValueError:
                 raise InvalidSetting("Invalid instance setting") from None

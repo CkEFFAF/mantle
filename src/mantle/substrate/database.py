@@ -1,5 +1,6 @@
 """PostgreSQL connection pool and tenant-scoped transactions."""
 
+import json
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 
@@ -35,6 +36,15 @@ def asyncpg_dsn(dsn: str) -> str:
 async def _verify_app_role(connection: Connection) -> None:
     if not await connection.fetchval(_ROLE_CHECK, APP_ROLE):
         raise WrongDatabaseRole("Tenant repositories require the mantle_app database role")
+    await connection.set_type_codec(
+        "jsonb", schema="pg_catalog", encoder=json.dumps, decoder=json.loads, format="text"
+    )
+    # citext comes from an extension, so asyncpg has no codec for it until one is set. The
+    # type is missing only before the first migration, when no query needs it.
+    with suppress(ValueError):
+        await connection.set_type_codec(
+            "citext", schema="public", encoder=str, decoder=str, format="text"
+        )
 
 
 async def _schema_is_current(connection: Connection) -> bool:
