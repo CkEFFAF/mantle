@@ -4,7 +4,7 @@ x-mantle-image: &mantle-image
 
 services:
   postgres:
-    image: pgvector/pgvector:pg16
+    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
     environment:
       POSTGRES_DB: mantle
       POSTGRES_USER: mantle_admin
@@ -34,17 +34,30 @@ services:
 
   mantle-server:
     <<: *mantle-image
+    user: "0:0"
+    entrypoint: [python, /app/server-entrypoint.py]
+    command: [mantle-server]
     depends_on:
       migrate:
         condition: service_completed_successfully
     environment:
       MANTLE_DATABASE_URL: postgresql://mantle_app:${MANTLE_APP_PASSWORD}@postgres:5432/mantle
+      MANTLE_SECRETS_DIR: /run/mantle-secrets
       MANTLE_STORAGE_PATH: /var/lib/mantle/storage
       MANTLE_HOST: 0.0.0.0
     ports:
       - "127.0.0.1:${MANTLE_HTTP_PORT:-8000}:8000"
     volumes:
       - storage:/var/lib/mantle/storage
+    tmpfs:
+      - /run/mantle-secrets:mode=0700
+    secrets:
+      - source: password_pepper
+        target: /run/mantle-secret-sources/password_pepper
+      - source: token_hmac_key
+        target: /run/mantle-secret-sources/token_hmac_key
+      - source: data_key
+        target: /run/mantle-secret-sources/data_key
     healthcheck:
       test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/v1/ready', timeout=3).close()"]
       interval: 5s
@@ -61,3 +74,11 @@ services:
 volumes:
   postgres:
   storage:
+
+secrets:
+  password_pepper:
+    file: ${MANTLE_SECRETS_DIR:-./data/secrets}/password_pepper
+  token_hmac_key:
+    file: ${MANTLE_SECRETS_DIR:-./data/secrets}/token_hmac_key
+  data_key:
+    file: ${MANTLE_SECRETS_DIR:-./data/secrets}/data_key

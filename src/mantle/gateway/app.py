@@ -10,15 +10,16 @@ from pydantic import BaseModel, JsonValue
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 
-from mantle.core import context
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.ids import UUID7Source
 from mantle.core.protocol import IdSource
+from mantle.core.secrets import load_secrets
 from mantle.core.settings import Settings
 
 from .middleware import RequestContextMiddleware, error_json
 from .protocol import Readiness
 from .readiness import DatabaseProvider, DependencyReadiness
+from .telemetry import JsonLogFormatter, Metrics, MetricsMiddleware, RequestLogFilter, serve_metrics
 
 _HTTP_CODES = {
     400: ErrorCode.VALIDATION_FAILED,
@@ -47,6 +48,7 @@ def create_app(
     *,
     readiness: Readiness | None = None,
     ids: IdSource | None = None,
+    metrics: Metrics | None = None,
 ) -> FastAPI:
     config = settings if settings is not None else Settings()
     databases = DatabaseProvider(config)
@@ -55,7 +57,9 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        app.state.secrets = load_secrets(config.secrets_dir)
         app.state.databases = databases
+        await databases.get()
         try:
             yield
         finally:
@@ -69,7 +73,10 @@ def create_app(
         redoc_url=None,
         lifespan=lifespan,
     )
-    app.add_middleware(RequestContextMiddleware, ids=next_id)
+    app.add_middleware(
+        RequestContextMiddleware, ids=next_id, trusted_proxies=config.trusted_proxies
+    )
+    app.add_middleware(MetricsMiddleware, metrics=metrics or Metrics(), databases=databases)
     api = APIRouter(prefix="/v1")
 
     @app.exception_handler(MantleError)
@@ -134,18 +141,23 @@ def create_app(
     return app
 
 
-class _RequestIdFilter(logging.Filter):
-    def filter(self, record: logging.LogRecord) -> bool:
-        setattr(record, "request_id", context.request_id.get() or "-")
-        return True
-
-
 def main() -> None:
     settings = Settings()
     handler = logging.StreamHandler()
-    handler.addFilter(_RequestIdFilter())
+    handler.addFilter(RequestLogFilter())
     handler.setFormatter(
-        logging.Formatter("%(asctime)s %(levelname)s %(name)s [%(request_id)s] %(message)s")
+        JsonLogFormatter()
+        if settings.log_format == "json"
+        else logging.Formatter("%(asctime)s %(levelname)s %(name)s [%(request_id)s] %(message)s")
     )
     logging.basicConfig(level=logging.INFO, handlers=[handler])
-    uvicorn.run(create_app(settings), host=settings.host, port=settings.port, log_config=None)
+    metrics = Metrics()
+    with serve_metrics(settings.metrics_bind, metrics):
+        uvicorn.run(
+            create_app(settings, metrics=metrics),
+            host=settings.host,
+            port=settings.port,
+            log_config=None,
+            proxy_headers=False,
+            access_log=False,
+        )

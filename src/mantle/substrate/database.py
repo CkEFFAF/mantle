@@ -1,7 +1,7 @@
 """PostgreSQL connection pool and tenant-scoped transactions."""
 
 from collections.abc import AsyncIterator
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 
 import asyncpg
 from asyncpg.pool import PoolConnectionProxy
@@ -48,7 +48,7 @@ async def check_database(dsn: str) -> bool:
     """Check with a one-off connection that the app role reaches the current schema."""
     try:
         connection = await asyncpg.connect(asyncpg_dsn(dsn), timeout=5, command_timeout=5)
-    except CONNECTION_ERRORS:
+    except (*CONNECTION_ERRORS, ValueError):
         return False
     try:
         return bool(await connection.fetchval(_ROLE_CHECK, APP_ROLE)) and await _schema_is_current(
@@ -57,7 +57,8 @@ async def check_database(dsn: str) -> bool:
     except CONNECTION_ERRORS:
         return False
     finally:
-        await connection.close(timeout=5)
+        with suppress(*CONNECTION_ERRORS):
+            await connection.close(timeout=5)
 
 
 class Database:
@@ -82,17 +83,25 @@ class Database:
             command_timeout=5,
             init=_verify_app_role,
         )
+        if min_size == 0:
+            # A pool without warm connections must still authenticate the configured role.
+            try:
+                async with pool.acquire(timeout=5):
+                    pass
+            except BaseException:
+                pool.terminate()
+                raise
         return cls(pool)
 
     async def close(self) -> None:
         await self._pool.close()
 
+    def pool_sizes(self) -> tuple[int, int]:
+        return self._pool.get_size(), self._pool.get_idle_size()
+
     async def schema_ready(self) -> bool:
-        try:
-            async with self._pool.acquire(timeout=2) as connection:
-                return await _schema_is_current(connection)
-        except CONNECTION_ERRORS:
-            return False
+        async with self._pool.acquire(timeout=2) as connection:
+            return await _schema_is_current(connection)
 
     @asynccontextmanager
     async def tenant_transaction(self, context: TenantContext | None) -> AsyncIterator[Connection]:
@@ -101,10 +110,12 @@ class Database:
             await connection.fetchval(
                 """
                 SELECT set_config('mantle.user_id', $1::text, true),
-                       set_config('mantle.group_ids', ($2::uuid[])::text, true)
+                       set_config('mantle.group_ids', ($2::uuid[])::text, true),
+                       set_config('mantle.group_write_ids', ($3::uuid[])::text, true)
                 """,
                 str(tenant.user_id),
                 tenant.group_ids,
+                tenant.group_write_ids,
             )
             yield connection
 

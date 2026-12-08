@@ -24,7 +24,7 @@ import mantle.substrate.repository as repositories
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.database import Database, WrongDatabaseRole, check_database
 from mantle.substrate.fakes import InMemoryScopeRepository
-from mantle.substrate.protocol import MissingTenantContext, ScopeRepository
+from mantle.substrate.protocol import MissingTenantContext, Owner, ScopeRepository
 from mantle.substrate.registry import TENANT_QUERIES, TENANT_QUERY_MARKER
 from mantle.substrate.repository import PostgresScopeRepository
 
@@ -221,6 +221,103 @@ async def test_database_enforces_writes_and_rolls_back(app_database: Database) -
             raise RuntimeError("rollback sample transaction")
 
     assert f"{ALICE_ROOT}/rollback-target" not in await repository.list_ids(ALICE_CONTEXT)
+
+
+@pytest.mark.integration
+def test_admin_schema_is_private_to_migrations_and_read_only_backups(
+    migrated_database: DatabaseUrls,
+) -> None:
+    with psycopg.connect(psycopg_url(migrated_database.owner)) as connection:
+        assert connection.execute(
+            "UPDATE admin.instance_settings SET version = version + 1 RETURNING version"
+        ).fetchone() == (2,)
+        connection.rollback()
+
+    with psycopg.connect(psycopg_url(migrated_database.app), autocommit=True) as connection:
+        for statement in (
+            "SELECT settings FROM admin.instance_settings",
+            "UPDATE admin.instance_settings SET version = version + 1",
+            "SELECT code_hash FROM admin.invite_codes",
+        ):
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                connection.execute(statement)
+
+    with psycopg.connect(psycopg_url(migrated_database.backup)) as connection:
+        assert connection.execute("SELECT version FROM admin.instance_settings").fetchone() == (1,)
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            connection.execute("UPDATE admin.instance_settings SET version = version + 1")
+
+
+@pytest.mark.integration
+async def test_group_writes_require_the_group_in_the_write_set(app_database: Database) -> None:
+    scope_id = f"{TEAM_ROOT}/owned-by-team"
+    team = Owner.group(TEAM)
+    reader_group = Owner.group(ALICE)
+    reader_group_root = f"group:{ALICE}"
+    editor = TenantContext(user_id=ALICE, group_ids=(TEAM, ALICE), group_write_ids=(TEAM,))
+    insert = """
+        INSERT INTO public.scopes (id, owner_kind, owner_id, kind, parent_id)
+        VALUES ($1, $2, $3, 'project', $4)
+    """
+    with pytest.raises(asyncpg.InsufficientPrivilegeError):
+        async with app_database.tenant_transaction(ALICE_CONTEXT) as connection:
+            await connection.execute(insert, scope_id, team.kind, team.id, TEAM_ROOT)
+
+    with pytest.raises(asyncpg.InsufficientPrivilegeError):
+        async with app_database.tenant_transaction(editor) as connection:
+            assert (
+                await connection.fetchval(
+                    "SELECT id FROM public.scopes WHERE id = $1", reader_group_root
+                )
+                == reader_group_root
+            )
+            await connection.execute(
+                insert,
+                f"{reader_group_root}/read-only-group",
+                reader_group.kind,
+                reader_group.id,
+                reader_group_root,
+            )
+
+    async with app_database.tenant_transaction(editor) as connection:
+        await connection.execute(insert, scope_id, team.kind, team.id, TEAM_ROOT)
+        assert (
+            await connection.execute(
+                "UPDATE public.scopes SET title = 'edited' WHERE id = $1", scope_id
+            )
+            == "UPDATE 1"
+        )
+
+    try:
+        async with app_database.tenant_transaction(ALICE_CONTEXT) as connection:
+            assert (
+                await connection.fetchval("SELECT title FROM public.scopes WHERE id = $1", scope_id)
+                == "edited"
+            )
+            assert (
+                await connection.execute(
+                    "UPDATE public.scopes SET title = 'read only' WHERE id = $1", scope_id
+                )
+                == "UPDATE 0"
+            )
+            assert (
+                await connection.execute("DELETE FROM public.scopes WHERE id = $1", scope_id)
+                == "DELETE 0"
+            )
+        async with app_database.tenant_transaction(BOB_CONTEXT) as connection:
+            await connection.execute(
+                "SELECT set_config('mantle.group_write_ids', ($1::uuid[])::text, true)", [TEAM]
+            )
+            assert (
+                await connection.execute("DELETE FROM public.scopes WHERE id = $1", scope_id)
+                == "DELETE 0"
+            )
+    finally:
+        async with app_database.tenant_transaction(editor) as connection:
+            assert (
+                await connection.execute("DELETE FROM public.scopes WHERE id = $1", scope_id)
+                == "DELETE 1"
+            )
 
 
 @pytest.mark.integration

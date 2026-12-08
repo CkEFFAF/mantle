@@ -4,14 +4,43 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 from uuid import UUID
 
-from mantle.core.tenancy import TenantContext
+from mantle.core.tenancy import GLOBAL_OWNER_ID, TenantContext
+
+type OwnerKind = Literal["user", "group", "global"]
+
+
+@dataclass(frozen=True, slots=True)
+class Owner:
+    """The owner kind and identifier stored together on a tenant row."""
+
+    kind: OwnerKind
+    id: UUID
+
+    def __post_init__(self) -> None:
+        if self.kind not in ("user", "group", "global"):
+            raise ValueError("Unknown owner kind")
+        if not isinstance(self.id, UUID):
+            raise TypeError("Owner id must be a UUID")
+        if self.kind == "global" and self.id != GLOBAL_OWNER_ID:
+            raise ValueError("Global owners must use the nil UUID")
+
+    @classmethod
+    def user(cls, owner_id: UUID) -> "Owner":
+        return cls("user", owner_id)
+
+    @classmethod
+    def group(cls, owner_id: UUID) -> "Owner":
+        return cls("group", owner_id)
+
+    @classmethod
+    def global_(cls) -> "Owner":
+        return cls("global", GLOBAL_OWNER_ID)
 
 
 @dataclass(frozen=True, slots=True)
 class ScopeOwner:
     id: str
-    owner_kind: Literal["user", "group", "global"]
-    owner_id: UUID
+    owner: Owner
 
 
 class ScopeRepository(Protocol):

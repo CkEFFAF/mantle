@@ -1,13 +1,24 @@
+import asyncio
 from pathlib import Path
 from uuid import UUID
 
+import pytest
 from fastapi import Request, WebSocket
 from fastapi.testclient import TestClient
 
+from mantle.core.secrets import init_secrets
 from mantle.core.settings import Settings
 from mantle.gateway.app import create_app
 from mantle.gateway.fakes import FakeReadiness
-from mantle.gateway.readiness import DependencyReadiness
+from mantle.gateway.readiness import DatabaseProvider, DependencyReadiness
+from mantle.substrate.database import Database
+
+
+@pytest.fixture(autouse=True)
+def configured_secrets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    secrets_dir = tmp_path / "secrets"
+    init_secrets(secrets_dir)
+    monkeypatch.setenv("MANTLE_SECRETS_DIR", str(secrets_dir))
 
 
 def test_health_readiness_and_openapi() -> None:
@@ -105,3 +116,99 @@ def test_request_id_is_set_for_websocket_connections() -> None:
 
     with TestClient(app) as client, client.websocket_connect("/test-socket") as connection:
         assert UUID(connection.receive_text()).version == 7
+
+
+class _ProbeDatabase:
+    def __init__(self) -> None:
+        self.connected = True
+        self.queries = 0
+        self.closed = False
+
+    async def schema_ready(self) -> bool:
+        self.queries += 1
+        if not self.connected:
+            await asyncio.Event().wait()
+        return True
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+@pytest.fixture
+def clock() -> list[float]:
+    return [0.0]
+
+
+async def test_connection_attempt_is_single_flight_and_retries_with_backoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: list[float]
+) -> None:
+    attempts = 0
+    unblock = asyncio.Event()
+    database = _ProbeDatabase()
+
+    async def open_pool(*_args: object, **_kwargs: object) -> _ProbeDatabase:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            await unblock.wait()
+            raise OSError("database offline")
+        if attempts == 2:
+            raise OSError("still offline")
+        return database
+
+    monkeypatch.setattr(Database, "open", open_pool)
+    monkeypatch.setenv("MANTLE_DATABASE_URL", "postgresql://mantle_app@127.0.0.1/mantle")
+    settings = Settings(storage_path=tmp_path)
+    provider = DatabaseProvider(settings, now=lambda: clock[0])
+    probe = DependencyReadiness(settings, provider, now=lambda: clock[0])
+
+    try:
+        results = await asyncio.wait_for(
+            asyncio.gather(*(probe.unavailable() for _ in range(12))), timeout=1.5
+        )
+        assert results == [("database",)] * 12
+        assert attempts == 1
+        unblock.set()
+        await asyncio.sleep(0)
+        assert await probe.unavailable() == ("database",)
+        assert attempts == 1
+        clock[0] = 1
+        assert await probe.unavailable() == ("database",)
+        assert attempts == 2
+        clock[0] = 2
+        assert await probe.unavailable() == ("database",)
+        assert attempts == 2
+        clock[0] = 3
+        assert await probe.unavailable() == ("database",)
+        assert await probe.unavailable() == ()
+        assert attempts == 3
+    finally:
+        await provider.close()
+    assert database.closed
+
+
+async def test_ready_times_out_when_an_existing_pool_stops_responding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: list[float]
+) -> None:
+    database = _ProbeDatabase()
+
+    async def open_pool(*_args: object, **_kwargs: object) -> _ProbeDatabase:
+        return database
+
+    monkeypatch.setattr(Database, "open", open_pool)
+    monkeypatch.setenv("MANTLE_DATABASE_URL", "postgresql://mantle_app@127.0.0.1/mantle")
+    settings = Settings(storage_path=tmp_path)
+    provider = DatabaseProvider(settings, now=lambda: clock[0])
+    probe = DependencyReadiness(settings, provider, now=lambda: clock[0])
+    try:
+        await probe.unavailable()
+        assert await probe.unavailable() == ()
+        database.connected = False
+        assert await asyncio.wait_for(probe.unavailable(), timeout=1.5) == ("database",)
+        assert await probe.unavailable() == ("database",)
+        assert database.queries == 2
+        clock[0] = 1
+        database.connected = True
+        assert await probe.unavailable() == ()
+    finally:
+        await provider.close()

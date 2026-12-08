@@ -13,14 +13,18 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy.engine import make_url
 
+from mantle.core.roles import SCHEMA_HEAD
 from mantle.core.tenancy import GLOBAL_OWNER_ID
-from mantle.substrate.protocol import ScopeOwner
+from mantle.substrate.protocol import Owner, ScopeOwner
 
 ROOT = Path(__file__).resolve().parents[2]
 TEST_ADMIN = "MANTLE_TEST_ADMIN_DATABASE_URL"
 TEST_OWNER = "MANTLE_TEST_MIGRATION_DATABASE_URL"
 TEST_APP = "MANTLE_TEST_DATABASE_URL"
 TEST_BACKUP = "MANTLE_TEST_BACKUP_DATABASE_URL"
+POSTGRES_IMAGE = (
+    "pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30"
+)
 
 ALICE = UUID("01937fc9-2900-7000-8000-000000000001")
 BOB = UUID("01937fc9-2900-7000-8000-000000000002")
@@ -30,13 +34,13 @@ BOB_ROOT = f"user:{BOB}"
 GLOBAL_ROOT = f"global:{GLOBAL_OWNER_ID}"
 TEAM_ROOT = f"group:{TEAM}"
 SEED_SCOPES = (
-    ScopeOwner(ALICE_ROOT, "user", ALICE),
-    ScopeOwner(BOB_ROOT, "user", BOB),
-    ScopeOwner(GLOBAL_ROOT, "global", GLOBAL_OWNER_ID),
-    ScopeOwner(TEAM_ROOT, "group", TEAM),
+    ScopeOwner(ALICE_ROOT, Owner.user(ALICE)),
+    ScopeOwner(BOB_ROOT, Owner.user(BOB)),
+    ScopeOwner(GLOBAL_ROOT, Owner.global_()),
+    ScopeOwner(TEAM_ROOT, Owner.group(TEAM)),
     # Same UUIDs under a different owner kind must not match.
-    ScopeOwner(f"group:{ALICE}", "group", ALICE),
-    ScopeOwner(f"user:{TEAM}", "user", TEAM),
+    ScopeOwner(f"group:{ALICE}", Owner.group(ALICE)),
+    ScopeOwner(f"user:{TEAM}", Owner.user(TEAM)),
 )
 
 
@@ -82,7 +86,7 @@ def database_urls() -> Iterator[DatabaseUrls]:
     passwords = {role: token_hex(16) for role in roles}
     try:
         container = PostgresContainer(
-            "pgvector/pgvector:pg16",
+            POSTGRES_IMAGE,
             username="postgres",
             password=passwords["postgres"],
             dbname="mantle_tests",
@@ -127,22 +131,35 @@ def migrated_database(database_urls: DatabaseUrls) -> Iterator[DatabaseUrls]:
                 None,
             ), "The isolation suite requires an empty, disposable Mantle test database"
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "0001")
         try:
-            command.downgrade(config, "base")
-            with psycopg.connect(psycopg_url(database_urls.admin)) as connection:
-                assert connection.execute(
-                    "SELECT to_regtype('public.owner_kind'), to_regclass('public.scopes')"
-                ).fetchone() == (None, None)
-
-            command.upgrade(config, "head")
             with psycopg.connect(psycopg_url(database_urls.admin)) as connection:
                 with connection.cursor() as cursor:
                     cursor.executemany(
                         "INSERT INTO public.scopes (id, owner_kind, owner_id, kind) "
                         "VALUES (%s, %s, %s, 'project')",
-                        [(scope.id, scope.owner_kind, scope.owner_id) for scope in SEED_SCOPES],
+                        [(scope.id, scope.owner.kind, scope.owner.id) for scope in SEED_SCOPES],
                     )
+            command.upgrade(config, "head")
+            with psycopg.connect(psycopg_url(database_urls.admin)) as connection:
+                assert connection.execute(
+                    "SELECT version_num FROM public.alembic_version"
+                ).fetchone() == (SCHEMA_HEAD,)
+                rows = connection.execute("SELECT id, owner_kind, owner_id FROM public.scopes")
+                assert set(rows.fetchall()) == {
+                    (scope.id, scope.owner.kind, scope.owner.id) for scope in SEED_SCOPES
+                }
+
+            command.downgrade(config, "0001")
+            with psycopg.connect(psycopg_url(database_urls.admin)) as connection:
+                assert connection.execute(
+                    "SELECT to_regnamespace('admin'), count(*) FROM public.scopes"
+                ).fetchone() == (None, len(SEED_SCOPES))
+            command.upgrade(config, "head")
             yield database_urls
         finally:
             command.downgrade(config, "base")
+            with psycopg.connect(psycopg_url(database_urls.admin)) as connection:
+                assert connection.execute(
+                    "SELECT to_regtype('public.owner_kind'), to_regclass('public.scopes')"
+                ).fetchone() == (None, None)

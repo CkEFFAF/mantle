@@ -30,36 +30,27 @@ def test_request_hash_uses_model_messages_and_response_format() -> None:
 @pytest.mark.parametrize(
     "model", [FakeModelGateway(), RecordReplayModelGateway(FakeModelGateway())]
 )
-def test_offline_model_gateway_contract(model: ModelGateway) -> None:
+async def test_offline_model_gateway_contract(model: ModelGateway) -> None:
     request = ModelRequest("sim", (ModelMessage("user", "synthetic test"),), "json_object")
 
-    async def complete_twice() -> tuple[ModelResponse, ModelResponse]:
-        return await model.complete(request), await model.complete(request)
-
-    first, second = asyncio.run(complete_twice())
+    first, second = await model.complete(request), await model.complete(request)
     assert first == second
     assert json.loads(first.content)["result"].startswith("simulated-")
     assert first.input_tokens == 2
     assert first.output_tokens > 0
 
 
-def test_recording_serves_concurrent_repeats_and_replays_offline() -> None:
+async def test_recording_serves_concurrent_repeats_and_replays_offline() -> None:
     request = ModelRequest("sim", (ModelMessage("user", "sample"),))
     gateway = CountingGateway()
     recording = RecordReplayModelGateway(gateway)
 
-    async def call_in_parallel() -> tuple[ModelResponse, ModelResponse]:
-        first, second = await asyncio.gather(
-            recording.complete(request), recording.complete(request)
-        )
-        return first, second
-
-    first, second = asyncio.run(call_in_parallel())
+    first, second = await asyncio.gather(recording.complete(request), recording.complete(request))
     assert first == second
     assert gateway.calls == 1
 
     replay = RecordReplayModelGateway(recordings=recording.recordings)
-    assert asyncio.run(replay.complete(request)) == first
+    assert await replay.complete(request) == first
     with pytest.raises(RecordingNotFound):
-        asyncio.run(replay.complete(ModelRequest("missing", request.messages)))
+        await replay.complete(ModelRequest("missing", request.messages))
     assert gateway.calls == 1
