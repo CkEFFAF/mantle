@@ -1,0 +1,89 @@
+# m22 异步与并发交互
+
+里程碑：M2（任务、运行、监督器、路由、转向、并发）、M5（等待条件扩展、夜间策略） · 包：`mantle.runtime.supervisor`、`mantle.runtime.routing` · 依赖：m03、m20、m21、m29 · 技术设计：[模块 22](../../mantle/design/technical-design.md#module-22-asynchronous-interaction)
+
+## 1. 范围
+
+用户可以在机器人工作时继续发消息；一个机器人可以同时运行多个任务。本模块定义任务与运行的状态、监督器、消息路由、转向与并发控制。
+
+## 2. 数据模型（迁移 0019）
+
+| 表 | 关键列 |
+| --- | --- |
+| `tasks` | `id`、`owner_*`、`bot_id`（复合外键）、`scope_id`、`conversation_id`、`title`、`description`、`status`（`queued|running|waiting|paused|done|failed|cancelled`）、`waiting_on`（`user|approval|device|quota|schedule|dependency|null`）、`waiting_reason`、`progress jsonb`（百分比、阶段、下一步）、`priority`、`parent_id`、`trigger_id`、`created_by`、`version`、时间戳 |
+| `runs` | `id`、`owner_*`、`task_id`（复合外键）、`attempt int`、`status`（同上加 `lost`）、`device_id`、`lease_epoch int`、`lease_expires_at`、`checkpoint jsonb`、`model_bindings jsonb`、`started_at`、`ended_at`、`error_code`、`summary` |
+| `steering_messages` | `id`、`owner_*`、`run_id`、`message_id`、`kind`（`steer|interrupt`）、`delivered_at` |
+
+索引：`tasks (owner_id, bot_id, status)`、`runs (owner_id, status, lease_expires_at)`。
+
+## 3. 接口
+
+```python
+class Supervisor(Protocol):
+    async def start(self, ctx, task_id) -> RunHandle
+    async def steer(self, ctx, run_id, message_id) -> None
+    async def interrupt(self, ctx, run_id) -> None
+    async def pause(self, ctx, task_id) -> None
+    async def resume(self, ctx, task_id) -> None
+    async def cancel(self, ctx, task_id) -> None
+
+class MessageRouter(Protocol):
+    async def route(self, ctx, message: Message) -> RouteDecision
+    # new_task | steer(run_id) | answer(question_id) | ask(candidates) | chat_only
+```
+
+HTTP：`/v1/tasks`（列表、筛选、创建、修改）、`POST /v1/tasks/{id}/pause|resume|cancel`、`POST /v1/runs/{id}/interrupt`、`GET /v1/tasks/{id}/runs`。WebSocket 频道 `tasks:<bot_id>`：`task.created`、`task.updated`、`run.started`、`run.progress`、`run.ended`。
+
+## 4. 行为
+
+### 4.1 状态机
+
+```
+queued → running → done | failed | cancelled
+running ↔ waiting(on=…)      running → paused → queued（恢复）
+running → lost（租约过期）→ queued（新 attempt，纪元 +1）
+```
+
+非法转换返回 `conflict`。每次转换写 `task.*`/`run.*` 事件，带 `version` 乐观锁。
+
+### 4.2 路由
+
+1. 消息显式引用任务（回复任务卡、`#task`、提问的答复）→ 直接路由，无需分类。
+2. 否则分类器（档案 `classify`，结构化输出）给出 `{decision, run_id?, confidence}`；输入为消息、机器人的活动任务标题与最近进展。
+3. `confidence < 0.75` 或在多个活动任务间不确定 → `ask`：机器人在会话中发一条带选项的消息（各任务 + “新任务”），用户选择后路由。
+4. 分类器失败或超时（2 s）→ `ask`。
+5. 标注消息集 `tests/fixtures/routing/*.jsonl`（至少 200 条，覆盖含糊消息）作为回归测试；不确定样本必须被判为 `ask`。
+
+### 4.3 转向
+
+转向消息写入 `steering_messages`，运行时只在安全点（m03 §4.1）读取并注入为用户消息，标注“运行中补充”。中断：下一个安全点停止并 `waiting(on=user)`。
+
+### 4.4 并发
+
+- 每个机器人 `max_concurrent_runs`（默认 3）、每个用户上限（默认 10，实例配置）；超出则 `queued`，按优先级与创建时间出队。
+- 并行运行之间通过兄弟摘要共享状态（编译器 §兄弟运行），不共享消息流。
+- 同一作用域的写冲突由乐观锁处理；冲突时运行收到 `conflict` 工具结果并重读。
+
+### 4.5 等待
+
+- `waiting_on` 必须带人类可读原因；侧栏与任务卡显示。
+- M5：`approval`（m09 审批）、`device`（放置等待）、`quota`（m27 窗口重置）、`schedule`（夜间策略）、`dependency`（父任务）。条件满足时由对应服务发事件唤醒。
+
+## 5. 权限与安全
+
+任务与运行跟随所属机器人的属主；访客可以看到他们触发的任务（经共享会话授权）但不能取消他人任务。
+
+## 6. 性能
+
+路由决策 p95 < 1.5 s（含分类器）、显式引用 < 20 ms；状态变更推送 < 200 ms。
+
+## 7. 测试与验收
+
+- 状态机的属性测试（随机操作序列，不变量：终态不再变化、attempt 递增、纪元单调）。
+- 路由：标注集准确率 ≥ 90%，不确定样本 100% 询问。
+- 并发：三个任务同时运行；超限排队；取消一个不影响其他（旅程 7）。
+- 转向只在安全点生效（用脚本化假模型断言时序）。
+
+## 8. 工作项
+
+M2-14、M2-16、M2-17、M5-03（等待条件）。

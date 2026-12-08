@@ -1,0 +1,54 @@
+# m20 会话、消息与提及
+
+里程碑：M2（私聊、项目频道、流式、引用、置顶、中文全文）、M4（群组聊天、访客、线程、反应、导出） · 包：`mantle.conversations` · 依赖：m01、m06（WebSocket）、m22 · 技术设计：[模块 20](../../mantle/design/technical-design.md#module-20-conversations-and-mentions)
+
+## 1. 范围
+
+会话承载用户与机器人的交流。会话不是记忆：消息是事件与记录，蒸馏（m14）决定什么成为记忆。
+
+## 2. 数据模型（迁移 0020、0021）
+
+| 表 | 关键列 |
+| --- | --- |
+| `conversations` | `id`、`owner_*`、`kind`（`direct|project|group`）、`scope_id`、`title`、`bot_ids uuid[]`、`members jsonb`（M4：用户、角色）、`pinned jsonb`、`archived_at`、`version` |
+| `messages` | `id`（UUIDv7，排序键）、`owner_*`、`conversation_id`（复合外键）、`author_kind`（`user|bot|system`）、`author_id`、`role`（`user|assistant|tool|system`）、`content jsonb`（块：文本、引用、附件、工具调用、工具结果、选项）、`task_id`、`run_id`、`reply_to`、`thread_root`、`status`（`streaming|complete|failed|redacted`）、`trust`（m13）、`edited_at`、`created_at` |
+| `message_reactions`（M4） | `message_id`、`user_id`、`emoji` |
+| `refs` | 引用对象：`kind`（`file|record|memory|task|message|url|selection`）、`target`、`snapshot jsonb`（标题、摘要、哈希） |
+
+全文：`messages` 上的生成列 `search_vector`；0021 引入中文分词（首选 `zhparser`，不可用时用 `pg_trgm` + 二元组回退，由迁移检测扩展可用性决定），见系统设计 §9 差异项。
+
+## 3. 接口
+
+HTTP：`/v1/conversations`（列表、创建、修改、归档）、`GET /v1/conversations/{id}/messages?before=&limit=`、`POST /v1/conversations/{id}/messages`（幂等键必需）、`PATCH /v1/messages/{id}`（编辑自己的用户消息，生成新版本，已触发的运行不回滚）、`POST /v1/messages/{id}/pin`、`GET /v1/search?q=&kind=messages`。
+
+WebSocket 频道 `conversation:<id>`：`message.created`、`message.delta`（流式 token，带序号）、`message.completed`、`message.updated`、`typing`、`presence`（M4）。
+
+## 4. 行为
+
+- 发送：写消息（`complete`）→ 立即确认（< 150 ms）→ 交给路由器（m22）。
+- 机器人回复：先创建 `streaming` 消息，增量推送 `message.delta`（每 50 ms 或 32 token 合批）；完成时写最终内容并 `message.completed`。客户端按序号重组，断线重连后以 `GET` 补齐。
+- 提及：`@bot` 把机器人加入路由候选；`@user`（M4）通知；`#task` 显式路由；`/` 命令由客户端解析为动作。
+- 引用：引用块保存快照，原对象删除后仍显示快照并标记“已删除”。
+- 项目频道：作用域为项目；项目内所有机器人可见，未被提及时只有项目主机器人回复。
+- 群组聊天（M4）：成员是用户及其机器人；每个机器人只代表其属主行动；访客通过邀请加入，看不到私有附件之外的内容。
+
+## 5. 权限与安全
+
+- 会话读取跟随作用域 RLS；群组会话以共享授权（`conversation.read|write`）表达。
+- 机器人输出中的外部内容带 `trust=untrusted` 并在 UI 标示。
+- 删除消息为 `redacted`（内容清空、保留占位与事件），蒸馏产生的记忆另行处理（m14）。
+
+## 6. 性能
+
+消息列表分页 p95 < 50 ms；全文 p95 < 250 ms；10,000 条消息的线程 60 fps 滚动（前端虚拟化，m07）。
+
+## 7. 测试与验收
+
+- 流式：乱序与丢失增量的重组；断线恢复；完成后状态一致。
+- 幂等发送；编辑不重放运行。
+- 中文全文：标注查询集的召回（如“向量数据库”匹配“向量 数据库”）；扩展缺失时回退路径。
+- 群组隔离：成员只能看到授权会话；他人机器人不能读你的私有作用域。
+
+## 8. 工作项
+
+M2-01 至 M2-05、M4（群组与访客）。

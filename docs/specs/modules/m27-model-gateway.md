@@ -1,0 +1,119 @@
+# m27 模型供应商、用量与路由
+
+里程碑：M2 · 包：`mantle.models`（服务、适配器、路由）、`mantle.substrate.models*`（存储） · 依赖：m01、m06、m29（作业队列）、m25.3（告警） · 技术设计：[模块 27](../../mantle/design/technical-design.md#module-27-model-providers-usage-and-routing)
+
+## 1. 范围
+
+服务器上的所有模型调用都经过模型网关：保管凭证、按档案选择模型、执行限额、记录用量、对账、故障转移。外部代理自带登录的用量单独上报（m10）。
+
+| 版本 | 内容 |
+| --- | --- |
+| M2 | 供应商账户与信封加密、模型目录、适配器（OpenAI 兼容通用、OpenAI、DeepSeek、OpenCode Go、Anthropic）、流式、用量记录与小时汇总、配额窗口、用户限额、路由档案与故障转移、令牌桶、用量卡片 API |
+| M3 | 嵌入档案（`embed`）与批量；可延后任务的峰谷调度 |
+| M6 | 本地模型（`model.local` 经设备访问） |
+| 之后 | 其余直连供应商与聚合商适配器（按需，作为插件） |
+
+## 2. 数据模型（迁移 0016、0017）
+
+| 表 | 关键列 |
+| --- | --- |
+| `provider_accounts` | `id`、`owner_*`（用户，或全局零 UUID 表示实例账户）、`adapter`、`label`、`base_url`、`credential_ciphertext`、`credential_nonce`、`dek_wrapped`、`kek_id`、`allowed`（jsonb：允许的机器人与项目）、`status`（`ok|invalid|unreachable`）、`last_checked_at`、`masked_hint`（如 `sk-…3f9a`） |
+| `models`（`admin` 模式，全局目录） | `adapter`、`model`、`info`（上下文窗口、最大输出、输入输出类型、工具、结构化输出、推理控制、缓存）、`prices`（带生效日期的数组）、`refreshed_at` |
+| `model_enablement` | `owner_*`、`account_id`（复合外键）、`model`、`enabled` |
+| `usage_records`（按月分区） | `id bigint`、`ts`、`owner_*`、`account_id`、`model`、`bot_id`、`scope_id`、`task_id`、`run_id`、`input_tokens`、`cached_tokens`、`output_tokens`、`reasoning_tokens`、`cost_estimate numeric(14,6)`、`currency`、`rate_period`（`standard|peak|off_peak`）、`provider_cost`、`latency_ms`、`first_token_ms`、`outcome`（`ok|error|rate_limited|cancelled`）、`request_id` |
+| `usage_hourly` | 按 `(owner_id, account_id, model, bot_id, scope_id, hour)` 汇总：tokens、cost、requests |
+| `quota_windows` | `account_id`、`owner_*`、`kind`（`rolling_5h|daily|weekly|monthly|balance|rpm|tpm`）、`limit_value`、`used_value`、`unit`（`usd|cny|tokens|requests|percent`）、`resets_at`、`source`（`provider|mantle|user`）、`status`（`ok|near|limited`）、`observed_at` |
+| `usage_limits` | `id`、`owner_*`、`target`（jsonb：`{bot|project|workflow|account|model: id}`）、`period`（`day|week|month|task`）、`amount`、`unit`、`action`（`warn|ask|pause|switch`）、`switch_profile` |
+
+实例账户（全局属主）对用户可见性由 `allowed` 控制，读取经 `SECURITY DEFINER` 函数 `public.mantle_instance_accounts(p_user uuid)`。
+
+## 3. 接口
+
+```python
+class ModelGateway(Protocol):                         # 已有骨架，扩展
+    async def complete(self, ctx, req: ModelRequest) -> ModelResponse
+    def stream(self, ctx, req: ModelRequest) -> AsyncIterator[StreamEvent]   # token、reasoning、tool_call、usage、done
+    async def embed(self, ctx, req: EmbedRequest) -> EmbedResponse
+
+@dataclass(frozen=True)
+class ModelRequest:
+    profile: str                     # chat|reasoning|fast|vision|long-context|summarize|distill|classify|embed
+    messages: tuple[ModelMessage, ...]
+    tools: tuple[ToolSpec, ...] = ()
+    response_format: Literal["text", "json_object"] | JsonSchema = "text"
+    max_output_tokens: int | None = None
+    deferrable: bool = False
+    attribution: UsageAttribution    # bot、scope、task、run
+    sticky_key: str | None = None    # 同一会话尽量保持同一模型
+
+class ProviderAdapter(Protocol):     # mantle.models.adapters.*
+    name: str
+    async def list_models(self, account) -> list[ModelInfo]
+    async def complete(self, account, binding, req) -> ModelResponse
+    def stream(self, account, binding, req) -> AsyncIterator[StreamEvent]
+    async def fetch_usage(self, account) -> list[QuotaWindowObservation]      # 可选
+    def price(self, model, usage, at: datetime) -> Cost                       # 含峰谷
+    def parse_rate_limits(self, headers) -> RateLimitObservation
+```
+
+HTTP：`/v1/providers`（↑ 创建、修改、删除）、`POST /v1/providers/{id}/test`、`GET /v1/models`、`PATCH /v1/models/{account}/{model}`、`GET /v1/usage?group_by=bot|project|model|provider&from=&to=`、`GET /v1/usage/windows`、`POST /v1/usage/windows/refresh`、`GET /v1/usage/schedules`、`/v1/usage/limits`（增删改查）、`GET/PUT /v1/routing`。WebSocket 频道 `usage`：`window.updated`、`limit.reached`。
+
+## 4. 行为
+
+### 4.1 凭证
+
+- 信封加密：每个用户一个数据密钥（DEK，AES-256-GCM），以实例密钥（KEK，`MANTLE_SECRETS_DIR/instance_key`）包装；凭证密文的 AAD 为 `account_id`。
+- 只有模型网关解密；凭证从不出现在日志、事件、错误、模型上下文中；响应只返回 `masked_hint`。
+- 保存时测试（调用列表或最小请求），失败仍保存但状态为 `invalid`。
+
+### 4.2 适配器要点
+
+- **OpenAI 兼容（通用）**：`/v1/chat/completions`（流式 SSE）、`/v1/models`；读取 `x-ratelimit-*` 头。
+- **DeepSeek**：同上；峰谷时段表作为带生效日期的版本化数据（工作日 UTC 01:00–04:00 与 06:00–10:00 为高峰，中国法定节假日除外；其余为低谷半价）；余额 `GET /user/balance`。
+- **OpenCode Go**：`/inference/go/v1/chat/completions`；用量 `GET /inference/go/v1/usage`（5 小时滚动、每周（周一 00:00 UTC 重置）、每月窗口，各自百分比、状态、重置时间）；响应中的单次费用；Mantle 另算每日窗口（对用户设置的每日预算）。**真实字段映射以录制的真实响应为准，模拟器样本在 M2-09 替换。**
+- **Anthropic**：Messages API，提示缓存字段。
+
+### 4.3 路由
+
+- 档案 → 有序绑定列表；绑定条件：所需能力、费用上限、最低配额余量（如 OpenCode Go 5 小时窗口 > 90% 时跳过）、避开高峰、允许的项目。
+- 配置级联：实例 → 用户 → 项目 → 机器人 → 任务；用户可在任一级钉住具体模型。
+- 粘性：同一 `sticky_key` 优先沿用上次的绑定（保持供应商缓存）。
+- 熔断：每个 `(account, model)` 维护错误率与延迟；连续 5 次错误或 1 分钟错误率 > 50% 打开 30 秒；半开放行一个请求。
+- 故障转移：错误、429、配额耗尽 → 下一个满足能力的绑定；每个回复标注实际模型。
+- 令牌桶：每 `(account, model)`，按限速头更新；不足时排队（最长等待可配置，默认 30 s），超时返回 `rate_limited`。
+- 可延后请求（`deferrable`）：在高峰或配额将尽时入作业队列，等低谷或重置。
+
+### 4.4 用量与对账
+
+- 每次调用写 `usage_records`（含失败与取消）；每小时汇总作业。
+- 供应商用量轮询：有活动时每 5 分钟，否则每小时，出错退避；调用后从响应头和体立即更新。
+- 每个数字附来源与时效（“供应商，2 分钟前” / “Mantle 估算”）。
+- 用户限额：调用前检查（预估费用），达到时执行动作；`ask` 生成审批（M5 之前视为 `pause` 并通知）。
+
+### 4.5 用量卡片
+
+- OpenCode Go 卡片：三个供应商窗口（百分比、距重置时间）、Mantle 计算的每日窗口、按模型的用量、Extra Usage 状态、峰谷说明（Go 无时段定价时明确显示“无”）。
+- DeepSeek 卡片：当前高峰/低谷（用户时区）与距下次切换时间、当日 24 小时条、余额（总额、赠送、充值，按币种）、日/周/月花费对预算、按近期平均花费计算的可用天数。
+
+## 5. 权限与安全
+
+- 实例账户只对 `allowed` 中的用户可用；用户账户只对属主（及其限定的机器人、项目）可用。
+- 新建、修改、删除账户需二次确认。
+- 供应商返回内容视为 `untrusted`（m13）。
+
+## 6. 性能
+
+网关开销（不含供应商）< 10 ms；首 token 增加 < 100 ms；用量写入异步批量（不阻塞流式）。
+
+## 7. 测试与验收
+
+- 每个适配器的录制回放契约测试（含流式、错误、限速头、用量接口格式变化时测试失败并回退到估算）。
+- 定价：峰谷边界、节假日、生效日期切换的表驱动测试；历史用量按当时价格计价。
+- 路由：条件过滤、熔断状态机、故障转移顺序、粘性、令牌桶等待与超时。
+- 限额：每种动作；并发调用下不超额（预扣）。
+- 对账：供应商与 Mantle 数字的差异标记；退出门槛“用量与供应商报告误差在 2% 以内”用模拟器与一次真实账户人工核对。
+- 凭证：密钥不出现在任何日志与响应（日志扫描）。
+
+## 8. 工作项
+
+M2-08 至 M2-12；M3 的嵌入与峰谷调度；M6 本地模型。
