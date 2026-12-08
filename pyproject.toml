@@ -10,17 +10,24 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "alembic>=1.14,<2",
+    "argon2-cffi>=23.1,<26",
     "asyncpg>=0.30,<1",
+    "cryptography>=44,<52",
     "fastapi>=0.115,<1",
+    "msgpack>=1.1,<2",
+    "pillow>=11,<14",
+    "prometheus-client>=0.22,<1",
     "psycopg[binary]>=3.2,<4",
     "pydantic-settings>=2.7,<3",
     "sqlalchemy>=2,<3",
     "uvicorn>=0.34,<1",
     "uvloop>=0.21,<1; sys_platform != 'win32' and platform_python_implementation == 'CPython'",
+    "webauthn>=3,<4",
     "websockets>=14,<17",
 ]
 
 [project.scripts]
+mantle-admin = "mantle.gateway.admin:main"
 mantle-bench = "mantle.bench.cli:main"
 mantle-server = "mantle.gateway.app:main"
 mantle-worker = "mantle.ops.worker:main"
@@ -28,6 +35,7 @@ mantle-worker = "mantle.ops.worker:main"
 [dependency-groups]
 dev = [
     "httpx>=0.28,<1",
+    "httpx2>=2,<3",
     "hypothesis>=6.123,<7",
     "import-linter>=2.3,<3",
     "mypy>=1.14,<3",
@@ -48,7 +56,13 @@ line-length = 100
 extend-exclude = ["docs/mantle"]
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F", "I"]
+select = ["E4", "E7", "E9", "F", "I", "TID251"]
+
+[tool.ruff.lint.per-file-ignores]
+"!tests/**/*.py" = ["TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"asyncio.run".msg = "Use an async pytest test to share the test event loop"
 
 [tool.mypy]
 python_version = "3.12"
@@ -60,6 +74,7 @@ testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+filterwarnings = ["error::DeprecationWarning"]
 markers = ["integration: requires an actual PostgreSQL 16 or newer with pgvector"]
 
 [tool.importlinter]
@@ -100,7 +115,11 @@ source_modules = [
     "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.bench",
 ]
 forbidden_modules = ["mantle.substrate"]
-ignore_imports = ["mantle.* -> mantle.substrate.protocol", "mantle.** -> mantle.substrate.protocol"]
+ignore_imports = [
+    "mantle.** -> mantle.substrate.protocol",
+    "mantle.** -> mantle.substrate.admin_protocol",
+    "mantle.** -> mantle.substrate.auth_protocol",
+]
 unmatched_ignore_imports_alerting = "none"
 
 [[tool.importlinter.contracts]]

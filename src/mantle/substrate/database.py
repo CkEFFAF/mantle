@@ -1,7 +1,8 @@
 """PostgreSQL connection pool and tenant-scoped transactions."""
 
+import json
 from collections.abc import AsyncIterator
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 
 import asyncpg
 from asyncpg.pool import PoolConnectionProxy
@@ -35,6 +36,15 @@ def asyncpg_dsn(dsn: str) -> str:
 async def _verify_app_role(connection: Connection) -> None:
     if not await connection.fetchval(_ROLE_CHECK, APP_ROLE):
         raise WrongDatabaseRole("Tenant repositories require the mantle_app database role")
+    await connection.set_type_codec(
+        "jsonb", schema="pg_catalog", encoder=json.dumps, decoder=json.loads, format="text"
+    )
+    # citext comes from an extension, so asyncpg has no codec for it until one is set. The
+    # type is missing only before the first migration, when no query needs it.
+    with suppress(ValueError):
+        await connection.set_type_codec(
+            "citext", schema="public", encoder=str, decoder=str, format="text"
+        )
 
 
 async def _schema_is_current(connection: Connection) -> bool:
@@ -48,7 +58,7 @@ async def check_database(dsn: str) -> bool:
     """Check with a one-off connection that the app role reaches the current schema."""
     try:
         connection = await asyncpg.connect(asyncpg_dsn(dsn), timeout=5, command_timeout=5)
-    except CONNECTION_ERRORS:
+    except (*CONNECTION_ERRORS, ValueError):
         return False
     try:
         return bool(await connection.fetchval(_ROLE_CHECK, APP_ROLE)) and await _schema_is_current(
@@ -57,7 +67,8 @@ async def check_database(dsn: str) -> bool:
     except CONNECTION_ERRORS:
         return False
     finally:
-        await connection.close(timeout=5)
+        with suppress(*CONNECTION_ERRORS):
+            await connection.close(timeout=5)
 
 
 class Database:
@@ -73,26 +84,43 @@ class Database:
         self._pool = pool
 
     @classmethod
-    async def open(cls, dsn: str, *, min_size: int = 1, max_size: int = 10) -> "Database":
+    async def open(
+        cls,
+        dsn: str,
+        *,
+        min_size: int = 1,
+        max_size: int = 10,
+        command_timeout: float = 5,
+    ) -> "Database":
+        """Open a pool. ``command_timeout`` bounds each statement; background work such as
+        imports opens its own pool with a longer limit instead of raising this one."""
         pool = await asyncpg.create_pool(
             asyncpg_dsn(dsn),
             min_size=min_size,
             max_size=max_size,
             timeout=5,
-            command_timeout=5,
+            command_timeout=command_timeout,
             init=_verify_app_role,
         )
+        if min_size == 0:
+            # A pool without warm connections must still authenticate the configured role.
+            try:
+                async with pool.acquire(timeout=5):
+                    pass
+            except BaseException:
+                pool.terminate()
+                raise
         return cls(pool)
 
     async def close(self) -> None:
         await self._pool.close()
 
+    def pool_sizes(self) -> tuple[int, int]:
+        return self._pool.get_size(), self._pool.get_idle_size()
+
     async def schema_ready(self) -> bool:
-        try:
-            async with self._pool.acquire(timeout=2) as connection:
-                return await _schema_is_current(connection)
-        except CONNECTION_ERRORS:
-            return False
+        async with self._pool.acquire(timeout=2) as connection:
+            return await _schema_is_current(connection)
 
     @asynccontextmanager
     async def tenant_transaction(self, context: TenantContext | None) -> AsyncIterator[Connection]:
@@ -101,11 +129,23 @@ class Database:
             await connection.fetchval(
                 """
                 SELECT set_config('mantle.user_id', $1::text, true),
-                       set_config('mantle.group_ids', ($2::uuid[])::text, true)
+                       set_config('mantle.group_ids', ($2::uuid[])::text, true),
+                       set_config('mantle.group_write_ids', ($3::uuid[])::text, true)
                 """,
                 str(tenant.user_id),
                 tenant.group_ids,
+                tenant.group_write_ids,
             )
+            yield connection
+
+    @asynccontextmanager
+    async def unscoped_transaction(self) -> AsyncIterator[Connection]:
+        """A transaction with no tenant settings, for work that happens before sign-in.
+
+        Row-level security still applies, so tenant tables return no rows here. Only the
+        instance administration and authentication repositories use it.
+        """
+        async with self._pool.acquire() as connection, connection.transaction():
             yield connection
 
 

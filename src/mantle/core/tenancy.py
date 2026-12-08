@@ -9,3 +9,8 @@ GLOBAL_OWNER_ID = UUID(int=0)
 class TenantContext:
     user_id: UUID
     group_ids: tuple[UUID, ...] = ()
+    group_write_ids: tuple[UUID, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not set(self.group_write_ids).issubset(self.group_ids):
+            raise ValueError("Writable groups must be readable by the tenant")

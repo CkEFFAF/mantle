@@ -17,13 +17,18 @@ uv run lint-imports
 uv run pytest tests/unit
 ```
 
-运行 `uv run mantle-server` 后可打开 `http://127.0.0.1:8000/v1/docs`。`GET /v1/health` 检测进程是否在线。`GET /v1/ready` 要求通过 `MANTLE_DATABASE_URL` 以 `mantle_app` 角色连接 PostgreSQL，且数据库已迁移到代码要求的版本（`mantle.core.roles.SCHEMA_HEAD`，落后时报告 `migrations`），并在 `MANTLE_STORAGE_PATH` 指定的目录中完成写入探测。直接运行时，先创建该目录，默认路径为 `data/storage`。下方的 Compose 环境会同时准备这两项依赖。
+先运行 `uv run --locked mantle-admin init-secrets`，生成并校验 `MANTLE_SECRETS_DIR` 下的身份密钥，默认路径为 `data/secrets`。`uv run mantle-admin doctor` 检查密钥和数据库角色、迁移状态。随后运行 `uv run mantle-server`，可打开 `http://127.0.0.1:8000/v1/docs`。
+
+`GET /v1/health` 检测进程是否在线。`GET /v1/ready` 要求通过 `MANTLE_DATABASE_URL` 以 `mantle_app` 角色连接 PostgreSQL，且数据库已迁移到代码要求的版本（`mantle.core.roles.SCHEMA_HEAD`，落后时报告 `migrations`），并在 `MANTLE_STORAGE_PATH` 指定的目录中完成写入探测。直接运行时，先创建该目录，默认路径为 `data/storage`。
+
+可信反向代理通过 `MANTLE_TRUSTED_PROXIES` 配置，格式为 JSON CIDR 数组，默认空。日志默认使用 JSON，可设 `MANTLE_LOG_FORMAT=text`。Prometheus 指标默认由独立监听 `127.0.0.1:9090` 提供，修改 `MANTLE_METRICS_BIND` 可更换地址，空值关闭监听。
 
 ## 运行开发环境
 
 复制 `.env.example` 为 `.env`，填写四个独立的 URL 安全密码，例如用 `openssl rand -hex 24` 生成。需要 Docker Compose v2。
 
 ```sh
+uv run --locked mantle-admin init-secrets
 docker compose up --build --wait
 curl --fail http://127.0.0.1:8000/v1/ready
 docker compose down

@@ -65,3 +65,18 @@ def maintenance() -> Iterator[None]:
         yield
     finally:
         op.execute("RESET ROLE")
+
+
+def protect_owner(table: str) -> None:
+    """Make a tenant row's owner immutable for the application.
+
+    The write policies check the old and the new row separately, so without this an
+    editor could move a group's row to their own account in one UPDATE. Only data
+    migrations running as mantle_maintenance may change an owner. Every tenant table
+    created after revision 0003 calls this together with enable_tenant_rls().
+    """
+    name = _identifier(table)
+    op.execute(
+        f"CREATE TRIGGER {name}_owner_immutable BEFORE UPDATE OF owner_kind, owner_id "
+        f'ON public."{name}" FOR EACH ROW EXECUTE FUNCTION public.mantle_owner_immutable()'
+    )

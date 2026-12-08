@@ -1,6 +1,7 @@
 name: Mantle CI
 
 on:
+  workflow_dispatch:
   pull_request:
   push:
     branches: [main]
@@ -13,8 +14,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.10.9"
           python-version: "3.12"
@@ -32,6 +35,8 @@ jobs:
             echo "::add-mask::$password"
             echo "$role=$password" >> "$GITHUB_ENV"
           done
+      - name: Initialize and validate the Compose key files
+        run: uv run --locked mantle-admin init-secrets
       - name: Start PostgreSQL, gateway and worker
         run: docker compose up --build --wait --wait-timeout 90
       - name: API contract
@@ -40,7 +45,7 @@ jobs:
         run: |
           uv run --locked mantle-bench generate --size smoke --output bench-data.jsonl
           uv run --locked mantle-bench run --base-url http://127.0.0.1:8000 --samples 20 --budgets bench/budgets.json --output bench-results.json
-      - name: PostgreSQL isolation suite
+      - name: PostgreSQL migration upgrade and isolation
         env:
           MANTLE_REQUIRE_DATABASE_TESTS: "1"
         run: uv run --locked pytest tests/integration -rs
@@ -50,3 +55,30 @@ jobs:
       - name: Stop development stack
         if: always() && env.POSTGRES_PASSWORD != ''
         run: docker compose down --volumes
+
+  supply-chain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.10.9"
+          python-version: "3.12"
+          enable-cache: true
+      - name: Scan Git history for credentials
+        run: |
+          docker run --rm \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            --entrypoint /bin/sh \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            -ec 'git -C /repo rev-parse --verify HEAD >/dev/null; exec gitleaks git --redact --no-banner /repo'
+      - name: Audit locked Python dependencies
+        run: |
+          requirements="$RUNNER_TEMP/mantle-audit-requirements.txt"
+          uv export --frozen --no-emit-project --output-file "$requirements" --quiet
+          uvx --python 3.12 --from pip-audit==2.10.1 pip-audit --disable-pip --require-hashes -r "$requirements"

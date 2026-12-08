@@ -1,7 +1,11 @@
+from ipaddress import IPv4Network, IPv6Network
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, PostgresDsn, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+type TrustedProxies = tuple[IPv4Network | IPv6Network, ...]
 
 
 class Settings(BaseSettings):
@@ -9,10 +13,15 @@ class Settings(BaseSettings):
 
     database_url: SecretStr | None = None
     storage_path: Path = Path("data/storage")
+    secrets_dir: Path = Path("data/secrets")
+    log_format: Literal["json", "text"] = "json"
+    metrics_bind: str = "127.0.0.1:9090"
     host: str = "127.0.0.1"
     port: int = 8000
+    trusted_proxies: TrustedProxies = ()
     database_pool_min_size: int = Field(default=1, ge=0, le=100)
     database_pool_max_size: int = Field(default=10, ge=1, le=200)
+    database_command_timeout: float = Field(default=5, gt=0, le=3600)
 
     @field_validator("database_url")
     @classmethod
