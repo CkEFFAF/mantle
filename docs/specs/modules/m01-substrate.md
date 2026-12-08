@@ -35,9 +35,10 @@ events (
 event_cursors (consumer text PRIMARY KEY, last_event_id bigint NOT NULL, updated_at timestamptz)
 ```
 
-- 分区按月；迁移创建当月与下月；worker 每天确保未来两个月分区存在（C-07）。分区父表与每个分区都启用并强制 RLS（迁移辅助函数对分区父表调用即可，PostgreSQL 对分区按父表策略生效；目录测试需覆盖 `relkind = 'p'`）。
+- 分区按 UTC 月份。迁移创建当月与下月；worker 维护未来分区属于 C-07。父表和分区均显式启用并强制 RLS。应用只通过父表读写，分区不给应用直接权限。目录检查同时覆盖父表和分区。
+- 事件为追加记录，应用可以查询和追加有权限的行。全局事件由维护流程写入；个人和群组追加分别要求本人和群组写授权。`scope_id` 非空时必须使用事件的属主前缀，路径段采用已知作用域类型和 `[a-z0-9-]{1,64}` 的 slug，同时接受旧数据中的裸 slug 段。它保留历史引用，删除作用域后仍可审计。
 - `event_cursors` 是系统表（不是租户数据），放在 `admin` 模式，经 `SECURITY DEFINER` 函数 `admin.advance_cursor(consumer, last_id)`、`admin.cursor(consumer)` 访问；目录测试的函数白名单同步更新。上面 DDL 中的 `event_cursors` 因此建在 `admin` 模式。
-- 事件读取经租户事务，RLS 保证只看到自己的事件；分发器（m29）以 `mantle_app` 运行，需要读取所有租户的新事件：为此提供 `SECURITY DEFINER` 函数 `admin.events_after(p_after bigint, p_limit int)`，只返回 `id, owner_kind, owner_id, scope_id, type`（不含负载），分发器再按租户读取负载。
+- `admin.cursor` 对不存在的消费者返回 0。消费者名限定为 1–128 个 ASCII 字符，以字母或数字开头，其余可用字母、数字、`_`、`.`、`:`、`-`。推进游标只允许非负值并取已有和新位置中的较大值。事件读取走租户事务；内部 `admin.events_after(p_after bigint, p_limit int)` 从指定 id 之后按 id 顺序最多返回 200 条，只返回 `id, owner_kind, owner_id, scope_id, type`。分发器按授权的租户事务读取负载。
 
 ### 2.2 群组（0012）
 
@@ -119,9 +120,10 @@ HTTP（M2）：`/v1/scopes`、`/v1/scopes/{id}`、`/v1/records`（查询用 `POS
 
 ### 4.1 事件追加
 
-- `append` 必须在业务写入的同一个连接与事务中执行。实现方式：服务层通过 `UnitOfWork`（`substrate.database.Database.tenant_transaction` 返回的连接包装）把多个仓储调用放进一个事务；仓储方法接受可选的 `uow` 参数，传入时使用它，否则自开事务。
-- 事件类型必须在 `substrate/event_types.py` 的注册表中，带 JSON Schema（负载字段白名单）；负载经 `redact()`（与日志同一规则）后写入。
-- 写入后 `NOTIFY mantle_events`，负载只有事件 id。
+- 伴随业务写入的 `append` 使用 `Database.unit_of_work(ctx)` 提供的连接包装，并将其传给仓储的 `uow` 参数。同一工作单元只能用于其绑定的数据库和租户，生命周期结束后失效。独立的追加可自开事务。
+- 分区父表的语句触发器在分配事件 id 前取得事务级写锁，直到提交或回滚才释放。消费者由此可以安全地按已提交事件 id 推进游标。业务应在事务尾部追加事件，缩短跨租户写锁的持有时间。
+- 事件类型必须在 `substrate/event_types.py` 的注册表中，使用 JSON Schema 字段白名单。首批为 m26 §3.3 审计事件。负载采用 UUID 标识、固定结果和允许的安全元数据，例如 IPv4 `/24` 或 IPv6 `/48` 前缀以及用户代理 SHA-256 摘要。`access.denied` 记录 m06 定义的基础操作名和固定拒绝原因。已知敏感字段先按与日志共享的规则丢弃，其余未知字段和不符合类型的值拒绝写入。外层作用域和请求标识有独立字段。
+- 同一事务通过 `NOTIFY mantle_events` 发送事件 id。回滚时事件行和通知一起撤销。通知是唤醒信号，事件表用于重放。分发器和订阅 API 在 M2-06 实施。
 
 ### 4.2 作用域与记录
 

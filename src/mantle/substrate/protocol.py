@@ -52,6 +52,15 @@ class MissingTenantContext(RuntimeError):
     """A tenant query was attempted without the request's tenant context."""
 
 
+class InvalidUnitOfWork(RuntimeError):
+    """A repository was given an inactive or mismatched transaction."""
+
+
+class TenantUnitOfWork(Protocol):
+    @property
+    def tenant(self) -> TenantContext: ...
+
+
 def require_tenant(context: TenantContext | None) -> TenantContext:
     if context is None:
         raise MissingTenantContext("A tenant context is required for repository queries")

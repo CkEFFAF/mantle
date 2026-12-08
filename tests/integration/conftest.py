@@ -140,6 +140,14 @@ def migrated_database(database_urls: DatabaseUrls) -> Iterator[DatabaseUrls]:
                         "VALUES (%s, %s, %s, 'project')",
                         [(scope.id, scope.owner.kind, scope.owner.id) for scope in SEED_SCOPES],
                     )
+            command.upgrade(config, "0004")
+            with psycopg.connect(psycopg_url(database_urls.admin)) as connection:
+                connection.execute(
+                    "INSERT INTO auth.users (id, username, email, password_hash, status, created_at) "
+                    "VALUES (%s, 'upgrade_fixture', 'upgrade@example.test', 'fixture-only', "
+                    "'active', CURRENT_TIMESTAMP)",
+                    (ALICE,),
+                )
             command.upgrade(config, "head")
             with psycopg.connect(psycopg_url(database_urls.admin)) as connection:
                 assert connection.execute(
@@ -149,6 +157,17 @@ def migrated_database(database_urls: DatabaseUrls) -> Iterator[DatabaseUrls]:
                 assert set(rows.fetchall()) == {
                     (scope.id, scope.owner.kind, scope.owner.id) for scope in SEED_SCOPES
                 }
+                assert connection.execute(
+                    "SELECT username FROM auth.users WHERE id = %s", (ALICE,)
+                ).fetchone() == ("upgrade_fixture",)
+
+            command.downgrade(config, "0004")
+            with psycopg.connect(psycopg_url(database_urls.admin)) as connection:
+                assert connection.execute(
+                    "SELECT to_regclass('public.events'), to_regclass('admin.event_cursors'), "
+                    "(SELECT username FROM auth.users WHERE id = %s)",
+                    (ALICE,),
+                ).fetchone() == (None, None, "upgrade_fixture")
 
             command.downgrade(config, "0001")
             with psycopg.connect(psycopg_url(database_urls.admin)) as connection:

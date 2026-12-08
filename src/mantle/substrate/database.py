@@ -10,7 +10,7 @@ from asyncpg.pool import PoolConnectionProxy
 from mantle.core.roles import APP_ROLE, SCHEMA_HEAD
 from mantle.core.tenancy import TenantContext
 
-from .protocol import require_tenant
+from .protocol import InvalidUnitOfWork, require_tenant
 
 type Connection = asyncpg.Connection | PoolConnectionProxy
 """A direct connection or one borrowed from the pool; both expose the query methods."""
@@ -25,6 +25,33 @@ _ROLE_CHECK = """
 
 class WrongDatabaseRole(RuntimeError):
     """The connection is not the unprivileged application role."""
+
+
+class DatabaseUnitOfWork:
+    """Bind repository calls to the same tenant transaction."""
+
+    def __init__(self, database: "Database", tenant: TenantContext, connection: Connection) -> None:
+        self._database = database
+        self._tenant = tenant
+        self._connection: Connection | None = connection
+
+    @property
+    def tenant(self) -> TenantContext:
+        return self._tenant
+
+    def connection_for(self, database: "Database", tenant: TenantContext) -> Connection:
+        connection = self._connection
+        if (
+            connection is None
+            or database is not self._database
+            or tenant != self._tenant
+            or not connection.is_in_transaction()
+        ):
+            raise InvalidUnitOfWork("The unit of work must be active for this database and tenant")
+        return connection
+
+    def _release(self) -> None:
+        self._connection = None
 
 
 def asyncpg_dsn(dsn: str) -> str:
@@ -137,6 +164,18 @@ class Database:
                 tenant.group_write_ids,
             )
             yield connection
+
+    @asynccontextmanager
+    async def unit_of_work(
+        self, context: TenantContext | None
+    ) -> AsyncIterator[DatabaseUnitOfWork]:
+        tenant = require_tenant(context)
+        async with self.tenant_transaction(tenant) as connection:
+            unit = DatabaseUnitOfWork(self, tenant, connection)
+            try:
+                yield unit
+            finally:
+                unit._release()
 
     @asynccontextmanager
     async def unscoped_transaction(self) -> AsyncIterator[Connection]:
