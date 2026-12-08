@@ -4,11 +4,15 @@ from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 import asyncpg
+from asyncpg.pool import PoolConnectionProxy
 
 from mantle.core.roles import APP_ROLE, SCHEMA_HEAD
 from mantle.core.tenancy import TenantContext
 
 from .protocol import require_tenant
+
+type Connection = asyncpg.Connection | PoolConnectionProxy
+"""A direct connection or one borrowed from the pool; both expose the query methods."""
 
 CONNECTION_ERRORS = (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError)
 
@@ -28,12 +32,12 @@ def asyncpg_dsn(dsn: str) -> str:
     return dsn
 
 
-async def _verify_app_role(connection: asyncpg.Connection) -> None:
+async def _verify_app_role(connection: Connection) -> None:
     if not await connection.fetchval(_ROLE_CHECK, APP_ROLE):
         raise WrongDatabaseRole("Tenant repositories require the mantle_app database role")
 
 
-async def _schema_is_current(connection: asyncpg.Connection) -> bool:
+async def _schema_is_current(connection: Connection) -> bool:
     if await connection.fetchval("SELECT to_regclass('public.alembic_version')") is None:
         return False
     versions = await connection.fetch("SELECT version_num FROM public.alembic_version")
@@ -91,9 +95,7 @@ class Database:
             return False
 
     @asynccontextmanager
-    async def tenant_transaction(
-        self, context: TenantContext | None
-    ) -> AsyncIterator[asyncpg.Connection]:
+    async def tenant_transaction(self, context: TenantContext | None) -> AsyncIterator[Connection]:
         tenant = require_tenant(context)
         async with self._pool.acquire() as connection, connection.transaction():
             await connection.fetchval(
@@ -111,7 +113,5 @@ class TenantRepository:
     def __init__(self, database: Database) -> None:
         self._database = database
 
-    def transaction(
-        self, context: TenantContext | None
-    ) -> AbstractAsyncContextManager[asyncpg.Connection]:
+    def transaction(self, context: TenantContext | None) -> AbstractAsyncContextManager[Connection]:
         return self._database.tenant_transaction(context)
