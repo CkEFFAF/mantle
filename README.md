@@ -34,6 +34,12 @@ curl --fail http://127.0.0.1:8000/v1/ready
 docker compose down
 ```
 
+### 本地邮件
+
+在 `.env` 中启用示例的 `MANTLE_SMTP_HOST=mailpit`、`MANTLE_SMTP_FROM` 和 `MANTLE_SMTP_SECURITY=plain`，再运行 `docker compose --profile mailpit up --build --wait`。在 `http://127.0.0.1:8025` 查看捕获的邮件。SMTP 端口只在 Compose 网络内可用。
+
+使用外部 SMTP 中继时，设置 `MANTLE_SMTP_HOST` 与 `MANTLE_SMTP_FROM`。默认使用 STARTTLS 和 587 端口，`MANTLE_SMTP_SECURITY=tls` 使用直接 TLS 和 465 端口。可通过 `MANTLE_SMTP_PORT` 覆盖端口。中继需要认证时，同时设置 `MANTLE_SMTP_USERNAME` 与 `MANTLE_SMTP_PASSWORD`。未配置主机时，注册审批和重置链接由管理员处理。
+
 数据库初始化时创建四个角色：`mantle_owner` 运行迁移，`mantle_app` 供应用使用，二者都受强制行级安全约束；`mantle_maintenance` 不能登录、可绕过行级安全，只能由 `mantle_owner` 通过 `SET ROLE` 切换，用于跨租户的数据迁移（见 `migrations/rls.py` 的 `maintenance()`）；`mantle_backup` 只读并可绕过行级安全，供 `pg_dump` 备份。更改密码时也要更新数据库角色，因为初始化只在新数据库卷上运行。`mantle-worker` 在 M0 提供进程入口，任务调度在后续里程碑实施。
 
 使用 `uv run pytest tests/integration` 运行数据库隔离套件。有 Docker 时测试可以启动临时 PostgreSQL，也可以用 `MANTLE_TEST_ADMIN_DATABASE_URL`、`MANTLE_TEST_MIGRATION_DATABASE_URL`、`MANTLE_TEST_DATABASE_URL`、`MANTLE_TEST_BACKUP_DATABASE_URL` 指向可供测试重置的数据库。模拟器和基准分别见 [sim](sim/README.md) 和 [bench](bench/README.md)。

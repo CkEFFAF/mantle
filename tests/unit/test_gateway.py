@@ -1,11 +1,14 @@
 import asyncio
+import smtplib
 from pathlib import Path
+from unittest.mock import Mock
 from uuid import UUID
 
 import pytest
 from fastapi import Request, WebSocket
 from fastapi.testclient import TestClient
 
+from mantle.auth.mail import SmtpMailer
 from mantle.core.secrets import init_secrets
 from mantle.core.settings import Settings
 from mantle.gateway.app import create_app
@@ -30,6 +33,28 @@ def test_health_readiness_and_openapi() -> None:
             assert UUID(response.headers["X-Request-ID"]).version == 7
         paths = client.get("/v1/openapi.json").json()["paths"]
         assert set(paths) == {"/v1/health", "/v1/ready"}
+
+
+def test_optional_mailer_is_configured_without_connecting_at_startup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    smtp = Mock(side_effect=AssertionError("startup must not connect to SMTP"))
+    monkeypatch.setattr(smtplib, "SMTP", smtp)
+    disabled = create_app(Settings(database_url=None), readiness=FakeReadiness())
+    with TestClient(disabled):
+        assert disabled.state.mailer is None
+    enabled = create_app(
+        Settings(
+            database_url=None,
+            smtp_host="mailpit",
+            smtp_from="mantle@example.test",
+            smtp_security="plain",
+        ),
+        readiness=FakeReadiness(),
+    )
+    with TestClient(enabled):
+        assert isinstance(enabled.state.mailer, SmtpMailer)
+    smtp.assert_not_called()
 
 
 def test_real_readiness_reports_missing_dependencies(tmp_path: Path) -> None:

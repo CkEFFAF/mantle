@@ -11,6 +11,7 @@ from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 
 from mantle.auth.credential_cipher import CredentialCipher
+from mantle.auth.mail import configure_mailer
 from mantle.auth.passwords import PasswordHasher
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.ids import UUID7Source
@@ -53,6 +54,7 @@ def create_app(
     metrics: Metrics | None = None,
 ) -> FastAPI:
     config = settings if settings is not None else Settings()
+    mailer = configure_mailer(config)
     databases = DatabaseProvider(config)
     probe = readiness if readiness is not None else DependencyReadiness(config, databases)
     next_id = ids if ids is not None else UUID7Source()
@@ -64,6 +66,7 @@ def create_app(
         app.state.password_hasher = PasswordHasher(secrets.password_pepper, config.password_kdf)
         app.state.credential_cipher = CredentialCipher(secrets.data_key)
         app.state.databases = databases
+        app.state.mailer = mailer
         await databases.get()
         try:
             yield
