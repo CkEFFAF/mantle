@@ -73,7 +73,7 @@ M1 全部交付：注册（三种模式、首位管理员、邀请码、邮件�
 | --- | --- | --- | --- |
 | `GET /v1/auth/config` | — | `registration_mode`、`mail_enabled`、`mfa_methods`、`slider_required` | — |
 | `POST /v1/auth/slider` | — | 201 `SliderChallenge` | `rate_limited` |
-| `POST /v1/auth/slider/{id}/email-fallback` | `email` | 202 | `rate_limited` |
+| `POST /v1/auth/slider/{id}/email-fallback` | `email`、已有的浏览器绑定 Cookie | 202 `{id, proof, expires_at}`（`id` 是新的邮件挑战） | `slider_failed`、`validation_failed`、`rate_limited`、`service_unavailable` |
 | `POST /v1/auth/register`（幂等） | `username`、`email`、`password`、`invite_code?`、`slider: {challenge_id, x, trace}` | 201 `{user_id, status}` | `validation_failed`（字段级）、`slider_required`、`slider_failed`、`forbidden`（注册关闭或邀请码无效）、`already_exists`（409，用户名或邮箱已用，`details.field`） |
 | `POST /v1/auth/verify-email` | `token` | 204 | `not_found`（无效或过期，统一） |
 | `POST /v1/auth/login` | `login`、`password`、`slider?` | 200 `{mfa_required, csrf_token}` + Cookie | `unauthenticated`（统一）、`slider_required`、`slider_failed`、`locked`、`rate_limited` |
@@ -147,8 +147,10 @@ Cookie：`__Host-mantle_session`（`HttpOnly; Secure; SameSite=Lax; Path=/`）�
 
 - 图片：Pillow 生成 320×160 背景（随机渐变 + 噪声 + 随机几何形状），缺口为 44×44 带凸起的拼块形状，x ∈ [60, 260]。
 - 挑战 2 分钟有效、绑定浏览器、只能提交一次（`take_challenge` 原子）。
-- 通过条件：|x − gap_x| ≤ 6；轨迹 ≥ 8 个点、时间单调、总时长 300 ms–20 s、x 大体单调（回退 ≤ 15 px）、速度变异系数 ≥ 0.15（拒绝匀速直线）。判定原因写入 `verdict`。
-- 替代入口：向输入的邮箱发送 6 位验证码（10 分钟），验证码等价于通过滑块；限速每邮箱每小时 3 次。
+- 通过条件：|x − gap_x| ≤ 6；轨迹由 `{x,t_ms}` 点组成，包含 8–2048 个有限值，时间严格递增，总时长 300 ms–20 s。末点与提交位置相差不超过 6 px，x 回退不超过 15 px，速度变异系数至少 0.15。固定判定原因写入 `verdict`。
+- 图形端点以可信来源的 IPv4 单地址或 IPv6 `/64` 限速，每自然分钟 30 次。缺少可信来源时拒绝发放。两条发放路由随 `MANTLE_FEATURES=m1` 启用，响应使用 `Cache-Control: no-store`。
+- 邮件端点以邮箱为单位，每自然小时最多发放 3 次。只接受普通 ASCII 邮箱地址，提交同一浏览器和有效图形挑战才能切换。切换在同一数据库事务内消费原挑战并创建邮件挑战，沿用既有表的 `gap_x=0` 区分，随后再检查邮箱发放额度。不绑定的请求不会消耗邮件额度。若已切换但没有完成发放，客户端可以重新发起图形挑战。
+- 邮件发放生成有效期 10 分钟的 6 位验证码和带 HMAC 校验的 `proof`。注册、登录后续流程将 `id, proof, code` 连同原邮箱交给服务。证明绑定挑战 ID 与邮箱校验值，浏览器绑定由数据库验证。一次绑定的提交先消费记录，再校验证明和验证码。邮箱和验证码原文不进数据库。邮件发送由应用装配注入，尚未装配时端点返回 `503` 并保留原图形挑战。
 
 ### 4.5 会话
 
