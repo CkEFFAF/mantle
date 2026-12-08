@@ -116,13 +116,13 @@ Cookie：`__Host-mantle_session`（`HttpOnly; Secure; SameSite=Lax; Path=/`）�
 ### 4.1 口令
 
 - 长度 10–1024 个字符（按 Unicode 码点），任意字符；NFKC 规范化后计算。
-- 拒绝内置泄露口令表中的口令（`src/mantle/auth/data/common-passwords.txt`，至少 10,000 条，SHA-1 前缀集合存储；测试中可用小表）与包含用户名或邮箱本地部分的口令。
-- 存储格式：`$mantle$v1$<kid>$<argon2id 编码串>`，Argon2 输入为 `HMAC-SHA256(pepper, password)`；参数 `time_cost=3, memory_cost=65536, parallelism=1`，由配置覆盖。
+- 拒绝内置泄露口令表中的口令（`src/mantle/auth/data/common-passwords.txt`，至少 10,000 条，存储 scrypt 派生摘要；测试中可用小表）与包含用户名或邮箱本地部分的口令。
+- 存储格式为 `$mantle$v2$<kid>$<argon2id 编码串>`。以 pepper 为 PBKDF2-HMAC-SHA256 的密钥输入，以 `b"Mantle password pepper v2\x00" + NFKC(password).encode("utf-8")` 为带领域标记的上下文，迭代 100,000 次，取 32 字节作为 Argon2id 输入。Argon2id 仍使用每条记录随机盐，默认参数为 `time_cost=3, memory_cost=65536, parallelism=1`，可由配置覆盖。
 - 校验在线程池中执行，进程内信号量限制并发（默认 4）；用户不存在时也对固定假哈希校验一次，使耗时一致。
 - 参数或 pepper 变化时，登录成功后在同一请求中重新哈希。
 - A-04 只实现密码和密钥原语。注册和改密调用 `PasswordHasher.hash_new` 校验新口令，登录调用 `verify` 并在登录成功后保存返回的替换哈希。校验已存哈希时只做 NFKC 与基础长度校验，拒绝表用于设置新口令。
 - `MANTLE_PASSWORD_KDF` 接受 JSON 对象，用 `time_cost`、`memory_cost_kib`、`parallelism` 和 `concurrency` 覆盖默认值。已存哈希含完整的 Argon2id v19 PHC 字符串（包括开头的 `$`），因此 kid 后有连续两个 `$`。损坏、超出计算上限或找不到 pepper 的哈希按缺失哈希处理。线程结束后才释放并发名额，即使调用方已取消请求。
-- 拒绝表存放 10,000 条符合长度策略、经 NFKC 规范化后计算的 SHA-1 前 16 个十六进制字符。口令长度按规范化后的字符计数，用户名与邮箱本地部分以 Unicode casefold 后的子串检查。拒绝表查询在本地完成。
+- 拒绝表存放 10,000 条符合长度策略、经 NFKC 规范化后用 scrypt 计算的 8 字节摘要，以 16 个小写十六进制字符存储。scrypt 使用固定领域标记 `b"Mantle password denylist v1"`，参数 `N=4096, r=8, p=1`，只用于离线拒绝查询。口令长度按规范化后的字符计数，用户名与邮箱本地部分以 Unicode casefold 后的子串检查。拒绝查询和 Argon2id 存储计算共用受限的本地执行器。
 
 ### 4.2 注册
 

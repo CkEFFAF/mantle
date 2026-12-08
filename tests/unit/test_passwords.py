@@ -33,8 +33,11 @@ async def test_password_hash_has_a_random_salt_and_normalizes_unicode() -> None:
     original = "ｂamboo and stars 649!"
     first = await service.hash_new(original, username="member", email="contact@example.invalid")
     second = await service.hash_new(original, username="member", email="contact@example.invalid")
-    assert first.startswith(f"$mantle$v1${hashlib.sha256(_KEY).hexdigest()[:8]}$$argon2id$")
+    assert first.startswith(f"$mantle$v2${hashlib.sha256(_KEY).hexdigest()[:8]}$$argon2id$")
     assert first != second
+    # Independently calculated PBKDF2-HMAC-SHA256 vector for the normalized fixture.
+    material = bytes.fromhex("8083d1cb57c2b990a1fc8b12ac70b8ea4426e429fa0cbfbf6f55bd5f65ed82b1")
+    assert Argon2Hasher().verify(first.split("$", 4)[4], material)
     assert await service.verify("bamboo and stars 649!", first) == PasswordVerification(True)
     assert await service.verify(_PASSWORD, first) == PasswordVerification(False)
 
@@ -56,7 +59,9 @@ async def test_candidate_policy_rejects_invalid_values(candidate: str, text: str
 
 
 async def test_denylist_rejects_only_new_passwords_and_uses_normalized_input() -> None:
-    prefix = hashlib.sha1(_PASSWORD.encode(), usedforsecurity=False).hexdigest()[:16]
+    prefix = hashlib.scrypt(
+        _PASSWORD.encode(), salt=b"Mantle password denylist v1", n=4096, r=8, p=1, dklen=8
+    ).hex()
     stricter = _service(denylist=frozenset({prefix}))
     historic = await _service().hash_new(_PASSWORD, username="other", email="other@test.invalid")
     with pytest.raises(InvalidPassword, match="denylist"):
@@ -78,7 +83,7 @@ def test_bundled_denylist_has_the_verified_eligible_corpus() -> None:
     assert all(len(row) == 16 and int(row, 16) >= 0 for row in rows)
     assert (
         hashlib.sha256(content).hexdigest()
-        == "aa671e0c9ac052714e23ca914e0160d25cb7c4ac744bff83d4e0d4b2717511b1"
+        == "3110d1086694d14cbfbf45cd6e167cb634546ab98303d48b2d97938ce03fc73d"
     )
 
 
@@ -113,7 +118,14 @@ async def test_unknown_or_corrupt_hashes_take_the_dummy_path(
         return original(hasher, stored_hash, candidate)
 
     monkeypatch.setattr(Argon2Hasher, "verify", spy)
-    candidates = (None, foreign, own.replace("m=8,", "m=999999,"), own[:-1] + "B", "malformed")
+    candidates = (
+        None,
+        foreign,
+        own.replace("m=8,", "m=999999,"),
+        own.replace("$mantle$v2$", "$mantle$v1$"),
+        own[:-1] + "B",
+        "malformed",
+    )
     for stored in candidates:
         assert await current.verify(_PASSWORD, stored) == PasswordVerification(False)
     assert len(seen) == len(candidates)
@@ -126,9 +138,9 @@ async def test_cancelled_job_keeps_its_slot_until_the_native_work_finishes(
 ) -> None:
     service = _service(settings=PasswordKdfSettings(time_cost=1, memory_cost_kib=8, concurrency=1))
     first_entered, unblock, second_entered = (threading.Event() for _ in range(3))
-    original = Argon2Hasher.hash
+    original = PasswordHasher._encode_new
 
-    def block_first(hasher: Argon2Hasher, candidate: bytes) -> str:
+    def block_first(hasher: PasswordHasher, candidate: bytes) -> str:
         if not first_entered.is_set():
             first_entered.set()
             assert unblock.wait(timeout=3)
@@ -136,7 +148,7 @@ async def test_cancelled_job_keeps_its_slot_until_the_native_work_finishes(
             second_entered.set()
         return original(hasher, candidate)
 
-    monkeypatch.setattr(Argon2Hasher, "hash", block_first)
+    monkeypatch.setattr(PasswordHasher, "_encode_new", block_first)
     first = asyncio.create_task(
         service.hash_new(_PASSWORD, username="member", email="contact@example.invalid")
     )
