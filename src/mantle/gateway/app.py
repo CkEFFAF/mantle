@@ -10,6 +10,8 @@ from pydantic import BaseModel, JsonValue
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 
+from mantle.auth.slider import SliderCodeMailer
+from mantle.core.clock import SystemClock
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.ids import UUID7Source
 from mantle.core.protocol import IdSource
@@ -19,6 +21,7 @@ from mantle.core.settings import Settings
 from .middleware import RequestContextMiddleware, error_json
 from .protocol import Readiness
 from .readiness import DatabaseProvider, DependencyReadiness
+from .routes import slider
 from .telemetry import JsonLogFormatter, Metrics, MetricsMiddleware, RequestLogFilter, serve_metrics
 
 _HTTP_CODES = {
@@ -49,6 +52,7 @@ def create_app(
     readiness: Readiness | None = None,
     ids: IdSource | None = None,
     metrics: Metrics | None = None,
+    slider_mailer: SliderCodeMailer | None = None,
 ) -> FastAPI:
     config = settings if settings is not None else Settings()
     databases = DatabaseProvider(config)
@@ -140,6 +144,8 @@ def create_app(
         return HealthResponse(status="ok")
 
     app.include_router(api)
+    if "m1" in config.features:
+        slider.install(app, clock=SystemClock(), ids=next_id, mailer=slider_mailer)
     return app
 
 

@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from datetime import datetime, timedelta
+from hmac import compare_digest
 from typing import Any, cast
 from uuid import UUID
 
@@ -27,6 +28,7 @@ class InMemoryAuthStore:
         self.credential_rows: dict[UUID, CredentialRecord] = {}
         self.one_time: dict[bytes, tuple[UUID, OneTimePurpose, datetime, datetime | None]] = {}
         self.challenges: dict[UUID, tuple[ChallengeRecord, datetime | None]] = {}
+        self.challenge_verdicts: dict[UUID, tuple[bool, str]] = {}
         self.buckets: dict[tuple[str, datetime], int] = {}
 
     # Users
@@ -174,6 +176,8 @@ class InMemoryAuthStore:
 
     # Slider challenges
     async def create_challenge(self, challenge: ChallengeRecord) -> None:
+        if challenge.id in self.challenges:
+            raise ValueError("Challenge id already exists")
         self.challenges[challenge.id] = (challenge, None)
 
     async def take_challenge(
@@ -183,13 +187,37 @@ class InMemoryAuthStore:
         if entry is None:
             return None
         challenge, attempted = entry
-        if attempted or challenge.binding_hash != binding_hash or challenge.expires_at <= now:
+        if (
+            attempted
+            or not compare_digest(challenge.binding_hash, binding_hash)
+            or challenge.expires_at <= now
+        ):
             return None
         self.challenges[challenge_id] = (challenge, now)
         return challenge
 
     async def finish_challenge(self, challenge_id: UUID, passed: bool, verdict: str) -> None:
-        return None
+        if challenge_id in self.challenges:
+            self.challenge_verdicts[challenge_id] = passed, verdict
+
+    async def replace_with_email_challenge(
+        self, challenge_id: UUID, replacement: ChallengeRecord
+    ) -> bool:
+        if replacement.gap_x != 0:
+            raise ValueError("Email challenges require an empty slider position")
+        entry = self.challenges.get(challenge_id)
+        if entry is None or entry[0].gap_x == 0:
+            return False
+        if replacement.id in self.challenges:
+            raise ValueError("Challenge id already exists")
+        consumed = await self.take_challenge(
+            challenge_id, replacement.binding_hash, replacement.created_at
+        )
+        if consumed is None:
+            return False
+        self.challenge_verdicts[challenge_id] = False, "email_fallback"
+        self.challenges[replacement.id] = replacement, None
+        return True
 
     # Throttling
     async def hit(self, key: str, window_start: datetime) -> int:
@@ -201,5 +229,6 @@ class InMemoryAuthStore:
         for challenge_id, (challenge, _) in list(self.challenges.items()):
             if challenge.expires_at < now:
                 del self.challenges[challenge_id]
+                self.challenge_verdicts.pop(challenge_id, None)
         for key in [key for key in self.buckets if key[1] < now - timedelta(days=1)]:
             del self.buckets[key]

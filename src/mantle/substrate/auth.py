@@ -340,6 +340,34 @@ class PostgresAuthStore:
             )
         return None if row is None else ChallengeRecord(**dict(row))
 
+    async def replace_with_email_challenge(
+        self, challenge_id: UUID, replacement: ChallengeRecord
+    ) -> bool:
+        if replacement.gap_x != 0:
+            raise ValueError("Email challenges require an empty slider position")
+        async with self._database.unscoped_transaction() as connection:
+            created_id = await connection.fetchval(
+                """
+                WITH consumed AS (
+                    UPDATE auth.slider_challenges
+                    SET attempted_at = $3, passed = false, verdict = 'email_fallback'
+                    WHERE id = $1 AND binding_hash = $2 AND gap_x > 0
+                      AND attempted_at IS NULL AND expires_at > $3
+                    RETURNING binding_hash
+                )
+                INSERT INTO auth.slider_challenges
+                    (id, binding_hash, gap_x, created_at, expires_at)
+                SELECT $4, binding_hash, 0, $3, $5 FROM consumed
+                RETURNING id
+                """,
+                challenge_id,
+                replacement.binding_hash,
+                replacement.created_at,
+                replacement.id,
+                replacement.expires_at,
+            )
+        return created_id is not None
+
     async def finish_challenge(self, challenge_id: UUID, passed: bool, verdict: str) -> None:
         async with self._database.unscoped_transaction() as connection:
             await connection.execute(
