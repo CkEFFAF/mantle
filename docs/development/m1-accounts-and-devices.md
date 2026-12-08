@@ -74,7 +74,27 @@ README 记录了一个偏离交接稿的决定：Mantle 使用独立仓库，而
 | R22 | 中 | 配置中没有密钥管理。M1 需要口令 pepper、令牌 HMAC 密钥、设备 CA 私钥、会话签名或加密密钥，且设计要求 pepper 不进数据库。 | `src/mantle/core/settings.py` | 新增 `MANTLE_SECRETS_DIR`，每个密钥一个文件（Compose 用 `secrets:` 挂载，权限 0400），启动时校验存在性和长度；提供 `mantle-admin init-secrets` 生成；`Settings` 中密钥一律为 `SecretStr`。 | M1 |
 | R23 | 低 | `uvicorn.run` 没有配置 `proxy_headers` 和 `forwarded_allow_ips`。M1 的按 IP 限速、新登录位置提醒都需要真实客户端地址；如果放在反向代理后面，当前取到的是代理地址。 | `app.py:146-148` | 配置项 `MANTLE_TRUSTED_PROXIES`，只信任列出的代理的 `X-Forwarded-For`。 | M1 |
 
-### 1.4 值得保留的做法
+### 1.4 已修复的问题（M1.0 第一批）
+
+以下问题已在本文件所在的 PR 中修复，CI 全部通过（31 个单元测试、16 个 PostgreSQL 集成测试，此前为 27 和 9）。迁移 0001 按第 8 节的建议直接修改，没有叠加新迁移；已有开发库需要 `docker compose down --volumes` 后重建，`.env` 需要新增 `MANTLE_BACKUP_PASSWORD`。
+
+| ID | 修复 | 证明它的测试 |
+| --- | --- | --- |
+| R1 | `scopes.parent_id` 改为包含 `owner_kind`、`owner_id` 的复合外键；目录测试拒绝任何指向租户表却不含 `owner_id` 的外键 | `test_scopes_cannot_attach_to_or_probe_other_tenants`、`test_catalog_forces_isolation_on_all_application_tables` |
+| R2 | 作用域 id 必须以属主开头（`user:<id>`、`group:<id>`、`global:<零 UUID>`） | 同上：占用他人 id 与不存在的 id 得到同一种错误 |
+| R3 | `mantle_can_read` 改为可内联的 SQL 函数，每个分支都比较 `owner_id`；全局行使用零 UUID 作为属主（新约束 `<表>_global_owner_check`） | `test_tenant_filter_uses_the_owner_index`（2 万行他人数据下计划走 `owner_id` 索引）、目录测试检查函数可内联 |
+| R4 | 新增 `mantle_maintenance`（不可登录、绕过 RLS、只能由 `mantle_owner` 切换）和 `mantle_backup`（只读、绕过 RLS）；数据迁移使用 `migrations.rls.maintenance()` | `test_maintenance_and_backup_roles_reach_every_tenant` |
+| R6 | `asyncpg` 连接池由网关 lifespan 管理，数据库不可用时服务照常启动、就绪检查重试；每条新连接校验自己是 `mantle_app` | `test_pooled_connections_do_not_keep_tenant_settings`、`test_role_access_and_database_readiness` |
+| R7 | 就绪检查比较 `alembic_version` 与 `mantle.core.roles.SCHEMA_HEAD`，落后时报告 `migrations` | `test_readiness_requires_the_expected_schema_head`、`test_schema_head_matches_the_latest_migration` |
+| R8 | 请求 id 与兜底错误改为纯 ASGI 中间件，覆盖 WebSocket；请求 id 写入 `contextvars` 和每行服务端日志 | `test_request_id_is_set_for_websocket_connections` 与原有网关测试 |
+| R10 | `@tenant_query` 注册表：公开的 PostgreSQL 仓储方法未注册、或注册的查询没有跨租户用例时测试失败 | `test_every_postgres_repository_method_is_registered_and_covered` |
+| R16 | 改用 `testcontainers.community.postgres`（Starlette 的 `httpx` 弃用警告来自依赖本身，随依赖升级处理） | CI 日志中该警告消失 |
+| R17 | 角色名与迁移版本集中在 `mantle.core.roles` | — |
+| R19 | 静态检查拒绝用 f-string、`+`、`%`、`.format` 拼接的 SQL | `test_application_queries_are_parameterized` |
+
+仍未处理、留在 M1.0 的：R5（等待决定 D1）、R11（基准接入数据库）、R15（Actions 固定 SHA、CodeQL、依赖审计，需要能访问这些仓库来核对提交号）、R18 的 JSON 日志与指标（请求 id 部分已完成）、R20（扩写规格）。
+
+### 1.5 值得保留的做法
 
 这些做法在 M1 中应当继续，并写进贡献约定：
 
