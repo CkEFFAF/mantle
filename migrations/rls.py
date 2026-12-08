@@ -26,7 +26,7 @@ def enable_tenant_rls(table: str) -> None:
     relation = f'public."{name}"'
     personal_owner = (
         "owner_kind = 'user' AND owner_id = "
-        "pg_catalog.nullif(pg_catalog.current_setting('mantle.user_id', true), '')::uuid"
+        "NULLIF(pg_catalog.current_setting('mantle.user_id', true), '')::uuid"
     )
     op.execute(
         f"ALTER TABLE {relation} ADD CONSTRAINT {name}_global_owner_check "

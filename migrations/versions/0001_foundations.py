@@ -57,10 +57,10 @@ def upgrade() -> None:
               AND o_id = '00000000-0000-0000-0000-000000000000'::uuid
               AND pg_catalog.current_setting('mantle.user_id', true) <> '')
             OR (o_kind = 'user'
-              AND o_id = pg_catalog.nullif(
+              AND o_id = NULLIF(
                 pg_catalog.current_setting('mantle.user_id', true), '')::uuid)
             OR (o_kind = 'group'
-              AND o_id = ANY (pg_catalog.nullif(
+              AND o_id = ANY (NULLIF(
                 pg_catalog.current_setting('mantle.group_ids', true), '')::uuid[])
               AND pg_catalog.current_setting('mantle.user_id', true) <> '')
         $$
