@@ -1,4 +1,4 @@
-from ipaddress import IPv4Network, IPv6Network
+from ipaddress import IPv4Network, IPv6Network, ip_address
 from pathlib import Path
 from typing import Literal
 
@@ -6,6 +6,7 @@ from pydantic import Field, PostgresDsn, SecretStr, field_validator, model_valid
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 type TrustedProxies = tuple[IPv4Network | IPv6Network, ...]
+type SmtpSecurity = Literal["starttls", "tls", "plain"]
 
 
 class Settings(BaseSettings):
@@ -22,6 +23,13 @@ class Settings(BaseSettings):
     database_pool_min_size: int = Field(default=1, ge=0, le=100)
     database_pool_max_size: int = Field(default=10, ge=1, le=200)
     database_command_timeout: float = Field(default=5, gt=0, le=3600)
+    smtp_host: str | None = Field(default=None, min_length=1)
+    smtp_port: int | None = Field(default=None, ge=1, le=65535)
+    smtp_from: str | None = Field(default=None, repr=False)
+    smtp_security: SmtpSecurity = "starttls"
+    smtp_username: SecretStr | None = None
+    smtp_password: SecretStr | None = None
+    smtp_timeout: float = Field(default=10, gt=0, le=60)
 
     @field_validator("database_url")
     @classmethod
@@ -42,3 +50,34 @@ class Settings(BaseSettings):
         if self.database_pool_min_size > self.database_pool_max_size:
             raise ValueError("The database pool minimum size exceeds its maximum size")
         return self
+
+    @model_validator(mode="after")
+    def validate_smtp(self) -> "Settings":
+        username = self.smtp_username
+        password = self.smtp_password
+        if self.smtp_host is None:
+            if any(
+                value is not None for value in (self.smtp_port, self.smtp_from, username, password)
+            ):
+                raise ValueError("SMTP options require MANTLE_SMTP_HOST")
+            return self
+        if not self.smtp_from:
+            raise ValueError("SMTP requires MANTLE_SMTP_FROM")
+        if (username is None) != (password is None) or any(
+            value is not None and not value.get_secret_value() for value in (username, password)
+        ):
+            raise ValueError("Provide both nonempty SMTP authentication settings or neither")
+        if self.smtp_security == "plain" and (
+            username is not None or not _local_smtp_host(self.smtp_host)
+        ):
+            raise ValueError("Plain SMTP is limited to unauthenticated local development")
+        return self
+
+
+def _local_smtp_host(host: str) -> bool:
+    if host.lower() in {"localhost", "mailpit"}:
+        return True
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
