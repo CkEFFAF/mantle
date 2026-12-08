@@ -74,13 +74,22 @@ class Database:
         self._pool = pool
 
     @classmethod
-    async def open(cls, dsn: str, *, min_size: int = 1, max_size: int = 10) -> "Database":
+    async def open(
+        cls,
+        dsn: str,
+        *,
+        min_size: int = 1,
+        max_size: int = 10,
+        command_timeout: float = 5,
+    ) -> "Database":
+        """Open a pool. ``command_timeout`` bounds each statement; background work such as
+        imports opens its own pool with a longer limit instead of raising this one."""
         pool = await asyncpg.create_pool(
             asyncpg_dsn(dsn),
             min_size=min_size,
             max_size=max_size,
             timeout=5,
-            command_timeout=5,
+            command_timeout=command_timeout,
             init=_verify_app_role,
         )
         if min_size == 0:
@@ -117,6 +126,16 @@ class Database:
                 tenant.group_ids,
                 tenant.group_write_ids,
             )
+            yield connection
+
+    @asynccontextmanager
+    async def unscoped_transaction(self) -> AsyncIterator[Connection]:
+        """A transaction with no tenant settings, for work that happens before sign-in.
+
+        Row-level security still applies, so tenant tables return no rows here. Only the
+        instance administration and authentication repositories use it.
+        """
+        async with self._pool.acquire() as connection, connection.transaction():
             yield connection
 
 

@@ -73,6 +73,7 @@ class DatabaseProvider:
                     dsn,
                     min_size=self._settings.database_pool_min_size,
                     max_size=self._settings.database_pool_max_size,
+                    command_timeout=self._settings.database_command_timeout,
                 )
         except WrongDatabaseRole:
             self._retry.fail()
@@ -80,6 +81,10 @@ class DatabaseProvider:
         except (*CONNECTION_ERRORS, ValueError) as error:
             self._retry.fail()
             _LOGGER.warning("Database unavailable: %s", type(error).__name__)
+        except Exception as error:
+            # Keep backing off on unexpected failures instead of retrying on every probe.
+            self._retry.fail()
+            _LOGGER.error("Database pool failed to open: %s", type(error).__name__)
         else:
             self._retry.reset()
         finally:

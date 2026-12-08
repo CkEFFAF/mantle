@@ -45,8 +45,10 @@ services:
       MANTLE_SECRETS_DIR: /run/mantle-secrets
       MANTLE_STORAGE_PATH: /var/lib/mantle/storage
       MANTLE_HOST: 0.0.0.0
+      MANTLE_METRICS_BIND: 0.0.0.0:9090
     ports:
       - "127.0.0.1:${MANTLE_HTTP_PORT:-8000}:8000"
+      - "127.0.0.1:${MANTLE_METRICS_PORT:-9090}:9090"
     volumes:
       - storage:/var/lib/mantle/storage
     tmpfs:

@@ -76,7 +76,9 @@ def create_app(
     app.add_middleware(
         RequestContextMiddleware, ids=next_id, trusted_proxies=config.trusted_proxies
     )
-    app.add_middleware(MetricsMiddleware, metrics=metrics or Metrics(), databases=databases)
+    observed = metrics or Metrics()
+    observed.observe_pool(databases)
+    app.add_middleware(MetricsMiddleware, metrics=observed)
     api = APIRouter(prefix="/v1")
 
     @app.exception_handler(MantleError)

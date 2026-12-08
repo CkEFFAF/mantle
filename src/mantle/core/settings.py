@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     trusted_proxies: TrustedProxies = ()
     database_pool_min_size: int = Field(default=1, ge=0, le=100)
     database_pool_max_size: int = Field(default=10, ge=1, le=200)
+    database_command_timeout: float = Field(default=5, gt=0, le=3600)
 
     @field_validator("database_url")
     @classmethod

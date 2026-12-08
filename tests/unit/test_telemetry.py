@@ -1,5 +1,6 @@
 import json
 import logging
+import sys
 
 from httpx2 import ASGITransport, AsyncClient
 from prometheus_client import generate_latest
@@ -88,3 +89,56 @@ async def test_metrics_use_route_templates_and_exclude_raw_paths() -> None:
     assert "private-id" not in output
     assert "other-id" not in output
     assert 'mantle_database_pool_connections{state="idle"} 0.0' in output
+
+
+def test_benign_fields_named_like_credentials_stay_readable() -> None:
+    record = logging.LogRecord(
+        "mantle.gateway",
+        logging.INFO,
+        __file__,
+        1,
+        "status_code=503 error_code: not_found token_count=12 access_token=hidden-value",
+        (),
+        None,
+    )
+    assert RequestLogFilter().filter(record)
+    result = JsonLogFormatter().format(record)
+    assert "status_code=503" in result
+    assert "error_code: not_found" in result
+    assert "token_count=12" in result
+    assert "hidden-value" not in result
+
+
+def test_exception_logs_keep_code_locations_but_not_messages() -> None:
+    def failing_helper() -> None:
+        raise ValueError("password=raw-exception-secret")
+
+    try:
+        failing_helper()
+    except ValueError:
+        record = logging.LogRecord(
+            "mantle.gateway", logging.ERROR, __file__, 1, "Request failed", (), sys.exc_info()
+        )
+    assert RequestLogFilter().filter(record)
+    fields = json.loads(JsonLogFormatter().format(record))
+    assert fields["exc_type"] == "ValueError"
+    assert any(frame.endswith(" failing_helper") for frame in fields["stack"])
+    assert "raw-exception-secret" not in json.dumps(fields)
+
+
+class _Databases:
+    def __init__(self) -> None:
+        self.sizes = (0, 0)
+
+    def pool_sizes(self) -> tuple[int, int]:
+        return self.sizes
+
+
+def test_pool_gauge_is_read_when_metrics_are_scraped() -> None:
+    metrics = Metrics()
+    databases = _Databases()
+    metrics.observe_pool(databases)  # type: ignore[arg-type]
+    databases.sizes = (5, 2)
+    output = generate_latest(metrics.registry).decode()
+    assert 'mantle_database_pool_connections{state="idle"} 2.0' in output
+    assert 'mantle_database_pool_connections{state="in_use"} 3.0' in output
