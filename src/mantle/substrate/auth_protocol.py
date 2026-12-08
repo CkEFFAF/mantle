@@ -187,6 +187,11 @@ class AuthStore(Protocol):
     ) -> ChallengeRecord | None:
         """Claim the single attempt of an unexpired challenge bound to this browser."""
 
+    async def replace_with_email_challenge(
+        self, challenge_id: UUID, replacement: ChallengeRecord
+    ) -> bool:
+        """Consume a bound visual challenge and create its email alternative atomically."""
+
     async def finish_challenge(self, challenge_id: UUID, passed: bool, verdict: str) -> None: ...
 
     # Throttling

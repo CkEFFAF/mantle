@@ -1,6 +1,6 @@
 from ipaddress import IPv4Network, IPv6Network, ip_address
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import (
     BaseModel,
@@ -11,7 +11,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 type TrustedProxies = tuple[IPv4Network | IPv6Network, ...]
 type SmtpSecurity = Literal["starttls", "tls", "plain"]
@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8000
     trusted_proxies: TrustedProxies = ()
+    features: Annotated[frozenset[str], NoDecode] = frozenset()
     database_pool_min_size: int = Field(default=1, ge=0, le=100)
     database_pool_max_size: int = Field(default=10, ge=1, le=200)
     database_command_timeout: float = Field(default=5, gt=0, le=3600)
@@ -54,6 +55,13 @@ class Settings(BaseSettings):
     smtp_username: SecretStr | None = None
     smtp_password: SecretStr | None = None
     smtp_timeout: float = Field(default=10, gt=0, le=60)
+
+    @field_validator("features", mode="before")
+    @classmethod
+    def parse_features(cls, value: object) -> object:
+        if isinstance(value, str):
+            return frozenset(feature for item in value.split(",") if (feature := item.strip()))
+        return value
 
     @field_validator("database_url")
     @classmethod
