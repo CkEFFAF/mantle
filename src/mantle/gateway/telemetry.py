@@ -36,7 +36,11 @@ _MAX_FRAMES = 30
 def _redact_field(match: re.Match[str]) -> str:
     name = _FIELD_NAME.search(match["key"])
     if name is not None and name.group().lower().replace("-", "_") in _BENIGN_FIELDS:
-        return match.group()
+        # Keep only this field's own value; the rest of the line is checked again.
+        value = match.group()[len(match["key"]) :]
+        parts = re.split(r"(\s+)", value, maxsplit=1)
+        head, separator, tail = (parts + ["", ""])[:3]
+        return f"{match['key']}{head}{separator}{_SENSITIVE_FIELD.sub(_redact_field, tail)}"
     return f"{match['key']}[REDACTED]"
 
 
