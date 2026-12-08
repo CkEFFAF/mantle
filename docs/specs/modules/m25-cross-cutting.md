@@ -1,46 +1,82 @@
-# m25 横切能力（可观测性、注意力、国际化、无障碍、配置）
+# m25 横切能力
 
-里程碑：M1 起逐步 · 包：`mantle.gateway.telemetry`、`mantle.ops`、`mantle.attention`、前端 · 技术设计：[模块 25](../../mantle/design/technical-design.md#module-25-cross-cutting-capabilities)
+里程碑：M1 起逐步（§25.9 可观测性 M1；§25.1 引用 M2；§25.2–25.8 M4；通知渠道 M5） · 包：`mantle.refs`、`mantle.attention`、`mantle.actions`、`mantle.gateway.telemetry`、`mantle.core.config`、前端 · 技术设计：[模块 25](../../mantle/design/technical-design.md#module-25-cross-cutting-capabilities)
 
-## 1. 可观测性（M1 起）
+本规格按小节编号（路线图以 `m25 §25.N` 引用），每节内含数据、接口、行为与测试要点；§26–§27 汇总测试与工作项。
 
-- 日志：JSON 一行一条；字段 `ts`、`level`、`logger`、`msg`、`request_id`、`user_id`（哈希）、`route`、`status`、`duration_ms`；敏感字段名（`password`、`token`、`secret`、`cookie`、`authorization`、`credential`、`key`）值替换为 `[redacted]`；异常只记录栈帧（文件、行、函数），不记录异常消息（已在 PR #2 实现，保持）。
-- 指标：Prometheus，独立端口 `MANTLE_METRICS_PORT`；HTTP（按路由模板）计数与直方图、数据库池、作业队列深度与延迟、WebSocket 连接数、设备在线数、模型调用（按适配器、模型、结果）、用量费用、分发器滞后。标签基数受控（无用户 id）。
-- 追踪：OpenTelemetry（可选，`MANTLE_OTEL_ENDPOINT`）；请求、作业、运行、模型调用跨度；`request_id` 贯穿。
-- 健康：`/healthz`（进程存活）、`/readyz`（数据库、迁移版本 = `SCHEMA_HEAD`、密钥可读）。
+## 25.1 引用与置顶（M2-05，迁移 0015）
+
+- 表 `refs`：`id`、`owner_*`、`kind`（`file|record|memory|task|message|url|selection|device`）、`target jsonb`（如 `{device_id, path, range}`、`{record_id, version}`）、`snapshot jsonb`（标题、摘要、内容哈希、取快照时间）、`created_by`、`created_at`。表 `pins`：`owner_*`、`scope_id`、`ref_id`（复合外键）、`position`、`pinned_by`。
+- 解析服务 `RefResolver.resolve(ctx, ref) -> Resolved | Gone | Forbidden`：按种类分派；目标被删返回 `Gone`（界面显示快照并标“已删除”）；无权访问返回 `Forbidden`（界面只显示“无权查看”，不泄露快照内容给无权者）。
+- 反向链接：`GET /v1/refs/backlinks?kind=&target=` 列出引用某对象的消息、记录、文档。
+- 置顶项进入编译器的置顶槽位（m02）。
+- 测试：每种目标的解析；跨租户引用不可解析（`404`）；删除后的快照行为。
+
+## 25.2 命令面板与全局搜索（M4-09）
+
+- `Ctrl/Cmd+K` 打开；输入前缀：无前缀（导航与搜索混合）、`>`（动作）、`@`（机器人与用户）、`#`（任务）、`/`（文件路径）。
+- 后端 `GET /v1/search?q=&kinds=&limit=`：合并会话消息、记录、记忆、文件名（资料库与已索引设备）、任务、机器人；每类单独查询并按得分与最近使用排序；总时限 250 ms，超时的类别返回 `partial: true`。
+- 导航项与动作在客户端本地索引（< 100 ms）。
+- 测试：混合排序的黄金用例；超时部分结果；权限过滤。
+
+## 25.3 注意力与收件箱（M2 应用内基础，M4-10 收件箱，M5-08 渠道；迁移 0027）
+
+- 表 `notifications`：`id`、`owner_*`、`kind`、`priority`（`low|normal|high|urgent`）、`title`、`body`、`link`、`dedupe_key`、`source jsonb`（机器人、任务、事件 id）、`read_at`、`snoozed_until`、`delivered jsonb`（各渠道结果）、`created_at`。
+- 入口 `Attention.notify(ctx, intent)`；路由按机器人 `notify` 规则（m08）与用户全局设置（免打扰时段、各渠道开关）。
+- 合并：同一 `dedupe_key` 10 分钟内合并计数；`low` 只进入摘要；免打扰时段只投递 `urgent`。
+- 渠道：应用内（M2）、Web Push（M4）、邮件（高优先级与摘要）、Telegram、QQ、Webhook（M5，作为插件适配器，凭证经 m27 同样的信封加密存储）。
+- 离开期间摘要（M5）：用户超过 N 小时未活动后，回来时汇总夜间任务、失败、待答问题与用量。
+- 收件箱界面：按优先级和来源分组，可标已读、稍后提醒、直接作答问题与审批。
+- 测试：合并与免打扰的模拟时钟测试；渠道失败重试（作业队列）；收件箱权限。
+
+## 25.4 动作日志与撤销（M4-11，迁移 0028）
+
+- 表 `action_log`：`id`、`owner_*`、`actor`（用户或机器人）、`action`、`target`、`before jsonb`、`after jsonb`、`undo jsonb`（逆操作描述）、`undone_at`、`run_id`、`created_at`。
+- 可撤销动作（记录修改、记忆写入与删除、文件写回、置顶、机器人设置修改）登记逆操作；不可逆动作（发邮件、设备命令）标记为不可撤销并在执行前按 m08 要求确认。
+- `POST /v1/actions/{id}/undo`：校验目标当前版本等于 `after` 的版本，否则 `conflict`（显示差异由用户决定）。
+- 测试：每种可撤销动作的往返；版本冲突；机器人动作可由属主撤销。
+
+## 25.5 交接（M4-12）
+
+用户把当前工作（会话、选区、打开的文件、任务）交给另一个机器人或另一设备上的自己：生成交接包（引用列表 + 摘要 + 下一步），作为新任务的初始上下文或在另一设备打开相同布局（m07 布局链接）。
+
+## 25.6 模板库（M4-12，迁移 0029）
+
+表 `templates`：`id`、`owner_*`（或全局）、`kind`（`bot|workflow|record_schema|layout|prompt`）、`name`、`version`、`body jsonb`、`source`（`builtin|user|plugin`）。从模板创建时复制内容并记录来源版本；模板更新不影响已创建对象，界面提示可升级。
+
+## 25.7 在场（M4-12）
+
+WebSocket `presence` 频道：同一会话或文档中在线的用户与机器人、各自光标或正在做的事（机器人显示当前运行阶段）；只在内存中，不持久化；30 s 无心跳视为离开。
+
+## 25.8 移动视图（M4-13）
+
+窄屏布局：单面板、底部标签（会话、任务、收件箱、设备）；聊天、审批、任务控制、通知可完整使用；文件查看只读；不支持多面板布局编辑。PWA 安装与 Web Push。
+
+## 25.9 可观测性与审计（M1 起）
+
+- 日志：JSON 一行一条；字段 `ts`、`level`、`logger`、`msg`、`request_id`、`user_id`（HMAC 后截断）、`route`、`status`、`duration_ms`；敏感字段名（`password`、`token`、`secret`、`cookie`、`authorization`、`credential`、`key`）的值替换为 `[redacted]`；异常只记录栈帧，不记录异常消息（PR #2 已实现，保持）。
+- 指标：Prometheus，独立端口 `MANTLE_METRICS_PORT`；HTTP（按路由模板）、数据库池、作业队列深度与延迟、WebSocket 连接、设备在线数、模型调用（按适配器、模型、结果）、费用、分发器滞后。标签中不得有用户 id。
+- 追踪：可选 OpenTelemetry（`MANTLE_OTEL_ENDPOINT`），`request_id` 贯穿请求、作业、运行、模型调用。
+- 健康：`/healthz`、`/readyz`（数据库、迁移版本 = `SCHEMA_HEAD`、密钥可读）。
 - 管理员健康页（M2）：版本、迁移、作业死信、分发器滞后、设备与供应商状态、磁盘。
+- 审计：安全相关事件以 `audit.` 前缀写入事件日志（登录、会话、令牌、设备、授权、设置、审批、权限判定、导出、备份恢复）；`GET /v1/audit` 用户看自己的，管理员看全部；默认保留 365 天。
 
-## 2. 审计
+## 25.10 国际化与无障碍
 
-安全相关事件（登录、会话、令牌、设备、授权、设置、审批、权限决策、导出、备份恢复）写入事件日志，`kind` 前缀 `audit.`；管理员与用户本人可查询自己的审计记录（`GET /v1/audit`）；保留 365 天（可配置）。
+- 界面字符串 `zh-CN`、`en`；服务端只返回稳定错误码，消息由客户端翻译。
+- 服务端存 UTC；显示与计划用 `users.timezone`；峰谷时段等在用户时区显示。
+- WCAG 2.2 AA：键盘可达、焦点可见、对比度 4.5:1、减少动效；流式文本以 `aria-live=polite` 合批。Playwright 中运行 axe，每页零严重问题。
 
-## 3. 注意力服务（M2 基础，M5 完整）
+## 25.11 配置
 
-- 输入：通知意图 `{user, kind, priority: low|normal|high|urgent, title, body, link, dedupe_key}`。
-- 路由：机器人 `notify` 规则（m08）+ 用户全局设置（免打扰时段、渠道）。渠道：应用内（M2）、Web Push（M4）、邮件（M2，仅高优先级与摘要）、Webhook/外部聊天（M5 插件）。
-- 合并：同一 `dedupe_key` 10 分钟内合并；低优先级进入摘要；免打扰时段只投递 `urgent`。
-- 表（迁移 0023）：`notifications`（`id`、`owner_*`、`kind`、`priority`、`payload`、`read_at`、`delivered jsonb`）。
+- 优先级：环境变量 > 配置文件（`MANTLE_CONFIG`，TOML）> 默认值；`mantle.core.config` 用 `pydantic-settings` 定义，启动时校验并打印非敏感摘要。
+- 运行时设置存 `admin.settings`，经管理员接口修改，变更 `NOTIFY` 各进程刷新。
+- 秘密只从 `MANTLE_SECRETS_DIR` 读取，不来自环境变量（测试例外）。
 
-## 4. 国际化
+## 26. 测试与验收汇总
 
-- 界面字符串：前端 i18n 目录（`zh-CN`、`en`），默认跟随浏览器；服务端错误码稳定，消息由客户端翻译。
-- 时间：服务端存 UTC；显示与计划用用户时区（`users.timezone`）；DeepSeek 峰谷等时段显示在用户时区。
-- 全文搜索支持中文（m20）。
+日志脱敏属性测试（任意嵌套结构）；指标标签基数测试；各小节列出的测试；axe 检查；配置校验错误信息。
 
-## 5. 无障碍
+## 27. 工作项
 
-WCAG 2.2 AA：键盘可达、焦点可见、ARIA 角色、对比度 4.5:1、减少动效偏好；流式文本用 `aria-live=polite` 合批朗读。Playwright 中运行 axe 检查（每个页面零严重问题）。
-
-## 6. 配置
-
-- 来源优先级：环境变量 > 配置文件（`MANTLE_CONFIG`，TOML）> 默认值；`pydantic-settings` 定义于 `mantle.core.config`；启动时校验并打印非敏感摘要。
-- 运行时设置（注册策略、限速、默认限额）存在 `admin.settings`，经管理员接口修改，变更发 `NOTIFY` 让各进程刷新。
-- 秘密只从 `MANTLE_SECRETS_DIR` 文件读取，永不来自环境变量（例外：测试）。
-
-## 7. 测试与验收
-
-日志脱敏属性测试（任意嵌套结构中的敏感键都被替换）；指标标签基数测试；注意力合并与免打扰的时钟测试；axe 检查；配置校验错误信息。
-
-## 8. 工作项
-
-A-06（已完成部分）、C-02、M2-07（应用内通知）、M4（Web Push）、M5-08。
+M2-05（§25.1）、M4-09（§25.2）、M4-10 与 M5-08（§25.3）、M4-11（§25.4）、M4-12（§25.5–25.7）、M4-13（§25.8）、A-06 与 C 系列（§25.9）。

@@ -1,6 +1,6 @@
 # m27 模型供应商、用量与路由
 
-里程碑：M2 · 包：`mantle.models`（服务、适配器、路由）、`mantle.substrate.models*`（存储） · 依赖：m01、m06、m29（作业队列）、m25.3（告警） · 技术设计：[模块 27](../../mantle/design/technical-design.md#module-27-model-providers-usage-and-routing)
+里程碑：M2 · 包：`mantle.models`（服务、适配器、路由）、`mantle.substrate.models*`（存储） · 依赖：m01、m06、m29（作业队列）、m25 §25.3（告警） · 技术设计：[模块 27](../../mantle/design/technical-design.md#module-27-model-providers-usage-and-routing)
 
 ## 1. 范围
 

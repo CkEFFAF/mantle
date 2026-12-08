@@ -13,7 +13,10 @@
 | `conversations` | `id`、`owner_*`、`kind`（`direct|project|group`）、`scope_id`、`title`、`bot_ids uuid[]`、`members jsonb`（M4：用户、角色）、`pinned jsonb`、`archived_at`、`version` |
 | `messages` | `id`（UUIDv7，排序键）、`owner_*`、`conversation_id`（复合外键）、`author_kind`（`user|bot|system`）、`author_id`、`role`（`user|assistant|tool|system`）、`content jsonb`（块：文本、引用、附件、工具调用、工具结果、选项）、`task_id`、`run_id`、`reply_to`、`thread_root`、`status`（`streaming|complete|failed|redacted`）、`trust`（m13）、`edited_at`、`created_at` |
 | `message_reactions`（M4） | `message_id`、`user_id`、`emoji` |
-| `refs` | 引用对象：`kind`（`file|record|memory|task|message|url|selection`）、`target`、`snapshot jsonb`（标题、摘要、哈希） |
+| `threads` | `id`、`owner_*`、`conversation_id`、`root_message_id`、`task_id`、`title` |
+| `summaries` | `id`、`owner_*`、`conversation_id`、`thread_id`、`upto_message_id`、`content`、`model`、`kind`（`idle|manual`）、`created_at` |
+
+引用与置顶表在迁移 0015（m25 §25.1）。
 
 全文：`messages` 上的生成列 `search_vector`；0021 引入中文分词（首选 `zhparser`，不可用时用 `pg_trgm` + 二元组回退，由迁移检测扩展可用性决定），见系统设计 §9 差异项。
 
@@ -28,7 +31,8 @@ WebSocket 频道 `conversation:<id>`：`message.created`、`message.delta`（流
 - 发送：写消息（`complete`）→ 立即确认（< 150 ms）→ 交给路由器（m22）。
 - 机器人回复：先创建 `streaming` 消息，增量推送 `message.delta`（每 50 ms 或 32 token 合批）；完成时写最终内容并 `message.completed`。客户端按序号重组，断线重连后以 `GET` 补齐。
 - 提及：`@bot` 把机器人加入路由候选；`@user`（M4）通知；`#task` 显式路由；`/` 命令由客户端解析为动作。
-- 引用：引用块保存快照，原对象删除后仍显示快照并标记“已删除”。
+- 摘要（M2-18）：会话空闲 30 分钟或用户手动请求时，作业队列生成摘要（档案 `summarize`），覆盖到某条消息为止；编译器用摘要替代更早的轮次。
+- 引用：引用块保存快照（m25 §25.1），原对象删除后仍显示快照并标记“已删除”。
 - 项目频道：作用域为项目；项目内所有机器人可见，未被提及时只有项目主机器人回复。
 - 群组聊天（M4）：成员是用户及其机器人；每个机器人只代表其属主行动；访客通过邀请加入，看不到私有附件之外的内容。
 
@@ -51,4 +55,4 @@ WebSocket 频道 `conversation:<id>`：`message.created`、`message.delta`（流
 
 ## 8. 工作项
 
-M2-01 至 M2-05、M4（群组与访客）。
+M2-07（中文全文）、M2-16、M2-18、M2-19（聊天面板，与 m07 共同）、M4（群组与访客）。
