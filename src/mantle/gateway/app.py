@@ -10,6 +10,7 @@ from pydantic import BaseModel, JsonValue
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 
+from mantle.auth.mail import configure_mailer
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.ids import UUID7Source
 from mantle.core.protocol import IdSource
@@ -51,6 +52,7 @@ def create_app(
     metrics: Metrics | None = None,
 ) -> FastAPI:
     config = settings if settings is not None else Settings()
+    mailer = configure_mailer(config)
     databases = DatabaseProvider(config)
     probe = readiness if readiness is not None else DependencyReadiness(config, databases)
     next_id = ids if ids is not None else UUID7Source()
@@ -59,6 +61,7 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.secrets = load_secrets(config.secrets_dir)
         app.state.databases = databases
+        app.state.mailer = mailer
         await databases.get()
         try:
             yield

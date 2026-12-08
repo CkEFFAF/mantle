@@ -46,7 +46,7 @@ M1 全部交付：注册（三种模式、首位管理员、邀请码、邮件�
 
 ### 3.1 服务（`mantle.auth.service.AuthService`）
 
-构造依赖：`AuthStore`、`InstanceAdmin`、`PasswordHasher`、`Mailer`、`MantleSecrets`、`Clock`、`IdSource`、`AuthSettings`（公开地址、会话时长等）。所有方法异步，失败抛 `MantleError`。
+构造依赖：`AuthStore`、`InstanceAdmin`、`PasswordHasher`、可选 `Mailer`、`MantleSecrets`、`Clock`、`IdSource`、`AuthSettings`（公开地址、会话时长等）。所有方法异步，失败抛 `MantleError`。
 
 | 方法 | 说明 |
 | --- | --- |
@@ -110,6 +110,15 @@ Cookie：`__Host-mantle_session`（`HttpOnly; Secure; SameSite=Lax; Path=/`）�
 ### 3.3 事件类型
 
 `user.registered`、`user.verified`、`user.approved`、`user.suspended`、`user.deleted`、`login.succeeded`、`login.failed`、`account.locked`、`session.created`、`session.revoked`、`credential.added`、`credential.removed`、`password.changed`、`password.reset`、`email.changed`、`token.created`、`token.revoked`、`device.enrollment_token.created`、`device.enrolled`、`device.revoked`、`invitation.created`、`invitation.redeemed`、`invitation.confirmed`、`grant.created`、`grant.changed`、`grant.revoked`、`access.denied`。负载只含标识、结果与非敏感元数据（客户端 IP 的 /24 或 /48 前缀、用户代理摘要）。
+
+### 3.4 邮件传输
+
+`mantle.auth.mail.Mailer.send(message)` 异步向单个收件人发送纯文本邮件。应用组合根根据 `MANTLE_SMTP_HOST` 配置该协议，主机未配置时使用管理员处理流程。SMTP 由环境变量配置，发送方来自 `MANTLE_SMTP_FROM`。
+
+- `MANTLE_SMTP_SECURITY` 默认为 `starttls`，默认端口 587。`tls` 使用直接 TLS，默认端口 465。TLS 校验中继的证书和主机名，握手失败时结束发送。
+- `plain` 模式仅用于免认证的回环地址、`localhost` 或 Compose 的 `mailpit` 服务，默认端口 1025。开发时从 `mailpit` profile 启动捕获服务，Web 界面只绑定主机回环地址。发信测试使用记录型 fake 或模拟 SMTP 客户端。
+- `MANTLE_SMTP_PORT` 可覆盖默认端口。SMTP 认证同时要求 `MANTLE_SMTP_USERNAME` 与 `MANTLE_SMTP_PASSWORD`，仅在 TLS 建立后传送凭据。`MANTLE_SMTP_TIMEOUT` 为单次套接字操作超时，默认为 10 秒。
+- SMTP 传输只向调用方返回成功或固定的 `MailDeliveryError`，不会记录原始 SMTP 响应、邮件内容、收件地址或凭据。传输层不自动重试，避免重复发送一次性链接。
 
 ## 4. 行为
 
