@@ -6,6 +6,8 @@ from datetime import datetime
 from typing import Literal, Protocol
 from uuid import UUID
 
+from .protocol import UnitOfWork
+
 type RegistrationMode = Literal["open", "invite", "closed"]
 type MfaRequirement = Literal["none", "admins", "all"]
 
@@ -49,11 +51,13 @@ def validate_settings_patch(patch: Mapping[str, str]) -> None:
 
 
 class InstanceAdmin(Protocol):
-    """Each method runs in its own transaction unless a later unit of work says otherwise."""
+    """Instance administration, with a shared transaction for registration."""
 
-    async def registration_policy(self) -> RegistrationPolicy: ...
+    async def registration_policy(
+        self, *, work: UnitOfWork | None = None
+    ) -> RegistrationPolicy: ...
 
-    async def claim_first_admin(self, user_id: UUID) -> bool:
+    async def claim_first_admin(self, user_id: UUID, *, work: UnitOfWork | None = None) -> bool:
         """Record ``user_id`` as the first administrator; false if one already exists."""
 
     async def update_settings(self, expected_version: int, patch: Mapping[str, str]) -> int | None:
@@ -66,7 +70,9 @@ class InstanceAdmin(Protocol):
         self, invite_id: UUID, code_hash: bytes, created_by: UUID, expires_at: datetime
     ) -> None: ...
 
-    async def consume_invite(self, code_hash: bytes, user_id: UUID) -> bool:
+    async def consume_invite(
+        self, code_hash: bytes, user_id: UUID, *, work: UnitOfWork | None = None
+    ) -> bool:
         """Use a valid invite once; false when unknown, used, revoked or expired."""
 
     async def revoke_invite(self, invite_id: UUID) -> bool: ...

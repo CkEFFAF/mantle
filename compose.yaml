@@ -45,6 +45,8 @@ services:
       MANTLE_SECRETS_DIR: /run/mantle-secrets
       MANTLE_STORAGE_PATH: /var/lib/mantle/storage
       MANTLE_HOST: 0.0.0.0
+      MANTLE_FEATURES: ${MANTLE_FEATURES:-}
+      MANTLE_PUBLIC_URL: ${MANTLE_PUBLIC_URL:-}
       MANTLE_METRICS_BIND: 0.0.0.0:9090
       MANTLE_SMTP_HOST:
       MANTLE_SMTP_PORT:

@@ -15,6 +15,7 @@ from .admin_protocol import (
     RegistrationPolicy,
     validate_settings_patch,
 )
+from .protocol import UnitOfWork
 
 
 class InMemoryInstanceAdmin:
@@ -26,12 +27,12 @@ class InMemoryInstanceAdmin:
         self._invites: dict[UUID, Invite] = {}
         self._hashes: dict[bytes, UUID] = {}
 
-    async def registration_policy(self) -> RegistrationPolicy:
+    async def registration_policy(self, *, work: UnitOfWork | None = None) -> RegistrationPolicy:
         mode = cast(RegistrationMode, self._settings.get("registration_mode", "invite"))
         mfa = cast(MfaRequirement, self._settings.get("mfa_required", "none"))
         return RegistrationPolicy(mode, mfa, self._first_admin is not None, self._version)
 
-    async def claim_first_admin(self, user_id: UUID) -> bool:
+    async def claim_first_admin(self, user_id: UUID, *, work: UnitOfWork | None = None) -> bool:
         if self._first_admin is not None:
             return False
         self._first_admin = user_id
@@ -57,15 +58,23 @@ class InMemoryInstanceAdmin:
         self._invites[invite_id] = Invite(invite_id, created_by, now, expires_at, None, None, None)
         self._hashes[code_hash] = invite_id
 
-    async def consume_invite(self, code_hash: bytes, user_id: UUID) -> bool:
+    def _available_invite(self, code_hash: bytes, now: datetime | None = None) -> Invite | None:
         invite_id = self._hashes.get(code_hash)
         if invite_id is None:
-            return False
+            return None
         invite = self._invites[invite_id]
+        if invite.used_at or invite.revoked_at or invite.expires_at <= (now or self._clock.now()):
+            return None
+        return invite
+
+    async def consume_invite(
+        self, code_hash: bytes, user_id: UUID, *, work: UnitOfWork | None = None
+    ) -> bool:
         now = self._clock.now()
-        if invite.used_at or invite.revoked_at or invite.expires_at <= now:
+        invite = self._available_invite(code_hash, now)
+        if invite is None:
             return False
-        self._invites[invite_id] = replace(invite, used_at=now, used_by=user_id)
+        self._invites[invite.id] = replace(invite, used_at=now, used_by=user_id)
         return True
 
     async def revoke_invite(self, invite_id: UUID) -> bool:

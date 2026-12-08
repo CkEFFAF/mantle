@@ -10,6 +10,7 @@ from uuid import UUID
 
 from pydantic import JsonValue
 
+from mantle.core import context
 from mantle.core.tenancy import TenantContext
 
 from .protocol import Owner, UnitOfWork
@@ -62,6 +63,21 @@ class EventDraft:
                 raise ValueError("Event scope must be a valid path for the event owner")
         if self.trust not in ("trusted", "internal", "untrusted"):
             raise ValueError("Unknown event trust level")
+
+
+def account_event(
+    user_id: UUID, event_type: Literal["user.registered", "user.verified"]
+) -> EventDraft:
+    if event_type not in ("user.registered", "user.verified"):
+        raise ValueError("Account audit type is not allowed")
+    request_id = context.request_id.get()
+    return EventDraft(
+        owner=Owner.user(user_id),
+        actor=EventActor("system", None, "internal"),
+        type=event_type,
+        payload={"user_id": str(user_id)},
+        request_id=UUID(request_id) if request_id else None,
+    )
 
 
 @dataclass(frozen=True, slots=True)

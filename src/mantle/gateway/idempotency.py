@@ -42,6 +42,7 @@ class WriteResponse:
 
 
 type Operation = Callable[[UnitOfWork | None], Awaitable[WriteResponse]]
+type PrepareOperation = Callable[[UnitOfWork | None], Awaitable[None]]
 
 
 class _RollbackResponse(Exception):
@@ -56,9 +57,19 @@ def _canonical(value: JsonValue) -> bytes:
     ).encode()
 
 
-def request_scope(request: Request, tenant: TenantContext | None) -> IdempotencyScope:
+def request_scope(
+    request: Request,
+    tenant: TenantContext | None,
+    *,
+    browser_binding: bytes | None = None,
+) -> IdempotencyScope:
     if tenant is not None:
         return IdempotencyScope(tenant)
+    if browser_binding is not None:
+        if len(browser_binding) != 32:
+            raise ValueError("Expected a verified browser binding")
+        fingerprint = sha256(b"mantle.idempotency.browser\0" + browser_binding).hexdigest()
+        return IdempotencyScope(None, fingerprint)
     ip = getattr(request.state, "client_ip", None)
     if not isinstance(ip, str) or not ip:
         raise MantleError(
@@ -159,6 +170,7 @@ async def execute_idempotently(
     *,
     request_id: str,
     secret_fields: Set[str] = frozenset(),
+    prepare: PrepareOperation | None = None,
 ) -> WriteResponse:
     try:
         async with store.hold(scope, key) as held:
@@ -185,6 +197,8 @@ async def execute_idempotently(
                 return _replay(previous.response, request_id)
             await held.claim(hashes[0], now + _LIFETIME)
             try:
+                if prepare is not None:
+                    await prepare(held.work)
                 async with held.savepoint():
                     result = await operation(held.work)
                     if result.status >= 400:
@@ -214,10 +228,14 @@ class RequestIdempotency:
         operation: Operation,
         *,
         secret_fields: Set[str] = frozenset(),
+        prepare: PrepareOperation | None = None,
+        browser_binding: bytes | None = None,
     ) -> Response:
         request = self._request
         keys = request.headers.getlist("Idempotency-Key")
         if not keys:
+            if prepare is not None:
+                await prepare(None)
             result = await operation(None)
         else:
             try:
@@ -235,13 +253,14 @@ class RequestIdempotency:
                 )
             result = await execute_idempotently(
                 PostgresIdempotencyStore(database),
-                request_scope(request, tenant),
+                request_scope(request, tenant, browser_binding=browser_binding),
                 keys[0],
                 request_digests(request, payload, request.app.state.secrets.token_hmac_key),
                 SystemClock(),
                 operation,
                 request_id=request.state.request_id,
                 secret_fields=secret_fields,
+                prepare=prepare,
             )
         if result.status in (204, 304):
             return Response(status_code=result.status, headers=result.headers)

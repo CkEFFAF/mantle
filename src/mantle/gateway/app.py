@@ -11,7 +11,7 @@ from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 
 from mantle.auth.credential_cipher import CredentialCipher
-from mantle.auth.mail import configure_mailer
+from mantle.auth.mail import Mailer, MailMessage, configure_mailer
 from mantle.auth.passwords import PasswordHasher
 from mantle.auth.slider import SliderCodeMailer
 from mantle.core.clock import SystemClock
@@ -24,7 +24,7 @@ from mantle.core.settings import Settings
 from .middleware import RequestContextMiddleware, error_json
 from .protocol import Readiness
 from .readiness import DatabaseProvider, DependencyReadiness
-from .routes import slider
+from .routes import registration, slider
 from .telemetry import JsonLogFormatter, Metrics, MetricsMiddleware, RequestLogFilter, serve_metrics
 
 _HTTP_CODES = {
@@ -41,6 +41,18 @@ _HTTP_CODES = {
 
 class HealthResponse(BaseModel):
     status: str
+
+
+class _SliderMailer:
+    def __init__(self, mailer: Mailer) -> None:
+        self._mailer = mailer
+
+    async def send_slider_code(self, recipient: str, code: str) -> None:
+        await self._mailer.send(
+            MailMessage(
+                recipient, "Mantle registration challenge", f"Your registration code is {code}."
+            )
+        )
 
 
 def _error_response(request: Request, error: MantleError) -> JSONResponse:
@@ -153,7 +165,16 @@ def create_app(
 
     app.include_router(api)
     if "m1" in config.features:
-        slider.install(app, clock=SystemClock(), ids=next_id, mailer=slider_mailer)
+        if mailer is not None and config.public_url is None:
+            raise ValueError("M1 registration with SMTP requires MANTLE_PUBLIC_URL")
+        clock = SystemClock()
+        challenge_mailer = slider_mailer
+        if challenge_mailer is None and mailer is not None:
+            challenge_mailer = _SliderMailer(mailer)
+        slider.install(app, clock=clock, ids=next_id, mailer=challenge_mailer)
+        registration.install(
+            app, clock=clock, ids=next_id, mailer=mailer, public_url=config.public_url
+        )
     return app
 
 

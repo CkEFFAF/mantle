@@ -6,6 +6,7 @@ from hmac import compare_digest
 from typing import Any, cast
 from uuid import UUID
 
+from .admin_fakes import InMemoryInstanceAdmin
 from .auth_protocol import (
     CREDENTIAL_UPDATABLE,
     SESSION_UPDATABLE,
@@ -15,10 +16,14 @@ from .auth_protocol import (
     CredentialRecord,
     DuplicateUser,
     OneTimePurpose,
+    RegistrationDraft,
+    RegistrationForbidden,
     SessionRecord,
     UserRecord,
     check_fields,
 )
+from .events_fakes import InMemoryEventLog
+from .protocol import InvalidUnitOfWork, UnitOfWork
 
 
 class InMemoryAuthStore:
@@ -32,12 +37,17 @@ class InMemoryAuthStore:
         self.buckets: dict[tuple[str, datetime], int] = {}
 
     # Users
-    async def create_user(self, user: UserRecord) -> None:
+    def _check_new_user(self, user: UserRecord) -> None:
+        if user.id in self.users:
+            raise DuplicateUser("username")
         for existing in self.users.values():
             if existing.username.casefold() == user.username.casefold():
                 raise DuplicateUser("username")
             if existing.email.casefold() == user.email.casefold():
                 raise DuplicateUser("email")
+
+    async def create_user(self, user: UserRecord) -> None:
+        self._check_new_user(user)
         self.users[user.id] = user
 
     async def user_by_id(self, user_id: UUID) -> UserRecord | None:
@@ -181,7 +191,12 @@ class InMemoryAuthStore:
         self.challenges[challenge.id] = (challenge, None)
 
     async def take_challenge(
-        self, challenge_id: UUID, binding_hash: bytes, now: datetime
+        self,
+        challenge_id: UUID,
+        binding_hash: bytes,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
     ) -> ChallengeRecord | None:
         entry = self.challenges.get(challenge_id)
         if entry is None:
@@ -196,7 +211,9 @@ class InMemoryAuthStore:
         self.challenges[challenge_id] = (challenge, now)
         return challenge
 
-    async def finish_challenge(self, challenge_id: UUID, passed: bool, verdict: str) -> None:
+    async def finish_challenge(
+        self, challenge_id: UUID, passed: bool, verdict: str, *, work: UnitOfWork | None = None
+    ) -> None:
         if challenge_id in self.challenges:
             self.challenge_verdicts[challenge_id] = passed, verdict
 
@@ -232,3 +249,78 @@ class InMemoryAuthStore:
                 self.challenge_verdicts.pop(challenge_id, None)
         for key in [key for key in self.buckets if key[1] < now - timedelta(days=1)]:
             del self.buckets[key]
+
+
+class InMemoryRegistrationStore:
+    def __init__(
+        self, users: InMemoryAuthStore, admin: InMemoryInstanceAdmin, events: InMemoryEventLog
+    ) -> None:
+        self._users = users
+        self._admin = admin
+        self._events = events
+
+    async def register(
+        self, draft: RegistrationDraft, *, work: UnitOfWork | None = None
+    ) -> UserRecord:
+        if work is not None and work.tenant is not None:
+            raise InvalidUnitOfWork("Registration requires an unscoped unit of work")
+        async with self._events._unit_of_work(None) as audit:
+            policy = await self._admin.registration_policy()
+            is_admin = not policy.has_admin
+            invitation_hash = (
+                draft.invitation_hash if policy.registration_mode == "invite" else None
+            )
+            if not is_admin:
+                if policy.registration_mode == "closed":
+                    raise RegistrationForbidden
+                if policy.registration_mode == "invite" and (
+                    invitation_hash is None
+                    or self._admin._available_invite(invitation_hash) is None
+                ):
+                    raise RegistrationForbidden
+
+            user = draft.account(is_admin=is_admin, mode=policy.registration_mode)
+            verification_hash = (
+                draft.verification_hash if user.status == "pending_verification" else None
+            )
+            self._users._check_new_user(user)
+            if verification_hash in self._users.one_time:
+                raise ValueError("Invalid one-time token")
+            self._events._append_account_event(audit, user.id, "user.registered")
+            if is_admin:
+                await self._admin.claim_first_admin(user.id)
+            elif invitation_hash is not None and not await self._admin.consume_invite(
+                invitation_hash, user.id
+            ):
+                raise RegistrationForbidden
+            await self._users.create_user(user)
+            if verification_hash is not None:
+                await self._users.create_one_time(
+                    user.id,
+                    user.id,
+                    "verify_email",
+                    verification_hash,
+                    draft.now,
+                    draft.verification_expires_at,
+                )
+            return user
+
+    async def verify_registration_email(self, token_hash: bytes, now: datetime) -> bool:
+        token = self._users.one_time.get(token_hash)
+        if token is None:
+            return False
+        user_id, purpose, expires_at, used_at = token
+        if purpose != "verify_email" or used_at is not None or expires_at <= now:
+            return False
+        async with self._events._unit_of_work(None) as audit:
+            user = await self._users.user_by_id(user_id)
+            if (
+                user is None
+                or user.status != "pending_verification"
+                or self._users.one_time.get(token_hash) != token
+            ):
+                return False
+            self._events._append_account_event(audit, user_id, "user.verified")
+            await self._users.consume_one_time("verify_email", token_hash, now)
+            await self._users.update_user(user_id, {"status": "active", "email_verified_at": now})
+            return True

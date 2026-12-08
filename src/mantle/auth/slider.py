@@ -20,6 +20,7 @@ from mantle.core.errors import ErrorCode, MantleError
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.secrets import KeyRing
 from mantle.substrate.auth_protocol import AuthStore, ChallengeRecord
+from mantle.substrate.protocol import UnitOfWork
 
 from .slider_image import HEIGHT, PIECE_WIDTH, WIDTH, render_slider
 
@@ -83,7 +84,7 @@ def browser_binding(cookie: str | None) -> bytes | None:
     return sha256(decoded).digest()
 
 
-def _mailbox(address: str) -> str:
+def normalize_email_address(address: str) -> str:
     local, _, domain = address.rpartition("@")
     if len(address) > 254 or len(local) > 64 or _MAILBOX.fullmatch(address) is None:
         raise MantleError(
@@ -206,22 +207,30 @@ class SliderService:
         )
 
     async def verify_slider(
-        self, challenge_id: UUID, binding_hash: bytes, x: float, trace: Sequence[TracePoint]
+        self,
+        challenge_id: UUID,
+        binding_hash: bytes,
+        x: float,
+        trace: Sequence[TracePoint],
+        *,
+        work: UnitOfWork | None = None,
     ) -> None:
-        challenge = await self._store.take_challenge(challenge_id, binding_hash, self._clock.now())
+        challenge = await self._store.take_challenge(
+            challenge_id, binding_hash, self._clock.now(), work=work
+        )
         if challenge is None:
             raise _failed()
         verdict = (
             "wrong_method" if challenge.gap_x == 0 else _trace_verdict(challenge.gap_x, x, trace)
         )
-        await self._record(challenge.id, verdict)
+        await self._record(challenge.id, verdict, work=work)
 
     async def issue_email(
         self, challenge_id: UUID, binding_hash: bytes, email: str
     ) -> EmailChallenge:
         if self._mailer is None:
             raise _mail_unavailable()
-        recipient = _mailbox(email)
+        recipient = normalize_email_address(email)
         key = self._keys.active.get_secret_value()
         address_key = digest(
             key, b"mantle:slider-mail:v1\0" + recipient.casefold().encode("ascii"), "sha256"
@@ -242,24 +251,34 @@ class SliderService:
         return EmailChallenge(replacement.id, proof, replacement.expires_at)
 
     async def verify_email(
-        self, challenge_id: UUID, binding_hash: bytes, email: str, code: str, proof: str
+        self,
+        challenge_id: UUID,
+        binding_hash: bytes,
+        email: str,
+        code: str,
+        proof: str,
+        *,
+        work: UnitOfWork | None = None,
     ) -> None:
-        challenge = await self._store.take_challenge(challenge_id, binding_hash, self._clock.now())
+        challenge = await self._store.take_challenge(
+            challenge_id, binding_hash, self._clock.now(), work=work
+        )
         if challenge is None:
             raise _failed()
         if challenge.gap_x != 0:
-            await self._record(challenge.id, "wrong_method")
+            await self._record(challenge.id, "wrong_method", work=work)
         else:
             await self._record(
                 challenge.id,
                 "passed" if self._check_proof(challenge_id, email, code, proof) else "email_code",
+                work=work,
             )
 
     def _check_proof(self, challenge_id: UUID, email: str, code: str, proof: str) -> bool:
         if _EMAIL_CODE.fullmatch(code) is None or _EMAIL_PROOF.fullmatch(proof) is None:
             return False
         try:
-            recipient = _mailbox(email)
+            recipient = normalize_email_address(email)
         except MantleError:
             return False
         decoded = b64decode(proof + "==", altchars=b"-_", validate=True)
@@ -272,8 +291,10 @@ class SliderService:
                 return compare_digest(expected, _code_digest(key, challenge_id, recipient, code))
         return False
 
-    async def _record(self, challenge_id: UUID, verdict: str) -> None:
+    async def _record(
+        self, challenge_id: UUID, verdict: str, *, work: UnitOfWork | None = None
+    ) -> None:
         passed = verdict == "passed"
-        await self._store.finish_challenge(challenge_id, passed, verdict)
+        await self._store.finish_challenge(challenge_id, passed, verdict, work=work)
         if not passed:
             raise _failed()

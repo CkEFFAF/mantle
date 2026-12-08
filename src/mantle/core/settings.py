@@ -1,6 +1,7 @@
 from ipaddress import IPv4Network, IPv6Network, ip_address
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 from pydantic import (
     BaseModel,
@@ -43,6 +44,7 @@ class Settings(BaseSettings):
     metrics_bind: str = "127.0.0.1:9090"
     host: str = "127.0.0.1"
     port: int = 8000
+    public_url: str | None = None
     trusted_proxies: TrustedProxies = ()
     features: Annotated[frozenset[str], NoDecode] = frozenset()
     database_pool_min_size: int = Field(default=1, ge=0, le=100)
@@ -62,6 +64,33 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return frozenset(feature for item in value.split(",") if (feature := item.strip()))
         return value
+
+    @field_validator("public_url")
+    @classmethod
+    def validate_public_url(cls, value: str | None) -> str | None:
+        if value in (None, ""):
+            return None
+        assert value is not None
+        if any(
+            character.isspace() or ord(character) < 32 or character in "\\?#" for character in value
+        ):
+            raise ValueError("MANTLE_PUBLIC_URL must be a trusted HTTP origin")
+        try:
+            origin = urlsplit(value)
+            port = origin.port
+        except ValueError:
+            raise ValueError("MANTLE_PUBLIC_URL must be a trusted HTTP origin") from None
+        if (
+            not origin.hostname
+            or origin.username is not None
+            or origin.path not in ("", "/")
+            or port == 0
+        ):
+            raise ValueError("MANTLE_PUBLIC_URL must be a trusted HTTP origin")
+        if origin.scheme != "https":
+            if origin.scheme != "http" or origin.hostname not in ("localhost", "127.0.0.1", "::1"):
+                raise ValueError("MANTLE_PUBLIC_URL requires HTTPS except on loopback")
+        return value.rstrip("/")
 
     @field_validator("database_url")
     @classmethod

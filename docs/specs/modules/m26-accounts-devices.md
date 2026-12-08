@@ -74,7 +74,7 @@ M1 全部交付：注册（三种模式、首位管理员、邀请码、邮件�
 | `GET /v1/auth/config` | — | `registration_mode`、`mail_enabled`、`mfa_methods`、`slider_required` | — |
 | `POST /v1/auth/slider` | — | 201 `SliderChallenge` | `rate_limited` |
 | `POST /v1/auth/slider/{id}/email-fallback` | `email`、已有的浏览器绑定 Cookie | 202 `{id, proof, expires_at}`（`id` 是新的邮件挑战） | `slider_failed`、`validation_failed`、`rate_limited`、`service_unavailable` |
-| `POST /v1/auth/register`（幂等） | `username`、`email`、`password`、`invite_code?`、`slider: {challenge_id, x, trace}` | 201 `{user_id, status}` | `validation_failed`（字段级）、`slider_required`、`slider_failed`、`forbidden`（注册关闭或邀请码无效）、`already_exists`（409，用户名或邮箱已用，`details.field`） |
+| `POST /v1/auth/register`（幂等） | `username`、`email`、`password`、`invite_code?`、`slider: {challenge_id, x, trace}` 或 `{challenge_id, code, proof}` | 201 `{user_id, status}` | `validation_failed`（字段级）、`slider_required`、`slider_failed`、`forbidden`（注册关闭或邀请码无效）、`already_exists`（409，用户名或邮箱已用，`details.field`） |
 | `POST /v1/auth/verify-email` | `token` | 204 | `not_found`（无效或过期，统一） |
 | `POST /v1/auth/login` | `login`、`password`、`slider?` | 200 `{mfa_required, csrf_token}` + Cookie | `unauthenticated`（统一）、`slider_required`、`slider_failed`、`locked`、`rate_limited` |
 | `POST /v1/auth/mfa` | `code` 或 `recovery_code` | 200 `{csrf_token}` + 新 Cookie | `unauthenticated`、`rate_limited` |
@@ -142,8 +142,9 @@ Cookie：`__Host-mantle_session`（`HttpOnly; Secure; SameSite=Lax; Path=/`）�
    - 尚无管理员（`claim_first_admin` 成功）→ `active` + `is_admin`，无需邀请与验证。
    - `invite` 模式：`consume_invite(hash(code))` 失败 → `forbidden`；成功 → 邮件可用时 `pending_verification`，否则 `active`。
    - `open` 模式：邮件可用 → `pending_verification`；否则 `pending_approval`。
-5. 用户插入与邀请消费、首位管理员判定在**同一事务**中（需要 `AuthStore` 提供事务单元，或把三者放进一个 `SECURITY DEFINER` 注册函数；实现须保证任一步失败全部回滚，并有并发测试）。
-6. `pending_verification` 时发送验证邮件（链接含 32 字节随机令牌，30 分钟，单次）。
+5. 用户插入、邀请消费、首位管理员判定、令牌哈希和 `user.registered` 审计事件在同一个 PostgreSQL 事务中提交。幂等重放直接返回保存的结果。首次请求的挑战在业务保存点之前核验，注册被 4xx 拒绝时仍消耗已尝试的挑战。
+6. `pending_verification` 时在提交后发送验证邮件。SMTP 启用时配置公开 Web origin `MANTLE_PUBLIC_URL`（HTTPS 或本机 HTTP）。C-02 验证页从 `/verify-email#token=…` 读取令牌并调用验证 API，片段不会随页面请求发送。邮件包含 32 字节随机令牌，数据库仅保存哈希，有效期为 30 分钟。发送失败时账户保持待验证。
+7. 邮箱验证仅激活 `pending_verification` 账户，令牌消费、激活和 `user.verified` 审计事件同时提交。无效、过期、已消费的令牌及不处于待验证状态的账户均返回 `not_found`。
 
 ### 4.3 登录、限速、锁定
 

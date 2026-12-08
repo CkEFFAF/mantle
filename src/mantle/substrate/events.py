@@ -3,6 +3,7 @@
 from collections.abc import AsyncIterator, Set
 from contextlib import asynccontextmanager
 from datetime import UTC
+from typing import Literal
 from uuid import UUID
 
 import asyncpg
@@ -17,6 +18,7 @@ from .events_protocol import (
     EventActor,
     EventDraft,
     OutboxEvent,
+    account_event,
     require_event_owner,
     validate_consumer,
     validate_event_id,
@@ -64,34 +66,61 @@ class PostgresEventLog:
     ) -> Event:
         tenant = require_tenant(ctx)
         require_event_owner(tenant, event.owner)
+        async with self._connection(tenant, uow) as connection:
+            return await self._insert(connection, event)
+
+    async def _append_account_event(
+        self,
+        work: DatabaseUnitOfWork,
+        user_id: UUID,
+        event_type: Literal["user.registered", "user.verified"],
+    ) -> Event:
+        """Write an identity audit event for a row just changed by the auth store."""
+        connection = work.connection_for(self._database, None)
+        event = account_event(user_id, event_type)
+        # This temporary identity is confined to one audit append on the same connection.
+        async with connection.transaction():
+            bound = await connection.fetchval(
+                """
+                SELECT pg_catalog.set_config('mantle.user_id', $1, true)
+                WHERE NULLIF(pg_catalog.current_setting('mantle.user_id', true), '') IS NULL
+                """,
+                str(user_id),
+            )
+            if bound is None:
+                raise InvalidUnitOfWork("Account audit needs an unscoped transaction")
+            appended = await self._insert(connection, event)
+            await connection.fetchval("SELECT pg_catalog.set_config('mantle.user_id', '', true)")
+            return appended
+
+    async def _insert(self, connection: Connection, event: EventDraft) -> Event:
         payload = validate_event_payload(event.type, event.payload)
         actor = {
             "kind": event.actor.kind,
             "id": str(event.actor.id) if event.actor.id is not None else None,
             "via": event.actor.via,
         }
-        async with self._connection(tenant, uow) as connection:
-            row = await connection.fetchrow(
-                """
-                INSERT INTO public.events
-                    (ts, owner_kind, owner_id, scope_id, actor, type, payload, trust, request_id)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-                RETURNING id, ts, owner_kind, owner_id, scope_id, actor, type, payload,
-                          trust, request_id
-                """,
-                self._clock.now().astimezone(UTC),
-                event.owner.kind,
-                event.owner.id,
-                event.scope_id,
-                actor,
-                event.type,
-                payload,
-                event.trust,
-                event.request_id,
-            )
-            if row is None:
-                raise RuntimeError("Event insertion returned no row")
-            return _event(row)
+        row = await connection.fetchrow(
+            """
+            INSERT INTO public.events
+                (ts, owner_kind, owner_id, scope_id, actor, type, payload, trust, request_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            RETURNING id, ts, owner_kind, owner_id, scope_id, actor, type, payload,
+                      trust, request_id
+            """,
+            self._clock.now().astimezone(UTC),
+            event.owner.kind,
+            event.owner.id,
+            event.scope_id,
+            actor,
+            event.type,
+            payload,
+            event.trust,
+            event.request_id,
+        )
+        if row is None:
+            raise RuntimeError("Event insertion returned no row")
+        return _event(row)
 
     @tenant_query
     async def list(

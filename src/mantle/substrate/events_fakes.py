@@ -5,6 +5,8 @@ from collections.abc import AsyncIterator, Set
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC
+from typing import Literal
+from uuid import UUID
 
 from mantle.core.protocol import Clock
 from mantle.core.tenancy import TenantContext
@@ -14,6 +16,7 @@ from .events_protocol import (
     Event,
     EventDraft,
     OutboxEvent,
+    account_event,
     require_event_owner,
     validate_consumer,
     validate_event_id,
@@ -33,7 +36,7 @@ def _visible(ctx: TenantContext, owner: Owner) -> bool:
 @dataclass(slots=True)
 class _MemoryUnitOfWork:
     store: "InMemoryEventLog"
-    tenant: TenantContext
+    tenant: TenantContext | None
     events: list[Event] = field(default_factory=list)
     active: bool = True
 
@@ -47,7 +50,11 @@ class InMemoryEventLog:
 
     @asynccontextmanager
     async def unit_of_work(self, ctx: TenantContext | None) -> AsyncIterator[_MemoryUnitOfWork]:
-        tenant = require_tenant(ctx)
+        async with self._unit_of_work(require_tenant(ctx)) as work:
+            yield work
+
+    @asynccontextmanager
+    async def _unit_of_work(self, tenant: TenantContext | None) -> AsyncIterator[_MemoryUnitOfWork]:
         async with self._lock:
             unit = _MemoryUnitOfWork(self, tenant)
             try:
@@ -56,7 +63,7 @@ class InMemoryEventLog:
             finally:
                 unit.active = False
 
-    def _check_unit(self, ctx: TenantContext, uow: UnitOfWork) -> _MemoryUnitOfWork:
+    def _check_unit(self, ctx: TenantContext | None, uow: UnitOfWork) -> _MemoryUnitOfWork:
         if (
             not isinstance(uow, _MemoryUnitOfWork)
             or uow.store is not self
@@ -82,6 +89,14 @@ class InMemoryEventLog:
         self._next_id += 1
         unit.events.append(record)
         return record
+
+    def _append_account_event(
+        self,
+        work: _MemoryUnitOfWork,
+        user_id: UUID,
+        event_type: Literal["user.registered", "user.verified"],
+    ) -> Event:
+        return self._append(self._check_unit(None, work), account_event(user_id, event_type))
 
     async def append(
         self, ctx: TenantContext | None, event: EventDraft, *, uow: UnitOfWork | None = None

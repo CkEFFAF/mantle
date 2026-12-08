@@ -10,7 +10,7 @@ from asyncpg.pool import PoolConnectionProxy
 from mantle.core.roles import APP_ROLE, SCHEMA_HEAD
 from mantle.core.tenancy import TenantContext
 
-from .protocol import InvalidUnitOfWork, require_tenant
+from .protocol import InvalidUnitOfWork, UnitOfWork, require_tenant
 
 type Connection = asyncpg.Connection | PoolConnectionProxy
 """A direct connection or one borrowed from the pool; both expose the query methods."""
@@ -180,12 +180,19 @@ class Database:
                 unit._release()
 
     @asynccontextmanager
-    async def unscoped_transaction(self) -> AsyncIterator[Connection]:
+    async def unscoped_transaction(
+        self, work: UnitOfWork | None = None
+    ) -> AsyncIterator[Connection]:
         """A transaction with no tenant settings, for work that happens before sign-in.
 
         Row-level security still applies, so tenant tables return no rows here. Only the
         instance administration and authentication repositories use it.
         """
+        if work is not None:
+            if not isinstance(work, DatabaseUnitOfWork):
+                raise InvalidUnitOfWork("An unscoped PostgreSQL unit of work is required")
+            yield work.connection_for(self, None)
+            return
         async with self._pool.acquire() as connection, connection.transaction():
             yield connection
 

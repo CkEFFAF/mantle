@@ -5,12 +5,15 @@ no tenant row-level security. Only the authentication service uses this contract
 """
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from ipaddress import IPv4Address, IPv6Address
 from typing import Literal, Protocol
 from uuid import UUID
 
 from mantle.core.protocol import JsonObject
+
+from .admin_protocol import RegistrationMode
+from .protocol import UnitOfWork
 
 type UserStatus = Literal[
     "pending_verification", "pending_approval", "active", "suspended", "deleted"
@@ -18,6 +21,7 @@ type UserStatus = Literal[
 type CredentialKind = Literal["totp", "passkey", "recovery_code"]
 type OneTimePurpose = Literal["verify_email", "reset_password"]
 type ClientAddress = IPv4Address | IPv6Address
+_VERIFICATION_TTL = timedelta(minutes=30)
 
 
 class DuplicateUser(ValueError):
@@ -26,6 +30,13 @@ class DuplicateUser(ValueError):
     def __init__(self, field_name: Literal["username", "email"]) -> None:
         super().__init__(f"The {field_name} is already registered")
         self.field = field_name
+
+
+class RegistrationForbidden(ValueError):
+    """Instance policy or the invitation prevents registration."""
+
+    def __init__(self) -> None:
+        super().__init__("Registration is unavailable")
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +53,52 @@ class UserRecord:
     failed_logins: int = 0
     locked_until: datetime | None = None
     mfa_enabled: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class RegistrationDraft:
+    user_id: UUID
+    username: str
+    email: str
+    password_hash: str = field(repr=False)
+    now: datetime
+    invitation_hash: bytes | None = field(default=None, repr=False)
+    verification_hash: bytes | None = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.verification_hash is not None and len(self.verification_hash) != 32:
+            raise ValueError("Invalid email verification digest")
+
+    @property
+    def verification_expires_at(self) -> datetime:
+        return self.now + _VERIFICATION_TTL
+
+    def account(self, *, is_admin: bool, mode: RegistrationMode) -> UserRecord:
+        status: UserStatus = "active"
+        if not is_admin:
+            if self.verification_hash is not None:
+                status = "pending_verification"
+            elif mode == "open":
+                status = "pending_approval"
+        return UserRecord(
+            self.user_id,
+            self.username,
+            self.email,
+            self.password_hash,
+            status,
+            self.now,
+            is_admin=is_admin,
+        )
+
+
+class RegistrationStore(Protocol):
+    async def register(
+        self, draft: RegistrationDraft, *, work: UnitOfWork | None = None
+    ) -> UserRecord:
+        """Apply registration policy, write the user and audit the registration atomically."""
+
+    async def verify_registration_email(self, token_hash: bytes, now: datetime) -> bool:
+        """Consume a valid registration link and activate its pending account once."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,7 +240,12 @@ class AuthStore(Protocol):
     async def create_challenge(self, challenge: ChallengeRecord) -> None: ...
 
     async def take_challenge(
-        self, challenge_id: UUID, binding_hash: bytes, now: datetime
+        self,
+        challenge_id: UUID,
+        binding_hash: bytes,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
     ) -> ChallengeRecord | None:
         """Claim the single attempt of an unexpired challenge bound to this browser."""
 
@@ -192,7 +254,9 @@ class AuthStore(Protocol):
     ) -> bool:
         """Consume a bound visual challenge and create its email alternative atomically."""
 
-    async def finish_challenge(self, challenge_id: UUID, passed: bool, verdict: str) -> None: ...
+    async def finish_challenge(
+        self, challenge_id: UUID, passed: bool, verdict: str, *, work: UnitOfWork | None = None
+    ) -> None: ...
 
     # Throttling
     async def hit(self, key: str, window_start: datetime) -> int:

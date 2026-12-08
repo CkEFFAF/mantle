@@ -9,6 +9,7 @@ from uuid import UUID
 
 import asyncpg
 
+from .admin import PostgresInstanceAdmin
 from .auth_protocol import (
     CREDENTIAL_UPDATABLE,
     SESSION_UPDATABLE,
@@ -18,11 +19,15 @@ from .auth_protocol import (
     CredentialRecord,
     DuplicateUser,
     OneTimePurpose,
+    RegistrationDraft,
+    RegistrationForbidden,
     SessionRecord,
     UserRecord,
     check_fields,
 )
-from .database import Database
+from .database import Database, DatabaseUnitOfWork
+from .events import PostgresEventLog
+from .protocol import InvalidUnitOfWork, UnitOfWork
 
 _USER_COLUMNS = (
     "id, username, email, password_hash, status, created_at, is_admin, email_verified_at, "
@@ -111,9 +116,9 @@ class PostgresAuthStore:
                 await connection.execute(statements[name], key, value)
 
     # Users
-    async def create_user(self, user: UserRecord) -> None:
+    async def create_user(self, user: UserRecord, *, work: UnitOfWork | None = None) -> None:
         try:
-            async with self._database.unscoped_transaction() as connection:
+            async with self._database.unscoped_transaction(work) as connection:
                 await connection.execute(
                     _INSERT_USER,
                     user.id,
@@ -286,8 +291,10 @@ class PostgresAuthStore:
         token_hash: bytes,
         created_at: datetime,
         expires_at: datetime,
+        *,
+        work: UnitOfWork | None = None,
     ) -> None:
-        async with self._database.unscoped_transaction() as connection:
+        async with self._database.unscoped_transaction(work) as connection:
             await connection.execute(
                 "INSERT INTO auth.one_time_tokens "
                 "(id, user_id, purpose, token_hash, created_at, expires_at) "
@@ -327,9 +334,14 @@ class PostgresAuthStore:
             )
 
     async def take_challenge(
-        self, challenge_id: UUID, binding_hash: bytes, now: datetime
+        self,
+        challenge_id: UUID,
+        binding_hash: bytes,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
     ) -> ChallengeRecord | None:
-        async with self._database.unscoped_transaction() as connection:
+        async with self._database.unscoped_transaction(work) as connection:
             row = await connection.fetchrow(
                 "UPDATE auth.slider_challenges SET attempted_at = $3 "
                 "WHERE id = $1 AND binding_hash = $2 AND attempted_at IS NULL AND expires_at > $3 "
@@ -368,8 +380,10 @@ class PostgresAuthStore:
             )
         return created_id is not None
 
-    async def finish_challenge(self, challenge_id: UUID, passed: bool, verdict: str) -> None:
-        async with self._database.unscoped_transaction() as connection:
+    async def finish_challenge(
+        self, challenge_id: UUID, passed: bool, verdict: str, *, work: UnitOfWork | None = None
+    ) -> None:
+        async with self._database.unscoped_transaction(work) as connection:
             await connection.execute(
                 "UPDATE auth.slider_challenges SET passed = $2, verdict = $3 WHERE id = $1",
                 challenge_id,
@@ -397,3 +411,82 @@ class PostgresAuthStore:
             await connection.execute(
                 "DELETE FROM auth.rate_buckets WHERE window_start < $1", now - timedelta(days=1)
             )
+
+
+class PostgresRegistrationStore:
+    def __init__(self, database: Database, events: PostgresEventLog) -> None:
+        self._database = database
+        self._users = PostgresAuthStore(database)
+        self._admin = PostgresInstanceAdmin(database)
+        self._events = events
+
+    async def register(
+        self, draft: RegistrationDraft, *, work: UnitOfWork | None = None
+    ) -> UserRecord:
+        if work is None:
+            async with self._database.unscoped_unit_of_work() as unit:
+                return await self._register(draft, unit)
+        if not isinstance(work, DatabaseUnitOfWork):
+            raise InvalidUnitOfWork("Registration requires an unscoped PostgreSQL unit of work")
+        # The caller may catch a domain error and continue its transaction.
+        async with work.connection_for(self._database, None).transaction():
+            return await self._register(draft, work)
+
+    async def _register(self, draft: RegistrationDraft, work: DatabaseUnitOfWork) -> UserRecord:
+        # The claim locks the settings row so the policy and bootstrap decision agree.
+        is_admin = await self._admin.claim_first_admin(draft.user_id, work=work)
+        policy = await self._admin.registration_policy(work=work)
+        if not is_admin:
+            if policy.registration_mode == "closed":
+                raise RegistrationForbidden
+            if policy.registration_mode == "invite" and (
+                draft.invitation_hash is None
+                or not await self._admin.consume_invite(
+                    draft.invitation_hash, draft.user_id, work=work
+                )
+            ):
+                raise RegistrationForbidden
+        user = draft.account(is_admin=is_admin, mode=policy.registration_mode)
+        await self._users.create_user(user, work=work)
+        if user.status == "pending_verification" and draft.verification_hash is not None:
+            await self._users.create_one_time(
+                user.id,
+                user.id,
+                "verify_email",
+                draft.verification_hash,
+                draft.now,
+                draft.verification_expires_at,
+                work=work,
+            )
+        await self._events._append_account_event(work, user.id, "user.registered")
+        return user
+
+    async def verify_registration_email(self, token_hash: bytes, now: datetime) -> bool:
+        async with self._database.unscoped_unit_of_work() as work:
+            connection = work.connection_for(self._database, None)
+            token = await connection.fetchrow(
+                """
+                SELECT id, user_id FROM auth.one_time_tokens
+                WHERE purpose = 'verify_email' AND token_hash = $1 AND used_at IS NULL AND expires_at > $2
+                FOR UPDATE
+                """,
+                token_hash,
+                now,
+            )
+            if token is None:
+                return False
+            user_id = await connection.fetchval(
+                """
+                UPDATE auth.users SET status = 'active', email_verified_at = $2, updated_at = $2
+                WHERE id = $1 AND status = 'pending_verification' RETURNING id
+                """,
+                token["user_id"],
+                now,
+            )
+            if user_id is None:
+                return False
+            await connection.execute(
+                "UPDATE auth.one_time_tokens SET used_at = $2 WHERE id = $1", token["id"], now
+            )
+            await self._events._append_account_event(work, user_id, "user.verified")
+            return True
