@@ -1,5 +1,6 @@
 """Run the record contract against the fake and PostgreSQL stores."""
 
+import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from mantle.substrate.records import PostgresRecordStore
 from mantle.substrate.records_protocol import (
     InvalidRecord,
     Predicate,
+    Record,
     RecordConflict,
     RecordDraft,
     RecordForbidden,
@@ -241,12 +243,16 @@ async def test_project_record_tracks_the_scope_and_rolls_back_with_it(stores: St
     now = stores.clock.now()
     await stores.scopes.roots(WRITER, now)
     path = f"{ALICE_ROOT}/project:thesis"
-    with pytest.raises(RuntimeError, match="abort test transaction"):
+
+    async def abort_project_creation() -> None:
         async with stores.work(WRITER) as unit:
             await stores.scopes.create(
                 WRITER, ALICE_ROOT, "project", "thesis", None, now, work=unit
             )
             raise RuntimeError("abort test transaction")
+
+    with pytest.raises(RuntimeError, match="abort test transaction"):
+        await abort_project_creation()
     assert await stores.scopes.get(WRITER, path) is None
     assert not await stores.events.list(WRITER, scope_id=path)
 
@@ -268,6 +274,25 @@ async def test_project_record_tracks_the_scope_and_rolls_back_with_it(stores: St
     assert versions[0].body == {"title": "New title", "status": "archived"}
     with pytest.raises(RecordForbidden):
         await stores.records.delete(WRITER, record.id)
+
+
+async def test_concurrent_record_updates_append_only_one_new_version(stores: Stores) -> None:
+    project = await stores.project()
+    now = stores.clock.now()
+    record = await stores.records.create(WRITER, _draft(2050, project), now)
+    results = await asyncio.gather(
+        stores.records.update(WRITER, record.id, {"text": "First"}, record.version, now),
+        stores.records.update(WRITER, record.id, {"text": "Second"}, record.version, now),
+        return_exceptions=True,
+    )
+    (winner,) = [value for value in results if isinstance(value, Record)]
+    (conflict,) = [value for value in results if isinstance(value, RecordConflict)]
+    assert conflict.current == winner.version == 2
+    history = await stores.records.history(WRITER, record.id)
+    assert [(version.version, version.body) for version in history] == [
+        (winner.version, winner.body),
+        (record.version, record.body),
+    ]
 
 
 def test_jsonpath_filter_quotes_keys_and_values() -> None:

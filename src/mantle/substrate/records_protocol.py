@@ -292,11 +292,14 @@ class RecordStore(Protocol):
         now: datetime,
         *,
         work: UnitOfWork | None = None,
-    ) -> Record: ...
+    ) -> Record:
+        raise NotImplementedError
 
-    async def get(self, ctx: TenantContext, record_id: UUID) -> Record | None: ...
+    async def get(self, ctx: TenantContext, record_id: UUID) -> Record | None:
+        raise NotImplementedError
 
-    async def query(self, ctx: TenantContext, query: RecordQuery) -> list[Record]: ...
+    async def query(self, ctx: TenantContext, query: RecordQuery) -> list[Record]:
+        raise NotImplementedError
 
     async def update(
         self,
@@ -309,15 +312,18 @@ class RecordStore(Protocol):
         work: UnitOfWork | None = None,
         trust: Trust | None = None,
         provenance: JsonObject | None = None,
-    ) -> Record: ...
+    ) -> Record:
+        raise NotImplementedError
 
     async def delete(
         self, ctx: TenantContext, record_id: UUID, *, work: UnitOfWork | None = None
-    ) -> None: ...
+    ) -> None:
+        raise NotImplementedError
 
     async def history(
         self, ctx: TenantContext, record_id: UUID, *, limit: int = 50
-    ) -> list[RecordVersion]: ...
+    ) -> list[RecordVersion]:
+        raise NotImplementedError
 
     async def link(
         self,
@@ -328,7 +334,8 @@ class RecordStore(Protocol):
         now: datetime,
         *,
         work: UnitOfWork | None = None,
-    ) -> RecordLink: ...
+    ) -> RecordLink:
+        raise NotImplementedError
 
     async def unlink(
         self,
@@ -338,6 +345,8 @@ class RecordStore(Protocol):
         dst_id: UUID,
         *,
         work: UnitOfWork | None = None,
-    ) -> None: ...
+    ) -> None:
+        raise NotImplementedError
 
-    async def links(self, ctx: TenantContext, record_id: UUID) -> list[RecordLink]: ...
+    async def links(self, ctx: TenantContext, record_id: UUID) -> list[RecordLink]:
+        raise NotImplementedError
