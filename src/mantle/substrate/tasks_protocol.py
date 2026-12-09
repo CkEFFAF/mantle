@@ -1,0 +1,258 @@
+"""Tasks, runs and steering messages with the task state machine (m22 §2, §4.1)."""
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Literal, Protocol
+from uuid import UUID
+
+from mantle.core import context
+from mantle.core.protocol import JsonObject
+from mantle.core.tenancy import TenantContext
+
+from .events_protocol import EventActor, EventDraft
+from .protocol import Owner, UnitOfWork
+
+type TaskStatus = Literal["queued", "running", "waiting", "paused", "done", "failed", "cancelled"]
+type RunStatus = Literal["running", "waiting", "paused", "done", "failed", "cancelled", "lost"]
+type WaitingOn = Literal["user", "approval", "device", "quota", "schedule", "dependency"]
+type SteeringKind = Literal["steer", "interrupt"]
+TERMINAL: frozenset[str] = frozenset({"done", "failed", "cancelled"})
+ACTIVE_RUN: frozenset[str] = frozenset({"running", "waiting"})
+# Which task states each state may move to. ``queued → running`` only happens through
+# ``start_next``; ``running → queued`` is a lost run going back to the queue.
+TRANSITIONS: dict[str, frozenset[str]] = {
+    "queued": frozenset({"paused", "cancelled"}),
+    "running": frozenset({"waiting", "paused", "done", "failed", "cancelled", "queued"}),
+    "waiting": frozenset({"running", "paused", "failed", "cancelled"}),
+    "paused": frozenset({"queued", "cancelled"}),
+    "done": frozenset(),
+    "failed": frozenset(),
+    "cancelled": frozenset(),
+}
+
+
+_RUN_FOR: dict[str, RunStatus] = {
+    "running": "running",
+    "waiting": "waiting",
+    "paused": "paused",
+    "done": "done",
+    "failed": "failed",
+    "cancelled": "cancelled",
+}
+
+
+def run_status_after(task_status: str, *, lost: bool = False) -> RunStatus | None:
+    """What the task's active run becomes when the task moves to ``task_status``."""
+    if task_status == "queued":
+        return "lost" if lost else None
+    return _RUN_FOR.get(task_status)
+
+
+class TaskNotFound(LookupError):
+    pass
+
+
+class RunNotFound(LookupError):
+    pass
+
+
+class TaskConflict(ValueError):
+    """A stale version or a transition the state machine does not allow."""
+
+    def __init__(self, current: int | None = None, *, reason: str = "version") -> None:
+        super().__init__("Task conflict")
+        self.current = current
+        self.reason = reason
+
+
+class InvalidTask(ValueError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class Task:
+    id: UUID
+    bot_id: UUID
+    scope_id: str | None
+    conversation_id: UUID | None
+    title: str
+    description: str
+    status: TaskStatus
+    waiting_on: WaitingOn | None
+    waiting_reason: str | None
+    progress: JsonObject
+    priority: int
+    parent_id: UUID | None
+    created_by: JsonObject
+    version: int
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class Run:
+    id: UUID
+    task_id: UUID
+    bot_id: UUID
+    attempt: int
+    status: RunStatus
+    lease_epoch: int
+    checkpoint: JsonObject
+    summary: str | None
+    error_code: str | None
+    started_at: datetime
+    ended_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class TaskDraft:
+    id: UUID
+    bot_id: UUID
+    title: str
+    created_by: JsonObject
+    description: str = ""
+    scope_id: str | None = None
+    conversation_id: UUID | None = None
+    priority: int = 0
+    parent_id: UUID | None = None
+
+    def __post_init__(self) -> None:
+        if not 1 <= len(self.title) <= 200 or not -100 <= self.priority <= 100:
+            raise InvalidTask("Invalid task")
+
+
+@dataclass(frozen=True, slots=True)
+class TaskChanges:
+    title: str | None = None
+    description: str | None = None
+    priority: int | None = None
+    progress: JsonObject | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Transition:
+    to: TaskStatus
+    waiting_on: WaitingOn | None = None
+    reason: str | None = None
+    summary: str | None = None
+    error_code: str | None = None
+    lost: bool = False
+
+    def __post_init__(self) -> None:
+        if (self.to == "waiting") != (self.waiting_on is not None) or (
+            self.waiting_on is not None and not self.reason
+        ):
+            raise InvalidTask("Waiting needs a reason and what it waits on")
+
+
+@dataclass(frozen=True, slots=True)
+class TaskFilter:
+    bot_id: UUID | None = None
+    status: TaskStatus | None = None
+    scope_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Steering:
+    id: UUID
+    run_id: UUID
+    message_id: UUID | None
+    kind: SteeringKind
+    created_at: datetime
+
+
+def task_event(ctx: TenantContext, task: Task, event_type: str) -> EventDraft:
+    request_id = context.request_id.get()
+    return EventDraft(
+        Owner.user(ctx.user_id),
+        EventActor("user", ctx.user_id, "session"),
+        event_type,
+        {
+            "user_id": str(ctx.user_id),
+            "task_id": str(task.id),
+            "bot_id": str(task.bot_id),
+            "status": task.status,
+        },
+        request_id=UUID(request_id) if request_id else None,
+    )
+
+
+def run_event(ctx: TenantContext, run: Run, event_type: str) -> EventDraft:
+    request_id = context.request_id.get()
+    return EventDraft(
+        Owner.user(ctx.user_id),
+        EventActor("user", ctx.user_id, "session"),
+        event_type,
+        {
+            "user_id": str(ctx.user_id),
+            "task_id": str(run.task_id),
+            "bot_id": str(run.bot_id),
+            "run_id": str(run.id),
+            "status": run.status,
+        },
+        request_id=UUID(request_id) if request_id else None,
+    )
+
+
+class TaskStore(Protocol):
+    async def create(
+        self, ctx: TenantContext, draft: TaskDraft, now: datetime, *, work: UnitOfWork | None = None
+    ) -> Task:
+        """Queue a task for one of the caller's bots; an unknown bot raises ``TaskNotFound``."""
+        ...
+
+    async def get(self, ctx: TenantContext, task_id: UUID) -> Task | None: ...
+
+    async def list_tasks(
+        self, ctx: TenantContext, filters: TaskFilter, *, limit: int = 50
+    ) -> list[Task]:
+        """Newest first."""
+        ...
+
+    async def update(
+        self,
+        ctx: TenantContext,
+        task_id: UUID,
+        changes: TaskChanges,
+        expected_version: int,
+        now: datetime,
+    ) -> Task: ...
+
+    async def transition(
+        self,
+        ctx: TenantContext,
+        task_id: UUID,
+        change: Transition,
+        expected_version: int | None,
+        now: datetime,
+    ) -> Task:
+        """Move the task and its active run; disallowed moves raise ``TaskConflict``."""
+        ...
+
+    async def start_next(
+        self, ctx: TenantContext, bot_id: UUID, run_id: UUID, now: datetime, *, user_limit: int
+    ) -> Run | None:
+        """Start the bot's best queued task if the bot and the user have a free slot."""
+        ...
+
+    async def runs(self, ctx: TenantContext, task_id: UUID) -> list[Run]: ...
+
+    async def get_run(self, ctx: TenantContext, run_id: UUID) -> Run | None: ...
+
+    async def steer(
+        self,
+        ctx: TenantContext,
+        steering_id: UUID,
+        run_id: UUID,
+        kind: SteeringKind,
+        message_id: UUID | None,
+        now: datetime,
+    ) -> Steering:
+        """Queue a steer or an interrupt for an active run; else ``RunNotFound``."""
+        ...
+
+    async def take_steering(
+        self, ctx: TenantContext, run_id: UUID, now: datetime
+    ) -> list[Steering]:
+        """Undelivered steering for the run, oldest first, marked delivered."""
+        ...

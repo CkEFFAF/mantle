@@ -1,0 +1,226 @@
+"""Run the task, run and steering contract against the fake and PostgreSQL stores."""
+
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from datetime import timedelta
+from uuid import UUID
+
+import psycopg
+import pytest
+from conftest import DatabaseUrls, psycopg_url
+
+from mantle.core.clock import SystemClock
+from mantle.core.fakes import FakeClock
+from mantle.core.tenancy import TenantContext
+from mantle.runtime.tasks import TaskService
+from mantle.substrate.bots import PostgresBotStore
+from mantle.substrate.bots_fakes import InMemoryBotStore, sample_template
+from mantle.substrate.bots_protocol import BotChanges, BotDraft, BotStore
+from mantle.substrate.database import Database
+from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.events_fakes import InMemoryEventLog
+from mantle.substrate.events_protocol import EventLog
+from mantle.substrate.tasks import PostgresTaskStore
+from mantle.substrate.tasks_fakes import InMemoryTaskStore
+from mantle.substrate.tasks_protocol import (
+    InvalidTask,
+    RunNotFound,
+    TaskConflict,
+    TaskDraft,
+    TaskFilter,
+    TaskNotFound,
+    TaskStore,
+    Transition,
+)
+
+ALICE = TenantContext(UUID(int=3101))
+BOB = TenantContext(UUID(int=3102))
+CREATOR = {"kind": "user", "id": str(ALICE.user_id)}
+
+
+@dataclass(slots=True)
+class World:
+    tasks: TaskStore
+    bots: BotStore
+    events: EventLog
+    clock: FakeClock
+    next_id: int = 3200
+
+    def id(self) -> UUID:
+        self.next_id += 1
+        return UUID(int=self.next_id)
+
+    async def bot(self, ctx: TenantContext, slug: str, limit: int = 3) -> UUID:
+        draft = BotDraft(self.id(), slug, slug.title(), "#4f46e5", sample_template())
+        await self.bots.create(ctx, draft, self.clock.now())
+        if limit != 3:
+            await self.bots.update(
+                ctx, draft.id, BotChanges(max_concurrent_runs=limit), None, self.clock.now()
+            )
+        return draft.id
+
+    async def task(self, ctx: TenantContext, bot_id: UUID, title: str, priority: int = 0) -> UUID:
+        self.clock.advance(timedelta(seconds=1))
+        draft = TaskDraft(self.id(), bot_id, title, CREATOR, priority=priority)
+        await self.tasks.create(ctx, draft, self.clock.now())
+        return draft.id
+
+
+@pytest.fixture
+async def task_db(migrated_database: DatabaseUrls) -> AsyncIterator[Database]:
+    db = await Database.open(migrated_database.app, min_size=1, max_size=2)
+    try:
+        yield db
+    finally:
+        await db.close()
+        owners = ([ALICE.user_id, BOB.user_id],)
+        with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+            for statement in (
+                "DELETE FROM public.steering_messages WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.runs WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.tasks WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.bots WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.events WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.scopes WHERE owner_id = ANY(%s::uuid[])",
+            ):
+                conn.execute(statement, owners)
+
+
+@pytest.fixture(params=("fake", pytest.param("postgres", marks=pytest.mark.integration)))
+def world(request: pytest.FixtureRequest) -> World:
+    clock = FakeClock(SystemClock().now())
+    if request.param == "postgres":
+        db = request.getfixturevalue("task_db")
+        events = PostgresEventLog(db, clock)
+        return World(PostgresTaskStore(db, events), PostgresBotStore(db, events), events, clock)
+    memory = InMemoryEventLog(clock)
+    bots = InMemoryBotStore(memory)
+
+    def lookup(ctx: TenantContext, bot_id: UUID) -> tuple[int, str] | None:
+        found = bots._bots.get(bot_id)
+        if found is None or found[0] != ctx.user_id:
+            return None
+        return found[1].max_concurrent_runs, found[1].status
+
+    return World(InMemoryTaskStore(memory, lookup), bots, memory, clock)
+
+
+async def test_tasks_need_one_of_the_callers_bots(world: World) -> None:
+    mine = await world.bot(ALICE, "helper")
+    theirs = await world.bot(BOB, "helper")
+    task_id = await world.task(ALICE, mine, "Read the paper")
+    task = await world.tasks.get(ALICE, task_id)
+    assert task is not None and (task.status, task.version) == ("queued", 1)
+    assert await world.tasks.get(BOB, task_id) is None
+    with pytest.raises(TaskNotFound):
+        await world.task(ALICE, theirs, "Borrowed bot")
+    with pytest.raises(TaskNotFound):
+        await world.task(ALICE, UUID(int=1), "No bot")
+    with pytest.raises(InvalidTask):
+        TaskDraft(UUID(int=2), mine, "", CREATOR)
+    listed = await world.tasks.list_tasks(ALICE, TaskFilter(bot_id=mine, status="queued"))
+    assert [t.id for t in listed] == [task_id]
+    assert await world.tasks.list_tasks(BOB, TaskFilter()) == []
+
+
+async def test_concurrency_limits_queue_extra_tasks_by_priority(world: World) -> None:
+    bot = await world.bot(ALICE, "busy", limit=2)
+    low = await world.task(ALICE, bot, "Low", priority=-5)
+    first = await world.task(ALICE, bot, "First")
+    urgent = await world.task(ALICE, bot, "Urgent", priority=10)
+    service = TaskService(world.tasks, world.clock, world.id, user_limit=10)
+    started = await service.fill(ALICE, bot)
+    assert [run.task_id for run in started] == [urgent, first]
+    assert all(run.attempt == 1 and run.status == "running" for run in started)
+    queued = await world.tasks.get(ALICE, low)
+    assert queued is not None and queued.status == "queued"
+
+    await service.cancel(ALICE, urgent)  # Frees a slot: the low-priority task starts.
+    running = await world.tasks.get(ALICE, low)
+    assert running is not None and running.status == "running"
+    (ended,) = await world.tasks.runs(ALICE, urgent)
+    assert ended.status == "cancelled" and ended.ended_at is not None
+
+    other = await world.bot(ALICE, "other")
+    await world.task(ALICE, other, "Elsewhere")
+    capped = TaskService(world.tasks, world.clock, world.id, user_limit=2)
+    assert await capped.fill(ALICE, other) == []  # The user already has two running.
+
+
+async def test_state_machine_moves_task_and_run_together(world: World) -> None:
+    bot = await world.bot(ALICE, "worker")
+    task_id = await world.task(ALICE, bot, "Long job")
+    service = TaskService(world.tasks, world.clock, world.id)
+    (run,) = await service.fill(ALICE, bot)
+    now = world.clock.now()
+
+    with pytest.raises(InvalidTask):
+        Transition("waiting")
+    waiting = await world.tasks.transition(
+        ALICE, task_id, Transition("waiting", "user", "Which dataset?"), None, now
+    )
+    assert (waiting.status, waiting.waiting_on, waiting.waiting_reason) == (
+        "waiting",
+        "user",
+        "Which dataset?",
+    )
+    current = await world.tasks.get_run(ALICE, run.id)
+    assert current is not None and current.status == "waiting" and current.ended_at is None
+    with pytest.raises(TaskConflict) as stale:
+        await world.tasks.transition(ALICE, task_id, Transition("running"), 1, now)
+    assert stale.value.reason == "version"
+    resumed = await world.tasks.transition(
+        ALICE, task_id, Transition("running"), waiting.version, now
+    )
+    assert resumed.waiting_on is None
+
+    paused = await service.pause(ALICE, task_id)
+    assert paused.status == "paused"
+    first = await world.tasks.get_run(ALICE, run.id)
+    assert first is not None and first.status == "paused" and first.ended_at is not None
+    again = await service.resume(ALICE, task_id)
+    assert again.status == "running"  # Resumed into the queue and started at once.
+    runs = await world.tasks.runs(ALICE, task_id)
+    assert [(r.attempt, r.lease_epoch, r.status) for r in runs] == [
+        (1, 0, "paused"),
+        (2, 1, "running"),
+    ]
+
+    done = await world.tasks.transition(
+        ALICE, task_id, Transition("done", summary="Finished"), None, now
+    )
+    assert done.status == "done"
+    assert (await world.tasks.runs(ALICE, task_id))[-1].summary == "Finished"
+    with pytest.raises(TaskConflict) as final:
+        await world.tasks.transition(ALICE, task_id, Transition("cancelled"), None, now)
+    assert final.value.reason == "transition"
+    with pytest.raises(TaskNotFound):
+        await world.tasks.transition(BOB, task_id, Transition("cancelled"), None, now)
+
+    types = [
+        event.type
+        for event in await world.events.list(
+            ALICE, types={"task.created", "task.updated", "run.started", "run.ended"}
+        )
+    ]
+    assert types.count("run.started") == 2 and types.count("run.ended") == 2
+
+
+async def test_steering_reaches_only_active_runs_once(world: World) -> None:
+    bot = await world.bot(ALICE, "steer")
+    task_id = await world.task(ALICE, bot, "Draft")
+    (run,) = await TaskService(world.tasks, world.clock, world.id).fill(ALICE, bot)
+    now = world.clock.now()
+    message = UUID(int=3999)
+    await world.tasks.steer(ALICE, world.id(), run.id, "steer", message, now)
+    await world.tasks.steer(ALICE, world.id(), run.id, "interrupt", None, now)
+    with pytest.raises(RunNotFound):
+        await world.tasks.steer(BOB, world.id(), run.id, "interrupt", None, now)
+    taken = await world.tasks.take_steering(ALICE, run.id, now)
+    assert [(s.kind, s.message_id) for s in taken] == [("steer", message), ("interrupt", None)]
+    assert await world.tasks.take_steering(ALICE, run.id, now) == []
+    assert await world.tasks.get_run(BOB, run.id) is None
+    assert await world.tasks.runs(BOB, task_id) == []
+    await world.tasks.transition(ALICE, task_id, Transition("cancelled"), None, now)
+    with pytest.raises(RunNotFound):
+        await world.tasks.steer(ALICE, world.id(), run.id, "interrupt", None, now)

@@ -136,6 +136,7 @@ ignore_imports = [
     "mantle.** -> mantle.substrate.usage_protocol",
     "mantle.** -> mantle.substrate.routing_protocol",
     "mantle.** -> mantle.substrate.bots_protocol",
+    "mantle.** -> mantle.substrate.tasks_protocol",
 ]
 unmatched_ignore_imports_alerting = "none"
 
