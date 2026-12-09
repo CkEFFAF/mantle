@@ -2,7 +2,7 @@
 
 from alembic import op
 
-from migrations.rls import enable_tenant_rls, protect_owner
+from migrations.rls import allow_group_writes, enable_tenant_rls, protect_owner
 
 revision = "0020"
 down_revision = "0019"
@@ -57,6 +57,7 @@ def upgrade() -> None:
     # The search column leads; owner filtering comes from the tenant policy on the heap rows.
     op.execute("CREATE INDEX memory_items_search_idx ON public.memory_items USING gin (search)")
     enable_tenant_rls("memory_items")
+    allow_group_writes("memory_items")
     protect_owner("memory_items")
     op.execute(
         """
@@ -75,6 +76,7 @@ def upgrade() -> None:
         """
     )
     enable_tenant_rls("memory_embeddings")
+    allow_group_writes("memory_embeddings")
     protect_owner("memory_embeddings")
     op.execute("GRANT SELECT, INSERT, UPDATE ON public.memory_items TO mantle_app")
     op.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON public.memory_embeddings TO mantle_app")
