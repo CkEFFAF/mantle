@@ -18,7 +18,9 @@ from .events_protocol import (
     Event,
     EventActor,
     EventDraft,
+    EventPosition,
     OutboxEvent,
+    StreamEvent,
     account_event,
     require_event_owner,
     validate_consumer,
@@ -184,3 +186,23 @@ class PostgresOutbox:
             )
             for row in rows
         ]
+
+    async def watermark(self) -> EventPosition:
+        async with self._database.unscoped_transaction() as connection:
+            xid = await connection.fetchval(_WATERMARK)
+        return EventPosition(int(xid), 0)
+
+    async def events_since(self, position: EventPosition, limit: int = 200) -> list[StreamEvent]:
+        if not 1 <= limit <= 500:
+            raise ValueError("Invalid event batch")
+        async with self._database.unscoped_transaction() as connection:
+            rows = await connection.fetch(_SINCE, str(position.xid), position.id, limit)
+        return [StreamEvent(EventPosition(int(row["xid"]), row["id"]), _event(row)) for row in rows]
+
+
+_WATERMARK = "SELECT admin.event_watermark()::text"
+_SINCE = """
+    SELECT xid::text AS xid, id, ts, owner_kind, owner_id, scope_id, type, actor, payload,
+           trust, request_id
+    FROM admin.events_since($1::text::xid8, $2, $3)
+"""

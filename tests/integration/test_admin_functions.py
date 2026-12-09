@@ -26,6 +26,8 @@ APP_ADMIN_FUNCTIONS = {
     "consume_invite",
     "cursor",
     "events_after",
+    "events_since",
+    "event_watermark",
     "enqueue",
     "fail_job",
     "issue_invite",

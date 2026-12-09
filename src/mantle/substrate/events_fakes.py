@@ -17,7 +17,9 @@ from .events_protocol import (
     AccountEventType,
     Event,
     EventDraft,
+    EventPosition,
     OutboxEvent,
+    StreamEvent,
     account_event,
     require_event_owner,
     validate_consumer,
@@ -165,4 +167,17 @@ class InMemoryOutbox:
             OutboxEvent(record.id, record.owner, record.scope_id, record.type)
             for record in self._log._events
             if record.id > after
+        ][:limit]
+
+    async def watermark(self) -> EventPosition:
+        # Committed in-memory events are visible at once; one transaction id covers them.
+        return EventPosition(1, self._log._events[-1].id if self._log._events else 0)
+
+    async def events_since(self, position: EventPosition, limit: int = 200) -> list[StreamEvent]:
+        if not 1 <= limit <= 500:
+            raise ValueError("Invalid event batch")
+        return [
+            StreamEvent(EventPosition(1, record.id), record)
+            for record in self._log._events
+            if EventPosition(1, record.id) > position
         ][:limit]

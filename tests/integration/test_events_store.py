@@ -344,3 +344,27 @@ async def test_scope_deletion_retains_the_historical_event_reference(
             await connection.execute("DELETE FROM public.scopes WHERE id = $1", scope) == "DELETE 1"
         )
     assert await log.list(ALICE_CONTEXT, scope_id=scope) == [appended]
+
+
+@pytest.mark.integration
+async def test_stream_waits_for_earlier_transactions_and_never_skips(
+    event_database: Database, event_clock: FakeClock
+) -> None:
+    log = PostgresEventLog(event_database, event_clock)
+    outbox = PostgresOutbox(event_database)
+    start = await outbox.watermark()
+    async with event_database.unit_of_work(ALICE_CONTEXT) as slow:
+        # The slow writer takes its transaction id and event id first, then commits last.
+        early = await log.append(ALICE_CONTEXT, ALICE_EVENT, uow=slow)
+        late = await log.append(BOB_CONTEXT, BOB_EVENT)
+        assert late.id > early.id
+        assert await outbox.events_since(start) == []
+    delivered = await outbox.events_since(start)
+    assert [stream.event.id for stream in delivered] == [early.id, late.id]
+    assert [stream.position for stream in delivered] == sorted(
+        stream.position for stream in delivered
+    )
+    assert delivered[0].event == early
+    assert await outbox.events_since(delivered[-1].position) == []
+    with pytest.raises(ValueError):
+        await outbox.events_since(start, limit=501)

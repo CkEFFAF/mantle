@@ -21,11 +21,14 @@ from mantle.core.ids import UUID7Source
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.secrets import load_secrets
 from mantle.core.settings import Settings
+from mantle.substrate.events import PostgresOutbox
 
 from .device_links import install_challenge, run_device_links
 from .middleware import RequestContextMiddleware, error_json
 from .protocol import Readiness
 from .readiness import DatabaseProvider, DependencyReadiness
+from .realtime import install as install_realtime
+from .realtime import run_realtime
 from .routes import (
     account,
     admin,
@@ -115,8 +118,13 @@ def create_app(
             device_clock: Clock = app.state.device_clock
             app.state.device_authority = load_device_ca(config.secrets_dir, device_clock)
         await databases.get()
+
+        async def outbox() -> PostgresOutbox | None:
+            database = await databases.get()
+            return None if database is None else PostgresOutbox(database)
+
         try:
-            async with run_device_links(app, config):
+            async with run_device_links(app, config), run_realtime(app, config, outbox):
                 yield
         finally:
             await databases.close()
@@ -222,6 +230,7 @@ def create_app(
             records.install(app, clock=clock, ids=next_id)
             memory.install(app, clock=clock, ids=next_id)
             refs.install(app, clock=clock, ids=next_id)
+            install_realtime(app, config)
         install_web(app, config.web_dir)
     return app
 
