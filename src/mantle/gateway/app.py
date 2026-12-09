@@ -38,6 +38,7 @@ from .routes import (
     memory,
     mfa,
     passkeys,
+    providers,
     records,
     recovery,
     refs,
@@ -232,6 +233,7 @@ def create_app(
             memory.install(app, clock=clock, ids=next_id)
             refs.install(app, clock=clock, ids=next_id)
             search.install(app, clock=clock)
+            providers.install(app, clock=clock, ids=next_id)
             install_realtime(app, config)
         install_web(app, config.web_dir)
     return app

@@ -34,6 +34,7 @@ from mantle.substrate.idempotency import PostgresIdempotencyStore
 from mantle.substrate.idempotency_protocol import IdempotencyScope, StoredResponse
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.protocol import MissingTenantContext, Owner, ScopeRepository
+from mantle.substrate.providers import PostgresProviderStore
 from mantle.substrate.records import PostgresRecordStore
 from mantle.substrate.refs import PostgresRefStore
 from mantle.substrate.registry import TENANT_QUERIES, TENANT_QUERY_MARKER
@@ -140,6 +141,21 @@ TENANT_REF_QUERIES = {
     f"PostgresRefStore.{name}"
     for name in ("create", "get", "get_many", "backlinks", "pin", "unpin", "pins")
 }
+# The fake/PostgreSQL cases for these methods live in test_provider_store.py.
+TENANT_PROVIDER_QUERIES = {
+    f"PostgresProviderStore.{name}"
+    for name in (
+        "create",
+        "list_accounts",
+        "get",
+        "update",
+        "delete",
+        "credential",
+        "set_status",
+        "set_enabled",
+        "enabled",
+    )
+}
 # SECURITY DEFINER functions owned by the BYPASSRLS maintenance role (detailed design §3.1).
 MAINTENANCE_DEFINER_FUNCTIONS = {
     "mantle_memberships",
@@ -186,6 +202,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresRecordStore,
             PostgresMemoryStore,
             PostgresRefStore,
+            PostgresProviderStore,
         }
         for name, method in vars(cls).items()
         if not name.startswith("_")
@@ -225,6 +242,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_RECORD_QUERIES
         | TENANT_MEMORY_QUERIES
         | TENANT_REF_QUERIES
+        | TENANT_PROVIDER_QUERIES
     )
     assert covered == set(TENANT_QUERIES), "Add a cross-tenant case per query"
 
