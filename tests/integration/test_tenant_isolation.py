@@ -160,6 +160,7 @@ TENANT_CONVERSATION_QUERIES = {
         "edit",
         "finish",
         "redact",
+        "mark_answered",
         "search",
     )
 }

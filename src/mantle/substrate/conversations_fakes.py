@@ -241,6 +241,23 @@ class InMemoryConversationStore:
         updated = replace(current, content=[], text="", status="redacted", edited_at=now)
         return await self._store(ctx, updated, "message.updated")
 
+    async def mark_answered(self, ctx: TenantContext, message_id: UUID, option_id: str) -> bool:
+        current = await self.get_message(ctx, message_id)
+        if (
+            current is None
+            or current.author_kind != "bot"
+            or not current.content
+            or current.content[0].get("type") != "choice"
+            or current.content[0].get("answered") is not None
+        ):
+            return False
+        first = {**current.content[0], "answered": option_id}
+        self._messages[message_id] = (
+            ctx.user_id,
+            replace(current, content=[first, *current.content[1:]]),
+        )
+        return True
+
     async def search(self, ctx: TenantContext, text: str, *, limit: int = 20) -> list[Message]:
         words = [word.lower() for word in text.split() if word]
         found = [

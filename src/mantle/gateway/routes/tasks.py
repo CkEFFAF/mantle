@@ -31,6 +31,7 @@ from mantle.substrate.tasks_protocol import (
 
 from ..authentication import BrowserPrincipal, identity_database, require_grant
 from ..idempotency import IdempotentRequest, WriteResponse
+from ..supervision import supervisor
 
 router = APIRouter(tags=["tasks"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -160,10 +161,10 @@ class Services:
 async def services(request: Request) -> Services:
     database = await identity_database(request)
     clock: Clock = request.app.state.task_clock
-    ids: IdSource = request.app.state.task_ids
     store = PostgresTaskStore(database, PostgresEventLog(database, clock))
-    limit: int = request.app.state.task_user_limit
-    return Services(store, TaskService(store, clock, ids, user_limit=limit), clock)
+    await supervisor(request)  # Started runs go to the process's supervisor.
+    service: TaskService = request.app.state.supervised_service
+    return Services(store, service, clock)
 
 
 Found = Annotated[Services, Depends(services)]

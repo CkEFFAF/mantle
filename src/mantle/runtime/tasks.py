@@ -1,5 +1,6 @@
 """Task lifecycle: queue, start within concurrency limits, pause, resume, cancel (m22)."""
 
+from collections.abc import Awaitable, Callable
 from uuid import UUID
 
 from mantle.core.protocol import Clock, IdSource
@@ -15,16 +16,24 @@ from mantle.substrate.tasks_protocol import (
 )
 
 USER_LIMIT = 10
+type Started = Callable[[TenantContext, Run], Awaitable[None]]
 
 
 class TaskService:
     def __init__(
-        self, store: TaskStore, clock: Clock, ids: IdSource, *, user_limit: int = USER_LIMIT
+        self,
+        store: TaskStore,
+        clock: Clock,
+        ids: IdSource,
+        *,
+        user_limit: int = USER_LIMIT,
+        on_started: Started | None = None,
     ) -> None:
         self._store = store
         self._clock = clock
         self._ids = ids
         self._user_limit = user_limit
+        self.on_started = on_started
 
     async def fill(self, ctx: TenantContext, bot_id: UUID) -> list[Run]:
         """Start queued tasks of the bot while it and the user have free slots."""
@@ -35,6 +44,8 @@ class TaskService:
             )
         ) is not None:
             started.append(run)
+            if self.on_started is not None:
+                await self.on_started(ctx, run)
         return started
 
     async def create(self, ctx: TenantContext, draft: TaskDraft) -> Task:
@@ -58,6 +69,11 @@ class TaskService:
 
     async def cancel(self, ctx: TenantContext, task_id: UUID) -> Task:
         return await self.move(ctx, task_id, Transition("cancelled"))
+
+    async def steer(self, ctx: TenantContext, run_id: UUID, message_id: UUID) -> Steering:
+        return await self._store.steer(
+            ctx, self._ids(), run_id, "steer", message_id, self._clock.now()
+        )
 
     async def interrupt(self, ctx: TenantContext, run_id: UUID) -> Steering:
         return await self._store.steer(

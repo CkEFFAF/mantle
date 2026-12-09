@@ -94,6 +94,13 @@ _REDACT = f"""
     WHERE id = $1 AND status <> 'redacted'
     RETURNING {_MESSAGE}
 """
+_ANSWER = """
+    UPDATE public.messages
+    SET content = pg_catalog.jsonb_set(content, '{0,answered}', pg_catalog.to_jsonb($2::text))
+    WHERE id = $1 AND author_kind = 'bot' AND content -> 0 ->> 'type' = 'choice'
+      AND content -> 0 ->> 'answered' IS NULL
+    RETURNING id
+"""
 _SEARCH = f"""
     SELECT {_MESSAGE} FROM public.messages
     WHERE search @@ public.mantle_search_query($1) AND status <> 'redacted'
@@ -341,6 +348,11 @@ class PostgresConversationStore:
     @tenant_query
     async def redact(self, ctx: TenantContext, message_id: UUID, now: datetime) -> Message:
         return await self._change(ctx, _REDACT, "message.updated", message_id, now)
+
+    @tenant_query
+    async def mark_answered(self, ctx: TenantContext, message_id: UUID, option_id: str) -> bool:
+        async with self._database.tenant_transaction(ctx) as conn:
+            return await conn.fetchval(_ANSWER, message_id, option_id) is not None
 
     @tenant_query
     async def search(self, ctx: TenantContext, text: str, *, limit: int = 20) -> list[Message]:

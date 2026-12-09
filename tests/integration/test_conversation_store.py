@@ -190,6 +190,27 @@ async def test_messages_page_backwards_and_change_safely(world: World) -> None:
     reply = await world.store.post(ALICE, streaming, now)
     with pytest.raises(MessageNotFound):
         await world.store.edit(ALICE, reply.id, content, text, now)  # Not the user's message.
+    choice, choice_text = validate_content(
+        [
+            {
+                "type": "choice",
+                "question_id": "q1",
+                "prompt": "Which?",
+                "options": [{"id": "a", "label": "A"}],
+            }
+        ]
+    )
+    asked = await world.store.post(
+        ALICE,
+        MessageDraft(world.id(), chat.id, "bot", UUID(int=77), "assistant", choice, choice_text),
+        now,
+    )
+    assert not await world.store.mark_answered(BOB, asked.id, "a")
+    assert await world.store.mark_answered(ALICE, asked.id, "a")
+    assert not await world.store.mark_answered(ALICE, asked.id, "a")
+    answered = await world.store.get_message(ALICE, asked.id)
+    assert answered is not None and answered.content[0]["answered"] == "a"
+    assert not await world.store.mark_answered(ALICE, ids[2], "a")  # Not a bot's choice.
     done = await world.store.finish(ALICE, reply.id, content, "Here it is", "complete", now)
     assert done.status == "complete"
     with pytest.raises(MessageNotFound):
