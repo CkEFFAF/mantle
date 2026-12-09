@@ -20,7 +20,9 @@
     "auth.pat.profile": 50,
     "admin.settings.read": 50,
     "admin.users.create": 400,
-    "devices.enroll": 100
+    "devices.enroll": 100,
+    "devices.inventory": 50,
+    "devices.inventory_update": 100
   },
   "max_regression_percent": 10
 }

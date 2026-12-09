@@ -50,6 +50,8 @@ from mantle.core.device_pki import (
 from mantle.core.protocol import Clock, IdSource
 from mantle.substrate.devices_protocol import DeviceIdentity, DeviceLink, DeviceLinkStore
 
+from .inventory import apply_report
+
 _HANDSHAKE_TIMEOUT = 10
 _RECONNECT_LIMIT = 8
 _RECONNECT_WINDOW = 60
@@ -314,6 +316,10 @@ class DeviceLinks:
                 await wire.send(PingFrame(id=ping, p=TimestampPayload(ts=self._timestamp())))
                 continue
             quiet = 0
+            if isinstance(frame, InventoryFrame):
+                if not await self._inventory(session, frame):
+                    return
+                continue
             if not await session.store.change_link(session.link, "touch", self._clock.now()):
                 await self._close_stale(session)
                 return
@@ -327,19 +333,29 @@ class DeviceLinks:
                 session.pings.remove(frame.re)
             elif isinstance(frame, RenewCSRFrame):
                 await self._renew(session, frame)
-            elif isinstance(frame, InventoryFrame):
-                await wire.send(
-                    ErrorFrame(
-                        id=wire.next_id(),
-                        re=frame.id,
-                        p=ErrorPayload(
-                            code=ErrorCode.SERVICE_UNAVAILABLE,
-                            message="Inventory updates are unavailable",
-                        ),
-                    )
-                )
             else:
                 raise ProtocolError(CloseCode.INVALID_FRAME, "Frame is unavailable in this session")
+
+    async def _inventory(self, session: _Session, frame: InventoryFrame) -> bool:
+        now = self._clock.now()
+        try:
+            updated = await session.store.update_inventory(
+                session.link, now, lambda current: apply_report(current, frame.p, now)
+            )
+        except ValueError:
+            await session.wire.send(
+                ErrorFrame(
+                    id=session.wire.next_id(),
+                    re=frame.id,
+                    p=ErrorPayload(
+                        code=ErrorCode.VALIDATION_FAILED, message="Inventory report is invalid"
+                    ),
+                )
+            )
+            return True
+        if not updated:
+            await self._close_stale(session)
+        return updated
 
     async def _renew(self, session: _Session, frame: RenewCSRFrame) -> None:
         if session.renewal_id is None or frame.re != session.renewal_id:

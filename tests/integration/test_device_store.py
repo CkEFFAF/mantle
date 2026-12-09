@@ -30,6 +30,7 @@ from mantle.substrate.devices_protocol import (
     EnrollmentCandidate,
     EnrollmentHints,
     EnrollmentToken,
+    InventoryUpdate,
 )
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_fakes import InMemoryEventLog
@@ -241,4 +242,42 @@ async def test_replacement_fences_old_connection_and_revocation_is_tenant_scoped
         "device.online",
         "device.offline",
         "device.revoked",
+    ]
+
+
+async def test_inventory_and_device_events_follow_the_current_owner_and_link(
+    stores: Stores,
+) -> None:
+    _, digest = await stores.issue(1315)
+    now = stores.clock.now()
+    enrolled = await stores.devices.enroll(digest, now, stores.candidate)
+    assert enrolled is not None
+    link = DeviceLink(DEVICE, UUID(int=1360), enrolled.device.cert_serial)
+    assert await stores.devices.change_link(link, "attach", now)
+    assert not await stores.devices.update_inventory(
+        replace(link, connection_id=UUID(int=1361)), now, lambda _: pytest.fail("stale writer")
+    )
+    update = InventoryUpdate(
+        {"system": {"family": "linux"}},
+        b"y" * 32,
+        (),
+        (CapabilityAd("files.read", 1, {}, {"mode": "ask"}, "ok", now),),
+    )
+    assert await stores.devices.update_inventory(link, now, lambda _: update)
+    later = now + timedelta(seconds=1)
+    assert await stores.devices.update_inventory(link, later, lambda _: update)
+    assert await stores.devices.update_device(OTHER, DEVICE, name="wrong owner", labels=()) is None
+    assert await stores.devices.list_device_events(OTHER, DEVICE) == []
+    renamed = await stores.devices.update_device(OWNER, DEVICE, name="Renamed", labels=())
+    assert renamed is not None and renamed.name == "Renamed" and renamed.labels == ()
+    assert renamed.last_inventory_at == later
+    events = await stores.devices.list_device_events(OWNER, DEVICE)
+    assert [event.type for event in events] == [
+        "device.enrolled",
+        "device.online",
+        "device.inventory_changed",
+        "device.updated",
+    ]
+    assert await stores.devices.list_device_events(OWNER, DEVICE, after=events[1].id, limit=1) == [
+        events[2]
     ]

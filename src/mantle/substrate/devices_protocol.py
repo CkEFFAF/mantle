@@ -11,7 +11,7 @@ from mantle.core.device_pki import CertificateIdentity, CertificateRegistration,
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
-from .events_protocol import EventActor, EventDraft
+from .events_protocol import Event, EventActor, EventDraft
 from .protocol import Owner, UnitOfWork
 
 type DeviceStatus = Literal["offline", "online"]
@@ -104,6 +104,14 @@ class CapabilityAd:
     updated_at: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class InventoryUpdate:
+    data: JsonObject
+    digest: bytes
+    excluded: tuple[str, ...]
+    ads: tuple[CapabilityAd, ...]
+
+
 def require_unique_ads(ads: Sequence[CapabilityAd]) -> None:
     if len({ad.capability for ad in ads}) != len(ads):
         raise ValueError("A device can advertise each capability only once")
@@ -149,11 +157,13 @@ def device_event(
         "device.revoked",
         "device.online",
         "device.offline",
+        "device.inventory_changed",
+        "device.updated",
     ],
     identifier: UUID,
 ) -> EventDraft:
     request_id = context.request_id.get()
-    if kind in ("device.enrolled", "device.online"):
+    if kind in ("device.enrolled", "device.online", "device.inventory_changed"):
         actor = EventActor("device", identifier, "device")
     elif kind == "device.offline":
         actor = EventActor("system", None, "internal")
@@ -208,6 +218,24 @@ class DeviceRegistry(Protocol):
 
     async def list_ads(self, ctx: TenantContext | None, device_id: UUID) -> list[CapabilityAd]: ...
 
+    async def update_device(
+        self,
+        ctx: TenantContext | None,
+        device_id: UUID,
+        *,
+        name: str | None,
+        labels: tuple[str, ...] | None,
+    ) -> Device | None: ...
+
+    async def list_device_events(
+        self,
+        ctx: TenantContext | None,
+        device_id: UUID,
+        *,
+        after: int | None = None,
+        limit: int = 50,
+    ) -> list[Event]: ...
+
     async def replace_ads(
         self, ctx: TenantContext | None, device_id: UUID, ads: Sequence[CapabilityAd]
     ) -> bool: ...
@@ -222,4 +250,8 @@ class DeviceLinkStore(Protocol):
 
     async def stage_certificate(
         self, link: DeviceLink, certificate: CertificateIdentity, now: datetime
+    ) -> bool: ...
+
+    async def update_inventory(
+        self, link: DeviceLink, now: datetime, prepare: Callable[[Device], InventoryUpdate]
     ) -> bool: ...

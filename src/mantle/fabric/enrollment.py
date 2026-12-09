@@ -9,6 +9,8 @@ from datetime import datetime, timedelta
 from hashlib import sha256
 from uuid import UUID
 
+from mantle_protocol import VERSION, inventory_digest
+
 from mantle.core.device_pki import (
     CertificateAuthorityUnavailable,
     CertificateError,
@@ -25,9 +27,6 @@ from mantle.substrate.devices_protocol import (
 )
 from mantle.substrate.protocol import UnitOfWork
 
-from .inventory import inventory_digest
-
-DEVICE_PROTOCOL_VERSION = 4
 _TOKEN = re.compile(r"mtl_enroll_[A-Za-z0-9_-]{43}")
 
 
@@ -136,7 +135,7 @@ class EnrollmentService:
     ) -> EnrolledDevice:
         if not _TOKEN.fullmatch(request.token):
             raise _rejected()
-        if DEVICE_PROTOCOL_VERSION not in request.protocol_versions:
+        if VERSION not in request.protocol_versions:
             raise _invalid("The device must support Mantle protocol version 4")
         public_key = _public_key(request.public_key)
         try:
@@ -164,7 +163,7 @@ class EnrollmentService:
                 request.inventory,
                 inventory_hash,
                 request.excluded,
-                DEVICE_PROTOCOL_VERSION,
+                VERSION,
                 request.client_version,
             )
 

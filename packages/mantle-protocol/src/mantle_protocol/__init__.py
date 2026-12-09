@@ -35,6 +35,7 @@ from ._frames import (
     WelcomeFrame,
     WelcomePayload,
 )
+from ._inventory import INVENTORY_CATEGORIES, inventory_digest
 from ._proof import proof_message
 
 __all__ = [
@@ -77,5 +78,7 @@ __all__ = [
     "decode_frame",
     "encode_frame",
     "negotiate_version",
+    "INVENTORY_CATEGORIES",
+    "inventory_digest",
     "proof_message",
 ]

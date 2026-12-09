@@ -1,5 +1,6 @@
 """In-memory device enrollment with the same single-claim and tenant contracts."""
 
+import hmac
 from collections.abc import AsyncIterator, Callable, Sequence, Set
 from contextlib import asynccontextmanager
 from copy import deepcopy
@@ -18,6 +19,7 @@ from .devices_protocol import (
     Enrollment,
     EnrollmentCandidate,
     EnrollmentToken,
+    InventoryUpdate,
     LinkAction,
     device_event,
     make_device,
@@ -25,6 +27,7 @@ from .devices_protocol import (
     verify_token_draft,
 )
 from .events_fakes import InMemoryEventLog, _MemoryUnitOfWork
+from .events_protocol import Event, validate_page
 from .protocol import UnitOfWork, require_tenant, validate_scope_limit
 
 
@@ -218,6 +221,83 @@ class InMemoryDeviceRegistry:
             return False
         self._pending[device.id] = certificate
         return True
+
+    async def update_inventory(
+        self, link: DeviceLink, now: datetime, prepare: Callable[[Device], InventoryUpdate]
+    ) -> bool:
+        async with self._work(None, None) as unit:
+            device = self._devices.get(link.device_id)
+            if (
+                device is None
+                or not await self.current_link(link)
+                or device.cert_serial != link.serial
+                or device.revoked_at is not None
+                or device.cert_expires_at <= now
+                or device.owner_id not in self._active_users
+            ):
+                return False
+            snapshot = prepare(deepcopy(device))
+            changed = not hmac.compare_digest(device.inventory_hash, snapshot.digest)
+            if changed:
+                self._events._append(
+                    unit, device_event(device.owner_id, "device.inventory_changed", device.id)
+                )
+            if changed or not self._ads.get(device.id):
+                require_unique_ads(snapshot.ads)
+                self._ads[device.id] = deepcopy(
+                    sorted(snapshot.ads, key=lambda item: item.capability)
+                )
+            self._devices[device.id] = replace(
+                device,
+                inventory=deepcopy(snapshot.data),
+                inventory_hash=snapshot.digest,
+                excluded=snapshot.excluded,
+                last_inventory_at=now,
+                last_seen_at=now,
+            )
+            return True
+
+    async def update_device(
+        self,
+        ctx: TenantContext | None,
+        device_id: UUID,
+        *,
+        name: str | None,
+        labels: tuple[str, ...] | None,
+    ) -> Device | None:
+        tenant = require_tenant(ctx)
+        async with self._work(tenant, None) as unit:
+            device = self._devices.get(device_id)
+            if device is None or device.owner_id != tenant.user_id:
+                return None
+            updated = replace(
+                device,
+                name=device.name if name is None else name,
+                labels=device.labels if labels is None else labels,
+            )
+            self._events._append(unit, device_event(tenant.user_id, "device.updated", device_id))
+            self._devices[device_id] = updated
+            return deepcopy(updated)
+
+    async def list_device_events(
+        self,
+        ctx: TenantContext | None,
+        device_id: UUID,
+        *,
+        after: int | None = None,
+        limit: int = 50,
+    ) -> list[Event]:
+        tenant = require_tenant(ctx)
+        validate_page(after, limit)
+        return [
+            event
+            for event in self._events._events
+            if event.owner.kind == "user"
+            and event.owner.id == tenant.user_id
+            and event.type.startswith("device.")
+            and event.payload.get("device_id") == str(device_id)
+            and (after is None or event.id > after)
+        ][:limit]
 
     async def revoke(
         self,

@@ -63,6 +63,8 @@ TENANT_DEVICE_QUERIES = {
     "PostgresDeviceRegistry.list_ads",
     "PostgresDeviceRegistry.replace_ads",
     "PostgresDeviceRegistry.revoke",
+    "PostgresDeviceRegistry.update_device",
+    "PostgresDeviceRegistry.list_device_events",
 }
 
 
@@ -98,7 +100,14 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         and (
             cls is not PostgresDeviceRegistry
             or name
-            not in {"enroll", "identity", "change_link", "current_link", "stage_certificate"}
+            not in {
+                "enroll",
+                "identity",
+                "change_link",
+                "current_link",
+                "stage_certificate",
+                "update_inventory",
+            }
         )
     }
     unregistered = {

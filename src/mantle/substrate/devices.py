@@ -1,6 +1,7 @@
 """PostgreSQL device registry accessed through tenant transactions."""
 
 import asyncio
+import hmac
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -22,13 +23,15 @@ from .devices_protocol import (
     EnrollmentCandidate,
     EnrollmentHints,
     EnrollmentToken,
+    InventoryUpdate,
     LinkAction,
     device_event,
     make_device,
     require_unique_ads,
     verify_token_draft,
 )
-from .events import PostgresEventLog
+from .events import PostgresEventLog, _event
+from .events_protocol import Event, validate_page
 from .protocol import UnitOfWork, require_tenant, validate_scope_limit
 from .registry import tenant_query
 
@@ -43,6 +46,11 @@ _LIST = f"""
     ORDER BY id DESC LIMIT $2
 """
 _LINKS = "mantle_device_links"
+_UPDATE_DEVICE = f"""
+    UPDATE public.devices SET name = COALESCE($3, name), labels = COALESCE($4, labels)
+    WHERE id = $1 AND owner_id = $2 AND owner_kind = 'user'
+    RETURNING {_FIELDS}
+"""
 
 
 def _device(row: asyncpg.Record) -> Device:
@@ -264,6 +272,97 @@ class PostgresDeviceRegistry:
                 )
             )
 
+    async def update_inventory(
+        self, link: DeviceLink, now: datetime, prepare: Callable[[Device], InventoryUpdate]
+    ) -> bool:
+        async with self._database.unscoped_transaction() as conn:
+            claimed = await conn.fetchrow(
+                "SELECT * FROM public.mantle_device_link($1, $2, $3, 'touch', $4)",
+                link.device_id,
+                link.serial,
+                link.connection_id,
+                now,
+            )
+            if claimed is None:
+                return False
+            owner = claimed["owner_id"]
+            async with self._database.claimed_user(conn, owner):
+                row = await conn.fetchrow(_GET, link.device_id)
+                if row is None:
+                    return False
+                previous = _device(row)
+                snapshot = prepare(previous)
+                changed = not hmac.compare_digest(snapshot.digest, previous.inventory_hash)
+                await conn.execute(
+                    """
+                    UPDATE public.devices SET inventory = $2, inventory_hash = $3,
+                        excluded = $4, last_inventory_at = $5 WHERE id = $1
+                    """,
+                    link.device_id,
+                    snapshot.data,
+                    snapshot.digest,
+                    snapshot.excluded,
+                    now,
+                )
+                if changed or not await conn.fetchval(
+                    "SELECT EXISTS(SELECT 1 FROM public.capability_ads WHERE device_id = $1)",
+                    link.device_id,
+                ):
+                    await self._write_ads(conn, owner, link.device_id, snapshot.ads)
+                if changed:
+                    await self._events._insert(
+                        conn, device_event(owner, "device.inventory_changed", link.device_id)
+                    )
+            return True
+
+    @tenant_query
+    async def update_device(
+        self,
+        ctx: TenantContext | None,
+        device_id: UUID,
+        *,
+        name: str | None,
+        labels: tuple[str, ...] | None,
+    ) -> Device | None:
+        tenant = require_tenant(ctx)
+        async with self._database.unit_of_work(tenant) as unit:
+            conn = unit.connection_for(self._database, tenant)
+            row = await conn.fetchrow(_UPDATE_DEVICE, device_id, tenant.user_id, name, labels)
+            if row is None:
+                return None
+            await self._events.append(
+                tenant, device_event(tenant.user_id, "device.updated", device_id), uow=unit
+            )
+            return _device(row)
+
+    @tenant_query
+    async def list_device_events(
+        self,
+        ctx: TenantContext | None,
+        device_id: UUID,
+        *,
+        after: int | None = None,
+        limit: int = 50,
+    ) -> list[Event]:
+        tenant = require_tenant(ctx)
+        validate_page(after, limit)
+        async with self._database.tenant_transaction(tenant) as conn:
+            rows = await conn.fetch(
+                """
+                SELECT id, ts, owner_kind, owner_id, scope_id, actor, type, payload, trust, request_id
+                FROM public.events
+                WHERE owner_kind = 'user' AND owner_id = $1
+                  AND type LIKE 'device.%' AND payload->>'device_id' = $2
+                  AND ($3::bigint IS NULL OR id > $3)
+                ORDER BY id LIMIT $4
+                """,
+                tenant.user_id,
+                str(device_id),
+                after,
+                limit,
+            )
+        return [_event(row) for row in rows]
+
     @tenant_query
     async def revoke(
         self,
@@ -334,29 +433,36 @@ class PostgresDeviceRegistry:
             )
             if locked is None:
                 return False
-            await conn.execute("DELETE FROM public.capability_ads WHERE device_id = $1", device_id)
-            await conn.executemany(
-                """
+            await self._write_ads(conn, tenant.user_id, device_id, ads)
+            return True
+
+    @staticmethod
+    async def _write_ads(
+        conn: Connection, owner_id: UUID, device_id: UUID, ads: Sequence[CapabilityAd]
+    ) -> None:
+        require_unique_ads(ads)
+        await conn.execute("DELETE FROM public.capability_ads WHERE device_id = $1", device_id)
+        await conn.executemany(
+            """
                 INSERT INTO public.capability_ads
                     (device_id, owner_kind, owner_id, capability, version, attributes, policy, health,
                      updated_at)
                 VALUES ($1, 'user', $2, $3, $4, $5, $6, $7, $8)
                 """,
-                [
-                    (
-                        device_id,
-                        tenant.user_id,
-                        ad.capability,
-                        ad.version,
-                        ad.attributes,
-                        ad.policy,
-                        ad.health,
-                        ad.updated_at,
-                    )
-                    for ad in ads
-                ],
-            )
-            return True
+            [
+                (
+                    device_id,
+                    owner_id,
+                    ad.capability,
+                    ad.version,
+                    ad.attributes,
+                    ad.policy,
+                    ad.health,
+                    ad.updated_at,
+                )
+                for ad in ads
+            ],
+        )
 
 
 @asynccontextmanager

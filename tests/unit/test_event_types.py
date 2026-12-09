@@ -38,6 +38,8 @@ def test_m26_event_types_have_closed_json_schemas() -> None:
         "device.enrolled",
         "device.online",
         "device.offline",
+        "device.inventory_changed",
+        "device.updated",
         "device.revoked",
         "invitation.created",
         "invitation.redeemed",

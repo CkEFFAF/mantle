@@ -17,9 +17,12 @@ from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption,
 from cryptography.x509.oid import NameOID
 from mantle_protocol import (
     ChallengeFrame,
+    ErrorFrame,
     Frame,
     HelloFrame,
     HelloPayload,
+    InventoryFrame,
+    InventoryPayload,
     PingFrame,
     PongFrame,
     ProofFrame,
@@ -33,6 +36,7 @@ from mantle_protocol import (
     WelcomeFrame,
     decode_frame,
     encode_frame,
+    inventory_digest,
     proof_message,
 )
 from pydantic import SecretStr
@@ -217,9 +221,60 @@ async def test_standalone_tls_requires_registered_client_certificate_and_replace
             assert (
                 staged.pending.registration.public_key == next_key.public_key().public_bytes_raw()
             )
-            await first.send(encode_frame(PingFrame(id=3, p=TimestampPayload(ts=123))))
+            snapshot = {
+                "accelerators": {"gpus": [{"vendor": "NVIDIA", "model": "fixture", "vram_gb": 8}]},
+                "environment": {"docker": "fixture", "slurm": "fixture"},
+                "display_power": {"desktop": True},
+            }
+            report = InventoryPayload(
+                full=True,
+                hash=inventory_digest(snapshot, ("network",)).hex(),
+                data=snapshot,
+                excluded=["network"],
+            )
+            await first.send(encode_frame(InventoryFrame(id=3, p=report)))
+            await first.send(encode_frame(PingFrame(id=4, p=TimestampPayload(ts=123))))
             pong = await _frame(first)
-            assert isinstance(pong, PongFrame) and pong.re == 3 and pong.p.ts == 123
+            assert isinstance(pong, PongFrame) and pong.re == 4 and pong.p.ts == 123
+            stored = await store.get(OWNER, DEVICE)
+            assert (
+                stored is not None
+                and stored.inventory == snapshot
+                and stored.excluded == ("network",)
+            )
+            ads = await store.list_ads(OWNER, DEVICE)
+            assert [ad.capability for ad in ads] == [
+                "compute.job",
+                "desktop.view",
+                "files.read",
+                "scheduler.slurm",
+                "shell.exec",
+            ]
+            await first.send(
+                encode_frame(InventoryFrame(id=5, p=report.model_copy(update={"hash": "0" * 64})))
+            )
+            denied_report = await _frame(first)
+            assert isinstance(denied_report, ErrorFrame) and denied_report.re == 5
+            after_bad = await store.get(OWNER, DEVICE)
+            assert after_bad is not None and after_bad.inventory == snapshot
+            delta = InventoryPayload(
+                full=False,
+                hash=inventory_digest(
+                    {"display_power": {"desktop": True}}, ("accelerators", "environment")
+                ).hex(),
+                data={},
+                excluded=["accelerators", "environment"],
+            )
+            await first.send(encode_frame(InventoryFrame(id=6, p=delta)))
+            await first.send(encode_frame(PingFrame(id=7, p=TimestampPayload(ts=124))))
+            assert isinstance(await _frame(first), PongFrame)
+            reduced = await store.get(OWNER, DEVICE)
+            assert reduced is not None and reduced.inventory == {"display_power": {"desktop": True}}
+            assert [ad.capability for ad in await store.list_ads(OWNER, DEVICE)] == [
+                "desktop.view",
+                "files.read",
+                "shell.exec",
+            ]
 
         next_context = ssl.create_default_context(cafile=cert)
         next_cert = tmp_path / "device-renewed.pem"

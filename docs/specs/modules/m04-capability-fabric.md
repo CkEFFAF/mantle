@@ -87,6 +87,7 @@ class ConnectionHub(Protocol):                 # mantle.fabric.hub
 - 握手：TLS 校验客户端证书 → 证书序列号对应的设备存在且未撤销、未过期 → `hello` 版本协商（无交集 → 4406）→ `welcome`。同一设备新连接到来时旧连接以 4409 关闭。
 - 在线状态：收到 `welcome` 后 `online`；连续 3 次心跳间隔没有任何帧 → `offline`（4408）；状态变化写 `device.online`/`device.offline` 事件并推送 `devices` 频道。
 - 库存：完整上报时整体替换；差量上报按类别替换；哈希相同则只更新时间戳；变化写 `device.inventory_changed`。
+- 上报的哈希覆盖合并后的完整库存和排除列表。设备记录、库存和能力广告在同一事务中更新，旧连接无法覆盖新连接的报告。接口按设备属主返回库存和事件。
 - 能力推导（M1 规则）：有 NVIDIA/AMD GPU → `compute.job{gpu, vram_gb, cuda|rocm}`；有 Docker/Podman → 属性 `containers`；有 Slurm → `scheduler.slurm`；总是 → `files.read`、`shell.exec`（策略默认 `ask`）；有桌面会话 → `desktop.view`；检测到适配器目录中的代理 → `agent.acp|agent.cli`（M6 起启用）。设备本地策略只能收紧。
 - 撤销与授权变更立即推送到连接服务（进程内回调，多进程时经 `NOTIFY`）。
 - 连接记录保存当前连接 ID；替换后，旧连接无法再更新在线状态或续期。跨进程通知由接收进程复查登记和连接状态后处理。

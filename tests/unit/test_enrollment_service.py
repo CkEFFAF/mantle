@@ -7,13 +7,13 @@ import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding
+from mantle_protocol import inventory_digest
 
 from mantle.core.device_pki import init_device_ca, load_device_ca
 from mantle.core.errors import ErrorCode, MantleError
 from mantle.core.fakes import FakeClock
 from mantle.core.tenancy import TenantContext
 from mantle.fabric.enrollment import DeviceEnrollmentRequest, EnrollmentService
-from mantle.fabric.inventory import inventory_digest
 from mantle.substrate.devices_fakes import InMemoryDeviceRegistry
 from mantle.substrate.devices_protocol import EnrollmentHints
 from mantle.substrate.events_fakes import InMemoryEventLog

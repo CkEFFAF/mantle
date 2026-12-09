@@ -31,6 +31,7 @@ from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.events import PostgresEventLog
 
 OWNER = UUID(int=1401)
+OTHER = UUID(int=1402)
 ORIGIN = "https://mantle.example.test"
 ENDPOINT = "wss://device.example.test:8443/device/v4"
 TOKENS = "/v1/devices/enrollment-tokens"
@@ -76,6 +77,11 @@ async def test_http_device_enrollment(
             email = "owner@b04.example.test"
             digest = await app.state.password_hasher.hash_new(password, username=user, email=email)
             await auth.create_user(UserRecord(OWNER, user, email, digest, "active", clock.now()))
+            await auth.create_user(
+                UserRecord(
+                    OTHER, "b04_other", "other@b04.example.test", digest, "active", clock.now()
+                )
+            )
             assert (await browser.post(TOKENS, json={})).status_code == 401
             signed_in = await browser.post(
                 "/v1/auth/login", json={"login": user, "password": password}
@@ -155,6 +161,52 @@ async def test_http_device_enrollment(
             owner = await registry.identity(identity.device_id)
             assert owner is not None
             identity.require_current(owner.registration, clock.now())
+            devices = "/v1/devices"
+            detail = f"{devices}/{identity.device_id}"
+            for path in (
+                devices,
+                detail,
+                detail + "/inventory",
+                detail + "/capabilities",
+                detail + "/events",
+            ):
+                assert (await device.get(path)).status_code == 401
+                assert (await browser.get(path)).status_code == 200
+            assert (await browser.get(devices)).json()["items"][0]["id"] == str(identity.device_id)
+            assert (await browser.get(detail + "/inventory")).json()["data"] == draft["inventory"]
+            assert "public_key" not in (await browser.get(detail)).json()
+            assert (await browser.patch(detail, json={"name": "New name"})).status_code == 403
+            renamed = await browser.patch(
+                detail, headers=headers, json={"name": "New name", "labels": []}
+            )
+            assert renamed.status_code == 200 and renamed.json()["name"] == "New name"
+            listed_events = (await browser.get(detail + "/events?limit=1")).json()
+            assert listed_events["items"][0]["type"] == "device.enrolled"
+            cursor = listed_events["next_cursor"]
+            assert cursor is not None
+            remaining_events = await browser.get(detail + "/events", params={"after": cursor})
+            assert [event["type"] for event in remaining_events.json()["items"]] == [
+                "device.updated"
+            ]
+            async with AsyncClient(base_url=ORIGIN, transport=transport) as unauthorized:
+                other_login = await unauthorized.post(
+                    "/v1/auth/login", json={"login": "b04_other", "password": password}
+                )
+                assert other_login.status_code == 200
+                assert (await unauthorized.get(devices)).json()["items"] == []
+                for path in (
+                    detail,
+                    detail + "/inventory",
+                    detail + "/capabilities",
+                    detail + "/events",
+                ):
+                    assert (await unauthorized.get(path)).status_code == 404
+                foreign = await unauthorized.patch(
+                    detail,
+                    json={"name": "Wrong account"},
+                    headers={CSRF_HEADER: other_login.json()["csrf_token"]},
+                )
+                assert foreign.status_code == 404
             repeated = await device.post(ENROLL, json=draft, headers=key_header)
             assert (
                 repeated.json() == certificate and repeated.headers["idempotent-replayed"] == "true"
@@ -179,5 +231,5 @@ async def test_http_device_enrollment(
             assert token not in caplog.text and password not in caplog.text
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
-            conn.execute("DELETE FROM auth.users WHERE id = %s", (OWNER,))
-            conn.execute("DELETE FROM public.events WHERE owner_id = %s", (OWNER,))
+            conn.execute("DELETE FROM auth.users WHERE id IN (%s, %s)", (OWNER, OTHER))
+            conn.execute("DELETE FROM public.events WHERE owner_id IN (%s, %s)", (OWNER, OTHER))
