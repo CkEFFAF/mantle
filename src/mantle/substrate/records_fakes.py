@@ -74,12 +74,12 @@ def _compare(left: object, op: str, right: object) -> bool:
     if not comparable:
         return False
     if op == "lt":
-        return left < right  # type: ignore[operator]
+        return bool(left < right)  # type: ignore[operator]
     if op == "le":
-        return left <= right  # type: ignore[operator]
+        return bool(left <= right)  # type: ignore[operator]
     if op == "gt":
-        return left > right  # type: ignore[operator]
-    return left >= right  # type: ignore[operator]
+        return bool(left > right)  # type: ignore[operator]
+    return bool(left >= right)  # type: ignore[operator]
 
 
 def matches(body: JsonObject, predicates: Sequence[Predicate]) -> bool:
