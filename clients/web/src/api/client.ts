@@ -26,7 +26,8 @@ async function fetchWithCsrfRefresh(request: Request): Promise<Response> {
   }
   setCsrf(session.data.csrf_token, session.data.user_id)
   const path = new URL(request.url).pathname
-  if (session.data.mfa_pending && path !== '/v1/auth/mfa' && path !== '/v1/auth/logout') return result
+  if (session.data.csrf_token === bound.token
+    || (session.data.mfa_pending && path !== '/v1/auth/mfa' && path !== '/v1/auth/logout')) return result
   replay.headers.set('X-CSRF-Token', session.data.csrf_token)
   return fetch(replay)
 }

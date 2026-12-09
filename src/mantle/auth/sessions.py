@@ -3,15 +3,18 @@
 import logging
 import re
 import secrets
+from base64 import urlsafe_b64encode
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from hashlib import sha256
-from hmac import compare_digest
+from hmac import compare_digest, digest
 from uuid import UUID
+
+from pydantic import SecretBytes
 
 from mantle.core.errors import ErrorCode, MantleError
 from mantle.core.principal import Principal, PrincipalKind
-from mantle.core.protocol import Clock
+from mantle.core.secrets import KeyRing
 from mantle.substrate.admin_protocol import InstanceAdmin, requires_mfa
 from mantle.substrate.auth_protocol import (
     SESSION_ABSOLUTE,
@@ -57,6 +60,12 @@ def session_digest(value: str | None) -> bytes | None:
 
 def new_secret() -> tuple[str, bytes]:
     value = secrets.token_urlsafe(32)
+    return value, sha256(value.encode("ascii")).digest()
+
+
+def derive_csrf(token_hash: bytes, key: SecretBytes) -> tuple[str, bytes]:
+    material = digest(key.get_secret_value(), b"mantle:session-csrf:v1\0" + token_hash, "sha256")
+    value = urlsafe_b64encode(material).rstrip(b"=").decode("ascii")
     return value, sha256(value.encode("ascii")).digest()
 
 
@@ -106,10 +115,15 @@ class RotatedSession:
 
 
 def rotate_browser_session(
-    previous: SessionRecord, session_id: UUID, now: datetime, *, step_up_at: datetime | None
+    previous: SessionRecord,
+    session_id: UUID,
+    now: datetime,
+    *,
+    step_up_at: datetime | None,
+    csrf_key: SecretBytes,
 ) -> RotatedSession:
     token, hashed_token = new_secret()
-    csrf, hashed_csrf = new_secret()
+    csrf, hashed_csrf = derive_csrf(hashed_token, csrf_key)
     absolute = now + SESSION_ABSOLUTE if previous.mfa_pending else previous.absolute_expires_at
     record = replace(
         previous,
@@ -128,23 +142,37 @@ def rotate_browser_session(
 
 
 class SessionService:
-    def __init__(self, store: LoginStore, admin: InstanceAdmin, clock: Clock) -> None:
+    def __init__(self, store: LoginStore, admin: InstanceAdmin, keys: KeyRing) -> None:
         self._store = store
         self._admin = admin
-        self._clock = clock
+        self._keys = keys
+
+    def _session_csrf(self, session: SessionRecord) -> tuple[str, bytes]:
+        active = derive_csrf(session.token_hash, self._keys.active)
+        if compare_digest(active[1], session.csrf_hash):
+            return active
+        for key in self._keys.previous.values():
+            candidate = derive_csrf(session.token_hash, key)
+            if compare_digest(candidate[1], session.csrf_hash):
+                return candidate
+        # Pre-upgrade sessions keep accepting their original random token.
+        return active
 
     async def authenticate(
         self, token: str | None, csrf: str | None, *, method: str, path: str, now: datetime
     ) -> SessionIdentity | None:
-        digest = session_digest(token)
-        if digest is None:
+        hashed_token = session_digest(token)
+        if hashed_token is None:
             return None
-        identity = await self._store.active_session(digest, now)
+        identity = await self._store.active_session(hashed_token, now)
         if identity is None:
             return None
         if method not in _SAFE_METHODS:
             supplied = session_digest(csrf)
-            if supplied is None or not compare_digest(supplied, identity.session.csrf_hash):
+            if supplied is None or not (
+                compare_digest(supplied, identity.session.csrf_hash)
+                or compare_digest(supplied, self._session_csrf(identity.session)[1])
+            ):
                 raise MantleError(
                     ErrorCode.FORBIDDEN,
                     "CSRF token is invalid",
@@ -166,10 +194,8 @@ class SessionService:
                 )
         return identity
 
-    async def refresh_csrf(self, identity: SessionIdentity) -> SessionStatus:
-        secret, digest = new_secret()
-        if not await self._store.rotate_csrf(identity.session.id, digest, self._clock.now()):
-            raise authentication_required()
+    def status(self, identity: SessionIdentity) -> SessionStatus:
+        secret, _ = self._session_csrf(identity.session)
         return SessionStatus(identity.session.user_id, identity.session.mfa_pending, secret)
 
     async def touch(self, session_id: UUID, now: datetime) -> None:

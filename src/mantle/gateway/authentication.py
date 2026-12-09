@@ -51,7 +51,8 @@ async def cookie_session(
         return None
     database = await identity_database(request)
     store = PostgresLoginStore(database, PostgresEventLog(database, clock))
-    service = SessionService(store, PostgresInstanceAdmin(database), clock)
+    secrets: MantleSecrets = request.app.state.secrets
+    service = SessionService(store, PostgresInstanceAdmin(database), secrets.token_hmac_key)
     csrf_values = request.headers.getlist(CSRF_HEADER)
     csrf = csrf_values[0] if len(csrf_values) == 1 else None
     now = clock.now()
@@ -61,7 +62,11 @@ async def cookie_session(
     if identity is None:
         return None
     session = identity.session
-    if not session.mfa_pending and now - session.last_seen_at > SESSION_TOUCH_INTERVAL:
+    if (
+        request.url.path != "/v1/auth/session"
+        and not session.mfa_pending
+        and now - session.last_seen_at > SESSION_TOUCH_INTERVAL
+    ):
         background.add_task(service.touch, session.id, now)
     return service, identity
 

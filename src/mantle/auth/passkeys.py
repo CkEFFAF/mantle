@@ -59,6 +59,7 @@ from .second_factor import new_recovery_codes
 from .sessions import (
     RotatedSession,
     authentication_required,
+    derive_csrf,
     new_secret,
     require_recent_session,
     rotate_browser_session,
@@ -287,7 +288,9 @@ class PasskeyService:
             },
             confirmed_at=now,
         )
-        replacement = rotate_browser_session(session, self._ids(), now, step_up_at=now)
+        replacement = rotate_browser_session(
+            session, self._ids(), now, step_up_at=now, csrf_key=self._tokens.active
+        )
         records, codes = new_recovery_codes(session.user_id, now, self._tokens, self._ids)
         status, issued_codes = await self._store.add_passkey(
             session.id, replacement.record, row, records
@@ -299,7 +302,7 @@ class PasskeyService:
         now = self._clock.now()
         require_recent_session(session, now)
         replacement = rotate_browser_session(
-            session, self._ids(), now, step_up_at=session.step_up_at
+            session, self._ids(), now, step_up_at=session.step_up_at, csrf_key=self._tokens.active
         )
         _manage_result(await self._store.remove_passkey(session.id, replacement.record, passkey_id))
         return replacement
@@ -360,7 +363,7 @@ class PasskeyService:
 
         now = self._clock.now()
         token, token_hash = new_secret()
-        csrf, csrf_hash = new_secret()
+        csrf, csrf_hash = derive_csrf(token_hash, self._tokens.active)
         agent = "".join(
             character for character in (user_agent or "")[:512] if character.isprintable()
         )

@@ -32,6 +32,7 @@ class StepUpService:
         self._store = store
         self._passwords = passwords
         self._factors = factors
+        self._keys = keys
         self._clock = clock
         self._ids = ids
         self._limits = AttemptLimits(
@@ -73,7 +74,9 @@ class StepUpService:
                 raise _rejected()
             proof = factor
         now = self._clock.now()
-        rotated = rotate_browser_session(session, self._ids(), now, step_up_at=now)
+        rotated = rotate_browser_session(
+            session, self._ids(), now, step_up_at=now, csrf_key=self._keys.active
+        )
         if not await self._store.step_up(session.id, rotated.record, proof):
             raise _rejected()
         return rotated

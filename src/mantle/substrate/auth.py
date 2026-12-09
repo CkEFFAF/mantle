@@ -862,21 +862,6 @@ class PostgresLoginStore:
         mfa_enabled = fields.pop("mfa_enabled")
         return SessionIdentity(SessionRecord(**fields), is_admin, mfa_enabled)
 
-    async def rotate_csrf(self, session_id: UUID, csrf_hash: bytes, now: datetime) -> bool:
-        async with self._database.unscoped_transaction() as connection:
-            status = await connection.execute(
-                """
-                UPDATE auth.login_sessions AS s SET csrf_hash = $2 FROM auth.users AS u
-                WHERE s.id = $1 AND s.revoked_at IS NULL
-                  AND s.idle_expires_at > $3 AND s.absolute_expires_at > $3
-                  AND u.id = s.user_id AND u.status = 'active'
-                """,
-                session_id,
-                csrf_hash,
-                now,
-            )
-        return _count(status) == 1
-
     async def touch_session(self, session_id: UUID, now: datetime) -> None:
         async with self._database.unscoped_transaction() as connection:
             await connection.execute(

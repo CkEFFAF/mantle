@@ -563,13 +563,6 @@ class InMemoryLoginStore:
         session = await self._auth.session_by_token_hash(token_hash)
         return self._identity(session, now) if session is not None else None
 
-    async def rotate_csrf(self, session_id: UUID, csrf_hash: bytes, now: datetime) -> bool:
-        session = self._auth.sessions.get(session_id)
-        if session is None or self._identity(session, now) is None:
-            return False
-        self._auth.sessions[session_id] = replace(session, csrf_hash=csrf_hash)
-        return True
-
     async def touch_session(self, session_id: UUID, now: datetime) -> None:
         session = self._auth.sessions.get(session_id)
         if (

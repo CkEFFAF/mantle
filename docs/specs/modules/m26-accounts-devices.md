@@ -91,7 +91,7 @@ M1 全部交付：注册（三种模式、首位管理员、邀请码、邮件�
 | `POST /v1/auth/passkey/login` | `challenge_id`、`credential`（WebAuthn 断言 JSON） | 200 `{mfa_required: false, csrf_token}` + 新 Cookie | `unauthenticated`、`rate_limited`、`service_unavailable` |
 | `POST /v1/auth/step-up` | `password` 或 `code`，二选一 | 204 + 新 Cookie 和 `X-CSRF-Token` | `unauthenticated`、`forbidden`、`rate_limited` |
 | `POST /v1/auth/logout` | — | 204，撤销当前会话并清除 Cookie。没有有效会话时也清除 Cookie | `forbidden`（有效会话缺少或提供了无效 CSRF） |
-| `GET /v1/auth/session` | — | 200 `{user_id, mfa_pending, csrf_token}`（页面刷新后取回 CSRF 令牌；每次调用轮换并使旧 CSRF 令牌失效） | `unauthenticated` |
+| `GET /v1/auth/session` | — | 200 `{user_id, mfa_pending, csrf_token}`（读取当前会话的 CSRF 令牌，令牌在同一会话中保持稳定） | `unauthenticated` |
 | `POST /v1/auth/password-reset` | `email`、`slider` | 202（无论是否存在） | `rate_limited`、`slider_required`、`slider_failed` |
 | `POST /v1/auth/password-reset/confirm` | `token`、`password`、`code?`（TOTP 或恢复码） | 204 | `not_found`、`validation_failed`、`mfa_required`、`rate_limited` |
 | `GET /v1/me`、`PATCH /v1/me` | PATCH `{locale?, time_zone?}` | `{user_id, username, email, email_verified_at, is_admin, mfa_enabled, locale, time_zone}` | `unauthenticated`、`forbidden`、`validation_failed` |
@@ -184,12 +184,12 @@ A-15 增加 `instance.settings_changed`、`registration.invite_issued`、`regist
 
 ### 4.5 会话
 
-- 令牌 32 字节随机数（base64url），数据库存 SHA-256；CSRF 令牌另取 32 字节，存 SHA-256。
+- 会话令牌为 32 字节随机数（base64url），数据库存 SHA-256。CSRF 令牌由带用途前缀的会话令牌摘要和 `token_hmac_key` 通过 HMAC-SHA256 派生，数据库存 CSRF 摘要。保留历史密钥直到相关会话过期，可在轮换服务端密钥后继续返回签发时的令牌。升级前的随机 CSRF 令牌在原会话中继续有效，页面刷新会获得派生令牌，无需更新会话行。
 - 闲置 14 天、绝对 30 天；每次认证若距上次更新超过 1 分钟则更新 `last_seen_at` 与 `idle_expires_at`（异步，不阻塞请求）。
 - 登录、完成二次验证、提权时轮换：新建会话、撤销旧会话。
 - 改口令、重置口令、停用账户：撤销该用户全部会话（改口令时保留当前会话）。
 - `authenticate_session` 拒绝已撤销、过期或账户非 `active` 的会话。待二次验证会话只能读取自己的会话状态、调用 MFA 验证或登出。强制二次验证而用户未配置时，另外允许读取 `/v1/me` 与访问二次验证配置入口。
-- Cookie 会话写请求使用 `X-CSRF-Token`，缺失或不匹配返回 `403 forbidden`。`GET /v1/auth/session` 只返回当前会话的状态及新 CSRF 令牌，轮换 SQL 同时校验会话有效期和账户状态。
+- Cookie 会话写请求使用 `X-CSRF-Token`，缺失或不匹配返回 `403 forbidden`。`GET /v1/auth/session` 在校验会话和账户状态后返回现有 CSRF 令牌，不写入会话或延长闲置期限。重新登录、二次验证、二次确认及其他会话轮换都会签发新令牌。
 - CSRF 校验在写入前拒绝请求，响应包含 `X-Mantle-CSRF-Refresh: required`。Web 客户端刷新会话后仅在账户一致且会话状态允许该操作时重试一次，并复用原幂等键。
 - 会话列表包含标识、创建与最后活动时间、闲置与绝对到期、二次验证状态、浏览器用户代理和 IPv4 /24 或 IPv6 /48 前缀。撤销只作用于当前账户的有效会话。其他用户、过期或已撤销的会话统一返回 `not_found`。撤销与审计同事务提交，撤销当前会话时清除会话 Cookie。
 
