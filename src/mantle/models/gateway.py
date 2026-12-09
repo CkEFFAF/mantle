@@ -492,3 +492,12 @@ def _binding(raw: Mapping[str, JsonValue]) -> Binding:
             projects=tuple(str(p) for p in projects) if isinstance(projects, list) else (),
         ),
     )
+
+
+def profile_layer(profiles: Mapping[str, JsonValue]) -> dict[str, list[Binding]]:
+    """A routing layer from stored ``model_profiles`` (a bot's or a project's)."""
+    return {
+        name: [_binding(raw) for raw in bindings if isinstance(raw, dict)]
+        for name, bindings in profiles.items()
+        if isinstance(bindings, list)
+    }

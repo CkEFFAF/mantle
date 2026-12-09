@@ -1,0 +1,382 @@
+"""Role templates and personal bots (M2-13, m08)."""
+
+import hashlib
+from datetime import datetime
+from typing import Annotated, Literal, NoReturn
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, FastAPI, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
+
+from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
+from mantle.core.grants import GrantOperation
+from mantle.core.principal import Principal
+from mantle.core.protocol import Clock, IdSource, JsonObject
+from mantle.core.tenancy import TenantContext
+from mantle.substrate.bots import PostgresBotStore, PostgresTemplateStore
+from mantle.substrate.bots_protocol import (
+    Bot,
+    BotChanges,
+    BotConflict,
+    BotDraft,
+    BotNotFound,
+    NightPolicy,
+    RoleTemplate,
+    TemplateNotFound,
+)
+from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.protocol import UnitOfWork
+from mantle.substrate.scopes import PostgresScopeStore
+
+from ..authentication import (
+    BrowserPrincipal,
+    RecentPrincipal,
+    identity_database,
+    require_grant,
+)
+from ..idempotency import IdempotentRequest, WriteResponse
+from .routing import BindingBody
+
+router = APIRouter(tags=["bots"])
+_ERRORS: dict[int | str, dict[str, object]] = {
+    401: {"model": ErrorEnvelope, "description": "Authentication or recent confirmation required"},
+    403: {"model": ErrorEnvelope, "description": "Permission or CSRF verification failed"},
+    404: {"model": ErrorEnvelope, "description": "Bot unavailable"},
+    409: {"model": ErrorEnvelope, "description": "Slug taken or the bot changed"},
+    422: {"model": ErrorEnvelope, "description": "Invalid bot"},
+    503: {"model": ErrorEnvelope, "description": "Bot storage unavailable"},
+}
+_READ = {"x-mantle-idempotent": False}
+BotReader = Annotated[Principal, Depends(require_grant(GrantOperation.BOTS_READ))]
+Slug = Annotated[str, StringConstraints(pattern=r"^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$")]
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+Color = Annotated[str, StringConstraints(pattern=r"^#[0-9a-f]{6}$")]
+TemplateId = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,31}$")]
+Instructions = Annotated[str, StringConstraints(max_length=20000)]
+ProjectId = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
+ProfileName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
+Profiles = Annotated[dict[ProfileName, list[BindingBody]], Field(max_length=12)]
+_PALETTE = ("#4f46e5", "#0891b2", "#059669", "#ca8a04", "#dc2626", "#9333ea", "#db2777")
+
+
+class TemplateReply(BaseModel):
+    id: str
+    version: int
+    role: str
+    name: str
+    instructions: str
+    sidebar: list[str]
+    tools: list[str]
+    publishes: list[str]
+    default_permission_mode: dict[str, JsonValue]
+
+
+class BotReply(BaseModel):
+    id: UUID
+    slug: str
+    name: str
+    avatar_color: str
+    role: str
+    instructions: str
+    scope_id: str
+    projects: list[str]
+    publishes: list[str]
+    sidebar: list[str]
+    permission_mode: dict[str, JsonValue]
+    notify: dict[str, JsonValue]
+    model_profiles: dict[str, JsonValue]
+    tools: list[str]
+    max_concurrent_runs: int
+    night_policy: NightPolicy
+    status: Literal["active", "paused", "degraded"]
+    version: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class CreateBot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    template: TemplateId
+    name: Name
+    slug: Slug
+    projects: list[ProjectId] = Field(default_factory=list, max_length=50)
+    model_profiles: Profiles | None = None
+    instructions: Instructions = ""
+    avatar_color: Color | None = None
+
+
+class UpdateBot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=1)
+    name: Name | None = None
+    avatar_color: Color | None = None
+    instructions: Instructions | None = None
+    projects: list[ProjectId] | None = Field(default=None, max_length=50)
+    model_profiles: Profiles | None = None
+    notify: dict[str, JsonValue] | None = None
+    max_concurrent_runs: int | None = Field(default=None, ge=1, le=10)
+    night_policy: NightPolicy | None = None
+
+
+class PermissionRule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action_class: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_.]{0,63}$")] = Field(
+        alias="class"
+    )
+    scope: ProjectId | None = None
+    device: UUID | None = None
+    decision: Literal["allow", "ask", "deny"]
+
+
+class PermissionMode(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=1)
+    preset: Literal["ask_every_time", "ask_for_risky", "autopilot_within_limits", "custom"]
+    rules: list[PermissionRule] = Field(default_factory=list, max_length=100)
+
+
+def _template_reply(template: RoleTemplate) -> TemplateReply:
+    return TemplateReply(
+        id=template.id,
+        version=template.version,
+        role=template.role,
+        name=template.name,
+        instructions=template.instructions,
+        sidebar=template.sidebar,
+        tools=template.tools,
+        publishes=template.publishes,
+        default_permission_mode=template.default_permission_mode,
+    )
+
+
+def _reply(bot: Bot) -> BotReply:
+    return BotReply(
+        id=bot.id,
+        slug=bot.slug,
+        name=bot.name,
+        avatar_color=bot.avatar_color,
+        role=bot.role,
+        instructions=bot.instructions,
+        scope_id=bot.scope_id,
+        projects=bot.projects,
+        publishes=bot.publishes,
+        sidebar=bot.sidebar,
+        permission_mode=bot.permission_mode,
+        notify=bot.notify,
+        model_profiles=bot.model_profiles,
+        tools=bot.tools,
+        max_concurrent_runs=bot.max_concurrent_runs,
+        night_policy=bot.night_policy,
+        status=bot.status,
+        version=bot.version,
+        created_at=bot.created_at,
+        updated_at=bot.updated_at,
+    )
+
+
+def _not_found() -> NoReturn:
+    raise MantleError(ErrorCode.NOT_FOUND, "Bot unavailable", status_code=404) from None
+
+
+def _fail(error: Exception) -> NoReturn:
+    if isinstance(error, BotConflict):
+        if error.reason == "slug":
+            raise MantleError(
+                ErrorCode.STATE_CONFLICT,
+                "Another bot already uses this slug",
+                status_code=409,
+                details={"reason": "slug_taken"},
+            ) from None
+        raise MantleError(
+            ErrorCode.VERSION_CONFLICT,
+            "The bot changed since it was read",
+            status_code=409,
+            details={"current_version": error.current},
+        ) from None
+    _not_found()
+
+
+def _invalid(message: str) -> NoReturn:
+    raise MantleError(ErrorCode.VALIDATION_FAILED, message, status_code=422) from None
+
+
+def _profiles(profiles: dict[str, list[BindingBody]] | None) -> JsonObject | None:
+    if profiles is None:
+        return None
+    return {
+        name: [binding.model_dump(mode="json") for binding in bindings]
+        for name, bindings in profiles.items()
+    }
+
+
+def _color(slug: str) -> str:
+    return _PALETTE[hashlib.sha256(slug.encode()).digest()[0] % len(_PALETTE)]
+
+
+class Stores:
+    def __init__(
+        self,
+        bots: PostgresBotStore,
+        templates: PostgresTemplateStore,
+        scopes: PostgresScopeStore,
+        clock: Clock,
+    ) -> None:
+        self.bots = bots
+        self.templates = templates
+        self.scopes = scopes
+        self.clock = clock
+
+
+async def stores(request: Request) -> Stores:
+    database = await identity_database(request)
+    clock: Clock = request.app.state.bot_clock
+    events = PostgresEventLog(database, clock)
+    return Stores(
+        PostgresBotStore(database, events),
+        PostgresTemplateStore(database),
+        PostgresScopeStore(database, events),
+        clock,
+    )
+
+
+Found = Annotated[Stores, Depends(stores)]
+
+
+async def _check_projects(found: Stores, ctx: TenantContext, projects: list[str]) -> None:
+    """Every project must be a project scope the owner can read (m08 §4.3)."""
+    for project in projects:
+        scope = await found.scopes.get(ctx, project)
+        if scope is None or scope.kind != "project" or scope.status != "active":
+            _invalid("Each project must be an active project you can read")
+
+
+@router.get("/v1/role-templates", openapi_extra=_READ, responses=_ERRORS)
+async def list_templates(
+    response: Response, principal: BotReader, found: Found
+) -> list[TemplateReply]:
+    response.headers["Cache-Control"] = "no-store"
+    return [_template_reply(t) for t in await found.templates.templates()]
+
+
+@router.get("/v1/bots", openapi_extra=_READ, responses=_ERRORS)
+async def list_bots(response: Response, principal: BotReader, found: Found) -> list[BotReply]:
+    response.headers["Cache-Control"] = "no-store"
+    return [_reply(bot) for bot in await found.bots.list_bots(principal.tenant())]
+
+
+@router.post(
+    "/v1/bots",
+    status_code=201,
+    response_model=BotReply,
+    openapi_extra={"x-mantle-idempotent": True},
+    responses=_ERRORS,
+)
+async def create_bot(
+    body: CreateBot,
+    request: Request,
+    principal: BrowserPrincipal,
+    found: Found,
+    idem: IdempotentRequest,
+) -> Response:
+    tenant = principal.tenant()
+    ids: IdSource = request.app.state.bot_ids
+    try:
+        template = await found.templates.template(body.template)
+    except TemplateNotFound:
+        _invalid("Unknown role template")
+    projects = list(dict.fromkeys(body.projects))
+    await _check_projects(found, tenant, projects)
+
+    async def create(work: UnitOfWork | None) -> WriteResponse:
+        draft = BotDraft(
+            ids(),
+            body.slug,
+            body.name,
+            body.avatar_color or _color(body.slug),
+            template,
+            body.instructions,
+            tuple(projects),
+            _profiles(body.model_profiles) or {},
+        )
+        try:
+            bot = await found.bots.create(tenant, draft, found.clock.now(), work=work)
+        except BotConflict as error:
+            _fail(error)
+        return WriteResponse(201, _reply(bot).model_dump(mode="json"))
+
+    return await idem.execute(tenant, body.model_dump(mode="json"), create)
+
+
+@router.get("/v1/bots/{bot_id}", openapi_extra=_READ, responses=_ERRORS)
+async def get_bot(bot_id: UUID, principal: BotReader, found: Found) -> BotReply:
+    bot = await found.bots.get(principal.tenant(), bot_id)
+    if bot is None:
+        _not_found()
+    return _reply(bot)
+
+
+async def _update(
+    found: Found, principal: Principal, bot_id: UUID, changes: BotChanges, version: int | None
+) -> BotReply:
+    try:
+        bot = await found.bots.update(
+            principal.tenant(), bot_id, changes, version, found.clock.now()
+        )
+    except (BotNotFound, BotConflict) as error:
+        _fail(error)
+    return _reply(bot)
+
+
+@router.patch("/v1/bots/{bot_id}", openapi_extra=_READ, responses=_ERRORS)
+async def update_bot(
+    bot_id: UUID, body: UpdateBot, principal: BrowserPrincipal, found: Found
+) -> BotReply:
+    tenant = principal.tenant()
+    if await found.bots.get(tenant, bot_id) is None:
+        _not_found()
+    projects = None if body.projects is None else list(dict.fromkeys(body.projects))
+    if projects is not None:
+        await _check_projects(found, tenant, projects)
+    changes = BotChanges(
+        name=body.name,
+        avatar_color=body.avatar_color,
+        instructions=body.instructions,
+        projects=None if projects is None else tuple(projects),
+        model_profiles=_profiles(body.model_profiles),
+        notify=body.notify,
+        max_concurrent_runs=body.max_concurrent_runs,
+        night_policy=body.night_policy,
+    )
+    return await _update(found, principal, bot_id, changes, body.version)
+
+
+@router.put("/v1/bots/{bot_id}/permission-mode", openapi_extra=_READ, responses=_ERRORS)
+async def set_permission_mode(
+    bot_id: UUID, body: PermissionMode, principal: RecentPrincipal, found: Found
+) -> BotReply:
+    """Any change to what a bot may do without asking needs a recent confirmation."""
+    mode: JsonObject = {
+        "preset": body.preset,
+        "rules": [rule.model_dump(mode="json", by_alias=True) for rule in body.rules],
+    }
+    return await _update(found, principal, bot_id, BotChanges(permission_mode=mode), body.version)
+
+
+@router.post("/v1/bots/{bot_id}/pause", openapi_extra=_READ, responses=_ERRORS)
+async def pause_bot(bot_id: UUID, principal: BrowserPrincipal, found: Found) -> BotReply:
+    return await _update(found, principal, bot_id, BotChanges(status="paused"), None)
+
+
+@router.post("/v1/bots/{bot_id}/resume", openapi_extra=_READ, responses=_ERRORS)
+async def resume_bot(bot_id: UUID, principal: BrowserPrincipal, found: Found) -> BotReply:
+    return await _update(found, principal, bot_id, BotChanges(status="active"), None)
+
+
+def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
+    app.state.bot_clock = clock
+    app.state.bot_ids = ids
+    app.include_router(router)

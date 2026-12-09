@@ -1,0 +1,172 @@
+"""Role templates and bots over HTTP."""
+
+import asyncio
+from pathlib import Path
+from uuid import UUID
+
+import psycopg
+import pytest
+from conftest import DatabaseUrls, psycopg_url
+from httpx2 import ASGITransport, AsyncClient
+from pydantic import SecretStr
+from test_group_store import OWNER, STRANGER
+from test_group_store import group_db as group_db
+
+from mantle.auth.sessions import CSRF_HEADER
+from mantle.core.clock import SystemClock
+from mantle.core.device_pki import init_device_ca
+from mantle.core.fakes import FakeClock
+from mantle.core.secrets import init_secrets
+from mantle.core.settings import PasswordKdfSettings, Settings
+from mantle.gateway.app import create_app
+from mantle.substrate.auth import PostgresAuthStore
+from mantle.substrate.database import Database
+
+PASSWORD = "synthetic cherry sky and sandy fields"
+
+
+@pytest.mark.integration
+async def test_bot_http_journey(
+    migrated_database: DatabaseUrls, group_db: Database, tmp_path: Path
+) -> None:
+    origin = "https://mantle.example.test"
+    secrets = tmp_path / "secrets"
+    init_secrets(secrets)
+    init_device_ca(secrets, FakeClock(SystemClock().now()))
+    app = create_app(
+        Settings(
+            database_url=SecretStr(migrated_database.app),
+            database_pool_min_size=1,
+            database_pool_max_size=2,
+            secrets_dir=secrets,
+            features=frozenset({"m1", "m2"}),
+            public_url=origin,
+            password_kdf=PasswordKdfSettings(time_cost=1, memory_cost_kib=8),
+        )
+    )
+    transport = ASGITransport(app=app, client=("192.0.2.122", 12345))
+    try:
+        async with (
+            app.router.lifespan_context(app),
+            AsyncClient(base_url=origin, transport=transport) as owner,
+            AsyncClient(base_url=origin, transport=transport) as stranger,
+            asyncio.timeout(30),
+        ):
+            while (db := await app.state.databases.get()) is None:
+                await asyncio.sleep(0.01)
+            auth = PostgresAuthStore(db)
+
+            async def login(
+                client: AsyncClient, user_id: UUID, *, step_up: bool = True
+            ) -> dict[str, str]:
+                user = await auth.user_by_id(user_id)
+                assert user is not None
+                digest = await app.state.password_hasher.hash_new(
+                    PASSWORD, username=user.username, email=user.email
+                )
+                await auth.update_user(user.id, {"password_hash": digest})
+                reply = await client.post(
+                    "/v1/auth/login", json={"login": user.username, "password": PASSWORD}
+                )
+                assert reply.status_code == 200
+                if not step_up:
+                    return {CSRF_HEADER: reply.json()["csrf_token"]}
+                stepped = await client.post(
+                    "/v1/auth/step-up",
+                    json={"password": PASSWORD},
+                    headers={CSRF_HEADER: reply.json()["csrf_token"]},
+                )
+                assert stepped.status_code == 204
+                return {CSRF_HEADER: stepped.headers[CSRF_HEADER]}
+
+            assert (await owner.get("/v1/bots")).status_code == 401
+            headers = await login(owner, OWNER)
+            stranger_headers = await login(stranger, STRANGER, step_up=False)
+            templates = (await owner.get("/v1/role-templates")).json()
+            assert len(templates) == 8 and {t["role"] for t in templates} >= {"coding@1"}
+
+            project = await owner.post(
+                "/v1/scopes",
+                json={"parent": f"user:{OWNER}", "kind": "project", "slug": "thesis"},
+                headers={**headers, "Idempotency-Key": str(UUID(int=3090))},
+            )
+            assert project.status_code == 201, project.text
+            project_id = project.json()["id"]
+
+            def create(key: int, **changes: object) -> dict[str, object]:
+                return {
+                    "json": {
+                        "template": "research",
+                        "name": "Scout",
+                        "slug": "scout",
+                        "projects": [project_id],
+                        **changes,
+                    },
+                    "headers": {**headers, "Idempotency-Key": str(UUID(int=key))},
+                }
+
+            for key, changes in (
+                (3091, {"template": "missing"}),
+                (3092, {"projects": [f"user:{OWNER}"]}),
+                (3093, {"projects": [f"user:{STRANGER}/project:x"]}),
+                (3094, {"slug": "Not OK"}),
+            ):
+                bad = await owner.post("/v1/bots", **create(key, **changes))  # type: ignore[arg-type]
+                assert bad.status_code == 422, changes
+            made = await owner.post("/v1/bots", **create(3095))  # type: ignore[arg-type]
+            assert made.status_code == 201, made.text
+            bot = made.json()
+            assert bot["role"] == "research@1" and bot["projects"] == [project_id]
+            assert bot["scope_id"] == f"user:{OWNER}/agent:scout"
+            assert bot["avatar_color"].startswith("#")
+            replay = await owner.post("/v1/bots", **create(3095))  # type: ignore[arg-type]
+            assert replay.status_code == 201 and replay.json()["id"] == bot["id"]
+            taken = await owner.post("/v1/bots", **create(3096))  # type: ignore[arg-type]
+            assert taken.status_code == 409
+            assert taken.json()["error"]["details"]["reason"] == "slug_taken"
+
+            path = f"/v1/bots/{bot['id']}"
+            assert (await owner.get(path)).json()["id"] == bot["id"]
+            assert (await stranger.get(path)).status_code == 404
+            assert (await stranger.get("/v1/bots")).json() == []
+            changed = await owner.patch(
+                path, json={"version": 1, "name": "Scout II", "max_concurrent_runs": 2},
+                headers=headers,
+            )  # fmt: skip
+            assert changed.status_code == 200 and changed.json()["version"] == 2
+            stale = await owner.patch(path, json={"version": 1, "name": "x"}, headers=headers)
+            assert stale.status_code == 409
+            foreign = await stranger.patch(
+                path, json={"version": 2, "name": "Mine"}, headers=stranger_headers
+            )
+            assert foreign.status_code == 404
+
+            mode = {"version": 2, "preset": "custom", "rules": [
+                {"class": "files.write", "decision": "allow"}
+            ]}  # fmt: skip
+            assert (await owner.put(f"{path}/permission-mode", json=mode)).status_code == 403
+            relaxed = await owner.put(f"{path}/permission-mode", json=mode, headers=headers)
+            assert relaxed.status_code == 200, relaxed.text
+            assert relaxed.json()["permission_mode"]["rules"][0]["class"] == "files.write"
+            not_recent = await stranger.put(
+                f"{path}/permission-mode", json=mode, headers=stranger_headers
+            )
+            assert not_recent.status_code == 401
+
+            paused = await owner.post(f"{path}/pause", headers=headers)
+            assert paused.json()["status"] == "paused"
+            resumed = await owner.post(f"{path}/resume", headers=headers)
+            assert resumed.json()["status"] == "active"
+            assert (
+                await stranger.post(f"{path}/pause", headers=stranger_headers)
+            ).status_code == 404
+    finally:
+        with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+            owners = ([OWNER, STRANGER],)
+            conn.execute("DELETE FROM public.bots WHERE owner_id = ANY(%s::uuid[])", owners)
+            conn.execute("DELETE FROM public.events WHERE owner_id = ANY(%s::uuid[])", owners)
+            conn.execute(
+                "DELETE FROM public.scopes WHERE owner_id = ANY(%s::uuid[])"
+                " AND kind IN ('agent', 'project')",
+                owners,
+            )
