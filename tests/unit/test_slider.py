@@ -167,7 +167,7 @@ async def test_forged_or_mismatched_email_proof_is_rejected_in_one_attempt(issue
 
 
 async def test_email_rate_limit_is_case_insensitive_and_resets_at_the_hour() -> None:
-    service, _, clock, mailer = _fixture()
+    service, store, clock, mailer = _fixture()
     visual = await service.issue(_BROWSER, _IP)
     with pytest.raises(MantleError) as wrong_browser:
         await service.issue_email(visual.id, _OTHER_BROWSER, "Case@example.test")
@@ -180,6 +180,7 @@ async def test_email_rate_limit_is_case_insensitive_and_resets_at_the_hour() -> 
         await service.issue_email(challenge.id, _BROWSER, "case@example.test")
     assert error.value.code is ErrorCode.RATE_LIMITED
     assert len(mailer.deliveries) == 3
+    assert await store.take_challenge(challenge.id, _BROWSER, clock.now()) is not None
     clock.advance(timedelta(hours=1))
     challenge = await service.issue(_BROWSER, _IP)
     await service.issue_email(challenge.id, _BROWSER, "case@example.test")

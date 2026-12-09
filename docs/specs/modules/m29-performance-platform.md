@@ -53,6 +53,7 @@ jobs (id bigint identity PK, lane text CHECK (lane IN ('interactive','background
 - `mantle-server` 内一个后台任务：`LISTEN mantle_events`；收到通知或每 5 s，经 `admin.events_after(cursor)` 取新事件标识，按订阅者推送（WebSocket 中枢、触发器引擎、插件摄取等），推进各消费者游标。
 - 至少一次；消费者幂等（以事件 id 去重）。
 - 多进程：每个进程各自监听；游标按消费者名区分（`ws:<进程 id>` 的游标不持久，触发器等持久消费者只在一个进程运行，用 PostgreSQL 咨询锁选主）。
+- M2-06 替换 M1 事件追加的实例级咨询锁。新游标须覆盖延迟提交、回滚与跨租户并发写入，避免漏读或阻塞所有租户的写事务。
 
 ## 5. 缓存
 
@@ -65,6 +66,7 @@ jobs (id bigint identity PK, lane text CHECK (lane IN ('interactive','background
 - `mantle-bench generate|load|run|check`：`load` 以 `COPY` 导入 JSONL（以 `mantle_maintenance` 身份运行，仅限基准数据库）。
 - 每个 PR：冒烟规模，硬预算（`bench/budgets.json`），结果作为 CI 产物上传。
 - 每晚：参考规模，在固定运行器上；与上一次成功运行比较，超过 10% 失败并开 issue。
+- M1 夜间基准由两个租户的 8 个并发写入者提交 1,000 个事件，记录每秒提交事件数和包含提交的追加 p95 时延。M2 验收时纳入每秒 500 个事件的持续负载目标。
 - CI 守护前 30 条查询的计划（`pg_stat_statements` 采样后 `EXPLAIN` 比较索引使用）。
 
 ## 7. 测试与验收

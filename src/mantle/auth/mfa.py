@@ -166,7 +166,9 @@ class MfaService:
                 ErrorCode.VALIDATION_FAILED, "Invalid verification code", status_code=422
             )
         now = self._clock.now()
-        replacement = rotate_browser_session(session, self._ids(), now, step_up_at=now)
+        replacement = rotate_browser_session(
+            session, self._ids(), now, step_up_at=now, csrf_key=self._tokens.active
+        )
         records, shown = new_recovery_codes(session.user_id, now, self._tokens, self._ids)
         _write_error(
             await self._store.confirm_totp(session.id, replacement.record, pending, step, records)
@@ -177,7 +179,7 @@ class MfaService:
         now = self._clock.now()
         require_recent_session(session, now)
         replacement = rotate_browser_session(
-            session, self._ids(), now, step_up_at=session.step_up_at
+            session, self._ids(), now, step_up_at=session.step_up_at, csrf_key=self._tokens.active
         )
         _write_error(await self._store.disable_totp(session.id, replacement.record))
         return replacement
@@ -202,6 +204,8 @@ class MfaService:
         if factor is None:
             raise MantleError(ErrorCode.UNAUTHENTICATED, "Authentication failed", status_code=401)
         now = self._clock.now()
-        replacement = rotate_browser_session(session, self._ids(), now, step_up_at=now)
+        replacement = rotate_browser_session(
+            session, self._ids(), now, step_up_at=now, csrf_key=self._tokens.active
+        )
         _write_error(await self._store.complete_mfa(session.id, replacement.record, factor))
         return replacement

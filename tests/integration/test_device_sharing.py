@@ -135,6 +135,58 @@ async def test_wrong_claim_limit_is_per_account_and_resets_at_the_hour(stores: S
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("stores", ("postgres",), indirect=True)
+async def test_invitation_claim_requires_the_authenticated_grantee(stores: Stores) -> None:
+    db = stores.database
+    assert db is not None
+    _, enroll = await stores.issue(1545)
+    now = stores.clock.now()
+    assert await stores.devices.enroll(enroll, now, stores.candidate)
+    draft = Invitation(
+        UUID(int=1546),
+        DEVICE,
+        OWNER.user_id,
+        {"device.view": True},
+        now,
+        now + timedelta(hours=1),
+        None,
+        1,
+        True,
+    )
+    token = sha256(b"scoped-invitation-fixture").digest()
+    sharing = _sharing(stores)
+    assert await sharing.invite(OWNER, draft, token)
+
+    statement = "SELECT outcome FROM public.mantle_redeem_invitation($1, $2, $3, $4)"
+    grant_id = UUID(int=1547)
+    async with db.unscoped_transaction() as connection:
+        assert (
+            await connection.fetchval(statement, token, grant_id, OTHER.user_id, now) == "not_found"
+        )
+    async with db.tenant_transaction(OWNER) as connection:
+        assert (
+            await connection.fetchval(statement, token, grant_id, OTHER.user_id, now) == "not_found"
+        )
+        assert (
+            await connection.fetchval(
+                "SELECT uses FROM public.device_invitations WHERE id = $1", draft.id
+            )
+            == 0
+        )
+        assert (
+            await connection.fetchval(
+                "SELECT count(*) FROM auth.rate_buckets WHERE key = $1",
+                f"device:invite:{OTHER.user_id}",
+            )
+            == 0
+        )
+    assert await sharing.grants(OTHER, DEVICE) == []
+
+    grant = await sharing.redeem(OTHER, token, grant_id, now)
+    assert grant is not None and grant.grantee_id == OTHER.user_id
+
+
+@pytest.mark.integration
 async def test_device_sharing_http_journey(
     migrated_database: DatabaseUrls, registry_db: Database, tmp_path: Path
 ) -> None:

@@ -1,10 +1,10 @@
 from ipaddress import ip_network
 from unittest.mock import Mock
 
-import httpx
 import pytest
 import uvicorn
 from fastapi import Request
+from httpx2 import ASGITransport, AsyncClient
 from pydantic import ValidationError
 
 from mantle.core.settings import Settings
@@ -68,8 +68,8 @@ async def test_gateway_records_effective_client_in_request_state(peer: str, expe
     async def request_client(request: Request) -> dict[str, str | None]:
         return {"client_ip": request.state.client_ip}
 
-    transport = httpx.ASGITransport(app=app, client=(peer, 123))
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    transport = ASGITransport(app=app, client=(peer, 123))
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.get("/test-client-ip", headers={"X-Forwarded-For": "192.0.2.40"})
         assert response.status_code == 200
         assert response.json() == {"client_ip": expected}

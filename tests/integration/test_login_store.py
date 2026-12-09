@@ -207,17 +207,14 @@ async def test_login_rotates_sessions_rehashes_and_retains_browser_history(store
     assert rotated.status == "created" and not rotated.new_browser
     previous = await stores.auth.session_by_token_hash(first.token_hash)
     assert previous is not None and previous.revoked_at == fresh.created_at
-    new_csrf = b"c" * 32
-    assert await stores.login.rotate_csrf(fresh.id, new_csrf, fresh.created_at)
     await stores.login.touch_session(fresh.id, fresh.created_at + timedelta(minutes=2))
     loaded = await stores.login.active_session(
         fresh.token_hash, fresh.created_at + timedelta(minutes=2)
     )
-    assert loaded is not None and loaded.session.csrf_hash == new_csrf
+    assert loaded is not None and loaded.session.csrf_hash == fresh.csrf_hash
     assert loaded.session.last_seen_at == fresh.created_at + timedelta(minutes=2)
     await stores.auth.update_user(_ACCOUNT.id, {"status": "suspended"})
     assert await stores.login.active_session(fresh.token_hash, fresh.created_at) is None
-    assert not await stores.login.rotate_csrf(fresh.id, b"d" * 32, fresh.created_at)
     events = await stores.events.list(TenantContext(_ACCOUNT.id))
     assert [event.type for event in events] == [
         "login.succeeded",
@@ -345,24 +342,30 @@ async def test_cookie_login_csrf_and_rotation_use_real_postgres(
             )
         ).status_code == 403
         clock.advance(timedelta(minutes=2))
-        refreshed = await client.get("/v1/auth/session")
-        assert refreshed.status_code == 200 and refreshed.json()["user_id"] == str(_ACCOUNT.id)
-        csrf_two = refreshed.json()["csrf_token"]
-        assert csrf_two != csrf_one
-        assert (
-            await client.post("/fixture/protected", headers={CSRF_HEADER: csrf_one})
-        ).status_code == 403
-        assert (
-            await client.post("/fixture/protected", headers={CSRF_HEADER: csrf_two})
-        ).status_code == 200
+        hashed_cookie = session_digest(cookie_one)
+        assert hashed_cookie is not None
+        async with AsyncClient(
+            transport=transport, base_url="https://mantle.example.test"
+        ) as second_tab:
+            second_tab.cookies.set(SESSION_COOKIE, cookie_one)
+            refreshed, other = await asyncio.gather(
+                client.get("/v1/auth/session"), second_tab.get("/v1/auth/session")
+            )
+            assert refreshed.status_code == other.status_code == 200
+            assert refreshed.json()["user_id"] == str(_ACCOUNT.id)
+            assert refreshed.json()["csrf_token"] == other.json()["csrf_token"] == csrf_one
+            unchanged = await users.session_by_token_hash(hashed_cookie)
+            assert unchanged is not None and unchanged.last_seen_at == _NOW
+            for tab in (client, second_tab, client):
+                assert (
+                    await tab.post("/fixture/protected", headers={CSRF_HEADER: csrf_one})
+                ).status_code == 200
         assert (
             await client.post(
                 "/fixture/protected",
-                headers={CSRF_HEADER: csrf_two, "Authorization": "Bearer unsupported"},
+                headers={CSRF_HEADER: csrf_one, "Authorization": "Bearer unsupported"},
             )
         ).status_code == 401
-        hashed_cookie = session_digest(cookie_one)
-        assert hashed_cookie is not None
         persisted = await users.session_by_token_hash(hashed_cookie)
         binding_cookie = client.cookies.get(BROWSER_COOKIE)
         assert persisted is not None and persisted.browser_binding_hash == browser_binding(
@@ -372,6 +375,8 @@ async def test_cookie_login_csrf_and_rotation_use_real_postgres(
 
         rotated = await client.post("/v1/auth/login", json=payload)
         assert rotated.status_code == 200 and len(mailer.messages) == 1
+        csrf_two = rotated.json()["csrf_token"]
+        assert csrf_two != csrf_one
         cookie_two = client.cookies.get(SESSION_COOKIE)
         assert cookie_two is not None and cookie_two != cookie_one
         async with AsyncClient(
@@ -379,7 +384,11 @@ async def test_cookie_login_csrf_and_rotation_use_real_postgres(
         ) as stale:
             stale.cookies.set(SESSION_COOKIE, cookie_one)
             assert (await stale.get("/v1/auth/session")).status_code == 401
-        assert (await client.get("/v1/auth/session")).status_code == 200
+        refreshed = await client.get("/v1/auth/session")
+        assert refreshed.status_code == 200 and refreshed.json()["csrf_token"] == csrf_two
+        assert (
+            await client.post("/fixture/protected", headers={CSRF_HEADER: csrf_one})
+        ).status_code == 403
         rejected = await client.post("/v1/auth/login", json={**payload, "password": "incorrect"})
         assert rejected.status_code == 401
         counters = generate_latest(metrics.registry)

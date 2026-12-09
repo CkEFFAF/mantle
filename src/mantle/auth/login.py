@@ -28,7 +28,7 @@ from mantle.substrate.auth_protocol import (
 
 from .mail import MailDeliveryError, Mailer, MailMessage
 from .passwords import PasswordHasher
-from .sessions import new_secret, session_digest
+from .sessions import derive_csrf, new_secret, session_digest
 from .slider import EmailProof, SliderService, VisualProof
 
 _LOGGER = logging.getLogger(__name__)
@@ -239,7 +239,7 @@ class LoginService:
             )
 
         secret, token_hash = new_secret()
-        csrf, csrf_hash = new_secret()
+        csrf, csrf_hash = derive_csrf(token_hash, self._keys.active)
         pending = user.mfa_enabled
         session = SessionRecord(
             self._ids(),

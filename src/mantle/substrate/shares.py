@@ -126,13 +126,14 @@ class PostgresSharingStore:
         self, ctx: TenantContext, digest: bytes, grant_id: UUID, now: datetime
     ) -> SharedGrant | None:
         async with self._database.unscoped_transaction() as conn:
-            row = await conn.fetchrow(
-                "SELECT * FROM public.mantle_redeem_invitation($1, $2, $3, $4)",
-                digest,
-                grant_id,
-                ctx.user_id,
-                now,
-            )
+            async with self._database.claimed_user(conn, ctx.user_id):
+                row = await conn.fetchrow(
+                    "SELECT * FROM public.mantle_redeem_invitation($1, $2, $3, $4)",
+                    digest,
+                    grant_id,
+                    ctx.user_id,
+                    now,
+                )
             if row is None or row["outcome"] == "not_found":
                 return None
             if row["outcome"] == "rate_limited":

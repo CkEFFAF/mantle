@@ -10,7 +10,7 @@ from pydantic import SecretBytes, SecretStr
 from mantle.auth.fakes import RecordingMailer
 from mantle.auth.login import LoginBurstLimiter, LoginInput, LoginRejected, LoginService
 from mantle.auth.passwords import PasswordHasher
-from mantle.auth.sessions import SessionService
+from mantle.auth.sessions import SessionService, new_secret
 from mantle.auth.slider import SliderService, TracePoint, VisualProof
 from mantle.core.errors import ErrorCode, MantleError
 from mantle.core.fakes import FakeClock
@@ -79,7 +79,7 @@ async def identity() -> Fixture:
         LoginService(
             store, passwords, slider, clock, ids, keys, LoginBurstLimiter(), mailer=mailer
         ),
-        SessionService(store, admin, clock),
+        SessionService(store, admin, keys),
         slider,
         clock,
         users,
@@ -291,6 +291,52 @@ async def test_pending_mfa_session_allows_only_setup_paths_and_expires(identity:
         )
         is None
     )
+
+
+async def test_session_keeps_csrf_after_signing_key_rotation(identity: Fixture) -> None:
+    signed_in = await identity.login.login(
+        LoginInput(identity.account.username, SecretStr(_PASSWORD)), _BINDING, _ADDRESS, None
+    )
+    keys = KeyRing(SecretBytes(b"n" * 32), {"v1": SecretBytes(b"k" * 32)})
+    service = SessionService(identity.store, identity.admin, keys)
+    status = await service.authenticate(
+        signed_in.session_token,
+        None,
+        method="GET",
+        path="/v1/auth/session",
+        now=identity.clock.now(),
+    )
+    assert status is not None
+    assert service.status(status).csrf_token == signed_in.csrf_token
+    assert await service.authenticate(
+        signed_in.session_token,
+        signed_in.csrf_token,
+        method="POST",
+        path="/v1/auth/logout",
+        now=identity.clock.now(),
+    )
+
+
+async def test_legacy_session_keeps_its_original_csrf_after_refresh(identity: Fixture) -> None:
+    signed_in = await identity.login.login(
+        LoginInput(identity.account.username, SecretStr(_PASSWORD)), _BINDING, _ADDRESS, None
+    )
+    legacy, legacy_hash = new_secret()
+    await identity.users.update_session(signed_in.session.id, {"csrf_hash": legacy_hash})
+    now = identity.clock.now()
+    status = await identity.session.authenticate(
+        signed_in.session_token, None, method="GET", path="/v1/auth/session", now=now
+    )
+    assert status is not None
+    refreshed = identity.session.status(status).csrf_token
+    assert refreshed == identity.session.status(status).csrf_token
+    assert refreshed != legacy
+    for token in (legacy, refreshed):
+        assert await identity.session.authenticate(
+            signed_in.session_token, token, method="POST", path="/v1/auth/logout", now=now
+        )
+    stored = await identity.users.session_by_token_hash(signed_in.session.token_hash)
+    assert stored is not None and stored.csrf_hash == legacy_hash
 
 
 async def test_mandatory_mfa_gates_unenrolled_users_after_login(identity: Fixture) -> None:

@@ -35,7 +35,6 @@ mantle-worker = "mantle.worker:main"
 
 [dependency-groups]
 dev = [
-    "httpx>=0.28,<1",
     "httpx2>=2,<3",
     "hypothesis>=6.123,<7",
     "import-linter>=2.3,<3",

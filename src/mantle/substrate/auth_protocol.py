@@ -274,8 +274,6 @@ class LoginStore(Protocol):
 
     async def active_session(self, token_hash: bytes, now: datetime) -> SessionIdentity | None: ...
 
-    async def rotate_csrf(self, session_id: UUID, csrf_hash: bytes, now: datetime) -> bool: ...
-
     async def touch_session(self, session_id: UUID, now: datetime) -> None: ...
 
 
@@ -773,6 +771,9 @@ class ChallengeRecord:
     expires_at: datetime
 
 
+type EmailChallengeResult = Literal["replaced", "unavailable", "rate_limited"]
+
+
 # Columns of auth.users that the service may change. Identity columns never change here.
 USER_UPDATABLE = frozenset(
     {
@@ -881,9 +882,15 @@ class AuthStore(Protocol):
         """Claim the single attempt of an unexpired challenge bound to this browser."""
 
     async def replace_with_email_challenge(
-        self, challenge_id: UUID, replacement: ChallengeRecord
-    ) -> bool:
-        """Consume a bound visual challenge and create its email alternative atomically."""
+        self,
+        challenge_id: UUID,
+        replacement: ChallengeRecord,
+        *,
+        quota_key: str,
+        quota_window: datetime,
+        quota_limit: int,
+    ) -> EmailChallengeResult:
+        """Exchange a bound visual challenge for an email challenge if quota is available."""
 
     async def finish_challenge(
         self, challenge_id: UUID, passed: bool, verdict: str, *, work: UnitOfWork | None = None

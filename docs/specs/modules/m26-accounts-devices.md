@@ -91,7 +91,7 @@ M1 全部交付：注册（三种模式、首位管理员、邀请码、邮件�
 | `POST /v1/auth/passkey/login` | `challenge_id`、`credential`（WebAuthn 断言 JSON） | 200 `{mfa_required: false, csrf_token}` + 新 Cookie | `unauthenticated`、`rate_limited`、`service_unavailable` |
 | `POST /v1/auth/step-up` | `password` 或 `code`，二选一 | 204 + 新 Cookie 和 `X-CSRF-Token` | `unauthenticated`、`forbidden`、`rate_limited` |
 | `POST /v1/auth/logout` | — | 204，撤销当前会话并清除 Cookie。没有有效会话时也清除 Cookie | `forbidden`（有效会话缺少或提供了无效 CSRF） |
-| `GET /v1/auth/session` | — | 200 `{user_id, mfa_pending, csrf_token}`（页面刷新后取回 CSRF 令牌；每次调用轮换并使旧 CSRF 令牌失效） | `unauthenticated` |
+| `GET /v1/auth/session` | — | 200 `{user_id, mfa_pending, csrf_token}`（读取当前会话的 CSRF 令牌，令牌在同一会话中保持稳定） | `unauthenticated` |
 | `POST /v1/auth/password-reset` | `email`、`slider` | 202（无论是否存在） | `rate_limited`、`slider_required`、`slider_failed` |
 | `POST /v1/auth/password-reset/confirm` | `token`、`password`、`code?`（TOTP 或恢复码） | 204 | `not_found`、`validation_failed`、`mfa_required`、`rate_limited` |
 | `GET /v1/me`、`PATCH /v1/me` | PATCH `{locale?, time_zone?}` | `{user_id, username, email, email_verified_at, is_admin, mfa_enabled, locale, time_zone}` | `unauthenticated`、`forbidden`、`validation_failed` |
@@ -179,17 +179,17 @@ A-15 增加 `instance.settings_changed`、`registration.invite_issued`、`regist
 - 挑战 2 分钟有效、绑定浏览器、只能提交一次（`take_challenge` 原子）。
 - 通过条件：|x − gap_x| ≤ 6；轨迹由 `{x,t_ms}` 点组成，包含 8–2048 个有限值，时间严格递增，总时长 300 ms–20 s。末点与提交位置相差不超过 6 px，x 回退不超过 15 px，速度变异系数至少 0.15。固定判定原因写入 `verdict`。
 - 图形端点以可信来源的 IPv4 单地址或 IPv6 `/64` 限速，每自然分钟 30 次。缺少可信来源时拒绝发放。两条发放路由随 `MANTLE_FEATURES=m1` 启用，响应使用 `Cache-Control: no-store`。
-- 邮件端点以邮箱为单位，每自然小时最多发放 3 次。只接受普通 ASCII 邮箱地址，提交同一浏览器和有效图形挑战才能切换。切换在同一数据库事务内消费原挑战并创建邮件挑战，沿用既有表的 `gap_x=0` 区分，随后再检查邮箱发放额度。不绑定的请求不会消耗邮件额度。若已切换但没有完成发放，客户端可以重新发起图形挑战。
+- 邮件端点以邮箱为单位，每自然小时最多发放 3 次。只接受普通 ASCII 邮箱地址。切换在同一数据库事务内验证图形挑战和浏览器绑定，再领取邮箱额度、消费原挑战并创建 `gap_x=0` 的邮件挑战。无效挑战不占用邮件额度。额度用尽时保留原图形挑战，用户可以继续在页面完成拼图。已切换但未完成发放时，客户端可以重新发起图形挑战。
 - 邮件发放生成有效期 10 分钟的 6 位验证码和带 HMAC 校验的 `proof`。注册、登录后续流程将 `id, proof, code` 连同原邮箱交给服务。证明绑定挑战 ID 与邮箱校验值，浏览器绑定由数据库验证。一次绑定的提交先消费记录，再校验证明和验证码。邮箱和验证码原文不进数据库。邮件发送由应用装配注入，尚未装配时端点返回 `503` 并保留原图形挑战。
 
 ### 4.5 会话
 
-- 令牌 32 字节随机数（base64url），数据库存 SHA-256；CSRF 令牌另取 32 字节，存 SHA-256。
+- 会话令牌为 32 字节随机数（base64url），数据库存 SHA-256。CSRF 令牌由带用途前缀的会话令牌摘要和 `token_hmac_key` 通过 HMAC-SHA256 派生，数据库存 CSRF 摘要。保留历史密钥直到相关会话过期，可在轮换服务端密钥后继续返回签发时的令牌。升级前的随机 CSRF 令牌在原会话中继续有效，页面刷新会获得派生令牌，无需更新会话行。
 - 闲置 14 天、绝对 30 天；每次认证若距上次更新超过 1 分钟则更新 `last_seen_at` 与 `idle_expires_at`（异步，不阻塞请求）。
 - 登录、完成二次验证、提权时轮换：新建会话、撤销旧会话。
 - 改口令、重置口令、停用账户：撤销该用户全部会话（改口令时保留当前会话）。
 - `authenticate_session` 拒绝已撤销、过期或账户非 `active` 的会话。待二次验证会话只能读取自己的会话状态、调用 MFA 验证或登出。强制二次验证而用户未配置时，另外允许读取 `/v1/me` 与访问二次验证配置入口。
-- Cookie 会话写请求使用 `X-CSRF-Token`，缺失或不匹配返回 `403 forbidden`。`GET /v1/auth/session` 只返回当前会话的状态及新 CSRF 令牌，轮换 SQL 同时校验会话有效期和账户状态。
+- Cookie 会话写请求使用 `X-CSRF-Token`，缺失或不匹配返回 `403 forbidden`。`GET /v1/auth/session` 在校验会话和账户状态后返回现有 CSRF 令牌，不写入会话或延长闲置期限。重新登录、二次验证、二次确认及其他会话轮换都会签发新令牌。
 - CSRF 校验在写入前拒绝请求，响应包含 `X-Mantle-CSRF-Refresh: required`。Web 客户端刷新会话后仅在账户一致且会话状态允许该操作时重试一次，并复用原幂等键。
 - 会话列表包含标识、创建与最后活动时间、闲置与绝对到期、二次验证状态、浏览器用户代理和 IPv4 /24 或 IPv6 /48 前缀。撤销只作用于当前账户的有效会话。其他用户、过期或已撤销的会话统一返回 `not_found`。撤销与审计同事务提交，撤销当前会话时清除会话 Cookie。
 
@@ -238,7 +238,8 @@ A-15 增加 `instance.settings_changed`、`registration.invite_issued`、`regist
 ### 4.10 设备邀请
 
 - 邀请码 10 个 base32 字符，存 SHA-256；默认 24 小时有效、单次、需确认。属主可显式设置 1 至 168 小时和 1 至 32 次使用。每位来宾只能领取同一邀请一次。
-- 领取：每次领取绑定一个来宾账户并计入使用次数，需要确认时进入 `pending_confirmation` 并通知拥有者。当同一邀请有多个待确认来宾时，确认请求需包含 `grantee_id`。
+- 每次领取绑定一个来宾账户并计入使用次数。数据库函数仅接受与事务租户一致的来宾 ID，身份缺失或不一致时返回 `not_found`，且不影响邀请及其限速桶。需要确认时进入 `pending_confirmation` 并通知拥有者。当同一邀请有多个待确认来宾时，确认请求需包含 `grantee_id`。
+- 目录测试固定跨租户 RLS 策略清单，逐项检查表、命令、角色、策略模式和谓词。变更这些例外需要更新清单并单独评审。
 - 权限键：`device.view`、`files.read`（可带路径列表）、`files.write`、`exec`、`capability.use:<name>`、`relay`、`device.manage`；预设 `view`、`use`、`full`。
 - 撤销：`revoking` 状态立即撤下设备共享访问，在 `grace_seconds`（默认 600）内只允许后续任务机制进行收尾，之后 `revoked`。
 - 领取错误码限速：每账户每小时 10 次失败。

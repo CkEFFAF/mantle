@@ -1,20 +1,16 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import '../../i18n'
 import { Slider } from './slider'
 
-const post = vi.hoisted(() => vi.fn<(path: string) => Promise<{ data: object }>>())
+type FixtureResponse = { response: { status: number }; data?: object; error?: object }
+const post = vi.hoisted(() => vi.fn<(path: string) => Promise<FixtureResponse>>())
 vi.mock('../../api/client', () => ({ api: { POST: post } }))
 
-afterEach(() => {
-  cleanup()
-  vi.restoreAllMocks()
-  vi.unstubAllGlobals()
-  post.mockReset()
-})
-
-test('records the manual input trace and associates it with the displayed puzzle', async () => {
-  post.mockResolvedValue({
+const drawImage = vi.fn()
+beforeEach(() => {
+  post.mockResolvedValueOnce({
+    response: { status: 200 },
     data: { id: 'fixture-puzzle', background_png: 'fixture', piece_png: 'fixture', width: 44, y: 15 },
   })
   class FixtureImage {
@@ -24,8 +20,18 @@ test('records the manual input trace and associates it with the displayed puzzle
     set src(_value: string) { queueMicrotask(() => this.onload?.()) }
   }
   vi.stubGlobal('Image', FixtureImage)
-  const drawImage = vi.fn()
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D)
+})
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  drawImage.mockClear()
+  post.mockReset()
+})
+
+test('records the manual input trace and associates it with the displayed puzzle', async () => {
   const onProof = vi.fn()
   render(<Slider email="" mailEnabled={false} onProof={onProof} />)
   const range = await screen.findByRole('slider')
@@ -47,4 +53,15 @@ test('records the manual input trace and associates it with the displayed puzzle
     ],
   })
   expect(drawImage).toHaveBeenCalled()
+})
+
+test('keeps the current puzzle available when the email quota is reached', async () => {
+  post.mockResolvedValueOnce({ response: { status: 429 }, error: { error: { code: 'rate_limited' } } })
+  render(<Slider email="fixture@example.test" mailEnabled onProof={vi.fn()} />)
+  const range = await screen.findByRole<HTMLInputElement>('slider')
+  fireEvent.click(screen.getByRole('button', { name: 'Send an email code' }))
+  await screen.findByRole('alert')
+  expect(screen.getByRole('slider')).toBe(range)
+  expect(range.disabled).toBe(false)
+  expect(post).toHaveBeenCalledTimes(2)
 })

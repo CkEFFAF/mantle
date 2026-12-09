@@ -147,7 +147,7 @@ async def session_status(response: Response, authenticated: CookieSession) -> Se
     if authenticated is None:
         raise authentication_required()
     service, identity = authenticated
-    status = await service.refresh_csrf(identity)
+    status = service.status(identity)
     response.headers["Cache-Control"] = "no-store"
     return SessionReply(
         user_id=status.user_id, mfa_pending=status.mfa_pending, csrf_token=status.csrf_token

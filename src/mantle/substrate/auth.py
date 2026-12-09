@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from hmac import compare_digest
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from uuid import UUID
 
 import asyncpg
@@ -36,6 +36,7 @@ from .auth_protocol import (
     CredentialKind,
     CredentialRecord,
     DuplicateUser,
+    EmailChallengeResult,
     LoginCommit,
     LoginFailure,
     LoginThrottle,
@@ -500,32 +501,58 @@ class PostgresAuthStore:
         return None if row is None else ChallengeRecord(**dict(row))
 
     async def replace_with_email_challenge(
-        self, challenge_id: UUID, replacement: ChallengeRecord
-    ) -> bool:
+        self,
+        challenge_id: UUID,
+        replacement: ChallengeRecord,
+        *,
+        quota_key: str,
+        quota_window: datetime,
+        quota_limit: int,
+    ) -> EmailChallengeResult:
         if replacement.gap_x != 0:
             raise ValueError("Email challenges require an empty slider position")
         async with self._database.unscoped_transaction() as connection:
-            created_id = await connection.fetchval(
+            outcome = await connection.fetchval(
                 """
-                WITH consumed AS (
-                    UPDATE auth.slider_challenges
-                    SET attempted_at = $3, passed = false, verdict = 'email_fallback'
+                WITH eligible AS (
+                    SELECT id FROM auth.slider_challenges
                     WHERE id = $1 AND binding_hash = $2 AND gap_x > 0
                       AND attempted_at IS NULL AND expires_at > $3
-                    RETURNING binding_hash
+                    FOR UPDATE
+                ), quota AS (
+                    INSERT INTO auth.rate_buckets AS bucket (key, window_start, hits)
+                    SELECT $6, $7, 1 FROM eligible WHERE $8 > 0
+                    ON CONFLICT (key, window_start) DO UPDATE SET hits = bucket.hits + 1
+                        WHERE bucket.hits < $8
+                    RETURNING hits
+                ), consumed AS (
+                    UPDATE auth.slider_challenges AS challenge
+                    SET attempted_at = $3, passed = false, verdict = 'email_fallback'
+                    FROM eligible
+                    WHERE challenge.id = eligible.id AND EXISTS (SELECT 1 FROM quota)
+                    RETURNING challenge.binding_hash
+                ), created AS (
+                    INSERT INTO auth.slider_challenges
+                        (id, binding_hash, gap_x, created_at, expires_at)
+                    SELECT $4, binding_hash, 0, $3, $5 FROM consumed
+                    RETURNING id
                 )
-                INSERT INTO auth.slider_challenges
-                    (id, binding_hash, gap_x, created_at, expires_at)
-                SELECT $4, binding_hash, 0, $3, $5 FROM consumed
-                RETURNING id
+                SELECT CASE
+                    WHEN EXISTS (SELECT 1 FROM created) THEN 'replaced'
+                    WHEN EXISTS (SELECT 1 FROM eligible) THEN 'rate_limited'
+                    ELSE 'unavailable'
+                END
                 """,
                 challenge_id,
                 replacement.binding_hash,
                 replacement.created_at,
                 replacement.id,
                 replacement.expires_at,
+                quota_key,
+                quota_window,
+                quota_limit,
             )
-        return created_id is not None
+        return cast(EmailChallengeResult, outcome)
 
     async def finish_challenge(
         self, challenge_id: UUID, passed: bool, verdict: str, *, work: UnitOfWork | None = None
@@ -861,21 +888,6 @@ class PostgresLoginStore:
         is_admin = fields.pop("is_admin")
         mfa_enabled = fields.pop("mfa_enabled")
         return SessionIdentity(SessionRecord(**fields), is_admin, mfa_enabled)
-
-    async def rotate_csrf(self, session_id: UUID, csrf_hash: bytes, now: datetime) -> bool:
-        async with self._database.unscoped_transaction() as connection:
-            status = await connection.execute(
-                """
-                UPDATE auth.login_sessions AS s SET csrf_hash = $2 FROM auth.users AS u
-                WHERE s.id = $1 AND s.revoked_at IS NULL
-                  AND s.idle_expires_at > $3 AND s.absolute_expires_at > $3
-                  AND u.id = s.user_id AND u.status = 'active'
-                """,
-                session_id,
-                csrf_hash,
-                now,
-            )
-        return _count(status) == 1
 
     async def touch_session(self, session_id: UUID, now: datetime) -> None:
         async with self._database.unscoped_transaction() as connection:

@@ -49,10 +49,15 @@ test('registered accounts enroll, share, approve and revoke a device through the
   await expect(page.getByText('Your account is ready. You can sign in.')).toBeVisible()
   await signIn(page, 'journey_owner')
   await expect(page.getByRole('heading', { name: 'Devices', exact: true })).toBeVisible()
-  // This refresh rotates the CSRF value in the shared cookie session.
   const secondTab = await page.context().newPage()
-  const refreshed = await secondTab.request.get('/v1/auth/session')
+  const [original, refreshed] = await Promise.all([
+    page.request.get('/v1/auth/session'),
+    secondTab.request.get('/v1/auth/session'),
+  ])
+  expect(original.ok()).toBe(true)
   expect(refreshed.ok()).toBe(true)
+  expect((await refreshed.json() as { csrf_token: string }).csrf_token)
+    .toBe((await original.json() as { csrf_token: string }).csrf_token)
   await secondTab.close()
 
   await page.getByRole('link', { name: 'Administration', exact: true }).click()
