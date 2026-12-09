@@ -8,6 +8,7 @@ from typing import Any, cast
 from uuid import UUID
 
 from .admin_fakes import InMemoryInstanceAdmin
+from .admin_protocol import requires_mfa
 from .auth_protocol import (
     CREDENTIAL_UPDATABLE,
     LOGIN_IP_LIMIT,
@@ -27,6 +28,7 @@ from .auth_protocol import (
     LoginCommit,
     LoginFailure,
     LoginWindow,
+    MfaResult,
     OneTimePurpose,
     ProfileChanges,
     RecoveryLink,
@@ -42,6 +44,8 @@ from .auth_protocol import (
     login_audit,
     recent_step_up,
     same_account_credentials,
+    same_totp_setup,
+    valid_totp_setup,
 )
 from .events_fakes import InMemoryEventLog, _MemoryUnitOfWork
 from .events_protocol import AccountEventType
@@ -192,6 +196,22 @@ class InMemoryAuthStore:
             return False
         self.credential_rows[credential_id] = replace(row, used_at=at, last_used_at=at)
         return True
+
+    def _factor_updates(
+        self, user_id: UUID, factor: SecondFactorUse | None, now: datetime
+    ) -> dict[str, object] | None:
+        if factor is None or factor.verified.user_id != user_id:
+            return None
+        credential = self.credential_rows.get(factor.verified.id)
+        return factor.updates(credential, now) if credential is not None else None
+
+    async def _record_factor(
+        self, user_id: UUID, factor: SecondFactorUse, updates: dict[str, object], now: datetime
+    ) -> None:
+        if factor.verified.kind == "recovery_code":
+            await self.use_credential_once(user_id, factor.verified.id, now)
+        else:
+            await self.update_credential(factor.verified.id, updates)
 
     # One-time links
     async def create_one_time(
@@ -643,20 +663,14 @@ class InMemoryRecoveryStore:
                 return "not_found"
             updates = None
             if account.mfa_enabled:
-                if factor is None or factor.verified.user_id != user.id:
-                    return "mfa_required"
-                credential = self._auth.credential_rows.get(factor.verified.id)
-                updates = factor.updates(credential, now) if credential is not None else None
+                updates = self._auth._factor_updates(user.id, factor, now)
                 if updates is None:
                     return "mfa_required"
             await self._save_password(
                 work, user.id, password_hash, now, keep=None, audit="password.reset"
             )
             if factor is not None and updates is not None:
-                if factor.verified.kind == "recovery_code":
-                    await self._auth.use_credential_once(user.id, factor.verified.id, now)
-                else:
-                    await self._auth.update_credential(factor.verified.id, updates)
+                await self._auth._record_factor(user.id, factor, updates, now)
             return "done"
 
     async def change_password(
@@ -743,3 +757,188 @@ class InMemoryRecoveryStore:
             )
             self._invalidate_links(pending.user_id, now)
             return True
+
+
+class InMemoryMfaStore:
+    def __init__(
+        self, auth: InMemoryAuthStore, admin: InMemoryInstanceAdmin, events: InMemoryEventLog
+    ) -> None:
+        self._auth = auth
+        self._admin = admin
+        self._events = events
+
+    def _session(
+        self,
+        user_id: UUID,
+        session_id: UUID,
+        now: datetime,
+        *,
+        pending: bool = False,
+        recent: bool = False,
+    ) -> tuple[UserRecord, SessionRecord] | MfaResult:
+        account = self._auth.users.get(user_id)
+        session = self._auth.sessions.get(session_id)
+        if (
+            account is None
+            or account.status != "active"
+            or session is None
+            or session.user_id != user_id
+            or session.mfa_pending != pending
+            or not session.active_at(now)
+        ):
+            return "unauthenticated"
+        if recent and not recent_step_up(session.step_up_at, now):
+            return "step_up_required"
+        return account, session
+
+    async def begin_totp(
+        self, session_id: UUID, pending: CredentialRecord, now: datetime
+    ) -> MfaResult:
+        async with self._events._unit_of_work(None):
+            context = self._session(pending.user_id, session_id, now, recent=True)
+            if isinstance(context, str):
+                return context
+            rows = await self._auth.credentials(pending.user_id, "totp")
+            if any(row.confirmed_at is not None for row in rows):
+                return "already_exists"
+            await self._auth.delete_credentials(pending.user_id, "totp")
+            await self._auth.add_credential(pending)
+            return "done"
+
+    async def pending_totp(
+        self, user_id: UUID, session_id: UUID, now: datetime
+    ) -> CredentialRecord | None:
+        rows = await self._auth.credentials(user_id, "totp")
+        return next((row for row in reversed(rows) if valid_totp_setup(row, session_id, now)), None)
+
+    async def confirm_totp(
+        self,
+        previous_id: UUID,
+        replacement: SessionRecord,
+        pending: CredentialRecord,
+        step: int,
+        recovery_codes: tuple[CredentialRecord, ...],
+    ) -> MfaResult:
+        user_id, now = replacement.user_id, replacement.created_at
+        async with self._events._unit_of_work(None) as work:
+            context = self._session(user_id, previous_id, now, recent=True)
+            if isinstance(context, str):
+                return context
+            account, _ = context
+            row = self._auth.credential_rows.get(pending.id)
+            if (
+                row is None
+                or row.user_id != user_id
+                or not same_totp_setup(row, pending, previous_id, now, step)
+            ):
+                return "not_found"
+            self._events._append_account_event(
+                work, user_id, "credential.added", {"credential_id": str(pending.id)}
+            )
+            await self._auth.update_credential(
+                pending.id,
+                {"confirmed_at": now, "last_used_at": now, "public_data": {"last_step": step}},
+            )
+            self._auth.users[user_id] = replace(account, mfa_enabled=True)
+            await self._replace_codes(work, user_id, recovery_codes)
+            await self._rotate(work, previous_id, replacement, all_sessions=True)
+            return "done"
+
+    async def _has_factor(self, user_id: UUID, kind: CredentialKind) -> bool:
+        return any(
+            row.confirmed_at is not None for row in await self._auth.credentials(user_id, kind)
+        )
+
+    async def disable_totp(self, previous_id: UUID, replacement: SessionRecord) -> MfaResult:
+        user_id, now = replacement.user_id, replacement.created_at
+        async with self._events._unit_of_work(None) as work:
+            context = self._session(user_id, previous_id, now, recent=True)
+            if isinstance(context, str):
+                return context
+            account, _ = context
+            rows = await self._auth.credentials(user_id, "totp")
+            confirmed = [row for row in rows if row.confirmed_at is not None]
+            if not confirmed:
+                return "not_found"
+            has_passkey = await self._has_factor(user_id, "passkey")
+            policy = await self._admin.registration_policy()
+            if not has_passkey and requires_mfa(policy.mfa_required, is_admin=account.is_admin):
+                return "required"
+            for row in confirmed:
+                self._events._append_account_event(
+                    work, user_id, "credential.removed", {"credential_id": str(row.id)}
+                )
+            await self._auth.delete_credentials(user_id, "totp")
+            if not has_passkey:
+                await self._replace_codes(work, user_id, ())
+            self._auth.users[user_id] = replace(account, mfa_enabled=has_passkey)
+            await self._rotate(work, previous_id, replacement, all_sessions=True)
+            return "done"
+
+    async def _replace_codes(
+        self, work: _MemoryUnitOfWork, user_id: UUID, codes: tuple[CredentialRecord, ...]
+    ) -> None:
+        if await self._auth.delete_credentials(user_id, "recovery_code"):
+            self._events._append_account_event(work, user_id, "credential.removed")
+        for credential in codes:
+            await self._auth.add_credential(credential)
+        if codes:
+            self._events._append_account_event(work, user_id, "credential.added")
+
+    async def regenerate_recovery_codes(
+        self,
+        user_id: UUID,
+        session_id: UUID,
+        recovery_codes: tuple[CredentialRecord, ...],
+        now: datetime,
+    ) -> MfaResult:
+        async with self._events._unit_of_work(None) as work:
+            context = self._session(user_id, session_id, now, recent=True)
+            if isinstance(context, str):
+                return context
+            account, _ = context
+            if not account.mfa_enabled or not (
+                await self._has_factor(user_id, "totp")
+                or await self._has_factor(user_id, "passkey")
+            ):
+                return "mfa_required"
+            await self._replace_codes(work, user_id, recovery_codes)
+            return "done"
+
+    async def complete_mfa(
+        self, previous_id: UUID, replacement: SessionRecord, factor: SecondFactorUse
+    ) -> MfaResult:
+        user_id, now = replacement.user_id, replacement.created_at
+        async with self._events._unit_of_work(None) as work:
+            context = self._session(user_id, previous_id, now, pending=True)
+            if isinstance(context, str):
+                return context
+            account, _ = context
+            updates = self._auth._factor_updates(user_id, factor, now)
+            if not account.mfa_enabled or updates is None:
+                return "unauthenticated"
+            await self._rotate(work, previous_id, replacement, all_sessions=False)
+            await self._auth._record_factor(user_id, factor, updates, now)
+            return "done"
+
+    async def _rotate(
+        self,
+        work: _MemoryUnitOfWork,
+        previous_id: UUID,
+        replacement: SessionRecord,
+        *,
+        all_sessions: bool,
+    ) -> None:
+        user_id, now = replacement.user_id, replacement.created_at
+        sessions = await self._auth.list_sessions(user_id, now)
+        targets = [session.id for session in sessions if all_sessions or session.id == previous_id]
+        for session_id in targets:
+            self._events._append_account_event(
+                work, user_id, "session.revoked", {"session_id": str(session_id)}
+            )
+        self._events._append_account_event(
+            work, user_id, "session.created", {"session_id": str(replacement.id)}
+        )
+        for session_id in targets:
+            await self._auth.revoke_session(user_id, session_id, now)
+        await self._auth.create_session(replacement)

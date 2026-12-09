@@ -331,7 +331,7 @@ async def test_registration_http_flow_on_a_single_connection(
         assert config.status_code == 200 and config.json() == {
             "registration_mode": "open",
             "mail_enabled": True,
-            "mfa_methods": [],
+            "mfa_methods": ["totp", "recovery_code"],
             "slider_required": True,
         }
         admin = PostgresInstanceAdmin(database)

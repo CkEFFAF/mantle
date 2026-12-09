@@ -312,6 +312,83 @@ class SecondFactorUse:
         return {"public_data": {**current.public_data, "last_step": self.step}, "last_used_at": now}
 
 
+TOTP_SETUP_TTL = timedelta(minutes=10)
+
+
+def valid_totp_setup(credential: CredentialRecord, session_id: UUID, now: datetime) -> bool:
+    return (
+        credential.kind == "totp"
+        and credential.confirmed_at is None
+        and credential.used_at is None
+        and credential.created_at <= now
+        and now - credential.created_at < TOTP_SETUP_TTL
+        and credential.public_data.get("setup_session_id") == str(session_id)
+    )
+
+
+def same_totp_setup(
+    current: CredentialRecord,
+    expected: CredentialRecord,
+    session_id: UUID,
+    now: datetime,
+    step: int,
+) -> bool:
+    return (
+        current.id == expected.id
+        and current.user_id == expected.user_id
+        and valid_totp_setup(current, session_id, now)
+        and current.key_version == expected.key_version
+        and current.secret is not None
+        and expected.secret is not None
+        and compare_digest(current.secret, expected.secret)
+        and abs(int(now.timestamp()) // TOTP_INTERVAL - step) <= 1
+    )
+
+
+type MfaResult = Literal[
+    "done",
+    "unauthenticated",
+    "step_up_required",
+    "mfa_required",
+    "not_found",
+    "already_exists",
+    "required",
+]
+
+
+class MfaStore(Protocol):
+    async def begin_totp(
+        self, session_id: UUID, pending: CredentialRecord, now: datetime
+    ) -> MfaResult: ...
+
+    async def pending_totp(
+        self, user_id: UUID, session_id: UUID, now: datetime
+    ) -> CredentialRecord | None: ...
+
+    async def confirm_totp(
+        self,
+        previous_id: UUID,
+        replacement: SessionRecord,
+        pending: CredentialRecord,
+        step: int,
+        recovery_codes: tuple[CredentialRecord, ...],
+    ) -> MfaResult: ...
+
+    async def disable_totp(self, previous_id: UUID, replacement: SessionRecord) -> MfaResult: ...
+
+    async def regenerate_recovery_codes(
+        self,
+        user_id: UUID,
+        session_id: UUID,
+        recovery_codes: tuple[CredentialRecord, ...],
+        now: datetime,
+    ) -> MfaResult: ...
+
+    async def complete_mfa(
+        self, previous_id: UUID, replacement: SessionRecord, factor: SecondFactorUse
+    ) -> MfaResult: ...
+
+
 type RecoveryStatus = Literal[
     "done", "not_found", "unauthenticated", "step_up_required", "mfa_required"
 ]

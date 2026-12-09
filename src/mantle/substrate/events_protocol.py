@@ -29,6 +29,8 @@ type AccountEventType = Literal[
     "password.changed",
     "password.reset",
     "email.changed",
+    "credential.added",
+    "credential.removed",
 ]
 _CONSUMER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 _SCOPE_SUFFIX = re.compile(
@@ -91,6 +93,8 @@ def account_event(
         "password.changed",
         "password.reset",
         "email.changed",
+        "credential.added",
+        "credential.removed",
     ):
         raise ValueError("Account audit type is not allowed")
     request_id = context.request_id.get()

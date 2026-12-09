@@ -11,6 +11,11 @@ from .protocol import UnitOfWork
 type RegistrationMode = Literal["open", "invite", "closed"]
 type MfaRequirement = Literal["none", "admins", "all"]
 
+
+def requires_mfa(policy: MfaRequirement, *, is_admin: bool) -> bool:
+    return policy == "all" or (policy == "admins" and is_admin)
+
+
 REGISTRATION_MODES: tuple[RegistrationMode, ...] = ("open", "invite", "closed")
 MFA_REQUIREMENTS: tuple[MfaRequirement, ...] = ("none", "admins", "all")
 SETTING_KEYS = frozenset({"registration_mode", "mfa_required"})

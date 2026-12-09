@@ -11,6 +11,7 @@ from uuid import UUID
 import asyncpg
 
 from .admin import PostgresInstanceAdmin
+from .admin_protocol import requires_mfa
 from .auth_protocol import (
     CREDENTIAL_UPDATABLE,
     LOGIN_IP_LIMIT,
@@ -30,6 +31,7 @@ from .auth_protocol import (
     LoginCommit,
     LoginFailure,
     LoginWindow,
+    MfaResult,
     OneTimePurpose,
     ProfileChanges,
     RecoveryLink,
@@ -45,6 +47,8 @@ from .auth_protocol import (
     login_audit,
     recent_step_up,
     same_account_credentials,
+    same_totp_setup,
+    valid_totp_setup,
 )
 from .database import Connection, Database, DatabaseUnitOfWork
 from .events import PostgresEventLog
@@ -103,6 +107,9 @@ _INSERT_SESSION = (
     "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)"
 )
 _SESSION_BY_HASH = f"SELECT {_SESSION_COLUMNS} FROM auth.login_sessions WHERE token_hash = $1"
+_LOCK_SESSION = (
+    f"SELECT {_SESSION_COLUMNS} FROM auth.login_sessions WHERE id = $1 AND user_id = $2 FOR UPDATE"
+)
 _LIST_SESSIONS = (
     f"SELECT {_SESSION_COLUMNS} FROM auth.login_sessions WHERE user_id = $1 "
     "AND revoked_at IS NULL AND idle_expires_at > $2 AND absolute_expires_at > $2 "
@@ -117,6 +124,12 @@ _LIST_CREDENTIALS = (
     "WHERE user_id = $1 AND kind = $2 ORDER BY created_at, id"
 )
 _LOCK_CREDENTIAL = f"SELECT {_CREDENTIAL_COLUMNS} FROM auth.credentials WHERE id = $1 FOR UPDATE"
+_PENDING_TOTP = f"""
+    SELECT {_CREDENTIAL_COLUMNS} FROM auth.credentials
+    WHERE user_id = $1 AND kind = 'totp' AND confirmed_at IS NULL
+      AND public_data->>'setup_session_id' = $2
+    ORDER BY created_at DESC, id DESC LIMIT 1
+"""
 _RESET_ACCOUNT = f"""
     SELECT {_USER_COLUMNS} FROM auth.users
     WHERE status = 'active' AND id = (
@@ -257,8 +270,10 @@ class PostgresAuthStore:
     async def update_session(self, session_id: UUID, changes: dict[str, object]) -> None:
         await self._update(_SET_SESSION, SESSION_UPDATABLE, session_id, changes)
 
-    async def revoke_session(self, user_id: UUID, session_id: UUID, at: datetime) -> bool:
-        async with self._database.unscoped_transaction() as connection:
+    async def revoke_session(
+        self, user_id: UUID, session_id: UUID, at: datetime, *, work: UnitOfWork | None = None
+    ) -> bool:
+        async with self._database.unscoped_transaction(work) as connection:
             result = await connection.execute(
                 "UPDATE auth.login_sessions SET revoked_at = $3 "
                 "WHERE id = $2 AND user_id = $1 AND revoked_at IS NULL",
@@ -287,8 +302,10 @@ class PostgresAuthStore:
         return [_session(row) for row in rows]
 
     # Credentials
-    async def add_credential(self, credential: CredentialRecord) -> None:
-        async with self._database.unscoped_transaction() as connection:
+    async def add_credential(
+        self, credential: CredentialRecord, *, work: UnitOfWork | None = None
+    ) -> None:
+        async with self._database.unscoped_transaction(work) as connection:
             await connection.execute(
                 _INSERT_CREDENTIAL,
                 credential.id,
@@ -314,8 +331,10 @@ class PostgresAuthStore:
     ) -> None:
         await self._update(_SET_CREDENTIAL, CREDENTIAL_UPDATABLE, credential_id, changes, work=work)
 
-    async def delete_credentials(self, user_id: UUID, kind: CredentialKind) -> int:
-        async with self._database.unscoped_transaction() as connection:
+    async def delete_credentials(
+        self, user_id: UUID, kind: CredentialKind, *, work: UnitOfWork | None = None
+    ) -> int:
+        async with self._database.unscoped_transaction(work) as connection:
             result = await connection.execute(
                 "DELETE FROM auth.credentials WHERE user_id = $1 AND kind = $2", user_id, kind
             )
@@ -333,6 +352,23 @@ class PostgresAuthStore:
                 at,
             )
         return _count(result) == 1
+
+    async def _consume_factor(
+        self, work: DatabaseUnitOfWork, user_id: UUID, factor: SecondFactorUse | None, now: datetime
+    ) -> bool:
+        if factor is None or factor.verified.user_id != user_id:
+            return False
+        connection = work.connection_for(self._database, None)
+        row = await connection.fetchrow(_LOCK_CREDENTIAL, factor.verified.id)
+        if row is None:
+            return False
+        updates = factor.updates(_credential(row), now)
+        if updates is None:
+            return False
+        if factor.verified.kind == "recovery_code":
+            return await self.use_credential_once(user_id, factor.verified.id, now, work=work)
+        await self.update_credential(factor.verified.id, updates, work=work)
+        return True
 
     # One-time links
     async def create_one_time(
@@ -910,23 +946,6 @@ class PostgresRecoveryStore:
             row = await connection.fetchrow(_RESET_ACCOUNT, token_hash, now)
         return _user(row) if row is not None else None
 
-    async def _consume_factor(
-        self, work: DatabaseUnitOfWork, user_id: UUID, factor: SecondFactorUse | None, now: datetime
-    ) -> bool:
-        if factor is None or factor.verified.user_id != user_id:
-            return False
-        connection = work.connection_for(self._database, None)
-        row = await connection.fetchrow(_LOCK_CREDENTIAL, factor.verified.id)
-        if row is None:
-            return False
-        updates = factor.updates(_credential(row), now)
-        if updates is None:
-            return False
-        if factor.verified.kind == "recovery_code":
-            return await self._auth.use_credential_once(user_id, factor.verified.id, now, work=work)
-        await self._auth.update_credential(factor.verified.id, updates, work=work)
-        return True
-
     async def reset_password(
         self,
         user: UserRecord,
@@ -946,7 +965,9 @@ class PostgresRecoveryStore:
                 is None
             ):
                 return "not_found"
-            if account.mfa_enabled and not await self._consume_factor(work, user.id, factor, now):
+            if account.mfa_enabled and not await self._auth._consume_factor(
+                work, user.id, factor, now
+            ):
                 return "mfa_required"
             await self._save_password(work, user.id, password_hash, now, keep=None)
             await self._events._append_account_event(work, user.id, "password.reset")
@@ -1060,3 +1081,218 @@ class PostgresRecoveryStore:
             await self._invalidate_links(connection, user_id, now)
             await self._events._append_account_event(work, user_id, "email.changed")
             return True
+
+
+class PostgresMfaStore:
+    def __init__(self, database: Database, events: PostgresEventLog) -> None:
+        self._database = database
+        self._auth = PostgresAuthStore(database)
+        self._accounts = PostgresAccountStore(database, events)
+        self._admin = PostgresInstanceAdmin(database)
+        self._events = events
+
+    @staticmethod
+    async def _lock_session(
+        connection: Connection,
+        user_id: UUID,
+        session_id: UUID,
+        now: datetime,
+        *,
+        pending: bool = False,
+        recent: bool = False,
+    ) -> tuple[UserRecord, SessionRecord] | MfaResult:
+        account = await connection.fetchrow(_LOCK_USER, user_id)
+        if account is None or account["status"] != "active":
+            return "unauthenticated"
+        row = await connection.fetchrow(_LOCK_SESSION, session_id, user_id)
+        if row is None:
+            return "unauthenticated"
+        session = _session(row)
+        if not session.active_at(now) or session.mfa_pending != pending:
+            return "unauthenticated"
+        if recent and not recent_step_up(session.step_up_at, now):
+            return "step_up_required"
+        return _user(account), session
+
+    async def begin_totp(
+        self, session_id: UUID, pending: CredentialRecord, now: datetime
+    ) -> MfaResult:
+        async with self._database.unscoped_unit_of_work() as work:
+            connection = work.connection_for(self._database, None)
+            context = await self._lock_session(
+                connection, pending.user_id, session_id, now, recent=True
+            )
+            if isinstance(context, str):
+                return context
+            if await self._has_factor(connection, pending.user_id, "totp"):
+                return "already_exists"
+            await connection.execute(
+                "DELETE FROM auth.credentials WHERE user_id = $1 AND kind = 'totp' AND confirmed_at IS NULL",
+                pending.user_id,
+            )
+            await self._auth.add_credential(pending, work=work)
+            return "done"
+
+    async def pending_totp(
+        self, user_id: UUID, session_id: UUID, now: datetime
+    ) -> CredentialRecord | None:
+        async with self._database.unscoped_transaction() as connection:
+            row = await connection.fetchrow(_PENDING_TOTP, user_id, str(session_id))
+        if row is None:
+            return None
+        pending = _credential(row)
+        return pending if valid_totp_setup(pending, session_id, now) else None
+
+    @staticmethod
+    async def _has_factor(connection: Connection, user_id: UUID, kind: CredentialKind) -> bool:
+        return bool(
+            await connection.fetchval(
+                "SELECT EXISTS (SELECT FROM auth.credentials "
+                "WHERE user_id = $1 AND kind = $2 AND confirmed_at IS NOT NULL)",
+                user_id,
+                kind,
+            )
+        )
+
+    async def confirm_totp(
+        self,
+        previous_id: UUID,
+        replacement: SessionRecord,
+        pending: CredentialRecord,
+        step: int,
+        recovery_codes: tuple[CredentialRecord, ...],
+    ) -> MfaResult:
+        now = replacement.created_at
+        user_id = replacement.user_id
+        async with self._database.unscoped_unit_of_work() as work:
+            connection = work.connection_for(self._database, None)
+            context = await self._lock_session(connection, user_id, previous_id, now, recent=True)
+            if isinstance(context, str):
+                return context
+            row = await connection.fetchrow(_LOCK_CREDENTIAL, pending.id)
+            if (
+                row is None
+                or row["user_id"] != user_id
+                or not same_totp_setup(_credential(row), pending, previous_id, now, step)
+            ):
+                return "not_found"
+            await self._auth.update_credential(
+                pending.id,
+                {"confirmed_at": now, "last_used_at": now, "public_data": {"last_step": step}},
+                work=work,
+            )
+            await connection.execute(
+                "UPDATE auth.users SET mfa_enabled = true, updated_at = $2 WHERE id = $1",
+                user_id,
+                now,
+            )
+            await self._events._append_account_event(
+                work, user_id, "credential.added", {"credential_id": str(pending.id)}
+            )
+            await self._replace_codes(work, user_id, recovery_codes)
+            await self._rotate(work, previous_id, replacement, all_sessions=True)
+            return "done"
+
+    async def disable_totp(self, previous_id: UUID, replacement: SessionRecord) -> MfaResult:
+        user_id, now = replacement.user_id, replacement.created_at
+        async with self._database.unscoped_unit_of_work() as work:
+            connection = work.connection_for(self._database, None)
+            context = await self._lock_session(connection, user_id, previous_id, now, recent=True)
+            if isinstance(context, str):
+                return context
+            account, _ = context
+            if not await self._has_factor(connection, user_id, "totp"):
+                return "not_found"
+            has_passkey = await self._has_factor(connection, user_id, "passkey")
+            policy = await self._admin.registration_policy(work=work)
+            if not has_passkey and requires_mfa(policy.mfa_required, is_admin=account.is_admin):
+                return "required"
+            deleted = await connection.fetch(
+                "DELETE FROM auth.credentials WHERE user_id = $1 AND kind = 'totp' RETURNING id, confirmed_at",
+                user_id,
+            )
+            for row in deleted:
+                if row["confirmed_at"] is not None:
+                    await self._events._append_account_event(
+                        work, user_id, "credential.removed", {"credential_id": str(row["id"])}
+                    )
+            if not has_passkey:
+                await self._replace_codes(work, user_id, ())
+            await connection.execute(
+                "UPDATE auth.users SET mfa_enabled = $2, updated_at = $3 WHERE id = $1",
+                user_id,
+                has_passkey,
+                now,
+            )
+            await self._rotate(work, previous_id, replacement, all_sessions=True)
+            return "done"
+
+    async def _replace_codes(
+        self, work: DatabaseUnitOfWork, user_id: UUID, codes: tuple[CredentialRecord, ...]
+    ) -> None:
+        removed = await self._auth.delete_credentials(user_id, "recovery_code", work=work)
+        if removed:
+            await self._events._append_account_event(work, user_id, "credential.removed")
+        for credential in codes:
+            await self._auth.add_credential(credential, work=work)
+        if codes:
+            await self._events._append_account_event(work, user_id, "credential.added")
+
+    async def regenerate_recovery_codes(
+        self,
+        user_id: UUID,
+        session_id: UUID,
+        recovery_codes: tuple[CredentialRecord, ...],
+        now: datetime,
+    ) -> MfaResult:
+        async with self._database.unscoped_unit_of_work() as work:
+            connection = work.connection_for(self._database, None)
+            context = await self._lock_session(connection, user_id, session_id, now, recent=True)
+            if isinstance(context, str):
+                return context
+            account, _ = context
+            if not account.mfa_enabled or not (
+                await self._has_factor(connection, user_id, "totp")
+                or await self._has_factor(connection, user_id, "passkey")
+            ):
+                return "mfa_required"
+            await self._replace_codes(work, user_id, recovery_codes)
+            return "done"
+
+    async def complete_mfa(
+        self, previous_id: UUID, replacement: SessionRecord, factor: SecondFactorUse
+    ) -> MfaResult:
+        user_id, now = replacement.user_id, replacement.created_at
+        async with self._database.unscoped_unit_of_work() as work:
+            connection = work.connection_for(self._database, None)
+            context = await self._lock_session(connection, user_id, previous_id, now, pending=True)
+            if isinstance(context, str):
+                return context
+            account, _ = context
+            if not account.mfa_enabled or not await self._auth._consume_factor(
+                work, user_id, factor, now
+            ):
+                return "unauthenticated"
+            await self._rotate(work, previous_id, replacement, all_sessions=False)
+            return "done"
+
+    async def _rotate(
+        self,
+        work: DatabaseUnitOfWork,
+        previous_id: UUID,
+        replacement: SessionRecord,
+        *,
+        all_sessions: bool,
+    ) -> None:
+        user_id, now = replacement.user_id, replacement.created_at
+        if all_sessions:
+            await self._accounts._revoke_live_sessions(work, user_id, now, keep=None)
+        else:
+            await self._auth.revoke_session(user_id, previous_id, now, work=work)
+            await self._events._append_account_event(
+                work, user_id, "session.revoked", {"session_id": str(previous_id)}
+            )
+        await self._auth.create_session(replacement, work=work)
+        await self._events._append_account_event(
+            work, user_id, "session.created", {"session_id": str(replacement.id)}
+        )

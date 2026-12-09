@@ -6,12 +6,18 @@ from hmac import compare_digest, digest
 from uuid import UUID
 
 from mantle.core.secrets import KeyRing
-from mantle.substrate.auth_protocol import TOTP_INTERVAL, AuthStore, SecondFactorUse
+from mantle.substrate.auth_protocol import (
+    TOTP_INTERVAL,
+    AuthStore,
+    CredentialRecord,
+    SecondFactorUse,
+)
 
 from .credential_cipher import CredentialCipher, CredentialDecryptionError
 
 _TOTP = re.compile(r"[0-9]{6}")
 _RECOVERY = re.compile(r"[A-Z2-7]{5}-?[A-Z2-7]{5}")
+MFA_METHODS = ("totp", "recovery_code")
 
 
 def totp_code(seed: bytes, step: int) -> str:
@@ -37,29 +43,40 @@ class SecondFactors:
         return None
 
     async def _verify_totp(self, user_id: UUID, code: str, now: datetime) -> SecondFactorUse | None:
-        step = int(now.timestamp()) // TOTP_INTERVAL
         for credential in await self._auth.credentials(user_id, "totp"):
-            if (
-                credential.confirmed_at is None
-                or credential.secret is None
-                or not credential.key_version
-            ):
+            if credential.confirmed_at is None:
                 continue
-            try:
-                seed = self._cipher.decrypt(
-                    credential.id, credential.secret, credential.key_version
-                )
-            except CredentialDecryptionError:
+            step = self.totp_step(credential, code, now)
+            if step is None:
                 continue
-            if len(seed) != 20:
-                continue
-            for candidate in (step + 1, step, step - 1):
-                if candidate < 0 or not compare_digest(totp_code(seed, candidate), code):
-                    continue
-                proof = SecondFactorUse(credential, candidate)
-                if proof.updates(credential, now) is not None:
-                    return proof
+            proof = SecondFactorUse(credential, step)
+            if proof.updates(credential, now) is not None:
+                return proof
         return None
+
+    def totp_step(self, credential: CredentialRecord, code: str, now: datetime) -> int | None:
+        if (
+            credential.kind != "totp"
+            or credential.secret is None
+            or not credential.key_version
+            or _TOTP.fullmatch(code) is None
+        ):
+            return None
+        try:
+            seed = self._cipher.decrypt(credential.id, credential.secret, credential.key_version)
+        except CredentialDecryptionError:
+            return None
+        if len(seed) != 20:
+            return None
+        step = int(now.timestamp()) // TOTP_INTERVAL
+        return next(
+            (
+                candidate
+                for candidate in (step + 1, step, step - 1)
+                if candidate >= 0 and compare_digest(totp_code(seed, candidate), code)
+            ),
+            None,
+        )
 
     async def _verify_recovery(self, user_id: UUID, normalized: str) -> SecondFactorUse | None:
         candidate = normalized.encode("ascii")

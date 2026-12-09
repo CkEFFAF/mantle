@@ -26,6 +26,7 @@ from mantle.substrate.protocol import UnitOfWork
 from .mail import MailDeliveryError, Mailer, MailMessage
 from .passwords import InvalidPassword, PasswordHasher
 from .recovery import email_unavailable
+from .second_factor import MFA_METHODS
 from .slider import EmailProof, SliderService, VisualProof, normalize_email_address
 
 _LOGGER = logging.getLogger(__name__)
@@ -46,7 +47,7 @@ class RegistrationInput:
 class RegistrationConfig:
     registration_mode: RegistrationMode
     mail_enabled: bool
-    mfa_methods: tuple[str, ...] = ()
+    mfa_methods: tuple[str, ...] = MFA_METHODS
     slider_required: bool = True
 
 

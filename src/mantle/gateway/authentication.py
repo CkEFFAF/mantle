@@ -1,16 +1,22 @@
 from http import HTTPStatus
 from typing import Annotated
 
-from fastapi import BackgroundTasks, Depends, Request
+from fastapi import BackgroundTasks, Depends, Request, Response
 
-from mantle.auth.sessions import CSRF_HEADER, SESSION_COOKIE, SessionService, session_digest
+from mantle.auth.sessions import (
+    CSRF_HEADER,
+    SESSION_COOKIE,
+    SessionService,
+    authentication_required,
+    session_digest,
+)
 from mantle.core import context
 from mantle.core.errors import ErrorCode, MantleError
 from mantle.core.principal import Principal
 from mantle.core.protocol import Clock
 from mantle.substrate.admin import PostgresInstanceAdmin
 from mantle.substrate.auth import PostgresLoginStore
-from mantle.substrate.auth_protocol import SESSION_TOUCH_INTERVAL, SessionIdentity
+from mantle.substrate.auth_protocol import SESSION_TOUCH_INTERVAL, SessionIdentity, SessionRecord
 from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
 
@@ -54,6 +60,29 @@ async def cookie_session(
 
 
 CookieSession = Annotated[tuple[SessionService, SessionIdentity] | None, Depends(cookie_session)]
+
+
+async def authenticated_browser(identity: CookieSession) -> SessionIdentity:
+    if identity is None:
+        raise authentication_required()
+    return identity[1]
+
+
+AuthenticatedBrowser = Annotated[SessionIdentity, Depends(authenticated_browser)]
+
+
+def set_session_cookie(response: Response, token: str, session: SessionRecord) -> None:
+    duration = session.absolute_expires_at - session.created_at
+    response.set_cookie(
+        SESSION_COOKIE,
+        token,
+        max_age=int(duration.total_seconds()),
+        path="/",
+        secure=True,
+        httponly=True,
+        samesite="lax",
+    )
+    response.headers["Cache-Control"] = "no-store"
 
 
 async def resolve_principal(authenticated: CookieSession) -> Principal | None:

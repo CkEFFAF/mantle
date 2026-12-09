@@ -83,7 +83,7 @@ M1 全部交付：注册（三种模式、首位管理员、邀请码、邮件�
 | `POST /v1/auth/register`（幂等） | `username`、`email`、`password`、`invite_code?`、`slider: {challenge_id, x, trace}` 或 `{challenge_id, code, proof}` | 201 `{user_id, status}` | `validation_failed`（字段级）、`slider_required`、`slider_failed`、`forbidden`（注册关闭或邀请码无效）、`already_exists`（409，用户名或邮箱已用，`details.field`） |
 | `POST /v1/auth/verify-email` | `token` | 204，确认注册或新邮箱 | `not_found`（无效或过期，统一）、`already_exists`（新邮箱被占用） |
 | `POST /v1/auth/login` | `login`、`password`、`slider?` | 200 `{mfa_required, csrf_token}` + Cookie | `unauthenticated`（统一）、`forbidden`（正确口令且账户未激活）、`slider_required`、`slider_failed`、`locked`、`rate_limited` |
-| `POST /v1/auth/mfa` | `code` 或 `recovery_code` | 200 `{csrf_token}` + 新 Cookie | `unauthenticated`、`rate_limited` |
+| `POST /v1/auth/mfa` | `code` 或 `recovery_code`，二选一 | 200 `{csrf_token}` + 新 Cookie | `unauthenticated`、`forbidden`、`rate_limited` |
 | `POST /v1/auth/passkey/options`、`/v1/auth/passkey/login` | WebAuthn | 同登录 | `unauthenticated` |
 | `POST /v1/auth/step-up` | `password` 或 `code` | 204 | `unauthenticated`、`rate_limited` |
 | `POST /v1/auth/logout` | — | 204，撤销当前会话并清除 Cookie。没有有效会话时也清除 Cookie | `forbidden`（有效会话缺少或提供了无效 CSRF） |
@@ -96,10 +96,10 @@ M1 全部交付：注册（三种模式、首位管理员、邀请码、邮件�
 | `GET /v1/me/sessions` | — | 当前账户的有效会话，按最近活动排序，当前标记 `current` | `unauthenticated` |
 | `DELETE /v1/me/sessions/{id}` | — | 204 | `not_found` |
 | `DELETE /v1/me/sessions` | 查询参数 `keep_current`，默认 `false` | 204 | `unauthenticated`、`forbidden` |
-| `POST /v1/me/totp` ↑ | — | `{secret, otpauth_uri}` | |
-| `POST /v1/me/totp/confirm` ↑ | `code` | `{recovery_codes: [10]}` | `validation_failed` |
-| `DELETE /v1/me/totp` ↑ | — | 204 | |
-| `POST /v1/me/recovery-codes` ↑ | — | `{recovery_codes}` | |
+| `POST /v1/me/totp` ↑ | — | `{secret, otpauth_uri}` | `already_exists` |
+| `POST /v1/me/totp/confirm` ↑ | `code` | `{recovery_codes: [10], csrf_token}` + 新 Cookie | `not_found`、`validation_failed`、`rate_limited` |
+| `DELETE /v1/me/totp` ↑ | — | 204 + 新 Cookie 和 `X-CSRF-Token` | `not_found`、`forbidden` |
+| `POST /v1/me/recovery-codes` ↑ | — | `{recovery_codes}` | `mfa_required` |
 | `POST /v1/me/passkeys/options` ↑、`POST /v1/me/passkeys` ↑、`DELETE /v1/me/passkeys/{id}` ↑ | WebAuthn | | |
 | `GET /v1/tokens`、`POST /v1/tokens` ↑、`DELETE /v1/tokens/{id}` | `name`、`expires_at`、`grants[]` | 创建时返回一次 `token` | `validation_failed`、`scope_forbidden` |
 | `POST /v1/devices/enrollment-tokens` ↑ | `name?`、`labels?`、`projects?`、`ttl_minutes`（15–1440） | `{token, expires_at, commands: {linux, macos, windows}, qr_payload, link}` | |
@@ -186,6 +186,9 @@ Cookie：`__Host-mantle_session`（`HttpOnly; Secure; SameSite=Lax; Path=/`）�
 
 - TOTP：RFC 6238，SHA-1，6 位，30 秒，允许 ±1 步；种子 20 字节，以 `data_key` AES-256-GCM 加密（AAD 为凭证 UUID 的 16 字节网络序表示），密文编码为 12 字节随机 nonce、加密数据及 16 字节认证标签，`key_version` 存 kid；旧密钥只用于解密；`public_data.last_step` 拒绝重放。
 - 恢复码：10 个，每个 10 个 base32 字符（显示为 `xxxxx-xxxxx`），存 `HMAC-SHA256(token_hmac_key, 规范化值)`，使用原子单次。
+- TOTP 待确认记录使用现有凭证表，保存在 `public_data.setup_session_id` 的会话内有效 10 分钟。同一账户的新申请替换未确认记录。确认时记录已使用的 TOTP 时间步，生成一组恢复码。恢复码只在首次生成或重新生成时返回，重新生成使此前的恢复码失效。
+- 完成登录的二次验证时，在同一事务消费验证码或恢复码，撤销待验证会话并发放完整会话及新 CSRF 令牌。登录及设置验证分别按账户每 5 分钟最多 5 次，按可信来源每 15 分钟最多 50 次。
+- 启用或关闭 TOTP 时撤销旧会话，向当前浏览器发放一条保持原绝对到期时间的新会话。关闭最后一种二次验证方式时清除恢复码。实例要求该账户开启二次验证时，需要保留至少一种已确认的方式。
 - 通行密钥：`webauthn` 库；RP ID 为公开地址的主机名；只允许 `ES256` 与 `EdDSA`；`sign_count` 回退视为克隆，拒绝并通知。
 
 ### 4.7 二次确认
@@ -230,6 +233,7 @@ Cookie：`__Host-mantle_session`（`HttpOnly; Secure; SameSite=Lax; Path=/`）�
 - `GET /v1/me` p95 < 50 ms；会话认证在 2 ms 内完成（不含数据库往返）。
 - 登录 p95 < 400 ms（含 Argon2），并发 50 时排队可见于指标 `mantle_auth_hash_queue`。
 - 默认口令参数下，重置确认 p95 < 400 ms，验证旧口令并保存新口令的改密请求 p95 < 800 ms。
+- 完成 TOTP 或恢复码登录的 API p95 < 100 ms。
 
 ## 7. 测试与验收
 

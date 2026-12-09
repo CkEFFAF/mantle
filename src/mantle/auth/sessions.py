@@ -3,7 +3,7 @@
 import logging
 import re
 import secrets
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from hashlib import sha256
 from hmac import compare_digest
@@ -12,8 +12,14 @@ from uuid import UUID
 from mantle.core.errors import ErrorCode, MantleError
 from mantle.core.principal import Principal, PrincipalKind
 from mantle.core.protocol import Clock
-from mantle.substrate.admin_protocol import InstanceAdmin
-from mantle.substrate.auth_protocol import LoginStore, SessionIdentity
+from mantle.substrate.admin_protocol import InstanceAdmin, requires_mfa
+from mantle.substrate.auth_protocol import (
+    SESSION_ABSOLUTE,
+    SESSION_IDLE,
+    LoginStore,
+    SessionIdentity,
+    SessionRecord,
+)
 
 from .principal import _issue_principal
 
@@ -54,6 +60,35 @@ class SessionStatus:
     csrf_token: str = field(repr=False)
 
 
+@dataclass(frozen=True, slots=True)
+class RotatedSession:
+    record: SessionRecord
+    token: str = field(repr=False)
+    csrf_token: str = field(repr=False)
+
+
+def rotate_browser_session(
+    previous: SessionRecord, session_id: UUID, now: datetime, *, step_up_at: datetime | None
+) -> RotatedSession:
+    token, hashed_token = new_secret()
+    csrf, hashed_csrf = new_secret()
+    absolute = now + SESSION_ABSOLUTE if previous.mfa_pending else previous.absolute_expires_at
+    record = replace(
+        previous,
+        id=session_id,
+        token_hash=hashed_token,
+        csrf_hash=hashed_csrf,
+        created_at=now,
+        last_seen_at=now,
+        idle_expires_at=min(now + SESSION_IDLE, absolute),
+        absolute_expires_at=absolute,
+        mfa_pending=False,
+        step_up_at=step_up_at,
+        revoked_at=None,
+    )
+    return RotatedSession(record, token, csrf)
+
+
 class SessionService:
     def __init__(self, store: LoginStore, admin: InstanceAdmin, clock: Clock) -> None:
         self._store = store
@@ -81,7 +116,7 @@ class SessionService:
             )
         if not identity.mfa_enabled:
             policy = (await self._admin.registration_policy()).mfa_required
-            requires_setup = policy == "all" or (policy == "admins" and identity.is_admin)
+            requires_setup = requires_mfa(policy, is_admin=identity.is_admin)
             setup_path = any(
                 path == route or path.startswith(route + "/") for route in _MFA_SETUP_PATHS
             )

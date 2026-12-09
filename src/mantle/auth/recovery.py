@@ -1,10 +1,6 @@
 """Password recovery and authenticated account credential changes."""
 
 import logging
-from datetime import datetime
-from hmac import digest
-from ipaddress import ip_address, ip_network
-from math import ceil
 from uuid import UUID
 
 from pydantic import SecretStr
@@ -28,6 +24,7 @@ from .passwords import InvalidPassword, PasswordHasher
 from .second_factor import SecondFactors
 from .sessions import authentication_required, new_secret, session_digest
 from .slider import EmailProof, SliderService, VisualProof, normalize_email_address
+from .throttle import AttemptLimits, client_source
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -86,34 +83,11 @@ class RecoveryService:
         self._slider = slider
         self._clock = clock
         self._ids = ids
-        self._throttle_key = keys.active
+        self._limits = AttemptLimits(
+            auth, keys, family="recovery", message="Too many recovery attempts"
+        )
         self._mailer = mailer
         self._public_url = public_url
-
-    @staticmethod
-    def _source(client_ip: str | None) -> str:
-        if client_ip is None:
-            raise MantleError(
-                ErrorCode.SERVICE_UNAVAILABLE, "Recovery origin unavailable", status_code=503
-            )
-        address = ip_address(client_ip)
-        return str(ip_network((address, 32 if address.version == 4 else 64), strict=False))
-
-    async def _limit(
-        self, scope: str, subject: bytes, now: datetime, *, minutes: int, limit: int
-    ) -> None:
-        domain = f"mantle:recovery:{scope}:v1\0".encode("ascii")
-        fingerprint = digest(self._throttle_key.get_secret_value(), domain + subject, "sha256")
-        start = now.replace(minute=now.minute - now.minute % minutes, second=0, microsecond=0)
-        count = await self._auth.hit(f"recovery:{scope}:{fingerprint.hex()}", start)
-        if count > limit:
-            delay = max(1, ceil(minutes * 60 - (now - start).total_seconds()))
-            raise MantleError(
-                ErrorCode.RATE_LIMITED,
-                "Too many recovery attempts",
-                status_code=429,
-                headers={"Retry-After": str(delay), "Cache-Control": "no-store"},
-            )
 
     async def prepare_reset(
         self,
@@ -122,14 +96,16 @@ class RecoveryService:
         binding: bytes | None,
         client_ip: str | None,
     ) -> str:
-        source = self._source(client_ip)
+        source = client_source(client_ip, message="Recovery origin unavailable")
         now = self._clock.now()
-        await self._limit("request-ip", source.encode(), now, minutes=15, limit=15)
+        await self._limits.check("request-ip", source.encode(), now, minutes=15, limit=15)
         address = normalize_email_address(email)
         if proof is None:
             raise MantleError(ErrorCode.SLIDER_REQUIRED, "A challenge is required", status_code=400)
         await self._slider.verify_proof(proof, binding, address)
-        await self._limit("request-address", address.casefold().encode(), now, minutes=60, limit=3)
+        await self._limits.check(
+            "request-address", address.casefold().encode(), now, minutes=60, limit=3
+        )
         return address
 
     async def deliver_reset(self, email: str) -> None:
@@ -154,14 +130,15 @@ class RecoveryService:
         self, token: SecretStr, password: SecretStr, code: SecretStr | None, client_ip: str | None
     ) -> None:
         now = self._clock.now()
-        await self._limit("confirm-ip", self._source(client_ip).encode(), now, minutes=15, limit=30)
+        source = client_source(client_ip, message="Recovery origin unavailable")
+        await self._limits.check("confirm-ip", source.encode(), now, minutes=15, limit=30)
         token_hash = session_digest(token.get_secret_value())
         if token_hash is None:
             raise _not_found()
         user = await self._store.reset_account(token_hash, now)
         if user is None:
             raise _not_found()
-        await self._limit("confirm-token", token_hash, now, minutes=15, limit=5)
+        await self._limits.check("confirm-token", token_hash, now, minutes=15, limit=5)
         factor = None
         if user.mfa_enabled:
             if code is not None:

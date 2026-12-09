@@ -17,7 +17,7 @@ from mantle.core.secrets import MantleSecrets
 from mantle.substrate.auth import PostgresAuthStore, PostgresLoginStore
 from mantle.substrate.events import PostgresEventLog
 
-from ..authentication import CookieSession, identity_database
+from ..authentication import CookieSession, identity_database, set_session_cookie
 from ..middleware import error_json
 from ..telemetry import Metrics
 from .slider import EmailAttempt, VisualAttempt, set_browser_cookie
@@ -132,17 +132,7 @@ async def login(
     metrics.logins.labels("success").inc()
     if new_cookie is not None:
         set_browser_cookie(response, new_cookie)
-    duration = result.session.absolute_expires_at - result.session.created_at
-    response.set_cookie(
-        SESSION_COOKIE,
-        result.session_token,
-        max_age=int(duration.total_seconds()),
-        path="/",
-        secure=True,
-        httponly=True,
-        samesite="lax",
-    )
-    response.headers["Cache-Control"] = "no-store"
+    set_session_cookie(response, result.session_token, result.session)
     if result.notice is not None:
         background.add_task(service.deliver, result.notice)
     return LoginReply(mfa_required=result.session.mfa_pending, csrf_token=result.csrf_token)
