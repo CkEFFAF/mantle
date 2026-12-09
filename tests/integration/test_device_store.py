@@ -25,7 +25,8 @@ from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.devices_fakes import InMemoryDeviceRegistry
 from mantle.substrate.devices_protocol import (
     CapabilityAd,
-    DeviceRegistry,
+    DeviceLink,
+    DeviceLinkStore,
     EnrollmentCandidate,
     EnrollmentHints,
     EnrollmentToken,
@@ -41,7 +42,7 @@ DEVICE = UUID(int=1320)
 
 @dataclass(slots=True)
 class Stores:
-    devices: DeviceRegistry
+    devices: PostgresDeviceRegistry | InMemoryDeviceRegistry
     events: EventLog
     clock: FakeClock
     candidate: Callable[[EnrollmentToken], EnrollmentCandidate]
@@ -209,3 +210,35 @@ async def test_claim_rolls_back_with_outer_transaction(stores: Stores) -> None:
             raise RuntimeError("abort fixture")
     assert await stores.devices.get(OWNER, DEVICE) is None
     assert await stores.devices.enroll(digest, now, stores.candidate) is not None
+
+
+async def test_replacement_fences_old_connection_and_revocation_is_tenant_scoped(
+    stores: Stores,
+) -> None:
+    _, digest = await stores.issue(1314)
+    now = stores.clock.now()
+    enrolled = await stores.devices.enroll(digest, now, stores.candidate)
+    assert enrolled is not None
+    current = enrolled.device.identity().registration
+    service: DeviceLinkStore = stores.devices
+    first = DeviceLink(DEVICE, UUID(int=1351), current.serial)
+    second = DeviceLink(DEVICE, UUID(int=1352), current.serial)
+    assert not await service.change_link(replace(first, serial="other"), "attach", now)
+    assert await service.change_link(first, "attach", now)
+    assert await service.change_link(second, "attach", now)
+    assert not await service.current_link(first)
+    assert not await service.change_link(first, "detach", now)
+    assert await service.change_link(second, "touch", now)
+    assert not await stores.devices.revoke(OTHER, DEVICE, now)
+    assert await stores.devices.revoke(OWNER, DEVICE, now)
+    assert not await stores.devices.revoke(OWNER, DEVICE, now)
+    assert not await service.current_link(second)
+    assert not await service.change_link(second, "attach", now)
+    device = await stores.devices.get(OWNER, DEVICE)
+    assert device is not None and device.status == "offline" and device.revoked_at == now
+    events = await stores.events.list(OWNER)
+    assert [event.type for event in events][-3:] == [
+        "device.online",
+        "device.offline",
+        "device.revoked",
+    ]

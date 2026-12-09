@@ -55,6 +55,7 @@ async def test_http_device_enrollment(
             features=frozenset({"m1"}),
             public_url=ORIGIN,
             device_endpoint=ENDPOINT,
+            device_auth="challenge",
             password_kdf=PasswordKdfSettings(time_cost=1, memory_cost_kib=8),
         )
     )

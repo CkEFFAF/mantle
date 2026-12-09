@@ -62,6 +62,7 @@ TENANT_DEVICE_QUERIES = {
     "PostgresDeviceRegistry.list_devices",
     "PostgresDeviceRegistry.list_ads",
     "PostgresDeviceRegistry.replace_ads",
+    "PostgresDeviceRegistry.revoke",
 }
 
 
@@ -94,7 +95,11 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         if not name.startswith("_")
         and inspect.iscoroutinefunction(method)
         and (cls is not PostgresTokenStore or name != "resolve_token_prefix")
-        and (cls is not PostgresDeviceRegistry or name not in {"enroll", "identity"})
+        and (
+            cls is not PostgresDeviceRegistry
+            or name
+            not in {"enroll", "identity", "change_link", "current_link", "stage_certificate"}
+        )
     }
     unregistered = {
         qualified

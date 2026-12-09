@@ -3,19 +3,22 @@
 from collections.abc import AsyncIterator, Callable, Sequence, Set
 from contextlib import asynccontextmanager
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from uuid import UUID
 
+from mantle.core.device_pki import RENEWAL_WINDOW, CertificateIdentity, CertificateRegistration
 from mantle.core.tenancy import TenantContext
 
 from .devices_protocol import (
     CapabilityAd,
     Device,
     DeviceIdentity,
+    DeviceLink,
     Enrollment,
     EnrollmentCandidate,
     EnrollmentToken,
+    LinkAction,
     device_event,
     make_device,
     require_unique_ads,
@@ -39,6 +42,8 @@ class InMemoryDeviceRegistry:
         self._tokens: dict[bytes, _Token] = {}
         self._devices: dict[UUID, Device] = {}
         self._ads: dict[UUID, list[CapabilityAd]] = {}
+        self._links: dict[UUID, UUID] = {}
+        self._pending: dict[UUID, CertificateIdentity] = {}
 
     @asynccontextmanager
     async def _work(
@@ -132,7 +137,119 @@ class InMemoryDeviceRegistry:
 
     async def identity(self, device_id: UUID) -> DeviceIdentity | None:
         device = self._devices.get(device_id)
-        return device.identity() if device and device.owner_id in self._active_users else None
+        if device is None or device.owner_id not in self._active_users:
+            return None
+        result = device.identity()
+        pending = self._pending.get(device_id)
+        if pending is None:
+            return result
+        return replace(
+            result,
+            pending=DeviceIdentity(
+                CertificateRegistration(
+                    device_id, device.owner_id, pending.public_key, pending.serial, None
+                ),
+                pending.expires_at,
+            ),
+        )
+
+    async def change_link(self, link: DeviceLink, action: LinkAction, now: datetime) -> bool:
+        async with self._work(None, None) as unit:
+            device = self._devices.get(link.device_id)
+            pending = self._pending.get(link.device_id)
+            activate = action == "attach" and pending is not None and pending.serial == link.serial
+            if (
+                device is None
+                or (device.cert_serial != link.serial and not activate)
+                or (action != "attach" and self._links.get(link.device_id) != link.connection_id)
+            ):
+                return False
+            expiry = (
+                pending.expires_at if activate and pending is not None else device.cert_expires_at
+            )
+            if action != "detach" and (
+                device.revoked_at is not None
+                or expiry <= now
+                or device.owner_id not in self._active_users
+            ):
+                return False
+            if action == "detach":
+                self._events._append(
+                    unit, device_event(device.owner_id, "device.offline", device.id)
+                )
+                del self._links[link.device_id]
+                self._devices[device.id] = replace(device, status="offline")
+                return True
+            if device.status == "offline":
+                self._events._append(
+                    unit, device_event(device.owner_id, "device.online", device.id)
+                )
+            self._links[link.device_id] = link.connection_id
+            if activate and pending is not None:
+                device = replace(
+                    device,
+                    public_key=pending.public_key,
+                    cert_serial=pending.serial,
+                    cert_expires_at=pending.expires_at,
+                )
+                del self._pending[link.device_id]
+            self._devices[device.id] = replace(device, status="online", last_seen_at=now)
+            return True
+
+    async def current_link(self, link: DeviceLink) -> bool:
+        return self._links.get(link.device_id) == link.connection_id
+
+    async def stage_certificate(
+        self, link: DeviceLink, certificate: CertificateIdentity, now: datetime
+    ) -> bool:
+        device = self._devices.get(link.device_id)
+        if (
+            device is None
+            or certificate.device_id != device.id
+            or device.cert_serial != link.serial
+            or not await self.current_link(link)
+            or device.revoked_at is not None
+            or device.owner_id not in self._active_users
+            or not device.cert_expires_at - RENEWAL_WINDOW <= now < device.cert_expires_at
+            or certificate.expires_at <= device.cert_expires_at
+        ):
+            return False
+        if certificate.serial == device.cert_serial:
+            return False
+        self._pending[device.id] = certificate
+        return True
+
+    async def revoke(
+        self,
+        ctx: TenantContext | None,
+        device_id: UUID,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> bool:
+        tenant = require_tenant(ctx)
+        async with self._work(tenant, work) as unit:
+            device = self._devices.get(device_id)
+            if device is None or device.owner_id != tenant.user_id or device.revoked_at is not None:
+                return False
+            if device.status == "online":
+                self._events._append(
+                    unit, device_event(tenant.user_id, "device.offline", device_id)
+                )
+            self._events._append(unit, device_event(tenant.user_id, "device.revoked", device_id))
+            old_link = self._links.pop(device_id, None)
+            pending = self._pending.pop(device_id, None)
+            self._devices[device_id] = replace(device, revoked_at=now, status="offline")
+
+            def undo() -> None:
+                if old_link is not None:
+                    self._links[device_id] = old_link
+                if pending is not None:
+                    self._pending[device_id] = pending
+                self._devices[device_id] = device
+
+            unit.undo.append(undo)
+            return True
 
     async def list_ads(self, ctx: TenantContext | None, device_id: UUID) -> list[CapabilityAd]:
         if await self.get(ctx, device_id) is None:

@@ -1,30 +1,35 @@
 """PostgreSQL device registry accessed through tenant transactions."""
 
-from collections.abc import Callable, Sequence
+import asyncio
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 import asyncpg
 
-from mantle.core.device_pki import CertificateRegistration
+from mantle.core.device_pki import CertificateIdentity, CertificateRegistration
 from mantle.core.tenancy import TenantContext
 
-from .database import Connection, Database
+from .database import Connection, Database, _verify_app_role, asyncpg_dsn
 from .devices_protocol import (
     CapabilityAd,
     Device,
     DeviceIdentity,
+    DeviceLink,
     Enrollment,
     EnrollmentCandidate,
     EnrollmentHints,
     EnrollmentToken,
+    LinkAction,
     device_event,
     make_device,
     require_unique_ads,
     verify_token_draft,
 )
 from .events import PostgresEventLog
-from .protocol import InvalidUnitOfWork, UnitOfWork, require_tenant, validate_scope_limit
+from .protocol import UnitOfWork, require_tenant, validate_scope_limit
 from .registry import tenant_query
 
 _FIELDS = """
@@ -37,6 +42,7 @@ _LIST = f"""
     SELECT {_FIELDS} FROM public.devices WHERE ($1::uuid IS NULL OR id < $1)
     ORDER BY id DESC LIMIT $2
 """
+_LINKS = "mantle_device_links"
 
 
 def _device(row: asyncpg.Record) -> Device:
@@ -122,26 +128,16 @@ class PostgresDeviceRegistry:
             token = _token(row)
             candidate = build(token)
             device = make_device(token, candidate, now)
-            # The atomic claim supplies the owner for these writes only.
-            bound = await conn.fetchval(
-                """
-                SELECT pg_catalog.set_config('mantle.user_id', $1, true)
-                WHERE NULLIF(pg_catalog.current_setting('mantle.user_id', true), '') IS NULL
-                """,
-                str(token.owner_id),
-            )
-            if bound is None:
-                raise InvalidUnitOfWork("Enrollment requires an unscoped transaction")
-            await self._insert(conn, device)
-            await conn.execute(
-                "UPDATE public.device_enrollment_tokens SET device_id = $1 WHERE id = $2",
-                device.id,
-                token.id,
-            )
-            await self._events._insert(
-                conn, device_event(token.owner_id, "device.enrolled", device.id)
-            )
-            await conn.fetchval("SELECT pg_catalog.set_config('mantle.user_id', '', true)")
+            async with self._database.claimed_user(conn, token.owner_id):
+                await self._insert(conn, device)
+                await conn.execute(
+                    "UPDATE public.device_enrollment_tokens SET device_id = $1 WHERE id = $2",
+                    device.id,
+                    token.id,
+                )
+                await self._events._insert(
+                    conn, device_event(token.owner_id, "device.enrolled", device.id)
+                )
             return Enrollment(device, candidate.certificate.pem)
 
     @staticmethod
@@ -187,15 +183,127 @@ class PostgresDeviceRegistry:
 
     async def identity(self, device_id: UUID) -> DeviceIdentity | None:
         async with self._database.unscoped_transaction() as conn:
-            row = await conn.fetchrow("SELECT * FROM public.mantle_device_identity($1)", device_id)
+            row = await conn.fetchrow(
+                """
+                SELECT active.*, pending.public_key AS next_key, pending.cert_serial AS next_serial,
+                       pending.cert_expires_at AS next_expiry
+                FROM public.mantle_device_identity($1) AS active
+                LEFT JOIN public.mantle_pending_device_identity($1) AS pending ON TRUE
+                """,
+                device_id,
+            )
         if row is None:
             return None
+        pending = None
+        if row["next_serial"] is not None:
+            pending = DeviceIdentity(
+                CertificateRegistration(
+                    row["id"], row["owner_id"], row["next_key"], row["next_serial"], None
+                ),
+                row["next_expiry"],
+            )
         return DeviceIdentity(
             CertificateRegistration(
                 row["id"], row["owner_id"], row["public_key"], row["cert_serial"], row["revoked_at"]
             ),
             row["cert_expires_at"],
+            pending,
         )
+
+    async def change_link(self, link: DeviceLink, action: LinkAction, now: datetime) -> bool:
+        async with self._database.unscoped_transaction() as conn:
+            result = await conn.fetchrow(
+                "SELECT * FROM public.mantle_device_link($1, $2, $3, $4, $5)",
+                link.device_id,
+                link.serial,
+                link.connection_id,
+                action,
+                now,
+            )
+            if result is None:
+                return False
+            if result["changed"]:
+                owner = result["owner_id"]
+                kind: Literal["device.online", "device.offline"] = (
+                    "device.online" if result["status"] == "online" else "device.offline"
+                )
+                async with self._database.claimed_user(conn, owner):
+                    await self._events._insert(conn, device_event(owner, kind, link.device_id))
+            if action == "attach":
+                await conn.execute(
+                    "SELECT pg_catalog.pg_notify($1, $2)", _LINKS, str(link.device_id)
+                )
+            return True
+
+    async def current_link(self, link: DeviceLink) -> bool:
+        async with self._database.unscoped_transaction() as conn:
+            return bool(
+                await conn.fetchval(
+                    "SELECT public.mantle_current_device_link($1, $2)",
+                    link.device_id,
+                    link.connection_id,
+                )
+            )
+
+    async def stage_certificate(
+        self, link: DeviceLink, certificate: CertificateIdentity, now: datetime
+    ) -> bool:
+        if certificate.device_id != link.device_id:
+            return False
+        async with self._database.unscoped_transaction() as conn:
+            return bool(
+                await conn.fetchval(
+                    "SELECT public.mantle_stage_device_certificate($1, $2, $3, $4, $5, $6, $7)",
+                    link.device_id,
+                    link.serial,
+                    link.connection_id,
+                    certificate.serial,
+                    certificate.public_key,
+                    certificate.expires_at,
+                    now,
+                )
+            )
+
+    @tenant_query
+    async def revoke(
+        self,
+        ctx: TenantContext | None,
+        device_id: UUID,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> bool:
+        tenant = require_tenant(ctx)
+        async with self._database.unit_of_work(tenant, work) as unit:
+            conn = unit.connection_for(self._database, tenant)
+            revoked = await conn.fetchval(
+                """
+                WITH prior AS (
+                    SELECT id, status FROM public.devices
+                    WHERE id = $1 AND owner_id = $2 AND owner_kind = 'user' AND revoked_at IS NULL
+                    FOR UPDATE
+                )
+                UPDATE public.devices AS d
+                SET revoked_at = $3, status = 'offline', connection_id = NULL,
+                    next_public_key = NULL, next_cert_serial = NULL, next_cert_expires_at = NULL
+                FROM prior WHERE d.id = prior.id
+                RETURNING prior.status
+                """,
+                device_id,
+                tenant.user_id,
+                now,
+            )
+            if revoked is None:
+                return False
+            if revoked == "online":
+                await self._events.append(
+                    tenant, device_event(tenant.user_id, "device.offline", device_id), uow=unit
+                )
+            await self._events.append(
+                tenant, device_event(tenant.user_id, "device.revoked", device_id), uow=unit
+            )
+            await conn.execute("SELECT pg_catalog.pg_notify($1, $2)", _LINKS, str(device_id))
+            return True
 
     @tenant_query
     async def list_ads(self, ctx: TenantContext | None, device_id: UUID) -> list[CapabilityAd]:
@@ -249,3 +357,32 @@ class PostgresDeviceRegistry:
                 ],
             )
             return True
+
+
+@asynccontextmanager
+async def device_link_notifications(dsn: str) -> AsyncIterator[asyncio.Queue[UUID | None]]:
+    """Listen on a separate application-role connection so requests keep the pool capacity."""
+    connection = await asyncpg.connect(asyncpg_dsn(dsn), timeout=5, command_timeout=5)
+    notices: asyncio.Queue[UUID | None] = asyncio.Queue(maxsize=1024)
+
+    def put(notice: UUID | None) -> None:
+        if notices.full():
+            notices.get_nowait()
+        notices.put_nowait(notice)
+
+    def receive(_conn: object, _pid: int, _channel: str, payload: object) -> None:
+        if not isinstance(payload, str):
+            return
+        try:
+            device_id = UUID(payload)
+        except ValueError:
+            return
+        put(device_id)
+
+    try:
+        await _verify_app_role(connection)
+        connection.add_termination_listener(lambda _conn: put(None))
+        await connection.add_listener(_LINKS, receive)
+        yield notices
+    finally:
+        await connection.close(timeout=2)

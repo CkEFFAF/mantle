@@ -62,7 +62,9 @@ class ConnectionHub(Protocol):                 # mantle.fabric.hub
     async def disconnect(self, device_id, code: int) -> None
 ```
 
-设备连接服务运行在 `mantle-server` 进程内，监听 `MANTLE_DEVICE_PORT`（默认 8443），uvicorn 的独立 `Server` 实例，`ssl_cert_reqs=CERT_REQUIRED`，CA 为设备 CA。签名挑战模式（`MANTLE_DEVICE_AUTH=challenge`）在普通 HTTPS 端口 `/device/v4` 上运行，设备在 `hello` 后完成 `challenge/proof`。
+设备连接服务运行在 `mantle-server` 进程内，监听 `MANTLE_DEVICE_HOST` 和 `MANTLE_DEVICE_PORT`（默认 8443）。独立的 TLS WebSocket 监听器直接读取经 TLS 校验的客户端证书，使用 `CERT_REQUIRED` 和实例的设备 CA。服务端证书和私钥由 `MANTLE_DEVICE_TLS_CERT` 与 `MANTLE_DEVICE_TLS_KEY` 配置。签名挑战模式（`MANTLE_DEVICE_AUTH=challenge`）在普通 HTTPS 端口 `/device/v4` 上运行，设备在 `hello` 后完成 `challenge/proof`。
+
+签名输入依次为 32 字节 nonce、16 字节设备 UUID、8 字节大端序 UTC Unix 毫秒时间戳。`proof.re` 指向本次挑战。连接使用 25 秒心跳，三个间隔无消息则关闭。同一设备 60 秒内最多建立 8 次连接。
 
 ### 3.3 HTTP
 
@@ -87,6 +89,8 @@ class ConnectionHub(Protocol):                 # mantle.fabric.hub
 - 库存：完整上报时整体替换；差量上报按类别替换；哈希相同则只更新时间戳；变化写 `device.inventory_changed`。
 - 能力推导（M1 规则）：有 NVIDIA/AMD GPU → `compute.job{gpu, vram_gb, cuda|rocm}`；有 Docker/Podman → 属性 `containers`；有 Slurm → `scheduler.slurm`；总是 → `files.read`、`shell.exec`（策略默认 `ask`）；有桌面会话 → `desktop.view`；检测到适配器目录中的代理 → `agent.acp|agent.cli`（M6 起启用）。设备本地策略只能收紧。
 - 撤销与授权变更立即推送到连接服务（进程内回调，多进程时经 `NOTIFY`）。
+- 连接记录保存当前连接 ID；替换后，旧连接无法再更新在线状态或续期。跨进程通知由接收进程复查登记和连接状态后处理。
+- 续期证书先登记为待启用，设备持新证书或新密钥重新完成认证后，服务器原子替换原凭证和连接。续期响应中断时，原证书在有效期内仍可重连并重试。
 - 永不在服务器进程执行设备任务。
 
 ## 5. 权限与安全

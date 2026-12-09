@@ -7,7 +7,7 @@ from typing import Literal, Protocol
 from uuid import UUID
 
 from mantle.core import context
-from mantle.core.device_pki import CertificateRegistration, IssuedCertificate
+from mantle.core.device_pki import CertificateIdentity, CertificateRegistration, IssuedCertificate
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
@@ -16,6 +16,7 @@ from .protocol import Owner, UnitOfWork
 
 type DeviceStatus = Literal["offline", "online"]
 type CapabilityHealth = Literal["ok", "degraded", "unavailable"]
+type LinkAction = Literal["attach", "touch", "detach"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +48,14 @@ class EnrollmentCandidate:
 class DeviceIdentity:
     registration: CertificateRegistration
     expires_at: datetime
+    pending: "DeviceIdentity | None" = None
+
+
+@dataclass(frozen=True, slots=True)
+class DeviceLink:
+    device_id: UUID
+    connection_id: UUID
+    serial: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,12 +143,20 @@ def make_device(token: EnrollmentToken, candidate: EnrollmentCandidate, now: dat
 
 def device_event(
     owner_id: UUID,
-    kind: Literal["device.enrollment_token.created", "device.enrolled", "device.revoked"],
+    kind: Literal[
+        "device.enrollment_token.created",
+        "device.enrolled",
+        "device.revoked",
+        "device.online",
+        "device.offline",
+    ],
     identifier: UUID,
 ) -> EventDraft:
     request_id = context.request_id.get()
-    if kind == "device.enrolled":
+    if kind in ("device.enrolled", "device.online"):
         actor = EventActor("device", identifier, "device")
+    elif kind == "device.offline":
+        actor = EventActor("system", None, "internal")
     else:
         actor = EventActor("user", owner_id, "session")
     field = "token_id" if kind == "device.enrollment_token.created" else "device_id"
@@ -180,8 +197,29 @@ class DeviceRegistry(Protocol):
 
     async def identity(self, device_id: UUID) -> DeviceIdentity | None: ...
 
+    async def revoke(
+        self,
+        ctx: TenantContext | None,
+        device_id: UUID,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> bool: ...
+
     async def list_ads(self, ctx: TenantContext | None, device_id: UUID) -> list[CapabilityAd]: ...
 
     async def replace_ads(
         self, ctx: TenantContext | None, device_id: UUID, ads: Sequence[CapabilityAd]
+    ) -> bool: ...
+
+
+class DeviceLinkStore(Protocol):
+    async def identity(self, device_id: UUID) -> DeviceIdentity | None: ...
+
+    async def change_link(self, link: DeviceLink, action: LinkAction, now: datetime) -> bool: ...
+
+    async def current_link(self, link: DeviceLink) -> bool: ...
+
+    async def stage_certificate(
+        self, link: DeviceLink, certificate: CertificateIdentity, now: datetime
     ) -> bool: ...

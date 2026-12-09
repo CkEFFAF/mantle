@@ -35,6 +35,7 @@ from ._frames import (
     WelcomeFrame,
     WelcomePayload,
 )
+from ._proof import proof_message
 
 __all__ = [
     "MAX_FRAME_BYTES",
@@ -76,4 +77,5 @@ __all__ = [
     "decode_frame",
     "encode_frame",
     "negotiate_version",
+    "proof_message",
 ]

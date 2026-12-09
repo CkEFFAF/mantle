@@ -3,6 +3,7 @@
 import json
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
+from uuid import UUID
 
 import asyncpg
 from asyncpg.pool import PoolConnectionProxy
@@ -210,6 +211,24 @@ class Database:
                 yield unit
             finally:
                 unit._release()
+
+    @asynccontextmanager
+    async def claimed_user(self, connection: Connection, owner_id: UUID) -> AsyncIterator[None]:
+        """Confine writes for a verified pre-authentication claim to one savepoint."""
+        if not connection.is_in_transaction():
+            raise InvalidUnitOfWork("A verified claim requires a transaction")
+        async with connection.transaction():
+            bound = await connection.fetchval(
+                """
+                SELECT pg_catalog.set_config('mantle.user_id', $1, true)
+                WHERE NULLIF(pg_catalog.current_setting('mantle.user_id', true), '') IS NULL
+                """,
+                str(owner_id),
+            )
+            if bound is None:
+                raise InvalidUnitOfWork("A verified claim requires an unscoped transaction")
+            yield
+            await connection.fetchval("SELECT pg_catalog.set_config('mantle.user_id', '', true)")
 
 
 class TenantRepository:

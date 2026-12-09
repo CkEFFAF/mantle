@@ -22,6 +22,7 @@ from mantle.core.protocol import Clock, IdSource
 from mantle.core.secrets import load_secrets
 from mantle.core.settings import Settings
 
+from .device_links import install_challenge, run_device_links
 from .middleware import RequestContextMiddleware, error_json
 from .protocol import Readiness
 from .readiness import DatabaseProvider, DependencyReadiness
@@ -108,7 +109,8 @@ def create_app(
             app.state.device_authority = load_device_ca(config.secrets_dir, device_clock)
         await databases.get()
         try:
-            yield
+            async with run_device_links(app, config):
+                yield
         finally:
             await databases.close()
 
@@ -204,6 +206,8 @@ def create_app(
         tokens.install(app)
         admin.install(app)
         devices.install(app, config, clock, next_id)
+        if config.device_endpoint is not None and config.device_auth == "challenge":
+            install_challenge(app)
     return app
 
 
@@ -226,4 +230,6 @@ def main() -> None:
             log_config=None,
             proxy_headers=False,
             access_log=False,
+            ws="websockets-sansio",
+            ws_max_size=1_048_576,
         )

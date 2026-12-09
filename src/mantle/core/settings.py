@@ -46,6 +46,12 @@ class Settings(BaseSettings):
     port: int = 8000
     public_url: str | None = None
     device_endpoint: str | None = None
+    device_auth: Literal["mtls", "challenge"] = "mtls"
+    device_host: str = "127.0.0.1"
+    device_port: int = Field(default=8443, ge=1, le=65535)
+    device_tls_cert: Path | None = None
+    device_tls_key: Path | None = None
+    device_heartbeat_s: int = Field(default=25, ge=1, le=3600)
     trusted_proxies: TrustedProxies = ()
     features: Annotated[frozenset[str], NoDecode] = frozenset()
     database_pool_min_size: int = Field(default=1, ge=0, le=100)
@@ -137,6 +143,12 @@ class Settings(BaseSettings):
     def require_device_origin(self) -> "Settings":
         if self.device_endpoint is not None and self.public_url is None:
             raise ValueError("Device enrollment requires MANTLE_PUBLIC_URL")
+        if (
+            self.device_endpoint is not None
+            and self.device_auth == "mtls"
+            and (self.device_tls_cert is None or self.device_tls_key is None)
+        ):
+            raise ValueError("Device mTLS needs MANTLE_DEVICE_TLS_CERT and MANTLE_DEVICE_TLS_KEY")
         return self
 
     @model_validator(mode="after")

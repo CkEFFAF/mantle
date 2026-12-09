@@ -135,6 +135,8 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "token.revoked": _TokenPayload,
         "device.enrollment_token.created": _EnrollmentPayload,
         "device.enrolled": _DevicePayload,
+        "device.online": _DevicePayload,
+        "device.offline": _DevicePayload,
         "device.revoked": _DevicePayload,
         "invitation.created": _InvitationPayload,
         "invitation.redeemed": _InvitationPayload,

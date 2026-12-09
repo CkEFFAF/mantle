@@ -226,7 +226,7 @@ A-15 增加 `instance.settings_changed`、`registration.invite_issued`、`regist
 
 - 登记令牌：32 字节随机数，存 SHA-256，默认 15 分钟（最长 24 小时），单次。
 - 登记请求附 CSR（Ed25519）；服务端用设备 CA 签发 90 天证书，主题 `CN=<device_id>`，扩展中带 `owner_id`（自定义 OID）；吊销以 `devices.revoked_at` 为准。
-- 证书进入剩余三分之一寿命的窗口后，服务端发送 `renew`，设备以 `renew_csr` 提交新 CSR，服务端签发并更新 `cert_serial`。
+- 证书进入剩余三分之一寿命的窗口后，服务端发送 `renew`，设备以 `renew_csr` 提交新 CSR。服务端签发待启用证书，在设备持新证书或新公钥重新认证后更新 `cert_serial`。
 - 撤销：更新 `revoked_at`，通知连接服务立即以 4401 关闭现有连接，后续握手拒绝。
 - 实例在受保护的密钥目录运行 `mantle-admin init-device-ca`，原子生成 `device_ca.pem`，其中包含 Ed25519 根私钥和十年有效的自签名证书。重复执行会校验并保留原 CA。设备只收到公开的 CA 证书。
 - 登记要求 CSR 的签名有效且公钥与请求中的 Ed25519 公钥相同。服务器独立构造主题和扩展，并签发仅用于客户端认证的证书。`2.25.78630494940925308396220186841081203411` 扩展值为 `owner_id` 的 16 个 UUID 字节；序列号以小写十六进制存储。
