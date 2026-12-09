@@ -1,11 +1,14 @@
 import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
 import { authEn, authZh } from './auth'
+import { securityEn, securityZh, workspaceEn, workspaceZh } from './workspace'
 
 const en = {
   loading: 'Connecting to Mantle…',
   ready: 'Mantle is online',
   auth: authEn,
+  security: securityEn,
+  workspace: workspaceEn,
   retry: 'Retry',
   errors: {
     generic: 'The request could not be completed.',
@@ -18,12 +21,19 @@ const en = {
     slider_required: 'Complete the verification puzzle.',
     slider_failed: 'The verification puzzle did not pass. Try a new one.',
     locked: 'Sign-in is temporarily locked.',
+    forbidden: 'Your account or this instance’s policy disallows this action.',
+    mfa_required: 'Complete two-factor authentication to continue.',
+    already_exists: 'This item already exists.',
+    state_conflict: 'The item changed. Refresh and try again.',
+    version_conflict: 'The item changed. Refresh and try again.',
   },
 }
 const zh = {
   loading: '正在连接 Mantle…',
   ready: 'Mantle 已上线',
   auth: authZh,
+  security: securityZh,
+  workspace: workspaceZh,
   retry: '重试',
   errors: {
     generic: '操作未完成，请重试。',
@@ -36,6 +46,11 @@ const zh = {
     slider_required: '请完成拼图验证。',
     slider_failed: '拼图验证失败，请更换拼图后重试。',
     locked: '登录暂时锁定。',
+    forbidden: '当前账户或实例策略不允许此操作。',
+    mfa_required: '请先完成二次验证。',
+    already_exists: '该项目已存在。',
+    state_conflict: '该项目已发生变化，请刷新后重试。',
+    version_conflict: '该项目已发生变化，请刷新后重试。',
   },
 }
 

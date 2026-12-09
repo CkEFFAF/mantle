@@ -38,6 +38,7 @@ _LIMITED_SESSION_ROUTES = frozenset(
 _MFA_SETUP_ROUTES = frozenset(
     {
         ("GET", "/v1/me"),
+        ("GET", "/v1/me/mfa"),
         ("POST", "/v1/auth/step-up"),
         ("POST", "/v1/me/totp"),
         ("POST", "/v1/me/totp/confirm"),

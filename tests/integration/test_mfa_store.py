@@ -412,6 +412,12 @@ async def test_enforced_mfa_can_bootstrap_through_actual_step_up_and_expires(
         initial = await client.post("/v1/auth/login", json=body)
         assert initial.status_code == 200
         assert (await client.get("/v1/me")).status_code == 200
+        assert (await fresh_browser.get("/v1/me/mfa")).status_code == 401
+        assert (await client.get("/v1/me/mfa")).json() == {
+            "setup_required": True,
+            "totp_enabled": False,
+            "passkeys": [],
+        }
         assert (await client.get("/v1/me/sessions")).json()["error"]["code"] == "mfa_required"
         assert (
             await client.post("/v1/auth/step-up", json={"password": password})
@@ -460,6 +466,11 @@ async def test_enforced_mfa_can_bootstrap_through_actual_step_up_and_expires(
         assert verified.status_code == 200
         recovery = verified.json()["recovery_codes"][0]
         headers = {CSRF_HEADER: verified.json()["csrf_token"]}
+        assert (await client.get("/v1/me/mfa")).json() == {
+            "setup_required": False,
+            "totp_enabled": True,
+            "passkeys": [],
+        }
         assert (await client.get("/v1/me/sessions")).status_code == 200
         assert (await client.delete("/v1/me/totp", headers=headers)).status_code == 403
 

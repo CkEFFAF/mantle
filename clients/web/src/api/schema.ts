@@ -723,6 +723,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/me/mfa": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Mfa Methods */
+        get: operations["mfa_methods_v1_me_mfa_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/me/passkeys": {
         parameters: {
             query?: never;
@@ -1628,6 +1645,15 @@ export interface components {
             /** Username */
             username: string;
         };
+        /** MfaMethodsReply */
+        MfaMethodsReply: {
+            /** Passkeys */
+            passkeys: components["schemas"]["PasskeySummary"][];
+            /** Setup Required */
+            setup_required: boolean;
+            /** Totp Enabled */
+            totp_enabled: boolean;
+        };
         /** @enum {string} */
         MfaRequirement: "none" | "admins" | "all";
         /** PasskeyLoginRequest */
@@ -1647,6 +1673,23 @@ export interface components {
              */
             challenge_id: string;
             public_key: components["schemas"]["JsonObject-Output"];
+        };
+        /** PasskeySummary */
+        PasskeySummary: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Label */
+            label: string | null;
+            /** Last Used At */
+            last_used_at: string | null;
         };
         /** PointerSample */
         PointerSample: {
@@ -5144,6 +5187,44 @@ export interface operations {
                 };
             };
             /** @description Recovery dependency unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    mfa_methods_v1_me_mfa_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MfaMethodsReply"];
+                };
+            };
+            /** @description Authentication or recent confirmation required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Authentication storage unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;

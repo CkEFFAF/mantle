@@ -1867,6 +1867,32 @@
         "title": "ManagedUser",
         "type": "object"
       },
+      "MfaMethodsReply": {
+        "properties": {
+          "passkeys": {
+            "items": {
+              "$ref": "#/components/schemas/PasskeySummary"
+            },
+            "title": "Passkeys",
+            "type": "array"
+          },
+          "setup_required": {
+            "title": "Setup Required",
+            "type": "boolean"
+          },
+          "totp_enabled": {
+            "title": "Totp Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "setup_required",
+          "totp_enabled",
+          "passkeys"
+        ],
+        "title": "MfaMethodsReply",
+        "type": "object"
+      },
       "MfaRequirement": {
         "enum": [
           "none",
@@ -1910,6 +1936,51 @@
           "public_key"
         ],
         "title": "PasskeyOptions",
+        "type": "object"
+      },
+      "PasskeySummary": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "created_at",
+          "last_used_at"
+        ],
+        "title": "PasskeySummary",
         "type": "object"
       },
       "PointerSample": {
@@ -6766,6 +6837,47 @@
         ],
         "x-mantle-idempotent": false,
         "x-mantle-step-up": true
+      }
+    },
+    "/v1/me/mfa": {
+      "get": {
+        "operationId": "mfa_methods_v1_me_mfa_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MfaMethodsReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication or recent confirmation required"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication storage unavailable"
+          }
+        },
+        "summary": "Mfa Methods",
+        "tags": [
+          "auth"
+        ]
       }
     },
     "/v1/me/passkeys": {

@@ -1,0 +1,79 @@
+.page, .section, .form {
+  display: grid;
+  gap: var(--space-4);
+  min-inline-size: 0;
+}
+.page { gap: var(--space-5); }
+.page h1, .section h2, .page p, .section p { margin: 0; }
+.page h1 { font-size: clamp(25px, 3.4vw, 35px); line-height: 1.2; }
+.section {
+  padding: var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+.section h2 { font-size: 18px; }
+.columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  align-items: start;
+  gap: var(--space-4);
+}
+.row, .actions, .heading { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.row, .heading { justify-content: space-between; }
+.row > *, .heading > * { min-inline-size: 0; }
+.list, .codes {
+  display: grid;
+  gap: var(--space-3);
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.list > li + li { border-block-start: 1px solid var(--border); padding-block-start: var(--space-3); }
+.meta { color: var(--muted); overflow-wrap: anywhere; }
+.field, .form label { display: grid; gap: var(--space-1); min-inline-size: 0; }
+.form .checkbox { display: flex; align-items: center; gap: var(--space-2); }
+.form fieldset { min-inline-size: 0; border: 1px solid var(--border); border-radius: var(--radius-control); }
+.field input, .field select, .field textarea, .form select, .form textarea {
+  padding: var(--space-2) var(--space-3);
+  min-block-size: 40px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  color: var(--ink);
+  background: var(--canvas);
+}
+.form textarea { inline-size: 100%; font: inherit; }
+.primary, .button, .danger {
+  min-block-size: 40px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  color: var(--ink);
+  background: var(--subtle);
+}
+.primary { background: var(--primary); color: white; border-color: transparent; }
+.danger { color: var(--danger); }
+.primary:disabled, .button:disabled, .danger:disabled { opacity: 0.56; cursor: default; }
+.status { color: var(--success); }
+.error { color: var(--danger); }
+.secret {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--canvas);
+  overflow-wrap: anywhere;
+}
+.codes { grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr)); }
+.overlay { position: fixed; inset: 0; background: rgb(7 15 36 / 52%); z-index: 20; }
+.dialog {
+  position: fixed;
+  z-index: 21;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  inline-size: min(440px, calc(100% - 32px));
+  max-block-size: calc(100dvh - 32px);
+  overflow: auto;
+  box-shadow: 0 16px 48px rgb(7 15 36 / 24%);
+}

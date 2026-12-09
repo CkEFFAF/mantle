@@ -6,11 +6,13 @@ from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 from mantle.auth.credential_cipher import CredentialCipher
-from mantle.auth.mfa import MfaService
+from mantle.auth.mfa import MfaService, PasskeySummary
 from mantle.auth.sessions import CSRF_HEADER
 from mantle.core.errors import ErrorEnvelope
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.secrets import MantleSecrets
+from mantle.substrate.admin import PostgresInstanceAdmin
+from mantle.substrate.admin_protocol import requires_mfa
 from mantle.substrate.auth import PostgresAuthStore, PostgresMfaStore
 from mantle.substrate.events import PostgresEventLog
 
@@ -78,6 +80,12 @@ class TotpConfirmationReply(RecoveryCodesReply):
     csrf_token: str
 
 
+class MfaMethodsReply(BaseModel):
+    setup_required: bool
+    totp_enabled: bool
+    passkeys: tuple[PasskeySummary, ...]
+
+
 async def mfa_service(request: Request) -> MfaService:
     database = await identity_database(request)
     state = request.app.state
@@ -96,6 +104,20 @@ async def mfa_service(request: Request) -> MfaService:
 
 
 MfaDependency = Annotated[MfaService, Depends(mfa_service)]
+
+
+@router.get("/me/mfa", responses={401: _ERRORS[401], 503: _ERRORS[503]})
+async def mfa_methods(
+    request: Request, response: Response, identity: AuthenticatedBrowser, service: MfaDependency
+) -> MfaMethodsReply:
+    setup_required = False
+    if not identity.mfa_enabled:
+        admin = PostgresInstanceAdmin(await identity_database(request))
+        policy = await admin.registration_policy()
+        setup_required = requires_mfa(policy.mfa_required, is_admin=identity.is_admin)
+    totp, passkeys = await service.methods(identity.session)
+    response.headers["Cache-Control"] = "no-store"
+    return MfaMethodsReply(setup_required=setup_required, totp_enabled=totp, passkeys=passkeys)
 
 
 @router.post("/auth/mfa", openapi_extra=_WRITE, responses={**_ERRORS, 429: _RATE})

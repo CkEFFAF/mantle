@@ -1,10 +1,11 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate, useNavigate } from '@tanstack/react-router'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api, setCsrf } from '../../api/client'
 import { describeError, errorCode } from '../../api/errors'
+import { useAction } from '../../ui/use-action'
 import { AuthCard, Field, FormError } from './fields'
 import { passkeyLogin, passkeysSupported } from './passkey'
 import { authConfig, browserSession } from './session'
@@ -15,29 +16,6 @@ import styles from './auth.module.css'
 function field(form: FormData, name: string): string {
   const value = form.get(name)
   return typeof value === 'string' ? value : ''
-}
-
-function useAction() {
-  const running = useRef(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const { t } = useTranslation()
-
-  async function action(run: () => Promise<void>) {
-    if (running.current) return
-    running.current = true
-    setBusy(true)
-    setError(null)
-    try {
-      await run()
-    } catch (reason) {
-      setError(describeError(reason, t))
-    } finally {
-      setBusy(false)
-      running.current = false
-    }
-  }
-  return { action, busy, error, setError }
 }
 
 function Registration({ setup }: { setup: boolean }) {

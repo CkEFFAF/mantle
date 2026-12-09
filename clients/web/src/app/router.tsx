@@ -1,7 +1,7 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, Navigate, Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, useNavigate } from '@tanstack/react-router'
+import { useQuery } from '@tanstack/react-query'
+import { Link, Navigate, Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
-import { api, setCsrf } from '../api/client'
+import { api } from '../api/client'
 import { authConfig, browserSession } from '../features/auth/session'
 import styles from './shell.module.css'
 
@@ -20,8 +20,6 @@ function Home() {
   const { t } = useTranslation()
   const config = useQuery(authConfig)
   const current = useQuery(browserSession)
-  const query = useQueryClient()
-  const navigate = useNavigate()
   const health = useQuery({
     queryKey: ['health'],
     queryFn: async () => {
@@ -32,15 +30,7 @@ function Home() {
     retry: false,
   })
   if (config.data?.bootstrap_required) return <Navigate to="/setup" replace />
-
-  async function logout() {
-    await query.cancelQueries({ queryKey: browserSession.queryKey })
-    const response = await api.POST('/v1/auth/logout')
-    if (!response.response.ok) return
-    setCsrf(null)
-    query.setQueryData(browserSession.queryKey, null)
-    await navigate({ to: '/login' })
-  }
+  if (current.data) return <Navigate to={current.data.pending ? '/login' : '/settings/security'} replace />
 
   return (
     <div>
@@ -48,16 +38,23 @@ function Home() {
         {health.isPending ? t('loading') : health.isError ? t('errors.service_unavailable') : t('ready')}
       </p>
       {health.isError && <button onClick={() => { void health.refetch() }}>{t('retry')}</button>}
-      {current.data && !current.data.pending ? (
-        <button type="button" onClick={() => { void logout() }}>{t('auth.logout')}</button>
-      ) : <Link to="/login">{t('auth.login')}</Link>}
+      <Link to="/login">{t('auth.login')}</Link>
     </div>
   )
 }
 
 const root = createRootRoute({ component: Shell })
 const authPages = () => import('../features/auth/pages')
+const workspace = createRoute({
+  getParentRoute: () => root,
+  id: 'workspace',
+  component: lazyRouteComponent(() => import('../features/auth/viewer'), 'ViewerOutlet'),
+})
 const routeTree = root.addChildren([
+  workspace.addChildren([
+    createRoute({ getParentRoute: () => workspace, path: '/settings/security',
+      component: lazyRouteComponent(() => import('../features/account/security'), 'SecurityPage') }),
+  ]),
   createRoute({ getParentRoute: () => root, path: '/', component: Home }),
   createRoute({ getParentRoute: () => root, path: '/setup', component: lazyRouteComponent(authPages, 'SetupPage') }),
   createRoute({ getParentRoute: () => root, path: '/signup', component: lazyRouteComponent(authPages, 'SignupPage') }),

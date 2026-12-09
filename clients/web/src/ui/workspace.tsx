@@ -1,0 +1,42 @@
+import type { ComponentProps, ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
+import { describeError } from '../api/errors'
+import styles from './workspace.module.css'
+
+export function Section({ title, children }: { title: string; children: ReactNode }) {
+  return <section className={styles.section}><h2>{title}</h2>{children}</section>
+}
+
+export function Input({ label, ...input }: ComponentProps<'input'> & { label: string }) {
+  return <label className={styles.field}>{label}<input {...input} /></label>
+}
+
+export function QueryStatus({ isPending, isError, error }: { isPending: boolean; isError: boolean; error: unknown }) {
+  const { t } = useTranslation()
+  if (isPending) return <p className={styles.meta} role="status">{t('loading')}</p>
+  if (isError) return <p className={styles.error} role="alert">{describeError(error, t)}</p>
+  return null
+}
+
+export function ActionError({ error }: { error: string | null }) {
+  return error === null ? null : <p className={styles.error} role="alert">{error}</p>
+}
+
+export function SecretNotice({ values, onDismiss }: { values: string[]; onDismiss: () => void }) {
+  const { t } = useTranslation()
+  return (
+    <div className={styles.secret}>
+      <p role="status">{t('workspace.oneTime')}</p>
+      <ul className={styles.codes}>{values.map((value) => <li key={value}><code>{value}</code></li>)}</ul>
+      <div className={styles.actions}>
+        <button type="button" className={styles.button} onClick={onDismiss}>{t('workspace.done')}</button>
+      </div>
+    </div>
+  )
+}
+
+export function formatTime(value: string | null, locale: string): string {
+  return value === null ? '—' : new Intl.DateTimeFormat(locale, {
+    dateStyle: 'medium', timeStyle: 'short',
+  }).format(new Date(value))
+}

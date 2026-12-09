@@ -5,6 +5,7 @@ from base64 import b32encode
 from dataclasses import dataclass, field
 from datetime import datetime
 from urllib.parse import quote, urlencode
+from uuid import UUID
 
 from mantle.core.errors import ErrorCode, MantleError
 from mantle.core.protocol import Clock, IdSource
@@ -70,6 +71,14 @@ class TotpConfirmation:
     recovery_codes: tuple[str, ...] = field(repr=False)
 
 
+@dataclass(frozen=True, slots=True)
+class PasskeySummary:
+    id: UUID
+    label: str | None
+    created_at: datetime
+    last_used_at: datetime | None
+
+
 class MfaService:
     def __init__(
         self,
@@ -89,6 +98,18 @@ class MfaService:
         self._factors = SecondFactors(auth, cipher, tokens)
         self._limits = AttemptLimits(
             auth, tokens, family="mfa", message="Too many second-factor attempts"
+        )
+
+    async def methods(self, session: SessionRecord) -> tuple[bool, tuple[PasskeySummary, ...]]:
+        totp = await self._auth.credentials(session.user_id, "totp")
+        passkeys = await self._auth.credentials(session.user_id, "passkey")
+        return (
+            any(credential.confirmed_at is not None for credential in totp),
+            tuple(
+                PasskeySummary(key.id, key.label, key.created_at, key.last_used_at)
+                for key in passkeys
+                if key.confirmed_at is not None
+            ),
         )
 
     async def _verification_limit(

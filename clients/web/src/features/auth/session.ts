@@ -26,5 +26,6 @@ export const browserSession = queryOptions({
     return { id: result.data.user_id, pending: result.data.mfa_pending }
   },
   staleTime: 15_000,
+  refetchOnWindowFocus: false,
   retry: false,
 })
