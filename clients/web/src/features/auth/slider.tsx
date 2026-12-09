@@ -115,12 +115,17 @@ export function Slider({ email, mailEnabled, onProof }: Props) {
         params: { path: { challenge_id: challenge.id } },
         body: { email: recipient },
       })
+      if (result.response.status === 429) {
+        setError(t('auth.emailCodeLimit'))
+        return
+      }
+      setChallenge(null)
       if (result.data === undefined) setError(describeError(result.error, t))
       else setEmailChallenge({ email: recipient, challenge: result.data })
     } catch {
+      setChallenge(null)
       setError(t('errors.generic'))
     } finally {
-      setChallenge(null)
       setBusy(false)
     }
   }

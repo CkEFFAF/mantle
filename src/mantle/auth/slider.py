@@ -118,6 +118,14 @@ def _failed() -> MantleError:
     )
 
 
+def _rate_limited() -> MantleError:
+    return MantleError(
+        ErrorCode.RATE_LIMITED,
+        "Too many challenge requests",
+        status_code=HTTPStatus.TOO_MANY_REQUESTS,
+    )
+
+
 def _mail_unavailable() -> MantleError:
     return MantleError(
         ErrorCode.SERVICE_UNAVAILABLE,
@@ -189,15 +197,6 @@ class SliderService:
         self._keys = keys
         self._mailer = mailer
 
-    async def _rate(self, key: str, now: datetime, *, hourly: bool, limit: int) -> None:
-        window = now.replace(minute=0 if hourly else now.minute, second=0, microsecond=0)
-        if await self._store.hit(key, window) > limit:
-            raise MantleError(
-                ErrorCode.RATE_LIMITED,
-                "Too many challenge requests",
-                status_code=HTTPStatus.TOO_MANY_REQUESTS,
-            )
-
     async def issue(self, binding_hash: bytes, client_ip: str | None) -> SliderChallenge:
         if client_ip is None:
             raise MantleError(
@@ -209,9 +208,9 @@ class SliderService:
         prefix = ip_network((address, 32 if address.version == 4 else 64), strict=False)
         key = self._keys.active.get_secret_value()
         address_key = digest(key, b"mantle:slider-ip:v1\0" + str(prefix).encode("ascii"), "sha256")
-        await self._rate(
-            f"slider:ip:{address_key.hex()}", self._clock.now(), hourly=False, limit=30
-        )
+        window = self._clock.now().replace(second=0, microsecond=0)
+        if await self._store.hit(f"slider:ip:{address_key.hex()}", window) > 30:
+            raise _rate_limited()
         x = 60 + secrets.randbelow(201)
         y = 20 + secrets.randbelow(HEIGHT - PIECE_WIDTH - 39)
         background, piece = await asyncio.to_thread(render_slider, x, y, secrets.randbits(64))
@@ -275,9 +274,17 @@ class SliderService:
         )
         now = self._clock.now()
         replacement = ChallengeRecord(self._ids(), binding_hash, 0, now, now + _EMAIL_LIFETIME)
-        if not await self._store.replace_with_email_challenge(challenge_id, replacement):
+        outcome = await self._store.replace_with_email_challenge(
+            challenge_id,
+            replacement,
+            quota_key=f"slider:email:{address_key.hex()}",
+            quota_window=now.replace(minute=0, second=0, microsecond=0),
+            quota_limit=3,
+        )
+        if outcome == "unavailable":
             raise _failed()
-        await self._rate(f"slider:email:{address_key.hex()}", now, hourly=True, limit=3)
+        if outcome == "rate_limited":
+            raise _rate_limited()
         code = f"{secrets.randbelow(1_000_000):06}"
         expected = _code_digest(key, replacement.id, recipient, code)
         proof = _encoded(expected + _proof_signature(key, replacement.id, expected))

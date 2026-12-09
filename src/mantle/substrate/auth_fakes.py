@@ -32,6 +32,7 @@ from .auth_protocol import (
     CredentialKind,
     CredentialRecord,
     DuplicateUser,
+    EmailChallengeResult,
     LoginCommit,
     LoginFailure,
     LoginThrottle,
@@ -270,13 +271,8 @@ class InMemoryAuthStore:
             raise ValueError("Challenge id already exists")
         self.challenges[challenge.id] = (challenge, None)
 
-    async def take_challenge(
-        self,
-        challenge_id: UUID,
-        binding_hash: bytes,
-        now: datetime,
-        *,
-        work: UnitOfWork | None = None,
+    def _unused_challenge(
+        self, challenge_id: UUID, binding_hash: bytes, now: datetime
     ) -> ChallengeRecord | None:
         entry = self.challenges.get(challenge_id)
         if entry is None:
@@ -288,7 +284,19 @@ class InMemoryAuthStore:
             or challenge.expires_at <= now
         ):
             return None
-        self.challenges[challenge_id] = (challenge, now)
+        return challenge
+
+    async def take_challenge(
+        self,
+        challenge_id: UUID,
+        binding_hash: bytes,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> ChallengeRecord | None:
+        challenge = self._unused_challenge(challenge_id, binding_hash, now)
+        if challenge is not None:
+            self.challenges[challenge_id] = (challenge, now)
         return challenge
 
     async def finish_challenge(
@@ -298,23 +306,32 @@ class InMemoryAuthStore:
             self.challenge_verdicts[challenge_id] = passed, verdict
 
     async def replace_with_email_challenge(
-        self, challenge_id: UUID, replacement: ChallengeRecord
-    ) -> bool:
+        self,
+        challenge_id: UUID,
+        replacement: ChallengeRecord,
+        *,
+        quota_key: str,
+        quota_window: datetime,
+        quota_limit: int,
+    ) -> EmailChallengeResult:
         if replacement.gap_x != 0:
             raise ValueError("Email challenges require an empty slider position")
-        entry = self.challenges.get(challenge_id)
-        if entry is None or entry[0].gap_x == 0:
-            return False
-        if replacement.id in self.challenges:
-            raise ValueError("Challenge id already exists")
-        consumed = await self.take_challenge(
+        challenge = self._unused_challenge(
             challenge_id, replacement.binding_hash, replacement.created_at
         )
-        if consumed is None:
-            return False
+        if challenge is None or challenge.gap_x == 0:
+            return "unavailable"
+        bucket = quota_key, quota_window
+        hits = self.buckets.get(bucket, 0)
+        if hits >= quota_limit:
+            return "rate_limited"
+        if replacement.id in self.challenges:
+            raise ValueError("Challenge id already exists")
+        self.buckets[bucket] = hits + 1
+        self.challenges[challenge_id] = challenge, replacement.created_at
         self.challenge_verdicts[challenge_id] = False, "email_fallback"
         self.challenges[replacement.id] = replacement, None
-        return True
+        return "replaced"
 
     # Throttling
     async def hit(self, key: str, window_start: datetime) -> int:

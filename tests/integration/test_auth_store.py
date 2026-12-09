@@ -20,6 +20,7 @@ from mantle.substrate.auth_protocol import (
     ChallengeRecord,
     CredentialRecord,
     DuplicateUser,
+    EmailChallengeResult,
     SessionRecord,
     UserRecord,
 )
@@ -223,20 +224,60 @@ async def test_email_fallback_atomically_replaces_one_browser_bound_challenge(
     wrong_browser = ChallengeRecord(
         UUID(int=77), _digest("other"), 0, NOW, alternatives[0].expires_at
     )
-    assert not await store.replace_with_email_challenge(original.id, wrong_browser)
-    replaced = await asyncio.gather(
-        *(
-            store.replace_with_email_challenge(original.id, alternative)
-            for alternative in alternatives
+
+    async def replace(replacement: ChallengeRecord) -> EmailChallengeResult:
+        return await store.replace_with_email_challenge(
+            original.id,
+            replacement,
+            quota_key="slider:email:recipient",
+            quota_window=NOW,
+            quota_limit=1,
         )
-    )
-    assert sorted(replaced) == [False, True]
+
+    assert await replace(wrong_browser) == "unavailable"
+    replaced = await asyncio.gather(*(replace(alternative) for alternative in alternatives))
+    assert sorted(replaced) == ["replaced", "unavailable"]
     assert await store.take_challenge(original.id, binding, NOW) is None
-    winner = alternatives[replaced.index(True)]
-    loser = alternatives[replaced.index(False)]
+    winner = alternatives[replaced.index("replaced")]
+    loser = alternatives[replaced.index("unavailable")]
     assert await store.take_challenge(loser.id, binding, NOW) is None
     assert await store.take_challenge(winner.id, binding, NOW) == winner
     assert await store.take_challenge(winner.id, binding, NOW) is None
+
+
+async def test_email_quota_preserves_the_visual_challenge_on_concurrent_rejection(
+    store: AuthStore,
+) -> None:
+    originals = [
+        ChallengeRecord(UUID(int=number), _digest("browser"), 120, NOW, NOW + timedelta(minutes=2))
+        for number in (78, 79)
+    ]
+    for original in originals:
+        await store.create_challenge(original)
+
+    async def replace(original: ChallengeRecord) -> EmailChallengeResult:
+        replacement = ChallengeRecord(
+            UUID(int=original.id.int + 10),
+            original.binding_hash,
+            0,
+            NOW,
+            NOW + timedelta(minutes=10),
+        )
+        return await store.replace_with_email_challenge(
+            original.id,
+            replacement,
+            quota_key="slider:email:recipient",
+            quota_window=NOW,
+            quota_limit=1,
+        )
+
+    outcomes = await asyncio.gather(*(replace(original) for original in originals))
+    assert sorted(outcomes) == ["rate_limited", "replaced"]
+    rejected = originals[outcomes.index("rate_limited")]
+    accepted = originals[outcomes.index("replaced")]
+    assert await store.take_challenge(rejected.id, rejected.binding_hash, NOW) == rejected
+    assert await store.take_challenge(accepted.id, accepted.binding_hash, NOW) is None
+    assert await store.hit("slider:email:recipient", NOW) == 2
 
 
 async def test_throttling_counts_per_key_and_window(store: AuthStore) -> None:
