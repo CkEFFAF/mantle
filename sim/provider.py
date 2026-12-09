@@ -363,16 +363,16 @@ async def anthropic_messages(
             },
         },
     ]
-    for index, block in enumerate(blocks):
-        if block["type"] == "thinking":
+    for index, part in enumerate(blocks):
+        if part["type"] == "thinking":
             start: dict[str, Any] = {"type": "thinking", "thinking": ""}
-            delta = {"type": "thinking_delta", "thinking": block["thinking"]}
-        elif block["type"] == "text":
+            delta = {"type": "thinking_delta", "thinking": part["thinking"]}
+        elif part["type"] == "text":
             start = {"type": "text", "text": ""}
-            delta = {"type": "text_delta", "text": block["text"]}
+            delta = {"type": "text_delta", "text": part["text"]}
         else:
-            start = {"type": "tool_use", "id": block["id"], "name": block["name"], "input": {}}
-            delta = {"type": "input_json_delta", "partial_json": json.dumps(block["input"])}
+            start = {"type": "tool_use", "id": part["id"], "name": part["name"], "input": {}}
+            delta = {"type": "input_json_delta", "partial_json": json.dumps(part["input"])}
         events.append(
             {
                 "_event": "content_block_start",
