@@ -138,7 +138,7 @@ type Scalar = str | int | float | bool | None
 class Predicate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    path: list[Annotated[str, StringConstraints(pattern=_KEY.pattern)]] = Field(
+    path: list[Annotated[str, StringConstraints(pattern=rf"^{_KEY.pattern}$")]] = Field(
         min_length=1, max_length=6
     )
     op: Operator

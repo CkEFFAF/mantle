@@ -2,7 +2,7 @@
 
 from alembic import op
 
-from migrations.rls import enable_tenant_rls, protect_owner
+from migrations.rls import allow_group_writes, enable_tenant_rls, protect_owner
 
 revision = "0019"
 down_revision = "0018"
@@ -45,6 +45,7 @@ def upgrade() -> None:
         "ON public.records (owner_id, type, updated_at DESC, id DESC)"
     )
     enable_tenant_rls("records")
+    allow_group_writes("records")
     protect_owner("records")
     op.execute(
         """
@@ -64,6 +65,7 @@ def upgrade() -> None:
         """
     )
     enable_tenant_rls("record_versions")
+    allow_group_writes("record_versions")
     protect_owner("record_versions")
     op.execute(
         """
@@ -85,6 +87,7 @@ def upgrade() -> None:
     )
     op.execute("CREATE INDEX record_links_owner_dst_idx ON public.record_links (owner_id, dst_id)")
     enable_tenant_rls("record_links")
+    allow_group_writes("record_links")
     protect_owner("record_links")
     op.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON public.records TO mantle_app")
     op.execute("GRANT SELECT, INSERT ON public.record_versions TO mantle_app")

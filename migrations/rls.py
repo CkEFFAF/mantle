@@ -80,3 +80,23 @@ def protect_owner(table: str) -> None:
         f"CREATE TRIGGER {name}_owner_immutable BEFORE UPDATE OF owner_kind, owner_id "
         f'ON public."{name}" FOR EACH ROW EXECUTE FUNCTION public.mantle_owner_immutable()'
     )
+
+
+def allow_group_writes(table: str) -> None:
+    """Let members in ``mantle.group_write_ids`` write a table's group-owned rows.
+
+    ``enable_tenant_rls`` admits only personal writes. Tables whose rows may belong to a
+    group (as scopes do since revision 0002) call this after it.
+    """
+    name = _identifier(table)
+    relation = f'public."{name}"'
+    writer = (
+        "(owner_kind = 'user' AND owner_id = "
+        "NULLIF(pg_catalog.current_setting('mantle.user_id', true), '')::uuid) "
+        "OR (owner_kind = 'group' AND public.mantle_can_read(owner_kind, owner_id) "
+        "AND owner_id = ANY (NULLIF(pg_catalog.current_setting('mantle.group_write_ids', true), "
+        "'')::uuid[]))"
+    )
+    op.execute(f"ALTER POLICY tenant_insert ON {relation} WITH CHECK ({writer})")
+    op.execute(f"ALTER POLICY tenant_update ON {relation} USING ({writer}) WITH CHECK ({writer})")
+    op.execute(f"ALTER POLICY tenant_delete ON {relation} USING ({writer})")
