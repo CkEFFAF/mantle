@@ -78,6 +78,7 @@ class RegistrationService:
         *,
         mailer: Mailer | None = None,
         public_url: str | None = None,
+        passkeys_enabled: bool = False,
         confirm_email_change: Callable[[bytes, datetime], Awaitable[bool]] | None = None,
     ) -> None:
         self._store = store
@@ -88,6 +89,7 @@ class RegistrationService:
         self._ids = ids
         self._mailer = mailer
         self._public_url = public_url
+        self._passkeys_enabled = passkeys_enabled
         self._confirm_email_change = confirm_email_change
 
     @property
@@ -96,8 +98,9 @@ class RegistrationService:
 
     async def config(self) -> RegistrationConfig:
         policy = await self._admin.registration_policy()
+        methods = (*MFA_METHODS, "passkey") if self._passkeys_enabled else MFA_METHODS
         return RegistrationConfig(
-            policy.registration_mode if policy.has_admin else "open", self._mail_enabled
+            policy.registration_mode if policy.has_admin else "open", self._mail_enabled, methods
         )
 
     async def prepare(

@@ -14,7 +14,8 @@
     "auth.password.reset": 400,
     "auth.password.change": 800,
     "auth.mfa.complete": 100,
-    "auth.step_up": 400
+    "auth.step_up": 400,
+    "auth.passkey.login": 100
   },
   "max_regression_percent": 10
 }

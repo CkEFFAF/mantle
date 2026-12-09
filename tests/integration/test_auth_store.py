@@ -33,6 +33,7 @@ AUTH_TABLES = (
     "credentials",
     "one_time_tokens",
     "slider_challenges",
+    "passkey_challenges",
     "rate_buckets",
 )
 
@@ -261,6 +262,7 @@ def test_catalog_grants_only_the_listed_auth_privileges(migrated_database: Datab
         "credentials": {"SELECT", "INSERT", "UPDATE", "DELETE"},
         "one_time_tokens": {"SELECT", "INSERT", "UPDATE"},
         "slider_challenges": {"SELECT", "INSERT", "UPDATE", "DELETE"},
+        "passkey_challenges": {"SELECT", "INSERT", "DELETE"},
         "rate_buckets": {"SELECT", "INSERT", "UPDATE", "DELETE"},
     }
     with psycopg.connect(psycopg_url(migrated_database.admin)) as connection:

@@ -33,6 +33,10 @@ from .auth_protocol import (
     LoginWindow,
     MfaResult,
     OneTimePurpose,
+    PasskeyAssertion,
+    PasskeyChallenge,
+    PasskeyLoginCommit,
+    PasskeyPurpose,
     ProfileChanges,
     RecoveryLink,
     RecoveryStatus,
@@ -125,6 +129,15 @@ _LIST_CREDENTIALS = (
     "WHERE user_id = $1 AND kind = $2 ORDER BY created_at, id"
 )
 _LOCK_CREDENTIAL = f"SELECT {_CREDENTIAL_COLUMNS} FROM auth.credentials WHERE id = $1 FOR UPDATE"
+_PASSKEY_BY_EXTERNAL_ID = f"""
+    SELECT {_CREDENTIAL_COLUMNS} FROM auth.credentials
+    WHERE kind = 'passkey' AND confirmed_at IS NOT NULL AND public_data->>'credential_id' = $1
+"""
+_LOCK_PASSKEY = f"""
+    SELECT {_CREDENTIAL_COLUMNS} FROM auth.credentials
+    WHERE id = $1 AND user_id = $2 AND kind = 'passkey' AND confirmed_at IS NOT NULL
+    FOR UPDATE
+"""
 _PENDING_TOTP = f"""
     SELECT {_CREDENTIAL_COLUMNS} FROM auth.credentials
     WHERE user_id = $1 AND kind = 'totp' AND confirmed_at IS NULL
@@ -694,12 +707,6 @@ class PostgresLoginStore:
             ):
                 return LoginCommit("slider_required")
 
-            known_browser = await connection.fetchval(
-                "SELECT EXISTS (SELECT FROM auth.login_sessions "
-                "WHERE user_id = $1 AND browser_binding_hash = $2)",
-                account.id,
-                session.browser_binding_hash,
-            )
             await connection.execute(
                 "UPDATE auth.users SET password_hash = coalesce($2, password_hash), "
                 "failed_logins = 0, locked_until = NULL, updated_at = $3 WHERE id = $1",
@@ -713,26 +720,41 @@ class PostgresLoginStore:
                 window.identifier_key,
                 account_key,
             )
-            if previous_token_hash is not None:
-                retired = await connection.fetchval(
-                    "UPDATE auth.login_sessions SET revoked_at = $3 "
-                    "WHERE user_id = $1 AND token_hash = $2 AND revoked_at IS NULL RETURNING id",
-                    account.id,
-                    previous_token_hash,
-                    now,
-                )
-                if retired is not None:
-                    await self._events._append_account_event(
-                        work, account.id, "session.revoked", {"session_id": str(retired)}
-                    )
-            await self._auth.create_session(session, work=work)
-            metadata = login_audit(session.client_ip, session.user_agent)
-            metadata["new_browser"] = not known_browser
-            await self._events._append_account_event(work, account.id, "login.succeeded", metadata)
-            await self._events._append_account_event(
-                work, account.id, "session.created", {"session_id": str(session.id)}
+            new_browser = await self._persist_login(work, session, previous_token_hash)
+            return LoginCommit("created", new_browser=new_browser)
+
+    async def _persist_login(
+        self, work: DatabaseUnitOfWork, session: SessionRecord, previous_token_hash: bytes | None
+    ) -> bool:
+        """Issue an authenticated session while its account is locked."""
+        connection = work.connection_for(self._database, None)
+        user_id = session.user_id
+        known_browser = await connection.fetchval(
+            "SELECT EXISTS (SELECT FROM auth.login_sessions "
+            "WHERE user_id = $1 AND browser_binding_hash = $2)",
+            user_id,
+            session.browser_binding_hash,
+        )
+        if previous_token_hash is not None:
+            retired = await connection.fetchval(
+                "UPDATE auth.login_sessions SET revoked_at = $3 "
+                "WHERE user_id = $1 AND token_hash = $2 AND revoked_at IS NULL RETURNING id",
+                user_id,
+                previous_token_hash,
+                session.created_at,
             )
-            return LoginCommit("created", new_browser=not known_browser)
+            if retired is not None:
+                await self._events._append_account_event(
+                    work, user_id, "session.revoked", {"session_id": str(retired)}
+                )
+        await self._auth.create_session(session, work=work)
+        metadata = login_audit(session.client_ip, session.user_agent)
+        metadata["new_browser"] = not known_browser
+        await self._events._append_account_event(work, user_id, "login.succeeded", metadata)
+        await self._events._append_account_event(
+            work, user_id, "session.created", {"session_id": str(session.id)}
+        )
+        return not known_browser
 
     async def active_session(self, token_hash: bytes, now: datetime) -> SessionIdentity | None:
         async with self._database.unscoped_transaction() as connection:
@@ -1089,6 +1111,7 @@ class PostgresMfaStore:
         self._database = database
         self._auth = PostgresAuthStore(database)
         self._accounts = PostgresAccountStore(database, events)
+        self._logins = PostgresLoginStore(database, events)
         self._admin = PostgresInstanceAdmin(database)
         self._events = events
 
@@ -1145,13 +1168,17 @@ class PostgresMfaStore:
         return pending if valid_totp_setup(pending, session_id, now) else None
 
     @staticmethod
-    async def _has_factor(connection: Connection, user_id: UUID, kind: CredentialKind) -> bool:
+    async def _has_factor(
+        connection: Connection, user_id: UUID, kind: CredentialKind, *, exclude: UUID | None = None
+    ) -> bool:
         return bool(
             await connection.fetchval(
                 "SELECT EXISTS (SELECT FROM auth.credentials "
-                "WHERE user_id = $1 AND kind = $2 AND confirmed_at IS NOT NULL)",
+                "WHERE user_id = $1 AND kind = $2 AND confirmed_at IS NOT NULL "
+                "AND ($3::uuid IS NULL OR id <> $3))",
                 user_id,
                 kind,
+                exclude,
             )
         )
 
@@ -1182,11 +1209,7 @@ class PostgresMfaStore:
                 {"confirmed_at": now, "last_used_at": now, "public_data": {"last_step": step}},
                 work=work,
             )
-            await connection.execute(
-                "UPDATE auth.users SET mfa_enabled = true, updated_at = $2 WHERE id = $1",
-                user_id,
-                now,
-            )
+            await self._set_mfa_enabled(connection, user_id, now, enabled=True)
             await self._events._append_account_event(
                 work, user_id, "credential.added", {"credential_id": str(pending.id)}
             )
@@ -1219,12 +1242,7 @@ class PostgresMfaStore:
                     )
             if not has_passkey:
                 await self._replace_codes(work, user_id, ())
-            await connection.execute(
-                "UPDATE auth.users SET mfa_enabled = $2, updated_at = $3 WHERE id = $1",
-                user_id,
-                has_passkey,
-                now,
-            )
+            await self._set_mfa_enabled(connection, user_id, now, enabled=has_passkey)
             await self._rotate(work, previous_id, replacement, all_sessions=True)
             return "done"
 
@@ -1297,6 +1315,155 @@ class PostgresMfaStore:
                 return False
             await self._rotate(work, previous_id, replacement, all_sessions=False)
             return True
+
+    async def issue_passkey_challenge(self, challenge: PasskeyChallenge, now: datetime) -> None:
+        async with self._database.unscoped_transaction() as connection:
+            await connection.execute(
+                "DELETE FROM auth.passkey_challenges WHERE expires_at <= $1", now
+            )
+            await connection.execute(
+                "INSERT INTO auth.passkey_challenges "
+                "(id, purpose, challenge_hash, binding_hash, expires_at) VALUES ($1, $2, $3, $4, $5)",
+                challenge.id,
+                challenge.purpose,
+                challenge.challenge_hash,
+                challenge.binding_hash,
+                challenge.expires_at,
+            )
+
+    async def take_passkey_challenge(
+        self, challenge_id: UUID, purpose: PasskeyPurpose, binding: bytes, now: datetime
+    ) -> bytes | None:
+        async with self._database.unscoped_transaction() as connection:
+            result: bytes | None = await connection.fetchval(
+                "DELETE FROM auth.passkey_challenges WHERE id = $1 AND purpose = $2 "
+                "AND binding_hash = $3 AND expires_at > $4 RETURNING challenge_hash",
+                challenge_id,
+                purpose,
+                binding,
+                now,
+            )
+        return result
+
+    async def passkey_by_external_id(self, external_id: str) -> CredentialRecord | None:
+        async with self._database.unscoped_transaction() as connection:
+            row = await connection.fetchrow(_PASSKEY_BY_EXTERNAL_ID, external_id)
+        return _credential(row) if row is not None else None
+
+    async def add_passkey(
+        self,
+        previous_id: UUID,
+        replacement: SessionRecord,
+        credential: CredentialRecord,
+        recovery_codes: tuple[CredentialRecord, ...],
+    ) -> tuple[MfaResult, bool]:
+        user_id, now = replacement.user_id, replacement.created_at
+        if (
+            credential.user_id != user_id
+            or credential.kind != "passkey"
+            or credential.confirmed_at is None
+            or not isinstance(credential.public_data.get("credential_id"), str)
+        ):
+            return "unauthenticated", False
+        async with self._database.unscoped_unit_of_work() as work:
+            connection = work.connection_for(self._database, None)
+            context = await self._lock_session(connection, user_id, previous_id, now, recent=True)
+            if isinstance(context, str):
+                return context, False
+            account, _ = context
+            try:
+                async with connection.transaction():
+                    await self._auth.add_credential(credential, work=work)
+            except asyncpg.UniqueViolationError as exc:
+                if exc.constraint_name != "credentials_passkey_id_idx":
+                    raise
+                return "already_exists", False
+            await self._events._append_account_event(
+                work, user_id, "credential.added", {"credential_id": str(credential.id)}
+            )
+            first_factor = not account.mfa_enabled
+            if first_factor:
+                await self._set_mfa_enabled(connection, user_id, now, enabled=True)
+                await self._replace_codes(work, user_id, recovery_codes)
+            await self._rotate(work, previous_id, replacement, all_sessions=True)
+            return "done", first_factor
+
+    async def remove_passkey(
+        self, previous_id: UUID, replacement: SessionRecord, credential_id: UUID
+    ) -> MfaResult:
+        user_id, now = replacement.user_id, replacement.created_at
+        async with self._database.unscoped_unit_of_work() as work:
+            connection = work.connection_for(self._database, None)
+            context = await self._lock_session(connection, user_id, previous_id, now, recent=True)
+            if isinstance(context, str):
+                return context
+            account, _ = context
+            row = await connection.fetchrow(_LOCK_PASSKEY, credential_id, user_id)
+            if row is None:
+                return "not_found"
+            has_factor = await self._has_factor(
+                connection, user_id, "passkey", exclude=credential_id
+            ) or await self._has_factor(connection, user_id, "totp")
+            if not has_factor:
+                policy = await self._admin.registration_policy(work=work)
+                if requires_mfa(policy.mfa_required, is_admin=account.is_admin):
+                    return "required"
+                await self._replace_codes(work, user_id, ())
+                await self._set_mfa_enabled(connection, user_id, now, enabled=False)
+            await connection.execute("DELETE FROM auth.credentials WHERE id = $1", credential_id)
+            await self._events._append_account_event(
+                work, user_id, "credential.removed", {"credential_id": str(credential_id)}
+            )
+            await self._rotate(work, previous_id, replacement, all_sessions=True)
+            return "done"
+
+    @staticmethod
+    async def _set_mfa_enabled(
+        connection: Connection, user_id: UUID, now: datetime, *, enabled: bool
+    ) -> None:
+        await connection.execute(
+            "UPDATE auth.users SET mfa_enabled = $2, updated_at = $3 WHERE id = $1",
+            user_id,
+            enabled,
+            now,
+        )
+
+    async def finish_passkey_login(
+        self, assertion: PasskeyAssertion, session: SessionRecord, previous_token_hash: bytes | None
+    ) -> PasskeyLoginCommit:
+        user_id, now = session.user_id, session.created_at
+        async with self._database.unscoped_unit_of_work() as work:
+            connection = work.connection_for(self._database, None)
+            account = await connection.fetchrow(_LOCK_USER, user_id)
+            if (
+                account is None
+                or account["status"] != "active"
+                or not account["mfa_enabled"]
+                or (account["locked_until"] is not None and account["locked_until"] > now)
+            ):
+                return PasskeyLoginCommit("rejected")
+            row = await connection.fetchrow(_LOCK_PASSKEY, assertion.credential.id, user_id)
+            if row is None:
+                return PasskeyLoginCommit("rejected")
+            current = _credential(row)
+            previous = assertion.previous_counter(current)
+            if previous is None:
+                return PasskeyLoginCommit("rejected")
+            if assertion.counter_rejected(previous):
+                await self._events._append_account_event(
+                    work, user_id, "credential.counter_rejected", {"credential_id": str(current.id)}
+                )
+                return PasskeyLoginCommit("counter_rejected", account["email"])
+            await self._auth.update_credential(
+                current.id,
+                {
+                    "public_data": {**current.public_data, "sign_count": assertion.sign_count},
+                    "last_used_at": now,
+                },
+                work=work,
+            )
+            new_browser = await self._logins._persist_login(work, session, previous_token_hash)
+            return PasskeyLoginCommit("created", account["email"] if new_browser else None)
 
     async def _rotate(
         self,

@@ -84,7 +84,8 @@ M1 全部交付：注册（三种模式、首位管理员、邀请码、邮件�
 | `POST /v1/auth/verify-email` | `token` | 204，确认注册或新邮箱 | `not_found`（无效或过期，统一）、`already_exists`（新邮箱被占用） |
 | `POST /v1/auth/login` | `login`、`password`、`slider?` | 200 `{mfa_required, csrf_token}` + Cookie | `unauthenticated`（统一）、`forbidden`（正确口令且账户未激活）、`slider_required`、`slider_failed`、`locked`、`rate_limited` |
 | `POST /v1/auth/mfa` | `code` 或 `recovery_code`，二选一 | 200 `{csrf_token}` + 新 Cookie | `unauthenticated`、`forbidden`、`rate_limited` |
-| `POST /v1/auth/passkey/options`、`/v1/auth/passkey/login` | WebAuthn | 同登录 | `unauthenticated` |
+| `POST /v1/auth/passkey/options` | — | 200 `{challenge_id, public_key}`，公开且不接收登录标识 | `rate_limited`、`service_unavailable` |
+| `POST /v1/auth/passkey/login` | `challenge_id`、`credential`（WebAuthn 断言 JSON） | 200 `{mfa_required: false, csrf_token}` + 新 Cookie | `unauthenticated`、`rate_limited`、`service_unavailable` |
 | `POST /v1/auth/step-up` | `password` 或 `code`，二选一 | 204 + 新 Cookie 和 `X-CSRF-Token` | `unauthenticated`、`forbidden`、`rate_limited` |
 | `POST /v1/auth/logout` | — | 204，撤销当前会话并清除 Cookie。没有有效会话时也清除 Cookie | `forbidden`（有效会话缺少或提供了无效 CSRF） |
 | `GET /v1/auth/session` | — | 200 `{user_id, mfa_pending, csrf_token}`（页面刷新后取回 CSRF 令牌；每次调用轮换并使旧 CSRF 令牌失效） | `unauthenticated` |
@@ -100,7 +101,9 @@ M1 全部交付：注册（三种模式、首位管理员、邀请码、邮件�
 | `POST /v1/me/totp/confirm` ↑ | `code` | `{recovery_codes: [10], csrf_token}` + 新 Cookie | `not_found`、`validation_failed`、`rate_limited` |
 | `DELETE /v1/me/totp` ↑ | — | 204 + 新 Cookie 和 `X-CSRF-Token` | `not_found`、`forbidden` |
 | `POST /v1/me/recovery-codes` ↑ | — | `{recovery_codes}` | `mfa_required` |
-| `POST /v1/me/passkeys/options` ↑、`POST /v1/me/passkeys` ↑、`DELETE /v1/me/passkeys/{id}` ↑ | WebAuthn | | |
+| `POST /v1/me/passkeys/options` ↑ | — | 200 `{challenge_id, public_key}` | `step_up_required`、`rate_limited`、`service_unavailable` |
+| `POST /v1/me/passkeys` ↑ | `challenge_id`、`credential`（WebAuthn 注册结果 JSON）、`label?` | 201 `{id, csrf_token, recovery_codes?}` + 新 Cookie | `step_up_required`、`validation_failed`、`already_exists` |
+| `DELETE /v1/me/passkeys/{id}` ↑ | — | 204 + 新 Cookie 和 `X-CSRF-Token` | `step_up_required`、`not_found`、`forbidden` |
 | `GET /v1/tokens`、`POST /v1/tokens` ↑、`DELETE /v1/tokens/{id}` | `name`、`expires_at`、`grants[]` | 创建时返回一次 `token` | `validation_failed`、`scope_forbidden` |
 | `POST /v1/devices/enrollment-tokens` ↑ | `name?`、`labels?`、`projects?`、`ttl_minutes`（15–1440） | `{token, expires_at, commands: {linux, macos, windows}, qr_payload, link}` | |
 | `POST /v1/devices/enroll` | `token`、`public_key`（Ed25519，原始 32 字节 base64）、`csr`、`inventory`、`client_version`、`protocol_versions` | 201 `{device_id, certificate_pem, ca_pem, device_endpoint}` | `not_found`（令牌无效，统一）、`validation_failed` |
@@ -189,7 +192,11 @@ Cookie：`__Host-mantle_session`（`HttpOnly; Secure; SameSite=Lax; Path=/`）�
 - TOTP 待确认记录使用现有凭证表，保存在 `public_data.setup_session_id` 的会话内有效 10 分钟。同一账户的新申请替换未确认记录。确认时记录已使用的 TOTP 时间步，生成一组恢复码。恢复码只在首次生成或重新生成时返回，重新生成使此前的恢复码失效。
 - 完成登录的二次验证时，在同一事务消费验证码或恢复码，撤销待验证会话并发放完整会话及新 CSRF 令牌。登录及设置验证分别按账户每 5 分钟最多 5 次，按可信来源每 15 分钟最多 50 次。
 - 启用或关闭 TOTP 时撤销旧会话，向当前浏览器发放一条保持原绝对到期时间的新会话。关闭最后一种二次验证方式时清除恢复码。实例要求该账户开启二次验证时，需要保留至少一种已确认的方式。
-- 通行密钥：`webauthn` 库；RP ID 为公开地址的主机名；只允许 `ES256` 与 `EdDSA`；`sign_count` 回退视为克隆，拒绝并通知。
+- 通行密钥使用 `webauthn` 库。RP ID 为 `MANTLE_PUBLIC_URL` 的 DNS 主机名，验证浏览器的完整 origin、RP ID 与用户验证标记。支持 HTTPS 和用于开发的 `http://localhost`。无可用 RP 时，通行密钥发放和验证返回 `service_unavailable`，配置接口不宣告此方法。
+- 注册要求可发现凭证，只允许 `ES256` 与 `EdDSA`，不请求设备身份证明。用户句柄使用账户 UUID 的 16 字节。登录不接收用户名或邮箱，使用凭证 ID 找到账户，并比较认证器返回的用户句柄。验证成功直接签发完整会话，记录二次确认时间。
+- `public_key` 为可传给 WebAuthn 浏览器选项解析器的 JSON。挑战有效期 2 分钟，注册绑定当前会话，登录绑定浏览器 Cookie。PostgreSQL 存挑战摘要，每次匹配的提交先原子消费挑战。发放和验证分别按可信来源每 15 分钟最多 50 次，注册另按账户每 5 分钟最多 5 次。
+- 已注册的凭证 ID 在实例内唯一。只保存外部凭证 ID、COSE 公钥、签名计数和凭证元数据。通过签名校验后在同一事务比较当前计数并写入新会话。两个计数均为零时允许无计数的认证器。任一计数非零且新计数未递增时拒绝登录，记录可疑凭证事件并在配置了 SMTP 时通知账户。
+- 添加或移除通行密钥需要二次确认，并轮换当前会话、撤销其余会话。首次开启二次验证同时生成恢复码，只在这次响应中返回。已有二次验证方式的账户保留其恢复码。移除最后一种方式遵守实例强制策略，并在允许移除时清除恢复码。
 
 ### 4.7 二次确认
 
@@ -239,6 +246,7 @@ Cookie：`__Host-mantle_session`（`HttpOnly; Secure; SameSite=Lax; Path=/`）�
 - 默认口令参数下，重置确认 p95 < 400 ms，验证旧口令并保存新口令的改密请求 p95 < 800 ms。
 - 完成 TOTP 或恢复码登录的 API p95 < 100 ms。
 - 使用口令的二次确认 p95 < 400 ms（含 Argon2）。
+- 通行密钥登录验证 p95 < 100 ms。
 
 ## 7. 测试与验收
 

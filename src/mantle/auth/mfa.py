@@ -4,9 +4,7 @@ import secrets
 from base64 import b32encode
 from dataclasses import dataclass, field
 from datetime import datetime
-from hmac import digest
 from urllib.parse import quote, urlencode
-from uuid import UUID
 
 from mantle.core.errors import ErrorCode, MantleError
 from mantle.core.protocol import Clock, IdSource
@@ -18,17 +16,18 @@ from mantle.substrate.auth_protocol import (
     MfaResult,
     MfaStore,
     SessionRecord,
-    recent_step_up,
 )
 
 from .credential_cipher import CredentialCipher
-from .second_factor import SecondFactors
-from .sessions import RotatedSession, authentication_required, rotate_browser_session
+from .second_factor import SecondFactors, new_recovery_codes
+from .sessions import (
+    RotatedSession,
+    authentication_required,
+    require_recent_session,
+    rotate_browser_session,
+    step_up_required,
+)
 from .throttle import AttemptLimits, client_source
-
-
-def _step_up_required() -> MantleError:
-    return MantleError(ErrorCode.STEP_UP_REQUIRED, "Recent confirmation required", status_code=401)
 
 
 def _not_found() -> MantleError:
@@ -42,7 +41,7 @@ def _write_error(status: MfaResult) -> None:
         case "unauthenticated":
             raise authentication_required()
         case "step_up_required":
-            raise _step_up_required()
+            raise step_up_required()
         case "not_found":
             raise _not_found()
         case "already_exists":
@@ -92,13 +91,6 @@ class MfaService:
             auth, tokens, family="mfa", message="Too many second-factor attempts"
         )
 
-    @staticmethod
-    def _require_recent(session: SessionRecord, now: datetime) -> None:
-        if session.mfa_pending or not session.active_at(now):
-            raise authentication_required()
-        if not recent_step_up(session.step_up_at, now):
-            raise _step_up_required()
-
     async def _verification_limit(
         self, scope: str, session: SessionRecord, client_ip: str | None, now: datetime
     ) -> None:
@@ -106,31 +98,9 @@ class MfaService:
         await self._limits.check(scope + "-ip", source.encode(), now, minutes=15, limit=50)
         await self._limits.check(scope + "-account", session.user_id.bytes, now, minutes=5, limit=5)
 
-    def _codes(
-        self, user_id: UUID, now: datetime
-    ) -> tuple[tuple[CredentialRecord, ...], tuple[str, ...]]:
-        key_id = self._tokens.active_id
-        key = self._tokens.active.get_secret_value()
-        codes: dict[str, None] = {}
-        while len(codes) < 10:
-            codes[b32encode(secrets.token_bytes(7)).decode("ascii")[:10]] = None
-        records = tuple(
-            CredentialRecord(
-                self._ids(),
-                user_id,
-                "recovery_code",
-                now,
-                secret=digest(key, code.encode("ascii"), "sha256"),
-                key_version=key_id,
-                confirmed_at=now,
-            )
-            for code in codes
-        )
-        return records, tuple(code[:5] + "-" + code[5:] for code in codes)
-
     async def begin_totp(self, session: SessionRecord) -> TotpEnrollment:
         now = self._clock.now()
-        self._require_recent(session, now)
+        require_recent_session(session, now)
         user = await self._auth.user_by_id(session.user_id)
         if user is None or user.status != "active":
             raise authentication_required()
@@ -164,7 +134,7 @@ class MfaService:
         self, session: SessionRecord, code: str, client_ip: str | None
     ) -> TotpConfirmation:
         now = self._clock.now()
-        self._require_recent(session, now)
+        require_recent_session(session, now)
         await self._verification_limit("setup", session, client_ip, now)
         pending = await self._store.pending_totp(session.user_id, session.id, now)
         if pending is None:
@@ -176,7 +146,7 @@ class MfaService:
             )
         now = self._clock.now()
         replacement = rotate_browser_session(session, self._ids(), now, step_up_at=now)
-        records, shown = self._codes(session.user_id, now)
+        records, shown = new_recovery_codes(session.user_id, now, self._tokens, self._ids)
         _write_error(
             await self._store.confirm_totp(session.id, replacement.record, pending, step, records)
         )
@@ -184,7 +154,7 @@ class MfaService:
 
     async def disable_totp(self, session: SessionRecord) -> RotatedSession:
         now = self._clock.now()
-        self._require_recent(session, now)
+        require_recent_session(session, now)
         replacement = rotate_browser_session(
             session, self._ids(), now, step_up_at=session.step_up_at
         )
@@ -193,8 +163,8 @@ class MfaService:
 
     async def regenerate_recovery_codes(self, session: SessionRecord) -> tuple[str, ...]:
         now = self._clock.now()
-        self._require_recent(session, now)
-        records, shown = self._codes(session.user_id, now)
+        require_recent_session(session, now)
+        records, shown = new_recovery_codes(session.user_id, now, self._tokens, self._ids)
         _write_error(
             await self._store.regenerate_recovery_codes(session.user_id, session.id, records, now)
         )

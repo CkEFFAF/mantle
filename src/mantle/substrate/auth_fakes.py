@@ -30,6 +30,10 @@ from .auth_protocol import (
     LoginWindow,
     MfaResult,
     OneTimePurpose,
+    PasskeyAssertion,
+    PasskeyChallenge,
+    PasskeyLoginCommit,
+    PasskeyPurpose,
     ProfileChanges,
     RecoveryLink,
     RecoveryStatus,
@@ -73,6 +77,7 @@ class InMemoryAuthStore:
         self.one_time: dict[bytes, tuple[UUID, OneTimePurpose, datetime, datetime | None]] = {}
         self.pending_emails: dict[bytes, _PendingEmail] = {}
         self.challenges: dict[UUID, tuple[ChallengeRecord, datetime | None]] = {}
+        self.passkey_challenges: dict[UUID, PasskeyChallenge] = {}
         self.challenge_verdicts: dict[UUID, tuple[bool, str]] = {}
         self.buckets: dict[tuple[str, datetime], int] = {}
 
@@ -467,32 +472,7 @@ class InMemoryLoginStore:
             ):
                 return LoginCommit("slider_required")
 
-            known_browser = session.browser_binding_hash is not None and any(
-                item.user_id == account.id
-                and item.browser_binding_hash == session.browser_binding_hash
-                for item in self._auth.sessions.values()
-            )
-            previous = (
-                await self._auth.session_by_token_hash(previous_token_hash)
-                if previous_token_hash is not None
-                else None
-            )
-            if (
-                previous is not None
-                and previous.user_id == account.id
-                and previous.revoked_at is None
-            ):
-                self._events._append_account_event(
-                    work, account.id, "session.revoked", {"session_id": str(previous.id)}
-                )
-                await self._auth.revoke_session(account.id, previous.id, now)
-            metadata = login_audit(session.client_ip, session.user_agent)
-            metadata["new_browser"] = not known_browser
-            self._events._append_account_event(work, account.id, "login.succeeded", metadata)
-            self._events._append_account_event(
-                work, account.id, "session.created", {"session_id": str(session.id)}
-            )
-            await self._auth.create_session(session)
+            new_browser = await self._persist_login(work, session, previous_token_hash)
             self._auth.users[account.id] = replace(
                 account,
                 failed_logins=0,
@@ -503,7 +483,34 @@ class InMemoryLoginStore:
             )
             self._auth.buckets.pop((window.identifier_key, window.started_at), None)
             self._auth.buckets.pop((account_key, window.started_at), None)
-            return LoginCommit("created", new_browser=not known_browser)
+            return LoginCommit("created", new_browser=new_browser)
+
+    async def _persist_login(
+        self, work: _MemoryUnitOfWork, session: SessionRecord, previous_token_hash: bytes | None
+    ) -> bool:
+        user_id = session.user_id
+        known_browser = session.browser_binding_hash is not None and any(
+            item.user_id == user_id and item.browser_binding_hash == session.browser_binding_hash
+            for item in self._auth.sessions.values()
+        )
+        previous = (
+            await self._auth.session_by_token_hash(previous_token_hash)
+            if previous_token_hash is not None
+            else None
+        )
+        if previous is not None and previous.user_id == user_id and previous.revoked_at is None:
+            self._events._append_account_event(
+                work, user_id, "session.revoked", {"session_id": str(previous.id)}
+            )
+            await self._auth.revoke_session(user_id, previous.id, session.created_at)
+        metadata = login_audit(session.client_ip, session.user_agent)
+        metadata["new_browser"] = not known_browser
+        self._events._append_account_event(work, user_id, "login.succeeded", metadata)
+        self._events._append_account_event(
+            work, user_id, "session.created", {"session_id": str(session.id)}
+        )
+        await self._auth.create_session(session)
+        return not known_browser
 
     def _identity(self, session: SessionRecord, now: datetime) -> SessionIdentity | None:
         user = self._auth.users.get(session.user_id)
@@ -767,6 +774,7 @@ class InMemoryMfaStore:
         self._auth = auth
         self._admin = admin
         self._events = events
+        self._logins = InMemoryLoginStore(auth, events)
 
     def _session(
         self,
@@ -845,9 +853,12 @@ class InMemoryMfaStore:
             await self._rotate(work, previous_id, replacement, all_sessions=True)
             return "done"
 
-    async def _has_factor(self, user_id: UUID, kind: CredentialKind) -> bool:
+    async def _has_factor(
+        self, user_id: UUID, kind: CredentialKind, *, exclude: UUID | None = None
+    ) -> bool:
         return any(
-            row.confirmed_at is not None for row in await self._auth.credentials(user_id, kind)
+            row.confirmed_at is not None and row.id != exclude
+            for row in await self._auth.credentials(user_id, kind)
         )
 
     async def disable_totp(self, previous_id: UUID, replacement: SessionRecord) -> MfaResult:
@@ -942,6 +953,140 @@ class InMemoryMfaStore:
             await self._rotate(work, previous_id, replacement, all_sessions=False)
             await self._auth._record_factor(user_id, proof, updates, now)
             return True
+
+    async def issue_passkey_challenge(self, challenge: PasskeyChallenge, now: datetime) -> None:
+        self._auth.passkey_challenges = {
+            key: row for key, row in self._auth.passkey_challenges.items() if row.expires_at > now
+        }
+        self._auth.passkey_challenges[challenge.id] = challenge
+
+    async def take_passkey_challenge(
+        self, challenge_id: UUID, purpose: PasskeyPurpose, binding: bytes, now: datetime
+    ) -> bytes | None:
+        challenge = self._auth.passkey_challenges.get(challenge_id)
+        if (
+            challenge is None
+            or challenge.purpose != purpose
+            or challenge.expires_at <= now
+            or not compare_digest(challenge.binding_hash, binding)
+        ):
+            return None
+        del self._auth.passkey_challenges[challenge_id]
+        return challenge.challenge_hash
+
+    async def passkey_by_external_id(self, external_id: str) -> CredentialRecord | None:
+        return next(
+            (
+                row
+                for row in self._auth.credential_rows.values()
+                if row.kind == "passkey"
+                and row.confirmed_at is not None
+                and row.public_data.get("credential_id") == external_id
+            ),
+            None,
+        )
+
+    async def add_passkey(
+        self,
+        previous_id: UUID,
+        replacement: SessionRecord,
+        credential: CredentialRecord,
+        recovery_codes: tuple[CredentialRecord, ...],
+    ) -> tuple[MfaResult, bool]:
+        user_id, now = replacement.user_id, replacement.created_at
+        async with self._events._unit_of_work(None) as work:
+            context = self._session(user_id, previous_id, now, recent=True)
+            if isinstance(context, str):
+                return context, False
+            account, _ = context
+            external_id = credential.public_data.get("credential_id")
+            if (
+                credential.user_id != user_id
+                or credential.kind != "passkey"
+                or credential.confirmed_at is None
+                or not isinstance(external_id, str)
+            ):
+                return "unauthenticated", False
+            if await self.passkey_by_external_id(external_id) is not None:
+                return "already_exists", False
+            self._events._append_account_event(
+                work, user_id, "credential.added", {"credential_id": str(credential.id)}
+            )
+            await self._auth.add_credential(credential)
+            first_factor = not account.mfa_enabled
+            if first_factor:
+                self._auth.users[user_id] = replace(account, mfa_enabled=True)
+                await self._replace_codes(work, user_id, recovery_codes)
+            await self._rotate(work, previous_id, replacement, all_sessions=True)
+            return "done", first_factor
+
+    async def remove_passkey(
+        self, previous_id: UUID, replacement: SessionRecord, credential_id: UUID
+    ) -> MfaResult:
+        user_id, now = replacement.user_id, replacement.created_at
+        async with self._events._unit_of_work(None) as work:
+            context = self._session(user_id, previous_id, now, recent=True)
+            if isinstance(context, str):
+                return context
+            account, _ = context
+            credential = self._auth.credential_rows.get(credential_id)
+            if (
+                credential is None
+                or credential.user_id != user_id
+                or credential.kind != "passkey"
+                or credential.confirmed_at is None
+            ):
+                return "not_found"
+            has_factor = await self._has_factor(
+                user_id, "passkey", exclude=credential_id
+            ) or await self._has_factor(user_id, "totp")
+            if not has_factor:
+                policy = await self._admin.registration_policy()
+                if requires_mfa(policy.mfa_required, is_admin=account.is_admin):
+                    return "required"
+            self._events._append_account_event(
+                work, user_id, "credential.removed", {"credential_id": str(credential_id)}
+            )
+            if not has_factor:
+                await self._replace_codes(work, user_id, ())
+                self._auth.users[user_id] = replace(account, mfa_enabled=False)
+            del self._auth.credential_rows[credential_id]
+            await self._rotate(work, previous_id, replacement, all_sessions=True)
+            return "done"
+
+    async def finish_passkey_login(
+        self, assertion: PasskeyAssertion, session: SessionRecord, previous_token_hash: bytes | None
+    ) -> PasskeyLoginCommit:
+        user_id, now = session.user_id, session.created_at
+        async with self._events._unit_of_work(None) as work:
+            account = self._auth.users.get(user_id)
+            current = self._auth.credential_rows.get(assertion.credential.id)
+            if (
+                account is None
+                or account.status != "active"
+                or not account.mfa_enabled
+                or (account.locked_until is not None and account.locked_until > now)
+                or current is None
+                or current.user_id != user_id
+            ):
+                return PasskeyLoginCommit("rejected")
+            previous = assertion.previous_counter(current)
+            if previous is None:
+                return PasskeyLoginCommit("rejected")
+            if assertion.counter_rejected(previous):
+                self._events._append_account_event(
+                    work, user_id, "credential.counter_rejected", {"credential_id": str(current.id)}
+                )
+                return PasskeyLoginCommit("counter_rejected", account.email)
+            new_browser = await self._logins._persist_login(work, session, previous_token_hash)
+            await self._auth.update_credential(
+                current.id,
+                {
+                    "public_data": {**current.public_data, "sign_count": assertion.sign_count},
+                    "last_used_at": now,
+                },
+            )
+            return PasskeyLoginCommit("created", account.email if new_browser else None)
 
     async def _rotate(
         self,

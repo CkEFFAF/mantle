@@ -136,6 +136,7 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "session.revoked": _SessionPayload,
         "credential.added": _CredentialPayload,
         "credential.removed": _CredentialPayload,
+        "credential.counter_rejected": _CredentialPayload,
         "password.changed": _UserPayload,
         "password.reset": _UserPayload,
         "email.changed": _UserPayload,

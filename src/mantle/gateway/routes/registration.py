@@ -89,6 +89,7 @@ async def registration_service(request: Request) -> RegistrationService:
         ids,
         mailer=mailer,
         public_url=public_url,
+        passkeys_enabled=getattr(state, "passkey_relying_party", None) is not None,
         confirm_email_change=recovery.confirm_email_change,
     )
 

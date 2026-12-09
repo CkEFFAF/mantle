@@ -25,6 +25,7 @@ def test_m26_event_types_have_closed_json_schemas() -> None:
         "session.revoked",
         "credential.added",
         "credential.removed",
+        "credential.counter_rejected",
         "password.changed",
         "password.reset",
         "email.changed",

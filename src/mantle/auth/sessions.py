@@ -63,15 +63,24 @@ def authentication_required() -> MantleError:
     return MantleError(ErrorCode.UNAUTHENTICATED, "Authentication required", status_code=401)
 
 
+def step_up_required() -> MantleError:
+    return MantleError(ErrorCode.STEP_UP_REQUIRED, "Recent confirmation required", status_code=401)
+
+
+def require_recent_session(session: SessionRecord, now: datetime) -> None:
+    if session.mfa_pending or not session.active_at(now):
+        raise authentication_required()
+    if not recent_step_up(session.step_up_at, now):
+        raise step_up_required()
+
+
 def stepped_session(principal: Principal, now: datetime) -> UUID:
     if (
         principal.kind != PrincipalKind.SESSION
         or principal.session_id is None
         or not recent_step_up(principal.step_up_at, now)
     ):
-        raise MantleError(
-            ErrorCode.STEP_UP_REQUIRED, "Recent confirmation required", status_code=401
-        )
+        raise step_up_required()
     return principal.session_id
 
 

@@ -1,10 +1,13 @@
 """Validate authentication codes before writing their single-use state."""
 
 import re
+import secrets
+from base64 import b32encode
 from datetime import datetime
 from hmac import compare_digest, digest
 from uuid import UUID
 
+from mantle.core.protocol import IdSource
 from mantle.core.secrets import KeyRing
 from mantle.substrate.auth_protocol import (
     TOTP_INTERVAL,
@@ -26,6 +29,28 @@ def totp_code(seed: bytes, step: int) -> str:
     offset = signed[-1] & 0x0F
     value = int.from_bytes(signed[offset : offset + 4], "big") & 0x7FFFFFFF
     return f"{value % 1_000_000:06d}"
+
+
+def new_recovery_codes(
+    user_id: UUID, now: datetime, tokens: KeyRing, ids: IdSource
+) -> tuple[tuple[CredentialRecord, ...], tuple[str, ...]]:
+    key = tokens.active.get_secret_value()
+    codes: dict[str, None] = {}
+    while len(codes) < 10:
+        codes[b32encode(secrets.token_bytes(7)).decode("ascii")[:10]] = None
+    records = tuple(
+        CredentialRecord(
+            ids(),
+            user_id,
+            "recovery_code",
+            now,
+            secret=digest(key, code.encode("ascii"), "sha256"),
+            key_version=tokens.active_id,
+            confirmed_at=now,
+        )
+        for code in codes
+    )
+    return records, tuple(code[:5] + "-" + code[5:] for code in codes)
 
 
 class SecondFactors:

@@ -396,6 +396,75 @@ class MfaStore(Protocol):
     ) -> bool: ...
 
 
+type PasskeyPurpose = Literal["enroll", "login"]
+
+
+@dataclass(frozen=True, slots=True)
+class PasskeyChallenge:
+    id: UUID
+    purpose: PasskeyPurpose
+    challenge_hash: bytes = field(repr=False)
+    binding_hash: bytes = field(repr=False)
+    expires_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class PasskeyAssertion:
+    credential: CredentialRecord = field(repr=False)
+    sign_count: int
+
+    def previous_counter(self, current: CredentialRecord) -> int | None:
+        if (
+            not 0 <= self.sign_count <= 0xFFFFFFFF
+            or current.kind != "passkey"
+            or current.confirmed_at is None
+            or current.user_id != self.credential.user_id
+            or current.id != self.credential.id
+            or current.public_data.get("public_key")
+            != self.credential.public_data.get("public_key")
+            or current.public_data.get("credential_id")
+            != self.credential.public_data.get("credential_id")
+        ):
+            return None
+        count = current.public_data.get("sign_count")
+        return count if type(count) is int and 0 <= count <= 0xFFFFFFFF else None
+
+    def counter_rejected(self, previous: int) -> bool:
+        return (previous != 0 or self.sign_count != 0) and self.sign_count <= previous
+
+
+@dataclass(frozen=True, slots=True)
+class PasskeyLoginCommit:
+    status: Literal["created", "rejected", "counter_rejected"]
+    contact: str | None = field(default=None, repr=False)
+
+
+class PasskeyStore(Protocol):
+    async def issue_passkey_challenge(self, challenge: PasskeyChallenge, now: datetime) -> None: ...
+
+    async def take_passkey_challenge(
+        self, challenge_id: UUID, purpose: PasskeyPurpose, binding: bytes, now: datetime
+    ) -> bytes | None: ...
+
+    async def passkey_by_external_id(self, external_id: str) -> CredentialRecord | None: ...
+
+    async def add_passkey(
+        self,
+        previous_id: UUID,
+        replacement: SessionRecord,
+        credential: CredentialRecord,
+        recovery_codes: tuple[CredentialRecord, ...],
+    ) -> tuple[MfaResult, bool]: ...
+
+    async def remove_passkey(
+        self, previous_id: UUID, replacement: SessionRecord, credential_id: UUID
+    ) -> MfaResult: ...
+
+    async def finish_passkey_login(
+        self, assertion: PasskeyAssertion, session: SessionRecord, previous_token_hash: bytes | None
+    ) -> PasskeyLoginCommit: ...
+
+
 type RecoveryStatus = Literal[
     "done", "not_found", "unauthenticated", "step_up_required", "mfa_required"
 ]

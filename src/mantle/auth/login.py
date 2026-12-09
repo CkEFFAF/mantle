@@ -70,7 +70,7 @@ class LoginResult:
 
 
 class LoginRejected(MantleError):
-    """A failed login which committed a new account lock."""
+    """A failed login with an account notification to deliver."""
 
     def __init__(self, error: MantleError, notice: MailMessage | None) -> None:
         super().__init__(
@@ -81,6 +81,22 @@ class LoginRejected(MantleError):
             headers=error.headers,
         )
         self.notice = notice
+
+
+def new_browser_notice(email: str) -> MailMessage:
+    return MailMessage(
+        email,
+        "New browser used for Mantle",
+        "Mantle accepted a sign-in attempt from a browser your account has not used before.",
+    )
+
+
+async def deliver_login_notice(mailer: Mailer | None, notice: MailMessage) -> None:
+    if mailer is not None:
+        try:
+            await mailer.send(notice)
+        except MailDeliveryError:
+            _LOGGER.warning("Login notification delivery failed")
 
 
 def _limited(seconds: int) -> MantleError:
@@ -248,16 +264,8 @@ class LoginService:
                 raise _slider_required()
         notice = None
         if completion.new_browser and self._mailer is not None:
-            notice = MailMessage(
-                user.email,
-                "New browser used for Mantle",
-                "Mantle accepted a sign-in attempt from a browser your account has not used before.",
-            )
+            notice = new_browser_notice(user.email)
         return LoginResult(session, secret, csrf, notice)
 
     async def deliver(self, notice: MailMessage) -> None:
-        if self._mailer is not None:
-            try:
-                await self._mailer.send(notice)
-            except MailDeliveryError:
-                _LOGGER.warning("Login notification delivery failed")
+        await deliver_login_notice(self._mailer, notice)
