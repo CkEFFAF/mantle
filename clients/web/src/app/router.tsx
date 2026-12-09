@@ -3,6 +3,7 @@ import { Link, Navigate, Outlet, createRootRoute, createRoute, createRouter, laz
 import { useTranslation } from 'react-i18next'
 import { api } from '../api/client'
 import { authConfig, browserSession } from '../features/auth/session'
+import { invitationAfterLogin } from '../features/devices/invite-navigation'
 import styles from './shell.module.css'
 
 function Shell() {
@@ -30,7 +31,8 @@ function Home() {
     retry: false,
   })
   if (config.data?.bootstrap_required) return <Navigate to="/setup" replace />
-  if (current.data) return <Navigate to={current.data.pending ? '/login' : '/settings/security'} replace />
+  if (current.data?.pending) return <Navigate to="/login" replace />
+  if (current.data) return <Navigate to={invitationAfterLogin() ? '/devices/share' : '/devices'} replace />
 
   return (
     <div>
@@ -54,6 +56,10 @@ const routeTree = root.addChildren([
   workspace.addChildren([
     createRoute({ getParentRoute: () => workspace, path: '/settings/security',
       component: lazyRouteComponent(() => import('../features/account/security'), 'SecurityPage') }),
+    createRoute({ getParentRoute: () => workspace, path: '/devices',
+      component: lazyRouteComponent(() => import('../features/devices/pages'), 'DeviceListPage') }),
+    createRoute({ getParentRoute: () => workspace, path: '/devices/$deviceId',
+      component: lazyRouteComponent(() => import('../features/devices/pages'), 'DeviceDetailPage') }),
   ]),
   createRoute({ getParentRoute: () => root, path: '/', component: Home }),
   createRoute({ getParentRoute: () => root, path: '/setup', component: lazyRouteComponent(authPages, 'SetupPage') }),
@@ -63,6 +69,10 @@ const routeTree = root.addChildren([
   createRoute({ getParentRoute: () => root, path: '/verify', component: lazyRouteComponent(authPages, 'VerifyPage') }),
   createRoute({ getParentRoute: () => root, path: '/password-reset', component: lazyRouteComponent(authPages, 'ResetPage') }),
   createRoute({ getParentRoute: () => root, path: '/reset', component: lazyRouteComponent(authPages, 'ResetPage') }),
+  createRoute({ getParentRoute: () => root, path: '/devices/enroll',
+    component: lazyRouteComponent(() => import('../features/devices/enrollment'), 'EnrollmentLinkPage') }),
+  createRoute({ getParentRoute: () => root, path: '/devices/share',
+    component: lazyRouteComponent(() => import('../features/devices/sharing'), 'AcceptSharePage') }),
 ])
 export const router = createRouter({ routeTree })
 

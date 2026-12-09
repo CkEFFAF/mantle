@@ -66,6 +66,7 @@
   overflow-wrap: anywhere;
 }
 .codes { grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr)); }
+.data { margin-block: var(--space-2) 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .overlay { position: fixed; inset: 0; background: rgb(7 15 36 / 52%); z-index: 20; }
 .dialog {
   position: fixed;

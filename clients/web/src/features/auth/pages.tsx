@@ -1,12 +1,13 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate, useNavigate } from '@tanstack/react-router'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api, setCsrf } from '../../api/client'
 import { describeError, errorCode } from '../../api/errors'
 import { useAction } from '../../ui/use-action'
 import { AuthCard, Field, FormError } from './fields'
+import { useFragmentValue } from './fragment'
 import { passkeyLogin, passkeysSupported } from './passkey'
 import { authConfig, browserSession } from './session'
 import { Slider } from './slider'
@@ -210,20 +211,9 @@ export function LoginPage() {
   )
 }
 
-function useFragmentToken(): string {
-  const [token] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get('token') ?? '')
-  useEffect(() => {
-    if (token !== '') {
-      const { pathname, search } = window.location
-      window.history.replaceState(window.history.state, '', pathname + search)
-    }
-  }, [token])
-  return token
-}
-
 export function VerifyPage() {
   const { t } = useTranslation()
-  const token = useFragmentToken()
+  const token = useFragmentValue('token')
   const [done, setDone] = useState(false)
   const { action, busy, error } = useAction()
   return (
@@ -250,7 +240,7 @@ export function VerifyPage() {
 
 export function ResetPage() {
   const { t } = useTranslation()
-  const token = useFragmentToken()
+  const token = useFragmentValue('token')
   const config = useQuery(authConfig)
   const [email, setEmail] = useState('')
   const [slider, setSlider] = useState<SliderProof | null>(null)
