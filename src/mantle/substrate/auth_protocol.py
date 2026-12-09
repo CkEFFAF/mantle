@@ -356,6 +356,9 @@ type MfaResult = Literal[
 ]
 
 
+type StepUpProof = UserRecord | SecondFactorUse
+
+
 class MfaStore(Protocol):
     async def begin_totp(
         self, session_id: UUID, pending: CredentialRecord, now: datetime
@@ -387,6 +390,10 @@ class MfaStore(Protocol):
     async def complete_mfa(
         self, previous_id: UUID, replacement: SessionRecord, factor: SecondFactorUse
     ) -> MfaResult: ...
+
+    async def step_up(
+        self, previous_id: UUID, replacement: SessionRecord, proof: StepUpProof
+    ) -> bool: ...
 
 
 type RecoveryStatus = Literal[

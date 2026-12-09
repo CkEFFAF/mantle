@@ -1,12 +1,11 @@
 """Password recovery and authenticated account credential changes."""
 
 import logging
-from uuid import UUID
 
 from pydantic import SecretStr
 
 from mantle.core.errors import ErrorCode, MantleError
-from mantle.core.principal import Principal, PrincipalKind
+from mantle.core.principal import Principal
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.secrets import KeyRing
 from mantle.substrate.auth_protocol import (
@@ -16,13 +15,12 @@ from mantle.substrate.auth_protocol import (
     RecoveryStatus,
     RecoveryStore,
     UserRecord,
-    recent_step_up,
 )
 
 from .mail import MailDeliveryError, Mailer, MailMessage
 from .passwords import InvalidPassword, PasswordHasher
 from .second_factor import SecondFactors
-from .sessions import authentication_required, new_secret, session_digest
+from .sessions import authentication_required, new_secret, session_digest, stepped_session
 from .slider import EmailProof, SliderService, VisualProof, normalize_email_address
 from .throttle import AttemptLimits, client_source
 
@@ -154,7 +152,7 @@ class RecoveryService:
     async def change_password(
         self, principal: Principal, current: SecretStr, new: SecretStr
     ) -> None:
-        session_id = self._stepped_session(principal)
+        session_id = stepped_session(principal, self._clock.now())
         user = await self._auth.user_by_id(principal.user_id)
         stored = user.password_hash if user is not None else None
         checked = await self._passwords.verify(current.get_secret_value(), stored)
@@ -165,7 +163,7 @@ class RecoveryService:
         _write_error(status)
 
     async def begin_email_change(self, principal: Principal, email: str) -> MailMessage:
-        session_id = self._stepped_session(principal)
+        session_id = stepped_session(principal, self._clock.now())
         if self._mailer is None or self._public_url is None:
             raise MantleError(
                 ErrorCode.SERVICE_UNAVAILABLE, "Email verification is unavailable", status_code=503
@@ -193,17 +191,6 @@ class RecoveryService:
         assert self._public_url is not None
         link = self._public_url.rstrip("/") + path + "#token=" + raw
         return MailMessage(address, subject, f"Open this link within 30 minutes: {link}")
-
-    def _stepped_session(self, principal: Principal) -> UUID:
-        if (
-            principal.kind != PrincipalKind.SESSION
-            or principal.session_id is None
-            or not recent_step_up(principal.step_up_at, self._clock.now())
-        ):
-            raise MantleError(
-                ErrorCode.STEP_UP_REQUIRED, "Recent confirmation required", status_code=401
-            )
-        return principal.session_id
 
     async def _new_password(self, user: UserRecord, password: SecretStr, *, field: str) -> str:
         try:

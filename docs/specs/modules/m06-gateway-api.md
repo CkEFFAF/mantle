@@ -35,7 +35,7 @@
 | --- | --- |
 | `resolve_principal` | 依次尝试 `Authorization: Bearer mtl_pat_…`、`Authorization: Bearer mtl_agt_…`（代理会话，M5）、会话 Cookie；都没有返回 `None` |
 | `current_principal` | `None` → 401；写请求且来源为 Cookie 时校验 `X-CSRF-Token` |
-| `require_step_up` | 来源必须是会话且 `step_up_at` 在 10 分钟内，否则 `401 step_up_required` |
+| `require_step_up` | 来源必须是会话且 `step_up_at` 在 10 分钟内，否则 `401 step_up_required`。完成二次确认后使用返回的新 Cookie 和 CSRF |
 | `require_admin` | `principal.is_admin`，否则 `403 forbidden` |
 | `require_grant(op, scope_param)` | 令牌主体：存在授权覆盖该作用域与操作；会话主体：全权（受 RLS 与服务层限制） |
 

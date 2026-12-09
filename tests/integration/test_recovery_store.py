@@ -16,7 +16,7 @@ from pydantic import JsonValue, SecretStr
 
 from mantle.auth.fakes import RecordingMailer
 from mantle.auth.second_factor import totp_code
-from mantle.auth.sessions import CSRF_HEADER, SESSION_COOKIE, session_digest
+from mantle.auth.sessions import CSRF_HEADER, SESSION_COOKIE
 from mantle.core.fakes import FakeClock
 from mantle.core.secrets import init_secrets
 from mantle.core.settings import PasswordKdfSettings, Settings
@@ -397,11 +397,11 @@ async def test_credential_http_flows_step_up_cookie_and_mail(
         old = await owner.post("/v1/me/password", json=body, headers=csrf)
         assert old.status_code == 401 and old.json()["error"]["code"] == "step_up_required"
         cookie = owner.cookies.get(SESSION_COOKIE)
-        hashed_cookie = session_digest(cookie)
-        assert cookie is not None and hashed_cookie is not None
-        active = await auth.session_by_token_hash(hashed_cookie)
-        assert active is not None
-        await auth.update_session(active.id, {"step_up_at": NOW})
+        assert cookie is not None
+        stepped = await owner.post("/v1/auth/step-up", json={"password": original}, headers=csrf)
+        assert stepped.status_code == 204
+        csrf = {CSRF_HEADER: stepped.headers[CSRF_HEADER]}
+        assert owner.cookies.get(SESSION_COOKIE) != cookie
         wrong_current = await owner.post(
             "/v1/me/password", json={**body, "current": "incorrect synthetic phrase"}, headers=csrf
         )

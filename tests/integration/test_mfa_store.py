@@ -287,7 +287,10 @@ async def test_browser_can_enroll_sign_in_with_mfa_and_regenerate_codes(
         assert active is not None
         denied = await owner.post("/v1/me/totp", headers=headers)
         assert denied.status_code == 401 and denied.json()["error"]["code"] == "step_up_required"
-        await auth.update_session(active.id, {"step_up_at": NOW})
+        stepped = await owner.post("/v1/auth/step-up", json={"password": password}, headers=headers)
+        assert stepped.status_code == 204
+        headers = {CSRF_HEADER: stepped.headers[CSRF_HEADER]}
+        assert owner.cookies.get(SESSION_COOKIE) != old_cookie
         started = await owner.post("/v1/me/totp", headers=headers)
         assert started.status_code == 200 and started.headers["Cache-Control"] == "no-store"
         raw_seed = started.json()["secret"]
@@ -323,3 +326,169 @@ async def test_browser_can_enroll_sign_in_with_mfa_and_regenerate_codes(
         for secret in (password, raw_seed, old_cookie, first_codes[0], code):
             assert secret not in caplog.text
             assert all(secret not in str(event.payload) for event in events)
+
+
+async def test_step_up_rotates_one_session_and_rechecks_proof_in_transaction(
+    stores: Stores,
+) -> None:
+    user = replace(USER, mfa_enabled=True)
+    await stores.auth.create_user(user)
+    session, pending = _session(11), _session(12, pending=True)
+    other = _session(13)
+    for browser in (session, pending, other):
+        await stores.auth.create_session(browser)
+    assert not await stores.mfa.step_up(pending.id, _session(14), user)
+    stale = replace(user, password_hash="old password state")
+    assert not await stores.mfa.step_up(session.id, _session(14), stale)
+    recovery = _code(5)
+    await stores.auth.add_credential(recovery)
+    proof = SecondFactorUse(recovery)
+    replacements = [_session(14), _session(15)]
+    results = await asyncio.gather(
+        *(
+            stores.mfa.step_up(old.id, fresh, proof)
+            for old, fresh in zip((session, other), replacements, strict=True)
+        )
+    )
+    assert sorted(results) == [False, True]
+    winner = 0 if results[0] else 1
+    active = await stores.auth.list_sessions(USER.id, NOW)
+    assert set(row.id for row in active) == {
+        pending.id,
+        replacements[winner].id,
+        (other.id if winner == 0 else session.id),
+    }
+    assert (await stores.auth.credentials(USER.id, "recovery_code"))[0].used_at == NOW
+
+
+@pytest.mark.integration
+async def test_enforced_mfa_can_bootstrap_through_actual_step_up_and_expires(
+    clean_mfa: DatabaseUrls,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    secrets = tmp_path / "secrets"
+    init_secrets(secrets)
+    app = create_app(
+        Settings(
+            database_url=SecretStr(clean_mfa.app),
+            database_pool_min_size=1,
+            database_pool_max_size=1,
+            secrets_dir=secrets,
+            password_kdf=PasswordKdfSettings(time_cost=1, memory_cost_kib=8),
+            features=frozenset({"m1"}),
+        )
+    )
+    clock = FakeClock(NOW)
+    app.state.login_clock = clock
+    app.state.mfa_clock = clock
+    app.state.recovery_clock = clock
+    transport = ASGITransport(app=app, client=("192.0.2.93", 12345))
+    base = "https://mantle.example.test"
+    password = "synthetic blue autumn meadow"
+    body = {"login": USER.username, "password": password}
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=transport, base_url=base) as client,
+        AsyncClient(transport=transport, base_url=base) as fresh_browser,
+        asyncio.timeout(20),
+    ):
+        while (database := await app.state.databases.get()) is None:
+            await asyncio.sleep(0.01)
+        auth = PostgresAuthStore(database)
+        hashed = await app.state.password_hasher.hash_new(
+            password, username=USER.username, email=USER.email
+        )
+        await auth.create_user(replace(USER, password_hash=hashed))
+        admin = PostgresInstanceAdmin(database)
+        policy = await admin.registration_policy()
+        assert (
+            await admin.update_settings(policy.settings_version, {"mfa_required": "all"})
+            is not None
+        )
+
+        unauthorized = await fresh_browser.post("/v1/auth/step-up", json={"password": password})
+        assert unauthorized.status_code == 401
+        initial = await client.post("/v1/auth/login", json=body)
+        assert initial.status_code == 200
+        assert (await client.get("/v1/me")).status_code == 200
+        assert (await client.get("/v1/me/sessions")).json()["error"]["code"] == "mfa_required"
+        assert (
+            await client.post("/v1/auth/step-up", json={"password": password})
+        ).status_code == 403
+        old_cookie = client.cookies.get(SESSION_COOKIE)
+        old_hash = session_digest(old_cookie)
+        assert old_cookie is not None and old_hash is not None
+        old_session = await auth.session_by_token_hash(old_hash)
+        assert old_session is not None
+        csrf = {CSRF_HEADER: initial.json()["csrf_token"]}
+        ambiguous = await client.post(
+            "/v1/auth/step-up", headers=csrf, json={"password": password, "code": "000000"}
+        )
+        assert ambiguous.status_code == 422
+        assert (await client.post("/v1/me/totp", headers=csrf)).json()["error"][
+            "code"
+        ] == "step_up_required"
+        assert (
+            await client.post("/v1/auth/step-up", json={"code": "000000"}, headers=csrf)
+        ).status_code == 401
+        stepped = await client.post("/v1/auth/step-up", json={"password": password}, headers=csrf)
+        assert stepped.status_code == 204 and not stepped.content
+        stepped_headers = {CSRF_HEADER: stepped.headers[CSRF_HEADER]}
+        new_hash = session_digest(client.cookies.get(SESSION_COOKIE))
+        assert new_hash is not None and new_hash != old_hash
+        rotated = await auth.session_by_token_hash(new_hash)
+        assert (
+            rotated is not None and rotated.absolute_expires_at == old_session.absolute_expires_at
+        )
+        revoked = await fresh_browser.get(
+            "/v1/me", headers={"Cookie": f"{SESSION_COOKIE}={old_cookie}"}
+        )
+        assert revoked.status_code == 401
+        assert (await client.post("/v1/me/totp", headers=csrf)).status_code == 403
+        assert (
+            await client.patch("/v1/me", json={"locale": "en"}, headers=stepped_headers)
+        ).status_code == 401
+        begun = await client.post("/v1/me/totp", headers=stepped_headers)
+        assert begun.status_code == 200
+        seed = b32decode(begun.json()["secret"])
+        verified = await client.post(
+            "/v1/me/totp/confirm",
+            headers=stepped_headers,
+            json={"code": totp_code(seed, int(NOW.timestamp()) // TOTP_INTERVAL)},
+        )
+        assert verified.status_code == 200
+        recovery = verified.json()["recovery_codes"][0]
+        headers = {CSRF_HEADER: verified.json()["csrf_token"]}
+        assert (await client.get("/v1/me/sessions")).status_code == 200
+        assert (await client.delete("/v1/me/totp", headers=headers)).status_code == 403
+
+        clock.advance(timedelta(minutes=10, seconds=1))
+        change = {"current": password, "new": "synthetic spring orchard lantern"}
+        expired = await client.post("/v1/me/password", headers=headers, json=change)
+        assert expired.status_code == 401 and expired.json()["error"]["code"] == "step_up_required"
+        code = totp_code(seed, int(clock.now().timestamp()) // TOTP_INTERVAL)
+        refreshed = await client.post("/v1/auth/step-up", headers=headers, json={"code": code})
+        assert refreshed.status_code == 204
+        headers = {CSRF_HEADER: refreshed.headers[CSRF_HEADER]}
+        replay = await client.post("/v1/auth/step-up", headers=headers, json={"code": code})
+        assert replay.status_code == 401
+        recovered = await client.post("/v1/auth/step-up", headers=headers, json={"code": recovery})
+        assert recovered.status_code == 204
+        headers = {CSRF_HEADER: recovered.headers[CSRF_HEADER]}
+        reused = await client.post("/v1/auth/step-up", headers=headers, json={"code": recovery})
+        assert reused.status_code == 401
+        assert (
+            await client.post("/v1/me/password", headers=headers, json=change)
+        ).status_code == 204
+
+        login = await fresh_browser.post("/v1/auth/login", json={**body, "password": change["new"]})
+        assert login.status_code == 200 and login.json()["mfa_required"] is True
+        pending_headers = {CSRF_HEADER: login.json()["csrf_token"]}
+        blocked = await fresh_browser.post(
+            "/v1/auth/step-up", headers=pending_headers, json={"password": change["new"]}
+        )
+        assert blocked.status_code == 401 and blocked.json()["error"]["code"] == "mfa_required"
+        assert old_cookie not in caplog.text and password not in caplog.text
+        assert code not in caplog.text and recovery not in caplog.text
+        assert stepped_headers[CSRF_HEADER] not in caplog.text

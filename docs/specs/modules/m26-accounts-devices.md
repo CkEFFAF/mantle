@@ -85,7 +85,7 @@ M1 全部交付：注册（三种模式、首位管理员、邀请码、邮件�
 | `POST /v1/auth/login` | `login`、`password`、`slider?` | 200 `{mfa_required, csrf_token}` + Cookie | `unauthenticated`（统一）、`forbidden`（正确口令且账户未激活）、`slider_required`、`slider_failed`、`locked`、`rate_limited` |
 | `POST /v1/auth/mfa` | `code` 或 `recovery_code`，二选一 | 200 `{csrf_token}` + 新 Cookie | `unauthenticated`、`forbidden`、`rate_limited` |
 | `POST /v1/auth/passkey/options`、`/v1/auth/passkey/login` | WebAuthn | 同登录 | `unauthenticated` |
-| `POST /v1/auth/step-up` | `password` 或 `code` | 204 | `unauthenticated`、`rate_limited` |
+| `POST /v1/auth/step-up` | `password` 或 `code`，二选一 | 204 + 新 Cookie 和 `X-CSRF-Token` | `unauthenticated`、`forbidden`、`rate_limited` |
 | `POST /v1/auth/logout` | — | 204，撤销当前会话并清除 Cookie。没有有效会话时也清除 Cookie | `forbidden`（有效会话缺少或提供了无效 CSRF） |
 | `GET /v1/auth/session` | — | 200 `{user_id, mfa_pending, csrf_token}`（页面刷新后取回 CSRF 令牌；每次调用轮换并使旧 CSRF 令牌失效） | `unauthenticated` |
 | `POST /v1/auth/password-reset` | `email`、`slider` | 202（无论是否存在） | `rate_limited`、`slider_required`、`slider_failed` |
@@ -195,6 +195,10 @@ Cookie：`__Host-mantle_session`（`HttpOnly; Secure; SameSite=Lax; Path=/`）�
 
 `step_up_at` 在 10 分钟内有效。表 §3.2 中标“↑”的端点，以及 m06 中声明 `step_up=True` 的端点，过期返回 `401 step_up_required`。个人访问令牌不能用于标“↑”的端点。
 
+- 二次确认需要当前的完整 Cookie 会话和 CSRF。可验证当前口令、TOTP 或一次性恢复码。待二次验证的登录仍须走 `/v1/auth/mfa`。强制开启 MFA 且尚未配置的账号可通过口令二次确认，然后进入配置流程。
+- 会话轮换保留原来的绝对到期时间。证明消费、旧会话撤销、新令牌签发与会话审计同事务完成。客户端通过 `X-CSRF-Token` 响应头取得新 CSRF，或用 `GET /v1/auth/session` 重新取得。
+- 二次确认按账户每 5 分钟最多 5 次，按可信来源的 IPv4 /32 或 IPv6 /64 每 15 分钟最多 50 次。
+
 ### 4.8 个人访问令牌
 
 格式：`mtl_pat_<prefix 8>_<secret 32 字节 base32>`。认证：按 prefix 查找 → 比较 HMAC（尝试 kid 对应的密钥）→ 检查过期与撤销 → 读授权。到期必填，最长 365 天。授权的 `scope_pattern` 必须在令牌属主可写的作用域之内（创建时校验）。
@@ -234,6 +238,7 @@ Cookie：`__Host-mantle_session`（`HttpOnly; Secure; SameSite=Lax; Path=/`）�
 - 登录 p95 < 400 ms（含 Argon2），并发 50 时排队可见于指标 `mantle_auth_hash_queue`。
 - 默认口令参数下，重置确认 p95 < 400 ms，验证旧口令并保存新口令的改密请求 p95 < 800 ms。
 - 完成 TOTP 或恢复码登录的 API p95 < 100 ms。
+- 使用口令的二次确认 p95 < 400 ms（含 Argon2）。
 
 ## 7. 测试与验收
 

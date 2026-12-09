@@ -9,6 +9,7 @@ from mantle.auth.sessions import (
     SessionService,
     authentication_required,
     session_digest,
+    stepped_session,
 )
 from mantle.core import context
 from mantle.core.errors import ErrorCode, MantleError
@@ -107,3 +108,12 @@ async def current_principal(
 
 
 CurrentPrincipal = Annotated[Principal, Depends(current_principal)]
+
+
+async def require_step_up(request: Request, principal: CurrentPrincipal) -> Principal:
+    clock: Clock = request.app.state.login_clock
+    stepped_session(principal, clock.now())
+    return principal
+
+
+RecentPrincipal = Annotated[Principal, Depends(require_step_up)]

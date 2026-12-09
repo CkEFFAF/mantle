@@ -38,6 +38,7 @@ from .auth_protocol import (
     SecondFactorUse,
     SessionIdentity,
     SessionRecord,
+    StepUpProof,
     UnknownTimeZone,
     UserRecord,
     check_fields,
@@ -920,6 +921,27 @@ class InMemoryMfaStore:
             await self._rotate(work, previous_id, replacement, all_sessions=False)
             await self._auth._record_factor(user_id, factor, updates, now)
             return "done"
+
+    async def step_up(
+        self, previous_id: UUID, replacement: SessionRecord, proof: StepUpProof
+    ) -> bool:
+        user_id, now = replacement.user_id, replacement.created_at
+        async with self._events._unit_of_work(None) as work:
+            context = self._session(user_id, previous_id, now)
+            if isinstance(context, str):
+                return False
+            account, _ = context
+            if isinstance(proof, UserRecord):
+                if not same_account_credentials(account, proof):
+                    return False
+                await self._rotate(work, previous_id, replacement, all_sessions=False)
+                return True
+            updates = self._auth._factor_updates(user_id, proof, now)
+            if not account.mfa_enabled or updates is None:
+                return False
+            await self._rotate(work, previous_id, replacement, all_sessions=False)
+            await self._auth._record_factor(user_id, proof, updates, now)
+            return True
 
     async def _rotate(
         self,

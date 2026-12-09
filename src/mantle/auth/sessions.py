@@ -19,6 +19,7 @@ from mantle.substrate.auth_protocol import (
     LoginStore,
     SessionIdentity,
     SessionRecord,
+    recent_step_up,
 )
 
 from .principal import _issue_principal
@@ -34,7 +35,16 @@ _LIMITED_SESSION_ROUTES = frozenset(
         ("POST", "/v1/auth/logout"),
     }
 )
-_MFA_SETUP_PATHS = ("/v1/me/totp", "/v1/me/passkeys")
+_MFA_SETUP_ROUTES = frozenset(
+    {
+        ("GET", "/v1/me"),
+        ("POST", "/v1/auth/step-up"),
+        ("POST", "/v1/me/totp"),
+        ("POST", "/v1/me/totp/confirm"),
+        ("POST", "/v1/me/passkeys/options"),
+        ("POST", "/v1/me/passkeys"),
+    }
+)
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -51,6 +61,18 @@ def new_secret() -> tuple[str, bytes]:
 
 def authentication_required() -> MantleError:
     return MantleError(ErrorCode.UNAUTHENTICATED, "Authentication required", status_code=401)
+
+
+def stepped_session(principal: Principal, now: datetime) -> UUID:
+    if (
+        principal.kind != PrincipalKind.SESSION
+        or principal.session_id is None
+        or not recent_step_up(principal.step_up_at, now)
+    ):
+        raise MantleError(
+            ErrorCode.STEP_UP_REQUIRED, "Recent confirmation required", status_code=401
+        )
+    return principal.session_id
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,10 +139,7 @@ class SessionService:
         if not identity.mfa_enabled:
             policy = (await self._admin.registration_policy()).mfa_required
             requires_setup = requires_mfa(policy, is_admin=identity.is_admin)
-            setup_path = any(
-                path == route or path.startswith(route + "/") for route in _MFA_SETUP_PATHS
-            )
-            if requires_setup and not (setup_path or (method, path) == ("GET", "/v1/me")):
+            if requires_setup and (method, path) not in _MFA_SETUP_ROUTES:
                 raise MantleError(
                     ErrorCode.MFA_REQUIRED, "Second factor must be configured", status_code=401
                 )

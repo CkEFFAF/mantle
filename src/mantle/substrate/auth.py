@@ -41,6 +41,7 @@ from .auth_protocol import (
     SecondFactorUse,
     SessionIdentity,
     SessionRecord,
+    StepUpProof,
     UnknownTimeZone,
     UserRecord,
     check_fields,
@@ -1275,6 +1276,27 @@ class PostgresMfaStore:
                 return "unauthenticated"
             await self._rotate(work, previous_id, replacement, all_sessions=False)
             return "done"
+
+    async def step_up(
+        self, previous_id: UUID, replacement: SessionRecord, proof: StepUpProof
+    ) -> bool:
+        user_id, now = replacement.user_id, replacement.created_at
+        async with self._database.unscoped_unit_of_work() as work:
+            connection = work.connection_for(self._database, None)
+            context = await self._lock_session(connection, user_id, previous_id, now)
+            if isinstance(context, str):
+                return False
+            account, _ = context
+            if isinstance(proof, UserRecord):
+                verified = same_account_credentials(account, proof)
+            else:
+                verified = account.mfa_enabled and await self._auth._consume_factor(
+                    work, user_id, proof, now
+                )
+            if not verified:
+                return False
+            await self._rotate(work, previous_id, replacement, all_sessions=False)
+            return True
 
     async def _rotate(
         self,

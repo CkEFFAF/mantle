@@ -17,7 +17,7 @@ from mantle.core.secrets import MantleSecrets
 from mantle.substrate.auth import PostgresAuthStore, PostgresRecoveryStore
 from mantle.substrate.events import PostgresEventLog
 
-from ..authentication import CurrentPrincipal, identity_database
+from ..authentication import RecentPrincipal, identity_database
 from .slider import EmailAttempt, VisualAttempt
 
 router = APIRouter(prefix="/v1", tags=["auth"])
@@ -139,7 +139,7 @@ async def confirm_reset(
     responses={**_ERRORS, 401: _STEP_UP, 403: _CSRF},
 )
 async def change_password(
-    body: ChangePassword, principal: CurrentPrincipal, service: RecoveryDependency
+    body: ChangePassword, principal: RecentPrincipal, service: RecoveryDependency
 ) -> Response:
     await service.change_password(principal, body.current, body.new)
     return Response(status_code=204, headers={"Cache-Control": "no-store"})
@@ -159,7 +159,7 @@ async def change_password(
 )
 async def change_email(
     body: ChangeEmail,
-    principal: CurrentPrincipal,
+    principal: RecentPrincipal,
     background: BackgroundTasks,
     service: RecoveryDependency,
 ) -> Response:
