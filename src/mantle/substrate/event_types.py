@@ -15,6 +15,7 @@ from pydantic import (
     ValidationError,
 )
 
+from mantle.core.grants import GrantOperation
 from mantle.core.redaction import is_sensitive_field
 
 
@@ -36,28 +37,6 @@ type _NetworkPrefix = Annotated[
 ]
 type _Sha256Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 type _Result = Literal["succeeded", "failed", "denied", "allowed", "pending"]
-type _Operation = Literal[
-    "scopes.read",
-    "scopes.write",
-    "records.read",
-    "records.write",
-    "memory.recall",
-    "memory.write",
-    "events.read",
-    "tasks.read",
-    "tasks.write",
-    "messages.write",
-    "sessions.open",
-    "triggers.write",
-    "files.read",
-    "files.write",
-    "devices.read",
-    "jobs.submit",
-    "library.read",
-    "library.write",
-    "usage.read",
-    "import.run",
-]
 type _DenialReason = Literal[
     "unauthenticated",
     "forbidden",
@@ -89,7 +68,7 @@ class _LoginPayload(_AccessPayload):
 
 
 class _DeniedPayload(_AccessPayload):
-    operation: _Operation
+    operation: GrantOperation
     reason: _DenialReason
 
 

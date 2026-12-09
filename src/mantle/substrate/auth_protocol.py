@@ -12,9 +12,13 @@ from ipaddress import IPv4Address, IPv6Address, ip_network
 from typing import Literal, Protocol, TypedDict
 from uuid import UUID
 
+from mantle.core.grants import grant_scope
+from mantle.core.principal import Grant
 from mantle.core.protocol import JsonObject
+from mantle.core.tenancy import TenantContext
 
 from .admin_protocol import RegistrationMode
+from .events_protocol import EventDraft
 from .protocol import UnitOfWork
 
 type UserStatus = Literal[
@@ -463,6 +467,96 @@ class PasskeyStore(Protocol):
     async def finish_passkey_login(
         self, assertion: PasskeyAssertion, session: SessionRecord, previous_token_hash: bytes | None
     ) -> PasskeyLoginCommit: ...
+
+
+type TokenKind = Literal["personal", "agent_session", "plugin"]
+type TokenWriteResult = Literal[
+    "done", "unauthenticated", "step_up_required", "scope_forbidden", "prefix_conflict", "not_found"
+]
+TOKEN_TOUCH_INTERVAL = timedelta(minutes=1)
+
+
+@dataclass(frozen=True, slots=True)
+class TokenInfo:
+    id: UUID
+    name: str
+    prefix: str
+    created_at: datetime
+    expires_at: datetime
+    last_used_at: datetime | None = None
+    revoked_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TokenListing:
+    info: TokenInfo
+    grants: tuple[Grant, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class TokenDraft:
+    info: TokenInfo
+    session_id: UUID
+    secret_hash: bytes = field(repr=False)
+    key_id: str
+    grants: tuple[tuple[UUID, Grant], ...]
+
+    def writable_scopes(self, tenant: TenantContext) -> frozenset[str] | None:
+        personal_root = f"user:{tenant.user_id}"
+        allowed_roots = {personal_root, *(f"group:{group}" for group in tenant.group_write_ids)}
+        scopes = frozenset(grant_scope(grant.scope_pattern) for _, grant in self.grants)
+        if any(scope.partition("/")[0] not in allowed_roots for scope in scopes):
+            return None
+        return scopes - {personal_root}
+
+
+@dataclass(frozen=True, slots=True)
+class TokenLookup:
+    id: UUID
+    owner_id: UUID
+    secret_hash: bytes = field(repr=False)
+    key_id: str
+    expires_at: datetime
+    revoked_at: datetime | None
+    kind: TokenKind
+
+
+@dataclass(frozen=True, slots=True)
+class TokenAuthorization:
+    grants: tuple[Grant, ...]
+    last_used_at: datetime | None
+
+
+class TokenStore(Protocol):
+    async def resolve_token_prefix(self, prefix: str) -> TokenLookup | None: ...
+
+    async def authorize_token(
+        self, tenant: TenantContext, token_id: UUID, now: datetime
+    ) -> TokenAuthorization | None: ...
+
+    async def list_tokens(
+        self, tenant: TenantContext, *, before: UUID | None, limit: int
+    ) -> list[TokenListing]: ...
+
+    async def create_token(
+        self, tenant: TenantContext, draft: TokenDraft, *, work: UnitOfWork | None = None
+    ) -> TokenWriteResult: ...
+
+    async def revoke_token(
+        self,
+        tenant: TenantContext,
+        token_id: UUID,
+        session_id: UUID,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> TokenWriteResult: ...
+
+    async def touch_token(self, tenant: TenantContext, token_id: UUID, now: datetime) -> None: ...
+
+    async def record_access_denied(
+        self, tenant: TenantContext, token_id: UUID, event: EventDraft, now: datetime
+    ) -> None: ...
 
 
 type RecoveryStatus = Literal[

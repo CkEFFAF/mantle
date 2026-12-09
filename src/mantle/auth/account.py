@@ -5,7 +5,7 @@ from datetime import datetime
 from uuid import UUID
 
 from mantle.core.errors import ErrorCode, MantleError
-from mantle.core.principal import Principal, PrincipalKind
+from mantle.core.principal import Principal
 from mantle.core.protocol import Clock
 from mantle.substrate.auth_protocol import (
     AccountProfile,
@@ -15,7 +15,7 @@ from mantle.substrate.auth_protocol import (
     client_network,
 )
 
-from .sessions import authentication_required
+from .sessions import authentication_required, browser_session_id
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,12 +31,6 @@ class AccountSession:
     client_ip_prefix: str | None
 
 
-def _browser_session(principal: Principal) -> UUID:
-    if principal.kind != PrincipalKind.SESSION or principal.session_id is None:
-        raise authentication_required()
-    return principal.session_id
-
-
 class AccountService:
     def __init__(self, store: AccountStore, clock: Clock) -> None:
         self._store = store
@@ -49,7 +43,7 @@ class AccountService:
         return profile
 
     async def update_profile(self, principal: Principal, changes: ProfileChanges) -> AccountProfile:
-        _browser_session(principal)
+        browser_session_id(principal)
         try:
             profile = await self._store.update_profile(
                 principal.user_id, changes, self._clock.now()
@@ -66,7 +60,7 @@ class AccountService:
         return profile
 
     async def sessions(self, principal: Principal) -> list[AccountSession]:
-        current = _browser_session(principal)
+        current = browser_session_id(principal)
         sessions = await self._store.list_sessions(principal.user_id, self._clock.now())
         return [
             AccountSession(
@@ -84,18 +78,18 @@ class AccountService:
         ]
 
     async def revoke(self, principal: Principal, target: UUID) -> bool:
-        current = _browser_session(principal)
+        current = browser_session_id(principal)
         if not await self._store.revoke_session(principal.user_id, target, self._clock.now()):
             raise MantleError(ErrorCode.NOT_FOUND, "Session was not found", status_code=404)
         return current == target
 
     async def revoke_all(self, principal: Principal, *, keep_current: bool) -> None:
-        current = _browser_session(principal)
+        current = browser_session_id(principal)
         await self._store.revoke_all_sessions(
             principal.user_id, self._clock.now(), keep=current if keep_current else None
         )
 
     async def logout(self, principal: Principal) -> None:
         await self._store.revoke_session(
-            principal.user_id, _browser_session(principal), self._clock.now()
+            principal.user_id, browser_session_id(principal), self._clock.now()
         )

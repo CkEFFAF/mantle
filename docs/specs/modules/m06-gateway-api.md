@@ -39,9 +39,11 @@
 | `require_admin` | `principal.is_admin`，否则 `403 forbidden` |
 | `require_grant(op, scope_param)` | 令牌主体：存在授权覆盖该作用域与操作；会话主体：全权（受 RLS 与服务层限制） |
 
+请求带 `Authorization` 时只按该请求头认证，重复头和无效令牌返回未认证。权限拒绝仍按租户边界返回 404。匹配授权要求审批时，M1 返回 `approval_required`。同一令牌因相同原因被拒绝的访问事件每分钟记录一次。
+
 ### 3.3 操作清单（令牌授权的 `ops`）
 
-`scopes.read`、`scopes.write`、`records.read`、`records.write[:Type|Type]`、`memory.recall`、`memory.write`、`events.read`、`tasks.read`、`tasks.write`、`messages.write`、`sessions.open[:bot]`、`triggers.write`、`files.read`、`files.write`、`devices.read`、`jobs.submit`、`library.read`、`library.write`、`usage.read`、`import.run`。新增操作须更新本表与 `core` 中的枚举。
+`account.read`、`scopes.read`、`scopes.write`、`records.read`、`records.write[:Type|Type]`、`memory.recall`、`memory.write`、`events.read`、`tasks.read`、`tasks.write`、`messages.write`、`sessions.open[:bot]`、`triggers.write`、`files.read`、`files.write`、`devices.read`、`jobs.submit`、`library.read`、`library.write`、`usage.read`、`import.run`。新增操作须更新本表与 `core` 中的枚举。`account.read` 用于读取令牌持有者自己的 `/v1/me`。
 
 ### 3.4 错误码
 

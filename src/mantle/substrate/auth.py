@@ -3,12 +3,17 @@
 This is the only module that may reference the ``auth`` schema in SQL.
 """
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from hmac import compare_digest
 from typing import Any, Literal
 from uuid import UUID
 
 import asyncpg
+
+from mantle.core.principal import Grant
+from mantle.core.tenancy import TenantContext
 
 from .admin import PostgresInstanceAdmin
 from .admin_protocol import requires_mfa
@@ -21,6 +26,7 @@ from .auth_protocol import (
     SESSION_IDLE,
     SESSION_TOUCH_INTERVAL,
     SESSION_UPDATABLE,
+    TOKEN_TOUCH_INTERVAL,
     USER_UPDATABLE,
     AccountProfile,
     ChallengeRecord,
@@ -46,6 +52,12 @@ from .auth_protocol import (
     SessionIdentity,
     SessionRecord,
     StepUpProof,
+    TokenAuthorization,
+    TokenDraft,
+    TokenInfo,
+    TokenListing,
+    TokenLookup,
+    TokenWriteResult,
     UnknownTimeZone,
     UserRecord,
     check_fields,
@@ -57,7 +69,9 @@ from .auth_protocol import (
 )
 from .database import Connection, Database, DatabaseUnitOfWork
 from .events import PostgresEventLog
-from .protocol import InvalidUnitOfWork, UnitOfWork
+from .events_protocol import EventDraft, account_event
+from .protocol import InvalidUnitOfWork, UnitOfWork, validate_scope_limit
+from .registry import tenant_query
 
 _USER_COLUMNS = (
     "id, username, email, password_hash, status, created_at, is_admin, email_verified_at, "
@@ -1485,3 +1499,227 @@ class PostgresMfaStore:
         await self._events._append_account_event(
             work, user_id, "session.created", {"session_id": str(replacement.id)}
         )
+
+
+class PostgresTokenStore:
+    def __init__(self, database: Database, events: PostgresEventLog) -> None:
+        self._database = database
+        self._events = events
+
+    @asynccontextmanager
+    async def _write(
+        self, tenant: TenantContext, work: UnitOfWork | None
+    ) -> AsyncIterator[DatabaseUnitOfWork]:
+        if work is None:
+            async with self._database.unit_of_work(tenant) as owned:
+                yield owned
+        elif isinstance(work, DatabaseUnitOfWork):
+            work.connection_for(self._database, tenant)
+            yield work
+        else:
+            raise InvalidUnitOfWork("A PostgreSQL tenant unit of work is required")
+
+    async def resolve_token_prefix(self, prefix: str) -> TokenLookup | None:
+        async with self._database.unscoped_transaction() as connection:
+            row = await connection.fetchrow("SELECT * FROM public.mantle_resolve_token($1)", prefix)
+        return TokenLookup(**dict(row)) if row is not None else None
+
+    @staticmethod
+    async def _grants(
+        connection: Connection, owner: UUID, tokens: list[UUID]
+    ) -> dict[UUID, list[Grant]]:
+        rows = await connection.fetch(
+            """
+            SELECT token_id, scope_pattern, ops, confirm FROM public.token_grants
+            WHERE owner_kind = 'user' AND owner_id = $1 AND token_id = ANY($2::uuid[])
+            ORDER BY token_id, id
+            """,
+            owner,
+            tokens,
+        )
+        grouped: dict[UUID, list[Grant]] = {}
+        for row in rows:
+            grouped.setdefault(row["token_id"], []).append(
+                Grant(row["scope_pattern"], tuple(row["ops"]), row["confirm"])
+            )
+        return grouped
+
+    @tenant_query
+    async def authorize_token(
+        self, tenant: TenantContext, token_id: UUID, now: datetime
+    ) -> TokenAuthorization | None:
+        async with self._database.tenant_transaction(tenant) as connection:
+            row = await connection.fetchrow(
+                """
+                SELECT t.last_used_at FROM public.access_tokens AS t
+                JOIN auth.users AS u ON u.id = t.owner_id AND u.status = 'active'
+                CROSS JOIN admin.registration_policy() AS p
+                WHERE t.owner_kind = 'user' AND t.owner_id = $1 AND t.id = $2
+                  AND t.kind = 'personal' AND t.revoked_at IS NULL AND t.expires_at > $3
+                  AND (u.mfa_enabled OR (p.mfa_required <> 'all'
+                       AND (NOT u.is_admin OR p.mfa_required <> 'admins')))
+                """,
+                tenant.user_id,
+                token_id,
+                now,
+            )
+            if row is None:
+                return None
+            grants = await self._grants(connection, tenant.user_id, [token_id])
+        return TokenAuthorization(tuple(grants.get(token_id, ())), row["last_used_at"])
+
+    @tenant_query
+    async def list_tokens(
+        self, tenant: TenantContext, *, before: UUID | None, limit: int
+    ) -> list[TokenListing]:
+        validate_scope_limit(limit)
+        async with self._database.tenant_transaction(tenant) as connection:
+            rows = await connection.fetch(
+                """
+                SELECT id, name, prefix, created_at, expires_at, last_used_at, revoked_at
+                FROM public.access_tokens
+                WHERE owner_kind = 'user' AND owner_id = $1 AND kind = 'personal'
+                  AND ($2::uuid IS NULL OR id < $2)
+                ORDER BY id DESC LIMIT $3
+                """,
+                tenant.user_id,
+                before,
+                limit,
+            )
+            if not rows:
+                return []
+            grants = await self._grants(connection, tenant.user_id, [row["id"] for row in rows])
+        return [
+            TokenListing(TokenInfo(**dict(row)), tuple(grants.get(row["id"], ()))) for row in rows
+        ]
+
+    @tenant_query
+    async def create_token(
+        self, tenant: TenantContext, draft: TokenDraft, *, work: UnitOfWork | None = None
+    ) -> TokenWriteResult:
+        owner, info = tenant.user_id, draft.info
+        async with self._write(tenant, work) as unit:
+            connection = unit.connection_for(self._database, tenant)
+            browser = await PostgresMfaStore._lock_session(
+                connection, owner, draft.session_id, info.created_at, recent=True
+            )
+            if isinstance(browser, str):
+                return "step_up_required" if browser == "step_up_required" else "unauthenticated"
+            scopes = draft.writable_scopes(tenant)
+            if scopes is None:
+                return "scope_forbidden"
+            if scopes:
+                rows = await connection.fetch(
+                    "SELECT id FROM public.scopes WHERE id = ANY($1::text[]) AND status = 'active'",
+                    sorted(scopes),
+                )
+                if {row["id"] for row in rows} != scopes:
+                    return "scope_forbidden"
+            inserted = await connection.fetchval(
+                """
+                INSERT INTO public.access_tokens
+                    (id, owner_kind, owner_id, kind, name, prefix, secret_hash, key_id,
+                     created_at, expires_at, created_by_session)
+                VALUES ($1, 'user', $2, 'personal', $3, $4, $5, $6, $7, $8, $9)
+                ON CONFLICT (prefix) DO NOTHING RETURNING id
+                """,
+                info.id,
+                owner,
+                info.name,
+                info.prefix,
+                draft.secret_hash,
+                draft.key_id,
+                info.created_at,
+                info.expires_at,
+                draft.session_id,
+            )
+            if inserted is None:
+                return "prefix_conflict"
+            await connection.executemany(
+                """
+                INSERT INTO public.token_grants
+                    (id, owner_kind, owner_id, token_id, scope_pattern, ops, confirm)
+                VALUES ($1, 'user', $2, $3, $4, $5, $6)
+                """,
+                [
+                    (gid, owner, info.id, g.scope_pattern, g.ops, g.confirm)
+                    for gid, g in draft.grants
+                ],
+            )
+            await self._events.append(
+                tenant, account_event(owner, "token.created", {"token_id": str(info.id)}), uow=unit
+            )
+            return "done"
+
+    @tenant_query
+    async def revoke_token(
+        self,
+        tenant: TenantContext,
+        token_id: UUID,
+        session_id: UUID,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> TokenWriteResult:
+        owner = tenant.user_id
+        async with self._write(tenant, work) as unit:
+            connection = unit.connection_for(self._database, tenant)
+            if isinstance(
+                await PostgresMfaStore._lock_session(connection, owner, session_id, now), str
+            ):
+                return "unauthenticated"
+            revoked = await connection.fetchval(
+                """
+                UPDATE public.access_tokens SET revoked_at = $3
+                WHERE owner_kind = 'user' AND owner_id = $1 AND id = $2
+                  AND kind = 'personal' AND revoked_at IS NULL RETURNING id
+                """,
+                owner,
+                token_id,
+                now,
+            )
+            if revoked is None:
+                return "not_found"
+            await self._events.append(
+                tenant, account_event(owner, "token.revoked", {"token_id": str(token_id)}), uow=unit
+            )
+            return "done"
+
+    @tenant_query
+    async def touch_token(self, tenant: TenantContext, token_id: UUID, now: datetime) -> None:
+        async with self._database.tenant_transaction(tenant) as connection:
+            await connection.execute(
+                """
+                UPDATE public.access_tokens SET last_used_at = $3
+                WHERE owner_kind = 'user' AND owner_id = $1 AND id = $2 AND kind = 'personal'
+                  AND revoked_at IS NULL AND expires_at > $3
+                  AND (last_used_at IS NULL OR last_used_at <= $4)
+                """,
+                tenant.user_id,
+                token_id,
+                now,
+                now - TOKEN_TOUCH_INTERVAL,
+            )
+
+    @tenant_query
+    async def record_access_denied(
+        self, tenant: TenantContext, token_id: UUID, event: EventDraft, now: datetime
+    ) -> None:
+        key = f"access-denied:{token_id}:{event.payload['reason']}"
+        window = now.replace(second=0, microsecond=0)
+        async with self._database.unit_of_work(tenant) as unit:
+            connection = unit.connection_for(self._database, tenant)
+            first = await connection.fetchval(
+                """
+                INSERT INTO auth.rate_buckets (key, window_start, hits)
+                SELECT $3, $4, 1 FROM public.access_tokens
+                WHERE owner_kind = 'user' AND owner_id = $1 AND id = $2
+                ON CONFLICT (key, window_start) DO NOTHING RETURNING hits
+                """,
+                tenant.user_id,
+                token_id,
+                key,
+                window,
+            )
+            if first is not None:
+                await self._events.append(tenant, event, uow=unit)

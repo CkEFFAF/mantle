@@ -36,13 +36,14 @@ M1 全部交付：注册（三种模式、首位管理员、邀请码、邮件�
 | `prefix` | text UNIQUE | 8 个 base32 字符，用于查找与展示 |
 | `secret_hash` | bytea(32) | `HMAC-SHA256(token_hmac_key, secret)` |
 | `key_id` | text | 计算哈希所用密钥的 kid |
+| `created_at` | timestamptz | 创建时间 |
 | `expires_at` | timestamptz NOT NULL | 个人令牌最长一年 |
 | `revoked_at`, `last_used_at` | timestamptz | `last_used_at` 批量异步更新（精度 1 分钟） |
 | `created_by_session` | uuid | 创建时的会话 |
 
 **A-14 `public.token_grants`**（租户表）：`id`、`owner_*`、`token_id`（复合外键到 `access_tokens(id, owner_kind, owner_id)`，级联删除）、`scope_pattern`（作用域路径，可带结尾 `/**`）、`ops text[]`（见 m06 操作清单）、`confirm`（`never|first|always`）。
 
-令牌查找发生在认证之前，没有租户上下文：新增 `admin` 风格的 `SECURITY DEFINER` 函数 `public.mantle_resolve_token(p_prefix text)`，返回 `id, owner_id, secret_hash, key_id, expires_at, revoked_at, kind`，只授权给 `mantle_app`；授予列表在认证成功后用租户事务读取。
+令牌查找发生在认证之前，没有租户上下文。`public.mantle_resolve_token(p_prefix text)` 通过固定搜索路径的 `SECURITY DEFINER` 函数按前缀返回 `id, owner_id, secret_hash, key_id, expires_at, revoked_at, kind`，只授予 `mantle_app` 执行权。两张表开启强制 RLS，应用的普通列表查询不读取 HMAC 或 kid。查找函数仅能匹配指定前缀，授权列表在校验 HMAC 后通过租户事务读取。
 
 **B-03 设备**（租户表）：`devices`、`device_enrollment_tokens`、`capability_ads`，列见 [数据库模式 0003 节](../../mantle/design/database-schema.md#0003-devices)，补充：`devices.public_key bytea`、`cert_serial text UNIQUE`、`last_inventory_at`、`inventory_hash bytea`；`device_enrollment_tokens` 加 `owner_kind`；所有指向 `devices` 的外键为 `(device_id, owner_id)` 复合键。登记时按令牌查找同样经 `SECURITY DEFINER` 函数 `public.mantle_claim_enrollment(p_token_hash bytea, p_now timestamptz)`（原子消费，返回令牌属主和建议的名称与标签）。
 
@@ -104,7 +105,9 @@ M1 全部交付：注册（三种模式、首位管理员、邀请码、邮件�
 | `POST /v1/me/passkeys/options` ↑ | — | 200 `{challenge_id, public_key}` | `step_up_required`、`rate_limited`、`service_unavailable` |
 | `POST /v1/me/passkeys` ↑ | `challenge_id`、`credential`（WebAuthn 注册结果 JSON）、`label?` | 201 `{id, csrf_token, recovery_codes?}` + 新 Cookie | `step_up_required`、`validation_failed`、`already_exists` |
 | `DELETE /v1/me/passkeys/{id}` ↑ | — | 204 + 新 Cookie 和 `X-CSRF-Token` | `step_up_required`、`not_found`、`forbidden` |
-| `GET /v1/tokens`、`POST /v1/tokens` ↑、`DELETE /v1/tokens/{id}` | `name`、`expires_at`、`grants[]` | 创建时返回一次 `token` | `validation_failed`、`scope_forbidden` |
+| `GET /v1/tokens` | Cookie 会话，`limit?`、`cursor?` | 200 `{items, next_cursor}`，含令牌状态、最后使用时间与授权 | `unauthenticated`、`validation_failed` |
+| `POST /v1/tokens` ↑（幂等） | Cookie 会话及 CSRF，`name`、`expires_at`、`grants[]` | 201 令牌元数据与一次展示的 `token`。幂等重放返回 `token: null` 和 `secret_shown: true` | `step_up_required`、`validation_failed`、`scope_forbidden` |
+| `DELETE /v1/tokens/{id}`（幂等） | Cookie 会话及 CSRF | 204 | `unauthenticated`、已撤销或他人的令牌统一 `not_found` |
 | `POST /v1/devices/enrollment-tokens` ↑ | `name?`、`labels?`、`projects?`、`ttl_minutes`（15–1440） | `{token, expires_at, commands: {linux, macos, windows}, qr_payload, link}` | |
 | `POST /v1/devices/enroll` | `token`、`public_key`（Ed25519，原始 32 字节 base64）、`csr`、`inventory`、`client_version`、`protocol_versions` | 201 `{device_id, certificate_pem, ca_pem, device_endpoint}` | `not_found`（令牌无效，统一）、`validation_failed` |
 | `POST /v1/devices/{id}/revoke` ↑ | — | 204 | `not_found` |
@@ -210,6 +213,11 @@ Cookie：`__Host-mantle_session`（`HttpOnly; Secure; SameSite=Lax; Path=/`）�
 
 格式：`mtl_pat_<prefix 8>_<secret 32 字节 base32>`。认证：按 prefix 查找 → 比较 HMAC（尝试 kid 对应的密钥）→ 检查过期与撤销 → 读授权。到期必填，最长 365 天。授权的 `scope_pattern` 必须在令牌属主可写的作用域之内（创建时校验）。
 
+- 前缀和秘密为大写 base32，省略填充。只支持当前密钥和仍保留的旧密钥。认证时复查账户状态、实例的 MFA 要求和令牌有效性。停用账户、撤销令牌及到期立即阻止后续请求。令牌主体没有管理员和会话权限。
+- 属主的个人根 `user:<uuid>` 可用于授权。其他授权根须属于令牌持有人可写的作用域，且路径存在。结尾 `/**` 匹配原路径及其下级。指定范围内还须匹配操作。配置为 `first` 或 `always` 的匹配授权需要审批，M1 返回 `approval_required`。
+- 令牌创建与撤销和审计同时提交。列表按令牌 UUID 降序分页，包含仍有效、已到期和已撤销的令牌。成功认证后异步更新时间，单个令牌每分钟最多写一次。
+- 读取 `/v1/me` 的令牌必须在自己的个人根有 `account.read` 授权。修改账户、管理会话和令牌需要 Cookie 会话。
+
 ### 4.9 设备登记与证书
 
 - 登记令牌：32 字节随机数，存 SHA-256，默认 15 分钟（最长 24 小时），单次。
@@ -247,6 +255,7 @@ Cookie：`__Host-mantle_session`（`HttpOnly; Secure; SameSite=Lax; Path=/`）�
 - 完成 TOTP 或恢复码登录的 API p95 < 100 ms。
 - 使用口令的二次确认 p95 < 400 ms（含 Argon2）。
 - 通行密钥登录验证 p95 < 100 ms。
+- 使用个人访问令牌读取个人资料 p95 < 50 ms。
 
 ## 7. 测试与验收
 

@@ -15,7 +15,8 @@
     "auth.password.change": 800,
     "auth.mfa.complete": 100,
     "auth.step_up": 400,
-    "auth.passkey.login": 100
+    "auth.passkey.login": 100,
+    "auth.pat.profile": 50
   },
   "max_regression_percent": 10
 }

@@ -1,7 +1,7 @@
 """In-memory event log and outbox with commit and rollback behavior."""
 
 import asyncio
-from collections.abc import AsyncIterator, Mapping, Set
+from collections.abc import AsyncIterator, Callable, Mapping, Set
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC
@@ -40,6 +40,7 @@ class _MemoryUnitOfWork:
     store: "InMemoryEventLog"
     tenant: TenantContext | None
     events: list[Event] = field(default_factory=list)
+    undo: list[Callable[[], None]] = field(default_factory=list)
     active: bool = True
 
 
@@ -62,6 +63,10 @@ class InMemoryEventLog:
             try:
                 yield unit
                 self._events.extend(unit.events)
+            except BaseException:
+                for restore in reversed(unit.undo):
+                    restore()
+                raise
             finally:
                 unit.active = False
 

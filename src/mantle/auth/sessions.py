@@ -74,6 +74,12 @@ def require_recent_session(session: SessionRecord, now: datetime) -> None:
         raise step_up_required()
 
 
+def browser_session_id(principal: Principal) -> UUID:
+    if principal.kind != PrincipalKind.SESSION or principal.session_id is None:
+        raise authentication_required()
+    return principal.session_id
+
+
 def stepped_session(principal: Principal, now: datetime) -> UUID:
     if (
         principal.kind != PrincipalKind.SESSION

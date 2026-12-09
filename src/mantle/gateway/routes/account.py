@@ -9,12 +9,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from mantle.auth.account import AccountService, AccountSession
 from mantle.auth.sessions import SESSION_COOKIE
 from mantle.core.errors import ErrorEnvelope
+from mantle.core.grants import GrantOperation
+from mantle.core.principal import Principal
 from mantle.core.protocol import Clock
 from mantle.substrate.auth import PostgresAccountStore
 from mantle.substrate.auth_protocol import AccountProfile, ProfileChanges
 from mantle.substrate.events import PostgresEventLog
 
-from ..authentication import CookieSession, CurrentPrincipal, identity_database
+from ..authentication import BrowserPrincipal, CookieSession, identity_database, require_grant
 
 router = APIRouter(prefix="/v1", tags=["account"])
 _WRITE = {"x-mantle-idempotent": False}
@@ -50,6 +52,7 @@ async def account_service(request: Request) -> AccountService:
 
 
 AccountDependency = Annotated[AccountService, Depends(account_service)]
+ProfilePrincipal = Annotated[Principal, Depends(require_grant(GrantOperation.ACCOUNT_READ))]
 
 
 def _no_content(*, clear_session: bool = False) -> Response:
@@ -59,9 +62,16 @@ def _no_content(*, clear_session: bool = False) -> Response:
     return response
 
 
-@router.get("/me", responses=_ERRORS)
+@router.get(
+    "/me",
+    openapi_extra={"x-mantle-grant": GrantOperation.ACCOUNT_READ.value},
+    responses={
+        **_ERRORS,
+        403: {"model": ErrorEnvelope, "description": "Required grant or approval missing"},
+    },
+)
 async def me(
-    response: Response, principal: CurrentPrincipal, service: AccountDependency
+    response: Response, principal: ProfilePrincipal, service: AccountDependency
 ) -> AccountProfile:
     response.headers["Cache-Control"] = "no-store"
     return await service.profile(principal)
@@ -77,7 +87,7 @@ async def me(
     openapi_extra=_WRITE,
 )
 async def patch_me(
-    body: UpdateProfile, response: Response, principal: CurrentPrincipal, service: AccountDependency
+    body: UpdateProfile, response: Response, principal: BrowserPrincipal, service: AccountDependency
 ) -> AccountProfile:
     response.headers["Cache-Control"] = "no-store"
     return await service.update_profile(principal, body.changes())
@@ -85,7 +95,7 @@ async def patch_me(
 
 @router.get("/me/sessions", responses=_ERRORS)
 async def list_sessions(
-    response: Response, principal: CurrentPrincipal, service: AccountDependency
+    response: Response, principal: BrowserPrincipal, service: AccountDependency
 ) -> list[AccountSession]:
     response.headers["Cache-Control"] = "no-store"
     return await service.sessions(principal)
@@ -102,7 +112,7 @@ async def list_sessions(
     },
 )
 async def revoke_session(
-    session_id: UUID, principal: CurrentPrincipal, service: AccountDependency
+    session_id: UUID, principal: BrowserPrincipal, service: AccountDependency
 ) -> Response:
     return _no_content(clear_session=await service.revoke(principal, session_id))
 
@@ -111,7 +121,7 @@ async def revoke_session(
     "/me/sessions", status_code=204, openapi_extra=_WRITE, responses={**_ERRORS, 422: _INVALID}
 )
 async def revoke_all(
-    principal: CurrentPrincipal, service: AccountDependency, keep_current: bool = False
+    principal: BrowserPrincipal, service: AccountDependency, keep_current: bool = False
 ) -> Response:
     await service.revoke_all(principal, keep_current=keep_current)
     return _no_content(clear_session=not keep_current)

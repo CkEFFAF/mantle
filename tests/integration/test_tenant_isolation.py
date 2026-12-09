@@ -23,6 +23,7 @@ from conftest import (
 import mantle.substrate.repository as repositories
 from mantle.core.clock import SystemClock
 from mantle.core.tenancy import TenantContext
+from mantle.substrate.auth import PostgresTokenStore
 from mantle.substrate.database import Database, WrongDatabaseRole, check_database
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_protocol import EventActor, EventDraft, ForbiddenEventOwner
@@ -45,6 +46,14 @@ TENANT_READS: dict[str, Callable[[ScopeRepository, TenantContext], Awaitable[lis
 TENANT_EVENT_READS = {"PostgresEventLog.list"}
 TENANT_WRITES = {"PostgresEventLog.append"}
 TENANT_IDEMPOTENCY = {"PostgresIdempotencyStore.hold"}
+TENANT_TOKEN_QUERIES = {
+    "PostgresTokenStore.authorize_token",
+    "PostgresTokenStore.list_tokens",
+    "PostgresTokenStore.create_token",
+    "PostgresTokenStore.revoke_token",
+    "PostgresTokenStore.touch_token",
+    "PostgresTokenStore.record_access_denied",
+}
 
 
 @pytest.fixture
@@ -71,9 +80,11 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
     }
     public_methods = {
         f"{cls.__name__}.{name}": method
-        for cls in scope_classes | {PostgresEventLog}
+        for cls in scope_classes | {PostgresEventLog, PostgresTokenStore}
         for name, method in vars(cls).items()
-        if not name.startswith("_") and inspect.iscoroutinefunction(method)
+        if not name.startswith("_")
+        and inspect.iscoroutinefunction(method)
+        and (cls is not PostgresTokenStore or name != "resolve_token_prefix")
     }
     unregistered = {
         qualified
@@ -82,7 +93,13 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
     }
     assert not unregistered, f"Register these with @tenant_query: {sorted(unregistered)}"
     assert getattr(PostgresIdempotencyStore.hold, TENANT_QUERY_MARKER, False)
-    covered = set(TENANT_READS) | TENANT_EVENT_READS | TENANT_WRITES | TENANT_IDEMPOTENCY
+    covered = (
+        set(TENANT_READS)
+        | TENANT_EVENT_READS
+        | TENANT_WRITES
+        | TENANT_IDEMPOTENCY
+        | TENANT_TOKEN_QUERIES
+    )
     assert covered == set(TENANT_QUERIES), "Add a cross-tenant case per query"
 
 

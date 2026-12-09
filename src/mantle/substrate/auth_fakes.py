@@ -1,11 +1,14 @@
 """In-memory authentication store with the same rules as the PostgreSQL implementation."""
 
-from collections.abc import Collection
+from collections.abc import AsyncIterator, Collection
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from hmac import compare_digest
 from typing import Any, cast
 from uuid import UUID
+
+from mantle.core.tenancy import TenantContext
 
 from .admin_fakes import InMemoryInstanceAdmin
 from .admin_protocol import requires_mfa
@@ -18,6 +21,7 @@ from .auth_protocol import (
     SESSION_IDLE,
     SESSION_TOUCH_INTERVAL,
     SESSION_UPDATABLE,
+    TOKEN_TOUCH_INTERVAL,
     USER_UPDATABLE,
     AccountProfile,
     ChallengeRecord,
@@ -43,6 +47,11 @@ from .auth_protocol import (
     SessionIdentity,
     SessionRecord,
     StepUpProof,
+    TokenAuthorization,
+    TokenDraft,
+    TokenListing,
+    TokenLookup,
+    TokenWriteResult,
     UnknownTimeZone,
     UserRecord,
     check_fields,
@@ -53,8 +62,8 @@ from .auth_protocol import (
     valid_totp_setup,
 )
 from .events_fakes import InMemoryEventLog, _MemoryUnitOfWork
-from .events_protocol import AccountEventType
-from .protocol import InvalidUnitOfWork, UnitOfWork
+from .events_protocol import AccountEventType, EventDraft, account_event
+from .protocol import InvalidUnitOfWork, UnitOfWork, validate_scope_limit
 
 
 @dataclass(frozen=True, slots=True)
@@ -1109,3 +1118,153 @@ class InMemoryMfaStore:
         for session_id in targets:
             await self._auth.revoke_session(user_id, session_id, now)
         await self._auth.create_session(replacement)
+
+
+class InMemoryTokenStore:
+    def __init__(
+        self,
+        auth: InMemoryAuthStore,
+        admin: InMemoryInstanceAdmin,
+        events: InMemoryEventLog,
+        *,
+        writable_scope_ids: Collection[str] = (),
+    ) -> None:
+        self._auth = auth
+        self._admin = admin
+        self._events = events
+        self._mfa = InMemoryMfaStore(auth, admin, events)
+        self._scopes = frozenset(writable_scope_ids)
+        self._rows: dict[UUID, tuple[UUID, TokenDraft]] = {}
+        self._denied: set[tuple[UUID, str, datetime]] = set()
+
+    @asynccontextmanager
+    async def _write(
+        self, tenant: TenantContext, work: UnitOfWork | None
+    ) -> AsyncIterator[_MemoryUnitOfWork]:
+        if work is None:
+            async with self._events.unit_of_work(tenant) as owned:
+                yield owned
+        else:
+            yield self._events._check_unit(tenant, work)
+
+    async def resolve_token_prefix(self, prefix: str) -> TokenLookup | None:
+        for owner, draft in self._rows.values():
+            if draft.info.prefix == prefix:
+                return TokenLookup(
+                    draft.info.id,
+                    owner,
+                    draft.secret_hash,
+                    draft.key_id,
+                    draft.info.expires_at,
+                    draft.info.revoked_at,
+                    "personal",
+                )
+        return None
+
+    def _owned(self, tenant: TenantContext, token_id: UUID) -> TokenDraft | None:
+        row = self._rows.get(token_id)
+        return row[1] if row is not None and row[0] == tenant.user_id else None
+
+    async def authorize_token(
+        self, tenant: TenantContext, token_id: UUID, now: datetime
+    ) -> TokenAuthorization | None:
+        token = self._owned(tenant, token_id)
+        account = self._auth.users.get(tenant.user_id)
+        if (
+            token is None
+            or token.info.revoked_at is not None
+            or token.info.expires_at <= now
+            or account is None
+            or account.status != "active"
+        ):
+            return None
+        policy = await self._admin.registration_policy()
+        if not account.mfa_enabled and requires_mfa(policy.mfa_required, is_admin=account.is_admin):
+            return None
+        return TokenAuthorization(
+            tuple(grant for _, grant in token.grants), token.info.last_used_at
+        )
+
+    async def list_tokens(
+        self, tenant: TenantContext, *, before: UUID | None, limit: int
+    ) -> list[TokenListing]:
+        validate_scope_limit(limit)
+        tokens = [
+            draft
+            for owner, draft in self._rows.values()
+            if owner == tenant.user_id and (before is None or draft.info.id < before)
+        ]
+        tokens.sort(key=lambda row: row.info.id, reverse=True)
+        return [
+            TokenListing(item.info, tuple(g for _, g in item.grants)) for item in tokens[:limit]
+        ]
+
+    async def create_token(
+        self, tenant: TenantContext, draft: TokenDraft, *, work: UnitOfWork | None = None
+    ) -> TokenWriteResult:
+        owner, info = tenant.user_id, draft.info
+        async with self._write(tenant, work) as unit:
+            browser = self._mfa._session(owner, draft.session_id, info.created_at, recent=True)
+            if isinstance(browser, str):
+                return "step_up_required" if browser == "step_up_required" else "unauthenticated"
+            scopes = draft.writable_scopes(tenant)
+            if scopes is None or not scopes.issubset(self._scopes):
+                return "scope_forbidden"
+            if await self.resolve_token_prefix(info.prefix) is not None:
+                return "prefix_conflict"
+            await self._events.append(
+                tenant, account_event(owner, "token.created", {"token_id": str(info.id)}), uow=unit
+            )
+            self._rows[info.id] = (owner, draft)
+            unit.undo.append(lambda: self._rows.__delitem__(info.id))
+            return "done"
+
+    async def revoke_token(
+        self,
+        tenant: TenantContext,
+        token_id: UUID,
+        session_id: UUID,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> TokenWriteResult:
+        owner = tenant.user_id
+        async with self._write(tenant, work) as unit:
+            if isinstance(self._mfa._session(owner, session_id, now), str):
+                return "unauthenticated"
+            draft = self._owned(tenant, token_id)
+            if draft is None or draft.info.revoked_at is not None:
+                return "not_found"
+            await self._events.append(
+                tenant, account_event(owner, "token.revoked", {"token_id": str(token_id)}), uow=unit
+            )
+            self._rows[token_id] = (owner, replace(draft, info=replace(draft.info, revoked_at=now)))
+            unit.undo.append(lambda: self._rows.__setitem__(token_id, (owner, draft)))
+            return "done"
+
+    async def touch_token(self, tenant: TenantContext, token_id: UUID, now: datetime) -> None:
+        draft = self._owned(tenant, token_id)
+        if (
+            draft is not None
+            and draft.info.revoked_at is None
+            and draft.info.expires_at > now
+            and (
+                draft.info.last_used_at is None
+                or now - draft.info.last_used_at >= TOKEN_TOUCH_INTERVAL
+            )
+        ):
+            self._rows[token_id] = (
+                tenant.user_id,
+                replace(draft, info=replace(draft.info, last_used_at=now)),
+            )
+
+    async def record_access_denied(
+        self, tenant: TenantContext, token_id: UUID, event: EventDraft, now: datetime
+    ) -> None:
+        key = (token_id, str(event.payload["reason"]), now.replace(second=0, microsecond=0))
+        async with self._write(tenant, None) as unit:
+            if key in self._denied or self._owned(tenant, token_id) is None:
+                return
+            await self._events.append(tenant, event, uow=unit)
+            self._denied.add(key)
+            unit.undo.append(lambda: self._denied.remove(key))
