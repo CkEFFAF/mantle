@@ -8,6 +8,7 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "e2e:smoke": "playwright test --project=smoke",
     "build": "vite build && node scripts/bundle-budget.mjs",
     "gen:api": "openapi-typescript openapi.json -o src/api/schema.ts"
   },
@@ -27,7 +28,9 @@
     "uuid": "^11.1.0"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
     "@eslint/js": "^9.30.0",
+    "@playwright/test": "1.65.2",
     "@testing-library/react": "^16.3.0",
     "@types/node": "^22.18.0",
     "@types/react": "^19.1.0",

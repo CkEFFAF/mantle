@@ -38,3 +38,8 @@ jobs:
           npm run typecheck
           npm test
           npm run build
+      - name: Browser smoke test
+        working-directory: clients/web
+        run: |
+          npx playwright install --with-deps chromium
+          npm run e2e:smoke
