@@ -51,11 +51,8 @@ async def bot_db(migrated_database: DatabaseUrls) -> AsyncIterator[Database]:
         owners = [ALICE.user_id, BOB.user_id]
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             conn.execute("DELETE FROM public.bots WHERE owner_id = ANY(%s::uuid[])", (owners,))
-            conn.execute(
-                "DELETE FROM public.scopes WHERE owner_id = ANY(%s::uuid[]) AND kind = 'agent'",
-                (owners,),
-            )
             conn.execute("DELETE FROM public.events WHERE owner_id = ANY(%s::uuid[])", (owners,))
+            conn.execute("DELETE FROM public.scopes WHERE owner_id = ANY(%s::uuid[])", (owners,))
 
 
 @pytest.fixture(params=("fake", pytest.param("postgres", marks=pytest.mark.integration)))
