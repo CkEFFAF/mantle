@@ -25,6 +25,8 @@ from mantle.substrate.admin_protocol import (
 from mantle.substrate.auth import PostgresManagementStore
 from mantle.substrate.auth_protocol import ManagedUser, ManagementAction, UserStatus
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.jobs import PostgresJobQueue
+from mantle.substrate.jobs_protocol import JobHealth
 from mantle.substrate.protocol import UnitOfWork
 
 from ..authentication import AdminPrincipal, RecentAdmin, identity_database
@@ -139,6 +141,14 @@ async def settings(
 ) -> RegistrationPolicy:
     response.headers["Cache-Control"] = "no-store"
     return await service.settings(principal)
+
+
+@router.get("/jobs/health", responses=_READ_ERRORS)
+async def job_health(request: Request, response: Response, principal: AdminPrincipal) -> JobHealth:
+    database = await identity_database(request)
+    clock: Clock = request.app.state.login_clock
+    response.headers["Cache-Control"] = "no-store"
+    return await PostgresJobQueue(database).health(clock.now())
 
 
 @router.patch(

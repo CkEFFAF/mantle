@@ -1685,6 +1685,27 @@
         "title": "IssueInvite",
         "type": "object"
       },
+      "JobHealth": {
+        "properties": {
+          "dead_letters": {
+            "default": 0,
+            "title": "Dead Letters",
+            "type": "integer"
+          },
+          "queued": {
+            "default": 0,
+            "title": "Queued",
+            "type": "integer"
+          },
+          "running": {
+            "default": 0,
+            "title": "Running",
+            "type": "integer"
+          }
+        },
+        "title": "JobHealth",
+        "type": "object"
+      },
       "JsonObject-Output": {
         "additionalProperties": {
           "$ref": "#/components/schemas/JsonValue"
@@ -3158,6 +3179,67 @@
         ],
         "x-mantle-idempotent": true,
         "x-mantle-step-up": true
+      }
+    },
+    "/admin/v1/jobs/health": {
+      "get": {
+        "operationId": "job_health_admin_v1_jobs_health_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobHealth"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication or second factor required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Administrator role required"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Administration dependency unavailable"
+          }
+        },
+        "summary": "Job Health",
+        "tags": [
+          "administration"
+        ]
       }
     },
     "/admin/v1/settings": {

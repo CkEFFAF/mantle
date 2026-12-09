@@ -94,6 +94,7 @@ function SettingsForm({ policy, refresh }: { policy: Policy; refresh: () => Prom
 
 function Health() {
   const { t } = useTranslation()
+  const { profile } = useViewer()
   const health = useQuery({
     queryKey: ['admin-health'],
     queryFn: async ({ signal }) => {
@@ -110,6 +111,12 @@ function Health() {
     retry: false,
     refetchInterval: 15_000,
   })
+  const jobs = useQuery({
+    queryKey: [...viewerKey(profile.user_id), 'admin', 'jobs'],
+    queryFn: async ({ signal }) => responseData(await api.GET('/admin/v1/jobs/health', { signal })),
+    retry: false,
+    refetchInterval: 15_000,
+  })
   return (
     <Section title={t('admin.health')}>
       <QueryStatus {...health} />
@@ -120,8 +127,17 @@ function Health() {
           <span className={health.data.ready ? styles.status : styles.error}>{t(health.data.ready ? 'admin.available' : 'admin.unavailable')}</span></li>
         {health.data.blocked.map((name) => <li className={styles.meta} key={name}>{t('admin.checks.' + name, { defaultValue: name })}</li>)}
       </ul>}
+      <h3>{t('admin.jobQueue')}</h3>
+      <QueryStatus {...jobs} />
+      {jobs.data && <ul className={styles.list}>
+        <li className={styles.row}><span>{t('admin.queuedJobs')}</span><strong>{jobs.data.queued}</strong></li>
+        <li className={styles.row}><span>{t('admin.runningJobs')}</span><strong>{jobs.data.running}</strong></li>
+        <li className={styles.row}><span>{t('admin.deadJobs')}</span>
+          <strong className={jobs.data.dead_letters ? styles.error : undefined}>{jobs.data.dead_letters}</strong></li>
+      </ul>}
       <div className={styles.actions}>
-        <button className={styles.button} disabled={health.isFetching} onClick={() => { void health.refetch() }}>{t('admin.refresh')}</button>
+        <button className={styles.button} disabled={health.isFetching || jobs.isFetching}
+          onClick={() => { void Promise.all([health.refetch(), jobs.refetch()]) }}>{t('admin.refresh')}</button>
       </div>
     </Section>
   )

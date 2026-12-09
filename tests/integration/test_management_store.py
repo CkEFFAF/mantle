@@ -385,7 +385,7 @@ async def test_management_routes_enforce_roles_and_complete_lifecycle(
             for path, methods in app.openapi()["paths"].items()
             if path.startswith(prefix + "/")
         }
-        assert len(admin_paths) == 11
+        assert len(admin_paths) == 12
         for path, methods in admin_paths.items():
             target = path.replace("{user_id}", str(MEMBER)).replace(
                 "{invite_id}", str(UUID(int=77))
@@ -396,6 +396,9 @@ async def test_management_routes_enforce_roles_and_complete_lifecycle(
                 assert (await member.request(method, target, json=body)).status_code == 403
 
         settings = (await admin.get(prefix + "/settings")).json()
+        health = await admin.get(prefix + "/jobs/health")
+        assert health.status_code == 200 and health.headers["Cache-Control"] == "no-store"
+        assert health.json() == {"queued": 0, "running": 0, "dead_letters": 0}
         patch = {"if_version": settings["settings_version"], "registration_mode": "closed"}
         assert (await admin.patch(prefix + "/settings", json=patch)).json()["error"][
             "code"

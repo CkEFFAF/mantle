@@ -1,20 +1,19 @@
+"""Drive the queue until the process receives a shutdown signal."""
+
 import asyncio
-import logging
-import signal
-import sys
+from contextlib import suppress
+
+from .jobs import Worker
+from .timers import Timers
 
 
-async def _run() -> None:
-    stop = asyncio.Event()
-    if sys.platform != "win32":
-        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
-    logging.getLogger(__name__).info("Mantle worker ready for shutdown signals")
-    await stop.wait()
+async def wait_for_work(stop: asyncio.Event, seconds: float) -> None:
+    with suppress(TimeoutError):
+        await asyncio.wait_for(stop.wait(), timeout=seconds)
 
 
-def main() -> None:
-    logging.basicConfig(level=logging.INFO)
-    try:
-        asyncio.run(_run())
-    except KeyboardInterrupt:
-        pass
+async def run_worker(worker: Worker, timers: Timers, stop: asyncio.Event) -> None:
+    while not stop.is_set():
+        await timers.tick()
+        if await worker.run_once() == 0:
+            await wait_for_work(stop, 1)

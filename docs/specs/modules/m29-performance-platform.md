@@ -30,23 +30,23 @@
 | 设备客户端空闲 | < 50 MB、< 1% CPU | M1 |
 | 持续负载 | 每秒 500 个事件；1,000 条 WebSocket | M2 |
 
-## 3. 作业队列（迁移 0011，C-07）
+## 3. 作业队列（迁移 0016，C-07）
 
 ```sql
 jobs (id bigint identity PK, lane text CHECK (lane IN ('interactive','background')),
       kind text, owner_id uuid, payload jsonb, priority int DEFAULT 0,
       run_after timestamptz DEFAULT now(), attempts int DEFAULT 0, max_attempts int DEFAULT 10,
       idempotency_key text UNIQUE, locked_until timestamptz, last_error_code text,
-      created_at timestamptz DEFAULT now())
--- 索引: (lane, run_after, priority DESC) WHERE locked_until IS NULL OR locked_until < now()
+      created_at timestamptz DEFAULT now(), completed_at timestamptz)
+-- 索引: (lane, run_after, priority DESC, id) WHERE completed_at IS NULL AND attempts < max_attempts
 ```
 
 - `jobs` 是系统表，放 `admin` 模式，应用经 `SECURITY DEFINER` 函数 `admin.enqueue(...)`、`admin.claim_jobs(lane, limit, lease_s)`、`admin.complete_job(id)`、`admin.fail_job(id, error_code, retry_at)` 访问；负载中只放标识，处理函数自行以对应用户的租户上下文读取数据。
-- 领取：`SELECT … FOR UPDATE SKIP LOCKED`，设置 `locked_until = now() + lease`；处理超过租约未完成视为失败重试。
+- 领取：`SELECT … FOR UPDATE SKIP LOCKED`，设置 `locked_until = now() + lease`；处理超过租约未完成视为失败重试。每次领取递增 `attempts`，完成与失败必须携带对应次数并在租约仍有效时提交。已完成作业保留七天，期间同一幂等键返回既有作业编号。
 - 公平：每轮领取按 `owner_id` 轮转（窗口函数取每个属主前 N 个）。
 - 重试：指数退避（5 s 起，×2，最长 1 小时，加抖动）；超过 `max_attempts` 进入死信（`attempts = max_attempts`，`last_error_code` 保留），出现在管理员健康页。
 - 处理函数注册表：`ops/jobs.py` 中 `@job_handler("kind")`，处理函数幂等。
-- 定时任务：worker 内的定时器轮（`ops/timers.py`）按 cron 表达式入队（清理过期挑战与限速窗口、事件分区维护、用量对账、摘要等）。
+- 定时任务：worker 内的定时器（`ops/timers.py`）按 UTC 时间槽入队。M1 每五分钟清理过期挑战与限速窗口，每小时维护当前及未来两个月的事件分区和已完成作业。多实例共享各时间槽的幂等键。已存事件分区和死信保留。
 
 ## 4. 事件分发器（M2-06）
 

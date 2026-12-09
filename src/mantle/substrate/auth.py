@@ -555,6 +555,9 @@ class PostgresAuthStore:
                 "DELETE FROM auth.slider_challenges WHERE expires_at < $1", now
             )
             await connection.execute(
+                "DELETE FROM auth.passkey_challenges WHERE expires_at <= $1", now
+            )
+            await connection.execute(
                 "DELETE FROM auth.rate_buckets WHERE window_start < $1", now - timedelta(days=1)
             )
 

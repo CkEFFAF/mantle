@@ -24,6 +24,7 @@
 | 方法和路径 | 请求 | 成功响应 |
 | --- | --- | --- |
 | `GET /settings` | — | 200 注册模式、MFA 要求、`has_admin` 与 `settings_version` |
+| `GET /jobs/health` | — | 200 作业等待、运行及死信计数 |
 | `PATCH /settings` | `if_version`，至少一个 `registration_mode` 或 `mfa_required` | 200 更新后的版本和设置，版本冲突为 409 |
 | `GET /invites` | `limit?`、`cursor?` | 200 `{items, next_cursor}`，只含邀请码记录元数据 |
 | `POST /invites` | 将来的 `expires_at` | 201 邀请记录元数据与仅首次可见的 `code` |
