@@ -203,11 +203,16 @@ def require_grant(
 
 
 async def authorize_scope(
-    request: Request, principal: Principal, operation: GrantOperation, scope: str
+    request: Request,
+    principal: Principal,
+    operation: GrantOperation,
+    scope: str,
+    *,
+    qualifier: str | None = None,
 ) -> None:
     """Check a token grant (or a session's visible roots) for a scope taken from a body or query."""
     service = await token_service(request)
-    await service.require_grant(principal, operation, scope)
+    await service.require_grant(principal, operation, scope, qualifier=qualifier)
 
 
 async def require_step_up(request: Request, principal: CurrentPrincipal) -> Principal:

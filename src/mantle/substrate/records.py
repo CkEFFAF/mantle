@@ -1,0 +1,334 @@
+"""PostgreSQL records under the tenant policies, with versions and links."""
+
+import json
+from datetime import datetime
+from typing import cast
+from uuid import UUID
+
+import asyncpg
+
+from mantle.core.protocol import JsonObject
+from mantle.core.tenancy import TenantContext
+
+from .database import Connection, Database
+from .events import PostgresEventLog
+from .protocol import Owner, OwnerKind, UnitOfWork
+from .records_protocol import (
+    REL,
+    InvalidRecord,
+    Record,
+    RecordConflict,
+    RecordDraft,
+    RecordForbidden,
+    RecordLink,
+    RecordNotFound,
+    RecordQuery,
+    RecordVersion,
+    Trust,
+    actor_json,
+    jsonpath_filter,
+    record_event,
+    validate_body,
+)
+from .registry import tenant_query
+from .scopes_protocol import can_write
+
+_SCOPE = "SELECT owner_kind, owner_id, status FROM public.scopes WHERE id = $1"
+_INSERT = """
+    INSERT INTO public.records (
+      id, owner_kind, owner_id, scope_id, type, schema_version, title, body, trust,
+      provenance, created_by, updated_by, created_at, updated_at
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $12, $12)
+    RETURNING *
+"""
+_INSERT_VERSION = """
+    INSERT INTO public.record_versions
+      (owner_kind, owner_id, record_id, version, title, body, actor, created_at)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+"""
+_GET = "SELECT * FROM public.records WHERE id = $1"
+_GET_FOR_UPDATE = "SELECT * FROM public.records WHERE id = $1 FOR UPDATE"
+_UPDATE = """
+    UPDATE public.records
+    SET title = $2, body = $3, schema_version = $4, version = version + 1,
+        updated_by = $5, updated_at = $6
+    WHERE id = $1 AND version = $7
+    RETURNING *
+"""
+_DELETE = "DELETE FROM public.records WHERE id = $1"
+_QUERY = """
+    SELECT * FROM public.records
+    WHERE (scope_id = $1 OR ($2 AND starts_with(scope_id, $1 || '/')))
+      AND (cardinality($3::text[]) = 0 OR type = ANY($3::text[]))
+      AND ($4::text IS NULL OR body @@ $4::text::jsonpath)
+      AND ($5::timestamptz IS NULL OR (updated_at, id) < ($5::timestamptz, $6::uuid))
+    ORDER BY updated_at DESC, id DESC
+    LIMIT $7
+"""
+_HISTORY = """
+    SELECT version, title, body, actor, created_at FROM public.record_versions
+    WHERE record_id = $1 ORDER BY version DESC LIMIT $2
+"""
+_LINK = """
+    INSERT INTO public.record_links (owner_kind, owner_id, src_id, rel, dst_id, created_at)
+    VALUES ($1, $2, $3, $4, $5, $6)
+    ON CONFLICT DO NOTHING
+    RETURNING created_at
+"""
+_EXISTING_LINK = """
+    SELECT created_at FROM public.record_links WHERE src_id = $1 AND rel = $2 AND dst_id = $3
+"""
+_UNLINK = "DELETE FROM public.record_links WHERE src_id = $1 AND rel = $2 AND dst_id = $3"
+_LINKS = """
+    SELECT src_id, rel, dst_id, created_at FROM public.record_links
+    WHERE src_id = $1 OR dst_id = $1
+    ORDER BY created_at, src_id, rel, dst_id
+    LIMIT 500
+"""
+
+
+def _json(value: object) -> JsonObject:
+    return cast(JsonObject, json.loads(value) if isinstance(value, str) else value)
+
+
+def _record(row: asyncpg.Record) -> Record:
+    return Record(
+        id=row["id"],
+        owner=Owner(cast(OwnerKind, row["owner_kind"]), row["owner_id"]),
+        scope_id=row["scope_id"],
+        type=row["type"],
+        schema_version=row["schema_version"],
+        title=row["title"],
+        body=_json(row["body"]),
+        trust=cast(Trust, row["trust"]),
+        provenance=_json(row["provenance"]),
+        version=row["version"],
+        created_by=_json(row["created_by"]),
+        updated_by=_json(row["updated_by"]),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+class PostgresRecordStore:
+    def __init__(self, database: Database, events: PostgresEventLog) -> None:
+        self._database = database
+        self._events = events
+
+    @staticmethod
+    async def _writable(conn: Connection, ctx: TenantContext, record_id: UUID) -> Record:
+        row = await conn.fetchrow(_GET, record_id)
+        if row is None:
+            raise RecordNotFound
+        record = _record(row)
+        if not can_write(ctx, record.owner):
+            raise RecordForbidden
+        locked = await conn.fetchrow(_GET_FOR_UPDATE, record_id)
+        if locked is None:
+            raise RecordNotFound
+        return _record(locked)
+
+    @tenant_query
+    async def create(
+        self,
+        ctx: TenantContext,
+        draft: RecordDraft,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> Record:
+        version, title, body = validate_body(draft.type, draft.body)
+        async with self._database.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            scope = await conn.fetchrow(_SCOPE, draft.scope_id)
+            if scope is None:
+                raise RecordNotFound
+            owner = Owner(cast(OwnerKind, scope["owner_kind"]), scope["owner_id"])
+            if not can_write(ctx, owner):
+                raise RecordForbidden
+            if scope["status"] != "active":
+                raise InvalidRecord
+            actor = actor_json(ctx)
+            row = await conn.fetchrow(
+                _INSERT,
+                draft.id,
+                owner.kind,
+                owner.id,
+                draft.scope_id,
+                draft.type,
+                version,
+                title,
+                body,
+                draft.trust,
+                draft.provenance or {},
+                actor,
+                now,
+            )
+            assert row is not None
+            record = _record(row)
+            await conn.execute(
+                _INSERT_VERSION, owner.kind, owner.id, record.id, 1, title, body, actor, now
+            )
+            await self._events.append(ctx, record_event(ctx, record, "record.created"), uow=unit)
+            return record
+
+    @tenant_query
+    async def get(self, ctx: TenantContext, record_id: UUID) -> Record | None:
+        async with self._database.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(_GET, record_id)
+        return None if row is None else _record(row)
+
+    @tenant_query
+    async def query(self, ctx: TenantContext, query: RecordQuery) -> list[Record]:
+        if not 1 <= query.limit <= 201:
+            raise InvalidRecord
+        before_at, before_id = query.before if query.before is not None else (None, None)
+        async with self._database.tenant_transaction(ctx) as conn:
+            if await conn.fetchrow(_SCOPE, query.scope_id) is None:
+                raise RecordNotFound
+            try:
+                rows = await conn.fetch(
+                    _QUERY,
+                    query.scope_id,
+                    query.descendants,
+                    list(query.types),
+                    jsonpath_filter(query.where),
+                    before_at,
+                    before_id,
+                    query.limit,
+                )
+            except (asyncpg.DataError, asyncpg.PostgresSyntaxError):
+                raise InvalidRecord from None
+        return [_record(row) for row in rows]
+
+    @tenant_query
+    async def update(
+        self,
+        ctx: TenantContext,
+        record_id: UUID,
+        body: JsonObject,
+        expected_version: int,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> Record:
+        async with self._database.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            current = await self._writable(conn, ctx, record_id)
+            if current.version != expected_version:
+                raise RecordConflict(current.version)
+            schema_version, title, normalized = validate_body(current.type, body)
+            actor = actor_json(ctx)
+            row = await conn.fetchrow(
+                _UPDATE, record_id, title, normalized, schema_version, actor, now, expected_version
+            )
+            assert row is not None
+            record = _record(row)
+            await conn.execute(
+                _INSERT_VERSION,
+                record.owner.kind,
+                record.owner.id,
+                record.id,
+                record.version,
+                title,
+                normalized,
+                actor,
+                now,
+            )
+            await self._events.append(ctx, record_event(ctx, record, "record.updated"), uow=unit)
+            return record
+
+    @tenant_query
+    async def delete(
+        self, ctx: TenantContext, record_id: UUID, *, work: UnitOfWork | None = None
+    ) -> None:
+        async with self._database.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            record = await self._writable(conn, ctx, record_id)
+            await conn.execute(_DELETE, record_id)
+            await self._events.append(ctx, record_event(ctx, record, "record.deleted"), uow=unit)
+
+    @tenant_query
+    async def history(
+        self, ctx: TenantContext, record_id: UUID, *, limit: int = 50
+    ) -> list[RecordVersion]:
+        if not 1 <= limit <= 200:
+            raise InvalidRecord
+        async with self._database.tenant_transaction(ctx) as conn:
+            if await conn.fetchrow(_GET, record_id) is None:
+                raise RecordNotFound
+            rows = await conn.fetch(_HISTORY, record_id, limit)
+        return [
+            RecordVersion(
+                row["version"],
+                row["title"],
+                _json(row["body"]),
+                _json(row["actor"]),
+                row["created_at"],
+            )
+            for row in rows
+        ]
+
+    @tenant_query
+    async def link(
+        self,
+        ctx: TenantContext,
+        src_id: UUID,
+        rel: str,
+        dst_id: UUID,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> RecordLink:
+        if REL.fullmatch(rel) is None or src_id == dst_id:
+            raise InvalidRecord
+        async with self._database.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            source = await self._writable(conn, ctx, src_id)
+            target = await conn.fetchrow(_GET, dst_id)
+            if target is None or _record(target).owner != source.owner:
+                raise RecordNotFound
+            created = await conn.fetchval(
+                _LINK, source.owner.kind, source.owner.id, src_id, rel, dst_id, now
+            )
+            if created is None:
+                return RecordLink(
+                    src_id, rel, dst_id, await conn.fetchval(_EXISTING_LINK, src_id, rel, dst_id)
+                )
+            await self._events.append(
+                ctx,
+                record_event(ctx, source, "record.linked", rel=rel, target_id=str(dst_id)),
+                uow=unit,
+            )
+            return RecordLink(src_id, rel, dst_id, created)
+
+    @tenant_query
+    async def unlink(
+        self,
+        ctx: TenantContext,
+        src_id: UUID,
+        rel: str,
+        dst_id: UUID,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> None:
+        if REL.fullmatch(rel) is None:
+            raise InvalidRecord
+        async with self._database.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            source = await self._writable(conn, ctx, src_id)
+            if await conn.execute(_UNLINK, src_id, rel, dst_id) == "DELETE 0":
+                raise RecordNotFound
+            await self._events.append(
+                ctx,
+                record_event(ctx, source, "record.unlinked", rel=rel, target_id=str(dst_id)),
+                uow=unit,
+            )
+
+    @tenant_query
+    async def links(self, ctx: TenantContext, record_id: UUID) -> list[RecordLink]:
+        async with self._database.tenant_transaction(ctx) as conn:
+            if await conn.fetchrow(_GET, record_id) is None:
+                raise RecordNotFound
+            rows = await conn.fetch(_LINKS, record_id)
+        return [RecordLink(r["src_id"], r["rel"], r["dst_id"], r["created_at"]) for r in rows]

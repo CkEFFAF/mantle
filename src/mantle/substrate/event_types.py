@@ -120,6 +120,13 @@ class _ScopePayload(_UserPayload):
     kind: str = Field(max_length=32, pattern=r"^[a-z]+$")
 
 
+class _RecordPayload(_UserPayload):
+    record_id: UUID
+    type: str = Field(max_length=64, pattern=r"^[a-z][a-z0-9_.]*$")
+    rel: str | None = Field(default=None, max_length=32, pattern=r"^[a-z][a-z0-9_]*$")
+    target_id: UUID | None = None
+
+
 _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
     {
         "user.registered": _UserPayload,
@@ -167,6 +174,11 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "group.member_removed": _GroupPayload,
         "scope.created": _ScopePayload,
         "scope.updated": _ScopePayload,
+        "record.created": _RecordPayload,
+        "record.updated": _RecordPayload,
+        "record.deleted": _RecordPayload,
+        "record.linked": _RecordPayload,
+        "record.unlinked": _RecordPayload,
     }
 )
 EVENT_SCHEMAS: Mapping[str, dict[str, JsonValue]] = MappingProxyType(

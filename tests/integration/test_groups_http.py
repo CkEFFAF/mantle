@@ -132,6 +132,36 @@ async def test_group_http_journey(
         assert (
             await stranger.patch(project_path, json={"title": "Mine"}, headers=stranger_headers)
         ).status_code == 404
+        note = await editor.post(
+            "/v1/records",
+            json={"scope": project.json()["id"], "type": "todo", "body": {"text": "Order GPUs"}},
+            headers={**editor_headers, "Idempotency-Key": str(UUID(int=1892))},
+        )
+        assert note.status_code == 201 and note.json()["title"] == "Order GPUs"
+        record_path = "/v1/records/" + note.json()["id"]
+        found = await owner.post(
+            "/v1/records/query",
+            json={
+                "scope": group["scope_id"],
+                "descendants": True,
+                "where": [{"path": ["done"], "op": "eq", "value": False}],
+            },
+            headers=owner_headers,
+        )
+        assert [r["id"] for r in found.json()["items"]] == [note.json()["id"]]
+        stale = await owner.patch(
+            record_path,
+            json={"body": {"text": "Order 2 GPUs"}, "version": 2},
+            headers=owner_headers,
+        )
+        assert stale.status_code == 409 and stale.json()["error"]["details"]["current_version"] == 1
+        assert (await stranger.get(record_path)).status_code == 404
+        bad = await editor.post(
+            "/v1/records",
+            json={"scope": project.json()["id"], "type": "todo", "body": {"text": 3}},
+            headers=editor_headers,
+        )
+        assert bad.status_code == 422
         children = await owner.get("/v1/scopes", params={"parent": group["scope_id"]})
         assert [scope["id"] for scope in children.json()["items"]] == [project.json()["id"]]
         left = await editor.delete(f"{root}/members/{EDITOR}", headers=editor_headers)

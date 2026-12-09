@@ -34,6 +34,7 @@ from .routes import (
     login,
     mfa,
     passkeys,
+    records,
     recovery,
     registration,
     scopes,
@@ -216,6 +217,7 @@ def create_app(
         if "m2" in config.features:
             groups.install(app, clock=clock, ids=next_id)
             scopes.install(app, clock=clock)
+            records.install(app, clock=clock, ids=next_id)
         install_web(app, config.web_dir)
     return app
 

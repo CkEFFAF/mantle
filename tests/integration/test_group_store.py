@@ -67,18 +67,24 @@ async def group_db(migrated_database: DatabaseUrls) -> AsyncIterator[Database]:
         await db.close()
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             users = list(USERS)
+            groups = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT DISTINCT owner_id FROM public.group_members "
+                    "WHERE user_id = ANY(%s::uuid[])",
+                    (users,),
+                ).fetchall()
+            ]
+            owners = users + groups
+            conn.execute("DELETE FROM public.records WHERE owner_id = ANY(%s::uuid[])", (owners,))
             conn.execute(
-                "DELETE FROM public.scopes WHERE owner_kind = 'group' AND owner_id IN "
-                "(SELECT owner_id FROM public.group_members WHERE user_id = ANY(%s::uuid[]))",
-                (users,),
+                "DELETE FROM public.scopes WHERE owner_id = ANY(%s::uuid[]) "
+                "AND parent_id IS NOT NULL",
+                (owners,),
             )
-            conn.execute("DELETE FROM public.scopes WHERE owner_id = ANY(%s::uuid[])", (users,))
-            conn.execute(
-                "DELETE FROM public.groups WHERE id IN "
-                "(SELECT owner_id FROM public.group_members WHERE user_id = ANY(%s::uuid[]))",
-                (users,),
-            )
-            conn.execute("DELETE FROM public.events WHERE owner_id = ANY(%s::uuid[])", (users,))
+            conn.execute("DELETE FROM public.scopes WHERE owner_id = ANY(%s::uuid[])", (owners,))
+            conn.execute("DELETE FROM public.groups WHERE id = ANY(%s::uuid[])", (groups,))
+            conn.execute("DELETE FROM public.events WHERE owner_id = ANY(%s::uuid[])", (owners,))
             conn.execute("DELETE FROM auth.users WHERE id = ANY(%s::uuid[])", (users,))
 
 
