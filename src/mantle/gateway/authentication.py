@@ -202,6 +202,14 @@ def require_grant(
     return check
 
 
+async def authorize_scope(
+    request: Request, principal: Principal, operation: GrantOperation, scope: str
+) -> None:
+    """Check a token grant (or a session's visible roots) for a scope taken from a body or query."""
+    service = await token_service(request)
+    await service.require_grant(principal, operation, scope)
+
+
 async def require_step_up(request: Request, principal: CurrentPrincipal) -> Principal:
     clock: Clock = request.app.state.login_clock
     stepped_session(principal, clock.now())

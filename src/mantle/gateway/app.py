@@ -36,6 +36,7 @@ from .routes import (
     passkeys,
     recovery,
     registration,
+    scopes,
     sharing,
     slider,
     step_up,
@@ -214,6 +215,7 @@ def create_app(
             install_challenge(app)
         if "m2" in config.features:
             groups.install(app, clock=clock, ids=next_id)
+            scopes.install(app, clock=clock)
         install_web(app, config.web_dir)
     return app
 
