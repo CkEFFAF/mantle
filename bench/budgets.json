@@ -26,7 +26,9 @@
     "admin.users.create": 400,
     "devices.enroll": 100,
     "devices.inventory": 50,
-    "devices.inventory_update": 100
+    "devices.inventory_update": 100,
+    "records.read": 50,
+    "records.write": 100
   },
   "max_regression_percent": 10
 }
