@@ -4,6 +4,7 @@ These records live in the ``auth`` schema, which is read before sign-in and ther
 no tenant row-level security. Only the authentication service uses this contract.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from hashlib import sha256
@@ -17,7 +18,7 @@ from mantle.core.principal import Grant
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
-from .admin_protocol import RegistrationMode
+from .admin_protocol import Invite, RegistrationMode, RegistrationPolicy
 from .events_protocol import EventDraft
 from .protocol import UnitOfWork
 
@@ -557,6 +558,148 @@ class TokenStore(Protocol):
     async def record_access_denied(
         self, tenant: TenantContext, token_id: UUID, event: EventDraft, now: datetime
     ) -> None: ...
+
+
+type ManagementAction = Literal["approve", "suspend", "reactivate", "delete", "reset_mfa"]
+type ManagementRejection = Literal[
+    "unauthenticated",
+    "forbidden",
+    "step_up_required",
+    "mfa_required",
+    "not_found",
+    "state_conflict",
+    "version_conflict",
+]
+
+
+class ManagementDenied(RuntimeError):
+    def __init__(self, reason: ManagementRejection) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True, slots=True)
+class AdminSession:
+    tenant: TenantContext
+    session_id: UUID
+    now: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class ManagedUser:
+    id: UUID
+    username: str
+    email: str
+    status: UserStatus
+    is_admin: bool
+    created_at: datetime
+    email_verified_at: datetime | None
+    approved_at: datetime | None
+    mfa_enabled: bool
+    deleted_at: datetime | None = None
+
+    @classmethod
+    def from_account(cls, user: UserRecord, deleted_at: datetime | None = None) -> "ManagedUser":
+        return cls(
+            user.id,
+            user.username,
+            user.email,
+            user.status,
+            user.is_admin,
+            user.created_at,
+            user.email_verified_at,
+            user.approved_at,
+            user.mfa_enabled,
+            deleted_at,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class AccountChange:
+    status: UserStatus
+    event: str
+    retire_access: bool = False
+
+
+def check_managed_user(user: UserRecord | None) -> UserRecord:
+    if user is None or user.status == "deleted":
+        raise ManagementDenied("not_found")
+    if user.is_admin:
+        raise ManagementDenied("forbidden")
+    return user
+
+
+def account_change(user: UserRecord, action: ManagementAction) -> AccountChange:
+    match action:
+        case "approve" if user.status == "pending_approval":
+            return AccountChange("active", "user.approved")
+        case "suspend" if user.status == "active":
+            return AccountChange("suspended", "user.suspended", retire_access=True)
+        case "reactivate" if user.status == "suspended":
+            return AccountChange("active", "user.reactivated")
+        case "delete":
+            return AccountChange("deleted", "user.deleted", retire_access=True)
+        case "reset_mfa" if user.status == "active" and user.mfa_enabled:
+            return AccountChange("active", "user.mfa_reset", retire_access=True)
+        case _:
+            raise ManagementDenied("state_conflict")
+
+
+class ManagementStore(Protocol):
+    async def settings(self, actor: AdminSession) -> RegistrationPolicy: ...
+
+    async def update_settings(
+        self,
+        actor: AdminSession,
+        version: int,
+        changes: Mapping[str, str],
+        *,
+        work: UnitOfWork | None = None,
+    ) -> RegistrationPolicy: ...
+
+    async def list_invites(
+        self, actor: AdminSession, limit: int, before: UUID | None
+    ) -> list[Invite]: ...
+
+    async def issue_invite(
+        self,
+        actor: AdminSession,
+        invite_id: UUID,
+        code_hash: bytes,
+        expires_at: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> Invite: ...
+
+    async def revoke_invite(
+        self, actor: AdminSession, invite_id: UUID, *, work: UnitOfWork | None = None
+    ) -> None: ...
+
+    async def list_users(
+        self, actor: AdminSession, limit: int, before: UUID | None, status: UserStatus | None
+    ) -> list[ManagedUser]: ...
+
+    async def create_user(
+        self, actor: AdminSession, user: UserRecord, *, work: UnitOfWork | None = None
+    ) -> ManagedUser: ...
+
+    async def change_user(
+        self,
+        actor: AdminSession,
+        user_id: UUID,
+        action: ManagementAction,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> None: ...
+
+    async def issue_reset(
+        self,
+        actor: AdminSession,
+        user_id: UUID,
+        link: RecoveryLink,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> str: ...
 
 
 type RecoveryStatus = Literal[

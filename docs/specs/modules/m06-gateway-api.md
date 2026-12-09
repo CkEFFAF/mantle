@@ -47,7 +47,7 @@
 
 ### 3.4 错误码
 
-在 `core.errors.ErrorCode` 现有基础上新增：`already_exists`（409）、`step_up_required` 已有、`mfa_required` 已有、`idempotency_mismatch`（422）、`idempotency_in_progress`（409）、`payload_too_large`（413）、`unsupported_media_type`（415）。新增时同步 API 参考。
+在 `core.errors.ErrorCode` 现有基础上新增：`already_exists`（409）、`state_conflict`（409，当前资源状态无法执行该操作）、`step_up_required` 已有、`mfa_required` 已有、`idempotency_mismatch`（422）、`idempotency_in_progress`（409）、`payload_too_large`（413）、`unsupported_media_type`（415）。新增时同步 API 参考。
 
 ### 3.5 WebSocket 中枢（M2-06）
 

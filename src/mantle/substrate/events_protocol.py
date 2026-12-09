@@ -113,6 +113,19 @@ def account_event(
     )
 
 
+def management_event(
+    admin_id: UUID, event_type: str, metadata: Mapping[str, JsonValue]
+) -> EventDraft:
+    request_id = context.request_id.get()
+    return EventDraft(
+        owner=Owner.user(admin_id),
+        actor=EventActor("user", admin_id, "session"),
+        type=event_type,
+        payload=metadata,
+        request_id=UUID(request_id) if request_id else None,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Event:
     id: int

@@ -24,7 +24,18 @@ from mantle.core.settings import Settings
 from .middleware import RequestContextMiddleware, error_json
 from .protocol import Readiness
 from .readiness import DatabaseProvider, DependencyReadiness
-from .routes import account, login, mfa, passkeys, recovery, registration, slider, step_up, tokens
+from .routes import (
+    account,
+    admin,
+    login,
+    mfa,
+    passkeys,
+    recovery,
+    registration,
+    slider,
+    step_up,
+    tokens,
+)
 from .telemetry import JsonLogFormatter, Metrics, MetricsMiddleware, RequestLogFilter, serve_metrics
 
 _HTTP_CODES = {
@@ -186,6 +197,7 @@ def create_app(
         step_up.install(app)
         passkeys.install(app, public_url=config.public_url)
         tokens.install(app)
+        admin.install(app)
     return app
 
 

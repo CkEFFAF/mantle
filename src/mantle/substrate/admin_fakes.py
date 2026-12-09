@@ -39,7 +39,9 @@ class InMemoryInstanceAdmin:
         self._version += 1
         return True
 
-    async def update_settings(self, expected_version: int, patch: Mapping[str, str]) -> int | None:
+    async def update_settings(
+        self, expected_version: int, patch: Mapping[str, str], *, work: UnitOfWork | None = None
+    ) -> int | None:
         validate_settings_patch(patch)
         if expected_version != self._version:
             return None

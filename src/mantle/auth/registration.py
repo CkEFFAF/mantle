@@ -66,6 +66,16 @@ def _not_found() -> MantleError:
     return MantleError(ErrorCode.NOT_FOUND, "Verification token was not found", status_code=404)
 
 
+def validate_username(username: str) -> None:
+    if _USERNAME.fullmatch(username) is None:
+        raise MantleError(
+            ErrorCode.VALIDATION_FAILED,
+            "Invalid username",
+            status_code=422,
+            details={"field": "username"},
+        )
+
+
 class RegistrationService:
     def __init__(
         self,
@@ -118,13 +128,7 @@ class RegistrationService:
         self, data: RegistrationInput, *, work: UnitOfWork | None = None
     ) -> RegistrationResult:
         """Write the account after the caller's one-time challenge check has succeeded."""
-        if _USERNAME.fullmatch(data.username) is None:
-            raise MantleError(
-                ErrorCode.VALIDATION_FAILED,
-                "Invalid username",
-                status_code=422,
-                details={"field": "username"},
-            )
+        validate_username(data.username)
         email = normalize_email_address(data.email)
         try:
             password_hash = await self._passwords.hash_new(

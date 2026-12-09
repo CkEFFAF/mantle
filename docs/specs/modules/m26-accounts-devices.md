@@ -70,7 +70,7 @@ M1 全部交付：注册（三种模式、首位管理员、邀请码、邮件�
 | `begin_passkey`、`finish_passkey`、`passkey_login_options`、`passkey_login` | WebAuthn |
 | `request_password_reset(email)`、`reset_password(token, new)`、`change_password`、`change_email` | |
 | `create_token`、`list_tokens`、`revoke_token` | 个人访问令牌 |
-| 管理：`list_users`、`create_user`、`approve_user`、`suspend_user`、`reset_user`、`delete_user`、`issue_reset_link` | 只经管理员路由调用 |
+| 管理：设置、注册邀请码、用户审批、创建、停用、恢复、重置 MFA、软删除及重置口令链接 | 只经管理员路由调用 |
 
 ### 3.2 HTTP 端点
 
@@ -122,6 +122,8 @@ Cookie：`__Host-mantle_session`（`HttpOnly; Secure; SameSite=Lax; Path=/`）�
 ### 3.3 事件类型
 
 `user.registered`、`user.verified`、`user.approved`、`user.suspended`、`user.deleted`、`login.succeeded`、`login.failed`、`account.locked`、`session.created`、`session.revoked`、`credential.added`、`credential.removed`、`password.changed`、`password.reset`、`email.changed`、`token.created`、`token.revoked`、`device.enrollment_token.created`、`device.enrolled`、`device.revoked`、`invitation.created`、`invitation.redeemed`、`invitation.confirmed`、`grant.created`、`grant.changed`、`grant.revoked`、`access.denied`。负载只含标识、结果与非敏感元数据（客户端 IP 的 /24 或 /48 前缀、用户代理摘要）。
+
+A-15 增加 `instance.settings_changed`、`registration.invite_issued`、`registration.invite_revoked`、`user.reactivated`、`user.mfa_reset` 和 `password.reset_link_issued`。管理员写操作的事件记录操作者和目标，随业务同事务提交。
 
 ### 3.4 邮件传输
 

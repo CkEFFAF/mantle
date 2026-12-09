@@ -4,6 +4,7 @@ from typing import Annotated
 
 from fastapi import BackgroundTasks, Depends, Request, Response
 
+from mantle.auth.management import administrator
 from mantle.auth.sessions import (
     CSRF_HEADER,
     SESSION_COOKIE,
@@ -188,3 +189,19 @@ async def require_step_up(request: Request, principal: CurrentPrincipal) -> Prin
 
 
 RecentPrincipal = Annotated[Principal, Depends(require_step_up)]
+
+
+async def require_admin(principal: CurrentPrincipal) -> Principal:
+    return administrator(principal)
+
+
+AdminPrincipal = Annotated[Principal, Depends(require_admin)]
+
+
+async def require_recent_admin(request: Request, principal: AdminPrincipal) -> Principal:
+    clock: Clock = request.app.state.login_clock
+    stepped_session(principal, clock.now())
+    return principal
+
+
+RecentAdmin = Annotated[Principal, Depends(require_recent_admin)]

@@ -1,6 +1,6 @@
 """In-memory authentication store with the same rules as the PostgreSQL implementation."""
 
-from collections.abc import AsyncIterator, Collection
+from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -8,10 +8,12 @@ from hmac import compare_digest
 from typing import Any, cast
 from uuid import UUID
 
+from pydantic import JsonValue
+
 from mantle.core.tenancy import TenantContext
 
 from .admin_fakes import InMemoryInstanceAdmin
-from .admin_protocol import requires_mfa
+from .admin_protocol import Invite, RegistrationPolicy, requires_mfa
 from .auth_protocol import (
     CREDENTIAL_UPDATABLE,
     LOGIN_IP_LIMIT,
@@ -24,6 +26,7 @@ from .auth_protocol import (
     TOKEN_TOUCH_INTERVAL,
     USER_UPDATABLE,
     AccountProfile,
+    AdminSession,
     ChallengeRecord,
     ClientAddress,
     CredentialKind,
@@ -32,6 +35,9 @@ from .auth_protocol import (
     LoginCommit,
     LoginFailure,
     LoginWindow,
+    ManagedUser,
+    ManagementAction,
+    ManagementDenied,
     MfaResult,
     OneTimePurpose,
     PasskeyAssertion,
@@ -54,7 +60,10 @@ from .auth_protocol import (
     TokenWriteResult,
     UnknownTimeZone,
     UserRecord,
+    UserStatus,
+    account_change,
     check_fields,
+    check_managed_user,
     login_audit,
     recent_step_up,
     same_account_credentials,
@@ -62,7 +71,7 @@ from .auth_protocol import (
     valid_totp_setup,
 )
 from .events_fakes import InMemoryEventLog, _MemoryUnitOfWork
-from .events_protocol import AccountEventType, EventDraft, account_event
+from .events_protocol import AccountEventType, EventDraft, account_event, management_event
 from .protocol import InvalidUnitOfWork, UnitOfWork, validate_scope_limit
 
 
@@ -1268,3 +1277,244 @@ class InMemoryTokenStore:
             await self._events.append(tenant, event, uow=unit)
             self._denied.add(key)
             unit.undo.append(lambda: self._denied.remove(key))
+
+
+class InMemoryManagementStore:
+    def __init__(
+        self,
+        auth: InMemoryAuthStore,
+        instance: InMemoryInstanceAdmin,
+        events: InMemoryEventLog,
+        tokens: InMemoryTokenStore,
+    ) -> None:
+        self._auth = auth
+        self._instance = instance
+        self._events = events
+        self._tokens = tokens
+        self._mfa = InMemoryMfaStore(auth, instance, events)
+        self._deleted: dict[UUID, datetime] = {}
+
+    @asynccontextmanager
+    async def _write(
+        self, actor: AdminSession, work: UnitOfWork | None
+    ) -> AsyncIterator[_MemoryUnitOfWork]:
+        async with self._tokens._write(actor.tenant, work) as owned:
+            await self._authorized(actor, recent=True)
+            yield owned
+
+    async def _authorized(self, actor: AdminSession, *, recent: bool = False) -> None:
+        identity = self._mfa._session(
+            actor.tenant.user_id, actor.session_id, actor.now, recent=recent
+        )
+        if isinstance(identity, str):
+            raise ManagementDenied(
+                "step_up_required" if identity == "step_up_required" else "unauthenticated"
+            )
+        user, _ = identity
+        if not user.is_admin:
+            raise ManagementDenied("forbidden")
+        if not user.mfa_enabled and requires_mfa(
+            (await self._instance.registration_policy()).mfa_required, is_admin=True
+        ):
+            raise ManagementDenied("mfa_required")
+
+    async def _audit(
+        self,
+        unit: _MemoryUnitOfWork,
+        actor: AdminSession,
+        event: str,
+        data: Mapping[str, JsonValue],
+    ) -> None:
+        await self._events.append(
+            actor.tenant, management_event(actor.tenant.user_id, event, data), uow=unit
+        )
+
+    async def settings(self, actor: AdminSession) -> RegistrationPolicy:
+        await self._authorized(actor)
+        return await self._instance.registration_policy()
+
+    async def update_settings(
+        self,
+        actor: AdminSession,
+        version: int,
+        changes: Mapping[str, str],
+        *,
+        work: UnitOfWork | None = None,
+    ) -> RegistrationPolicy:
+        async with self._write(actor, work) as unit:
+            previous = self._instance._settings.copy()
+            updated = await self._instance.update_settings(version, changes)
+            if updated is None:
+                raise ManagementDenied("version_conflict")
+
+            def restore() -> None:
+                self._instance._settings = previous
+                self._instance._version = version
+
+            unit.undo.append(restore)
+            await self._audit(
+                unit, actor, "instance.settings_changed", {"settings_version": updated}
+            )
+            return await self._instance.registration_policy()
+
+    async def list_invites(
+        self, actor: AdminSession, limit: int, before: UUID | None
+    ) -> list[Invite]:
+        await self._authorized(actor)
+        validate_scope_limit(limit)
+        matching = [
+            invite
+            for invite in self._instance._invites.values()
+            if before is None or invite.id < before
+        ]
+        return sorted(matching, key=lambda row: row.id, reverse=True)[:limit]
+
+    async def issue_invite(
+        self,
+        actor: AdminSession,
+        invite_id: UUID,
+        code_hash: bytes,
+        expires_at: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> Invite:
+        async with self._write(actor, work) as unit:
+            await self._instance.issue_invite(
+                invite_id, code_hash, actor.tenant.user_id, expires_at
+            )
+
+            def restore() -> None:
+                del self._instance._invites[invite_id]
+                del self._instance._hashes[code_hash]
+
+            unit.undo.append(restore)
+            await self._audit(
+                unit, actor, "registration.invite_issued", {"invitation_id": str(invite_id)}
+            )
+            return self._instance._invites[invite_id]
+
+    async def revoke_invite(
+        self, actor: AdminSession, invite_id: UUID, *, work: UnitOfWork | None = None
+    ) -> None:
+        async with self._write(actor, work) as unit:
+            original = self._instance._invites.get(invite_id)
+            if original is None or not await self._instance.revoke_invite(invite_id):
+                raise ManagementDenied("not_found")
+            unit.undo.append(lambda: self._instance._invites.__setitem__(invite_id, original))
+            await self._audit(
+                unit, actor, "registration.invite_revoked", {"invitation_id": str(invite_id)}
+            )
+
+    async def list_users(
+        self, actor: AdminSession, limit: int, before: UUID | None, status: UserStatus | None
+    ) -> list[ManagedUser]:
+        await self._authorized(actor)
+        validate_scope_limit(limit)
+        matching = [
+            user
+            for user in self._auth.users.values()
+            if (before is None or user.id < before) and (status is None or user.status == status)
+        ]
+        rows = sorted(matching, key=lambda row: row.id, reverse=True)[:limit]
+        return [ManagedUser.from_account(user, self._deleted.get(user.id)) for user in rows]
+
+    async def create_user(
+        self, actor: AdminSession, user: UserRecord, *, work: UnitOfWork | None = None
+    ) -> ManagedUser:
+        if user.is_admin or user.status != "active":
+            raise ManagementDenied("forbidden")
+        async with self._write(actor, work) as unit:
+            await self._auth.create_user(user)
+            unit.undo.append(lambda: self._auth.users.__delitem__(user.id))
+            await self._audit(unit, actor, "user.registered", {"user_id": str(user.id)})
+            return ManagedUser.from_account(user)
+
+    def _retire_access(
+        self, unit: _MemoryUnitOfWork, user_id: UUID, now: datetime, *, reset_mfa: bool
+    ) -> None:
+        sessions = {key: row for key, row in self._auth.sessions.items() if row.user_id == user_id}
+        links = {key: row for key, row in self._auth.one_time.items() if row[0] == user_id}
+        tokens = {key: row for key, row in self._tokens._rows.items() if row[0] == user_id}
+        credentials = {
+            key: row
+            for key, row in self._auth.credential_rows.items()
+            if reset_mfa and row.user_id == user_id
+        }
+
+        def restore() -> None:
+            self._auth.sessions.update(sessions)
+            self._auth.one_time.update(links)
+            self._tokens._rows.update(tokens)
+            self._auth.credential_rows.update(credentials)
+
+        unit.undo.append(restore)
+        for session_id, session in sessions.items():
+            if session.revoked_at is None:
+                self._auth.sessions[session_id] = replace(session, revoked_at=now)
+        for link_hash, (owner, purpose, expires, used) in links.items():
+            if used is None:
+                self._auth.one_time[link_hash] = (owner, purpose, expires, now)
+        for token_id, (owner, token) in tokens.items():
+            if token.info.revoked_at is None:
+                self._tokens._rows[token_id] = (
+                    owner,
+                    replace(token, info=replace(token.info, revoked_at=now)),
+                )
+        for credential_id in credentials:
+            del self._auth.credential_rows[credential_id]
+
+    async def change_user(
+        self,
+        actor: AdminSession,
+        user_id: UUID,
+        action: ManagementAction,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> None:
+        async with self._write(actor, work) as unit:
+            user = check_managed_user(self._auth.users.get(user_id))
+            change = account_change(user, action)
+            if change.retire_access:
+                self._retire_access(unit, user_id, actor.now, reset_mfa=action == "reset_mfa")
+            self._auth.users[user_id] = replace(
+                user,
+                status=change.status,
+                approved_at=actor.now if action == "approve" else user.approved_at,
+                mfa_enabled=False if action == "reset_mfa" else user.mfa_enabled,
+            )
+            unit.undo.append(lambda: self._auth.users.__setitem__(user_id, user))
+            if action == "delete":
+                self._deleted[user_id] = actor.now
+                unit.undo.append(lambda: self._deleted.__delitem__(user_id))
+            await self._audit(unit, actor, change.event, {"user_id": str(user_id)})
+
+    async def issue_reset(
+        self,
+        actor: AdminSession,
+        user_id: UUID,
+        link: RecoveryLink,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> str:
+        async with self._write(actor, work) as unit:
+            user = check_managed_user(self._auth.users.get(user_id))
+            if user.status != "active":
+                raise ManagementDenied("state_conflict")
+            previous = {
+                key: row
+                for key, row in self._auth.one_time.items()
+                if row[0] == user_id and row[1] == "reset_password" and row[3] is None
+            }
+            await self._auth.create_one_time(
+                link.id, user_id, "reset_password", link.token_hash, link.issued_at, link.expires_at
+            )
+            for key, (owner, purpose, expires, _) in previous.items():
+                self._auth.one_time[key] = (owner, purpose, expires, actor.now)
+
+            def restore() -> None:
+                del self._auth.one_time[link.token_hash]
+                self._auth.one_time.update(previous)
+
+            unit.undo.append(restore)
+            await self._audit(unit, actor, "password.reset_link_issued", {"user_id": str(user_id)})
+            return user.email

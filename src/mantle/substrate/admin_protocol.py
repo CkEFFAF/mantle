@@ -65,7 +65,9 @@ class InstanceAdmin(Protocol):
     async def claim_first_admin(self, user_id: UUID, *, work: UnitOfWork | None = None) -> bool:
         """Record ``user_id`` as the first administrator; false if one already exists."""
 
-    async def update_settings(self, expected_version: int, patch: Mapping[str, str]) -> int | None:
+    async def update_settings(
+        self, expected_version: int, patch: Mapping[str, str], *, work: UnitOfWork | None = None
+    ) -> int | None:
         """Apply ``patch`` if the settings are still at ``expected_version``.
 
         Returns the new version, or ``None`` when another change got there first.

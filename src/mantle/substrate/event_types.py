@@ -10,6 +10,7 @@ from pydantic import (
     AfterValidator,
     BaseModel,
     ConfigDict,
+    Field,
     JsonValue,
     StringConstraints,
     ValidationError,
@@ -96,6 +97,14 @@ class _InvitationPayload(_DevicePayload):
     invitation_id: UUID | None = None
 
 
+class _InstanceSettingsPayload(_UserPayload):
+    settings_version: int = Field(ge=1)
+
+
+class _RegistrationInvitePayload(_UserPayload):
+    invitation_id: UUID
+
+
 class _GrantPayload(_DevicePayload):
     grant_id: UUID | None = None
     grantee_id: UUID | None = None
@@ -107,6 +116,8 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "user.verified": _UserPayload,
         "user.approved": _UserPayload,
         "user.suspended": _UserPayload,
+        "user.reactivated": _UserPayload,
+        "user.mfa_reset": _UserPayload,
         "user.deleted": _UserPayload,
         "login.succeeded": _LoginPayload,
         "login.failed": _AccessPayload,
@@ -118,6 +129,7 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "credential.counter_rejected": _CredentialPayload,
         "password.changed": _UserPayload,
         "password.reset": _UserPayload,
+        "password.reset_link_issued": _UserPayload,
         "email.changed": _UserPayload,
         "token.created": _TokenPayload,
         "token.revoked": _TokenPayload,
@@ -130,6 +142,9 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "grant.created": _GrantPayload,
         "grant.changed": _GrantPayload,
         "grant.revoked": _GrantPayload,
+        "instance.settings_changed": _InstanceSettingsPayload,
+        "registration.invite_issued": _RegistrationInvitePayload,
+        "registration.invite_revoked": _RegistrationInvitePayload,
         "access.denied": _DeniedPayload,
     }
 )

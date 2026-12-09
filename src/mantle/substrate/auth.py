@@ -3,7 +3,7 @@
 This is the only module that may reference the ``auth`` schema in SQL.
 """
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from hmac import compare_digest
@@ -11,12 +11,13 @@ from typing import Any, Literal
 from uuid import UUID
 
 import asyncpg
+from pydantic import JsonValue
 
 from mantle.core.principal import Grant
 from mantle.core.tenancy import TenantContext
 
 from .admin import PostgresInstanceAdmin
-from .admin_protocol import requires_mfa
+from .admin_protocol import Invite, RegistrationPolicy, requires_mfa
 from .auth_protocol import (
     CREDENTIAL_UPDATABLE,
     LOGIN_IP_LIMIT,
@@ -29,6 +30,7 @@ from .auth_protocol import (
     TOKEN_TOUCH_INTERVAL,
     USER_UPDATABLE,
     AccountProfile,
+    AdminSession,
     ChallengeRecord,
     ClientAddress,
     CredentialKind,
@@ -37,6 +39,9 @@ from .auth_protocol import (
     LoginCommit,
     LoginFailure,
     LoginWindow,
+    ManagedUser,
+    ManagementAction,
+    ManagementDenied,
     MfaResult,
     OneTimePurpose,
     PasskeyAssertion,
@@ -60,7 +65,10 @@ from .auth_protocol import (
     TokenWriteResult,
     UnknownTimeZone,
     UserRecord,
+    UserStatus,
+    account_change,
     check_fields,
+    check_managed_user,
     login_audit,
     recent_step_up,
     same_account_credentials,
@@ -69,13 +77,17 @@ from .auth_protocol import (
 )
 from .database import Connection, Database, DatabaseUnitOfWork
 from .events import PostgresEventLog
-from .events_protocol import EventDraft, account_event
+from .events_protocol import EventDraft, account_event, management_event
 from .protocol import InvalidUnitOfWork, UnitOfWork, validate_scope_limit
 from .registry import tenant_query
 
 _USER_COLUMNS = (
     "id, username, email, password_hash, status, created_at, is_admin, email_verified_at, "
     "approved_at, failed_logins, locked_until, mfa_enabled"
+)
+_MANAGED_COLUMNS = (
+    "id, username, email, status, is_admin, created_at, email_verified_at, approved_at, "
+    "mfa_enabled, deleted_at"
 )
 _SESSION_COLUMNS = (
     "id, user_id, token_hash, csrf_hash, created_at, last_seen_at, idle_expires_at, "
@@ -203,23 +215,27 @@ class PostgresAuthStore:
 
     # Users
     async def create_user(self, user: UserRecord, *, work: UnitOfWork | None = None) -> None:
+        async with self._database.unscoped_transaction(work) as connection:
+            await self._insert_user(connection, user)
+
+    @staticmethod
+    async def _insert_user(connection: Connection, user: UserRecord) -> None:
         try:
-            async with self._database.unscoped_transaction(work) as connection:
-                await connection.execute(
-                    _INSERT_USER,
-                    user.id,
-                    user.username,
-                    user.email,
-                    user.password_hash,
-                    user.status,
-                    user.created_at,
-                    user.is_admin,
-                    user.email_verified_at,
-                    user.approved_at,
-                    user.failed_logins,
-                    user.locked_until,
-                    user.mfa_enabled,
-                )
+            await connection.execute(
+                _INSERT_USER,
+                user.id,
+                user.username,
+                user.email,
+                user.password_hash,
+                user.status,
+                user.created_at,
+                user.is_admin,
+                user.email_verified_at,
+                user.approved_at,
+                user.failed_logins,
+                user.locked_until,
+                user.mfa_enabled,
+            )
         except asyncpg.UniqueViolationError as error:
             constraint = error.constraint_name or ""
             raise DuplicateUser("email" if "email" in constraint else "username") from None
@@ -411,17 +427,31 @@ class PostgresAuthStore:
         work: UnitOfWork | None = None,
     ) -> None:
         async with self._database.unscoped_transaction(work) as connection:
-            await connection.execute(
-                "INSERT INTO auth.one_time_tokens "
-                "(id, user_id, purpose, token_hash, created_at, expires_at) "
-                "VALUES ($1, $2, $3, $4, $5, $6)",
-                token_id,
-                user_id,
-                purpose,
-                token_hash,
-                created_at,
-                expires_at,
+            await self._insert_one_time(
+                connection, token_id, user_id, purpose, token_hash, created_at, expires_at
             )
+
+    @staticmethod
+    async def _insert_one_time(
+        connection: Connection,
+        token_id: UUID,
+        user_id: UUID,
+        purpose: OneTimePurpose,
+        token_hash: bytes,
+        created_at: datetime,
+        expires_at: datetime,
+    ) -> None:
+        await connection.execute(
+            "INSERT INTO auth.one_time_tokens "
+            "(id, user_id, purpose, token_hash, created_at, expires_at) "
+            "VALUES ($1, $2, $3, $4, $5, $6)",
+            token_id,
+            user_id,
+            purpose,
+            token_hash,
+            created_at,
+            expires_at,
+        )
 
     async def consume_one_time(
         self, purpose: OneTimePurpose, token_hash: bytes, now: datetime
@@ -1501,23 +1531,24 @@ class PostgresMfaStore:
         )
 
 
+@asynccontextmanager
+async def _tenant_work(
+    database: Database, tenant: TenantContext, work: UnitOfWork | None
+) -> AsyncIterator[DatabaseUnitOfWork]:
+    if work is None:
+        async with database.unit_of_work(tenant) as owned:
+            yield owned
+    elif isinstance(work, DatabaseUnitOfWork):
+        work.connection_for(database, tenant)
+        yield work
+    else:
+        raise InvalidUnitOfWork("A PostgreSQL tenant unit of work is required")
+
+
 class PostgresTokenStore:
     def __init__(self, database: Database, events: PostgresEventLog) -> None:
         self._database = database
         self._events = events
-
-    @asynccontextmanager
-    async def _write(
-        self, tenant: TenantContext, work: UnitOfWork | None
-    ) -> AsyncIterator[DatabaseUnitOfWork]:
-        if work is None:
-            async with self._database.unit_of_work(tenant) as owned:
-                yield owned
-        elif isinstance(work, DatabaseUnitOfWork):
-            work.connection_for(self._database, tenant)
-            yield work
-        else:
-            raise InvalidUnitOfWork("A PostgreSQL tenant unit of work is required")
 
     async def resolve_token_prefix(self, prefix: str) -> TokenLookup | None:
         async with self._database.unscoped_transaction() as connection:
@@ -1598,7 +1629,7 @@ class PostgresTokenStore:
         self, tenant: TenantContext, draft: TokenDraft, *, work: UnitOfWork | None = None
     ) -> TokenWriteResult:
         owner, info = tenant.user_id, draft.info
-        async with self._write(tenant, work) as unit:
+        async with _tenant_work(self._database, tenant, work) as unit:
             connection = unit.connection_for(self._database, tenant)
             browser = await PostgresMfaStore._lock_session(
                 connection, owner, draft.session_id, info.created_at, recent=True
@@ -1662,7 +1693,7 @@ class PostgresTokenStore:
         work: UnitOfWork | None = None,
     ) -> TokenWriteResult:
         owner = tenant.user_id
-        async with self._write(tenant, work) as unit:
+        async with _tenant_work(self._database, tenant, work) as unit:
             connection = unit.connection_for(self._database, tenant)
             if isinstance(
                 await PostgresMfaStore._lock_session(connection, owner, session_id, now), str
@@ -1723,3 +1754,209 @@ class PostgresTokenStore:
             )
             if first is not None:
                 await self._events.append(tenant, event, uow=unit)
+
+
+_LIST_MANAGED_USERS = f"""
+    SELECT {_MANAGED_COLUMNS} FROM auth.users
+    WHERE ($1::text IS NULL OR status = $1) AND ($2::uuid IS NULL OR id < $2)
+    ORDER BY id DESC LIMIT $3
+"""
+_LOCK_MANAGED_USER = (
+    f"SELECT {_USER_COLUMNS} FROM auth.users WHERE id = $1 AND NOT is_admin FOR UPDATE"
+)
+_RETIRE_MANAGED_SESSIONS = """
+    UPDATE auth.login_sessions SET revoked_at = $2
+    WHERE user_id = $1 AND revoked_at IS NULL
+"""
+
+
+class PostgresManagementStore:
+    def __init__(self, database: Database, events: PostgresEventLog) -> None:
+        self._database = database
+        self._events = events
+        self._admin = PostgresInstanceAdmin(database)
+
+    @asynccontextmanager
+    async def _operation(
+        self, actor: AdminSession, *, recent: bool = False, work: UnitOfWork | None = None
+    ) -> AsyncIterator[tuple[DatabaseUnitOfWork, Connection]]:
+        async with _tenant_work(self._database, actor.tenant, work) as unit:
+            connection = unit.connection_for(self._database, actor.tenant)
+            identity = await PostgresMfaStore._lock_session(
+                connection, actor.tenant.user_id, actor.session_id, actor.now, recent=recent
+            )
+            if isinstance(identity, str):
+                raise ManagementDenied(
+                    "step_up_required" if identity == "step_up_required" else "unauthenticated"
+                )
+            user, _ = identity
+            if not user.is_admin:
+                raise ManagementDenied("forbidden")
+            if not user.mfa_enabled and requires_mfa(
+                (await self._admin.registration_policy(work=unit)).mfa_required, is_admin=True
+            ):
+                raise ManagementDenied("mfa_required")
+            yield unit, connection
+
+    async def _audit(
+        self,
+        work: DatabaseUnitOfWork,
+        actor: AdminSession,
+        event: str,
+        metadata: Mapping[str, JsonValue],
+    ) -> None:
+        draft = management_event(actor.tenant.user_id, event, metadata)
+        await self._events.append(actor.tenant, draft, uow=work)
+
+    @staticmethod
+    async def _lock_target(connection: Connection, user_id: UUID) -> UserRecord:
+        row = await connection.fetchrow(_LOCK_MANAGED_USER, user_id)
+        if row is None and await connection.fetchval(
+            "SELECT EXISTS (SELECT FROM auth.users WHERE id = $1 AND is_admin AND status <> 'deleted')",
+            user_id,
+        ):
+            raise ManagementDenied("forbidden")
+        return check_managed_user(_user(row) if row is not None else None)
+
+    async def settings(self, actor: AdminSession) -> RegistrationPolicy:
+        async with self._operation(actor) as (unit, _):
+            return await self._admin.registration_policy(work=unit)
+
+    async def update_settings(
+        self,
+        actor: AdminSession,
+        version: int,
+        changes: Mapping[str, str],
+        *,
+        work: UnitOfWork | None = None,
+    ) -> RegistrationPolicy:
+        async with self._operation(actor, recent=True, work=work) as (unit, _):
+            updated = await self._admin.update_settings(version, changes, work=unit)
+            if updated is None:
+                raise ManagementDenied("version_conflict")
+            await self._audit(
+                unit, actor, "instance.settings_changed", {"settings_version": updated}
+            )
+            return await self._admin.registration_policy(work=unit)
+
+    async def list_invites(
+        self, actor: AdminSession, limit: int, before: UUID | None
+    ) -> list[Invite]:
+        validate_scope_limit(limit)
+        async with self._operation(actor) as (unit, _):
+            return await self._admin.invite_page(limit, before, work=unit)
+
+    async def issue_invite(
+        self,
+        actor: AdminSession,
+        invite_id: UUID,
+        code_hash: bytes,
+        expires_at: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> Invite:
+        async with self._operation(actor, recent=True, work=work) as (unit, _):
+            result = await self._admin.issue_timed_invite(
+                invite_id, code_hash, actor.tenant.user_id, actor.now, expires_at, work=unit
+            )
+            await self._audit(
+                unit, actor, "registration.invite_issued", {"invitation_id": str(invite_id)}
+            )
+            return result
+
+    async def revoke_invite(
+        self, actor: AdminSession, invite_id: UUID, *, work: UnitOfWork | None = None
+    ) -> None:
+        async with self._operation(actor, recent=True, work=work) as (unit, _):
+            if not await self._admin.revoke_timed_invite(invite_id, actor.now, work=unit):
+                raise ManagementDenied("not_found")
+            await self._audit(
+                unit, actor, "registration.invite_revoked", {"invitation_id": str(invite_id)}
+            )
+
+    async def list_users(
+        self, actor: AdminSession, limit: int, before: UUID | None, status: UserStatus | None
+    ) -> list[ManagedUser]:
+        validate_scope_limit(limit)
+        async with self._operation(actor) as (_, connection):
+            rows = await connection.fetch(_LIST_MANAGED_USERS, status, before, limit)
+            return [ManagedUser(**dict(row)) for row in rows]
+
+    async def create_user(
+        self, actor: AdminSession, user: UserRecord, *, work: UnitOfWork | None = None
+    ) -> ManagedUser:
+        if user.is_admin or user.status != "active":
+            raise ManagementDenied("forbidden")
+        async with self._operation(actor, recent=True, work=work) as (unit, connection):
+            await PostgresAuthStore._insert_user(connection, user)
+            await self._audit(unit, actor, "user.registered", {"user_id": str(user.id)})
+            return ManagedUser.from_account(user)
+
+    async def change_user(
+        self,
+        actor: AdminSession,
+        user_id: UUID,
+        action: ManagementAction,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> None:
+        async with self._operation(actor, recent=True, work=work) as (unit, connection):
+            user = await self._lock_target(connection, user_id)
+            change = account_change(user, action)
+            if action == "reset_mfa":
+                await connection.execute("DELETE FROM auth.credentials WHERE user_id = $1", user_id)
+            await connection.execute(
+                """
+                UPDATE auth.users SET status = $2, updated_at = $3,
+                  approved_at = CASE WHEN $4 THEN $3 ELSE approved_at END,
+                  deleted_at = CASE WHEN $2 = 'deleted' THEN $3 ELSE deleted_at END,
+                  mfa_enabled = CASE WHEN $5 THEN false ELSE mfa_enabled END
+                WHERE id = $1
+                """,
+                user_id,
+                change.status,
+                actor.now,
+                action == "approve",
+                action == "reset_mfa",
+            )
+            if change.retire_access:
+                await connection.execute(_RETIRE_MANAGED_SESSIONS, user_id, actor.now)
+                await connection.execute(
+                    "UPDATE auth.one_time_tokens SET used_at = $2 WHERE user_id = $1 AND used_at IS NULL",
+                    user_id,
+                    actor.now,
+                )
+                await self._admin.retire_account_tokens(
+                    actor.session_id, user_id, actor.now, work=unit
+                )
+            await self._audit(unit, actor, change.event, {"user_id": str(user_id)})
+
+    async def issue_reset(
+        self,
+        actor: AdminSession,
+        user_id: UUID,
+        link: RecoveryLink,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> str:
+        async with self._operation(actor, recent=True, work=work) as (unit, connection):
+            user = await self._lock_target(connection, user_id)
+            if user.status != "active":
+                raise ManagementDenied("state_conflict")
+            await connection.execute(
+                "UPDATE auth.one_time_tokens SET used_at = $2 "
+                "WHERE user_id = $1 AND purpose = 'reset_password' AND used_at IS NULL",
+                user_id,
+                actor.now,
+            )
+            await PostgresAuthStore._insert_one_time(
+                connection,
+                link.id,
+                user_id,
+                "reset_password",
+                link.token_hash,
+                link.issued_at,
+                link.expires_at,
+            )
+            await self._audit(unit, actor, "password.reset_link_issued", {"user_id": str(user_id)})
+            return user.email

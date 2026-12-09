@@ -27,6 +27,7 @@ APP_ADMIN_FUNCTIONS = {
     "issue_invite",
     "list_invites",
     "registration_policy",
+    "retire_account_tokens",
     "revoke_invite",
     "update_settings",
 }

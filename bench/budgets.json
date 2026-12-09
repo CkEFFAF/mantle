@@ -16,7 +16,9 @@
     "auth.mfa.complete": 100,
     "auth.step_up": 400,
     "auth.passkey.login": 100,
-    "auth.pat.profile": 50
+    "auth.pat.profile": 50,
+    "admin.settings.read": 50,
+    "admin.users.create": 400
   },
   "max_regression_percent": 10
 }

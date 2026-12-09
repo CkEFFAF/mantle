@@ -14,6 +14,7 @@ class ErrorCode(StrEnum):
     APPROVAL_REQUIRED = "approval_required"
     NOT_FOUND = "not_found"
     VERSION_CONFLICT = "version_conflict"
+    STATE_CONFLICT = "state_conflict"
     ALREADY_EXISTS = "already_exists"
     VALIDATION_FAILED = "validation_failed"
     IDEMPOTENCY_MISMATCH = "idempotency_mismatch"

@@ -17,6 +17,8 @@ def test_m26_event_types_have_closed_json_schemas() -> None:
         "user.verified",
         "user.approved",
         "user.suspended",
+        "user.reactivated",
+        "user.mfa_reset",
         "user.deleted",
         "login.succeeded",
         "login.failed",
@@ -28,6 +30,7 @@ def test_m26_event_types_have_closed_json_schemas() -> None:
         "credential.counter_rejected",
         "password.changed",
         "password.reset",
+        "password.reset_link_issued",
         "email.changed",
         "token.created",
         "token.revoked",
@@ -40,6 +43,9 @@ def test_m26_event_types_have_closed_json_schemas() -> None:
         "grant.created",
         "grant.changed",
         "grant.revoked",
+        "instance.settings_changed",
+        "registration.invite_issued",
+        "registration.invite_revoked",
         "access.denied",
     }
     assert all(schema["additionalProperties"] is False for schema in EVENT_SCHEMAS.values())
