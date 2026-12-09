@@ -215,3 +215,13 @@ def test_recall_and_embedding_limits() -> None:
         Embedding("bad model", (1.0,))
     with pytest.raises(InvalidMemory):
         Embedding("ok", (float("inf"),))
+
+
+async def test_chinese_recall_and_search(stores: Stores) -> None:
+    project = await stores.project()
+    gpu = await stores.remember(2140, project, "训练任务使用 A100 显卡节点")
+    await stores.remember(2141, project, "数据清洗在 CPU 节点上运行")
+    hits = await stores.memory.recall(WRITER, RecallQuery((project,), "显卡"), stores.clock.now())
+    assert [hit.item.id for hit in hits] == [gpu]
+    assert [item.id for item in await stores.memory.search(WRITER, "A100 训练")] == [gpu]
+    assert await stores.memory.search(READER, "训练") == []

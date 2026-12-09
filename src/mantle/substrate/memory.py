@@ -89,10 +89,8 @@ _TEXT_CANDIDATES = """
       AND (cardinality($3::text[]) = 0 OR kind = ANY($3::text[]))
       AND EXISTS (SELECT 1 FROM unnest($1::text[]) AS s(scope)
                   WHERE scope_id = s.scope OR ($5 AND starts_with(scope_id, s.scope || '/')))
-      AND search @@ pg_catalog.plainto_tsquery('pg_catalog.simple'::pg_catalog.regconfig, $2)
-    ORDER BY pg_catalog.ts_rank_cd(search,
-               pg_catalog.plainto_tsquery('pg_catalog.simple'::pg_catalog.regconfig, $2)) DESC,
-             id
+      AND search @@ public.mantle_search_query($2)
+    ORDER BY pg_catalog.ts_rank_cd(search, public.mantle_search_query($2)) DESC, id
     LIMIT $6
 """
 _VECTOR_CANDIDATES = """
@@ -112,6 +110,16 @@ _BY_IDS = """
       trust, provenance, status, superseded_by, authority_bot_id, valid_until, last_used_at,
       use_count, feedback, version, created_at, updated_at
     FROM public.memory_items WHERE id = ANY($1::uuid[])
+"""
+_SEARCH = """
+    SELECT id, owner_kind, owner_id, scope_id, kind, content, summary, importance, confidence,
+      trust, provenance, status, superseded_by, authority_bot_id, valid_until, last_used_at,
+      use_count, feedback, version, created_at, updated_at
+    FROM public.memory_items
+    WHERE status = 'active' AND search @@ public.mantle_search_query($1)
+    ORDER BY pg_catalog.ts_rank_cd(search, public.mantle_search_query($1)) DESC,
+             updated_at DESC, id DESC
+    LIMIT $2
 """
 _TOUCH = """
     UPDATE public.memory_items SET last_used_at = $2, use_count = use_count + 1
@@ -377,3 +385,11 @@ class PostgresMemoryStore:
             if query.touch and results:
                 await conn.execute(_TOUCH, [entry.item.id for entry in results], now)
         return results
+
+    @tenant_query
+    async def search(self, ctx: TenantContext, text: str, *, limit: int = 20) -> list[MemoryItem]:
+        if not text.strip() or len(text) > 500 or not 1 <= limit <= 100:
+            raise InvalidMemory
+        async with self._database.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(_SEARCH, text, limit)
+        return [_item(row) for row in rows]

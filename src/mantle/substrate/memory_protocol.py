@@ -156,8 +156,12 @@ def validate_draft(draft: MemoryDraft) -> None:
         raise InvalidMemory
 
 
+_CJK = re.compile("[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]")
+
+
 def tokens(text: str) -> set[str]:
-    return {token.casefold() for token in _TOKEN.findall(text)}
+    """Words of ``text``, with every CJK character as its own word (see migration 0023)."""
+    return {token.casefold() for token in _TOKEN.findall(_CJK.sub(r" \g<0> ", text))}
 
 
 def in_scopes(scope_id: str, scopes: Sequence[str], descendants: bool) -> int | None:
@@ -265,3 +269,7 @@ class MemoryStore(Protocol):
     async def recall(
         self, ctx: TenantContext, query: RecallQuery, now: datetime
     ) -> list[ScoredMemory]: ...
+
+    async def search(self, ctx: TenantContext, text: str, *, limit: int = 20) -> list[MemoryItem]:
+        """Every visible active memory matching ``text``, best match first."""
+        ...

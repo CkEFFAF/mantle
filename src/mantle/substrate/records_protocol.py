@@ -239,6 +239,7 @@ class RecordQuery:
     where: tuple[Predicate, ...] = ()
     before: tuple[datetime, UUID] | None = None
     limit: int = 50
+    text: str | None = None
 
 
 def actor_json(ctx: TenantContext) -> JsonObject:
@@ -312,3 +313,7 @@ class RecordStore(Protocol):
     ) -> None: ...
 
     async def links(self, ctx: TenantContext, record_id: UUID) -> list[RecordLink]: ...
+
+    async def search(self, ctx: TenantContext, text: str, *, limit: int = 20) -> list[Record]:
+        """Every visible record matching ``text``, best match first."""
+        ...

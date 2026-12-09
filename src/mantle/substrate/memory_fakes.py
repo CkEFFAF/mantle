@@ -281,3 +281,18 @@ class InMemoryMemoryStore:
                         entry.item, last_used_at=now, use_count=entry.item.use_count + 1
                     )
         return results
+
+    async def search(self, ctx: TenantContext, text: str, *, limit: int = 20) -> list[MemoryItem]:
+        if not text.strip() or len(text) > 500 or not 1 <= limit <= 100:
+            raise InvalidMemory
+        wanted = tokens(text)
+        found = [
+            item
+            for item in self._items.values()
+            if item.status == "active"
+            and readable(ctx, item.owner)
+            and wanted
+            and wanted <= tokens(f"{item.summary or ''} {item.content}")
+        ]
+        found.sort(key=lambda item: (item.updated_at, item.id), reverse=True)
+        return found[:limit]

@@ -10,6 +10,7 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .events_fakes import InMemoryEventLog, _MemoryUnitOfWork
+from .memory_protocol import tokens
 from .protocol import UnitOfWork
 from .records_protocol import (
     REL,
@@ -100,6 +101,25 @@ def matches(body: JsonObject, predicates: Sequence[Predicate]) -> bool:
         if not ok:
             return False
     return True
+
+
+def _words(record: Record) -> set[str]:
+    strings = [record.title]
+    stack: list[object] = [record.body]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, str):
+            strings.append(value)
+        elif isinstance(value, dict):
+            stack.extend(value.values())
+        elif isinstance(value, list):
+            stack.extend(value)
+    return tokens(" ".join(strings))
+
+
+def _text_matches(record: Record, text: str) -> bool:
+    wanted = tokens(text)
+    return bool(wanted) and wanted <= _words(record)
 
 
 class InMemoryRecordStore:
@@ -200,6 +220,7 @@ class InMemoryRecordStore:
             and (not query.types or record.type in query.types)
             and matches(record.body, query.where)
             and (query.before is None or (record.updated_at, record.id) < query.before)
+            and (query.text is None or _text_matches(record, query.text))
         ]
         found.sort(key=lambda record: (record.updated_at, record.id), reverse=True)
         return found[: query.limit]
@@ -333,3 +354,14 @@ class InMemoryRecordStore:
             if record_id in (src, dst)
         ]
         return sorted(found, key=lambda link: (link.created_at, link.src_id, link.rel, link.dst_id))
+
+    async def search(self, ctx: TenantContext, text: str, *, limit: int = 20) -> list[Record]:
+        if not text.strip() or len(text) > 500 or not 1 <= limit <= 100:
+            raise InvalidRecord
+        found = [
+            record
+            for record in self._records.values()
+            if readable(ctx, record.owner) and _text_matches(record, text)
+        ]
+        found.sort(key=lambda record: (record.updated_at, record.id), reverse=True)
+        return found[:limit]
