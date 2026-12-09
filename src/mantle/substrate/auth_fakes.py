@@ -34,6 +34,7 @@ from .auth_protocol import (
     DuplicateUser,
     LoginCommit,
     LoginFailure,
+    LoginThrottle,
     LoginWindow,
     ManagedUser,
     ManagementAction,
@@ -419,8 +420,20 @@ class InMemoryLoginStore:
     def _count(self, window: LoginWindow, key: str) -> int:
         return self._auth.buckets.get((key, window.started_at), 0)
 
-    async def login_failures(self, window: LoginWindow) -> tuple[int, int]:
-        return self._count(window, window.ip_key), self._count(window, window.identifier_key)
+    async def login_failures(self, window: LoginWindow, now: datetime) -> LoginThrottle:
+        locked_since = max(
+            (
+                start
+                for key, start in self._auth.buckets
+                if key == window.identifier_lock_key and start > now - LOGIN_WINDOW
+            ),
+            default=None,
+        )
+        return LoginThrottle(
+            self._count(window, window.ip_key),
+            self._count(window, window.identifier_key),
+            locked_since + LOGIN_WINDOW if locked_since is not None else None,
+        )
 
     def _current_account(self, expected: UserRecord | None) -> UserRecord | None:
         current = self._auth.users.get(expected.id) if expected is not None else None
@@ -441,8 +454,16 @@ class InMemoryLoginStore:
     ) -> LoginFailure:
         async with self._events._unit_of_work(None) as work:
             account = self._current_account(user)
+            throttle = await self.login_failures(window, now)
+            if (locked_until := throttle.locked_until(account, now)) is not None:
+                return LoginFailure(throttle.ip_failures, locked_until=locked_until)
+
             ip_count = await self._auth.hit(window.ip_key, window.started_at)
-            await self._auth.hit(window.identifier_key, window.started_at)
+            identifier_count = await self._auth.hit(window.identifier_key, window.started_at)
+            if (
+                account is None or account.status != "active"
+            ) and identifier_count >= LOGIN_LOCK_AFTER:
+                await self._auth.hit(window.identifier_lock_key, now)
             if account is None or account.status == "deleted":
                 return LoginFailure(ip_count)
             metadata = login_audit(ip, user_agent)
@@ -451,8 +472,7 @@ class InMemoryLoginStore:
                 return LoginFailure(ip_count)
 
             count = await self._auth.hit(window.account_key(account.id), window.started_at)
-            already_locked = account.locked_until is not None and account.locked_until > now
-            newly_locked = count >= LOGIN_LOCK_AFTER and not already_locked
+            newly_locked = count >= LOGIN_LOCK_AFTER
             until = now + LOGIN_WINDOW if newly_locked else account.locked_until
             if newly_locked:
                 self._events._append_account_event(work, account.id, "account.locked", metadata)

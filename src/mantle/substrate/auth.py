@@ -38,6 +38,7 @@ from .auth_protocol import (
     DuplicateUser,
     LoginCommit,
     LoginFailure,
+    LoginThrottle,
     LoginWindow,
     ManagedUser,
     ManagementAction,
@@ -650,12 +651,37 @@ class PostgresLoginStore:
     async def user_by_login(self, login: str) -> UserRecord | None:
         return await self._auth.user_by_login(login)
 
-    async def login_failures(self, window: LoginWindow) -> tuple[int, int]:
+    async def login_failures(self, window: LoginWindow, now: datetime) -> LoginThrottle:
         async with self._database.unscoped_transaction() as connection:
-            counts = await self._counts(
-                connection, window.started_at, window.ip_key, window.identifier_key
-            )
-        return counts.get(window.ip_key, 0), counts.get(window.identifier_key, 0)
+            return await self._login_throttle(connection, window, now)
+
+    @staticmethod
+    async def _login_throttle(
+        connection: Connection, window: LoginWindow, now: datetime
+    ) -> LoginThrottle:
+        row = await connection.fetchrow(
+            """
+            SELECT
+                COALESCE((SELECT hits FROM auth.rate_buckets WHERE key = $2 AND window_start = $1),
+                         0) AS ip_failures,
+                COALESCE((SELECT hits FROM auth.rate_buckets WHERE key = $3 AND window_start = $1),
+                         0) AS identifier_failures,
+                (SELECT max(window_start) FROM auth.rate_buckets
+                 WHERE key = $4 AND window_start > $5) AS locked_since
+            """,
+            window.started_at,
+            window.ip_key,
+            window.identifier_key,
+            window.identifier_lock_key,
+            now - LOGIN_WINDOW,
+        )
+        assert row is not None
+        locked_since = row["locked_since"]
+        return LoginThrottle(
+            row["ip_failures"],
+            row["identifier_failures"],
+            locked_since + LOGIN_WINDOW if locked_since is not None else None,
+        )
 
     @staticmethod
     async def _counts(connection: Connection, start: datetime, *keys: str) -> dict[str, int]:
@@ -688,8 +714,23 @@ class PostgresLoginStore:
         async with self._database.unscoped_unit_of_work() as work:
             connection = work.connection_for(self._database, None)
             account = await self._current_account(connection, user) if user is not None else None
+            # Serialise failures for an identifier that may not have an account row to lock.
+            await connection.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1, 7526))",
+                window.identifier_lock_key,
+            )
+            throttle = await self._login_throttle(connection, window, now)
+            if (locked_until := throttle.locked_until(account, now)) is not None:
+                return LoginFailure(throttle.ip_failures, locked_until=locked_until)
+
             ip_count = await self._auth.hit(window.ip_key, window.started_at, work=work)
-            await self._auth.hit(window.identifier_key, window.started_at, work=work)
+            identifier_count = await self._auth.hit(
+                window.identifier_key, window.started_at, work=work
+            )
+            if (
+                account is None or account.status != "active"
+            ) and identifier_count >= LOGIN_LOCK_AFTER:
+                await self._auth.hit(window.identifier_lock_key, now, work=work)
             if account is None or account.status == "deleted":
                 return LoginFailure(ip_count)
 
@@ -701,8 +742,7 @@ class PostgresLoginStore:
             count = await self._auth.hit(
                 window.account_key(account.id), window.started_at, work=work
             )
-            already_locked = account.locked_until is not None and account.locked_until > now
-            newly_locked = count >= LOGIN_LOCK_AFTER and not already_locked
+            newly_locked = count >= LOGIN_LOCK_AFTER
             until = now + LOGIN_WINDOW if newly_locked else account.locked_until
             await connection.execute(
                 "UPDATE auth.users SET failed_logins = $2, locked_until = $3, updated_at = $4 "

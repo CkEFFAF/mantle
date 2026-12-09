@@ -116,12 +116,12 @@ def _invalid_login() -> MantleError:
     return MantleError(ErrorCode.UNAUTHENTICATED, "Authentication failed", status_code=401)
 
 
-def _locked(seconds: int) -> MantleError:
+def _locked(until: datetime, now: datetime) -> MantleError:
     return MantleError(
         ErrorCode.LOCKED,
         "Account is temporarily locked",
         status_code=423,
-        headers={"Retry-After": str(max(1, seconds))},
+        headers={"Retry-After": str(max(1, ceil((until - now).total_seconds())))},
     )
 
 
@@ -184,23 +184,26 @@ class LoginService:
         window = self._window(now, source, presented)
         if (delay := self._burst.retry_after(window.ip_key, now)) is not None:
             raise _limited(delay)
-        ip_count, identifier_count = await self._store.login_failures(window)
-        if ip_count >= LOGIN_IP_LIMIT:
+        throttle = await self._store.login_failures(window, now)
+        if throttle.ip_failures >= LOGIN_IP_LIMIT:
             raise _limited(_window_retry(window, now))
+        user = (
+            await self._store.user_by_login(presented)
+            if presented.isascii() and presented.isprintable()
+            else None
+        )
+        if (locked_until := throttle.locked_until(user, now)) is not None:
+            raise _locked(locked_until, now)
+
         if data.slider is not None:
             await self._slider.verify_proof(data.slider, binding, presented)
-        elif identifier_count >= LOGIN_SLIDER_AFTER:
+        elif throttle.identifier_failures >= LOGIN_SLIDER_AFTER:
             raise _slider_required()
         if binding is None:
             raise MantleError(
                 ErrorCode.SLIDER_FAILED, "Challenge verification failed", status_code=400
             )
 
-        user = (
-            await self._store.user_by_login(presented)
-            if presented.isascii() and presented.isprintable()
-            else None
-        )
         stored = user.password_hash if user is not None else None
         checked = await self._passwords.verify(data.password.get_secret_value(), stored)
         now = self._clock.now()
@@ -210,6 +213,8 @@ class LoginService:
         )
         if user is None or not checked.verified:
             failure = await self._store.fail_login(window, user, now, ip=source, user_agent=agent)
+            if failure.locked_until is not None:
+                raise _locked(failure.locked_until, now)
             error = (
                 _limited(_window_retry(window, now))
                 if failure.ip_failures >= LOGIN_IP_LIMIT
@@ -263,7 +268,7 @@ class LoginService:
                 raise _invalid_login()
             case "locked":
                 assert completion.locked_until is not None
-                raise _locked(ceil((completion.locked_until - now).total_seconds()))
+                raise _locked(completion.locked_until, now)
             case "rate_limited":
                 raise _limited(_window_retry(window, now))
             case "slider_required":

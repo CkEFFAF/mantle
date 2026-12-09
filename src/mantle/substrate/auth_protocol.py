@@ -154,6 +154,25 @@ class LoginWindow:
     def account_key(self, user_id: UUID) -> str:
         return f"login:user:{user_id}"
 
+    @property
+    def identifier_lock_key(self) -> str:
+        return f"{self.identifier_key}:lock"
+
+
+@dataclass(frozen=True, slots=True)
+class LoginThrottle:
+    ip_failures: int
+    identifier_failures: int
+    identifier_locked_until: datetime | None = None
+
+    def locked_until(self, user: UserRecord | None, now: datetime) -> datetime | None:
+        if user is not None:
+            if user.locked_until is not None and user.locked_until > now:
+                return user.locked_until
+            if user.status == "active":
+                return None
+        return self.identifier_locked_until
+
 
 def login_audit(ip: ClientAddress | None, user_agent: str | None) -> JsonObject:
     metadata: JsonObject = {}
@@ -172,6 +191,7 @@ def client_network(ip: ClientAddress) -> str:
 class LoginFailure:
     ip_failures: int
     newly_locked: bool = False
+    locked_until: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,8 +248,8 @@ class AccountStore(Protocol):
 class LoginStore(Protocol):
     async def user_by_login(self, login: str) -> UserRecord | None: ...
 
-    async def login_failures(self, window: LoginWindow) -> tuple[int, int]:
-        """Return the source and presented identifier's failure counts."""
+    async def login_failures(self, window: LoginWindow, now: datetime) -> LoginThrottle:
+        """Return the source and identifier counters and any identifier lock."""
 
     async def fail_login(
         self,

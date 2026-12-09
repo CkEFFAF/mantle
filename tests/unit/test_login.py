@@ -1,9 +1,10 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from ipaddress import ip_address
 from uuid import UUID
 
 import pytest
+from httpx2 import ASGITransport, AsyncClient
 from pydantic import SecretBytes, SecretStr
 
 from mantle.auth.fakes import RecordingMailer
@@ -15,10 +16,12 @@ from mantle.core.errors import ErrorCode, MantleError
 from mantle.core.fakes import FakeClock
 from mantle.core.ids import UUID7Source
 from mantle.core.secrets import KeyRing
-from mantle.core.settings import PasswordKdfSettings
+from mantle.core.settings import PasswordKdfSettings, Settings
+from mantle.gateway.app import create_app
+from mantle.gateway.routes.login import login_service
 from mantle.substrate.admin_fakes import InMemoryInstanceAdmin
 from mantle.substrate.auth_fakes import InMemoryAuthStore, InMemoryLoginStore
-from mantle.substrate.auth_protocol import UserRecord
+from mantle.substrate.auth_protocol import LOGIN_LOCK_AFTER, LoginThrottle, UserRecord
 from mantle.substrate.events_fakes import InMemoryEventLog
 
 _PASSWORD = "morning synthetic cedar lake 73"
@@ -129,9 +132,7 @@ async def test_wrong_credentials_have_equal_errors_and_slider_thresholds(identit
     assert account is not None and account.failed_logins == 0
 
 
-async def test_correct_password_reveals_inactive_status_and_lock_with_valid_proof(
-    identity: Fixture,
-) -> None:
+async def test_inactive_status_and_lockout_notification(identity: Fixture) -> None:
     await identity.users.update_user(identity.account.id, {"status": "pending_approval"})
     with pytest.raises(MantleError) as inactive:
         await identity.login.login(
@@ -178,8 +179,11 @@ async def test_source_throttle_shares_ipv6_prefix_and_preserves_retry_after(
 ) -> None:
     ip = ip_address("2001:db8:4242:7::1")
     window = identity.login._window(identity.clock.now(), ip, "unrelated")
-    for _ in range(50):
-        await identity.store.fail_login(window, None, identity.clock.now(), ip=ip, user_agent=None)
+    for index in range(50):
+        distinct = replace(window, identifier_key=f"{window.identifier_key}:{index}")
+        await identity.store.fail_login(
+            distinct, None, identity.clock.now(), ip=ip, user_agent=None
+        )
     with pytest.raises(MantleError) as blocked:
         await identity.login.login(
             LoginInput("member", SecretStr(_PASSWORD)), _BINDING, "2001:db8:4242:7::2", None
@@ -189,6 +193,60 @@ async def test_source_throttle_shares_ipv6_prefix_and_preserves_retry_after(
     with pytest.raises(MantleError) as no_address:
         await identity.login.login(LoginInput("member", SecretStr(_PASSWORD)), _BINDING, None, None)
     assert no_address.value.code is ErrorCode.SERVICE_UNAVAILABLE
+
+
+async def test_locked_account_never_calls_the_password_hasher(
+    identity: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = identity.clock.now()
+    await identity.users.update_user(
+        identity.account.id, {"locked_until": now + timedelta(minutes=15)}
+    )
+    window = identity.login._window(now, ip_address(_ADDRESS), identity.account.username)
+
+    async def unexpected_verify(*_args: object) -> None:
+        pytest.fail("A locked account reached the password verifier")
+
+    monkeypatch.setattr(PasswordHasher, "verify", unexpected_verify)
+    for login in (identity.account.username, identity.account.email):
+        for password in (_PASSWORD, _WRONG):
+            with pytest.raises(MantleError) as denied:
+                await identity.login.login(
+                    LoginInput(login, SecretStr(password)), _BINDING, _ADDRESS, None
+                )
+            assert denied.value.code is ErrorCode.LOCKED
+            assert denied.value.headers["Retry-After"] == "900"
+    assert await identity.store.login_failures(window, now) == LoginThrottle(0, 0)
+
+
+async def test_locked_password_inputs_have_identical_http_responses(identity: Fixture) -> None:
+    now = identity.clock.now()
+    await identity.users.update_user(
+        identity.account.id, {"locked_until": now + timedelta(minutes=15)}
+    )
+    absent = identity.login._window(now, ip_address(_ADDRESS), "absent")
+    for _ in range(LOGIN_LOCK_AFTER):
+        await identity.store.fail_login(absent, None, now, ip=ip_address(_ADDRESS), user_agent=None)
+
+    app = create_app(Settings(features=frozenset({"m1"})), ids=lambda: UUID(int=171))
+    app.dependency_overrides[login_service] = lambda: identity.login
+    transport = ASGITransport(app=app, client=(_ADDRESS, 12345))
+    async with AsyncClient(transport=transport, base_url="https://mantle.example.test") as client:
+        responses = [
+            await client.post("/v1/auth/login", json={"login": login, "password": password})
+            for login, password in (
+                (identity.account.username, _PASSWORD),
+                (identity.account.username, _WRONG),
+                ("absent", _WRONG),
+            )
+        ]
+    response = responses[0]
+    assert response.status_code == 423
+    assert response.json()["error"]["code"] == "locked"
+    assert all(item.status_code == response.status_code for item in responses)
+    assert all(item.content == response.content for item in responses)
+    assert all(item.headers["Retry-After"] == "900" for item in responses)
+    assert all("Set-Cookie" not in item.headers for item in responses)
 
 
 def test_in_process_throttle_recovers_after_refill() -> None:

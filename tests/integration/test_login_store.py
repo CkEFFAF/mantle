@@ -31,6 +31,7 @@ from mantle.substrate.auth_fakes import InMemoryAuthStore, InMemoryLoginStore
 from mantle.substrate.auth_protocol import (
     AuthStore,
     LoginStore,
+    LoginThrottle,
     LoginWindow,
     SessionRecord,
     UserRecord,
@@ -124,15 +125,17 @@ async def test_concurrent_failures_count_and_lock_only_once(stores: Stores) -> N
             for _ in range(12)
         )
     )
-    assert sorted(result.ip_failures for result in results) == list(range(1, 13))
+    assert sorted(result.ip_failures for result in results) == [*range(1, 11), 10, 10]
     assert sum(result.newly_locked for result in results) == 1
+    assert sum(result.locked_until is not None for result in results) == 2
     later = _NOW + timedelta(minutes=2)
     more = await stores.login.fail_login(_WINDOW, _ACCOUNT, later, ip=_IP, user_agent=None)
     assert not more.newly_locked
+    assert more.locked_until == _NOW + timedelta(minutes=15)
     user = await stores.auth.user_by_id(_ACCOUNT.id)
-    assert user is not None and user.failed_logins == 13
+    assert user is not None and user.failed_logins == 10
     assert user.locked_until == _NOW + timedelta(minutes=15)
-    assert await stores.login.login_failures(_WINDOW) == (13, 13)
+    assert await stores.login.login_failures(_WINDOW, later) == LoginThrottle(10, 10)
     blocked = await stores.login.finish_login(
         _WINDOW,
         _ACCOUNT,
@@ -144,8 +147,35 @@ async def test_concurrent_failures_count_and_lock_only_once(stores: Stores) -> N
     assert blocked.status == "locked"
     events = await stores.events.list(TenantContext(_ACCOUNT.id))
     assert [event.type for event in events].count("account.locked") == 1
-    assert len(events) == 14
+    assert len(events) == 11
     assert all(event.payload["client_ip_prefix"] == "192.0.2.0/24" for event in events)
+
+
+async def test_missing_identifier_lock_persists_across_failure_windows(stores: Stores) -> None:
+    lock_start = _NOW + timedelta(minutes=14)
+    results = await asyncio.gather(
+        *(
+            stores.login.fail_login(_WINDOW, None, lock_start, ip=_IP, user_agent=None)
+            for _ in range(12)
+        )
+    )
+    assert sorted(result.ip_failures for result in results) == [*range(1, 11), 10, 10]
+    assert not any(result.newly_locked for result in results)
+
+    next_window = replace(_WINDOW, started_at=_NOW + timedelta(minutes=15))
+    until = lock_start + timedelta(minutes=15)
+    assert await stores.login.login_failures(next_window, next_window.started_at) == LoginThrottle(
+        0, 0, until
+    )
+    rejected = await stores.login.fail_login(
+        next_window, None, until - timedelta(seconds=1), ip=_IP, user_agent=None
+    )
+    assert rejected.locked_until == until
+    assert rejected.ip_failures == 0
+
+    recorded = await stores.login.fail_login(next_window, None, until, ip=_IP, user_agent=None)
+    assert recorded.locked_until is None
+    assert await stores.login.login_failures(next_window, until) == LoginThrottle(1, 1)
 
 
 async def test_login_rotates_sessions_rehashes_and_retains_browser_history(stores: Stores) -> None:
