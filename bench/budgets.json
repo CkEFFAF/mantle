@@ -11,6 +11,7 @@
     "auth.login": 400,
     "auth.session.authenticate": 2,
     "auth.account.profile": 50,
+    "auth.account.update": 100,
     "auth.password.reset": 400,
     "auth.password.change": 800,
     "auth.mfa.complete": 100,

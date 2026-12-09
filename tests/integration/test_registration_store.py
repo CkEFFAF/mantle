@@ -1,6 +1,10 @@
 """Registration policy, concurrency, verification and atomic audit writes."""
 
 import asyncio
+import json
+import os
+import socket
+from base64 import b32decode
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -11,13 +15,19 @@ from uuid import UUID
 
 import psycopg
 import pytest
+import uvicorn
 from conftest import DatabaseUrls, psycopg_url
 from httpx2 import ASGITransport, AsyncClient
 from pydantic import SecretStr
 
 from mantle.auth.fakes import RecordingMailer
 from mantle.auth.mail import MailMessage
+from mantle.auth.second_factor import totp_code
+from mantle.auth.sessions import CSRF_HEADER, SESSION_COOKIE
 from mantle.auth.slider import BROWSER_COOKIE, new_browser_cookie
+from mantle.bench.cli import main as bench
+from mantle.bench.identity import IDENTITY_OPERATIONS
+from mantle.core.clock import SystemClock
 from mantle.core.fakes import FakeClock
 from mantle.core.secrets import init_secrets
 from mantle.core.settings import PasswordKdfSettings, Settings
@@ -29,6 +39,7 @@ from mantle.substrate.admin_protocol import InstanceAdmin, RegistrationMode
 from mantle.substrate.auth import PostgresAuthStore, PostgresRegistrationStore
 from mantle.substrate.auth_fakes import InMemoryAuthStore, InMemoryRegistrationStore
 from mantle.substrate.auth_protocol import (
+    TOTP_INTERVAL,
     AuthStore,
     DuplicateUser,
     RegistrationDraft,
@@ -415,3 +426,265 @@ async def test_registration_http_flow_on_a_single_connection(
         for secret in (password, code, token, alternative.json()["proof"], cookie):
             assert secret not in caplog.text
             assert all(secret not in str(event.payload) for event in owner_events)
+
+
+@pytest.mark.integration
+async def test_identity_journey(
+    clean_registration: DatabaseUrls,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    password = "synthetic copper clouds over three valleys"
+    origin = "https://mantle.example.test"
+    mailer = RecordingMailer()
+    monkeypatch.setattr("mantle.gateway.app.configure_mailer", lambda _config: mailer)
+    secrets = tmp_path / "secrets"
+    init_secrets(secrets)
+    app = create_app(
+        Settings(
+            database_url=SecretStr(clean_registration.app),
+            secrets_dir=secrets,
+            features=frozenset({"m1"}),
+            public_url=origin,
+            password_kdf=PasswordKdfSettings(time_cost=1, memory_cost_kib=8),
+        )
+    )
+    clock = FakeClock(SystemClock().now())
+    app.state.login_clock = clock
+    app.state.mfa_clock = clock
+    app.state.slider_clock = clock
+    app.state.registration_clock = clock
+    transport = ASGITransport(app=app, client=("192.0.2.106", 12345))
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=transport, base_url=origin) as admin,
+        AsyncClient(transport=transport, base_url=origin) as member,
+        AsyncClient(transport=transport, base_url=origin) as returning,
+        AsyncClient(transport=transport, base_url=origin) as automation,
+        asyncio.timeout(20),
+    ):
+        while (db := await app.state.databases.get()) is None:
+            await asyncio.sleep(0.01)
+
+        founder = await admin.post(
+            "/v1/auth/register",
+            json={
+                "username": "a07_journey_owner",
+                "email": "owner@identity.example.test",
+                "password": password,
+                "slider": await _visual_proof(admin, db),
+            },
+        )
+        assert founder.status_code == 201 and founder.json()["status"] == "active"
+        assert not mailer.messages
+        signed_in = await admin.post(
+            "/v1/auth/login", json={"login": "a07_journey_owner", "password": password}
+        )
+        assert signed_in.status_code == 200
+        admin_headers = {CSRF_HEADER: signed_in.json()["csrf_token"]}
+        approved = await admin.post(
+            "/v1/auth/step-up", json={"password": password}, headers=admin_headers
+        )
+        assert approved.status_code == 204
+        admin_headers = {CSRF_HEADER: approved.headers[CSRF_HEADER]}
+        policy = await admin.get("/admin/v1/settings")
+        assert policy.status_code == 200
+        updated = await admin.patch(
+            "/admin/v1/settings",
+            json={
+                "registration_mode": "invite",
+                "if_version": policy.json()["settings_version"],
+            },
+            headers=admin_headers,
+        )
+        assert updated.status_code == 200 and updated.json()["registration_mode"] == "invite"
+        expiration = (clock.now() + timedelta(days=1)).isoformat()
+        invite = await admin.post(
+            "/admin/v1/invites", json={"expires_at": expiration}, headers=admin_headers
+        )
+        assert invite.status_code == 201
+        invite_code = invite.json()["code"]
+
+        account = await member.post(
+            "/v1/auth/register",
+            json={
+                "username": "a07_journey_member",
+                "email": "member@identity.example.test",
+                "password": password,
+                "invite_code": invite_code,
+                "slider": await _visual_proof(member, db),
+            },
+        )
+        assert account.status_code == 201 and account.json()["status"] == "pending_verification"
+        (verification,) = [
+            message for message in mailer.messages if message.subject == "Verify your Mantle email"
+        ]
+        assert verification.recipient == "member@identity.example.test"
+        verification_url = verification.text.rsplit(" ", 1)[1]
+        assert verification_url.startswith(origin + "/verify-email#token=")
+        verification_token = verification_url.rsplit("=", 1)[1]
+        verified = await member.post("/v1/auth/verify-email", json={"token": verification_token})
+        assert verified.status_code == 204
+        credentials = {"login": "a07_journey_member", "password": password}
+        signed_in = await member.post("/v1/auth/login", json=credentials)
+        assert signed_in.status_code == 200 and not signed_in.json()["mfa_required"]
+        confirmed = await member.post(
+            "/v1/auth/step-up",
+            json={"password": password},
+            headers={CSRF_HEADER: signed_in.json()["csrf_token"]},
+        )
+        assert confirmed.status_code == 204
+        member_headers = {CSRF_HEADER: confirmed.headers[CSRF_HEADER]}
+        enrollment = await member.post("/v1/me/totp", headers=member_headers)
+        assert enrollment.status_code == 200
+        seed = enrollment.json()["secret"]
+        counter = int(clock.now().timestamp()) // TOTP_INTERVAL
+        setup_code = totp_code(b32decode(seed), counter)
+        enrolled = await member.post(
+            "/v1/me/totp/confirm", json={"code": setup_code}, headers=member_headers
+        )
+        assert enrolled.status_code == 200
+
+        pending = await returning.post("/v1/auth/login", json=credentials)
+        assert pending.status_code == 200 and pending.json()["mfa_required"]
+        assert (await returning.get("/v1/me")).status_code == 401
+        clock.advance(timedelta(seconds=TOTP_INTERVAL))
+        login_code = totp_code(b32decode(seed), counter + 1)
+        completed = await returning.post(
+            "/v1/auth/mfa",
+            json={"code": login_code},
+            headers={CSRF_HEADER: pending.json()["csrf_token"]},
+        )
+        assert completed.status_code == 200
+        profile = await returning.get("/v1/me")
+        assert profile.status_code == 200 and profile.json()["mfa_enabled"]
+        user_id = profile.json()["user_id"]
+        returning_headers = {CSRF_HEADER: completed.json()["csrf_token"]}
+        clock.advance(timedelta(minutes=11))
+        draft = {
+            "name": "Identity journey",
+            "expires_at": expiration,
+            "grants": [{"scope_pattern": f"user:{user_id}", "ops": ["account.read"]}],
+        }
+        stale = await returning.post("/v1/tokens", json=draft, headers=returning_headers)
+        assert stale.status_code == 401 and stale.json()["error"]["code"] == "step_up_required"
+        proof = totp_code(b32decode(seed), int(clock.now().timestamp()) // TOTP_INTERVAL)
+        recent = await returning.post(
+            "/v1/auth/step-up", json={"code": proof}, headers=returning_headers
+        )
+        assert recent.status_code == 204
+        returning_headers = {CSRF_HEADER: recent.headers[CSRF_HEADER]}
+        issued = await returning.post("/v1/tokens", json=draft, headers=returning_headers)
+        assert issued.status_code == 201
+        token = issued.json()["token"]
+        bearer = {"Authorization": f"Bearer {token}"}
+        token_profile = await automation.get("/v1/me", headers=bearer)
+        assert token_profile.status_code == 200 and token_profile.json()["user_id"] == user_id
+        revoke = await returning.delete(
+            f"/v1/tokens/{issued.json()['id']}", headers=returning_headers
+        )
+        assert revoke.status_code == 204
+        assert (await automation.get("/v1/me", headers=bearer)).status_code == 401
+
+        member_session = member.cookies[SESSION_COOKIE]
+        returning_session = returning.cookies[SESSION_COOKIE]
+        assert (await member.get("/v1/me")).status_code == 200
+        ended = await returning.delete("/v1/me/sessions", headers=returning_headers)
+        assert ended.status_code == 204
+        for session in (member_session, returning_session):
+            replay = await automation.get(
+                "/v1/me", headers={"Cookie": f"{SESSION_COOKIE}={session}"}
+            )
+            assert replay.status_code == 401
+        assert (await admin.get("/admin/v1/settings")).status_code == 200
+        for secret in (
+            password,
+            invite_code,
+            verification_token,
+            seed,
+            setup_code,
+            login_code,
+            proof,
+            token,
+            member_session,
+            returning_session,
+            *enrolled.json()["recovery_codes"],
+        ):
+            assert secret not in caplog.text
+
+        audit = await PostgresEventLog(db, clock).list(TenantContext(UUID(user_id)), limit=100)
+        assert {"user.registered", "user.verified", "token.created", "token.revoked"} <= {
+            event.type for event in audit
+        }
+        for secret in (password, invite_code, verification_token, seed, token):
+            assert all(secret not in str(event.payload) for event in audit)
+
+
+@pytest.mark.integration
+async def test_identity_http_benchmark(
+    clean_registration: DatabaseUrls, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secrets = tmp_path / "secrets"
+    init_secrets(secrets)
+    app = create_app(
+        Settings(
+            database_url=SecretStr(clean_registration.app),
+            secrets_dir=secrets,
+            features=frozenset({"m1"}),
+        )
+    )
+    login = "a07_bench_member"
+    email = "benchmark@identity.example.test"
+    password = "synthetic sandstone valleys under silver skies"
+    monkeypatch.setenv("MANTLE_BENCH_PASSWORD", password)
+    measured = os.getenv("MANTLE_TEST_IDENTITY_BENCH_REPORT")
+    report_path = Path(measured) if measured else tmp_path / "identity-results.json"
+    budgets = Path(__file__).resolve().parents[2] / "bench" / "budgets.json"
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        server = uvicorn.Server(
+            uvicorn.Config(app, host="127.0.0.1", port=port, ws="none", log_config=None)
+        )
+        serving = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            async with asyncio.timeout(30):
+                while not server.started or (db := await app.state.databases.get()) is None:
+                    if serving.done():
+                        await serving
+                        pytest.fail("Local identity benchmark gateway stopped before startup")
+                    await asyncio.sleep(0.01)
+                auth = PostgresAuthStore(db)
+                digest = await app.state.password_hasher.hash_new(
+                    password, username=login, email=email
+                )
+                await auth.create_user(
+                    UserRecord(UUID(int=1600), login, email, digest, "active", SystemClock().now())
+                )
+                status = await asyncio.to_thread(
+                    bench,
+                    [
+                        "run",
+                        "--base-url",
+                        f"http://127.0.0.1:{port}",
+                        "--samples",
+                        "20",
+                        "--identity-login",
+                        login,
+                        "--budgets",
+                        str(budgets),
+                        "--output",
+                        str(report_path),
+                    ],
+                )
+                report = json.loads(report_path.read_text(encoding="utf-8"))
+                assert status == 0, report["failures"]
+                assert set(report["service_p95_ms"]) == set(IDENTITY_OPERATIONS)
+                user = await auth.user_by_login(login)
+                assert user is not None
+                assert not await auth.list_sessions(user.id, SystemClock().now())
+        finally:
+            server.should_exit = True
+            await serving

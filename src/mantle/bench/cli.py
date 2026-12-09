@@ -1,18 +1,26 @@
 import argparse
 import json
 import math
+import os
 import sys
 from http.client import HTTPException
 from pathlib import Path
 
 from .dataset import SIZES, generate
 from .http_reads import ENDPOINTS, measure_reads
+from .identity import IDENTITY_OPERATIONS, measure_identity
 
 
-def _numbers(values: object, label: str) -> dict[str, float]:
-    if not isinstance(values, dict) or set(values) != set(ENDPOINTS):
+def _numbers(
+    values: object, label: str, operations: tuple[str, ...] = ENDPOINTS, *, exact: bool = True
+) -> dict[str, float]:
+    if (
+        not isinstance(values, dict)
+        or not set(operations).issubset(values)
+        or (exact and set(values) != set(operations))
+    ):
         raise ValueError(f"{label} must contain every benchmark endpoint")
-    return {path: _number(values[path], label) for path in ENDPOINTS}
+    return {path: _number(values[path], label) for path in operations}
 
 
 def _number(value: object, label: str) -> float:
@@ -68,9 +76,10 @@ def _commands() -> argparse.ArgumentParser:
     dataset.add_argument("--size", choices=SIZES, default="smoke")
     dataset.add_argument("--output", type=Path, required=True)
 
-    run = commands.add_parser("run", help="measure HTTP reads against the local Mantle server")
+    run = commands.add_parser("run", help="measure HTTP routes against the local Mantle server")
     run.add_argument("--base-url", default="http://127.0.0.1:8000")
     run.add_argument("--samples", type=int, default=50)
+    run.add_argument("--identity-login", help="disposable account with MANTLE_BENCH_PASSWORD set")
     check = commands.add_parser("check", help="compare previously recorded timings")
     check.add_argument("--results", type=Path, required=True)
     for command in (run, check):
@@ -94,18 +103,48 @@ def main(argv: list[str] | None = None) -> int:
         regression_percent = _number(
             budgets.get("max_regression_percent"), "max_regression_percent"
         )
-        baseline = (
-            _numbers(_read_object(args.baseline).get("p95_ms"), "baseline p95_ms")
-            if args.baseline is not None
-            else None
-        )
+        baseline = _read_object(args.baseline) if args.baseline is not None else None
+        identity: dict[str, float] | None = None
         if args.command == "run":
+            login: str | None = args.identity_login
+            password = os.getenv("MANTLE_BENCH_PASSWORD")
+            if login is not None and not password:
+                raise ValueError("MANTLE_BENCH_PASSWORD must be set for an identity benchmark")
             timings = measure_reads(args.base_url, args.samples)
             report: dict[str, object] = {"samples_per_endpoint": args.samples}
+            if login is not None and password is not None:
+                identity = measure_identity(args.base_url, args.samples, login, password)
         else:
             report = _read_object(args.results)
             timings = _numbers(report.get("p95_ms"), "result p95_ms")
-        failures = budget_failures(timings, ceilings, regression_percent, baseline)
+            if "service_p95_ms" in report:
+                identity = _numbers(
+                    report["service_p95_ms"], "result service_p95_ms", IDENTITY_OPERATIONS
+                )
+        public_baseline = (
+            _numbers(baseline.get("p95_ms"), "baseline p95_ms") if baseline is not None else None
+        )
+        if baseline is not None and (identity is not None) != ("service_p95_ms" in baseline):
+            raise ValueError("Identity coverage differs between baseline and result")
+        failures = budget_failures(timings, ceilings, regression_percent, public_baseline)
+        if identity is not None:
+            service_budgets = _numbers(
+                budgets.get("service_p95_ms"),
+                "budget service_p95_ms",
+                IDENTITY_OPERATIONS,
+                exact=False,
+            )
+            service_baseline = (
+                _numbers(
+                    baseline.get("service_p95_ms"), "baseline service_p95_ms", IDENTITY_OPERATIONS
+                )
+                if baseline is not None
+                else None
+            )
+            failures.extend(
+                budget_failures(identity, service_budgets, regression_percent, service_baseline)
+            )
+            report["service_p95_ms"] = identity
         report.update(p95_ms=timings, failures=failures)
         _write_report(args.output, report)
         return int(bool(failures))
