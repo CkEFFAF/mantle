@@ -112,7 +112,11 @@ class InMemoryScopeStore:
             scope = Scope(scope_id, parent.owner, kind, parent.id, title, "active", {}, now, now)
             self._events._append(unit, scope_event(ctx, scope, "scope.created"))
             self._scopes[scope_id] = scope
-            unit.undo.append(lambda: self._scopes.pop(scope_id, None))
+
+            def undo() -> None:
+                self._scopes.pop(scope_id, None)
+
+            unit.undo.append(undo)
             return scope
 
     async def update(
