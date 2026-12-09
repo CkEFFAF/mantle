@@ -49,7 +49,7 @@ M1 全部交付：注册（三种模式、首位管理员、邀请码、邮件�
 
 设备表在当前迁移链中使用下一个编号 `0013`，外键同时包含 `owner_kind`。登记令牌消费、设备登记和审计在同一事务中提交。握手根据设备编号经 `public.mantle_device_identity(uuid)` 读取活动账户的证书状态，该函数不返回库存或账户资料。项目标识作为登记建议保留，不授予项目权限。
 
-**0010 设备共享**：`device_invitations`、`device_grants`，列见数据库模式。设备、能力广告、运行增加“持有有效授权者可读”的 SELECT 策略（技术设计中的 `guest` 策略），授权表本身对授予者与被授予者都可读（两条 SELECT 策略）。领取邀请码经 `SECURITY DEFINER` 函数 `public.mantle_redeem_invitation(p_code_hash bytea, p_grantee uuid, p_now timestamptz)`。
+**B-07 设备共享**：当前迁移链 `0015` 新增 `device_invitations`、`device_grants`。授权表的 SELECT 策略允许授予者和被授予者读取各自涉及的授权。来宾通过限定字段的函数读取设备摘要和能力广告，原始表保留属主 RLS。持有 `device.manage` 的来宾可以查看库存和修改设备名称、标签。`public.mantle_redeem_invitation(p_code_hash, p_grant, p_grantee, p_now)` 使用服务器生成的授权 ID，领取和双方审计在同一事务中完成。
 
 ## 3. 接口
 
@@ -236,10 +236,10 @@ A-15 增加 `instance.settings_changed`、`registration.invite_issued`、`regist
 
 ### 4.10 设备邀请
 
-- 邀请码 10 个 base32 字符，存 SHA-256；默认 24 小时有效、单次、需确认。
-- 领取：码绑定第一个领取账户；需要确认时进入 `pending_confirmation` 并通知拥有者。
+- 邀请码 10 个 base32 字符，存 SHA-256；默认 24 小时有效、单次、需确认。属主可显式设置 1 至 168 小时和 1 至 32 次使用。每位来宾只能领取同一邀请一次。
+- 领取：每次领取绑定一个来宾账户并计入使用次数，需要确认时进入 `pending_confirmation` 并通知拥有者。当同一邀请有多个待确认来宾时，确认请求需包含 `grantee_id`。
 - 权限键：`device.view`、`files.read`（可带路径列表）、`files.write`、`exec`、`capability.use:<name>`、`relay`、`device.manage`；预设 `view`、`use`、`full`。
-- 撤销：`revoking` 状态在 `grace_seconds`（默认 600）内只允许收尾，之后 `revoked`。
+- 撤销：`revoking` 状态立即撤下设备共享访问，在 `grace_seconds`（默认 600）内只允许后续任务机制进行收尾，之后 `revoked`。
 - 领取错误码限速：每账户每小时 10 次失败。
 
 ### 4.11 口令恢复及邮箱变更

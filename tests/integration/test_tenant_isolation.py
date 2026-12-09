@@ -34,6 +34,7 @@ from mantle.substrate.idempotency_protocol import IdempotencyScope, StoredRespon
 from mantle.substrate.protocol import MissingTenantContext, Owner, ScopeRepository
 from mantle.substrate.registry import TENANT_QUERIES, TENANT_QUERY_MARKER
 from mantle.substrate.repository import PostgresScopeRepository
+from mantle.substrate.shares import PostgresSharingStore
 
 ALICE_CONTEXT = TenantContext(user_id=ALICE, group_ids=(TEAM,))
 BOB_CONTEXT = TenantContext(user_id=BOB, group_ids=())
@@ -66,6 +67,20 @@ TENANT_DEVICE_QUERIES = {
     "PostgresDeviceRegistry.update_device",
     "PostgresDeviceRegistry.list_device_events",
 }
+TENANT_SHARING_QUERIES = {
+    f"PostgresSharingStore.{name}"
+    for name in (
+        "invite",
+        "redeem",
+        "confirm",
+        "change",
+        "revoke",
+        "grants",
+        "shared_devices",
+        "shared_capabilities",
+        "edit_shared",
+    )
+}
 
 
 @pytest.fixture
@@ -92,7 +107,8 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
     }
     public_methods = {
         f"{cls.__name__}.{name}": method
-        for cls in scope_classes | {PostgresEventLog, PostgresTokenStore, PostgresDeviceRegistry}
+        for cls in scope_classes
+        | {PostgresEventLog, PostgresTokenStore, PostgresDeviceRegistry, PostgresSharingStore}
         for name, method in vars(cls).items()
         if not name.startswith("_")
         and inspect.iscoroutinefunction(method)
@@ -124,6 +140,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_IDEMPOTENCY
         | TENANT_TOKEN_QUERIES
         | TENANT_DEVICE_QUERIES
+        | TENANT_SHARING_QUERIES
     )
     assert covered == set(TENANT_QUERIES), "Add a cross-tenant case per query"
 

@@ -216,7 +216,9 @@ class DeviceRegistry(Protocol):
         work: UnitOfWork | None = None,
     ) -> bool: ...
 
-    async def list_ads(self, ctx: TenantContext | None, device_id: UUID) -> list[CapabilityAd]: ...
+    async def list_ads(
+        self, ctx: TenantContext | None, device_id: UUID, *, work: UnitOfWork | None = None
+    ) -> list[CapabilityAd]: ...
 
     async def update_device(
         self,

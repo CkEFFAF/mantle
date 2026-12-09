@@ -20,10 +20,12 @@ from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.devices_protocol import CapabilityAd, Device, DeviceStatus, EnrollmentHints
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.protocol import UnitOfWork
+from mantle.substrate.shares_protocol import SharedDevice
 
 from ..authentication import BrowserPrincipal, RecentPrincipal, identity_database, require_grant
 from ..device_links import refresh_after_revocation
 from ..idempotency import IdempotentRequest, WriteResponse
+from .sharing import ShareStoreDependency
 
 router = APIRouter(prefix="/v1/devices", tags=["devices"])
 _WRITE = {"x-mantle-idempotent": True}
@@ -104,8 +106,16 @@ class DeviceReply(BaseModel):
     protocol_version: int
 
 
+class SharedDeviceReply(BaseModel):
+    id: UUID
+    name: str
+    status: DeviceStatus
+    shared_by: UUID
+    permissions: JsonObject
+
+
 class DevicePage(BaseModel):
-    items: list[DeviceReply]
+    items: list[DeviceReply | SharedDeviceReply]
     next_cursor: UUID | None
 
 
@@ -148,23 +158,36 @@ async def registry(request: Request) -> PostgresDeviceRegistry:
 RegistryDependency = Annotated[PostgresDeviceRegistry, Depends(registry)]
 
 
-def _summary(device: Device, request: Request) -> DeviceReply:
+def _online_status(
+    request: Request, status: DeviceStatus, last_seen: datetime | None
+) -> DeviceStatus:
     clock: Clock = request.app.state.device_clock
     config: Settings = request.app.state.device_settings
-    status: DeviceStatus = "offline"
     if (
-        device.status == "online"
-        and device.revoked_at is None
-        and device.last_seen_at is not None
-        and clock.now() < device.last_seen_at + timedelta(seconds=config.device_heartbeat_s * 3)
+        status == "online"
+        and last_seen is not None
+        and clock.now() < last_seen + timedelta(seconds=config.device_heartbeat_s * 3)
     ):
-        status = "online"
+        return "online"
+    return "offline"
+
+
+def _summary(device: Device | SharedDevice, request: Request) -> DeviceReply | SharedDeviceReply:
+    status = _online_status(request, device.status, device.last_seen_at)
+    if isinstance(device, SharedDevice):
+        return SharedDeviceReply(
+            id=device.id,
+            name=device.name,
+            status=status,
+            shared_by=device.owner_id,
+            permissions=device.permissions,
+        )
     return DeviceReply(
         id=device.id,
         name=device.name,
         labels=device.labels,
         projects=device.projects,
-        status=status,
+        status=status if device.revoked_at is None else "offline",
         last_seen_at=device.last_seen_at,
         revoked_at=device.revoked_at,
         enrolled_at=device.enrolled_at,
@@ -193,10 +216,16 @@ async def list_devices(
     response: Response,
     principal: DeviceReader,
     store: RegistryDependency,
+    shares: ShareStoreDependency,
     limit: PageSize = 50,
     cursor: UUID | None = None,
 ) -> DevicePage:
-    rows = await store.list_devices(principal.tenant(), limit=limit + 1, before=cursor)
+    tenant = principal.tenant()
+    clock: Clock = request.app.state.device_clock
+    own = await store.list_devices(tenant, limit=limit + 1, before=cursor)
+    shared = await shares.shared_devices(tenant, clock.now(), limit=limit + 1, before=cursor)
+    rows: list[Device | SharedDevice] = [*own, *shared]
+    rows.sort(key=lambda row: row.id, reverse=True)
     response.headers["Cache-Control"] = "no-store"
     return DevicePage(
         items=[_summary(row, request) for row in rows[:limit]],
@@ -211,21 +240,51 @@ async def get_device(
     response: Response,
     principal: DeviceReader,
     store: RegistryDependency,
-) -> DeviceReply:
-    device = await _get_device(store, principal, device_id)
+    shares: ShareStoreDependency,
+) -> DeviceReply | SharedDeviceReply:
+    tenant = principal.tenant()
+    clock: Clock = request.app.state.device_clock
+    device = await store.get(tenant, device_id)
     response.headers["Cache-Control"] = "no-store"
-    return _summary(device, request)
+    if device is not None:
+        return _summary(device, request)
+    shared = await shares.shared_devices(tenant, clock.now(), device_id=device_id, limit=1)
+    if not shared:
+        raise _missing_device()
+    return _summary(shared[0], request)
 
 
 @router.get("/{device_id}/inventory", openapi_extra=_READ, responses=_READ_ERRORS)
 async def inventory(
     device_id: UUID,
+    request: Request,
     response: Response,
     principal: DeviceReader,
     store: RegistryDependency,
+    shares: ShareStoreDependency,
 ) -> DeviceInventoryReply:
-    device = await _get_device(store, principal, device_id)
+    tenant = principal.tenant()
+    clock: Clock = request.app.state.device_clock
+    device = await store.get(tenant, device_id)
     response.headers["Cache-Control"] = "no-store"
+    if device is None:
+        shared = await shares.shared_devices(tenant, clock.now(), device_id=device_id, limit=1)
+        if not shared:
+            raise _missing_device()
+        candidate = shared[0]
+        if (
+            candidate.inventory is None
+            or candidate.inventory_hash is None
+            or candidate.excluded is None
+            or candidate.last_inventory_at is None
+        ):
+            raise _missing_device()
+        return DeviceInventoryReply(
+            data=candidate.inventory,
+            hash=candidate.inventory_hash.hex(),
+            excluded=candidate.excluded,
+            updated_at=candidate.last_inventory_at,
+        )
     return DeviceInventoryReply(
         data=device.inventory,
         hash=device.inventory_hash.hex(),
@@ -237,13 +296,21 @@ async def inventory(
 @router.get("/{device_id}/capabilities", openapi_extra=_READ, responses=_READ_ERRORS)
 async def capabilities(
     device_id: UUID,
+    request: Request,
     response: Response,
     principal: DeviceReader,
     store: RegistryDependency,
+    shares: ShareStoreDependency,
 ) -> list[CapabilityAd]:
-    await _get_device(store, principal, device_id)
     response.headers["Cache-Control"] = "no-store"
-    return await store.list_ads(principal.tenant(), device_id)
+    tenant = principal.tenant()
+    if await store.get(tenant, device_id) is not None:
+        return await store.list_ads(tenant, device_id)
+    clock: Clock = request.app.state.device_clock
+    now = clock.now()
+    if not await shares.shared_devices(tenant, now, device_id=device_id, limit=1):
+        raise _missing_device()
+    return await shares.shared_capabilities(tenant, device_id, now)
 
 
 @router.get("/{device_id}/events", openapi_extra=_READ, responses=_READ_ERRORS)
@@ -274,18 +341,25 @@ async def edit_device(
     response: Response,
     principal: BrowserPrincipal,
     store: RegistryDependency,
-) -> DeviceReply:
+    shares: ShareStoreDependency,
+) -> DeviceReply | SharedDeviceReply:
     if body.name is None and body.labels is None:
         raise MantleError(
             ErrorCode.VALIDATION_FAILED, "Provide a device name or labels", status_code=422
         )
-    row = await store.update_device(
-        principal.tenant(), device_id, name=body.name, labels=body.labels
-    )
-    if row is None:
-        raise _missing_device()
+    tenant = principal.tenant()
+    row = await store.update_device(tenant, device_id, name=body.name, labels=body.labels)
     response.headers["Cache-Control"] = "no-store"
-    return _summary(row, request)
+    if row is not None:
+        return _summary(row, request)
+    clock: Clock = request.app.state.device_clock
+    now = clock.now()
+    if not await shares.edit_shared(tenant, device_id, now, name=body.name, labels=body.labels):
+        raise _missing_device()
+    shared = await shares.shared_devices(tenant, now, device_id=device_id, limit=1)
+    if not shared:
+        raise _missing_device()
+    return _summary(shared[0], request)
 
 
 async def enrollment_service(request: Request) -> EnrollmentService:

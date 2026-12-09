@@ -35,6 +35,7 @@ from .routes import (
     passkeys,
     recovery,
     registration,
+    sharing,
     slider,
     step_up,
     tokens,
@@ -206,6 +207,7 @@ def create_app(
         tokens.install(app)
         admin.install(app)
         devices.install(app, config, clock, next_id)
+        sharing.install(app)
         if config.device_endpoint is not None and config.device_auth == "challenge":
             install_challenge(app)
     return app

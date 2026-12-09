@@ -405,8 +405,12 @@ class PostgresDeviceRegistry:
             return True
 
     @tenant_query
-    async def list_ads(self, ctx: TenantContext | None, device_id: UUID) -> list[CapabilityAd]:
-        async with self._database.tenant_transaction(ctx) as conn:
+    async def list_ads(
+        self, ctx: TenantContext | None, device_id: UUID, *, work: UnitOfWork | None = None
+    ) -> list[CapabilityAd]:
+        tenant = require_tenant(ctx)
+        async with self._database.unit_of_work(tenant, work) as unit:
+            conn = unit.connection_for(self._database, tenant)
             rows = await conn.fetch(
                 """
                 SELECT capability, version, attributes, policy, health, updated_at

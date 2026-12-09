@@ -331,7 +331,11 @@ class InMemoryDeviceRegistry:
             unit.undo.append(undo)
             return True
 
-    async def list_ads(self, ctx: TenantContext | None, device_id: UUID) -> list[CapabilityAd]:
+    async def list_ads(
+        self, ctx: TenantContext | None, device_id: UUID, *, work: UnitOfWork | None = None
+    ) -> list[CapabilityAd]:
+        if work is not None:
+            self._events._check_unit(require_tenant(ctx), work)
         if await self.get(ctx, device_id) is None:
             return []
         return deepcopy(self._ads.get(device_id, []))
