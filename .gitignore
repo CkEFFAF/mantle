@@ -14,3 +14,6 @@ __pycache__/
 /device/.venv/
 /device/.pytest_cache/
 /device/.ruff_cache/
+/clients/web/node_modules/
+/clients/web/dist/
+/clients/web/coverage/

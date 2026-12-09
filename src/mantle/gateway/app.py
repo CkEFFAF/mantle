@@ -41,6 +41,7 @@ from .routes import (
     tokens,
 )
 from .telemetry import JsonLogFormatter, Metrics, MetricsMiddleware, RequestLogFilter, serve_metrics
+from .web import install_web
 
 _HTTP_CODES = {
     400: ErrorCode.VALIDATION_FAILED,
@@ -210,6 +211,7 @@ def create_app(
         sharing.install(app)
         if config.device_endpoint is not None and config.device_auth == "challenge":
             install_challenge(app)
+        install_web(app, config.web_dir)
     return app
 
 

@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     metrics_bind: str = "127.0.0.1:9090"
     host: str = "127.0.0.1"
     port: int = 8000
+    web_dir: Path | None = None
     public_url: str | None = None
     device_endpoint: str | None = None
     device_auth: Literal["mtls", "challenge"] = "mtls"

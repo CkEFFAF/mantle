@@ -44,6 +44,8 @@ docker compose down
 
 设备端的安装、登记和后台运行方式见 [Mantle 设备客户端](device/README.md)。
 
+Web 客户端位于 `clients/web`。运行 `npm ci` 后可用 `npm run dev` 开发，默认代理仓库根目录启动的本地网关。运行 `npm run build` 后，启用 `m1` 的网关从 `clients/web/dist` 提供界面。可用 `MANTLE_WEB_DIR` 指定其他构建目录。
+
 启用设备登记和连接时，用 `uv run mantle-admin init-device-ca` 初始化实例 CA，将 `MANTLE_FEATURES` 设为 `m1`，并配置 `MANTLE_PUBLIC_URL` 与设备可访问的 `MANTLE_DEVICE_ENDPOINT`。双向 TLS 模式独立监听 `MANTLE_DEVICE_HOST` 和 `MANTLE_DEVICE_PORT`，使用 `MANTLE_DEVICE_TLS_CERT` 和 `MANTLE_DEVICE_TLS_KEY` 中的公网服务端证书及其私钥。反向代理部署可设置 `MANTLE_DEVICE_AUTH=challenge`，将 `/device/v4` 的 HTTPS WebSocket 请求转发给主网关。
 
 数据库初始化时创建四个角色：`mantle_owner` 运行迁移，`mantle_app` 供应用使用，二者都受强制行级安全约束；`mantle_maintenance` 不能登录、可绕过行级安全，只能由 `mantle_owner` 通过 `SET ROLE` 切换，用于跨租户的数据迁移（见 `migrations/rls.py` 的 `maintenance()`）；`mantle_backup` 只读并可绕过行级安全，供 `pg_dump` 备份。更改密码时也要更新数据库角色，因为初始化只在新数据库卷上运行。`mantle-worker` 在 M0 提供进程入口，任务调度在后续里程碑实施。
