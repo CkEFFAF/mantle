@@ -95,5 +95,5 @@ jobs:
       - name: Audit locked Python dependencies
         run: |
           requirements="$RUNNER_TEMP/mantle-audit-requirements.txt"
-          uv export --frozen --no-emit-project --output-file "$requirements" --quiet
+          uv export --frozen --no-emit-project --no-emit-package mantle-protocol --output-file "$requirements" --quiet
           uvx --python 3.12 --from pip-audit==2.10.1 pip-audit --disable-pip --require-hashes -r "$requirements"
