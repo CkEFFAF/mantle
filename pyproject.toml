@@ -131,6 +131,7 @@ ignore_imports = [
     "mantle.** -> mantle.substrate.scopes_protocol",
     "mantle.** -> mantle.substrate.records_protocol",
     "mantle.** -> mantle.substrate.memory_protocol",
+    "mantle.** -> mantle.substrate.refs_protocol",
 ]
 unmatched_ignore_imports_alerting = "none"
 

@@ -7,4 +7,4 @@ BACKUP_ROLE = "mantle_backup"
 
 # The Alembic revision this build of Mantle expects. A unit test keeps it equal to the
 # head of migrations/versions, and readiness fails while the database is behind it.
-SCHEMA_HEAD = "0020"
+SCHEMA_HEAD = "0021"

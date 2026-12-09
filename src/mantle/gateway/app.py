@@ -37,6 +37,7 @@ from .routes import (
     passkeys,
     records,
     recovery,
+    refs,
     registration,
     scopes,
     sharing,
@@ -220,6 +221,7 @@ def create_app(
             scopes.install(app, clock=clock)
             records.install(app, clock=clock, ids=next_id)
             memory.install(app, clock=clock, ids=next_id)
+            refs.install(app, clock=clock, ids=next_id)
         install_web(app, config.web_dir)
     return app
 
