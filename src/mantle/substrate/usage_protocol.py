@@ -1,0 +1,214 @@
+"""Usage records, hourly totals, quota windows and user usage limits (m27 §2, §4.4)."""
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from decimal import Decimal
+from typing import Literal, Protocol
+from uuid import UUID
+
+from pydantic import JsonValue
+
+from mantle.core import context
+from mantle.core.tenancy import TenantContext
+
+from .events_protocol import EventActor, EventDraft
+from .protocol import Owner
+
+type Currency = Literal["usd", "cny"]
+type RatePeriod = Literal["standard", "peak", "off_peak"]
+type Outcome = Literal["ok", "error", "rate_limited", "cancelled"]
+type WindowKind = Literal["rolling_5h", "daily", "weekly", "monthly", "balance", "rpm", "tpm"]
+type WindowUnit = Literal["usd", "cny", "tokens", "requests", "percent"]
+type WindowSource = Literal["provider", "mantle", "user"]
+type WindowStatus = Literal["ok", "near", "limited"]
+type GroupBy = Literal["bot", "project", "model", "provider"]
+type LimitPeriod = Literal["day", "week", "month", "task"]
+type LimitUnit = Literal["usd", "cny", "tokens", "requests"]
+type LimitAction = Literal["warn", "ask", "pause", "switch"]
+type TargetKind = Literal["bot", "project", "account", "model"]
+TARGET_KINDS: tuple[TargetKind, ...] = ("bot", "project", "account", "model")
+
+
+class LimitNotFound(LookupError):
+    """The limit does not exist or belongs to someone else."""
+
+
+class LimitConflict(ValueError):
+    def __init__(self, current: int) -> None:
+        super().__init__("Usage limit version conflict")
+        self.current = current
+
+
+class InvalidUsage(ValueError):
+    """A usage record or limit breaks a documented constraint."""
+
+
+@dataclass(frozen=True, slots=True)
+class UsageEntry:
+    """One model call, whatever its outcome. Cost is ``None`` when no price is known."""
+
+    ts: datetime
+    account_id: UUID
+    account_kind: Literal["user", "instance"]
+    model: str
+    outcome: Outcome
+    input_tokens: int = 0
+    cached_tokens: int = 0
+    output_tokens: int = 0
+    reasoning_tokens: int = 0
+    cost: Decimal | None = None
+    currency: Currency | None = None
+    rate_period: RatePeriod = "standard"
+    bot_id: UUID | None = None
+    scope_id: str | None = None
+    task_id: UUID | None = None
+    run_id: UUID | None = None
+    latency_ms: int | None = None
+    first_token_ms: int | None = None
+    request_id: str | None = None
+
+    def __post_init__(self) -> None:
+        counts = (self.input_tokens, self.cached_tokens, self.output_tokens, self.reasoning_tokens)
+        if (
+            min(counts) < 0
+            or not 1 <= len(self.model) <= 128
+            or (self.cost is None) != (self.currency is None)
+            or (self.cost is not None and self.cost < 0)
+            or (self.scope_id is not None and len(self.scope_id) > 1024)
+            or self.ts.utcoffset() is None
+        ):
+            raise InvalidUsage("Invalid usage record")
+
+
+@dataclass(frozen=True, slots=True)
+class UsageTotal:
+    key: str | None
+    input_tokens: int
+    cached_tokens: int
+    output_tokens: int
+    reasoning_tokens: int
+    requests: int
+    errors: int
+    cost: dict[str, Decimal]
+    """Estimated cost per currency; calls without a known price add no cost."""
+
+
+@dataclass(frozen=True, slots=True)
+class QuotaWindow:
+    account_id: UUID
+    kind: WindowKind
+    source: WindowSource
+    limit_value: Decimal | None
+    used_value: Decimal | None
+    unit: WindowUnit
+    status: WindowStatus
+    resets_at: datetime | None
+    observed_at: datetime
+    details: dict[str, JsonValue] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class LimitDraft:
+    id: UUID
+    label: str
+    target: dict[str, str]
+    period: LimitPeriod
+    amount: Decimal
+    unit: LimitUnit
+    action: LimitAction
+    switch_profile: str | None = None
+
+    def __post_init__(self) -> None:
+        validate_limit(self.target, self.amount, self.action, self.switch_profile)
+
+
+@dataclass(frozen=True, slots=True)
+class UsageLimit:
+    id: UUID
+    label: str
+    target: dict[str, str]
+    period: LimitPeriod
+    amount: Decimal
+    unit: LimitUnit
+    action: LimitAction
+    switch_profile: str | None
+    version: int
+    updated_at: datetime
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        UUID(value)
+    except ValueError:
+        return False
+    return True
+
+
+def validate_limit(
+    target: dict[str, str], amount: Decimal, action: str, switch_profile: str | None
+) -> None:
+    if (
+        len(target) > 1
+        or any(
+            key not in TARGET_KINDS or not 1 <= len(value) <= 256 for key, value in target.items()
+        )
+        or any(key in ("bot", "account") and not _is_uuid(value) for key, value in target.items())
+        or not amount > 0
+        or (action == "switch") != (switch_profile is not None)
+    ):
+        raise InvalidUsage("Invalid usage limit")
+
+
+def limit_event(ctx: TenantContext, limit_id: UUID, event_type: str) -> EventDraft:
+    request_id = context.request_id.get()
+    return EventDraft(
+        Owner.user(ctx.user_id),
+        EventActor("user", ctx.user_id, "session"),
+        event_type,
+        {"user_id": str(ctx.user_id), "limit_id": str(limit_id)},
+        request_id=UUID(request_id) if request_id else None,
+    )
+
+
+class UsageStore(Protocol):
+    async def record(self, ctx: TenantContext, entry: UsageEntry) -> None:
+        """Store the call and add it to its hourly bucket in one transaction."""
+        ...
+
+    async def totals(
+        self, ctx: TenantContext, group_by: GroupBy | None, start: datetime, end: datetime
+    ) -> list[UsageTotal]:
+        """Hourly totals with ``start <= hour < end``, grouped and sorted by key."""
+        ...
+
+    async def spent(
+        self,
+        ctx: TenantContext,
+        target: dict[str, str],
+        unit: LimitUnit,
+        start: datetime,
+        end: datetime,
+    ) -> Decimal: ...
+
+    async def windows(self, ctx: TenantContext) -> list[QuotaWindow]: ...
+
+    async def observe(self, ctx: TenantContext, windows: list[QuotaWindow]) -> None:
+        """Replace the stored windows that share account, kind and source."""
+        ...
+
+    async def limits(self, ctx: TenantContext) -> list[UsageLimit]: ...
+
+    async def create_limit(
+        self, ctx: TenantContext, draft: LimitDraft, now: datetime
+    ) -> UsageLimit: ...
+
+    async def update_limit(
+        self,
+        ctx: TenantContext,
+        limit_id: UUID,
+        draft: LimitDraft,
+        expected_version: int,
+        now: datetime,
+    ) -> UsageLimit: ...
+
+    async def delete_limit(self, ctx: TenantContext, limit_id: UUID) -> None: ...

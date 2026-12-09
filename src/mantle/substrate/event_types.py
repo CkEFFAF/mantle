@@ -143,6 +143,10 @@ class _ProviderPayload(_UserPayload):
     adapter: Literal["openai_compat", "openai", "deepseek", "opencode_go", "anthropic"]
 
 
+class _LimitPayload(_UserPayload):
+    limit_id: UUID
+
+
 _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
     {
         "user.registered": _UserPayload,
@@ -205,6 +209,9 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "provider.created": _ProviderPayload,
         "provider.updated": _ProviderPayload,
         "provider.deleted": _ProviderPayload,
+        "usage.limit_created": _LimitPayload,
+        "usage.limit_updated": _LimitPayload,
+        "usage.limit_deleted": _LimitPayload,
     }
 )
 EVENT_SCHEMAS: Mapping[str, dict[str, JsonValue]] = MappingProxyType(

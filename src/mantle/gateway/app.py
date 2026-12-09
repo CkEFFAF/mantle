@@ -49,6 +49,7 @@ from .routes import (
     slider,
     step_up,
     tokens,
+    usage,
 )
 from .telemetry import JsonLogFormatter, Metrics, MetricsMiddleware, RequestLogFilter, serve_metrics
 from .web import install_web
@@ -234,6 +235,7 @@ def create_app(
             refs.install(app, clock=clock, ids=next_id)
             search.install(app, clock=clock)
             providers.install(app, clock=clock, ids=next_id)
+            usage.install(app, clock=clock, ids=next_id)
             install_realtime(app, config)
         install_web(app, config.web_dir)
     return app
