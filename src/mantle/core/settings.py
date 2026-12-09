@@ -45,6 +45,7 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8000
     public_url: str | None = None
+    device_endpoint: str | None = None
     trusted_proxies: TrustedProxies = ()
     features: Annotated[frozenset[str], NoDecode] = frozenset()
     database_pool_min_size: int = Field(default=1, ge=0, le=100)
@@ -105,6 +106,38 @@ class Settings(BaseSettings):
         except ValueError:
             raise ValueError("MANTLE_DATABASE_URL is not a valid PostgreSQL URL") from None
         return value
+
+    @field_validator("device_endpoint")
+    @classmethod
+    def validate_device_endpoint(cls, value: str | None) -> str | None:
+        if value in (None, ""):
+            return None
+        assert value is not None
+        message = "MANTLE_DEVICE_ENDPOINT must be a wss:// URL for /device/v4"
+        if any(
+            character.isspace() or ord(character) < 32 or character in "\\?#" for character in value
+        ):
+            raise ValueError(message)
+        try:
+            endpoint = urlsplit(value)
+            port = endpoint.port
+        except ValueError:
+            raise ValueError(message) from None
+        if (
+            endpoint.scheme != "wss"
+            or not endpoint.hostname
+            or endpoint.username is not None
+            or endpoint.path != "/device/v4"
+            or port == 0
+        ):
+            raise ValueError(message)
+        return value
+
+    @model_validator(mode="after")
+    def require_device_origin(self) -> "Settings":
+        if self.device_endpoint is not None and self.public_url is None:
+            raise ValueError("Device enrollment requires MANTLE_PUBLIC_URL")
+        return self
 
     @model_validator(mode="after")
     def validate_pool_bounds(self) -> "Settings":

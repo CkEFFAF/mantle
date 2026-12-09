@@ -15,9 +15,10 @@ from mantle.auth.mail import Mailer, MailMessage, configure_mailer
 from mantle.auth.passwords import PasswordHasher
 from mantle.auth.slider import SliderCodeMailer
 from mantle.core.clock import SystemClock
+from mantle.core.device_pki import load_device_ca
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.ids import UUID7Source
-from mantle.core.protocol import IdSource
+from mantle.core.protocol import Clock, IdSource
 from mantle.core.secrets import load_secrets
 from mantle.core.settings import Settings
 
@@ -27,6 +28,7 @@ from .readiness import DatabaseProvider, DependencyReadiness
 from .routes import (
     account,
     admin,
+    devices,
     login,
     mfa,
     passkeys,
@@ -89,6 +91,7 @@ def create_app(
     next_id = ids if ids is not None else UUID7Source()
     observed = metrics or Metrics()
     observed.observe_pool(databases)
+    clock = SystemClock()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -100,6 +103,9 @@ def create_app(
         app.state.credential_cipher = CredentialCipher(secrets.data_key)
         app.state.databases = databases
         app.state.mailer = mailer
+        if "m1" in config.features and config.device_endpoint is not None:
+            device_clock: Clock = app.state.device_clock
+            app.state.device_authority = load_device_ca(config.secrets_dir, device_clock)
         await databases.get()
         try:
             yield
@@ -182,7 +188,6 @@ def create_app(
     if "m1" in config.features:
         if mailer is not None and config.public_url is None:
             raise ValueError("M1 registration with SMTP requires MANTLE_PUBLIC_URL")
-        clock = SystemClock()
         challenge_mailer = slider_mailer
         if challenge_mailer is None and mailer is not None:
             challenge_mailer = _SliderMailer(mailer)
@@ -198,6 +203,7 @@ def create_app(
         passkeys.install(app, public_url=config.public_url)
         tokens.install(app)
         admin.install(app)
+        devices.install(app, config, clock, next_id)
     return app
 
 

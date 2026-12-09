@@ -111,7 +111,7 @@ def verify_token_draft(
 
 def make_device(token: EnrollmentToken, candidate: EnrollmentCandidate, now: datetime) -> Device:
     identity = candidate.certificate.identity
-    if identity.owner_id != token.owner_id or not identity.valid_from <= now < identity.expires_at:
+    if identity.owner_id != token.owner_id or now >= identity.expires_at:
         raise ValueError("Certificate does not match the enrollment claim")
     return Device(
         id=identity.device_id,

@@ -19,7 +19,8 @@
     "auth.passkey.login": 100,
     "auth.pat.profile": 50,
     "admin.settings.read": 50,
-    "admin.users.create": 400
+    "admin.users.create": 400,
+    "devices.enroll": 100
   },
   "max_regression_percent": 10
 }

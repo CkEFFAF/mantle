@@ -10,7 +10,7 @@ _FIELD_ASSIGNMENT = re.compile(r"(?<![\w-])(?P<key>[\w-]+)['\"]?\s*[:=]\s*")
 _FIELD_VALUE = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|[^\r\n]+")
 _NAME = re.compile(_SENSITIVE_NAME, re.IGNORECASE)
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
-_CREDENTIAL = re.compile(r"(?i)\b(?:mtl_pat_[a-z0-9_-]+|Bearer\s+[a-z0-9_.~+/=-]+)")
+_CREDENTIAL = re.compile(r"(?i)\b(?:mtl_(?:pat|enroll)_[a-z0-9_-]+|Bearer\s+[a-z0-9_.~+/=-]+)")
 _BENIGN_FIELDS = frozenset(
     {"status_code", "error_code", "http_code", "exit_code", "code_path", "token_count", "tokens"}
 )

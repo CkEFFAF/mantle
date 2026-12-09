@@ -34,6 +34,10 @@ class CertificateError(ValueError):
     """A safe error for invalid device credentials."""
 
 
+class CertificateAuthorityUnavailable(CertificateError):
+    """The configured root cannot issue a certificate for the required lifetime."""
+
+
 @dataclass(frozen=True, slots=True)
 class CertificateRegistration:
     device_id: UUID
@@ -200,7 +204,9 @@ class DeviceAuthority:
             < expires
             <= self._certificate.not_valid_after_utc
         ):
-            raise CertificateError("The device CA cannot cover the certificate lifetime.")
+            raise CertificateAuthorityUnavailable(
+                "The device CA cannot cover the certificate lifetime."
+            )
         root = self._key.public_key()
         certificate = (
             _certificate(_name(str(device_id)), self._certificate.subject, key, now, expires)
