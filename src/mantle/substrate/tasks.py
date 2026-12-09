@@ -73,7 +73,7 @@ _ACTIVE_RUN = f"""
 """
 _END_RUN = f"""
     UPDATE public.runs SET status = $2,
-      ended_at = CASE WHEN $2 IN ('running', 'waiting') THEN NULL ELSE $3 END,
+      ended_at = CASE WHEN $2 IN ('running', 'waiting') THEN NULL ELSE $3::timestamptz END,
       summary = COALESCE($4, summary), error_code = COALESCE($5, error_code)
     WHERE id = $1
     RETURNING {_RUN}
