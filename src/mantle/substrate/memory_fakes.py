@@ -1,0 +1,283 @@
+"""In-memory memory store with the PostgreSQL visibility, write and recall rules."""
+
+import math
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from datetime import datetime
+from uuid import UUID
+
+from mantle.core.tenancy import TenantContext
+
+from .events_fakes import InMemoryEventLog, _MemoryUnitOfWork
+from .memory_protocol import (
+    CANDIDATES,
+    Embedding,
+    InvalidMemory,
+    MemoryChanges,
+    MemoryConflict,
+    MemoryDraft,
+    MemoryForbidden,
+    MemoryItem,
+    MemoryKind,
+    MemoryNotFound,
+    MemoryStatus,
+    RecallQuery,
+    ScoredMemory,
+    Signal,
+    in_scopes,
+    memory_event,
+    score,
+    tokens,
+    validate_draft,
+)
+from .protocol import UnitOfWork
+from .scopes_fakes import InMemoryScopeStore, readable
+from .scopes_protocol import can_write
+
+
+def _cosine_distance(left: tuple[float, ...], right: tuple[float, ...]) -> float:
+    dot = sum(a * b for a, b in zip(left, right, strict=True))
+    norm = math.sqrt(sum(a * a for a in left)) * math.sqrt(sum(b * b for b in right))
+    return 1.0 if norm == 0 else 1 - dot / norm
+
+
+class InMemoryMemoryStore:
+    def __init__(self, events: InMemoryEventLog, scopes: InMemoryScopeStore) -> None:
+        self._events = events
+        self._scopes = scopes
+        self._items: dict[UUID, MemoryItem] = {}
+        self._embeddings: dict[tuple[UUID, str], Embedding] = {}
+
+    @asynccontextmanager
+    async def _work(
+        self, ctx: TenantContext, work: UnitOfWork | None
+    ) -> AsyncIterator[_MemoryUnitOfWork]:
+        if work is not None:
+            yield self._events._check_unit(ctx, work)
+        else:
+            async with self._events._unit_of_work(ctx) as unit:
+                yield unit
+
+    def _visible(self, ctx: TenantContext, memory_id: UUID) -> MemoryItem:
+        item = self._items.get(memory_id)
+        if item is None or item.status == "deleted" or not readable(ctx, item.owner):
+            raise MemoryNotFound
+        return item
+
+    def _writable(self, ctx: TenantContext, memory_id: UUID) -> MemoryItem:
+        item = self._visible(ctx, memory_id)
+        if not can_write(ctx, item.owner):
+            raise MemoryForbidden
+        return item
+
+    def _replace(
+        self, unit: _MemoryUnitOfWork, current: MemoryItem, changed: MemoryItem, now: datetime
+    ) -> MemoryItem:
+        item = replace(changed, version=current.version + 1, updated_at=now)
+        dropped = {}
+        if item.content != current.content or item.status == "deleted":
+            dropped = {k: v for k, v in self._embeddings.items() if k[0] == item.id}
+            for key in dropped:
+                del self._embeddings[key]
+        self._items[item.id] = item
+
+        def undo() -> None:
+            self._items[item.id] = current
+            self._embeddings.update(dropped)
+
+        unit.undo.append(undo)
+        return item
+
+    async def remember(
+        self,
+        ctx: TenantContext,
+        draft: MemoryDraft,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> MemoryItem:
+        validate_draft(draft)
+        async with self._work(ctx, work) as unit:
+            scope = await self._scopes.get(ctx, draft.scope_id)
+            if scope is None:
+                raise MemoryNotFound
+            if not can_write(ctx, scope.owner):
+                raise MemoryForbidden
+            if scope.status != "active":
+                raise InvalidMemory
+            item = MemoryItem(
+                draft.id,
+                scope.owner,
+                draft.scope_id,
+                draft.kind,
+                draft.content,
+                draft.summary,
+                draft.importance,
+                draft.confidence,
+                draft.trust,
+                dict(draft.provenance),
+                "active",
+                None,
+                draft.authority_bot_id,
+                draft.valid_until,
+                None,
+                0,
+                0,
+                1,
+                now,
+                now,
+            )
+            self._events._append(unit, memory_event(ctx, item, "memory.created"))
+            self._items[item.id] = item
+
+            def undo() -> None:
+                self._items.pop(item.id, None)
+
+            unit.undo.append(undo)
+            return item
+
+    async def get(self, ctx: TenantContext, memory_id: UUID) -> MemoryItem | None:
+        try:
+            return self._visible(ctx, memory_id)
+        except MemoryNotFound:
+            return None
+
+    async def list_items(
+        self,
+        ctx: TenantContext,
+        scope_id: str,
+        *,
+        kinds: tuple[MemoryKind, ...] = (),
+        status: MemoryStatus = "active",
+        before: tuple[datetime, UUID] | None = None,
+        limit: int = 50,
+    ) -> list[MemoryItem]:
+        if not 1 <= limit <= 201 or status == "deleted":
+            raise InvalidMemory
+        if await self._scopes.get(ctx, scope_id) is None:
+            raise MemoryNotFound
+        found = [
+            item
+            for item in self._items.values()
+            if item.scope_id == scope_id
+            and item.status == status
+            and readable(ctx, item.owner)
+            and (not kinds or item.kind in kinds)
+            and (before is None or (item.updated_at, item.id) < before)
+        ]
+        found.sort(key=lambda item: (item.updated_at, item.id), reverse=True)
+        return found[:limit]
+
+    async def update(
+        self,
+        ctx: TenantContext,
+        memory_id: UUID,
+        changes: MemoryChanges,
+        expected_version: int,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> MemoryItem:
+        async with self._work(ctx, work) as unit:
+            current = self._writable(ctx, memory_id)
+            if current.version != expected_version:
+                raise MemoryConflict(current.version)
+            changed = replace(
+                current,
+                content=current.content if changes.content is None else changes.content,
+                summary=current.summary if changes.summary is None else changes.summary,
+                kind=current.kind if changes.kind is None else changes.kind,
+                importance=current.importance if changes.importance is None else changes.importance,
+                valid_until=current.valid_until
+                if changes.valid_until is None
+                else changes.valid_until,
+            )
+            validate_draft(
+                MemoryDraft(
+                    changed.id,
+                    changed.scope_id,
+                    changed.kind,
+                    changed.content,
+                    changed.summary,
+                    changed.importance,
+                )
+            )
+            item = self._replace(unit, current, changed, now)
+            self._events._append(unit, memory_event(ctx, item, "memory.updated"))
+            return item
+
+    async def retract(
+        self, ctx: TenantContext, memory_id: UUID, now: datetime, *, work: UnitOfWork | None = None
+    ) -> MemoryItem:
+        async with self._work(ctx, work) as unit:
+            current = self._writable(ctx, memory_id)
+            item = self._replace(unit, current, replace(current, status="deleted"), now)
+            self._events._append(unit, memory_event(ctx, item, "memory.retracted"))
+            return item
+
+    async def feedback(
+        self, ctx: TenantContext, memory_id: UUID, signal: Signal, now: datetime
+    ) -> MemoryItem:
+        async with self._work(ctx, None) as unit:
+            current = self._writable(ctx, memory_id)
+            if signal == "useful":
+                changed = replace(current, feedback=current.feedback + 1)
+            elif signal == "wrong":
+                changed = replace(current, feedback=current.feedback - 1, status="archived")
+            else:
+                changed = replace(current, valid_until=now)
+            item = self._replace(unit, current, changed, now)
+            self._events._append(unit, memory_event(ctx, item, "memory.feedback", signal=signal))
+            return item
+
+    async def store_embedding(
+        self, ctx: TenantContext, memory_id: UUID, embedding: Embedding, now: datetime
+    ) -> None:
+        self._writable(ctx, memory_id)
+        self._embeddings[(memory_id, embedding.model)] = embedding
+
+    async def recall(
+        self, ctx: TenantContext, query: RecallQuery, now: datetime
+    ) -> list[ScoredMemory]:
+        wanted = tokens(query.text)
+        eligible = [
+            item
+            for item in self._items.values()
+            if item.status == "active"
+            and readable(ctx, item.owner)
+            and (item.valid_until is None or item.valid_until > now)
+            and (not query.kinds or item.kind in query.kinds)
+            and in_scopes(item.scope_id, query.scopes, query.descendants) is not None
+        ]
+        text_hits = []
+        for item in eligible:
+            overlap = len(wanted & tokens(f"{item.summary or ''} {item.content}"))
+            if overlap:
+                text_hits.append((-overlap, item.id))
+        text_ranks = {
+            memory_id: rank
+            for rank, (_, memory_id) in enumerate(sorted(text_hits)[:CANDIDATES], start=1)
+        }
+        vector_ranks: dict[UUID, int] = {}
+        if query.embedding is not None:
+            target = query.embedding
+            distances = sorted(
+                (_cosine_distance(stored.vector, target.vector), item.id)
+                for item in eligible
+                if (stored := self._embeddings.get((item.id, target.model))) is not None
+                and len(stored.vector) == len(target.vector)
+            )
+            vector_ranks = {
+                memory_id: rank
+                for rank, (_, memory_id) in enumerate(distances[:CANDIDATES], start=1)
+            }
+        chosen = [item for item in eligible if item.id in text_ranks or item.id in vector_ranks]
+        results = score(chosen, text_ranks, vector_ranks, query, now)
+        if query.touch:
+            for entry in results:
+                if can_write(ctx, entry.item.owner):
+                    self._items[entry.item.id] = replace(
+                        entry.item, last_used_at=now, use_count=entry.item.use_count + 1
+                    )
+        return results

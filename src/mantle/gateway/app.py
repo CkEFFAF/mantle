@@ -32,6 +32,7 @@ from .routes import (
     devices,
     groups,
     login,
+    memory,
     mfa,
     passkeys,
     records,
@@ -218,6 +219,7 @@ def create_app(
             groups.install(app, clock=clock, ids=next_id)
             scopes.install(app, clock=clock)
             records.install(app, clock=clock, ids=next_id)
+            memory.install(app, clock=clock, ids=next_id)
         install_web(app, config.web_dir)
     return app
 

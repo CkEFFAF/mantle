@@ -1,0 +1,366 @@
+"""User-written memory, recall and feedback (M2-04)."""
+
+import base64
+from datetime import datetime
+from typing import Annotated, Literal, NoReturn
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, StringConstraints
+
+from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
+from mantle.core.grants import GrantOperation
+from mantle.core.principal import Principal
+from mantle.core.protocol import Clock, IdSource
+from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.memory import PostgresMemoryStore
+from mantle.substrate.memory_protocol import (
+    InvalidMemory,
+    MemoryChanges,
+    MemoryConflict,
+    MemoryDraft,
+    MemoryForbidden,
+    MemoryItem,
+    MemoryKind,
+    MemoryNotFound,
+    MemoryStatus,
+    RecallQuery,
+    Signal,
+)
+from mantle.substrate.protocol import UnitOfWork
+
+from ..authentication import CurrentPrincipal, authorize_scope, identity_database
+from ..idempotency import IdempotentRequest, WriteResponse
+
+router = APIRouter(prefix="/v1/memory", tags=["memory"])
+_ERRORS: dict[int | str, dict[str, object]] = {
+    401: {"model": ErrorEnvelope, "description": "Authentication required"},
+    403: {"model": ErrorEnvelope, "description": "Not allowed to change this memory"},
+    404: {"model": ErrorEnvelope, "description": "Memory or scope unavailable"},
+    409: {"model": ErrorEnvelope, "description": "The memory changed since it was read"},
+    422: {"model": ErrorEnvelope, "description": "Invalid memory or recall request"},
+    503: {"model": ErrorEnvelope, "description": "Memory storage unavailable"},
+}
+_READ = {"x-mantle-idempotent": False}
+_WRITE = {"x-mantle-idempotent": False}
+ScopeId = Annotated[str, StringConstraints(min_length=3, max_length=1024)]
+Content = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+Summary = Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)]
+
+
+class RememberBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scope: ScopeId
+    kind: MemoryKind = "fact"
+    content: Content
+    summary: Summary | None = None
+    importance: float = Field(default=0.5, ge=0, le=1)
+    valid_until: AwareDatetime | None = None
+
+
+class UpdateBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=1)
+    content: Content | None = None
+    summary: Summary | None = None
+    kind: MemoryKind | None = None
+    importance: float | None = Field(default=None, ge=0, le=1)
+    valid_until: AwareDatetime | None = None
+
+
+class RecallBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scopes: list[ScopeId] = Field(min_length=1, max_length=16)
+    query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    kinds: list[MemoryKind] = Field(default_factory=list, max_length=7)
+    descendants: bool = True
+    limit: int = Field(default=10, ge=1, le=50)
+
+
+class FeedbackBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    signal: Signal
+
+
+class MemoryReply(BaseModel):
+    id: UUID
+    owner_kind: Literal["user", "group", "global"]
+    owner_id: UUID
+    scope_id: str
+    kind: MemoryKind
+    content: str
+    summary: str | None
+    importance: float
+    confidence: float
+    trust: Literal["trusted", "internal", "untrusted"]
+    provenance: dict[str, JsonValue]
+    status: MemoryStatus
+    valid_until: datetime | None
+    last_used_at: datetime | None
+    use_count: int
+    feedback: int
+    version: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class MemoryPage(BaseModel):
+    items: list[MemoryReply]
+    next_cursor: str | None = None
+
+
+class RecallHit(BaseModel):
+    memory: MemoryReply
+    score: float
+    parts: dict[str, float]
+
+
+def _reply(item: MemoryItem) -> MemoryReply:
+    return MemoryReply(
+        id=item.id,
+        owner_kind=item.owner.kind,
+        owner_id=item.owner.id,
+        scope_id=item.scope_id,
+        kind=item.kind,
+        content=item.content,
+        summary=item.summary,
+        importance=item.importance,
+        confidence=item.confidence,
+        trust=item.trust,
+        provenance=item.provenance,
+        status=item.status,
+        valid_until=item.valid_until,
+        last_used_at=item.last_used_at,
+        use_count=item.use_count,
+        feedback=item.feedback,
+        version=item.version,
+        created_at=item.created_at,
+        updated_at=item.updated_at,
+    )
+
+
+def _fail(error: Exception) -> NoReturn:
+    if isinstance(error, MemoryForbidden):
+        raise MantleError(
+            ErrorCode.FORBIDDEN, "Not allowed to change this memory", status_code=403
+        ) from None
+    if isinstance(error, MemoryConflict):
+        raise MantleError(
+            ErrorCode.VERSION_CONFLICT,
+            "The memory changed since it was read",
+            status_code=409,
+            details={"current_version": error.current},
+        ) from None
+    if isinstance(error, InvalidMemory):
+        raise MantleError(
+            ErrorCode.VALIDATION_FAILED, "Invalid memory or recall request", status_code=422
+        ) from None
+    raise MantleError(ErrorCode.NOT_FOUND, "Memory unavailable", status_code=404) from None
+
+
+def _cursor(item: MemoryItem) -> str:
+    raw = f"{item.updated_at.isoformat()}|{item.id}".encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _before(cursor: str) -> tuple[datetime, UUID]:
+    try:
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
+        at, _, memory_id = raw.partition("|")
+        moment = datetime.fromisoformat(at)
+        if moment.utcoffset() is None:
+            raise ValueError
+        return moment, UUID(memory_id)
+    except ValueError:
+        _fail(InvalidMemory())
+
+
+async def memory_store(request: Request) -> PostgresMemoryStore:
+    database = await identity_database(request)
+    clock: Clock = request.app.state.memory_clock
+    return PostgresMemoryStore(database, PostgresEventLog(database, clock))
+
+
+StoreDependency = Annotated[PostgresMemoryStore, Depends(memory_store)]
+
+
+def _now(request: Request) -> datetime:
+    clock: Clock = request.app.state.memory_clock
+    return clock.now()
+
+
+async def _changeable(
+    request: Request, principal: Principal, store: PostgresMemoryStore, memory_id: UUID
+) -> MemoryItem:
+    item = await store.get(principal.tenant(), memory_id)
+    if item is None:
+        _fail(MemoryNotFound())
+    await authorize_scope(request, principal, GrantOperation.MEMORY_WRITE, item.scope_id)
+    return item
+
+
+@router.post(
+    "",
+    status_code=201,
+    response_model=MemoryReply,
+    openapi_extra={**_WRITE, "x-mantle-idempotent": True},
+    responses=_ERRORS,
+)
+async def remember(
+    body: RememberBody,
+    request: Request,
+    principal: CurrentPrincipal,
+    store: StoreDependency,
+    idem: IdempotentRequest,
+) -> Response:
+    await authorize_scope(request, principal, GrantOperation.MEMORY_WRITE, body.scope)
+    tenant = principal.tenant()
+    ids: IdSource = request.app.state.memory_ids
+    now = _now(request)
+
+    async def create(work: UnitOfWork | None) -> WriteResponse:
+        draft = MemoryDraft(
+            ids(),
+            body.scope,
+            body.kind,
+            body.content,
+            body.summary or None,
+            body.importance,
+            trust="trusted",
+            provenance={"kind": "user"},
+            valid_until=body.valid_until,
+        )
+        try:
+            item = await store.remember(tenant, draft, now, work=work)
+        except (MemoryNotFound, MemoryForbidden, InvalidMemory) as error:
+            _fail(error)
+        return WriteResponse(201, _reply(item).model_dump(mode="json"))
+
+    return await idem.execute(tenant, body.model_dump(mode="json"), create)
+
+
+@router.post("/recall", openapi_extra=_READ, responses=_ERRORS)
+async def recall(
+    body: RecallBody,
+    request: Request,
+    response: Response,
+    principal: CurrentPrincipal,
+    store: StoreDependency,
+) -> list[RecallHit]:
+    response.headers["Cache-Control"] = "no-store"
+    for scope in body.scopes:
+        await authorize_scope(request, principal, GrantOperation.MEMORY_RECALL, scope)
+    query = RecallQuery(
+        tuple(body.scopes),
+        body.query,
+        kinds=tuple(body.kinds),
+        descendants=body.descendants,
+        limit=body.limit,
+    )
+    hits = await store.recall(principal.tenant(), query, _now(request))
+    return [RecallHit(memory=_reply(h.item), score=h.score, parts=h.parts) for h in hits]
+
+
+@router.get("", openapi_extra=_READ, responses=_ERRORS)
+async def list_memory(
+    request: Request,
+    response: Response,
+    principal: CurrentPrincipal,
+    store: StoreDependency,
+    scope: Annotated[str, Query(min_length=3, max_length=1024)],
+    kind: Annotated[list[MemoryKind] | None, Query(max_length=7)] = None,
+    status: Literal["active", "superseded", "archived"] = "active",
+    cursor: Annotated[str | None, Query(max_length=256)] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> MemoryPage:
+    response.headers["Cache-Control"] = "no-store"
+    await authorize_scope(request, principal, GrantOperation.MEMORY_RECALL, scope)
+    try:
+        rows = await store.list_items(
+            principal.tenant(),
+            scope,
+            kinds=tuple(kind or ()),
+            status=status,
+            before=None if cursor is None else _before(cursor),
+            limit=limit + 1,
+        )
+    except (MemoryNotFound, InvalidMemory) as error:
+        _fail(error)
+    return MemoryPage(
+        items=[_reply(item) for item in rows[:limit]],
+        next_cursor=_cursor(rows[limit - 1]) if len(rows) > limit else None,
+    )
+
+
+@router.get("/{memory_id}", openapi_extra=_READ, responses=_ERRORS)
+async def get_memory(
+    memory_id: UUID,
+    request: Request,
+    response: Response,
+    principal: CurrentPrincipal,
+    store: StoreDependency,
+) -> MemoryReply:
+    response.headers["Cache-Control"] = "no-store"
+    item = await store.get(principal.tenant(), memory_id)
+    if item is None:
+        _fail(MemoryNotFound())
+    await authorize_scope(request, principal, GrantOperation.MEMORY_RECALL, item.scope_id)
+    return _reply(item)
+
+
+@router.patch("/{memory_id}", openapi_extra=_WRITE, responses=_ERRORS)
+async def update_memory(
+    memory_id: UUID,
+    body: UpdateBody,
+    request: Request,
+    principal: CurrentPrincipal,
+    store: StoreDependency,
+) -> MemoryReply:
+    await _changeable(request, principal, store, memory_id)
+    changes = MemoryChanges(
+        body.content, body.summary, body.kind, body.importance, body.valid_until
+    )
+    try:
+        item = await store.update(
+            principal.tenant(), memory_id, changes, body.version, _now(request)
+        )
+    except (MemoryNotFound, MemoryForbidden, MemoryConflict, InvalidMemory) as error:
+        _fail(error)
+    return _reply(item)
+
+
+@router.post("/{memory_id}/retract", openapi_extra=_WRITE, responses=_ERRORS)
+async def retract_memory(
+    memory_id: UUID, request: Request, principal: CurrentPrincipal, store: StoreDependency
+) -> MemoryReply:
+    await _changeable(request, principal, store, memory_id)
+    try:
+        return _reply(await store.retract(principal.tenant(), memory_id, _now(request)))
+    except (MemoryNotFound, MemoryForbidden) as error:
+        _fail(error)
+
+
+@router.post("/{memory_id}/feedback", openapi_extra=_WRITE, responses=_ERRORS)
+async def memory_feedback(
+    memory_id: UUID,
+    body: FeedbackBody,
+    request: Request,
+    principal: CurrentPrincipal,
+    store: StoreDependency,
+) -> MemoryReply:
+    await _changeable(request, principal, store, memory_id)
+    try:
+        item = await store.feedback(principal.tenant(), memory_id, body.signal, _now(request))
+    except (MemoryNotFound, MemoryForbidden) as error:
+        _fail(error)
+    return _reply(item)
+
+
+def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
+    app.state.memory_clock = clock
+    app.state.memory_ids = ids
+    app.include_router(router)

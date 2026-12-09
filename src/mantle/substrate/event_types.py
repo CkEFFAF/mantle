@@ -127,6 +127,12 @@ class _RecordPayload(_UserPayload):
     target_id: UUID | None = None
 
 
+class _MemoryPayload(_UserPayload):
+    memory_id: UUID
+    kind: Literal["fact", "preference", "decision", "procedure", "result", "todo", "profile"]
+    signal: Literal["useful", "wrong", "stale"] | None = None
+
+
 _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
     {
         "user.registered": _UserPayload,
@@ -179,6 +185,10 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "record.deleted": _RecordPayload,
         "record.linked": _RecordPayload,
         "record.unlinked": _RecordPayload,
+        "memory.created": _MemoryPayload,
+        "memory.updated": _MemoryPayload,
+        "memory.retracted": _MemoryPayload,
+        "memory.feedback": _MemoryPayload,
     }
 )
 EVENT_SCHEMAS: Mapping[str, dict[str, JsonValue]] = MappingProxyType(
