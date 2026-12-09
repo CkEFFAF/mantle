@@ -477,7 +477,7 @@ class InMemoryLoginStore:
             ):
                 return LoginCommit("stale")
             if account.locked_until is not None and account.locked_until > now:
-                return LoginCommit("locked")
+                return LoginCommit("locked", locked_until=account.locked_until)
             if self._count(window, window.ip_key) >= LOGIN_IP_LIMIT:
                 return LoginCommit("rate_limited")
             account_key = window.account_key(account.id)

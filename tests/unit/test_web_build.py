@@ -12,6 +12,11 @@ async def test_optional_web_build_serves_app_routes_and_keeps_api_errors(tmp_pat
     assets.mkdir()
     (assets / "index-abcdefgh.js").write_text("export {}", encoding="utf-8")
     app = create_app(Settings(features=frozenset({"m1"}), web_dir=tmp_path))
+
+    @app.post("/fixture/protected")
+    async def protected() -> dict[str, bool]:
+        return {"available": True}
+
     async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
         for path in ("/", "/login", "/devices/01937fc9-2900-7000-8000-000000000001", "/admin"):
             page = await client.get(path)
@@ -23,3 +28,4 @@ async def test_optional_web_build_serves_app_routes_and_keeps_api_errors(tmp_pat
         assert (await client.get("/v1/health")).json()["status"] == "ok"
         assert (await client.get("/v1/missing")).status_code == 404
         assert (await client.get("/assets/missing.js")).status_code == 404
+        assert (await client.post("/fixture/protected")).json() == {"available": True}

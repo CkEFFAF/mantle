@@ -116,8 +116,13 @@ def _invalid_login() -> MantleError:
     return MantleError(ErrorCode.UNAUTHENTICATED, "Authentication failed", status_code=401)
 
 
-def _locked() -> MantleError:
-    return MantleError(ErrorCode.LOCKED, "Account is temporarily locked", status_code=423)
+def _locked(seconds: int) -> MantleError:
+    return MantleError(
+        ErrorCode.LOCKED,
+        "Account is temporarily locked",
+        status_code=423,
+        headers={"Retry-After": str(max(1, seconds))},
+    )
 
 
 def _window_retry(window: LoginWindow, now: datetime) -> int:
@@ -257,7 +262,8 @@ class LoginService:
             case "stale":
                 raise _invalid_login()
             case "locked":
-                raise _locked()
+                assert completion.locked_until is not None
+                raise _locked(ceil((completion.locked_until - now).total_seconds()))
             case "rate_limited":
                 raise _limited(_window_retry(window, now))
             case "slider_required":

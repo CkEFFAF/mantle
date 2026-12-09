@@ -22,7 +22,7 @@ export const browserSession = queryOptions({
       return null
     }
     if (result.data === undefined) throw result.error ?? new Error('Session unavailable')
-    setCsrf(result.data.csrf_token)
+    setCsrf(result.data.csrf_token, result.data.user_id)
     return { id: result.data.user_id, pending: result.data.mfa_pending }
   },
   staleTime: 15_000,

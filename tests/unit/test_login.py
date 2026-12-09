@@ -165,6 +165,7 @@ async def test_correct_password_reveals_inactive_status_and_lock_with_valid_proo
             None,
         )
     assert known_lock.value.code is ErrorCode.LOCKED
+    assert known_lock.value.headers["Retry-After"] == "880"
     identity.clock.advance(timedelta(minutes=15))
     unlocked = await identity.login.login(
         LoginInput("member", SecretStr(_PASSWORD)), _BINDING, _ADDRESS, None

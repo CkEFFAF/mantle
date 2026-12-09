@@ -2,6 +2,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-quer
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api, setCsrf } from '../../api/client'
+import { errorCode } from '../../api/errors'
 import { requireOk, responseData } from '../../api/result'
 import { useAction } from '../../ui/use-action'
 import { ActionError, Input, QueryStatus, Section, SecretNotice, formatTime } from '../../ui/workspace'
@@ -54,7 +55,8 @@ function Password() {
         })
       }}>
         <Input name="current" label={t('security.currentPassword')} type="password" required autoComplete="current-password" />
-        <Input name="next" label={t('security.newPassword')} type="password" minLength={12} required autoComplete="new-password" />
+        <Input name="next" label={t('security.newPassword')} type="password" required autoComplete="new-password" />
+        <p className={styles.meta}>{t('auth.passwordHint')}</p>
         <ActionError error={error} />
         {done && <p className={styles.status} role="status">{t('auth.passwordReset')}</p>}
         <div className={styles.actions}><button className={styles.primary} disabled={busy}>{t('workspace.save')}</button></div>
@@ -103,7 +105,7 @@ function Factors() {
   const config = useQuery(authConfig)
   const query = useQueryClient()
   const confirm = useStepUp()
-  const { action, busy, error } = useAction()
+  const { action, busy, error, setError } = useAction()
   const [seed, setSeed] = useState<string | null>(null)
   const [codes, setCodes] = useState<string[] | null>(null)
   const refresh = () => query.invalidateQueries({ queryKey: viewerKey(profile.user_id) })
@@ -125,7 +127,7 @@ function Factors() {
         ) : seed === null && (
           <button type="button" className={styles.primary} disabled={busy} onClick={() => {
             void action(async () => {
-              const result = await confirm(async (headers) => responseData(await api.POST('/v1/me/totp', { headers })))
+              const result = await confirm(async (headers) => responseData(await api.POST('/v1/me/totp', { headers })), true)
               setCodes(null)
               setSeed(result.secret)
             })
@@ -137,7 +139,14 @@ function Factors() {
           event.preventDefault()
           const code = String(new FormData(event.currentTarget).get('code'))
           void action(async () => {
-            const result = responseData(await api.POST('/v1/me/totp/confirm', { body: { code } }))
+            const reply = await api.POST('/v1/me/totp/confirm', { body: { code } })
+            const reason = errorCode(reply.error)
+            if (reason === 'step_up_required' || reason === 'not_found') {
+              setSeed(null)
+              setError(t('security.authenticatorExpired'))
+              return
+            }
+            const result = responseData(reply)
             setCsrf(result.csrf_token)
             setSeed(null)
             setCodes(result.recovery_codes)

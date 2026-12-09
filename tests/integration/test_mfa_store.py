@@ -451,7 +451,8 @@ async def test_enforced_mfa_can_bootstrap_through_actual_step_up_and_expires(
             "/v1/me", headers={"Cookie": f"{SESSION_COOKIE}={old_cookie}"}
         )
         assert revoked.status_code == 401
-        assert (await client.post("/v1/me/totp", headers=csrf)).status_code == 403
+        stale = await client.post("/v1/me/totp", headers=csrf)
+        assert stale.status_code == 403 and stale.headers["X-Mantle-CSRF-Refresh"] == "required"
         assert (
             await client.patch("/v1/me", json={"locale": "en"}, headers=stepped_headers)
         ).status_code == 401

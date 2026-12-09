@@ -145,7 +145,12 @@ class SessionService:
         if method not in _SAFE_METHODS:
             supplied = session_digest(csrf)
             if supplied is None or not compare_digest(supplied, identity.session.csrf_hash):
-                raise MantleError(ErrorCode.FORBIDDEN, "CSRF token is invalid", status_code=403)
+                raise MantleError(
+                    ErrorCode.FORBIDDEN,
+                    "CSRF token is invalid",
+                    status_code=403,
+                    headers={"X-Mantle-CSRF-Refresh": "required", "Cache-Control": "no-store"},
+                )
         if (method, path) in _LIMITED_SESSION_ROUTES:
             return identity
         if identity.session.mfa_pending:

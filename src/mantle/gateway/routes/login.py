@@ -83,7 +83,11 @@ LoginDependency = Annotated[LoginService, Depends(login_service)]
         401: _UNAUTHENTICATED,
         403: {"model": ErrorEnvelope, "description": "Account is not active"},
         422: {"model": ErrorEnvelope, "description": "Invalid request"},
-        423: {"model": ErrorEnvelope, "description": "Account is temporarily locked"},
+        423: {
+            "model": ErrorEnvelope,
+            "description": "Account is temporarily locked",
+            "headers": {"Retry-After": {"schema": {"type": "integer", "minimum": 1}}},
+        },
         429: {
             "model": ErrorEnvelope,
             "description": "Login rate limit reached",

@@ -190,6 +190,7 @@ A-15 增加 `instance.settings_changed`、`registration.invite_issued`、`regist
 - 改口令、重置口令、停用账户：撤销该用户全部会话（改口令时保留当前会话）。
 - `authenticate_session` 拒绝已撤销、过期或账户非 `active` 的会话。待二次验证会话只能读取自己的会话状态、调用 MFA 验证或登出。强制二次验证而用户未配置时，另外允许读取 `/v1/me` 与访问二次验证配置入口。
 - Cookie 会话写请求使用 `X-CSRF-Token`，缺失或不匹配返回 `403 forbidden`。`GET /v1/auth/session` 只返回当前会话的状态及新 CSRF 令牌，轮换 SQL 同时校验会话有效期和账户状态。
+- CSRF 校验在写入前拒绝请求，响应包含 `X-Mantle-CSRF-Refresh: required`。Web 客户端刷新会话后仅在账户一致且会话状态允许该操作时重试一次，并复用原幂等键。已证明口令正确的账户锁定响应提供 `Retry-After`。
 - 会话列表包含标识、创建与最后活动时间、闲置与绝对到期、二次验证状态、浏览器用户代理和 IPv4 /24 或 IPv6 /48 前缀。撤销只作用于当前账户的有效会话。其他用户、过期或已撤销的会话统一返回 `not_found`。撤销与审计同事务提交，撤销当前会话时清除会话 Cookie。
 
 ### 4.6 TOTP、恢复码、通行密钥

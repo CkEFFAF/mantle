@@ -4333,7 +4333,15 @@
                 }
               }
             },
-            "description": "Account is temporarily locked"
+            "description": "Account is temporarily locked",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "minimum": 1.0,
+                  "type": "integer"
+                }
+              }
+            }
           },
           "429": {
             "content": {

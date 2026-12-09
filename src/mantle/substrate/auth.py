@@ -737,7 +737,7 @@ class PostgresLoginStore:
             ):
                 return LoginCommit("stale")
             if account.locked_until is not None and account.locked_until > now:
-                return LoginCommit("locked")
+                return LoginCommit("locked", locked_until=account.locked_until)
             account_key = window.account_key(account.id)
             counts = await self._counts(
                 connection, window.started_at, window.ip_key, window.identifier_key, account_key

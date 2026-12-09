@@ -5,6 +5,7 @@ import type { FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api, setCsrf } from '../../api/client'
 import { describeError, errorCode } from '../../api/errors'
+import { requireOk } from '../../api/result'
 import { useAction } from '../../ui/use-action'
 import { AuthCard, Field, FormError } from './fields'
 import { useFragmentValue } from './fragment'
@@ -70,7 +71,7 @@ function Registration({ setup }: { setup: boolean }) {
           <Field label={t('auth.username')} name="username" autoComplete="username" minLength={3} maxLength={32} required />
           <Field label={t('auth.email')} name="email" type="email" autoComplete="email" value={email}
             onChange={(event) => { setEmail(event.target.value); setProof(null) }} required />
-          <Field label={t('auth.password')} name="password" type="password" autoComplete="new-password" minLength={12} required />
+          <Field label={t('auth.password')} name="password" type="password" autoComplete="new-password" required />
           <p className={styles.note}>{t('auth.passwordHint')}</p>
           {config.data.registration_mode === 'invite' && (
             <Field label={t('auth.invite')} name="invite" autoComplete="off" required />
@@ -94,15 +95,13 @@ export function LoginPage() {
   const session = useQuery(browserSession)
   const query = useQueryClient()
   const navigate = useNavigate()
-  const [pending, setPending] = useState(false)
   const [recovery, setRecovery] = useState(false)
   const [login, setLogin] = useState('')
-  const [fallbackEmail, setFallbackEmail] = useState('')
   const [needSlider, setNeedSlider] = useState(false)
   const [proof, setProof] = useState<SliderProof | null>(null)
   const [challenge, setChallenge] = useState(0)
   const { action, busy, error, setError } = useAction()
-  const factor = pending || session.data?.pending === true
+  const factor = session.data?.pending === true
 
   if (config.data?.bootstrap_required === true && !factor) {
     return <Navigate to="/setup" replace />
@@ -112,13 +111,13 @@ export function LoginPage() {
   }
 
   async function complete(result: { csrf_token: string; mfa_required: boolean }) {
-    setCsrf(result.csrf_token)
+    setCsrf(result.csrf_token, null)
+    await query.invalidateQueries({ queryKey: browserSession.queryKey })
     if (result.mfa_required) {
-      setPending(true)
+      setRecovery(false)
       setNeedSlider(false)
       return
     }
-    await query.invalidateQueries({ queryKey: browserSession.queryKey })
     await navigate({ to: '/', replace: true })
   }
 
@@ -132,7 +131,10 @@ export function LoginPage() {
         const result = await api.POST('/v1/auth/mfa', {
           body: recovery ? { recovery_code: value } : { code: value },
         })
-        if (result.data === undefined) throw result.error
+        if (result.data === undefined) {
+          if (result.response.status === 401) await query.invalidateQueries({ queryKey: browserSession.queryKey })
+          throw result.error
+        }
         await complete({ csrf_token: result.data.csrf_token, mfa_required: false })
         return
       }
@@ -169,6 +171,14 @@ export function LoginPage() {
             <button type="button" className={styles.secondary} onClick={() => setRecovery(!recovery)}>
               {t(recovery ? 'auth.useTotp' : 'auth.useRecovery')}
             </button>
+            <button type="button" className={styles.secondary} disabled={busy} onClick={() => {
+              void action(async () => {
+                await query.cancelQueries({ queryKey: browserSession.queryKey })
+                requireOk(await api.POST('/v1/auth/logout'))
+                setCsrf(null)
+                query.setQueryData(browserSession.queryKey, null)
+              })
+            }}>{t('auth.backToSignIn')}</button>
           </>
         ) : (
           <>
@@ -178,11 +188,10 @@ export function LoginPage() {
             {needSlider && (
               <>
                 {config.data?.mail_enabled && !login.includes('@') && (
-                  <Field label={t('auth.email')} value={fallbackEmail} type="email"
-                    onChange={(event) => { setFallbackEmail(event.target.value); setProof(null) }} />
+                  <p className={styles.note}>{t('auth.passwordLoginEmail')}</p>
                 )}
-                <Slider key={challenge} onProof={setProof} email={login.includes('@') ? login : fallbackEmail}
-                  mailEnabled={config.data?.mail_enabled ?? false} />
+                <Slider key={challenge} onProof={setProof} email={login}
+                  mailEnabled={config.data?.mail_enabled === true && login.includes('@')} />
               </>
             )}
           </>
@@ -240,6 +249,7 @@ export function VerifyPage() {
 
 export function ResetPage() {
   const { t } = useTranslation()
+  const query = useQueryClient()
   const token = useFragmentValue('token')
   const config = useQuery(authConfig)
   const [email, setEmail] = useState('')
@@ -259,6 +269,7 @@ export function ResetPage() {
           body: { token, password: field(form, 'password'), ...(code === '' ? {} : { code }) },
         })
         if (!result.response.ok) throw result.error
+        await query.invalidateQueries({ queryKey: browserSession.queryKey })
       } else {
         if (slider === null) return
         const result = await api.POST('/v1/auth/password-reset', { body: { email: email.trim(), slider } })
@@ -277,7 +288,8 @@ export function ResetPage() {
         <form className={styles.form} onSubmit={submit}>
           {confirm ? (
             <>
-              <Field label={t('auth.password')} name="password" type="password" autoComplete="new-password" minLength={12} required />
+              <Field label={t('auth.password')} name="password" type="password" autoComplete="new-password" required />
+              <p className={styles.note}>{t('auth.passwordHint')}</p>
               <Field label={t('auth.optionalFactor')} name="code" autoComplete="one-time-code" />
             </>
           ) : (

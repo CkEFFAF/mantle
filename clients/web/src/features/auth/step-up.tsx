@@ -89,6 +89,7 @@ export function StepUpProvider({ children }: { children: ReactNode }) {
                   body: code ? { code: value.trim() } : { password: value },
                 })
                 if (!result.response.ok) throw result.error
+                void query.invalidateQueries({ queryKey: ['viewer'], predicate: (entry) => entry.queryKey[2] === 'sessions' })
                 const request = pending.current
                 pending.current = null
                 setOpen(false)

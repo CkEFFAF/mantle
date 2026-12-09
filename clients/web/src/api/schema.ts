@@ -3211,6 +3211,7 @@ export interface operations {
             /** @description Account is temporarily locked */
             423: {
                 headers: {
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {

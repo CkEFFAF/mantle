@@ -178,6 +178,7 @@ class LoginFailure:
 class LoginCommit:
     status: Literal["created", "stale", "locked", "rate_limited", "slider_required"]
     new_browser: bool = False
+    locked_until: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
