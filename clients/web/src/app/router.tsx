@@ -60,6 +60,8 @@ const routeTree = root.addChildren([
       component: lazyRouteComponent(() => import('../features/devices/pages'), 'DeviceListPage') }),
     createRoute({ getParentRoute: () => workspace, path: '/devices/$deviceId',
       component: lazyRouteComponent(() => import('../features/devices/pages'), 'DeviceDetailPage') }),
+    createRoute({ getParentRoute: () => workspace, path: '/admin',
+      component: lazyRouteComponent(() => import('../features/admin/pages'), 'AdminPage') }),
   ]),
   createRoute({ getParentRoute: () => root, path: '/', component: Home }),
   createRoute({ getParentRoute: () => root, path: '/setup', component: lazyRouteComponent(authPages, 'SetupPage') }),

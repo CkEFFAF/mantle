@@ -89,6 +89,7 @@ function Workspace({ userId }: { userId: string }) {
             <nav className={styles.actions} aria-label={t('workspace.navigation')}>
               {!mfa.data.setup_required && <Link to="/devices">{t('devices.title')}</Link>}
               <Link to="/settings/security">{t('security.title')}</Link>
+              {profile.data.is_admin && !mfa.data.setup_required && <Link to="/admin">{t('admin.title')}</Link>}
             </nav>
             <div className={styles.actions}>
               <span className={styles.meta}>{profile.data.username}</span>
