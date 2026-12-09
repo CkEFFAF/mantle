@@ -6,8 +6,6 @@ from dataclasses import replace
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import JsonValue
-
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
@@ -45,7 +43,7 @@ def _lookup(body: JsonObject, path: list[str]) -> object:
     return current
 
 
-def _compare(left: object, op: str, right: JsonValue) -> bool:
+def _compare(left: object, op: str, right: object) -> bool:
     if left is _MISSING:
         return False
     if op == "eq":
@@ -92,14 +90,13 @@ def matches(body: JsonObject, predicates: Sequence[Predicate]) -> bool:
             ok = value is not _MISSING
         elif predicate.op == "contains":
             ok = isinstance(value, list) and any(
-                _compare(item, "eq", predicate.value)
-                for item in value  # type: ignore[arg-type]
+                _compare(item, "eq", predicate.value) for item in value
             )
         elif predicate.op == "in":
             options = predicate.value if isinstance(predicate.value, list) else []
             ok = any(_compare(value, "eq", option) for option in options)
         else:
-            ok = _compare(value, predicate.op, predicate.value)  # type: ignore[arg-type]
+            ok = _compare(value, predicate.op, predicate.value)
         if not ok:
             return False
     return True
