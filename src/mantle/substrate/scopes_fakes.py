@@ -6,10 +6,13 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime
 
+from mantle.core.protocol import IdSource
 from mantle.core.tenancy import TenantContext
 
 from .events_fakes import InMemoryEventLog, _MemoryUnitOfWork
 from .protocol import Owner, UnitOfWork, validate_scope_limit
+from .records_fakes import InMemoryRecordStore
+from .records_protocol import PROJECT_TYPE, RecordDraft, project_body
 from .scopes_protocol import (
     MAX_SETTINGS_BYTES,
     ChildKind,
@@ -19,6 +22,7 @@ from .scopes_protocol import (
     ScopeExists,
     ScopeForbidden,
     ScopeNotFound,
+    can_read,
     can_write,
     child_id,
     scope_event,
@@ -26,18 +30,12 @@ from .scopes_protocol import (
 )
 
 
-def readable(ctx: TenantContext, owner: Owner) -> bool:
-    return (
-        owner.kind == "global"
-        or (owner.kind == "user" and owner.id == ctx.user_id)
-        or (owner.kind == "group" and owner.id in ctx.group_ids)
-    )
-
-
 class InMemoryScopeStore:
-    def __init__(self, events: InMemoryEventLog, seed: Iterable[Scope] = ()) -> None:
+    def __init__(self, events: InMemoryEventLog, ids: IdSource, seed: Iterable[Scope] = ()) -> None:
         self._events = events
+        self._ids = ids
         self._scopes = {scope.id: scope for scope in seed}
+        self.records = InMemoryRecordStore(events, self)
 
     @asynccontextmanager
     async def _work(
@@ -58,7 +56,7 @@ class InMemoryScopeStore:
 
     def _visible(self, ctx: TenantContext, scope_id: str) -> Scope:
         scope = self._scopes.get(scope_id)
-        if scope is None or not readable(ctx, scope.owner):
+        if scope is None or not can_read(ctx, scope.owner):
             raise ScopeNotFound
         return scope
 
@@ -67,7 +65,7 @@ class InMemoryScopeStore:
         found = [
             scope
             for scope in self._scopes.values()
-            if scope.parent_id is None and readable(ctx, scope.owner)
+            if scope.parent_id is None and can_read(ctx, scope.owner)
         ]
         return sorted(found, key=lambda scope: scope.id)[:201]
 
@@ -110,13 +108,25 @@ class InMemoryScopeStore:
             if scope_id in self._scopes:
                 raise ScopeExists
             scope = Scope(scope_id, parent.owner, kind, parent.id, title, "active", {}, now, now)
-            self._events._append(unit, scope_event(ctx, scope, "scope.created"))
             self._scopes[scope_id] = scope
 
             def undo() -> None:
                 self._scopes.pop(scope_id, None)
 
             unit.undo.append(undo)
+            if scope.kind == "project":
+                await self.records.create(
+                    ctx,
+                    RecordDraft(
+                        self._ids(),
+                        scope.id,
+                        PROJECT_TYPE,
+                        project_body(scope.id, scope.title, scope.status),
+                    ),
+                    now,
+                    work=unit,
+                )
+            self._events._append(unit, scope_event(ctx, scope, "scope.created"))
             return scope
 
     async def update(
@@ -144,11 +154,19 @@ class InMemoryScopeStore:
                 settings=settings,
                 updated_at=now,
             )
-            self._events._append(unit, scope_event(ctx, scope, "scope.updated"))
             self._scopes[scope_id] = scope
 
             def undo() -> None:
                 self._scopes[scope_id] = current
 
             unit.undo.append(undo)
+            if (
+                scope.kind == "project"
+                and scope.parent_id is not None
+                and (scope.title, scope.status) != (current.title, current.status)
+            ):
+                project = self.records._project(ctx, scope.id)
+                body = project_body(scope.id, scope.title, scope.status)
+                await self.records.update(ctx, project.id, body, project.version, now, work=unit)
+            self._events._append(unit, scope_event(ctx, scope, "scope.updated"))
             return scope

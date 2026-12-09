@@ -10,14 +10,13 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.grants import GrantOperation
-from mantle.core.principal import Principal
-from mantle.core.protocol import Clock, IdSource
+from mantle.core.principal import Principal, PrincipalKind
+from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.records import PostgresRecordStore
 from mantle.substrate.records_protocol import (
-    RECORD_SCHEMAS,
-    RECORD_TYPES,
+    PROJECT_TYPE,
     InvalidRecord,
     Predicate,
     Record,
@@ -27,9 +26,10 @@ from mantle.substrate.records_protocol import (
     RecordLink,
     RecordNotFound,
     RecordQuery,
+    Trust,
 )
 
-from ..authentication import CurrentPrincipal, authorize_scope, identity_database
+from ..authentication import BrowserPrincipal, CurrentPrincipal, authorize_scope, identity_database
 from ..idempotency import IdempotentRequest, WriteResponse
 
 router = APIRouter(prefix="/v1", tags=["records"])
@@ -84,6 +84,7 @@ class RecordReply(BaseModel):
     title: str
     body: dict[str, JsonValue]
     trust: Literal["trusted", "internal", "untrusted"]
+    provenance: JsonObject
     version: int
     created_by: dict[str, JsonValue]
     updated_by: dict[str, JsonValue]
@@ -122,6 +123,7 @@ def _reply(record: Record) -> RecordReply:
         title=record.title,
         body=record.body,
         trust=record.trust,
+        provenance=record.provenance,
         version=record.version,
         created_by=record.created_by,
         updated_by=record.updated_by,
@@ -186,6 +188,12 @@ def _now(request: Request) -> datetime:
     return clock.now()
 
 
+def _source(principal: Principal) -> tuple[Trust, JsonObject]:
+    if principal.kind is PrincipalKind.PAT:
+        return "untrusted", {"kind": "agent"}
+    return "trusted", {"kind": "user"}
+
+
 async def _readable(
     request: Request, principal: Principal, store: PostgresRecordStore, record_id: UUID
 ) -> Record:
@@ -209,12 +217,11 @@ async def _changeable(
 
 
 @router.get("/record-schemas", openapi_extra=_READ, responses=_ERRORS)
-async def record_schemas(principal: CurrentPrincipal) -> dict[str, dict[str, JsonValue]]:
-    del principal
-    return {
-        name: {"version": RECORD_TYPES[name].version, "schema": schema}
-        for name, schema in RECORD_SCHEMAS.items()
-    }
+async def record_schemas(
+    principal: BrowserPrincipal, response: Response, store: StoreDependency
+) -> dict[str, JsonObject]:
+    response.headers["Cache-Control"] = "no-store"
+    return await store.schemas()
 
 
 @router.post("/records/query", openapi_extra=_READ, responses=_ERRORS)
@@ -226,7 +233,13 @@ async def query_records(
     store: StoreDependency,
 ) -> RecordPage:
     response.headers["Cache-Control"] = "no-store"
-    await authorize_scope(request, principal, GrantOperation.RECORDS_READ, body.scope)
+    await authorize_scope(
+        request,
+        principal,
+        GrantOperation.RECORDS_READ,
+        body.scope,
+        include_descendants=body.descendants,
+    )
     query = RecordQuery(
         body.scope,
         descendants=body.descendants,
@@ -262,19 +275,31 @@ async def create_record(
     await authorize_scope(
         request, principal, GrantOperation.RECORDS_WRITE, body.scope, qualifier=body.type
     )
+    if body.type == PROJECT_TYPE:
+        _fail(RecordForbidden())
     tenant = principal.tenant()
     ids: IdSource = request.app.state.record_ids
     now = _now(request)
 
     async def create(work: UnitOfWork | None) -> WriteResponse:
-        draft = RecordDraft(ids(), body.scope, body.type, body.body, trust="trusted")
+        trust, provenance = _source(principal)
+        draft = RecordDraft(
+            ids(),
+            body.scope,
+            body.type,
+            body.body,
+            trust=trust,
+            provenance=provenance,
+        )
         try:
             record = await store.create(tenant, draft, now, work=work)
         except (RecordNotFound, RecordForbidden, InvalidRecord) as error:
             _fail(error)
         return WriteResponse(201, _reply(record).model_dump(mode="json"))
 
-    return await idem.execute(tenant, body.model_dump(mode="json"), create)
+    response = await idem.execute(tenant, body.model_dump(mode="json"), create)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @router.get("/records/{record_id}", openapi_extra=_READ, responses=_ERRORS)
@@ -294,16 +319,27 @@ async def update_record(
     record_id: UUID,
     body: UpdateBody,
     request: Request,
+    response: Response,
     principal: CurrentPrincipal,
     store: StoreDependency,
 ) -> RecordReply:
-    await _changeable(request, principal, store, record_id)
+    current = await _changeable(request, principal, store, record_id)
+    if current.type == PROJECT_TYPE:
+        _fail(RecordForbidden())
     try:
+        trust, provenance = _source(principal)
         record = await store.update(
-            principal.tenant(), record_id, body.body, body.version, _now(request)
+            principal.tenant(),
+            record_id,
+            body.body,
+            body.version,
+            _now(request),
+            trust=trust,
+            provenance=provenance,
         )
     except (RecordNotFound, RecordForbidden, RecordConflict, InvalidRecord) as error:
         _fail(error)
+    response.headers["Cache-Control"] = "no-store"
     return _reply(record)
 
 
@@ -321,13 +357,18 @@ async def delete_record(
 
 @router.get("/records/{record_id}/history", openapi_extra=_READ, responses=_ERRORS)
 async def record_history(
-    record_id: UUID, request: Request, principal: CurrentPrincipal, store: StoreDependency
+    record_id: UUID,
+    request: Request,
+    response: Response,
+    principal: CurrentPrincipal,
+    store: StoreDependency,
 ) -> list[VersionReply]:
     await _readable(request, principal, store, record_id)
     try:
         versions = await store.history(principal.tenant(), record_id)
     except RecordNotFound as error:
         _fail(error)
+    response.headers["Cache-Control"] = "no-store"
     return [
         VersionReply(
             version=v.version, title=v.title, body=v.body, actor=v.actor, created_at=v.created_at
@@ -338,13 +379,19 @@ async def record_history(
 
 @router.get("/records/{record_id}/links", openapi_extra=_READ, responses=_ERRORS)
 async def record_links(
-    record_id: UUID, request: Request, principal: CurrentPrincipal, store: StoreDependency
+    record_id: UUID,
+    request: Request,
+    response: Response,
+    principal: BrowserPrincipal,
+    store: StoreDependency,
 ) -> list[LinkReply]:
     await _readable(request, principal, store, record_id)
     try:
-        return [_link(link) for link in await store.links(principal.tenant(), record_id)]
+        links = await store.links(principal.tenant(), record_id)
     except RecordNotFound as error:
         _fail(error)
+    response.headers["Cache-Control"] = "no-store"
+    return [_link(link) for link in links]
 
 
 @router.put("/records/{record_id}/links/{rel}/{dst_id}", openapi_extra=_WRITE, responses=_ERRORS)
@@ -357,6 +404,7 @@ async def link_records(
     store: StoreDependency,
 ) -> LinkReply:
     await _changeable(request, principal, store, record_id)
+    await _readable(request, principal, store, dst_id)
     try:
         link = await store.link(principal.tenant(), record_id, rel, dst_id, _now(request))
     except (RecordNotFound, RecordForbidden, InvalidRecord) as error:
@@ -379,6 +427,7 @@ async def unlink_records(
     store: StoreDependency,
 ) -> Response:
     await _changeable(request, principal, store, record_id)
+    await _readable(request, principal, store, dst_id)
     try:
         await store.unlink(principal.tenant(), record_id, rel, dst_id)
     except (RecordNotFound, RecordForbidden, InvalidRecord) as error:
