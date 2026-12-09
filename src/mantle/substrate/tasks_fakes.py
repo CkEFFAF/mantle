@@ -6,6 +6,7 @@ from dataclasses import replace
 from datetime import datetime
 from uuid import UUID
 
+from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .events_fakes import InMemoryEventLog, _MemoryUnitOfWork
@@ -225,6 +226,17 @@ class InMemoryTaskStore:
         await self._events.append(ctx, task_event(ctx, running, "task.updated"))
         await self._events.append(ctx, run_event(ctx, run, "run.started"))
         return run
+
+    async def checkpoint(
+        self, ctx: TenantContext, run_id: UUID, checkpoint: JsonObject, progress: JsonObject | None
+    ) -> None:
+        run = await self.get_run(ctx, run_id)
+        if run is None or run.status not in ACTIVE_RUN:
+            raise RunNotFound
+        self._runs[run_id] = (ctx.user_id, replace(run, checkpoint=dict(checkpoint)))
+        task = self._mine(ctx, run.task_id)
+        if task is not None and progress is not None:
+            self._tasks[task.id] = (ctx.user_id, replace(task, progress=dict(progress)))
 
     async def runs(self, ctx: TenantContext, task_id: UUID) -> list[Run]:
         return sorted(

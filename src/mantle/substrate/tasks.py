@@ -106,6 +106,12 @@ _RUNNING = f"""
     WHERE id = $1
     RETURNING {_TASK}
 """
+_CHECKPOINT = """
+    UPDATE public.runs SET checkpoint = $2
+    WHERE id = $1 AND status IN ('running', 'waiting')
+    RETURNING task_id
+"""
+_PROGRESS = "UPDATE public.tasks SET progress = $2 WHERE id = $1"
 _RUNS = f"SELECT {_RUN} FROM public.runs WHERE task_id = $1 ORDER BY attempt"
 _GET_RUN = f"SELECT {_RUN} FROM public.runs WHERE id = $1"
 _STEER = """
@@ -319,6 +325,17 @@ class PostgresTaskStore:
             )
             await self._events.append(ctx, run_event(ctx, run, "run.started"), uow=unit)
             return run
+
+    @tenant_query
+    async def checkpoint(
+        self, ctx: TenantContext, run_id: UUID, checkpoint: JsonObject, progress: JsonObject | None
+    ) -> None:
+        async with self._database.tenant_transaction(ctx) as conn:
+            task_id = await conn.fetchval(_CHECKPOINT, run_id, checkpoint)
+            if task_id is None:
+                raise RunNotFound
+            if progress is not None:
+                await conn.execute(_PROGRESS, task_id, progress)
 
     @tenant_query
     async def runs(self, ctx: TenantContext, task_id: UUID) -> list[Run]:

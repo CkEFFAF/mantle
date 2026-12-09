@@ -1,0 +1,336 @@
+"""The M2 core tools: memory, records, references, task progress and asking the user."""
+
+import json
+from collections.abc import Mapping
+from typing import cast
+from uuid import UUID
+
+from pydantic import JsonValue
+
+from mantle.core.protocol import Clock, IdSource, JsonObject
+from mantle.substrate.memory_protocol import (
+    MEMORY_KINDS,
+    InvalidMemory,
+    MemoryDraft,
+    MemoryKind,
+    MemoryStore,
+    RecallQuery,
+)
+from mantle.substrate.records_protocol import (
+    InvalidRecord,
+    RecordConflict,
+    RecordDraft,
+    RecordForbidden,
+    RecordNotFound,
+    RecordQuery,
+    RecordStore,
+)
+from mantle.substrate.refs_protocol import RefStore
+from mantle.substrate.tasks_protocol import TaskChanges, TaskConflict, TaskStore
+
+from .tools import Tool, ToolContext, ToolError, ToolResult
+
+_UUID = {"type": "string", "minLength": 36, "maxLength": 36}
+_RECORD_TYPES = ["note", "todo", "bookmark", "decision", "item"]
+
+
+def _uuid(value: object) -> UUID:
+    try:
+        return UUID(str(value))
+    except ValueError:
+        raise ToolError("Expected an id") from None
+
+
+def _text(value: JsonValue) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def build_core_tools(
+    *,
+    memory: MemoryStore,
+    records: RecordStore,
+    refs: RefStore,
+    tasks: TaskStore,
+    clock: Clock,
+    ids: IdSource,
+) -> list[Tool]:
+    async def recall(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        scopes = (call.bot.scope_id, *call.bot.projects, f"user:{call.tenant.user_id}")
+        limit = int(cast(int, args.get("limit", 5)))
+        try:
+            found = await memory.recall(
+                call.tenant,
+                RecallQuery(scopes[:16], str(args["query"]), limit=limit),
+                clock.now(),
+            )
+        except InvalidMemory:
+            raise ToolError("The query is empty or too long") from None
+        lines = [
+            f"- [{entry.item.kind}] {entry.item.content} (id {entry.item.id})"
+            for entry in found
+            if call.readable(entry.item.scope_id)
+        ]
+        return ToolResult("\n".join(lines) or "Nothing relevant is remembered.")
+
+    async def remember(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        scope = str(args.get("project") or call.bot.scope_id)
+        if not call.writable(scope):
+            raise ToolError("The bot cannot write to that scope")
+        draft = MemoryDraft(
+            ids(),
+            scope,
+            cast(MemoryKind, args["kind"]),
+            str(args["content"]),
+            provenance={"bot_id": str(call.bot.id), "run_id": str(call.run.id)},
+            authority_bot_id=call.bot.id,
+        )
+        try:
+            item = await memory.remember(call.tenant, draft, clock.now())
+        except InvalidMemory:
+            raise ToolError("The memory is not valid") from None
+        return ToolResult(f"Remembered as {item.id}.")
+
+    async def query(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        types = (str(args["type"]),) if args.get("type") else ()
+        text = str(args["text"]) if args.get("text") else None
+        limit = int(cast(int, args.get("limit", 10)))
+        project = args.get("project")
+        if project is not None and not call.readable(str(project)):
+            raise ToolError("The bot cannot read that project")
+        targets = (
+            [(str(project), True)]
+            if project is not None
+            else [
+                (f"user:{call.tenant.user_id}", False),
+                (call.bot.scope_id, True),
+                *((p, True) for p in call.bot.projects),
+            ]
+        )
+        found = []
+        for scope, below in targets:
+            try:
+                found += await records.query(
+                    call.tenant,
+                    RecordQuery(scope, below, types, (), None, limit, text),
+                )
+            except (InvalidRecord, RecordNotFound):
+                continue
+        found.sort(key=lambda record: record.updated_at, reverse=True)
+        lines = [
+            f"- {r.id} [{r.type}] {r.title} (version {r.version}, scope {r.scope_id})"
+            for r in found[:limit]
+        ]
+        return ToolResult("\n".join(lines) or "No records match.")
+
+    async def get(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        record = await records.get(call.tenant, _uuid(args["id"]))
+        if record is None or not call.readable(record.scope_id):
+            raise ToolError("No such record")
+        return ToolResult(
+            _text(
+                {
+                    "id": str(record.id),
+                    "type": record.type,
+                    "title": record.title,
+                    "version": record.version,
+                    "scope_id": record.scope_id,
+                    "body": record.body,
+                }
+            ),
+            trust="untrusted" if record.trust == "untrusted" else "internal",
+        )
+
+    async def put(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        body = cast(JsonObject, args["body"])
+        try:
+            if args.get("id") is not None:
+                record_id = _uuid(args["id"])
+                current = await records.get(call.tenant, record_id)
+                if current is None or not call.writable(current.scope_id):
+                    raise ToolError("No such record")
+                version = int(cast(int, args.get("version", current.version)))
+                saved = await records.update(call.tenant, record_id, body, version, clock.now())
+            else:
+                scope = str(args.get("project") or call.bot.scope_id)
+                if not call.writable(scope):
+                    raise ToolError("The bot cannot write to that scope")
+                draft = RecordDraft(
+                    ids(),
+                    scope,
+                    str(args["type"]),
+                    body,
+                    provenance={"bot_id": str(call.bot.id), "run_id": str(call.run.id)},
+                )
+                saved = await records.create(call.tenant, draft, clock.now())
+        except InvalidRecord:
+            raise ToolError("The record body does not match its type") from None
+        except RecordConflict:
+            raise ToolError("The record changed; read it again before writing") from None
+        except (RecordNotFound, RecordForbidden):
+            raise ToolError("No such record") from None
+        return ToolResult(f"Saved {saved.id} (version {saved.version}).")
+
+    async def open_ref(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        ref = await refs.get(call.tenant, _uuid(args["id"]))
+        if ref is None or not call.readable(ref.scope_id):
+            raise ToolError("No such reference")
+        return ToolResult(
+            _text({"id": str(ref.id), "kind": ref.kind, "target": ref.target_id, **ref.snapshot})
+        )
+
+    async def update_task(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        current = await tasks.get(call.tenant, call.task.id)
+        if current is None:
+            raise ToolError("The task is gone")
+        progress = args.get("progress")
+        changes = TaskChanges(
+            title=str(args["title"]) if args.get("title") else None,
+            description=str(args["description"]) if args.get("description") else None,
+            progress=cast(JsonObject, progress) if isinstance(progress, dict) else None,
+        )
+        try:
+            await tasks.update(call.tenant, current.id, changes, current.version, clock.now())
+        except TaskConflict:
+            raise ToolError("The task changed; try again") from None
+        return ToolResult("Task updated.")
+
+    async def ask_user(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        question = str(args["question"]).strip()
+        options = args.get("options")
+        if isinstance(options, list) and options:
+            question += "\n" + "\n".join(f"- {option}" for option in options)
+        return ToolResult("Waiting for the user's answer.", question=question)
+
+    return [
+        Tool(
+            "memory.recall",
+            "Find what is remembered about a question in the bot's scopes and the user's.",
+            {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "minLength": 1, "maxLength": 2000},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 20},
+                },
+                "required": ["query"],
+                "additionalProperties": False,
+            },
+            "read",
+            recall,
+        ),
+        Tool(
+            "memory.remember",
+            "Remember a fact, preference, decision, procedure, result or todo.",
+            {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string", "enum": list(MEMORY_KINDS)},
+                    "content": {"type": "string", "minLength": 1, "maxLength": 4000},
+                    "project": {"type": "string", "maxLength": 1024},
+                },
+                "required": ["kind", "content"],
+                "additionalProperties": False,
+            },
+            "memory.write",
+            remember,
+        ),
+        Tool(
+            "records.query",
+            "List records by type or text in the bot's scope, its projects and the user root.",
+            {
+                "type": "object",
+                "properties": {
+                    "type": {"type": "string", "enum": _RECORD_TYPES},
+                    "text": {"type": "string", "maxLength": 500},
+                    "project": {"type": "string", "maxLength": 1024},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                },
+                "additionalProperties": False,
+            },
+            "read",
+            query,
+        ),
+        Tool(
+            "records.get",
+            "Read one record with its body.",
+            {
+                "type": "object",
+                "properties": {"id": _UUID},
+                "required": ["id"],
+                "additionalProperties": False,
+            },
+            "read",
+            get,
+        ),
+        Tool(
+            "records.put",
+            "Create a record, or update one by id with the version you read.",
+            {
+                "type": "object",
+                "properties": {
+                    "id": _UUID,
+                    "version": {"type": "integer", "minimum": 1},
+                    "type": {"type": "string", "enum": _RECORD_TYPES},
+                    "project": {"type": "string", "maxLength": 1024},
+                    "body": {"type": "object"},
+                },
+                "required": ["body"],
+                "additionalProperties": False,
+            },
+            "record.write",
+            put,
+        ),
+        Tool(
+            "refs.open",
+            "Open a pinned or shared reference by id.",
+            {
+                "type": "object",
+                "properties": {"id": _UUID},
+                "required": ["id"],
+                "additionalProperties": False,
+            },
+            "read",
+            open_ref,
+        ),
+        Tool(
+            "tasks.update",
+            "Update this task's title, description or progress (percent, stage, next step).",
+            {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "minLength": 1, "maxLength": 200},
+                    "description": {"type": "string", "maxLength": 20000},
+                    "progress": {
+                        "type": "object",
+                        "properties": {
+                            "percent": {"type": "integer", "minimum": 0, "maximum": 100},
+                            "stage": {"type": "string", "maxLength": 200},
+                            "next": {"type": "string", "maxLength": 500},
+                        },
+                        "additionalProperties": False,
+                    },
+                },
+                "additionalProperties": False,
+            },
+            "task.write",
+            update_task,
+        ),
+        Tool(
+            "ask_user",
+            "Ask the user a question and wait for the answer before going on.",
+            {
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string", "minLength": 1, "maxLength": 2000},
+                    "options": {
+                        "type": "array",
+                        "items": {"type": "string", "maxLength": 200},
+                        "maxItems": 8,
+                    },
+                },
+                "required": ["question"],
+                "additionalProperties": False,
+            },
+            "ask",
+            ask_user,
+        ),
+    ]

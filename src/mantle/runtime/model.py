@@ -1,0 +1,77 @@
+"""What the runtime needs from a model gateway, without importing the models package.
+
+The gateway's composition root adapts ``mantle.models.gateway.ModelRouter`` to this.
+"""
+
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from typing import Literal, Protocol
+from uuid import UUID
+
+from pydantic import JsonValue
+
+from mantle.core.tenancy import TenantContext
+
+type Role = Literal["system", "user", "assistant", "tool"]
+
+
+@dataclass(frozen=True, slots=True)
+class CallRef:
+    id: str
+    name: str
+    arguments: str
+
+
+@dataclass(frozen=True, slots=True)
+class Message:
+    role: Role
+    content: str
+    tool_calls: tuple[CallRef, ...] = ()
+    tool_call_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ToolDef:
+    name: str
+    description: str
+    parameters: dict[str, JsonValue]
+
+
+@dataclass(frozen=True, slots=True)
+class ModelCall:
+    profile: str
+    messages: tuple[Message, ...]
+    tools: tuple[ToolDef, ...] = ()
+    bot_profiles: dict[str, JsonValue] = field(default_factory=dict)
+    bot_id: UUID | None = None
+    scope_id: str | None = None
+    task_id: UUID | None = None
+    run_id: UUID | None = None
+    max_output_tokens: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ModelReply:
+    content: str
+    tool_calls: tuple[CallRef, ...]
+    model: str
+    reasoning: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ModelPiece:
+    kind: Literal["token", "reasoning", "done"]
+    text: str = ""
+    reply: ModelReply | None = None
+
+
+class ModelUnavailable(RuntimeError):
+    """No binding could answer."""
+
+
+class UsageLimitHit(RuntimeError):
+    """A usage limit stops the call until it resets or the user raises it."""
+
+
+class ModelCaller(Protocol):
+    def stream(self, ctx: TenantContext, call: ModelCall) -> AsyncIterator[ModelPiece]: ...
