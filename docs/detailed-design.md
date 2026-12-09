@@ -1,0 +1,798 @@
+# Mantle 完整设计（M2–M7）
+
+状态：已批准 · 版本：2026-12-09 · 适用：M1 合并后（`main` 迁移头 `0017`）的全部后续开发
+
+本文件一次性给出剩余全部功能的设计：数据模型（含确定的迁移编号）、完整 API、实时协议、事件与作业目录、核心流程、安全模型、包结构、前端、设备端与实施顺序。
+
+**优先级。** 本文件与模块规格（`docs/specs/modules/`）冲突时以本文件为准；与[系统设计](system-design.md)冲突时，本文件只在 §1.3 列出的条目上覆盖系统设计，其余以系统设计为准。模块规格继续提供单模块的细节（算法参数、测试清单）。路线图 §6 的迁移编号表由本文件 §4.1 取代。
+
+---
+
+## 1. 基线与总原则
+
+### 1.1 M1 已实现（不再重复设计）
+
+| 领域 | 已有 |
+| --- | --- |
+| 数据库 | 四个角色；`public`/`auth`/`admin` 三模式；`scopes`；`events`（按月分区、事件注册表）；`idempotency_keys`；`admin.jobs` 与定时器；事件分区维护 |
+| 身份 | 注册（滑块、邀请码、首位管理员）、邮箱验证、口令登录与锁定、Cookie 会话、稳定 CSRF、TOTP、恢复码、通行密钥、step-up、个人访问令牌与授权、口令找回、邮箱变更、管理员（注册策略、邀请码、用户管理、健康） |
+| 设备 | 设备 CA、登记令牌、登记、mTLS 与签名挑战两种连接、协议 v4 编解码、心跳与在线状态、库存与能力广告、证书续期、撤销、邀请与访客授权 |
+| 平台 | 请求上下文、JSON 日志脱敏、Prometheus、可信代理、就绪检查、幂等中间件、作业 worker |
+| 客户端 | Web（React + TypeScript + Vite）：注册、登录、账户安全、设备、共享、管理员；设备客户端 `mantle-device` |
+
+### 1.2 不变的原则
+
+1. 租户数据一律放 `public`，带 `owner_kind`/`owner_id`、强制 RLS、属主不可变触发器、包含 `owner_id` 的复合外键（AGENTS.md §4）。
+2. 应用只以 `mantle_app` 连接；跨租户访问返回 `404`。
+3. 业务写入与事件在同一事务中追加；事件类型集中注册。
+4. 不引入 Redis、消息代理、ORM、独立搜索服务；PostgreSQL 承担队列、通知、全文与向量检索。
+5. 服务器进程永不执行用户代码或设备任务。
+6. 外部内容（网页、邮件、文件、工具与供应商返回、他人消息、导入数据）一律 `untrusted`。
+7. 时间来自注入的 `Clock`，标识来自注入的 `IdSource`（UUIDv7）。
+
+### 1.3 本文件对系统设计的修订
+
+| # | 修订 | 原因 |
+| --- | --- | --- |
+| D-1 | 新的跨租户查找函数由 `mantle_maintenance`（`BYPASSRLS`、`NOLOGIN`）持有，**不再**为 `mantle_owner` 新增 `session_user = 'mantle_app'` 策略。已有的 10 条此类策略保持并继续由目录测试固定清单。 | M1 评审 R3：宽泛策略会被之后每个属主为 `mantle_owner` 的函数继承 |
+| D-2 | 事件分发改用“事务号水位”游标，删除实例级咨询锁（§4.3）。 | M1 评审 R4 |
+| D-3 | 信任级别沿用已有枚举 `trust_level`（`trusted`、`internal`、`untrusted`），不新增 m13 规格中的四级；来源细节放在 `provenance jsonb`。 | 已有列与数据，避免枚举迁移 |
+| D-4 | `instance_key` 不单独引入：信封加密的包装密钥（KEK）使用已有的 `data_key`（按 `kid` 选版本）。 | 已有密钥轮换机制 |
+| D-5 | 包名以代码为准：会话为 `mantle.convo`，导入为 `mantle.importer`。 | 规格中的 `mantle.conversations`、`mantle.imports` 为笔误 |
+| D-6 | 列表分页统一 `?cursor=&limit=`（最大 200），响应 `next_cursor`。 | M1 已按此实现（设备列表） |
+
+---
+
+## 2. 总体架构
+
+### 2.1 进程与连接
+
+```mermaid
+flowchart LR
+  B[浏览器 Web 客户端] -- HTTPS /v1 + WS /v1/ws --> S
+  D[设备客户端 mantle-device] -- mTLS v4 :8443 --> S
+  S[mantle-server<br/>网关 · 在线模块 · 分发器 · WS 中枢 · 设备连接] -- asyncpg --> P[(PostgreSQL 16<br/>pgvector · pg_trgm · citext · 中文分词)]
+  W[mantle-worker<br/>作业 · 定时器 · 蒸馏 · 嵌入 · 导入 · 备份] -- asyncpg --> P
+  S -- HTTPS --> M[模型供应商]
+  W -- HTTPS --> M
+  S & W -- 文件 / S3 --> O[(对象存储)]
+  H[插件宿主 mantle-plugin-host<br/>M7] -- Unix socket RPC --> S
+  C[Collabora（可选，M4）] -- WOPI --> S
+```
+
+- `mantle-server` 与 `mantle-worker` 可以各运行多个实例；需要单实例的消费者（触发器引擎、持久分发消费者）用 PostgreSQL 咨询锁选主（键见 §6.4）。
+- 进程间通知全部用 `LISTEN/NOTIFY`：`mantle_events`（新事件）、`mantle_cache`（缓存失效）、`mantle_devices`（设备撤销与授权变更，M1 已有）、`mantle_runs`（运行控制：转向、中断、取消）。
+
+### 2.2 包结构（最终）
+
+| 包 | 职责 | 引入 |
+| --- | --- | --- |
+| `mantle.core` | 主体、租户上下文、错误、时钟、标识、配置、授权、设备 PKI | M0–M1 |
+| `mantle.substrate` | 全部 SQL：每个领域 `<d>_protocol.py` / `<d>.py` / `<d>_fakes.py` | M0 起 |
+| `mantle.auth` | 身份、会话、令牌、主体签发（含群组成员关系） | M1 |
+| `mantle.fabric` | 设备连接、登记、共享、放置（M5）、路径与中继（M6）、传输（M6） | M1 |
+| `mantle.models` | 模型网关、适配器、路由、用量、限额 | M2 |
+| `mantle.convo` | 会话、消息、线程、摘要、搜索 | M2 |
+| `mantle.runtime` | 机器人、任务、运行、监督器、路由器、工具循环、工具注册表、权限引擎（M5） | M2 |
+| `mantle.context` | 上下文编译器、蒸馏器、唤醒包、记忆生命周期 | M3 |
+| `mantle.trust` | 信任派生、污染跟踪、隔离读取器、注入语料 | M3 |
+| `mantle.importer` | 导入任务与配方 | M3 |
+| `mantle.files` | 资料库、blob、设备文件代理、查看器后端、文档与评论、WOPI | M4 |
+| `mantle.attention` | 通知、收件箱、渠道、摘要、动作日志、在场 | M2–M5 |
+| `mantle.automation` | 触发器、工作流、审批 | M5 |
+| `mantle.plugins` | 插件安装、宿主 RPC、面板资源 | M7 |
+| `mantle.ops` | worker、定时器、备份、恢复、导出、升级 | M1 起 |
+| `mantle.gateway` | 组合根：路由、依赖装配、WS 中枢、设备连接服务、静态文件 | M0 起 |
+
+import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py` 加入“Feature packages only use the substrate protocol”的 `ignore_imports`。领域包之间不互相导入：需要协作时经由 `gateway` 装配的协议对象（例如 `runtime` 需要 `models.ModelGateway`，由网关注入一个实现了 `runtime` 侧协议的适配对象）。跨领域共享的值类型放在 `mantle.core`（例如 `ActionClass`、`TrustLevel`、`RefId`）。
+
+### 2.3 功能开关
+
+`MANTLE_FEATURES` 取值 `m1`…`m7`。每个里程碑的路由、WS 频道、worker 作业种类只在对应开关打开时装配；退出门槛通过后，下一个里程碑开始时把默认值加上该开关。测试与 Compose 开发栈默认打开到当前开发中的里程碑。
+
+---
+
+## 3. 横切约定（新增部分）
+
+### 3.1 数据库函数的三种形态
+
+| 形态 | 何时用 | 属主 | 要求 |
+| --- | --- | --- | --- |
+| 普通租户查询 | 主体自己能看到的行 | — | 经 `tenant_transaction`，RLS 生效，仓储方法 `@tenant_query` |
+| 查找/变更函数（`public.mantle_*`） | 需要跨越 RLS 的受控操作：成员关系、按用户名找人、实例账户可见性、受控的状态转换 | `mantle_maintenance` | `SECURITY DEFINER`、`SET search_path = pg_catalog, pg_temp`、`STRICT`；函数体第一步把调用者绑定到 `current_setting('mantle.user_id')` 并检查角色；`REVOKE ALL FROM PUBLIC`，只 `GRANT EXECUTE TO mantle_app`；授权在改属主之前完成；降级时在 `maintenance()` 中删除 |
+| 系统函数（`admin.*`） | 实例级、非租户：作业、游标、设置、模型目录、角色模板 | `mantle_owner`（读写 `admin` 表）或 `mantle_maintenance`（需要读租户表时） | 同上；列入 `APP_ADMIN_FUNCTIONS` 白名单 |
+
+目录测试新增一项：`public` 中所有 `SECURITY DEFINER` 函数必须固定 `search_path`、属主为 `mantle_owner` 或 `mantle_maintenance`，且列在 `tests/integration/test_tenant_isolation.py` 的 `PUBLIC_DEFINER_FUNCTIONS` 清单中。
+
+### 3.2 标识、版本与软删除
+
+- 主键 UUIDv7；作用域 id 为路径（`user:<id>/project:<slug>`）。
+- 可编辑实体带 `version int`，更新使用 `WHERE version = $n`，冲突返回 `409 version_conflict`，响应含当前版本。
+- 软删除只用于用户可恢复的对象（资料库条目、会话归档）：`deleted_at`/`archived_at`；其余删除为硬删除并写事件。
+- 所有 `jsonb` 列在应用层有 Pydantic 模型并限制大小（默认 64 KiB，消息内容 256 KiB）。
+
+### 3.3 信任与来源（D-3）
+
+- `trust_level`：`trusted`（系统、用户本人输入、用户批准的记忆）、`internal`（用户自己机器人在只读可信输入时的输出）、`untrusted`（其余）。
+- `provenance jsonb`：`{"kind": "user|bot|tool|provider|web|email|file|import|peer|device|agent", "ref": "<RefId>", "bot_id"?, "tool"?}`。
+- 派生：输出的信任级别为全部输入中最低者（`mantle.trust.derive`）。用户批准后的内容提升为 `trusted`。
+
+### 3.4 共享值类型（`mantle.core`）
+
+`ActionClass`（§9.1）、`TrustLevel`、`RefId`（`<kind>:<id>[#<fragment>]`）、`Money`（`Decimal` + 币种）、`TokenCounts`、`ScopePath`（解析与校验，复用 `grants._SEGMENT`）。
+
+### 3.5 缓存
+
+进程内 LRU，键前缀与失效：
+
+| 前缀 | 内容 | 失效 |
+| --- | --- | --- |
+| `membership:<user>` | 群组成员关系（30 s TTL） | 成员关系变更 `NOTIFY mantle_cache` |
+| `scope:<id>` | 作用域树片段 | 作用域写入 |
+| `bot:<id>` | 机器人定义、权限规则 | 机器人更新 |
+| `models` | 模型目录与路由档案 | 目录刷新、路由设置 |
+| `prefix:<bot>:<scope>` | 编译器稳定前缀 | 机器人、置顶、档案变化 |
+| `template:<id>@<v>` | 角色模板 | 不失效（版本化） |
+
+---
+
+## 4. 数据模型
+
+### 4.1 迁移编号（确定）
+
+`0001`–`0017` 已合并且冻结。以下编号是确定分配；若某项实际合并顺序改变，合并时在本表写回，但不复用已分配的编号。
+
+| 编号 | 内容 | 工作项 |
+| --- | --- | --- |
+| 0018 | `groups`、`group_members`、成员关系函数 | M2-01 |
+| 0019 | `admin.record_schemas`、`records`、`record_versions`、`record_links` | M2-03 |
+| 0020 | `memory_items`、`memory_embeddings` | M2-04 |
+| 0021 | `refs`、`pins` | M2-05 |
+| 0022 | 事件事务号水位：`events.xid`、新游标函数，删除咨询锁 | M2-06 |
+| 0023 | `user_data_keys`、`provider_accounts`、`admin.models`、`model_enablement` | M2-08 |
+| 0024 | `usage_records`（按月分区）、`usage_hourly`、`quota_windows`、`usage_limits` | M2-10 |
+| 0025 | `admin.role_templates`、`bots` | M2-13 |
+| 0026 | `tasks`、`runs`、`steering_messages` | M2-14 |
+| 0027 | `conversations`、`threads`、`messages`、`summaries` | M2-16 |
+| 0028 | 中文全文：文本搜索配置、`messages`/`records`/`memory_items` 的 `tsv` 生成列与 GIN 索引 | M2-07 |
+| 0029 | `notifications`、`notification_settings` | M2-17（应用内）、M4-10、M5-08 |
+| 0030 | `memory_candidates`、`memory_lineage`、`eval_cases`、`eval_runs` | M3-03、M3-05、M3-07 |
+| 0031 | `import_jobs` | M3-09 |
+| 0032 | `blobs`、`library_items`、`file_versions`、`upload_sessions` | M4-03 |
+| 0033 | `documents`、`document_updates` | M4-06 |
+| 0034 | `comments` | M4-07 |
+| 0035 | `layouts` | M4-01 |
+| 0036 | `action_log` | M4-11 |
+| 0037 | `templates` | M4-12 |
+| 0038 | `approvals` | M5-01 |
+| 0039 | `triggers`、`trigger_fires` | M5-03 |
+| 0040 | `workflows`、`workflow_runs`、`workflow_steps` | M5-04 |
+| 0041 | `notification_channels` | M5-08 |
+| 0042 | `device_links` | M6-03 |
+| 0043 | `agent_installs`、`agent_sessions` | M6-01 |
+| 0044 | `transfers`、`transfer_chunks` | M6-05 |
+| 0045 | `sync_epochs`、`device_outbox_receipts` | M6-04 |
+| 0046 | `plugin_installs`、`plugin_storage` | M7-01 |
+| 0047 | `admin.backup_destinations`、`admin.backup_runs`、`export_jobs` | M7-05 |
+| 0048 | `user_data_keys` 的口令包装模式与加密列标记 | M7-07 |
+
+### 4.2 表定义
+
+约定：未写出的列 `owner_kind`、`owner_id` 对所有 `public` 租户表都存在；“读/写”列说明应用的访问路径（RLS = 普通租户查询；函数 = §3.1 查找/变更函数）。索引一律以 `owner_id` 开头，例外单独注明。
+
+#### M2 底座
+
+| 表 | 关键列 | 读/写 |
+| --- | --- | --- |
+| `groups` | `id`（= `owner_id`）、`name`（1–80）、`created_by`、`created_at`、`updated_at` | RLS 读；函数写 |
+| `group_members` | `group_id`（= `owner_id`）、`user_id` → `auth.users`、`role` ∈ `owner|editor|viewer`、`added_by`；主键 `(owner_id, user_id)`；索引 `(user_id)`（成员关系查找，例外） | RLS 读；函数写 |
+| `admin.record_schemas` | `type`、`version`、`json_schema`、`summary_template`、`plugin`、`scope_kinds text[]`；主键 `(type, version)` | `admin.record_schema(type, version)`、`admin.list_record_schemas()` |
+| `records` | `id`、`scope_id`（复合外键 → `scopes`）、`type`、`schema_version`、`body jsonb`、`title`（由摘要模板生成）、`trust`、`provenance`、`version`、`created_by jsonb`、`updated_by jsonb`、时间戳；索引 `(owner_id, scope_id, type, updated_at DESC)` | RLS |
+| `record_versions` | `record_id`、`version`、`body`、`actor jsonb`、`created_at`；主键 `(owner_id, record_id, version)` | RLS（只追加） |
+| `record_links` | `src_id`、`rel`（`[a-z_]{1,32}`）、`dst_id`、`created_at`；主键 `(owner_id, src_id, rel, dst_id)`；两端同属主 | RLS |
+| `memory_items` | `id`、`scope_id`、`kind` ∈ `fact|preference|decision|procedure|result|todo|profile`、`content`（≤ 4,000 字符）、`summary`（≤ 200）、`importance real`、`confidence real`、`trust`、`provenance`、`status` ∈ `active|superseded|archived|deleted`、`superseded_by`、`authority_bot_id`、`valid_until`、`last_used_at`、`use_count`、`feedback int`、`version`、时间戳 | RLS |
+| `memory_embeddings` | `memory_id`、`model`、`dim`、`embedding vector`；主键 `(owner_id, memory_id, model)`；每个启用模型一个 HNSW 部分索引（`WHERE model = '<名>'`，维度固定，由迁移按配置创建；新增模型由维护命令 `mantle-admin embeddings add-index` 创建） | RLS |
+| `refs` | `id`、`kind` ∈ `file|record|memory|task|message|url|selection|device|document`、`target jsonb`、`snapshot jsonb`（标题、摘要、哈希、时间）、`created_by`、`created_at` | RLS |
+| `pins` | `scope_id`、`ref_id`（复合外键）、`position`、`pinned_by`；主键 `(owner_id, scope_id, ref_id)` | RLS |
+| `events`（修改） | 新增 `xid xid8 NOT NULL DEFAULT pg_current_xact_id()`；索引 `(xid, id)`（分发用，例外） | 见 §4.3 |
+
+#### M2 模型与用量
+
+| 表 | 关键列 | 读/写 |
+| --- | --- | --- |
+| `user_data_keys` | `kid`、`wrapped_dek bytea`、`wrap_kid`（`data_key` 版本）、`mode` ∈ `server|passphrase`、`created_at`、`retired_at`；主键 `(owner_id, kid)` | RLS（只由模型网关与 M7 加密使用） |
+| `provider_accounts` | `id`、`adapter`、`label`、`base_url`、`credential_ciphertext`、`credential_nonce`、`dek_kid`、`masked_hint`、`allowed jsonb`（实例账户：允许的用户/群组；用户账户：允许的机器人与项目）、`status` ∈ `ok|invalid|unreachable`、`last_checked_at`、`version`；实例账户属主为全局 | RLS（用户账户）；`public.mantle_instance_accounts(p_user)` 函数读实例账户元数据（不含密文）；网关解密实例账户经 `public.mantle_instance_credential(p_account)`（只有模型网关调用，校验 `allowed`） |
+| `admin.models` | `adapter`、`model`、`info jsonb`（窗口、最大输出、模态、工具、结构化输出、推理、缓存）、`prices jsonb`（带生效日期数组）、`refreshed_at`；主键 `(adapter, model)` | `admin.list_models()`；worker 刷新经 `admin.upsert_models(...)` |
+| `model_enablement` | `account_id`（复合外键）、`model`、`enabled`；主键 `(owner_id, account_id, model)` | RLS |
+| `usage_records`（按月分区） | `id bigint identity`、`ts`、`account_id`、`adapter`、`model`、`bot_id`、`scope_id`、`task_id`、`run_id`、`input_tokens`、`cached_tokens`、`output_tokens`、`reasoning_tokens`、`cost numeric(14,6)`、`currency`、`rate_period` ∈ `standard|peak|off_peak`、`provider_cost`、`latency_ms`、`first_token_ms`、`outcome` ∈ `ok|error|rate_limited|cancelled`、`source` ∈ `gateway|agent`、`request_id`；主键 `(id, ts)` | RLS（追加由网关；分区维护复用 C-07 的函数） |
+| `usage_hourly` | `hour`、`account_id`、`model`、`bot_id`、`scope_id`、`requests`、各类 token、`cost`、`currency`；主键 `(owner_id, hour, account_id, model, bot_id, scope_id)`（空值用零 UUID / 空串） | RLS；worker 汇总经 `public.mantle_rollup_usage(p_hour)`（maintenance 持有） |
+| `quota_windows` | `account_id`、`kind` ∈ `rolling_5h|daily|weekly|monthly|balance|rpm|tpm`、`limit_value`、`used_value`、`unit` ∈ `usd|cny|tokens|requests|percent`、`resets_at`、`source` ∈ `provider|mantle|user`、`status` ∈ `ok|near|limited`、`observed_at`；主键 `(owner_id, account_id, kind)` | RLS |
+| `usage_limits` | `id`、`target jsonb`（`bot|project|account|model|workflow` 之一）、`period` ∈ `day|week|month|task`、`amount`、`unit`、`action` ∈ `warn|ask|pause|switch`、`switch_profile`、`enabled`、`version` | RLS |
+
+#### M2 机器人、任务与会话
+
+| 表 | 关键列 | 读/写 |
+| --- | --- | --- |
+| `admin.role_templates` | `id`、`version`、`name`、`instructions`、`sidebar jsonb`、`tools text[]`、`publishes text[]`、`default_permission_mode jsonb`、`default_capabilities text[]`、`model_profiles jsonb`；主键 `(id, version)` | `admin.role_template(id, version)`、`admin.list_role_templates()`；迁移种入 8 个首批模板（研究、编码、实验、写作、日程、资料、运维、通用） |
+| `bots` | `id`、`slug`（属主内唯一）、`name`、`avatar_color`、`role`（`<模板>@<版本>`）、`instructions`（用户补充）、`scope_id`（`…/agent:<slug>`，迁移内由函数同时创建作用域）、`projects text[]`、`publishes text[]`、`home_device`、`allowed_devices uuid[]`、`sidebar jsonb`、`permission_mode jsonb`、`notify jsonb`、`model_profiles jsonb`、`tools text[]`、`max_concurrent_runs`（1–10，默认 3）、`night_policy` ∈ `quiet|normal|urgent_only`、`runtime jsonb`（`{"kind":"native"}` 或外部代理，M6）、`status` ∈ `active|paused|degraded`、`version` | RLS |
+| `tasks` | `id`、`bot_id`（复合外键）、`scope_id`、`conversation_id`、`title`、`description`、`status` ∈ `queued|running|waiting|paused|done|failed|cancelled`、`waiting_on` ∈ `user|approval|device|quota|schedule|dependency`、`waiting_reason`、`progress jsonb`、`priority`、`parent_id`、`trigger_id`、`workflow_run_id`、`created_by jsonb`、`version`、时间戳；索引 `(owner_id, bot_id, status)` | RLS |
+| `runs` | `id`、`task_id`、`attempt`、`status`（任务状态 + `lost`）、`device_id`、`lease_epoch`、`lease_expires_at`、`checkpoint jsonb`、`model_bindings jsonb`、`tainted_by jsonb`、`wake jsonb`、`summary`、`error_code`、`started_at`、`ended_at`；索引 `(owner_id, status, lease_expires_at)` | RLS |
+| `steering_messages` | `run_id`、`message_id`、`kind` ∈ `steer|interrupt`、`created_at`、`delivered_at`；主键 `(owner_id, run_id, message_id)` | RLS |
+| `conversations` | `id`、`kind` ∈ `direct|project|group`、`scope_id`、`title`、`bot_ids uuid[]`、`members jsonb`（M4 群组会话）、`archived_at`、`last_message_at`、`version` | RLS |
+| `threads` | `id`、`conversation_id`、`root_message_id`、`task_id`、`title`、`created_at` | RLS |
+| `messages` | `id`（UUIDv7，排序键）、`conversation_id`、`thread_id`、`author_kind` ∈ `user|bot|system`、`author_id`、`role` ∈ `user|assistant|tool|system`、`content jsonb`（块数组，§5.6）、`task_id`、`run_id`、`reply_to`、`status` ∈ `streaming|complete|failed|redacted`、`trust`、`provenance`、`edited_at`、`created_at`；索引 `(owner_id, conversation_id, id DESC)` | RLS |
+| `summaries` | `id`、`conversation_id`、`thread_id`、`upto_message_id`、`content`、`model`、`kind` ∈ `idle|manual|rolling`、`created_at` | RLS |
+| `notifications` | `id`、`kind`、`priority` ∈ `low|normal|high|urgent`、`title`、`body`、`link`、`dedupe_key`、`count`、`source jsonb`、`read_at`、`snoozed_until`、`delivered jsonb`、`created_at`、`updated_at`；唯一 `(owner_id, dedupe_key)` 在未读时（部分索引） | RLS |
+| `notification_settings` | 主键 `owner_id`；`quiet_hours jsonb`、`channels jsonb`（各渠道开关与最低优先级）、`digest jsonb`、`version` | RLS |
+
+群组会话（M4）中他人的消息存放在会话属主（群组）之下：`kind = group` 的会话属主为群组，成员按群组角色读写，消息的 `author_id` 标明作者。
+
+#### M3 记忆质量与导入
+
+| 表 | 关键列 |
+| --- | --- |
+| `memory_candidates` | `id`、`scope_id`、`kind`、`content`、`evidence jsonb`（RefId 列表与片段）、`confidence`、`trust`、`provenance`、`decision` ∈ `pending|auto|approved|rejected|expired|merged`、`reason`、`similar_to uuid[]`、`import_job_id`、`decided_by`、`created_at`、`decided_at` |
+| `memory_lineage` | `memory_id`、`parent_kind` ∈ `candidate|memory|import|user`、`parent_id`、`op` ∈ `create|merge|update|supersede|retract`、`created_at` |
+| `eval_cases` | `id`、`suite`、`input jsonb`、`expected jsonb`、`created_from` ∈ `user|feedback|fixture` |
+| `eval_runs` | `id`、`suite`、`config jsonb`、`metrics jsonb`、`started_at`、`ended_at`（属主为用户；全局基准结果属主为全局） |
+| `import_jobs` | `id`、`recipe` ∈ `chatgpt|claude|octopus|mantle|markdown|jsonl`、`status` ∈ `uploaded|parsing|preview|importing|distilling|review|done|failed|cancelled`、`source_blob`（M4 前为临时上传路径与哈希）、`source_sha256`、`options jsonb`、`stats jsonb`、`error_code`、`version`、时间戳 |
+
+#### M4 工作区
+
+| 表 | 关键列 |
+| --- | --- |
+| `blobs` | 主键 `(owner_id, sha256)`；`size`、`media_type`、`storage_key`、`encrypted`、`kid`、`refcount`、`created_at` |
+| `upload_sessions` | `id`、`size`、`part_size`、`received jsonb`（已收块与哈希）、`expected_sha256`、`expires_at` |
+| `library_items` | `id`、`scope_id`、`parent_id`、`name`、`kind` ∈ `folder|file|link`、`current_version_id`、`tags text[]`、`trust`、`provenance`、`deleted_at`、`version`；唯一 `(owner_id, scope_id, parent_id, name)` 在未删除时 |
+| `file_versions` | `id`、`item_id`、`blob_sha256`（复合外键）、`author jsonb`、`message`、`created_at` |
+| `documents` | `id`、`library_item_id`、`format` ∈ `markdown|richtext`、`ydoc_state bytea`、`state_vector bytea`、`snapshot_version_id`、`updated_at` |
+| `document_updates` | `document_id`、`seq bigint`、`update bytea`、`author jsonb`、`created_at`；主键 `(owner_id, document_id, seq)` |
+| `comments` | `id`、`target jsonb`、`anchor jsonb`、`thread_root`、`author_kind`、`author_id`、`body`、`kind` ∈ `comment|suggestion`、`suggestion jsonb`、`status` ∈ `open|resolved|accepted|rejected|orphaned`、`trust`、`version`、时间戳 |
+| `layouts` | `id`、`name`、`tree jsonb`、`is_default`、`version` |
+| `action_log` | `id`、`actor jsonb`、`action`、`target jsonb`、`before jsonb`、`after jsonb`、`undo jsonb`、`undoable`、`undone_at`、`run_id`、`created_at` |
+| `templates` | `id`、`kind` ∈ `bot|workflow|record_schema|layout|prompt`、`name`、`version`、`body jsonb`、`source` ∈ `builtin|user|plugin`（内置模板属主为全局） |
+
+#### M5 自动化
+
+| 表 | 关键列 |
+| --- | --- |
+| `approvals` | `id`、`bot_id`、`run_id`、`task_id`、`action jsonb`（`ActionRequest` 快照）、`summary`、`estimate jsonb`、`tainted_by jsonb`、`status` ∈ `pending|approved|denied|expired|cancelled`、`decided_via` ∈ `ui|reply|rule|channel`、`decided_at`、`expires_at`、`remember jsonb` |
+| `triggers` | `id`、`bot_id`、`name`、`kind` ∈ `schedule|event|absence|webhook|manual`、`spec jsonb`、`task_template jsonb`、`enabled`、`next_fire_at`、`last_fired_at`、`last_result`、`fire_count`、`failure_streak`、`webhook_secret_hash`、`version`；索引 `(next_fire_at) WHERE enabled`（定时扫描，例外，经函数） |
+| `trigger_fires` | `trigger_id`、`dedupe_key`（唯一）、`fired_at`、`task_id`、`outcome` |
+| `workflows` | `id`、`name`、`version`、`graph jsonb`、`source` ∈ `user|template|import`、`enabled` |
+| `workflow_runs` | `id`、`workflow_id`、`workflow_version`、`status` ∈ `running|waiting|done|failed|cancelled`、`inputs jsonb`、`variables jsonb`、`active_nodes text[]`、`stop jsonb`、`started_at`、`ended_at` |
+| `workflow_steps` | `workflow_run_id`、`node_id`、`attempt`、`status`、`input jsonb`、`output jsonb`、`wake_at`、`started_at`、`ended_at`；主键 `(owner_id, workflow_run_id, node_id, attempt)` |
+| `notification_channels` | `id`、`kind` ∈ `email|webpush|telegram|qq|webhook`、`config jsonb`、`credential_ciphertext`、`credential_nonce`、`dek_kid`、`verified_at`、`enabled` |
+
+#### M6 设备网络
+
+| 表 | 关键列 |
+| --- | --- |
+| `device_links` | `id`、`from_device`、`to_device`、`kind` ∈ `lan|ssh|relay`、`target jsonb`（不含凭证）、`status`、`rtt_ms`、`bandwidth_mbps`、`last_probe_at` |
+| `agent_installs` | `id`、`device_id`、`adapter`、`version`、`tier` ∈ `acp|cli|terminal`、`auth_status`、`detected_at` |
+| `agent_sessions` | `id`、`run_id`、`install_id`、`workspace jsonb`、`external_session_id`、`status`、`usage jsonb` |
+| `transfers` | `id`、`source jsonb`、`dest jsonb`、`size`、`chunk_size`、`manifest_sha256`、`status`、`route` ∈ `direct_lan|via_server|via_relay`、`bytes_done`、`on_conflict`、`run_id`、`error_code`、时间戳 |
+| `transfer_chunks` | `transfer_id`、`index`、`sha256`、`verified_at`；主键 `(owner_id, transfer_id, index)` |
+| `sync_epochs` | `resource`、`epoch`、`holder_device`、`updated_at`；主键 `(owner_id, resource)` |
+| `device_outbox_receipts` | `device_id`、`seq`、`received_at`、`result` ∈ `applied|duplicate|fenced|rejected`；主键 `(owner_id, device_id, seq)` |
+
+#### M7 平台
+
+| 表 | 关键列 |
+| --- | --- |
+| `plugin_installs` | `id`、`plugin_id`、`version`、`manifest jsonb`、`granted jsonb`、`enabled`、`config_ciphertext`、`dek_kid`、`installed_at`（实例级安装属主为全局） |
+| `plugin_storage` | `install_id`、`key`、`value jsonb`；主键 `(owner_id, install_id, key)`；每个安装 ≤ 10 MB（触发器统计） |
+| `admin.backup_destinations` | `id`、`kind` ∈ `local|s3|sftp`、`config jsonb`、`credential_ciphertext`、`retention jsonb` |
+| `admin.backup_runs` | `id`、`destination_id`、`started_at`、`ended_at`、`status`、`size`、`manifest_sha256`、`schema_head`、`verified_at`、`error_code` |
+| `export_jobs` | `id`、`status`、`blob_sha256`、`download_token_hash`、`expires_at`、`created_at` |
+
+### 4.3 事件分发水位（D-2，迁移 0022）
+
+- 每个事件行记录写入事务号 `xid`（`xid8`，默认 `pg_current_xact_id()`）。
+- 新函数 `admin.events_after_xid(p_xid xid8, p_id bigint, p_limit int)`（maintenance 持有）：返回 `(xid, id) > (p_xid, p_id)` 且 `xid < pg_snapshot_xmin(pg_current_snapshot())` 的行，按 `(xid, id)` 排序。所有 `xid` 小于当前快照 xmin 的事务都已结束，不会再有新行落入已读区间，因此游标不会跳过延迟提交的事件。
+- `admin.event_cursors` 增加 `last_xid xid8`；`admin.advance_cursor` 增加 `(consumer, xid, id)` 重载，旧重载保留到 M3。
+- 删除 `events_order_append` 触发器与 `mantle_lock_event_append()`。
+- 代价：长事务会推迟其后所有事件的分发（不再阻塞写入）。在指标中暴露 `mantle_events_dispatch_lag_seconds`；超过 30 秒告警。
+
+---
+
+## 5. HTTP API
+
+约定沿用系统设计 §6.1。下表“认证”列：`S` = 浏览器会话（CSRF），`S↑` = 需 step-up，`T:<op>` = 也接受带该授权操作的个人访问令牌，`A` = 管理员。所有写端点接受 `Idempotency-Key`；标 `I` 的端点由幂等表保证重放一致。新增的授权操作（`GrantOperation`）：`groups.read`、`groups.write`、`bots.read`、`bots.write`、`conversations.read`、`providers.write`、`approvals.decide`、`notifications.read`。
+
+### 5.1 底座（M2-01–M2-06）
+
+| 方法与路径 | 认证 | 说明 |
+| --- | --- | --- |
+| `GET /v1/groups` | S, T:groups.read | 我所在的群组与角色 |
+| `POST /v1/groups` | S, I | `{name}` → 群组（创建者为 owner，同时创建作用域 `group:<id>`） |
+| `GET /v1/groups/{id}` | S, T:groups.read | 不是成员 → 404 |
+| `PATCH /v1/groups/{id}` | S | `{name}`，仅 owner |
+| `GET /v1/groups/{id}/members` | S, T:groups.read | 成员列表（用户名、角色） |
+| `PUT /v1/groups/{id}/members/{username}` | S↑ | `{role}`，仅 owner；最后一个 owner 不能降级（409 `state_conflict`） |
+| `DELETE /v1/groups/{id}/members/{user_id}` | S | owner 移除他人，或本人退出；最后一个 owner 不能退出 |
+| `GET /v1/scopes?parent=` | S, T:scopes.read | 子作用域 |
+| `POST /v1/scopes` | S, T:scopes.write | `{parent, kind: project|task|domain, slug, title}` |
+| `GET/PATCH /v1/scopes/{id}` | S, T:scopes.* | 标题、状态（`active|archived`）、`settings` |
+| `POST /v1/records/query` | S, T:records.read | `{scope, types, where, order, cursor, limit}`；`where` 为受限过滤（字段路径、`= != < <= > >= in contains`），编译成参数化 `jsonb` 路径表达式 |
+| `POST /v1/records` | S, T:records.write:<type>, I | 按模式校验 `body` |
+| `GET/PATCH/DELETE /v1/records/{id}` | 同上 | `PATCH` 带 `version` |
+| `GET /v1/records/{id}/history` | S, T:records.read | 版本列表 |
+| `PUT/DELETE /v1/records/{id}/links/{rel}/{dst}` | S, T:records.write | |
+| `GET /v1/record-schemas` | S | 已注册模式 |
+| `POST /v1/memory` | S, T:memory.write, I | 用户手写记忆（`trusted`） |
+| `POST /v1/memory/recall` | S, T:memory.recall | `{scopes, query, kinds, limit≤50}` → 带得分与解释 |
+| `GET /v1/memory?scope=&kind=&status=` | S, T:memory.recall | 列表 |
+| `GET/PATCH /v1/memory/{id}` | S, T:memory.* | 详情含证据与谱系（M3） |
+| `POST /v1/memory/{id}/retract` | S | 软删除（保留墓碑 30 天） |
+| `POST /v1/memory/{id}/feedback` | S | `{signal: useful|wrong|stale}` |
+| `POST /v1/refs` / `GET /v1/refs/{id}` / `POST /v1/refs/resolve` | S | 创建、读取、批量解析（`Resolved|Gone|Forbidden`） |
+| `GET /v1/refs/backlinks?kind=&target=` | S | 反向链接 |
+| `PUT/DELETE /v1/scopes/{id}/pins/{ref_id}` | S | 置顶 |
+| `GET /v1/events?scope=&types=&cursor=&limit=` | S, T:events.read | 事件查询 |
+| `GET /v1/search?q=&kinds=&limit=` | S | 全局搜索（M2 先覆盖消息、记录、记忆；M4 扩展） |
+
+### 5.2 模型与用量（M2-08–M2-12）
+
+| 方法与路径 | 认证 | 说明 |
+| --- | --- | --- |
+| `GET /v1/providers` | S | 自有账户与可用的实例账户（掩码） |
+| `POST /v1/providers` | S↑, I | `{adapter, label, base_url?, credential}` → 保存后立即测试 |
+| `PATCH /v1/providers/{id}` | S↑ | 标签、地址、`allowed`、替换凭证 |
+| `DELETE /v1/providers/{id}` | S↑ | |
+| `POST /v1/providers/{id}/test` | S | |
+| `GET /v1/models` | S | 目录 × 我可用的账户 × 启用状态 |
+| `PATCH /v1/models/{account_id}/{model}` | S | `{enabled}` |
+| `GET/PUT /v1/routing` | S | 档案 → 有序绑定与条件（用户级）；项目、机器人级在各自对象上 |
+| `GET /v1/usage?group_by=bot|project|model|provider&from=&to=` | S, T:usage.read | 来自 `usage_hourly` |
+| `GET /v1/usage/windows` / `POST /v1/usage/windows/refresh` | S | 配额窗口及来源与时效 |
+| `GET /v1/usage/cards` | S | OpenCode Go 与 DeepSeek 卡片数据（m27 §4.5） |
+| `GET/POST/PATCH/DELETE /v1/usage/limits[/{id}]` | S | 用户限额 |
+| `GET/POST/PATCH/DELETE /admin/v1/providers[/{id}]` | A↑ | 实例账户 |
+| `POST /admin/v1/models/refresh` | A | 入队目录刷新 |
+
+### 5.3 机器人、任务、会话（M2-13–M2-19）
+
+| 方法与路径 | 认证 | 说明 |
+| --- | --- | --- |
+| `GET /v1/role-templates` | S | |
+| `GET /v1/bots` / `POST /v1/bots` | S, T:bots.* / S, I | 创建：`{template, name, slug, projects, model_profiles?, instructions?}` |
+| `GET/PATCH /v1/bots/{id}` | S, T:bots.* | 放宽权限模式需 S↑ |
+| `POST /v1/bots/{id}/pause` / `resume` | S | |
+| `GET /v1/bots/{id}/sidebar` | S | 侧栏聚合（m21） |
+| `GET /v1/bots/{id}/permissions/preview?action=` | S | 判定解释（M5） |
+| `GET /v1/tasks?bot=&status=&scope=` / `POST /v1/tasks` | S, T:tasks.* | |
+| `GET/PATCH /v1/tasks/{id}` | S, T:tasks.* | |
+| `POST /v1/tasks/{id}/pause|resume|cancel` | S, T:tasks.write | |
+| `GET /v1/tasks/{id}/runs` / `GET /v1/runs/{id}` | S | |
+| `POST /v1/runs/{id}/interrupt` | S | |
+| `GET /v1/runs/{id}/context` | S | 最后一次编译的解释（M3） |
+| `GET /v1/conversations` / `POST /v1/conversations` | S, T:conversations.read / S | |
+| `GET/PATCH /v1/conversations/{id}` | S | 标题、机器人、归档 |
+| `GET /v1/conversations/{id}/messages?before=&limit=` | S, T:conversations.read | |
+| `POST /v1/conversations/{id}/messages` | S, T:messages.write, I | `{content, reply_to?, thread_id?, task_id?}` → 201 立即返回消息与路由决定 |
+| `PATCH /v1/messages/{id}` | S | 编辑自己的用户消息 |
+| `POST /v1/messages/{id}/choose` | S | 回答机器人的选项问题（`{option_id}`） |
+| `POST /v1/conversations/{id}/summaries` | S | 手动摘要 |
+| `GET /v1/notifications` / `POST /v1/notifications/read` / `PATCH /v1/notifications/{id}` | S, T:notifications.read | 已读、稍后提醒 |
+| `GET/PUT /v1/notification-settings` | S | |
+
+### 5.4 M3
+
+| 方法与路径 | 认证 | 说明 |
+| --- | --- | --- |
+| `GET /v1/memory/review?scope=&bot=&import=` | S | 候选（分组） |
+| `POST /v1/memory/review/{id}` | S | `{decision: approve|reject|merge, edited_content?, merge_into?, suppress?}` |
+| `POST /v1/memory/review/bulk` | S | 批量批准或拒绝（≤ 200） |
+| `POST /v1/context/preview` | S | 不调用模型的编译预览 |
+| `POST /v1/imports` | S↑ | 分块上传初始化（M4 前用 `multipart`，≤ 2 GB） |
+| `GET /v1/imports/{id}` / `POST /v1/imports/{id}/confirm|cancel` / `DELETE /v1/imports/{id}/data` | S | |
+| `POST /v1/evals/run` / `GET /v1/evals/runs` | S | 个人金标准与场景套件 |
+
+### 5.5 M4–M7
+
+| 区域 | 端点 |
+| --- | --- |
+| 资料库 | `GET/POST /v1/library`、`PATCH/DELETE /v1/library/{id}`、`POST /v1/library/{id}/restore`、`POST /v1/uploads`（init）、`PUT /v1/uploads/{id}/parts/{n}`、`POST /v1/uploads/{id}/complete`、`GET /v1/library/{id}/content`（Range）、`GET /v1/library/{id}/versions`、`POST /v1/library/{id}/versions/{v}/restore` |
+| 设备文件 | `GET /v1/devices/{id}/files?path=&cursor=`、`GET …/files/stat?path=`、`GET …/files/content?path=&offset=&length=`、`POST …/files/search`、`PUT …/files/content`（`base_hash`，权限判定 `files.write`） |
+| 文档 | `POST /v1/documents`、`GET /v1/documents/{id}`、WS 频道 `document:<id>`、`POST /v1/documents/{id}/snapshot` |
+| 评论 | `GET /v1/comments?target=`、`POST /v1/comments`、`PATCH /v1/comments/{id}`、`POST /v1/comments/{id}/resolve|accept|reject` |
+| WOPI | `GET /wopi/files/{id}`、`GET/POST /wopi/files/{id}/contents`、`POST /wopi/files/{id}`（锁）；令牌为短期、绑定文件与用户的 `access_token` 查询参数 |
+| 布局与模板 | `/v1/layouts[/{id}]`、`/v1/templates[/{id}]`、`POST /v1/templates/{id}/instantiate` |
+| 动作日志 | `GET /v1/actions?scope=&actor=`、`POST /v1/actions/{id}/undo` |
+| 交接 | `POST /v1/handoffs`（`{refs, summary, to_bot?|to_device?}`）→ 新任务或布局链接 |
+| 审批（M5） | `GET /v1/approvals?status=`、`POST /v1/approvals/{id}/approve|deny`（`{remember?}`，`remember` 需 S↑） |
+| 触发器（M5） | `/v1/triggers[/{id}]`、`POST /v1/triggers/{id}/fire`、`GET /v1/triggers/{id}/fires`、`POST /v1/hooks/{trigger_id}/{secret}`（无会话；秘密常量时间比较；每触发器 60/分钟） |
+| 工作流（M5） | `/v1/workflows[/{id}]`、`POST /v1/workflows/import`、`POST /v1/workflows/{id}/runs`、`GET /v1/workflow-runs/{id}`、`POST /v1/workflow-runs/{id}/cancel|signal` |
+| 通知渠道（M5） | `/v1/notification-channels[/{id}]`、`POST …/{id}/verify` |
+| 设备网络（M6） | `POST /v1/devices/{id}/links`（经此设备添加）、`GET /v1/devices/graph`、`GET /v1/devices/{id}/agents`、`/v1/transfers[/{id}]`、`POST /v1/transfers/{id}/pause|resume|cancel`、`GET /v1/devices/{id}/proxy/{port}/{path}`（代理源，见 m11） |
+| 插件（M7） | `GET /v1/plugins`（目录与已安装）、`POST /v1/plugins/install`（上传 `.mpk`，S↑）、`PATCH /v1/plugins/{id}`（启停、权限）、`DELETE /v1/plugins/{id}`、`/plugin-api/v1/*`（仅插件宿主经 Unix socket） |
+| 导出与账户（M7） | `POST /v1/me/export`（S↑）、`GET /v1/me/exports/{id}`、`GET /v1/me/exports/{id}/download?token=`、`POST /v1/me/delete`（S↑，7 天冷静期） |
+| 运维（M7，管理员） | `/admin/v1/backups/destinations[/{id}]`、`POST /admin/v1/backups/run`、`GET /admin/v1/backups/runs`、`POST /admin/v1/backups/runs/{id}/verify`、`GET /admin/v1/upgrade/plan` |
+| MCP 与 ACP（M7） | `POST /v1/mcp`（Streamable HTTP，个人访问令牌）；工具：`memory.recall`、`records.query|put`、`tasks.create|update`、`messages.post`、`refs.open`；ACP 服务端在 `GET /v1/acp`（WebSocket，令牌认证） |
+
+### 5.6 消息内容块
+
+`messages.content` 是块数组，每块 `{"type": …}`：`text{text}`、`ref{ref_id, display}`、`attachment{library_item_id|blob}`、`tool_call{id, tool, args}`、`tool_result{call_id, ok, summary, data?, truncated}`、`choice{question_id, prompt, options:[{id,label}], answered?}`、`approval{approval_id}`、`notice{level, text}`、`code{language, text}`。服务端校验块类型与大小；客户端未知块显示为“不支持的内容”。
+
+---
+
+## 6. 实时协议、事件与作业
+
+### 6.1 WebSocket（`GET /v1/ws`）
+
+- 认证：Cookie 会话（握手时校验 `Origin` 等于 `MANTLE_PUBLIC_URL`）或 `Sec-WebSocket-Protocol: mantle.v1, bearer.<令牌>`。
+- 帧（JSON）：客户端 `{"op":"subscribe","channels":[{"name":…, "cursor":…}]}`、`unsubscribe`、`ping`；服务端 `{"ch":…, "seq":…, "type":…, "data":…}`、`{"op":"error","code":…}`、`{"op":"resync","ch":…}`（游标太旧，客户端整体重新拉取）。
+- 授权：订阅时按频道对象做与 HTTP 相同的读权限检查；授权失效（撤销、退出群组）时服务端发送 `{"op":"revoked","ch":…}` 并取消订阅。
+- 背压：每连接出站队列 1,000 帧；进度类消息合并；队列满时对该频道发送 `resync`。
+- 每用户最多 20 条连接，每连接最多 200 个频道。
+
+| 频道 | 内容 | 里程碑 |
+| --- | --- | --- |
+| `devices` | 设备在线状态、库存变化 | M2（M1 的轮询改为推送） |
+| `conversation:<id>` | `message.created|delta|completed|updated`、`typing`、`presence` | M2 |
+| `tasks:<bot_id>` | `task.*`、`run.*` | M2 |
+| `notifications` | 新通知、计数 | M2 |
+| `usage` | `window.updated`、`limit.reached` | M2 |
+| `records:<scope>` | 记录变化 | M2 |
+| `memory.review` | 候选新增与处理 | M3 |
+| `document:<id>` | Yjs 同步与 awareness（二进制帧，Base64 包在 JSON 中） | M4 |
+| `approvals` | 新审批与决定 | M5 |
+| `triggers:<bot_id>` | 触发与结果 | M5 |
+| `transfers` | 进度 | M6 |
+
+`seq` 为频道内单调序号：会话频道用消息 id + 增量序号；其余频道用事件 `(xid, id)` 编码的不透明游标。
+
+### 6.2 事件目录（新增）
+
+所有类型在 `substrate/event_types.py` 注册并带负载模型。属主规则：个人对象写入属主用户流；群组对象写入群组流（调用者需在 `group_write_ids` 中），群组的创建与成员变更写入操作者个人流。
+
+| 领域 | 事件类型 |
+| --- | --- |
+| 群组 | `group.created`、`group.renamed`、`group.member_added`、`group.member_role_changed`、`group.member_removed` |
+| 作用域与记录 | `scope.created`、`scope.updated`、`record.created`、`record.updated`、`record.deleted`、`record.linked`、`record.unlinked` |
+| 记忆 | `memory.created`、`memory.updated`、`memory.retracted`、`memory.feedback`、`memory.distilled`、`memory.candidate_decided`、`memory.consolidated` |
+| 模型 | `provider.created`、`provider.updated`、`provider.deleted`、`provider.status_changed`、`usage.limit_reached`、`usage.window_near` |
+| 机器人与任务 | `bot.created`、`bot.updated`、`bot.paused`、`task.created`、`task.updated`、`task.status_changed`、`run.started`、`run.checkpoint`、`run.ended`、`run.lost`、`permission.decided` |
+| 会话 | `conversation.created`、`message.created`、`message.edited`、`message.redacted`、`summary.created` |
+| 导入 | `import.created`、`import.status_changed` |
+| 文件与文档 | `library.item_created|updated|deleted`、`document.snapshot`、`comment.created|resolved` |
+| 自动化 | `approval.requested|decided|expired`、`trigger.created|fired|disabled`、`workflow.run_started|step_changed|run_ended` |
+| 设备网络 | `device.link_added|link_changed`、`agent.detected`、`agent.session_started|ended`、`transfer.started|completed|failed`、`outbox.fenced` |
+| 平台 | `plugin.installed|updated|removed`、`backup.completed|failed|verified`、`export.ready`、`account.deletion_scheduled`、`upgrade.completed` |
+
+### 6.3 作业种类与定时器
+
+| 种类 | 车道 | 触发 | 里程碑 |
+| --- | --- | --- | --- |
+| `memory.embed` | interactive | 记忆写入 | M2 |
+| `usage.rollup` | background | 每小时 :05 | M2 |
+| `usage.poll_provider` | background | 有活动每 5 分钟，否则每小时 | M2 |
+| `models.refresh_catalog` | background | 每日、手动 | M2 |
+| `conversation.summarize` | background | 空闲 30 分钟、手动 | M2 |
+| `notification.deliver` | interactive | 通知（渠道投递，M5） | M2/M5 |
+| `distill.run` | background（可延后） | 运行结束、摘要后 | M3 |
+| `memory.consolidate` | background | 每用户每晚（用户时区 03:00） | M3 |
+| `memory.expire_candidates` | background | 每日 | M3 |
+| `import.parse` / `import.apply` / `import.distill` | background | 导入流程 | M3 |
+| `eval.run` | background | 手动、每晚（场景与蒸馏套件） | M3 |
+| `library.extract_text` / `library.preview` | background | 上传 | M4 |
+| `library.gc_blobs` / `library.purge_trash` | background | 每日 | M4 |
+| `document.compact` | background | 每 200 条更新或 5 分钟 | M4 |
+| `office.convert_pdf` | background | 无编辑器时的预览 | M4 |
+| `attention.digest` | background | 早间与离开后返回 | M5 |
+| `trigger.tick` | interactive | 计时器轮每 5 s（单实例选主） | M5 |
+| `workflow.wake` | interactive | 节点 `wake_at` | M5 |
+| `approval.expire` | background | 每分钟 | M5 |
+| `transfer.cleanup` | background | 每日 | M6 |
+| `backup.run` / `backup.verify` / `backup.prune` | background | 每日 03:00 / 每周 / 每日 | M7 |
+| `export.build` / `account.delete` | background | 手动 / 冷静期满 | M7 |
+
+### 6.4 单实例消费者与咨询锁键
+
+| 消费者 | 锁键 `(473241, n)` |
+| --- | --- |
+| 事件分发器的持久消费者（触发器引擎、插件订阅） | `n = 10` |
+| 触发器计时器 | `n = 11` |
+| 工作流唤醒 | `n = 12` |
+| 用量汇总 | `n = 13` |
+
+（`n = 1` 原为事件追加锁，0022 之后不再使用，不复用。）
+
+---
+
+## 7. 核心流程
+
+### 7.1 请求认证与主体（含群组，M2-01）
+
+1. 网关解析 Cookie 会话或 Bearer 令牌（M1 已有），得到不含群组的主体。
+2. `mantle.auth.memberships.attach(principal, store)`：读缓存 `membership:<user>`，未命中时调用 `public.mantle_memberships(user)`；`group_ids` = 全部群组，`group_write_ids` = 角色为 `owner`/`editor` 的群组。主体只能由 `mantle.auth` 重新签发。
+3. 个人访问令牌同样附加群组；令牌授权（`scope_pattern`）在其上再做限制。
+4. 成员关系变更后 `NOTIFY mantle_cache 'membership:<user>'`，并对该用户的 WebSocket 连接重新校验订阅。
+
+### 7.2 聊天：发送到流式回复（M2）
+
+```mermaid
+sequenceDiagram
+  participant C as Web
+  participant G as 网关
+  participant R as 路由器
+  participant S as 监督器
+  participant A as 运行时
+  participant M as 模型网关
+  C->>G: POST /conversations/{id}/messages（幂等键）
+  G->>G: 写 messages(complete) + message.created 事件（同一事务）
+  G-->>C: 201 消息（< 150 ms）
+  G->>R: route(message)（后台任务）
+  R-->>G: new_task | steer(run) | answer(question) | ask(candidates) | chat_only
+  alt new_task
+    G->>S: 创建 task(queued) → start
+    S->>A: execute(run)
+    A->>M: stream(请求)
+    M-->>A: token / tool_call / usage
+    A-->>C: WS message.delta（每 50 ms 或 32 token 合批）
+    A->>A: 工具调用 → 权限判定 → 执行 → 结果
+    A-->>C: WS message.completed、run.ended
+  else steer
+    G->>S: 写 steering_messages + NOTIFY mantle_runs
+    S->>A: 下一个安全点注入
+  end
+```
+
+- 运行在接收消息的服务器进程内以 asyncio 任务执行；租约（`runs.lease_expires_at`，30 s 租期、10 s 续期）保证进程崩溃后另一进程接管（`lost` → 重新排队）。M5 之前运行只在服务器端调用模型和底座工具，不触及设备。
+- 监督器在每个进程维护本地运行表；跨进程控制（转向、中断、取消）经 `NOTIFY mantle_runs '<run_id>:<op>'`，持有租约的进程执行。
+- `chat_only`：没有机器人被提及且会话不是机器人会话时（例如 M4 的群组闲聊），不启动运行。
+
+### 7.3 工具调用与权限判定
+
+```
+工具调用 → JSON Schema 校验参数
+         → ActionRequest{类别, 作用域, 设备, 金额, 污染来源, 是否不可逆}
+         → 权限引擎（§9.2）→ allow | ask | deny
+             ask  → approvals 行 + 通知 → 运行 waiting(on=approval)；决定后恢复
+             deny → 工具结果 {ok:false, reason}（模型可见）
+         → 执行（超时默认 60 s）→ 结果截断 8,000 token → tool_result 块 + 事件
+```
+
+M2 未接入权限引擎时，原生机器人的工具集合只包含 `read`、`record.write`、`memory.write` 类工具，其余工具不注册。
+
+### 7.4 上下文编译（M3）与蒸馏
+
+见 m02。实现要点：编译器只通过 `substrate` 契约读取，所有读取都在运行主体的租户事务中；稳定前缀哈希写入 `runs.checkpoint.prefix_hash`，供监控缓存命中率。蒸馏作业以运行主体（机器人属主）的租户上下文执行，写入候选与记忆在同一事务，并追加 `memory.distilled`。
+
+### 7.5 触发器到任务（M5）
+
+1. `trigger.tick`（选主）查询 `next_fire_at <= now` 的启用触发器（经 `public.mantle_due_triggers(p_now, p_limit)`，maintenance 持有，返回 `(owner_id, trigger_id)`）。
+2. 对每个触发器以其属主的租户上下文：插入 `trigger_fires(dedupe_key)`（冲突则跳过）→ 按模板创建任务 → 计算下一次 `next_fire_at` → 事件 `trigger.fired`，同一事务。
+3. 事件触发器由分发器的持久消费者驱动：读到事件 → 对订阅了该类型的触发器求 CEL 条件 → 同上。
+4. 连续 5 次失败 → 停用并通知。
+
+### 7.6 放置与设备作业（M5）
+
+1. 运行需要设备能力时，放置引擎（m08 §4.2）选出设备 → `runs.device_id`、`lease_epoch += 1`。
+2. 网关经设备连接发送 `invoke{op, args, run_id, lease_epoch}`；设备端执行（`compute.job` 在容器或子进程中，`shell.exec` 按本地策略）。
+3. 进度与结果走 `progress`/`result` 帧（M6 起经设备 outbox）；服务器校验 `lease_epoch` 等于当前纪元，否则围栏（`outbox.fenced`）。
+4. 设备离线超过租期 → `lost` → 按迁移类别重新放置；`device_bound` 的运行等待设备（`waiting(on=device)`）。
+
+### 7.7 审批（M5）
+
+审批卡片在收件箱、会话（`approval` 块）和外部渠道出现；三处任一决定即生效（`approvals` 行用 `WHERE status = 'pending'` 原子更新），其余入口随 `approval.decided` 事件刷新。自然语言回复经 `classify` 档案映射，置信度 < 0.9 时追问。
+
+### 7.8 外部代理委派（M6）
+
+见 m10。服务端组件：`runtime` 中的 `ExternalAgentBackend` 实现与原生工具循环相同的 `RunBackend` 协议，事件流经设备连接转发；权限请求转为 §7.3 的 `ActionRequest`（来源 `untrusted`，高风险一律询问）。
+
+### 7.9 导入（M3）
+
+上传 → `import.parse`（流式解析、统计、20 条预览）→ 用户确认 → `import.apply`（分批 500 条写会话与消息，每批一个事务，按 `(import_job_id, original_id)` 幂等）→ `import.distill`（逐会话，后台可延后）→ 候选进入审阅。撤销导入：按 `provenance.import_job_id` 删除全部派生对象（作业分批）。
+
+### 7.10 备份、恢复、升级（M7）
+
+见 m16、m15。备份作业以 `mantle_backup` 连接运行 `pg_dump -Fc`（worker 镜像包含 PostgreSQL 客户端），blob 增量上传，秘密目录以备份口令加密；恢复由 `mantle-admin restore` 在停机实例上执行；升级由 `mantle-admin upgrade` 编排维护模式、迁移、冒烟检查与回滚。
+
+---
+
+## 8. 模型网关要点（M2）
+
+完整规格见 m27。实现结构：
+
+| 组件 | 位置 | 说明 |
+| --- | --- | --- |
+| `ModelGateway` | `mantle.models.gateway` | `complete`、`stream`、`embed`；负责选择绑定、限额预扣、令牌桶、熔断、故障转移、用量记录 |
+| 适配器 | `mantle.models.adapters.{openai_compat,openai,deepseek,opencode_go,anthropic}` | `httpx2` 异步客户端，连接池按账户；流式 SSE 解析器共用 |
+| 凭证 | `mantle.models.credentials` | 信封加密：`user_data_keys` 的 DEK（AES-256-GCM，以 `data_key` 包装），AAD = `account_id`；解密结果只在调用期间存在于内存 |
+| 路由 | `mantle.models.routing` | 档案 → 绑定列表；级联（实例 → 用户 → 项目 → 机器人 → 任务）；条件求值 |
+| 熔断与令牌桶 | `mantle.models.health` | 进程内状态；多进程各自维护（不共享） |
+| 用量 | `mantle.models.usage` | 每次调用写 `usage_records`（批量、异步，失败重试，最多丢失进程崩溃前 1 秒内的记录并在指标中计数） |
+| 定价 | `mantle.models.pricing` | 价格与峰谷表为带生效日期的版本化数据（`src/mantle/models/data/prices/*.json`），按调用时间计价 |
+| 回放 | `mantle.models.replay`（已有骨架） | 规范化请求哈希 → 录制响应；CI 只用回放与 `sim/provider.py` |
+
+限额预扣：调用前按最大输出估算费用，在 `usage_limits` 对应窗口内以咨询锁（键为限额 id）检查并预扣；调用结束后以实际费用调整。
+
+---
+
+## 9. 安全模型（汇总）
+
+### 9.1 动作类别与默认值（“询问高风险”预设）
+
+| 类别 | 例子 | 默认 |
+| --- | --- | --- |
+| `read` | 检索记忆、读记录、读文件 | allow |
+| `record.write` | 写记录 | allow |
+| `memory.write` | 写记忆 | allow（自动记忆仍经蒸馏闸门） |
+| `files.write` | 写设备文件、资料库 | ask |
+| `device.exec` | `shell.exec` | ask |
+| `job.launch` | 提交设备作业 | allow（在限额内） |
+| `job.move` | 迁移运行到其他设备 | allow |
+| `trigger.create` | 创建触发器、工作流 | ask |
+| `agent.elevate` | 外部代理提权请求 | ask |
+| `external.send` | 发邮件、发消息到外部、Webhook | ask |
+| `spend` | 超出限额的费用 | ask |
+| `delete` | 删除任何对象 | ask |
+| `share.outside_project` | 把内容发到项目外的作用域 | ask |
+| `device.share` | 改设备授权 | deny（只能由用户在界面操作） |
+
+### 9.2 判定顺序
+
+1. 网关：认证、令牌授权（`scope_pattern × ops`）、限速。
+2. 数据库：RLS 决定对象是否可见（不可见即 404）。
+3. 权限引擎：规则（最具体者胜）→ 预设默认 → 叠加约束只收紧：污染（高风险强制 ask）→ 不可逆（至少 ask）→ 用量限额 → 夜间策略（`quiet` 时外发延后）。
+4. 设备本地策略（最终裁决）。
+5. 沙箱（插件、面板、代理工作区）。
+
+每次判定写 `permission.decided`（类别、结果、规则、是否污染），供“为什么问我”的解释界面使用。
+
+### 9.3 密钥与加密清单
+
+| 材料 | 存放 | 用途 |
+| --- | --- | --- |
+| `password_pepper`、`token_hmac_key` | 秘密目录 | M1 已有 |
+| `data_key`（含 `.vN`） | 秘密目录 | 包装每用户 DEK；登录前的 M1 加密数据 |
+| 每用户 DEK | `user_data_keys`（包装后） | 供应商凭证、通知渠道凭证、插件配置秘密；M7 起可选加密消息、记忆、记录、blob |
+| 设备 CA | 秘密目录 | M1 已有 |
+| Webhook 秘密 | 只存 HMAC | 触发器入口 |
+| 备份口令 | 不存服务器 | 加密备份中的秘密目录 |
+| 插件包签名公钥 | 安装时显示指纹并存入 `plugin_installs.manifest` | 校验插件包 |
+
+### 9.4 必须有测试证明被拒绝的路径（新增）
+
+- 群组 editor 不能修改成员与角色；非成员看不到群组、成员、群组作用域下的任何对象。
+- 实例供应商账户对不在 `allowed` 中的用户不可见、不可用；凭证不出现在任何响应、日志、事件、模型上下文。
+- 机器人不能读取知识边界外的项目作用域（编译器与工具两条路径）。
+- 污染会话中的高风险工具调用必须询问；审批卡显示污染来源。
+- WebSocket 订阅在授权撤销后立即失效。
+- 访客不能通过共享设备读取设备属主的文件，除非授权包含对应路径。
+- 插件不能访问未声明的记录种类、网络域名或其他用户数据；面板 iframe 不能读取主站 Cookie。
+
+---
+
+## 10. Web 客户端
+
+### 10.1 路由表（最终）
+
+| 路由 | 页面 | 里程碑 |
+| --- | --- | --- |
+| `/login`、`/signup`、`/verify`、`/reset`、`/setup` | 身份 | M1 ✅ |
+| `/settings/security`、`/settings/account` | 账户 | M1 ✅ |
+| `/devices`、`/devices/:id`、`/invitations/:code` | 设备与共享 | M1 ✅ |
+| `/admin/*` | 管理员 | M1 ✅ |
+| `/` | 工作区壳：左侧机器人与会话列表，中间聊天，右侧机器人侧栏 | M2 |
+| `/c/:conversationId` | 会话（深链） | M2 |
+| `/bots/new`、`/bots/:id/settings` | 机器人向导与设置 | M2 |
+| `/tasks` | 全部任务（筛选） | M2 |
+| `/settings/providers`、`/settings/models`、`/usage` | 供应商、模型、用量 | M2 |
+| `/groups`、`/groups/:id` | 群组与成员 | M2 |
+| `/memory`、`/memory/review`、`/imports/:id` | 记忆、审阅、导入 | M3 |
+| `/library/*`、`/files/:deviceId/*`、`/d/:documentId` | 资料库、设备文件、文档 | M4 |
+| `/p/:panel` | 独立面板链接 | M4 |
+| `/inbox` | 收件箱 | M4 |
+| `/automations`、`/automations/triggers/:id`、`/automations/workflows/:id` | 自动化 | M5 |
+| `/approvals` | 审批 | M5 |
+| `/network` | 设备图、中继、传输 | M6 |
+| `/plugins`、`/settings/export`、`/admin/backups` | 平台 | M7 |
+
+### 10.2 结构
+
+- 已有：`src/api`（OpenAPI 生成客户端、CSRF 刷新）、`src/features/*`、`src/ui`、`src/i18n`。
+- 新增 `src/realtime/`：单例 WebSocket 客户端（重连指数退避 0.5–30 s、订阅表、每频道游标、`resync` 处理），把事件写入 TanStack Query 缓存（`queryClient.setQueryData`）；断线状态条。
+- 新增 `src/workspace/`：布局（M2 固定三栏；M4 换成布局树 + 面板契约 `PanelDefinition`）。
+- 聊天：虚拟列表（`@tanstack/react-virtual`）；流式增量按 `(message_id, seq)` 重组；Markdown 渲染（`react-markdown` + `rehype-sanitize`，禁原始 HTML）与代码高亮（`shiki`，按需加载语言）；输入框 `@`/`#`/`/` 补全。
+- 文档（M4）：`yjs` + CodeMirror 6（Markdown）与 ProseMirror（富文本）绑定；PDF 用 `pdfjs-dist` 在 Worker 中渲染。
+- 插件面板（M7）：跨源 iframe（`sandbox="allow-scripts"`），`postMessage` 桥只暴露面板 SDK。
+- 体积预算：初始壳 < 300 KB gzip（CI 检查）；聊天、文档、PDF、管理员各为独立分块。
+
+---
+
+## 11. 设备端
+
+| 模块（`device/src/mantle_device/`） | 内容 | 里程碑 |
+| --- | --- | --- |
+| `connection.py`、`enrollment.py`、`inventory.py`、`storage.py`、`cli.py` | 已有 | M1 ✅ |
+| `invoke.py` | `invoke` 分派、本地策略（`~/.config/mantle/policy.toml`：允许的能力、根目录、端口、`shell.exec` 规则） | M5 |
+| `jobs.py` | `compute.job`：容器（Docker/Podman）优先，否则子进程；资源限制；日志分块；取消 | M5 |
+| `files.py` | 文件服务（根目录限制、`O_NOFOLLOW`、分页、内容哈希） | M4 |
+| `outbox.py` | SQLite outbox 与缓存（m12） | M6 |
+| `transfer.py` | 分块传输、局域网临时端点 | M6 |
+| `relay.py` | SSH 链路与隧道（使用本机 `ssh`，不接触密钥） | M6 |
+| `agents/` | 适配器目录、ACP 客户端、CLI 包装、PTY 终端、本地 MCP 服务器 | M6 |
+| `update.py` | 签名校验与自更新 | M7 |
+
+协议 v4 的特性开关（`hello.features`）：`invoke`（M5）、`outbox`（M6）、`transfer`（M6）、`relay`（M6）、`agents`（M6）、`update`（M7）。服务器只对双方都声明的特性发送相应帧。
+
+---
+
+## 12. 测试与验收
+
+- 分层、模拟器、端到端旅程、故障不变量见 [m30](specs/modules/m30-testing.md)。
+- 每个新租户表：契约测试（fake 与 PostgreSQL 同一组用例）、隔离注册表条目、目录测试自动覆盖。
+- 每个新 `public.mantle_*` 函数：调用者绑定测试（GUC 不是调用者时返回 `not_found`）、角色测试、并发测试（涉及计数与最后一个 owner 的函数）。
+- 每个新端点：认证缺失、权限不足、跨租户、校验失败、成功；写端点的幂等重放。
+- 每个 WS 频道：订阅授权、撤销后失效、游标补发、`resync`。
+- 每个作业种类：幂等（同一负载执行两次结果相同）、失败重试、死信。
+- 模型相关：只用 `sim/provider.py` 与录制回放；路由分类器与审批回复用标注集回归（m22、m09）。
+- 里程碑退出门槛：路线图 §2；基准目标：m29。
+
+---
+
+## 13. 实施顺序
+
+### 13.1 M2 关键路径
+
+```
+M2-01 群组 → M2-02 作用域 API → M2-03 记录 ─┬→ M2-05 引用与置顶
+                                           └→ M2-13 机器人 → M2-14 任务与运行 ─┐
+M2-04 记忆（依赖 M2-02、C-07）→ M2-07 中文全文                                    │
+M2-06 分发水位 + WS 中枢（独立，可并行）                                            │
+M2-08 供应商 → M2-09 适配器 → M2-10 用量 → M2-11 路由 → M2-12 用量卡片             │
+                                       M2-15 运行时（依赖 M2-11、M2-14）←──────────┘
+                                       M2-16 会话（依赖 M2-14）
+                                       M2-17 监督器与路由器（依赖 M2-15、M2-16）
+                                       M2-18 摘要；M2-19 Web；M2-20 退出验证
+```
+
+可并行的三条线：底座线（01→02→03→05、04→07）、模型线（08→12）、实时线（06）。机器人线在底座线 03 与模型线 11 之后汇合。
+
+### 13.2 里程碑之间
+
+M3 依赖 M2 的记忆、会话、运行；M4 依赖 M2 的引用与会话、M1 的设备；M5 依赖 M2 的运行与 M4 的通知收件箱（可先用 M2 的应用内通知）；M6 依赖 M5 的放置与审批；M7 依赖全部。M4 与 M5 可以由两条线并行推进。
+
+### 13.3 每个工作项的提交方式
+
+一个工作项一个分支与 PR（`m<里程碑>/<编号>-<描述>`）；PR 描述列出实现了本文件与对应规格的哪些节、偏离之处；CI 全绿后合并，合并时更新路线图状态。涉及迁移、RLS、认证、加密、设备协议、插件沙箱的 PR 合并前请求评审。
+
+---
+
+## 14. 待决策项与默认选择
+
+不再阻塞开发：每项给出默认选择，工作项开始时可以用基准推翻，推翻须更新本文件。
+
+| # | 问题 | 默认 | 决定时机 |
+| --- | --- | --- | --- |
+| Q1 | 中文分词 | `pg_bigm` 不在默认镜像中；默认使用 `zhparser`（构建自定义 PostgreSQL 镜像 `mantle-postgres`），不可用时回退 `pg_trgm` 二元组 | M2-07 基准 |
+| Q2 | 嵌入模型 | 默认 `bge-m3`（1024 维，可本地运行，也有托管供应商）；托管备选为供应商的通用嵌入 | M3-08 评估 |
+| Q3 | 办公编辑器 | Collabora Online（WOPI），作为可选 Compose profile | M4-08 |
+| Q4 | 插件运行时 | 首发只有 Python 宿主与 HTTP 插件；WASM 推迟到 1.0 之后 | M7-01 |
+| Q5 | 群组会话中机器人的可见性 | 每个机器人只读取群组作用域与其属主授权给群组的项目 | M4 |
+| Q6 | 运行执行位置 | 服务器进程内 asyncio 任务（只调用模型与底座工具），设备工作经放置引擎 | 已定 |
+| Q7 | 移动端 | 只做 PWA，不做原生应用 | 已定 |
+
+---
+
+## 15. 对模块规格的修正
+
+以下规格内容由本文件取代，修改对应规格时以此为准：
+
+| 规格 | 修正 |
+| --- | --- |
+| m01 §2.2、§2.3 | 群组迁移 0018，记录 0019，记忆 0020；成员关系函数由 `mantle_maintenance` 持有，成员与群组只能经函数修改（§4.2） |
+| m06 | 分页参数统一 `cursor`（D-6）；新增授权操作见 §5 |
+| m13 §2 | 信任级别沿用三级枚举 + `provenance`（D-3）；`runs.tainted_by` 随 0026 建立，M3-01 不再需要单独迁移 |
+| m14 §2 | 候选、谱系、评估表为 0030；记忆与嵌入为 0020 |
+| m20 §2 | 会话相关表为 0027，中文全文为 0028；包名 `mantle.convo`（D-5） |
+| m22 §2 | 任务与运行为 0026 |
+| m25 §25.3、§25.4、§25.6 | 通知 0029，动作日志 0036，模板 0037；通知渠道 0041 |
+| m27 §2、§4.1 | 迁移 0023/0024；KEK 为 `data_key`（D-4）；每用户 DEK 存 `user_data_keys` |
+| m28 §2 | 导入任务为 0031；包名 `mantle.importer` |
+| m29 §4 | 分发器使用事务号水位（D-2）；单实例消费者锁键见 §6.4 |
+| m05、m09–m12、m16、m19、m23、m24 | 迁移编号按 §4.1 |
+| 路线图 §6 | 由 §4.1 取代 |
