@@ -287,6 +287,76 @@ def test_catalog_forces_isolation_on_all_application_tables(
 
 
 @pytest.mark.integration
+def test_catalog_pins_non_tenant_policies(migrated_database: DatabaseUrls) -> None:
+    app_session = "(SESSION_USER = 'mantle_app'::name)"
+    personal = "(owner_kind = 'user'::owner_kind)"
+    retirement_target = "(owner_id = (NULLIF(current_setting('mantle.admin_token_target'::text, true), ''::text))::uuid)"
+    caller = (
+        "(grantee_id = (NULLIF(current_setting('mantle.user_id'::text, true), ''::text))::uuid)"
+    )
+    expected = {
+        ("access_tokens", "token_prefix_resolution"): (
+            "SELECT",
+            "mantle_owner",
+            f"({personal} AND {app_session})",
+            None,
+        ),
+        ("access_tokens", "retire_account_tokens"): (
+            "UPDATE",
+            "mantle_owner",
+            f"({app_session} AND {personal} AND {retirement_target})",
+            f"({app_session} AND {personal} AND (revoked_at IS NOT NULL) AND {retirement_target})",
+        ),
+        ("capability_ads", "guest_capability_lookup"): (
+            "SELECT",
+            "mantle_owner",
+            app_session,
+            None,
+        ),
+        ("device_grants", "device_grant_claim"): ("ALL", "mantle_owner", app_session, app_session),
+        ("device_grants", "device_grant_recipient"): ("SELECT", "mantle_app", caller, None),
+        ("device_enrollment_tokens", "enrollment_claim_select"): (
+            "SELECT",
+            "mantle_owner",
+            app_session,
+            None,
+        ),
+        ("device_enrollment_tokens", "enrollment_claim_update"): (
+            "UPDATE",
+            "mantle_owner",
+            app_session,
+            app_session,
+        ),
+        ("device_invitations", "device_invite_claim"): (
+            "ALL",
+            "mantle_owner",
+            app_session,
+            app_session,
+        ),
+        ("devices", "device_identity_lookup"): ("SELECT", "mantle_owner", app_session, None),
+        ("devices", "device_link_update"): ("UPDATE", "mantle_owner", app_session, app_session),
+    }
+    with psycopg.connect(psycopg_url(migrated_database.admin)) as connection:
+        connection.execute("SET LOCAL search_path = pg_catalog, public")
+        policies = connection.execute(
+            """
+            SELECT tablename, policyname, cmd, array_to_string(roles, ','),
+                   qual, with_check, permissive
+            FROM pg_policies
+            WHERE schemaname = 'public' AND NOT (
+                policyname IN ('tenant', 'tenant_insert', 'tenant_update', 'tenant_delete')
+                AND roles::text[] = ARRAY['mantle_app']
+            )
+            """
+        ).fetchall()
+    assert all(mode == "PERMISSIVE" for *_, mode in policies)
+    assert {
+        (table, name): (command, roles, using, check)
+        for table, name, command, roles, using, check, _ in policies
+    } == expected
+
+
+@pytest.mark.integration
 async def test_role_access_and_database_readiness(
     migrated_database: DatabaseUrls, app_database: Database
 ) -> None:

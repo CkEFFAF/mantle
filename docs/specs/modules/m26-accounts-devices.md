@@ -238,7 +238,8 @@ A-15 增加 `instance.settings_changed`、`registration.invite_issued`、`regist
 ### 4.10 设备邀请
 
 - 邀请码 10 个 base32 字符，存 SHA-256；默认 24 小时有效、单次、需确认。属主可显式设置 1 至 168 小时和 1 至 32 次使用。每位来宾只能领取同一邀请一次。
-- 领取：每次领取绑定一个来宾账户并计入使用次数，需要确认时进入 `pending_confirmation` 并通知拥有者。当同一邀请有多个待确认来宾时，确认请求需包含 `grantee_id`。
+- 每次领取绑定一个来宾账户并计入使用次数。数据库函数仅接受与事务租户一致的来宾 ID，身份缺失或不一致时返回 `not_found`，且不影响邀请及其限速桶。需要确认时进入 `pending_confirmation` 并通知拥有者。当同一邀请有多个待确认来宾时，确认请求需包含 `grantee_id`。
+- 目录测试固定跨租户 RLS 策略清单，逐项检查表、命令、角色、策略模式和谓词。变更这些例外需要更新清单并单独评审。
 - 权限键：`device.view`、`files.read`（可带路径列表）、`files.write`、`exec`、`capability.use:<name>`、`relay`、`device.manage`；预设 `view`、`use`、`full`。
 - 撤销：`revoking` 状态立即撤下设备共享访问，在 `grace_seconds`（默认 600）内只允许后续任务机制进行收尾，之后 `revoked`。
 - 领取错误码限速：每账户每小时 10 次失败。
