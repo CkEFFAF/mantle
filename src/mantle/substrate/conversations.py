@@ -32,6 +32,11 @@ _CONVERSATION = """id, kind, scope_id, title, bot_ids, pinned, archived_at, last
       version, created_at, updated_at"""
 _MESSAGE = """id, conversation_id, thread_id, author_kind, author_id, role, content, text,
       task_id, run_id, reply_to, status, trust, edited_at, created_at, provenance"""
+_ROOT = """
+    INSERT INTO public.scopes (id, owner_kind, owner_id, kind, created_at, updated_at)
+    VALUES ($1, 'user', $2, 'user', $3, $3)
+    ON CONFLICT (id) DO NOTHING
+"""
 _OWN_BOTS = "SELECT pg_catalog.count(*) FROM public.bots WHERE id = ANY($1::uuid[])"
 _CREATE = f"""
     INSERT INTO public.conversations (
@@ -152,6 +157,9 @@ class PostgresConversationStore:
             bots = list(dict.fromkeys(draft.bot_ids))
             if await conn.fetchval(_OWN_BOTS, bots) != len(bots):
                 raise ConversationNotFound
+            root = f"user:{ctx.user_id}"
+            if draft.scope_id == root:  # Direct chats live in the root, made on first use.
+                await conn.execute(_ROOT, root, ctx.user_id, now)
             try:
                 async with conn.transaction():
                     row = await conn.fetchrow(
