@@ -2,9 +2,9 @@ import ast
 from pathlib import Path
 from uuid import UUID
 
-import httpx
 import pytest
 from fastapi import FastAPI
+from httpx2 import ASGITransport, AsyncClient
 
 from mantle.auth.fakes import FakeAuth
 from mantle.auth.principal import _issue_principal
@@ -63,8 +63,8 @@ def test_auth_derives_tenant_without_widening_the_principals_group_authority() -
 
 
 async def test_unauthenticated_request_cannot_supply_identity_or_groups() -> None:
-    transport = httpx.ASGITransport(app=_protected_app())
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    transport = ASGITransport(app=_protected_app())
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.get("/test-protected", headers={"X-User-ID": str(_USER_ID)})
     assert response.status_code == 401
     assert response.json()["error"]["code"] == "unauthenticated"
@@ -86,8 +86,8 @@ async def test_auth_identity_drives_tenant_even_with_forged_group_inputs(
         session_id=UUID(int=4) if kind is PrincipalKind.SESSION else None,
     )
     app.dependency_overrides[resolve_principal] = FakeAuth(actor).resolve_principal
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.get(
             "/test-protected",
             params={"group_ids": str(_FORGED_GROUP_ID), "group_write_ids": str(_FORGED_GROUP_ID)},
