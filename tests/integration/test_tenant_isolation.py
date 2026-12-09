@@ -29,6 +29,7 @@ from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_protocol import EventActor, EventDraft, ForbiddenEventOwner
 from mantle.substrate.fakes import InMemoryScopeRepository
+from mantle.substrate.groups import PostgresGroupStore
 from mantle.substrate.idempotency import PostgresIdempotencyStore
 from mantle.substrate.idempotency_protocol import IdempotencyScope, StoredResponse
 from mantle.substrate.protocol import MissingTenantContext, Owner, ScopeRepository
@@ -82,6 +83,29 @@ TENANT_SHARING_QUERIES = {
     )
 }
 
+# The fake/PostgreSQL cases for these methods live in test_group_store.py.
+TENANT_GROUP_QUERIES = {
+    f"PostgresGroupStore.{name}"
+    for name in (
+        "create",
+        "list_groups",
+        "get",
+        "rename",
+        "list_members",
+        "set_member",
+        "remove_member",
+    )
+}
+# SECURITY DEFINER functions owned by the BYPASSRLS maintenance role (detailed design §3.1).
+MAINTENANCE_DEFINER_FUNCTIONS = {
+    "mantle_memberships",
+    "mantle_create_group",
+    "mantle_rename_group",
+    "mantle_group_members",
+    "mantle_set_group_member",
+    "mantle_remove_group_member",
+}
+
 
 @pytest.fixture
 async def app_database(migrated_database: DatabaseUrls) -> AsyncIterator[Database]:
@@ -108,11 +132,18 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
     public_methods = {
         f"{cls.__name__}.{name}": method
         for cls in scope_classes
-        | {PostgresEventLog, PostgresTokenStore, PostgresDeviceRegistry, PostgresSharingStore}
+        | {
+            PostgresEventLog,
+            PostgresTokenStore,
+            PostgresDeviceRegistry,
+            PostgresSharingStore,
+            PostgresGroupStore,
+        }
         for name, method in vars(cls).items()
         if not name.startswith("_")
         and inspect.iscoroutinefunction(method)
         and (cls is not PostgresTokenStore or name != "resolve_token_prefix")
+        and (cls is not PostgresGroupStore or name != "memberships")
         and (
             cls is not PostgresDeviceRegistry
             or name
@@ -141,6 +172,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_TOKEN_QUERIES
         | TENANT_DEVICE_QUERIES
         | TENANT_SHARING_QUERIES
+        | TENANT_GROUP_QUERIES
     )
     assert covered == set(TENANT_QUERIES), "Add a cross-tenant case per query"
 
@@ -354,6 +386,26 @@ def test_catalog_pins_non_tenant_policies(migrated_database: DatabaseUrls) -> No
         (table, name): (command, roles, using, check)
         for table, name, command, roles, using, check, _ in policies
     } == expected
+
+
+@pytest.mark.integration
+def test_maintenance_definer_functions_are_pinned(migrated_database: DatabaseUrls) -> None:
+    with psycopg.connect(psycopg_url(migrated_database.admin)) as connection:
+        rows = connection.execute(
+            """
+            SELECT p.proname, p.prosecdef, p.proconfig,
+                   has_function_privilege('mantle_app', p.oid, 'EXECUTE'),
+                   has_function_privilege('public', p.oid, 'EXECUTE')
+            FROM pg_proc AS p
+            JOIN pg_namespace AS n ON n.oid = p.pronamespace
+            JOIN pg_roles AS r ON r.oid = p.proowner
+            WHERE n.nspname = 'public' AND r.rolname = 'mantle_maintenance'
+            """
+        ).fetchall()
+    assert {name for name, *_ in rows} == MAINTENANCE_DEFINER_FUNCTIONS
+    for name, definer, config, app, public in rows:
+        assert definer and app and not public, name
+        assert config == ["search_path=pg_catalog, pg_temp"], name
 
 
 @pytest.mark.integration

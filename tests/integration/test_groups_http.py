@@ -1,0 +1,126 @@
+"""Exercise the group routes and group-aware principals over HTTP."""
+
+import asyncio
+from pathlib import Path
+from uuid import UUID
+
+import pytest
+from conftest import DatabaseUrls
+from httpx2 import ASGITransport, AsyncClient
+from pydantic import SecretStr
+from test_group_store import EDITOR, OWNER, STRANGER, USERS
+from test_group_store import group_db as group_db
+
+from mantle.auth.sessions import CSRF_HEADER
+from mantle.core.clock import SystemClock
+from mantle.core.device_pki import init_device_ca
+from mantle.core.fakes import FakeClock
+from mantle.core.secrets import init_secrets
+from mantle.core.settings import PasswordKdfSettings, Settings
+from mantle.gateway.app import create_app
+from mantle.substrate.auth import PostgresAuthStore
+from mantle.substrate.database import Database
+
+PASSWORD = "synthetic cherry sky and sandy fields"
+
+
+@pytest.mark.integration
+async def test_group_http_journey(
+    migrated_database: DatabaseUrls, group_db: Database, tmp_path: Path
+) -> None:
+    origin = "https://mantle.example.test"
+    secrets = tmp_path / "secrets"
+    init_secrets(secrets)
+    init_device_ca(secrets, FakeClock(SystemClock().now()))
+    app = create_app(
+        Settings(
+            database_url=SecretStr(migrated_database.app),
+            database_pool_min_size=1,
+            database_pool_max_size=2,
+            secrets_dir=secrets,
+            features=frozenset({"m1", "m2"}),
+            public_url=origin,
+            password_kdf=PasswordKdfSettings(time_cost=1, memory_cost_kib=8),
+        )
+    )
+    transport = ASGITransport(app=app, client=("192.0.2.118", 12345))
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(base_url=origin, transport=transport) as owner,
+        AsyncClient(base_url=origin, transport=transport) as editor,
+        AsyncClient(base_url=origin, transport=transport) as stranger,
+        asyncio.timeout(30),
+    ):
+        while (db := await app.state.databases.get()) is None:
+            await asyncio.sleep(0.01)
+        auth = PostgresAuthStore(db)
+
+        async def login(client: AsyncClient, user_id: UUID) -> dict[str, str]:
+            user = await auth.user_by_id(user_id)
+            assert user is not None
+            digest = await app.state.password_hasher.hash_new(
+                PASSWORD, username=user.username, email=user.email
+            )
+            await auth.update_user(user.id, {"password_hash": digest})
+            reply = await client.post(
+                "/v1/auth/login", json={"login": user.username, "password": PASSWORD}
+            )
+            assert reply.status_code == 200
+            return {CSRF_HEADER: reply.json()["csrf_token"]}
+
+        owner_headers = await login(owner, OWNER)
+        editor_headers = await login(editor, EDITOR)
+        stranger_headers = await login(stranger, STRANGER)
+
+        assert (await owner.post("/v1/groups", json={"name": "Lab"})).status_code == 403
+        bad = await owner.post("/v1/groups", json={"name": "  "}, headers=owner_headers)
+        assert bad.status_code == 422
+        created = await owner.post(
+            "/v1/groups",
+            json={"name": " Vision lab "},
+            headers={**owner_headers, "Idempotency-Key": str(UUID(int=1890))},
+        )
+        assert created.status_code == 201
+        group = created.json()
+        assert group["name"] == "Vision lab" and group["role"] == "owner"
+        assert group["scope_id"] == f"group:{group['id']}"
+        root = f"/v1/groups/{group['id']}"
+        assert (await owner.get(root)).json()["id"] == group["id"]
+        assert (await stranger.get(root)).status_code == 404
+        assert (await stranger.get(root + "/members")).status_code == 404
+
+        member = root + "/members/" + USERS[EDITOR]
+        add = await owner.put(member, json={"role": "editor"}, headers=owner_headers)
+        assert add.status_code == 401  # Changing membership needs a recent confirmation.
+        stepped = await owner.post(
+            "/v1/auth/step-up", json={"password": PASSWORD}, headers=owner_headers
+        )
+        assert stepped.status_code == 204
+        owner_headers = {CSRF_HEADER: stepped.headers[CSRF_HEADER]}
+        add = await owner.put(member, json={"role": "editor"}, headers=owner_headers)
+        assert add.status_code == 200 and add.json() == {
+            "user_id": str(EDITOR),
+            "role": "editor",
+            "changed": True,
+        }
+        missing = await owner.put(
+            root + "/members/nobody_here", json={"role": "viewer"}, headers=owner_headers
+        )
+        assert missing.status_code == 404
+
+        # The editor sees the group at once from another process' point of view after the
+        # short membership cache; this process forgot the entry when the owner changed it.
+        assert (await editor.get(root)).json()["role"] == "editor"
+        names = [m["username"] for m in (await editor.get(root + "/members")).json()]
+        assert names == [USERS[OWNER], USERS[EDITOR]]
+        renamed = await editor.patch(root, json={"name": "Mine"}, headers=editor_headers)
+        assert renamed.status_code == 404
+        last = await owner.delete(f"{root}/members/{OWNER}", headers=owner_headers)
+        assert last.status_code == 409 and last.json()["error"]["details"]["reason"] == "last_owner"
+        left = await editor.delete(f"{root}/members/{EDITOR}", headers=editor_headers)
+        assert left.status_code == 200
+        assert (await editor.get(root)).status_code == 404
+        assert (await editor.get("/v1/groups")).json() == {"items": []}
+        assert (
+            await stranger.post("/v1/groups", json={"name": "Own"}, headers=stranger_headers)
+        ).status_code == 201

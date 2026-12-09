@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import BackgroundTasks, Depends, Request, Response
 
 from mantle.auth.management import administrator
+from mantle.auth.memberships import MembershipResolver
 from mantle.auth.sessions import (
     CSRF_HEADER,
     SESSION_COOKIE,
@@ -26,6 +27,7 @@ from mantle.substrate.auth import PostgresLoginStore, PostgresTokenStore
 from mantle.substrate.auth_protocol import SESSION_TOUCH_INTERVAL, SessionIdentity, SessionRecord
 from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.groups import PostgresGroupStore
 
 from .readiness import DatabaseProvider
 
@@ -114,6 +116,19 @@ TokenDependency = Annotated[TokenService, Depends(token_service)]
 
 
 async def resolve_principal(
+    request: Request, background: BackgroundTasks, authenticated: CookieSession
+) -> Principal | None:
+    principal = await _authenticate(request, background, authenticated)
+    resolver: MembershipResolver | None = getattr(request.app.state, "memberships", None)
+    if principal is None or resolver is None:
+        return principal
+    database = await identity_database(request)
+    clock: Clock = request.app.state.login_clock
+    groups = PostgresGroupStore(database, PostgresEventLog(database, clock))
+    return await resolver.attach(principal, groups.memberships)
+
+
+async def _authenticate(
     request: Request, background: BackgroundTasks, authenticated: CookieSession
 ) -> Principal | None:
     authorization = request.headers.getlist("Authorization")
