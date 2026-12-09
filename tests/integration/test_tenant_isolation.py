@@ -33,6 +33,7 @@ from mantle.substrate.groups import PostgresGroupStore
 from mantle.substrate.idempotency import PostgresIdempotencyStore
 from mantle.substrate.idempotency_protocol import IdempotencyScope, StoredResponse
 from mantle.substrate.protocol import MissingTenantContext, Owner, ScopeRepository
+from mantle.substrate.records import PostgresRecordStore
 from mantle.substrate.registry import TENANT_QUERIES, TENANT_QUERY_MARKER
 from mantle.substrate.repository import PostgresScopeRepository
 from mantle.substrate.scopes import PostgresScopeStore
@@ -101,6 +102,21 @@ TENANT_GROUP_QUERIES = {
 TENANT_SCOPE_QUERIES = {
     f"PostgresScopeStore.{name}" for name in ("roots", "get", "children", "create", "update")
 }
+# The fake/PostgreSQL cases for these methods live in test_record_store.py.
+TENANT_RECORD_QUERIES = {
+    f"PostgresRecordStore.{name}"
+    for name in (
+        "create",
+        "get",
+        "query",
+        "update",
+        "delete",
+        "history",
+        "link",
+        "unlink",
+        "links",
+    )
+}
 # SECURITY DEFINER functions owned by the BYPASSRLS maintenance role (detailed design §3.1).
 MAINTENANCE_DEFINER_FUNCTIONS = {
     "mantle_memberships",
@@ -144,12 +160,14 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresSharingStore,
             PostgresGroupStore,
             PostgresScopeStore,
+            PostgresRecordStore,
         }
         for name, method in vars(cls).items()
         if not name.startswith("_")
         and inspect.iscoroutinefunction(method)
         and (cls is not PostgresTokenStore or name != "resolve_token_prefix")
         and (cls is not PostgresGroupStore or name != "memberships")
+        and (cls is not PostgresRecordStore or name != "schemas")
         and (
             cls is not PostgresDeviceRegistry
             or name
@@ -180,6 +198,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_SHARING_QUERIES
         | TENANT_GROUP_QUERIES
         | TENANT_SCOPE_QUERIES
+        | TENANT_RECORD_QUERIES
     )
     assert covered == set(TENANT_QUERIES), "Add a cross-tenant case per query"
 

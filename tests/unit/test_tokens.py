@@ -63,6 +63,41 @@ def test_grants_match_scope_boundaries_and_qualified_operations() -> None:
             parse_operation(invalid)
 
 
+@pytest.mark.parametrize(
+    ("pattern", "confirmation_required", "denial"),
+    [
+        (ROOT, False, ErrorCode.SCOPE_FORBIDDEN),
+        (ROOT + "/**", False, None),
+        (ROOT + "/**", True, ErrorCode.APPROVAL_REQUIRED),
+    ],
+)
+async def test_descendant_reads_respect_token_scope_and_confirmation(
+    pattern: str, confirmation_required: bool, denial: ErrorCode | None
+) -> None:
+    clock = FakeClock(NOW)
+    store = InMemoryTokenStore(
+        InMemoryAuthStore(), InMemoryInstanceAdmin(clock), InMemoryEventLog(clock)
+    )
+    service = TokenService(store, KeyRing(SecretBytes(b"x" * 32), {}), clock, UUID7Source(clock))
+    grants = (Grant(pattern, ("records.read",)),)
+    if confirmation_required:
+        grants += (Grant(ROOT + "/project:restricted", ("records.read",), "always"),)
+    principal = _issue_principal(
+        kind=PrincipalKind.PAT, user_id=OWNER.id, token_id=UUID(int=55), grants=grants
+    )
+    await service.require_grant(principal, GrantOperation.RECORDS_READ, ROOT)
+    if denial is None:
+        await service.require_grant(
+            principal, GrantOperation.RECORDS_READ, ROOT, include_descendants=True
+        )
+    else:
+        with pytest.raises(MantleError) as error:
+            await service.require_grant(
+                principal, GrantOperation.RECORDS_READ, ROOT, include_descendants=True
+            )
+        assert error.value.code is denial
+
+
 async def test_rotated_keys_and_active_account_policy_control_bearer_authentication() -> None:
     clock = FakeClock(NOW)
     events = InMemoryEventLog(clock)
