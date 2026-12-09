@@ -56,6 +56,7 @@ class DeviceEnrollmentRequest:
     excluded: tuple[str, ...]
     client_version: str
     protocol_versions: tuple[int, ...]
+    name: str | None = None
 
 
 def _rejected() -> MantleError:
@@ -165,6 +166,7 @@ class EnrollmentService:
                 request.excluded,
                 VERSION,
                 request.client_version,
+                request.name,
             )
 
         enrolled = await self._store.enroll(digest, self._clock.now(), build, work=work)

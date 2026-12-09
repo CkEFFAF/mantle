@@ -28,6 +28,9 @@ jobs:
       - run: uv run --locked mypy
       - run: uv run --locked lint-imports
       - run: uv run --locked pytest tests/unit
+      - name: Test the standalone device client
+        working-directory: device
+        run: uv run --locked pytest
       - name: Generate credentials for the disposable database
         run: |
           for role in POSTGRES_PASSWORD MANTLE_OWNER_PASSWORD MANTLE_APP_PASSWORD MANTLE_BACKUP_PASSWORD; do

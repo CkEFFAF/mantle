@@ -42,6 +42,7 @@ class EnrollmentCandidate:
     excluded: tuple[str, ...]
     protocol_version: int
     client_version: str
+    name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,7 +134,7 @@ def make_device(token: EnrollmentToken, candidate: EnrollmentCandidate, now: dat
     return Device(
         id=identity.device_id,
         owner_id=token.owner_id,
-        name=token.hints.name or "Mantle device",
+        name=candidate.name or token.hints.name or "Mantle device",
         labels=token.hints.labels,
         projects=token.hints.projects,
         inventory=candidate.inventory,

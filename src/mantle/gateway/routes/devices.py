@@ -73,6 +73,10 @@ class EnrollDevice(BaseModel):
     protocol_versions: tuple[Annotated[int, Field(strict=True, ge=1, le=255)], ...] = Field(
         min_length=1, max_length=16
     )
+    name: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+        | None
+    ) = None
 
 
 class EnrollmentTokenReply(BaseModel):
@@ -445,6 +449,7 @@ async def enroll(
         body.excluded,
         body.client_version,
         body.protocol_versions,
+        body.name,
     )
 
     async def create(work: UnitOfWork | None) -> WriteResponse:

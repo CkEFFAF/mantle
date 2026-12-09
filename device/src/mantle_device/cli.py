@@ -1,0 +1,116 @@
+"""Entry point for the standalone mantle device command."""
+
+import argparse
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+
+from cryptography import x509
+
+from .connection import connected_recently, run_device
+from .enrollment import enroll
+from .errors import DeviceError
+from .inventory import collect_inventory, exclusions
+from .storage import Configuration
+
+
+def _arguments() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="mantle")
+    default_home = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    parser.add_argument("--config-dir", type=Path, default=default_home / "mantle")
+    resources = parser.add_subparsers(dest="resource", required=True)
+    device = resources.add_parser("device", help="Manage this Mantle device")
+    commands = device.add_subparsers(dest="command", required=True)
+    enrollment = commands.add_parser("enroll", help="Enroll this device with a Mantle instance")
+    enrollment.add_argument("--server", required=True)
+    enrollment.add_argument("--token", required=True)
+    enrollment.add_argument("--name")
+    enrollment.add_argument("--exclude", default="")
+    enrollment.add_argument("--tls-ca", type=Path, help="Trust a local HTTPS CA for this instance")
+    enrollment.add_argument("--yes", action="store_true", help="Accept the inventory preview")
+    inventory = commands.add_parser("inventory", help="Preview locally collected inventory")
+    inventory.add_argument("--exclude", default="")
+    inventory.add_argument("--json", action="store_true", help="Write compact JSON")
+    commands.add_parser("status", help="Show local enrollment and connection status")
+    commands.add_parser("run", help="Connect and stay online")
+    commands.add_parser("forget", help="Remove this device's local credentials")
+    return parser
+
+
+def _display_status(config: Configuration) -> None:
+    enrolled = config.load()
+    try:
+        certificate = x509.load_pem_x509_certificate(enrolled.certificate_pem.encode("ascii"))
+    except (ValueError, UnicodeError):
+        raise DeviceError("The local device certificate is invalid") from None
+    print(f"Device {enrolled.device_id}")
+    print(f"Server {enrolled.server}")
+    print(f"Certificate expires {certificate.not_valid_after_utc.isoformat()}")
+    print("Online" if connected_recently(config.directory) else "Offline")
+
+
+def _enroll(config: Configuration, args: argparse.Namespace) -> int:
+    with config.running():
+        if config.path.exists():
+            raise DeviceError(
+                "This device is already enrolled. Run mantle device forget before enrolling it again."
+            )
+        excluded = exclusions(args.exclude)
+        inventory = collect_inventory(excluded)
+        print(json.dumps(inventory, indent=2, ensure_ascii=False))
+        if not args.yes and input(
+            "Send this inventory and enroll the device? [y/N] "
+        ).strip().lower() not in {
+            "y",
+            "yes",
+        }:
+            return 1
+        trusted = args.tls_ca.expanduser().resolve() if args.tls_ca is not None else None
+        enrolled = asyncio.run(
+            enroll(
+                config,
+                args.server,
+                args.token,
+                name=args.name,
+                inventory=inventory,
+                excluded=excluded,
+                tls_ca=trusted,
+            )
+        )
+    print(f"Enrolled device {enrolled.device_id}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _arguments().parse_args(argv)
+    config = Configuration(args.config_dir.expanduser())
+    try:
+        match args.command:
+            case "enroll":
+                return _enroll(config, args)
+            case "inventory":
+                snapshot = collect_inventory(exclusions(args.exclude))
+                print(json.dumps(snapshot, indent=None if args.json else 2, ensure_ascii=False))
+            case "status":
+                _display_status(config)
+            case "run":
+                asyncio.run(run_device(config))
+            case "forget":
+                with config.running():
+                    config.forget()
+                print("Local device credentials removed")
+    except DeviceError as error:
+        print(f"mantle device: {error}", file=sys.stderr)
+        return 1
+    except (OSError, EOFError):
+        print("mantle device: the local device operation could not be completed", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

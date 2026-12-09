@@ -1,0 +1,35 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mantle-device"
+version = "0.1.0"
+description = "Mantle device enrollment and connectivity client"
+requires-python = ">=3.12"
+dependencies = [
+    "cryptography>=44,<52",
+    "httpx>=0.28,<1",
+    "keyring>=25,<27",
+    "mantle-protocol>=0.1,<0.2",
+    "psutil>=6,<8",
+    "pywin32>=308,<400; sys_platform == 'win32'",
+    "websockets>=14,<17",
+]
+
+[project.scripts]
+mantle = "mantle_device.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8.3,<10", "pytest-asyncio>=0.25,<2"]
+
+[tool.uv.sources]
+mantle-protocol = {path = "../packages/mantle-protocol"}
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mantle_device"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

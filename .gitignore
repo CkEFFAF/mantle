@@ -11,3 +11,6 @@
 __pycache__/
 *.py[cod]
 /.schemathesis/
+/device/.venv/
+/device/.pytest_cache/
+/device/.ruff_cache/
