@@ -56,6 +56,8 @@ def test_m26_event_types_have_closed_json_schemas() -> None:
         "group.member_added",
         "group.member_role_changed",
         "group.member_removed",
+        "scope.created",
+        "scope.updated",
     }
     assert all(schema["additionalProperties"] is False for schema in EVENT_SCHEMAS.values())
     assert EVENT_SCHEMAS["access.denied"]["required"] == ["operation", "reason"]

@@ -117,10 +117,28 @@ async def test_group_http_journey(
         assert renamed.status_code == 404
         last = await owner.delete(f"{root}/members/{OWNER}", headers=owner_headers)
         assert last.status_code == 409 and last.json()["error"]["details"]["reason"] == "last_owner"
+        # Group scopes follow the same roles: editors write, strangers see nothing.
+        roots = (await editor.get("/v1/scopes")).json()["items"]
+        assert group["scope_id"] in [scope["id"] for scope in roots]
+        project = await editor.post(
+            "/v1/scopes",
+            json={"parent": group["scope_id"], "kind": "project", "slug": "survey"},
+            headers={**editor_headers, "Idempotency-Key": str(UUID(int=1891))},
+        )
+        assert project.status_code == 201 and project.json()["owner_id"] == group["id"]
+        project_path = "/v1/scopes/" + project.json()["id"]
+        assert (await owner.get(project_path)).status_code == 200
+        assert (await stranger.get(project_path)).status_code == 404
+        assert (
+            await stranger.patch(project_path, json={"title": "Mine"}, headers=stranger_headers)
+        ).status_code == 404
+        children = await owner.get("/v1/scopes", params={"parent": group["scope_id"]})
+        assert [scope["id"] for scope in children.json()["items"]] == [project.json()["id"]]
         left = await editor.delete(f"{root}/members/{EDITOR}", headers=editor_headers)
         assert left.status_code == 200
         assert (await editor.get(root)).status_code == 404
         assert (await editor.get("/v1/groups")).json() == {"items": []}
+        assert (await editor.get(project_path)).status_code == 404
         assert (
             await stranger.post("/v1/groups", json={"name": "Own"}, headers=stranger_headers)
         ).status_code == 201

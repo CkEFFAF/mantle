@@ -35,6 +35,7 @@ from mantle.substrate.idempotency_protocol import IdempotencyScope, StoredRespon
 from mantle.substrate.protocol import MissingTenantContext, Owner, ScopeRepository
 from mantle.substrate.registry import TENANT_QUERIES, TENANT_QUERY_MARKER
 from mantle.substrate.repository import PostgresScopeRepository
+from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.shares import PostgresSharingStore
 
 ALICE_CONTEXT = TenantContext(user_id=ALICE, group_ids=(TEAM,))
@@ -96,6 +97,10 @@ TENANT_GROUP_QUERIES = {
         "remove_member",
     )
 }
+# The fake/PostgreSQL cases for these methods live in test_scope_store.py.
+TENANT_SCOPE_QUERIES = {
+    f"PostgresScopeStore.{name}" for name in ("roots", "get", "children", "create", "update")
+}
 # SECURITY DEFINER functions owned by the BYPASSRLS maintenance role (detailed design §3.1).
 MAINTENANCE_DEFINER_FUNCTIONS = {
     "mantle_memberships",
@@ -138,6 +143,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresDeviceRegistry,
             PostgresSharingStore,
             PostgresGroupStore,
+            PostgresScopeStore,
         }
         for name, method in vars(cls).items()
         if not name.startswith("_")
@@ -173,6 +179,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_DEVICE_QUERIES
         | TENANT_SHARING_QUERIES
         | TENANT_GROUP_QUERIES
+        | TENANT_SCOPE_QUERIES
     )
     assert covered == set(TENANT_QUERIES), "Add a cross-tenant case per query"
 
