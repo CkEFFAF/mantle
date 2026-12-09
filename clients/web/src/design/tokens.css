@@ -1,0 +1,24 @@
+:root {
+  color-scheme: light dark;
+  --canvas: light-dark(#f6f8fd, #0c1329);
+  --sidebar: light-dark(#eef2fc, #121c3a);
+  --surface: light-dark(#ffffff, #17234a);
+  --subtle: light-dark(#f1f4fc, #1d2a55);
+  --ink: light-dark(#1e2a4a, #e8ecfa);
+  --muted: light-dark(#566283, #a9b4d6);
+  --border: light-dark(#dce3f6, #2a3a6e);
+  --primary: #3e5cc9;
+  --focus: #5b8cff;
+  --danger: light-dark(#b42318, #ffa39a);
+  --success: light-dark(#186753, #70dac0);
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --radius-control: 8px;
+  --radius-card: 16px;
+  --body-font: 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
+  --display-font: Fredoka, var(--body-font);
+}

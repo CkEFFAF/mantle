@@ -7,6 +7,8 @@ from collections.abc import Awaitable, Callable, Sequence
 
 from pydantic import ValidationError
 
+from mantle.core.clock import SystemClock
+from mantle.core.device_pki import init_device_ca
 from mantle.core.secrets import SecretError, init_secrets, load_secrets
 from mantle.core.settings import Settings
 
@@ -45,6 +47,9 @@ def run_admin(check_database: DatabaseCheck, argv: Sequence[str] | None = None) 
     parser = argparse.ArgumentParser(prog="mantle-admin")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init-secrets", help="Generate any missing identity keys")
+    commands.add_parser(
+        "init-device-ca", help="Initialize the instance device certificate authority"
+    )
     commands.add_parser("doctor", help="Check the configured keys and database")
     args = parser.parse_args(argv)
     try:
@@ -56,6 +61,10 @@ def run_admin(check_database: DatabaseCheck, argv: Sequence[str] | None = None) 
         return asyncio.run(_doctor(settings, check_database))
 
     try:
+        if args.command == "init-device-ca":
+            initialized = init_device_ca(settings.secrets_dir, SystemClock())
+            print("Device CA initialized." if initialized else "Device CA already initialized.")
+            return 0
         created = init_secrets(settings.secrets_dir)
     except SecretError as error:
         print(str(error), file=sys.stderr)

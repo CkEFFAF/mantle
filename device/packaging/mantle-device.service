@@ -1,0 +1,12 @@
+[Unit]
+Description=Mantle device connection
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/mantle device run
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=default.target

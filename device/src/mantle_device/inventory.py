@@ -1,0 +1,220 @@
+"""Collect bounded, user-previewable device inventory from local operating system sources."""
+
+import csv
+import locale
+import os
+import platform
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Collection
+from pathlib import Path
+
+import psutil
+from mantle_protocol import INVENTORY_CATEGORIES
+from pydantic import JsonValue
+
+from . import VERSION
+from .errors import DeviceError
+
+type JsonObject = dict[str, JsonValue]
+
+
+def exclusions(raw: str) -> tuple[str, ...]:
+    names = tuple(sorted({item.strip() for item in raw.split(",") if item.strip()}))
+    if not set(names) <= INVENTORY_CATEGORIES:
+        raise DeviceError("Use a supported inventory category in --exclude")
+    return names
+
+
+def _run(command: str, *args: str) -> str:
+    executable = shutil.which(command)
+    if executable is None:
+        return ""
+    try:
+        result = subprocess.run(
+            [executable, *args],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+            errors="replace",
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return result.stdout[:16384] if result.returncode == 0 else ""
+
+
+def _system() -> JsonObject:
+    return {
+        "family": platform.system().casefold(),
+        "version": platform.release(),
+        "kernel": platform.version(),
+        "hostname": platform.node(),
+        "architecture": platform.machine(),
+        "time_zone": time.tzname[0],
+        "locale": locale.getlocale()[0],
+        "client_version": VERSION,
+    }
+
+
+def _processor() -> JsonObject:
+    return {
+        "model": platform.processor() or platform.machine(),
+        "cores": psutil.cpu_count(logical=False),
+        "threads": psutil.cpu_count(),
+        "ram_bytes": psutil.virtual_memory().total,
+    }
+
+
+def _storage() -> JsonObject:
+    mounts: list[JsonValue] = []
+    for disk in psutil.disk_partitions()[:32]:
+        try:
+            usage = psutil.disk_usage(disk.mountpoint)
+        except OSError:
+            continue
+        mounts.append(
+            {
+                "device": disk.device,
+                "mount": disk.mountpoint,
+                "filesystem": disk.fstype,
+                "size_bytes": usage.total,
+                "free_bytes": usage.free,
+            }
+        )
+    return {"mounts": mounts}
+
+
+def _accelerators() -> JsonObject:
+    gpus: list[JsonValue] = []
+    nvidia = _run(
+        "nvidia-smi",
+        "--query-gpu=name,memory.total,driver_version",
+        "--format=csv,noheader,nounits",
+    )
+    if nvidia:
+        for row in csv.reader(nvidia.splitlines(), skipinitialspace=True):
+            if len(row) != 3:
+                continue
+            model, memory, driver = row
+            gpu: JsonObject = {"vendor": "NVIDIA", "model": model[:256], "driver": driver[:64]}
+            if memory.isdigit():
+                gpu["vram_gb"] = round(int(memory) / 1024, 2)
+            gpus.append(gpu)
+    system = platform.system()
+    if system == "Darwin":
+        report = _run("system_profiler", "SPDisplaysDataType", "-detailLevel", "mini")
+        for line in report.splitlines():
+            if "Chipset Model:" in line:
+                model = line.split(":", 1)[1].strip()
+                vendor = "AMD" if "AMD" in model or "Radeon" in model else "Apple"
+                gpus.append({"vendor": vendor, "model": model[:256]})
+    elif system == "Windows":
+        report = _run(
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name",
+        )
+        for line in report.splitlines():
+            model = line.strip()
+            if "amd" in model.casefold() or "radeon" in model.casefold():
+                gpus.append({"vendor": "AMD", "model": model[:256]})
+            elif not nvidia and "nvidia" in model.casefold():
+                gpus.append({"vendor": "NVIDIA", "model": model[:256]})
+    else:
+        for line in _run("lspci").splitlines():
+            lower = line.casefold()
+            if not any(
+                kind in lower for kind in ("vga compatible", "3d controller", "display controller")
+            ):
+                continue
+            if "amd" in lower or "advanced micro devices" in lower:
+                gpus.append({"vendor": "AMD", "model": line[:256]})
+            elif not nvidia and "nvidia" in lower:
+                gpus.append({"vendor": "NVIDIA", "model": line[:256]})
+    return {"gpus": gpus[:16]}
+
+
+def _executables(names: tuple[str, ...]) -> JsonObject:
+    return {name: True for name in names if shutil.which(name) is not None}
+
+
+def _environment() -> JsonObject:
+    tools = _executables(("conda", "node", "docker", "podman", "git", "srun"))
+    if tools.pop("srun", False):
+        tools["slurm"] = True
+    tools["python"] = ".".join(str(number) for number in sys.version_info[:3])
+    return tools
+
+
+def _browsers() -> JsonObject:
+    browsers = _executables(("firefox", "chromium", "google-chrome", "msedge", "safari"))
+    if platform.system() == "Darwin":
+        for name in ("Safari", "Google Chrome", "Firefox", "Microsoft Edge"):
+            if (Path("/Applications") / f"{name}.app").is_dir():
+                browsers[name] = True
+    elif platform.system() == "Windows":
+        root = os.environ.get("ProgramFiles")
+        if root:
+            for name, relative in {
+                "Google Chrome": "Google/Chrome/Application/chrome.exe",
+                "Firefox": "Mozilla Firefox/firefox.exe",
+                "Microsoft Edge": "Microsoft/Edge/Application/msedge.exe",
+            }.items():
+                if (Path(root) / relative).is_file():
+                    browsers[name] = True
+    return browsers
+
+
+def _display() -> JsonObject:
+    if platform.system() == "Windows":
+        desktop = os.environ.get("SESSIONNAME", "").casefold() not in ("", "services")
+    elif platform.system() == "Darwin":
+        desktop = bool(os.environ.get("TERM_PROGRAM") or os.environ.get("DISPLAY"))
+    else:
+        desktop = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    battery = psutil.sensors_battery() if hasattr(psutil, "sensors_battery") else None
+    return {"desktop": desktop, "mains": battery is None or battery.power_plugged}
+
+
+def _network() -> JsonObject:
+    interfaces: list[JsonValue] = []
+    for name, addresses in list(psutil.net_if_addrs().items())[:32]:
+        members: list[JsonValue] = [
+            addr.address
+            for addr in addresses[:12]
+            if addr.family in (socket.AF_INET, socket.AF_INET6)
+        ]
+        if members:
+            interfaces.append({"name": name, "addresses": members})
+    return {"interfaces": interfaces}
+
+
+_COLLECT: dict[str, Callable[[], JsonObject]] = {
+    "system": _system,
+    "processor_memory": _processor,
+    "storage": _storage,
+    "accelerators": _accelerators,
+    "environment": _environment,
+    "browsers": _browsers,
+    "agents_models": lambda: _executables(("claude", "codex", "ollama")),
+    "display_power": _display,
+    "network": _network,
+}
+
+
+def collect_inventory(excluded: Collection[str]) -> JsonObject:
+    inventory: JsonObject = {}
+    for name, collect in _COLLECT.items():
+        if name in excluded:
+            continue
+        try:
+            inventory[name] = collect()
+        except (OSError, psutil.Error):
+            inventory[name] = {}
+    return inventory

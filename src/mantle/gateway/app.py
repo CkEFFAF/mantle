@@ -10,16 +10,38 @@ from pydantic import BaseModel, JsonValue
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 
+from mantle.auth.credential_cipher import CredentialCipher
+from mantle.auth.mail import Mailer, MailMessage, configure_mailer
+from mantle.auth.passwords import PasswordHasher
+from mantle.auth.slider import SliderCodeMailer
+from mantle.core.clock import SystemClock
+from mantle.core.device_pki import load_device_ca
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.ids import UUID7Source
-from mantle.core.protocol import IdSource
+from mantle.core.protocol import Clock, IdSource
 from mantle.core.secrets import load_secrets
 from mantle.core.settings import Settings
 
+from .device_links import install_challenge, run_device_links
 from .middleware import RequestContextMiddleware, error_json
 from .protocol import Readiness
 from .readiness import DatabaseProvider, DependencyReadiness
+from .routes import (
+    account,
+    admin,
+    devices,
+    login,
+    mfa,
+    passkeys,
+    recovery,
+    registration,
+    sharing,
+    slider,
+    step_up,
+    tokens,
+)
 from .telemetry import JsonLogFormatter, Metrics, MetricsMiddleware, RequestLogFilter, serve_metrics
+from .web import install_web
 
 _HTTP_CODES = {
     400: ErrorCode.VALIDATION_FAILED,
@@ -37,10 +59,24 @@ class HealthResponse(BaseModel):
     status: str
 
 
+class _SliderMailer:
+    def __init__(self, mailer: Mailer) -> None:
+        self._mailer = mailer
+
+    async def send_slider_code(self, recipient: str, code: str) -> None:
+        await self._mailer.send(
+            MailMessage(
+                recipient, "Mantle registration challenge", f"Your registration code is {code}."
+            )
+        )
+
+
 def _error_response(request: Request, error: MantleError) -> JSONResponse:
-    return error_json(
+    response = error_json(
         error.code, error.message, error.status_code, request.state.request_id, error.details
     )
+    response.headers.update(error.headers)
+    return response
 
 
 def create_app(
@@ -49,19 +85,34 @@ def create_app(
     readiness: Readiness | None = None,
     ids: IdSource | None = None,
     metrics: Metrics | None = None,
+    slider_mailer: SliderCodeMailer | None = None,
 ) -> FastAPI:
     config = settings if settings is not None else Settings()
+    mailer = configure_mailer(config)
     databases = DatabaseProvider(config)
     probe = readiness if readiness is not None else DependencyReadiness(config, databases)
     next_id = ids if ids is not None else UUID7Source()
+    observed = metrics or Metrics()
+    observed.observe_pool(databases)
+    clock = SystemClock()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        app.state.secrets = load_secrets(config.secrets_dir)
+        secrets = load_secrets(config.secrets_dir)
+        app.state.secrets = secrets
+        passwords = PasswordHasher(secrets.password_pepper, config.password_kdf)
+        app.state.password_hasher = passwords
+        observed.password_queue.set_function(lambda: passwords.waiting)
+        app.state.credential_cipher = CredentialCipher(secrets.data_key)
         app.state.databases = databases
+        app.state.mailer = mailer
+        if "m1" in config.features and config.device_endpoint is not None:
+            device_clock: Clock = app.state.device_clock
+            app.state.device_authority = load_device_ca(config.secrets_dir, device_clock)
         await databases.get()
         try:
-            yield
+            async with run_device_links(app, config):
+                yield
         finally:
             await databases.close()
 
@@ -76,8 +127,6 @@ def create_app(
     app.add_middleware(
         RequestContextMiddleware, ids=next_id, trusted_proxies=config.trusted_proxies
     )
-    observed = metrics or Metrics()
-    observed.observe_pool(databases)
     app.add_middleware(MetricsMiddleware, metrics=observed)
     api = APIRouter(prefix="/v1")
 
@@ -140,6 +189,29 @@ def create_app(
         return HealthResponse(status="ok")
 
     app.include_router(api)
+    if "m1" in config.features:
+        if mailer is not None and config.public_url is None:
+            raise ValueError("M1 registration with SMTP requires MANTLE_PUBLIC_URL")
+        challenge_mailer = slider_mailer
+        if challenge_mailer is None and mailer is not None:
+            challenge_mailer = _SliderMailer(mailer)
+        slider.install(app, clock=clock, ids=next_id, mailer=challenge_mailer)
+        registration.install(
+            app, clock=clock, ids=next_id, mailer=mailer, public_url=config.public_url
+        )
+        login.install(app, clock=clock, ids=next_id, mailer=mailer, metrics=observed)
+        account.install(app)
+        recovery.install(app, clock=clock, ids=next_id, mailer=mailer, public_url=config.public_url)
+        mfa.install(app, clock=clock, ids=next_id)
+        step_up.install(app)
+        passkeys.install(app, public_url=config.public_url)
+        tokens.install(app)
+        admin.install(app)
+        devices.install(app, config, clock, next_id)
+        sharing.install(app)
+        if config.device_endpoint is not None and config.device_auth == "challenge":
+            install_challenge(app)
+        install_web(app, config.web_dir)
     return app
 
 
@@ -162,4 +234,6 @@ def main() -> None:
             log_config=None,
             proxy_headers=False,
             access_log=False,
+            ws="websockets-sansio",
+            ws_max_size=1_048_576,
         )

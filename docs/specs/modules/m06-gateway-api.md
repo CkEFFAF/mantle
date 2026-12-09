@@ -35,17 +35,19 @@
 | --- | --- |
 | `resolve_principal` | 依次尝试 `Authorization: Bearer mtl_pat_…`、`Authorization: Bearer mtl_agt_…`（代理会话，M5）、会话 Cookie；都没有返回 `None` |
 | `current_principal` | `None` → 401；写请求且来源为 Cookie 时校验 `X-CSRF-Token` |
-| `require_step_up` | 来源必须是会话且 `step_up_at` 在 10 分钟内，否则 `401 step_up_required` |
+| `require_step_up` | 来源必须是会话且 `step_up_at` 在 10 分钟内，否则 `401 step_up_required`。完成二次确认后使用返回的新 Cookie 和 CSRF |
 | `require_admin` | `principal.is_admin`，否则 `403 forbidden` |
 | `require_grant(op, scope_param)` | 令牌主体：存在授权覆盖该作用域与操作；会话主体：全权（受 RLS 与服务层限制） |
 
+请求带 `Authorization` 时只按该请求头认证，重复头和无效令牌返回未认证。权限拒绝仍按租户边界返回 404。匹配授权要求审批时，M1 返回 `approval_required`。同一令牌因相同原因被拒绝的访问事件每分钟记录一次。
+
 ### 3.3 操作清单（令牌授权的 `ops`）
 
-`scopes.read`、`scopes.write`、`records.read`、`records.write[:Type|Type]`、`memory.recall`、`memory.write`、`events.read`、`tasks.read`、`tasks.write`、`messages.write`、`sessions.open[:bot]`、`triggers.write`、`files.read`、`files.write`、`devices.read`、`jobs.submit`、`library.read`、`library.write`、`usage.read`、`import.run`。新增操作须更新本表与 `core` 中的枚举。
+`account.read`、`scopes.read`、`scopes.write`、`records.read`、`records.write[:Type|Type]`、`memory.recall`、`memory.write`、`events.read`、`tasks.read`、`tasks.write`、`messages.write`、`sessions.open[:bot]`、`triggers.write`、`files.read`、`files.write`、`devices.read`、`jobs.submit`、`library.read`、`library.write`、`usage.read`、`import.run`。新增操作须更新本表与 `core` 中的枚举。`account.read` 用于读取令牌持有者自己的 `/v1/me`。
 
 ### 3.4 错误码
 
-在 `core.errors.ErrorCode` 现有基础上新增：`already_exists`（409）、`step_up_required` 已有、`mfa_required` 已有、`idempotency_mismatch`（422）、`idempotency_in_progress`（409）、`payload_too_large`（413）、`unsupported_media_type`（415）。新增时同步 API 参考。
+在 `core.errors.ErrorCode` 现有基础上新增：`already_exists`（409）、`state_conflict`（409，当前资源状态无法执行该操作）、`step_up_required` 已有、`mfa_required` 已有、`idempotency_mismatch`（422）、`idempotency_in_progress`（409）、`payload_too_large`（413）、`unsupported_media_type`（415）。新增时同步 API 参考。
 
 ### 3.5 WebSocket 中枢（M2-06）
 
@@ -71,10 +73,14 @@ Streamable HTTP 端点 `/v1/mcp`，令牌认证；工具：`recall`、`remember`
 - 只对路由声明 `idempotent=True` 的端点生效（依赖 `idempotency()`）。
 - 无键：正常执行。有键：查 `(scope_key, key)`：不存在 → 插入 `processing` 并执行，完成后写 `completed` 与响应；存在且 `completed` 且 `request_hash` 相同 → 返回保存的响应并加 `Idempotent-Replayed: true`；哈希不同 → `422 idempotency_mismatch`；`processing` → `409 idempotency_in_progress`。
 - 执行抛错（4xx）也保存结果；5xx 不保存，删除 `processing` 行，允许重试。
+- 迁移 `0006` 使用带事务级非阻塞锁的 `(scope_key, key)`，将提交结果与业务写入一起提交。业务在保存点执行，4xx 回滚业务写入后保存错误，5xx 回滚外层声明和业务写入。路由把工作单元传给实际写入，SMTP 等外部效果由提交后的任务执行。
+- 请求摘要使用经校验的 JSON、方法、实际路径和查询参数，按密钥 HMAC；重放也接受仍被保留的旧密钥。登录主体按用户隔离，注册优先按浏览器绑定隔离，其余匿名请求按可信客户端地址及用户代理的摘要隔离。匿名行只在事务内绑定同一匿名摘要时可见，过期结果不再重放。
 
 ### 4.3 含秘密的响应
 
 返回一次性秘密的端点（创建令牌、登记令牌、恢复码、邀请码）在幂等记录中**不得**保存秘密：保存的响应体把秘密字段替换为 `null` 并加 `"secret_shown": true`。重放时返回这份保存的响应，客户端据此知道秘密已经展示过，需要的话重新创建。
+
+路由需要显式列出衍生的秘密字段，例如包含凭证的链接、二维码和命令。缓存仅存 JSON 与状态码；重放用本次请求 ID，响应头从当前请求重新生成。
 
 ### 4.4 限速
 

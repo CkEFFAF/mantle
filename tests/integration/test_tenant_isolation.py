@@ -21,12 +21,20 @@ from conftest import (
 )
 
 import mantle.substrate.repository as repositories
+from mantle.core.clock import SystemClock
 from mantle.core.tenancy import TenantContext
+from mantle.substrate.auth import PostgresTokenStore
 from mantle.substrate.database import Database, WrongDatabaseRole, check_database
+from mantle.substrate.devices import PostgresDeviceRegistry
+from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.events_protocol import EventActor, EventDraft, ForbiddenEventOwner
 from mantle.substrate.fakes import InMemoryScopeRepository
+from mantle.substrate.idempotency import PostgresIdempotencyStore
+from mantle.substrate.idempotency_protocol import IdempotencyScope, StoredResponse
 from mantle.substrate.protocol import MissingTenantContext, Owner, ScopeRepository
 from mantle.substrate.registry import TENANT_QUERIES, TENANT_QUERY_MARKER
 from mantle.substrate.repository import PostgresScopeRepository
+from mantle.substrate.shares import PostgresSharingStore
 
 ALICE_CONTEXT = TenantContext(user_id=ALICE, group_ids=(TEAM,))
 BOB_CONTEXT = TenantContext(user_id=BOB, group_ids=())
@@ -36,6 +44,42 @@ BOB_VIEW = sorted([BOB_ROOT, GLOBAL_ROOT])
 # One cross-tenant case per registered query, keyed by the query's qualified name.
 TENANT_READS: dict[str, Callable[[ScopeRepository, TenantContext], Awaitable[list[str]]]] = {
     "PostgresScopeRepository.list_ids": lambda repository, context: repository.list_ids(context),
+}
+TENANT_EVENT_READS = {"PostgresEventLog.list"}
+TENANT_WRITES = {"PostgresEventLog.append"}
+TENANT_IDEMPOTENCY = {"PostgresIdempotencyStore.hold"}
+TENANT_TOKEN_QUERIES = {
+    "PostgresTokenStore.authorize_token",
+    "PostgresTokenStore.list_tokens",
+    "PostgresTokenStore.create_token",
+    "PostgresTokenStore.revoke_token",
+    "PostgresTokenStore.touch_token",
+    "PostgresTokenStore.record_access_denied",
+}
+# The fake/PostgreSQL cases for these methods live in test_device_store.py.
+TENANT_DEVICE_QUERIES = {
+    "PostgresDeviceRegistry.create_enrollment",
+    "PostgresDeviceRegistry.get",
+    "PostgresDeviceRegistry.list_devices",
+    "PostgresDeviceRegistry.list_ads",
+    "PostgresDeviceRegistry.replace_ads",
+    "PostgresDeviceRegistry.revoke",
+    "PostgresDeviceRegistry.update_device",
+    "PostgresDeviceRegistry.list_device_events",
+}
+TENANT_SHARING_QUERIES = {
+    f"PostgresSharingStore.{name}"
+    for name in (
+        "invite",
+        "redeem",
+        "confirm",
+        "change",
+        "revoke",
+        "grants",
+        "shared_devices",
+        "shared_capabilities",
+        "edit_shared",
+    )
 }
 
 
@@ -56,21 +100,78 @@ def scope_repository(request: pytest.FixtureRequest) -> ScopeRepository:
 
 
 def test_every_postgres_repository_method_is_registered_and_covered() -> None:
-    public_methods = {
-        f"{cls.__name__}.{name}"
+    scope_classes = {
+        cls
         for cls_name, cls in inspect.getmembers(repositories, inspect.isclass)
         if cls_name.startswith("Postgres") and cls.__module__ == repositories.__name__
-        for name, method in vars(cls).items()
-        if not name.startswith("_") and inspect.iscoroutinefunction(method)
     }
-    unregistered = set()
-    for qualified in public_methods:
-        class_name, method_name = qualified.split(".")
-        method = vars(getattr(repositories, class_name))[method_name]
-        if not getattr(method, TENANT_QUERY_MARKER, False):
-            unregistered.add(qualified)
+    public_methods = {
+        f"{cls.__name__}.{name}": method
+        for cls in scope_classes
+        | {PostgresEventLog, PostgresTokenStore, PostgresDeviceRegistry, PostgresSharingStore}
+        for name, method in vars(cls).items()
+        if not name.startswith("_")
+        and inspect.iscoroutinefunction(method)
+        and (cls is not PostgresTokenStore or name != "resolve_token_prefix")
+        and (
+            cls is not PostgresDeviceRegistry
+            or name
+            not in {
+                "enroll",
+                "identity",
+                "change_link",
+                "current_link",
+                "stage_certificate",
+                "update_inventory",
+            }
+        )
+    }
+    unregistered = {
+        qualified
+        for qualified, method in public_methods.items()
+        if not getattr(method, TENANT_QUERY_MARKER, False)
+    }
     assert not unregistered, f"Register these with @tenant_query: {sorted(unregistered)}"
-    assert set(TENANT_READS) == set(TENANT_QUERIES), "Add a cross-tenant case per query"
+    assert getattr(PostgresIdempotencyStore.hold, TENANT_QUERY_MARKER, False)
+    covered = (
+        set(TENANT_READS)
+        | TENANT_EVENT_READS
+        | TENANT_WRITES
+        | TENANT_IDEMPOTENCY
+        | TENANT_TOKEN_QUERIES
+        | TENANT_DEVICE_QUERIES
+        | TENANT_SHARING_QUERIES
+    )
+    assert covered == set(TENANT_QUERIES), "Add a cross-tenant case per query"
+
+
+@pytest.mark.integration
+async def test_idempotency_rows_remain_in_their_user_or_anonymous_scope(
+    app_database: Database,
+) -> None:
+    from datetime import timedelta
+
+    now = SystemClock().now()
+    store = PostgresIdempotencyStore(app_database)
+    scopes = [IdempotencyScope(ALICE_CONTEXT), IdempotencyScope(None, "1" * 64)]
+    for scope in scopes:
+        async with store.hold(scope, "isolation") as holding:
+            assert holding is not None
+            await holding.claim(b"h" * 32, now + timedelta(hours=1))
+            await holding.finish(StoredResponse(200, {"ok": True}))
+    for scope in (IdempotencyScope(BOB_CONTEXT), IdempotencyScope(None, "2" * 64)):
+        async with store.hold(scope, "isolation") as holding:
+            assert holding is not None
+            assert await holding.lookup(now) is None
+    async with app_database.unscoped_transaction() as conn:
+        assert await conn.fetchval("SELECT count(*) FROM public.idempotency_keys") == 0
+    async with app_database.tenant_transaction(ALICE_CONTEXT) as conn:
+        assert (
+            await conn.fetchval(
+                "SELECT count(*) FROM public.idempotency_keys WHERE owner_kind = 'global'"
+            )
+            == 0
+        )
 
 
 @pytest.mark.parametrize("query_name", TENANT_READS)
@@ -78,6 +179,28 @@ async def test_registered_read_isolated(scope_repository: ScopeRepository, query
     query = TENANT_READS[query_name]
     assert await query(scope_repository, ALICE_CONTEXT) == ALICE_VIEW
     assert await query(scope_repository, BOB_CONTEXT) == BOB_VIEW
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("query_name", sorted(TENANT_EVENT_READS | TENANT_WRITES))
+async def test_registered_event_queries_are_tenant_scoped(
+    app_database: Database, query_name: str
+) -> None:
+    event_log = PostgresEventLog(app_database, SystemClock())
+    event = EventDraft(
+        owner=Owner.user(ALICE),
+        actor=EventActor("user", ALICE),
+        type="user.registered",
+        payload={},
+        scope_id=ALICE_ROOT,
+    )
+    if query_name == "PostgresEventLog.append":
+        with pytest.raises(ForbiddenEventOwner):
+            await event_log.append(BOB_CONTEXT, event)
+    else:
+        appended = await event_log.append(ALICE_CONTEXT, event)
+        assert await event_log.list(ALICE_CONTEXT, after=appended.id - 1) == [appended]
+        assert await event_log.list(BOB_CONTEXT, after=appended.id - 1) == []
 
 
 async def test_scope_list_bounds_and_context(scope_repository: ScopeRepository) -> None:
@@ -111,7 +234,12 @@ def test_catalog_forces_isolation_on_all_application_tables(
                       AND attname = 'owner_kind' AND NOT attisdropped),
               EXISTS (SELECT FROM pg_policy WHERE polrelid = relation.oid AND polname = 'tenant'),
               EXISTS (SELECT FROM pg_constraint WHERE conrelid = relation.oid
-                      AND conname = relation.relname || '_global_owner_check')
+                      AND (conname = relation.relname || '_global_owner_check'
+                        OR (coninhcount > 0 AND EXISTS (
+                              SELECT FROM pg_inherits AS ancestry
+                              JOIN pg_class AS parent ON parent.oid = ancestry.inhparent
+                              WHERE ancestry.inhrelid = relation.oid
+                                AND conname = parent.relname || '_global_owner_check'))))
             FROM pg_class AS relation JOIN pg_namespace AS schema ON schema.oid = relation.relnamespace
             WHERE schema.nspname = 'public' AND relation.relkind IN ('r', 'p')
               AND relation.relname <> 'alembic_version'

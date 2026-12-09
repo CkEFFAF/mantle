@@ -1,0 +1,307 @@
+import ast
+import asyncio
+import json
+import os
+import socket
+import ssl
+from contextlib import suppress
+from datetime import UTC, datetime, timedelta
+from ipaddress import ip_address
+from pathlib import Path
+from uuid import UUID
+
+import httpx
+import keyring
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from keyring.errors import NoKeyringError
+from mantle_device import inventory
+from mantle_device.cli import main
+from mantle_device.connection import connected_recently, run_device
+from mantle_device.enrollment import enroll
+from mantle_device.storage import Configuration, Enrollment
+from mantle_protocol import (
+    ChallengeFrame,
+    ChallengePayload,
+    EmptyPayload,
+    Frame,
+    HelloFrame,
+    InventoryFrame,
+    PingFrame,
+    PongFrame,
+    ProofFrame,
+    RenewCSRFrame,
+    RenewedFrame,
+    RenewedPayload,
+    RenewFrame,
+    TimestampPayload,
+    WelcomeFrame,
+    WelcomePayload,
+    decode_frame,
+    encode_frame,
+    inventory_digest,
+    proof_message,
+)
+from websockets.asyncio.server import ServerConnection, serve
+
+DEVICE = UUID(int=1601)
+
+
+def _name(value: str) -> x509.Name:
+    return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, value)])
+
+
+def _certificate(subject: str, issuer: str, key: Ed25519PublicKey) -> x509.CertificateBuilder:
+    now = datetime.now(UTC)
+    return (
+        x509.CertificateBuilder()
+        .subject_name(_name(subject))
+        .issuer_name(_name(issuer))
+        .public_key(key)
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(hours=1))
+        .not_valid_after(now + timedelta(days=1))
+    )
+
+
+class Issuer:
+    def __init__(self) -> None:
+        self.key = Ed25519PrivateKey.generate()
+        self.name = "Mantle fixture CA"
+        self.root = (
+            _certificate(self.name, self.name, self.key.public_key())
+            .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+            .sign(self.key, None)
+        )
+
+    def pem(self, key: Ed25519PublicKey) -> str:
+        return (
+            _certificate(str(DEVICE), self.name, key)
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), critical=True)
+            .sign(self.key, None)
+            .public_bytes(Encoding.PEM)
+            .decode("ascii")
+        )
+
+
+@pytest.fixture
+def memory_keyring(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    entries: dict[str, str] = {}
+    monkeypatch.setattr(
+        keyring, "set_password", lambda service, label, value: entries.__setitem__(label, value)
+    )
+    monkeypatch.setattr(keyring, "get_password", lambda service, label: entries.get(label))
+    monkeypatch.setattr(keyring, "delete_password", lambda service, label: entries.pop(label))
+    return entries
+
+
+def test_client_has_no_import_dependency_on_the_server() -> None:
+    source = Path(__file__).resolve().parents[1] / "src"
+    for file in source.rglob("*.py"):
+        tree = ast.parse(file.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module is not None:
+                assert node.module.split(".")[0] != "mantle"
+            if isinstance(node, ast.Import):
+                assert all(alias.name.split(".")[0] != "mantle" for alias in node.names)
+
+
+def test_local_protected_file_is_used_if_system_keyring_is_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unavailable(*args: object) -> None:
+        raise NoKeyringError
+
+    monkeypatch.setattr(keyring, "set_password", unavailable)
+    client = Configuration(tmp_path / "device")
+    key = Ed25519PrivateKey.generate()
+    stored = client.vault.store(key)
+    path = client.directory / f"{stored.id}.key"
+    assert client.vault.load(stored).private_bytes_raw() == key.private_bytes_raw()
+    if os.name == "nt":
+        assert stored.backend == "dpapi" and key.private_bytes_raw() not in path.read_bytes()
+    else:
+        assert stored.backend == "file" and path.stat().st_mode & 0o077 == 0
+    client.vault.delete(stored)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize(
+    ("system", "executable", "output", "vendor"),
+    [
+        ("Linux", "lspci", "00:01.0 VGA compatible controller: AMD Radeon fixture", "AMD"),
+        ("Darwin", "system_profiler", " Chipset Model: Apple fixture GPU", "Apple"),
+        ("Windows", "powershell.exe", "AMD Radeon fixture", "AMD"),
+    ],
+)
+def test_inventory_gpu_sources_and_exclusions(
+    system: str, executable: str, output: str, vendor: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(inventory.platform, "system", lambda: system)
+    calls = []
+
+    def run(command: str, *args: str) -> str:
+        calls.append(command)
+        return output if command == executable else ""
+
+    monkeypatch.setattr(inventory, "_run", run)
+    skip = inventory.INVENTORY_CATEGORIES - {"accelerators"}
+    assert inventory.collect_inventory(skip)["accelerators"]["gpus"][0]["vendor"] == vendor
+    calls.clear()
+    assert inventory.collect_inventory(inventory.INVENTORY_CATEGORIES) == {}
+    assert calls == []
+
+
+async def test_enrollment_reuses_idempotency_key_on_transport_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, memory_keyring: dict[str, str]
+) -> None:
+    issuer = Issuer()
+    attempts = []
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        attempts.append((request.headers["idempotency-key"], body))
+        if len(attempts) == 1:
+            raise httpx.ReadError("fixture transient condition")
+        public = x509.load_pem_x509_csr(body["csr"].encode("ascii")).public_key()
+        assert isinstance(public, Ed25519PublicKey)
+        return httpx.Response(
+            201,
+            json={
+                "device_id": str(DEVICE),
+                "certificate_pem": issuer.pem(public),
+                "ca_pem": issuer.root.public_bytes(Encoding.PEM).decode("ascii"),
+                "device_endpoint": "wss://mantle.example.test:8443/device/v4",
+            },
+        )
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: client(transport=httpx.MockTransport(respond), **kwargs),
+    )
+    config = Configuration(tmp_path / "device")
+    enrolled = await enroll(
+        config,
+        "https://mantle.example.test",
+        "synthetic-enrollment-placeholder",
+        name="Lab",
+        inventory={},
+        excluded=("network",),
+        tls_ca=None,
+    )
+    assert attempts[0] == attempts[1]
+    assert enrolled.device_id == DEVICE and config.load() == enrolled
+    assert "synthetic-enrollment-placeholder" not in config.path.read_text(encoding="utf-8")
+    assert len(memory_keyring) == 1
+    assert main(["--config-dir", str(config.directory), "device", "forget"]) == 0
+    assert not memory_keyring and not config.path.exists()
+
+
+async def _receive(peer: ServerConnection) -> Frame:
+    raw = await peer.recv()
+    assert isinstance(raw, bytes)
+    return decode_frame(raw)
+
+
+async def test_device_run_proves_identity_and_activates_renewal(
+    tmp_path: Path, memory_keyring: dict[str, str]
+) -> None:
+    fixture_ca = Issuer()
+    key = Ed25519PrivateKey.generate()
+    server_key = Ed25519PrivateKey.generate()
+    server_cert = (
+        _certificate("Local TLS fixture", "Local TLS fixture", server_key.public_key())
+        .add_extension(
+            x509.SubjectAlternativeName([x509.IPAddress(ip_address("127.0.0.1"))]), False
+        )
+        .sign(server_key, None)
+    )
+    cert = tmp_path / "listener.pem"
+    cert.write_bytes(server_cert.public_bytes(Encoding.PEM))
+    private = tmp_path / "listener-key.pem"
+    private.write_bytes(server_key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(cert, private)
+    config = Configuration(tmp_path / "device")
+    reference = config.vault.store(key)
+    completed = asyncio.Event()
+    accepted: list[Ed25519PublicKey] = [key.public_key()]
+    snapshot = {"system": {"family": "fixture"}}
+
+    async def handler(peer: ServerConnection) -> None:
+        hello = await _receive(peer)
+        assert isinstance(hello, HelloFrame) and hello.p.device_id == str(DEVICE)
+        payload = ChallengePayload(nonce=b"x" * 32, server_time=1000)
+        await peer.send(encode_frame(ChallengeFrame(id=1, re=hello.id, p=payload)))
+        proof = await _receive(peer)
+        assert isinstance(proof, ProofFrame) and proof.re == 1
+        accepted[-1].verify(proof.p.signature, proof_message(payload.nonce, DEVICE, 1000))
+        await peer.send(
+            encode_frame(
+                WelcomeFrame(
+                    id=2,
+                    re=hello.id,
+                    p=WelcomePayload(version=4, features=[], heartbeat_s=2, server_time=1000),
+                )
+            )
+        )
+        report = await _receive(peer)
+        assert isinstance(report, InventoryFrame)
+        assert report.p.hash == inventory_digest(snapshot, ("network",)).hex()
+        await peer.send(encode_frame(PingFrame(id=3, p=TimestampPayload(ts=1))))
+        pong = await _receive(peer)
+        assert isinstance(pong, PongFrame) and pong.re == 3
+        if len(accepted) == 1:
+            await peer.send(encode_frame(RenewFrame(id=4, p=EmptyPayload())))
+            renewal = await _receive(peer)
+            assert isinstance(renewal, RenewCSRFrame) and renewal.re == 4
+            new = x509.load_pem_x509_csr(renewal.p.csr.encode("ascii")).public_key()
+            assert isinstance(new, Ed25519PublicKey)
+            accepted.append(new)
+            await peer.send(
+                encode_frame(
+                    RenewedFrame(
+                        id=5,
+                        re=renewal.id,
+                        p=RenewedPayload(certificate_pem=fixture_ca.pem(new)),
+                    )
+                )
+            )
+        else:
+            completed.set()
+        await peer.wait_closed()
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        config.save(
+            Enrollment(
+                device_id=DEVICE,
+                server="http://127.0.0.1:8000",
+                device_endpoint=f"wss://127.0.0.1:{port}/device/v4",
+                certificate_pem=fixture_ca.pem(key.public_key()),
+                ca_pem=fixture_ca.root.public_bytes(Encoding.PEM).decode("ascii"),
+                key=reference,
+                tls_ca_file=cert,
+                excluded=("network",),
+            )
+        )
+        async with serve(handler, sock=listener, ssl=tls, close_timeout=1):
+            runner = asyncio.create_task(run_device(config, collect=lambda _: snapshot))
+            try:
+                async with asyncio.timeout(12):
+                    await completed.wait()
+                assert connected_recently(config.directory)
+                refreshed = config.load()
+                assert refreshed.previous is None and refreshed.key != reference
+                assert set(memory_keyring) == {refreshed.key.id}
+            finally:
+                runner.cancel()
+                with suppress(asyncio.CancelledError):
+                    await runner
+    assert not connected_recently(config.directory)

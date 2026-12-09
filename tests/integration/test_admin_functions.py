@@ -19,11 +19,22 @@ from mantle.substrate.admin_protocol import InstanceAdmin, InvalidSetting
 from mantle.substrate.database import Database
 
 APP_ADMIN_FUNCTIONS = {
+    "advance_cursor",
     "claim_first_admin",
+    "claim_jobs",
+    "complete_job",
     "consume_invite",
+    "cursor",
+    "events_after",
+    "enqueue",
+    "fail_job",
     "issue_invite",
     "list_invites",
+    "job_health",
+    "maintain_event_partitions",
+    "purge_completed_jobs",
     "registration_policy",
+    "retire_account_tokens",
     "revoke_invite",
     "update_settings",
 }
@@ -199,8 +210,17 @@ def test_catalog_limits_the_application_to_admin_functions(
             JOIN pg_namespace AS schema ON schema.oid = relation.relnamespace
             WHERE schema.nspname = 'public' AND relation.relkind IN ('r', 'p')
               AND relation.relname <> 'alembic_version'
-              AND NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid = relation.oid
-                              AND tgname = relation.relname || '_owner_immutable')
+              AND NOT EXISTS (
+                SELECT FROM pg_trigger AS trigger_
+                WHERE trigger_.tgrelid = relation.oid
+                  AND (trigger_.tgname = relation.relname || '_owner_immutable' OR EXISTS (
+                    SELECT FROM pg_trigger AS parent_trigger
+                    JOIN pg_inherits AS ancestry ON ancestry.inhparent = parent_trigger.tgrelid
+                    JOIN pg_class AS parent ON parent.oid = ancestry.inhparent
+                    WHERE ancestry.inhrelid = relation.oid
+                      AND parent_trigger.oid = trigger_.tgparentid
+                      AND parent_trigger.tgname = parent.relname || '_owner_immutable'
+                  )))
             """
         ).fetchall()
         assert unprotected == []

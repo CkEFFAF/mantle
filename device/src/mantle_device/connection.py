@@ -1,0 +1,305 @@
+"""Maintain the v4 session and activate a renewed certificate on successful reconnect."""
+
+import asyncio
+import json
+import random
+import ssl
+import sys
+import tempfile
+from collections.abc import Callable
+from dataclasses import dataclass
+from itertools import count
+from pathlib import Path
+from time import time
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
+from mantle_protocol import (
+    MAX_FRAME_BYTES,
+    ChallengeFrame,
+    CloseCode,
+    ErrorFrame,
+    Frame,
+    HelloFrame,
+    HelloPayload,
+    InventoryFrame,
+    InventoryPayload,
+    PingFrame,
+    PongFrame,
+    ProofFrame,
+    ProofPayload,
+    ProtocolError,
+    RenewCSRFrame,
+    RenewCSRPayload,
+    RenewedFrame,
+    RenewFrame,
+    RevokedFrame,
+    TimestampPayload,
+    WelcomeFrame,
+    decode_frame,
+    encode_frame,
+    inventory_digest,
+    proof_message,
+)
+from mantle_protocol import (
+    VERSION as DEVICE_PROTOCOL,
+)
+from websockets.asyncio.client import ClientConnection, connect
+from websockets.exceptions import ConnectionClosed, InvalidHandshake
+
+from . import VERSION
+from .enrollment import _url, make_csr, tls_context, verify_certificate
+from .errors import DeviceError
+from .inventory import JsonObject, collect_inventory
+from .storage import Configuration, Enrollment, PreviousCredential, _read, atomic_write
+
+_REFRESH_SECONDS = 86400
+
+
+class _Reconnect(Exception):
+    """The new credential is saved and must be authenticated on a fresh connection."""
+
+
+class _Revoked(DeviceError):
+    """The server has explicitly withdrawn the device registration."""
+
+
+@dataclass
+class _OutgoingRenewal:
+    request_id: int
+    signer: Ed25519PrivateKey
+
+
+class _Wire:
+    def __init__(self, socket: ClientConnection) -> None:
+        self._socket = socket
+        self.next_id = count(1).__next__
+        self._last = -1
+
+    async def receive(self, seconds: int) -> Frame:
+        async with asyncio.timeout(seconds):
+            raw = await self._socket.recv()
+        if not isinstance(raw, bytes):
+            raise DeviceError("The gateway sent a non-binary device frame")
+        frame = decode_frame(raw)
+        if frame.id <= self._last:
+            raise DeviceError("The gateway repeated a device frame identifier")
+        self._last = frame.id
+        return frame
+
+    async def send(self, frame: Frame) -> None:
+        await self._socket.send(encode_frame(frame))
+
+
+def _ssl(config: Configuration, enrolled: Enrollment, key: Ed25519PrivateKey) -> ssl.SSLContext:
+    context = tls_context(enrolled.tls_ca_file)
+    with tempfile.TemporaryDirectory(dir=config.directory, prefix=".device-tls-") as temporary:
+        public = Path(temporary) / "certificate.pem"
+        private = Path(temporary) / "key.pem"
+        atomic_write(public, enrolled.certificate_pem.encode("ascii"))
+        atomic_write(private, key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+        context.load_cert_chain(public, private)
+    return context
+
+
+def _status(config: Configuration, *, online: bool, heartbeat_s: int = 25) -> None:
+    value = {"online": online, "checked_at": time(), "heartbeat_s": heartbeat_s}
+    atomic_write(config.directory / "connection.json", json.dumps(value).encode("utf-8"))
+
+
+def connected_recently(directory: Path) -> bool:
+    try:
+        state = json.loads(_read(directory / "connection.json", 1024))
+        return state["online"] is True and time() < state["checked_at"] + 3 * state["heartbeat_s"]
+    except (DeviceError, OSError, UnicodeError, TypeError, ValueError, KeyError):
+        return False
+
+
+async def _welcome(wire: _Wire, enrolled: Enrollment, key: Ed25519PrivateKey) -> int:
+    hello = HelloFrame(
+        id=wire.next_id(),
+        p=HelloPayload(
+            versions=[DEVICE_PROTOCOL],
+            features=[],
+            client_version=VERSION,
+            device_id=str(enrolled.device_id),
+        ),
+    )
+    await wire.send(hello)
+    first = await wire.receive(10)
+    if isinstance(first, ChallengeFrame):
+        if first.re != hello.id:
+            raise DeviceError("The gateway challenge does not match this device session")
+        signature = key.sign(proof_message(first.p.nonce, enrolled.device_id, first.p.server_time))
+        await wire.send(
+            ProofFrame(id=wire.next_id(), re=first.id, p=ProofPayload(signature=signature))
+        )
+        first = await wire.receive(10)
+    if not isinstance(first, WelcomeFrame) or first.re != hello.id:
+        raise DeviceError("The gateway did not accept the device protocol session")
+    return first.p.heartbeat_s
+
+
+async def _inventory(
+    wire: _Wire, enrolled: Enrollment, collect: Callable[[tuple[str, ...]], JsonObject]
+) -> None:
+    inventory = await asyncio.to_thread(collect, enrolled.excluded)
+    digest = inventory_digest(inventory, enrolled.excluded)
+    payload = InventoryPayload.model_validate(
+        {
+            "full": True,
+            "data": inventory,
+            "excluded": list(enrolled.excluded),
+            "hash": digest.hex(),
+        }
+    )
+    await wire.send(InventoryFrame(id=wire.next_id(), p=payload))
+
+
+def _activate_saved(config: Configuration, enrolled: Enrollment) -> Enrollment:
+    if enrolled.previous is None:
+        return enrolled
+    active = enrolled.model_copy(update={"previous": None})
+    config.save(active)
+    config.vault.delete(enrolled.previous.key)
+    return active
+
+
+def _save_renewal(
+    config: Configuration, enrolled: Enrollment, frame: RenewedFrame, issued: _OutgoingRenewal
+) -> None:
+    verify_certificate(frame.p.certificate_pem, enrolled.ca_pem, enrolled.device_id, issued.signer)
+    reference = config.vault.store(issued.signer)
+    renewed = enrolled.model_copy(
+        update={
+            "key": reference,
+            "certificate_pem": frame.p.certificate_pem,
+            "previous": PreviousCredential(
+                key=enrolled.key, certificate_pem=enrolled.certificate_pem
+            ),
+        }
+    )
+    try:
+        config.save(renewed)
+    except BaseException:
+        config.vault.delete(reference)
+        raise
+
+
+async def _session(
+    wire: _Wire,
+    config: Configuration,
+    enrolled: Enrollment,
+    heartbeat_s: int,
+    collect: Callable[[tuple[str, ...]], JsonObject],
+) -> None:
+    loop = asyncio.get_running_loop()
+    next_report = loop.time() + _REFRESH_SECONDS
+    next_status = loop.time()
+    quiet = 0
+    pending: _OutgoingRenewal | None = None
+    await _inventory(wire, enrolled, collect)
+    while True:
+        if loop.time() >= next_report:
+            await _inventory(wire, enrolled, collect)
+            next_report = loop.time() + _REFRESH_SECONDS
+        try:
+            frame = await wire.receive(heartbeat_s)
+        except TimeoutError:
+            quiet += 1
+            if quiet >= 3:
+                raise
+            await wire.send(PingFrame(id=wire.next_id(), p=TimestampPayload(ts=int(time() * 1000))))
+            continue
+        quiet = 0
+        if loop.time() >= next_status:
+            _status(config, online=True, heartbeat_s=heartbeat_s)
+            next_status = loop.time() + heartbeat_s
+        if isinstance(frame, PingFrame):
+            await wire.send(PongFrame(id=wire.next_id(), re=frame.id, p=frame.p))
+        elif isinstance(frame, RevokedFrame):
+            raise _Revoked("This device registration has been revoked")
+        elif isinstance(frame, RenewFrame):
+            if pending is not None:
+                raise DeviceError("The gateway sent duplicate renewal requests")
+            key = Ed25519PrivateKey.generate()
+            pending = _OutgoingRenewal(wire.next_id(), key)
+            await wire.send(
+                RenewCSRFrame(
+                    id=pending.request_id, re=frame.id, p=RenewCSRPayload(csr=make_csr(key))
+                )
+            )
+        elif isinstance(frame, RenewedFrame):
+            if pending is None or frame.re != pending.request_id:
+                raise DeviceError("The returned certificate does not match the renewal request")
+            _save_renewal(config, enrolled, frame, pending)
+            raise _Reconnect
+        elif isinstance(frame, ErrorFrame):
+            print(f"Mantle device update rejected ({frame.p.code.value})", file=sys.stderr)
+        elif not isinstance(frame, PongFrame):
+            raise DeviceError("The gateway sent a frame outside the device session protocol")
+
+
+async def run_device(
+    config: Configuration,
+    *,
+    collect: Callable[[tuple[str, ...]], JsonObject] = collect_inventory,
+) -> None:
+    delay = 1
+    with config.running():
+        try:
+            while True:
+                enrolled = config.load()
+                endpoint = _url(enrolled.device_endpoint, device=True)
+                key = config.vault.load(enrolled.key)
+                accepted = False
+                try:
+                    async with connect(
+                        endpoint,
+                        ssl=_ssl(config, enrolled, key),
+                        compression=None,
+                        max_size=MAX_FRAME_BYTES,
+                        ping_interval=None,
+                        close_timeout=2,
+                    ) as socket:
+                        wire = _Wire(socket)
+                        heartbeat = await _welcome(wire, enrolled, key)
+                        accepted = True
+                        enrolled = _activate_saved(config, enrolled)
+                        delay = 1
+                        _status(config, online=True, heartbeat_s=heartbeat)
+                        await _session(wire, config, enrolled, heartbeat, collect)
+                except _Reconnect:
+                    continue
+                except ConnectionClosed as closed:
+                    code = closed.rcvd.code if closed.rcvd is not None else None
+                    if code == CloseCode.CONNECTION_REPLACED:
+                        raise DeviceError(
+                            "Another connection is already active for this device"
+                        ) from None
+                    if code == CloseCode.INVALID_IDENTITY:
+                        previous = enrolled.previous
+                        if not accepted and previous is not None:
+                            config.save(
+                                enrolled.model_copy(
+                                    update={
+                                        "key": previous.key,
+                                        "certificate_pem": previous.certificate_pem,
+                                        "previous": None,
+                                    }
+                                )
+                            )
+                            config.vault.delete(enrolled.key)
+                            continue
+                        raise _Revoked(
+                            "The gateway no longer accepts this device registration"
+                        ) from None
+                except (OSError, TimeoutError, InvalidHandshake):
+                    pass
+                except ProtocolError:
+                    raise DeviceError("The gateway violated the v4 device protocol") from None
+                _status(config, online=False)
+                await asyncio.sleep(min(60, delay * random.uniform(0.8, 1.2)))
+                delay = min(delay * 2, 60)
+        finally:
+            _status(config, online=False)

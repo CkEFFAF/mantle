@@ -34,6 +34,20 @@ curl --fail http://127.0.0.1:8000/v1/ready
 docker compose down
 ```
 
+### 本地邮件
+
+在 `.env` 中启用示例的 `MANTLE_SMTP_HOST=mailpit`、`MANTLE_SMTP_FROM` 和 `MANTLE_SMTP_SECURITY=plain`，再运行 `docker compose --profile mailpit up --build --wait`。在 `http://127.0.0.1:8025` 查看捕获的邮件。SMTP 端口只在 Compose 网络内可用。
+
+使用外部 SMTP 中继时，设置 `MANTLE_SMTP_HOST` 与 `MANTLE_SMTP_FROM`。默认使用 STARTTLS 和 587 端口，`MANTLE_SMTP_SECURITY=tls` 使用直接 TLS 和 465 端口。可通过 `MANTLE_SMTP_PORT` 覆盖端口。中继需要认证时，同时设置 `MANTLE_SMTP_USERNAME` 与 `MANTLE_SMTP_PASSWORD`。未配置主机时，注册审批和重置链接由管理员处理。
+
+启用 M1 通行密钥时，将 `MANTLE_PUBLIC_URL` 设为浏览器使用的 HTTPS origin。通行密钥与这个主机名绑定。本地开发可设置 `http://localhost:8000` 并使用同一地址访问。
+
+设备端的安装、登记和后台运行方式见 [Mantle 设备客户端](device/README.md)。
+
+Web 客户端位于 `clients/web`。运行 `npm ci` 后可用 `npm run dev` 开发，默认代理仓库根目录启动的本地网关。运行 `npm run build` 后，启用 `m1` 的网关从 `clients/web/dist` 提供界面。可用 `MANTLE_WEB_DIR` 指定其他构建目录。
+
+启用设备登记和连接时，用 `uv run mantle-admin init-device-ca` 初始化实例 CA，将 `MANTLE_FEATURES` 设为 `m1`，并配置 `MANTLE_PUBLIC_URL` 与设备可访问的 `MANTLE_DEVICE_ENDPOINT`。双向 TLS 模式独立监听 `MANTLE_DEVICE_HOST` 和 `MANTLE_DEVICE_PORT`，使用 `MANTLE_DEVICE_TLS_CERT` 和 `MANTLE_DEVICE_TLS_KEY` 中的公网服务端证书及其私钥。反向代理部署可设置 `MANTLE_DEVICE_AUTH=challenge`，将 `/device/v4` 的 HTTPS WebSocket 请求转发给主网关。
+
 数据库初始化时创建四个角色：`mantle_owner` 运行迁移，`mantle_app` 供应用使用，二者都受强制行级安全约束；`mantle_maintenance` 不能登录、可绕过行级安全，只能由 `mantle_owner` 通过 `SET ROLE` 切换，用于跨租户的数据迁移（见 `migrations/rls.py` 的 `maintenance()`）；`mantle_backup` 只读并可绕过行级安全，供 `pg_dump` 备份。更改密码时也要更新数据库角色，因为初始化只在新数据库卷上运行。`mantle-worker` 在 M0 提供进程入口，任务调度在后续里程碑实施。
 
 使用 `uv run pytest tests/integration` 运行数据库隔离套件。有 Docker 时测试可以启动临时 PostgreSQL，也可以用 `MANTLE_TEST_ADMIN_DATABASE_URL`、`MANTLE_TEST_MIGRATION_DATABASE_URL`、`MANTLE_TEST_DATABASE_URL`、`MANTLE_TEST_BACKUP_DATABASE_URL` 指向可供测试重置的数据库。模拟器和基准分别见 [sim](sim/README.md) 和 [bench](bench/README.md)。

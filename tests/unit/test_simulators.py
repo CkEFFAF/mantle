@@ -2,6 +2,16 @@ import json
 
 import pytest
 from fastapi.testclient import TestClient
+from mantle_protocol import (
+    HelloFrame,
+    HelloPayload,
+    PingFrame,
+    PongFrame,
+    TimestampPayload,
+    WelcomeFrame,
+    decode_frame,
+    encode_frame,
+)
 from starlette.websockets import WebSocketDisconnect
 
 from sim.device import app as device_app
@@ -23,6 +33,25 @@ def test_device_session_acknowledges_connect_inventory_and_heartbeat() -> None:
                 "event": frame["type"],
                 "device_id": "sim-laptop",
             }
+
+
+def test_reference_device_uses_v4_binary_frames() -> None:
+    with TestClient(device_app).websocket_connect("/device/v4") as socket:
+        hello = HelloFrame(
+            id=1,
+            p=HelloPayload(
+                versions=[4],
+                features=[],
+                client_version="0.1.0",
+                device_id="01937fc9-2900-7000-8000-000000000001",
+            ),
+        )
+        socket.send_bytes(encode_frame(hello))
+        welcome = decode_frame(socket.receive_bytes())
+        assert isinstance(welcome, WelcomeFrame) and welcome.re == hello.id
+        socket.send_bytes(encode_frame(PingFrame(id=2, p=TimestampPayload(ts=99))))
+        pong = decode_frame(socket.receive_bytes())
+        assert isinstance(pong, PongFrame) and pong.re == 2 and pong.p.ts == 99
 
 
 @pytest.mark.parametrize(

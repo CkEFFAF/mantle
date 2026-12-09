@@ -3,5 +3,30 @@
     "/v1/health": 50,
     "/v1/openapi.json": 50
   },
+  "transaction_overhead_p95_ms": {
+    "events.append": 5
+  },
+  "device_connections": {
+    "handshake_p95_ms": 200,
+    "cpu_percent": 20
+  },
+  "service_p95_ms": {
+    "auth.password.verify": 400,
+    "auth.login": 400,
+    "auth.session.authenticate": 2,
+    "auth.account.profile": 50,
+    "auth.account.update": 100,
+    "auth.password.reset": 400,
+    "auth.password.change": 800,
+    "auth.mfa.complete": 100,
+    "auth.step_up": 400,
+    "auth.passkey.login": 100,
+    "auth.pat.profile": 50,
+    "admin.settings.read": 50,
+    "admin.users.create": 400,
+    "devices.enroll": 100,
+    "devices.inventory": 50,
+    "devices.inventory_update": 100
+  },
   "max_regression_percent": 10
 }

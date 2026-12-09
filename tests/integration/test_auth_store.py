@@ -33,6 +33,7 @@ AUTH_TABLES = (
     "credentials",
     "one_time_tokens",
     "slider_challenges",
+    "passkey_challenges",
     "rate_buckets",
 )
 
@@ -209,6 +210,35 @@ async def test_slider_challenges_allow_one_bound_attempt(store: AuthStore) -> No
     assert await store.take_challenge(late.id, _digest("browser"), NOW + timedelta(hours=1)) is None
 
 
+async def test_email_fallback_atomically_replaces_one_browser_bound_challenge(
+    store: AuthStore,
+) -> None:
+    binding = _digest("browser")
+    original = ChallengeRecord(UUID(int=74), binding, 120, NOW, NOW + timedelta(minutes=2))
+    alternatives = [
+        ChallengeRecord(UUID(int=number), binding, 0, NOW, NOW + timedelta(minutes=10))
+        for number in (75, 76)
+    ]
+    await store.create_challenge(original)
+    wrong_browser = ChallengeRecord(
+        UUID(int=77), _digest("other"), 0, NOW, alternatives[0].expires_at
+    )
+    assert not await store.replace_with_email_challenge(original.id, wrong_browser)
+    replaced = await asyncio.gather(
+        *(
+            store.replace_with_email_challenge(original.id, alternative)
+            for alternative in alternatives
+        )
+    )
+    assert sorted(replaced) == [False, True]
+    assert await store.take_challenge(original.id, binding, NOW) is None
+    winner = alternatives[replaced.index(True)]
+    loser = alternatives[replaced.index(False)]
+    assert await store.take_challenge(loser.id, binding, NOW) is None
+    assert await store.take_challenge(winner.id, binding, NOW) == winner
+    assert await store.take_challenge(winner.id, binding, NOW) is None
+
+
 async def test_throttling_counts_per_key_and_window(store: AuthStore) -> None:
     assert [await store.hit("ip:192.0.2.1", NOW) for _ in range(3)] == [1, 2, 3]
     assert await store.hit("ip:192.0.2.1", NOW + timedelta(minutes=15)) == 1
@@ -232,6 +262,7 @@ def test_catalog_grants_only_the_listed_auth_privileges(migrated_database: Datab
         "credentials": {"SELECT", "INSERT", "UPDATE", "DELETE"},
         "one_time_tokens": {"SELECT", "INSERT", "UPDATE"},
         "slider_challenges": {"SELECT", "INSERT", "UPDATE", "DELETE"},
+        "passkey_challenges": {"SELECT", "INSERT", "DELETE"},
         "rate_buckets": {"SELECT", "INSERT", "UPDATE", "DELETE"},
     }
     with psycopg.connect(psycopg_url(migrated_database.admin)) as connection:

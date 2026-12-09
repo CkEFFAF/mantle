@@ -7,8 +7,7 @@ from urllib.parse import urlsplit
 ENDPOINTS = ("/v1/health", "/v1/openapi.json")
 
 
-def measure_reads(base_url: str, samples: int) -> dict[str, float]:
-    """Return nearest rank p95 timings in milliseconds using one HTTP connection."""
+def loopback_connection(base_url: str) -> HTTPConnection:
     url = urlsplit(base_url)
     host = url.hostname
     if (
@@ -27,17 +26,26 @@ def measure_reads(base_url: str, samples: int) -> dict[str, float]:
             is_loopback = False
         if not is_loopback:
             raise ValueError("Base URL must be a loopback HTTP(S) origin")
+    connection_type = HTTPSConnection if url.scheme == "https" else HTTPConnection
+    return connection_type(host, url.port, timeout=5)
+
+
+def p95(samples: list[float]) -> float:
+    if not samples:
+        raise ValueError("Sample count must be positive")
+    return sorted(samples)[ceil(len(samples) * 0.95) - 1]
+
+
+def measure_reads(base_url: str, samples: int) -> dict[str, float]:
+    """Return nearest rank p95 timings in milliseconds using one HTTP connection."""
     if samples < 1:
         raise ValueError("Sample count must be positive")
-
-    connection_type = HTTPSConnection if url.scheme == "https" else HTTPConnection
-    connection = connection_type(host, url.port, timeout=5)
+    connection = loopback_connection(base_url)
     try:
         timings = {}
         for path in ENDPOINTS:
             _get(connection, path)
-            elapsed = sorted(_get(connection, path) for _ in range(samples))
-            timings[path] = elapsed[ceil(samples * 0.95) - 1]
+            timings[path] = p95([_get(connection, path) for _ in range(samples)])
         return timings
     finally:
         connection.close()

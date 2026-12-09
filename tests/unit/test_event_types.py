@@ -1,0 +1,152 @@
+from uuid import UUID
+
+import pytest
+from pydantic import JsonValue
+
+from mantle.core.redaction import redact_text
+from mantle.substrate.event_types import EVENT_SCHEMAS, EventValidationError, validate_event_payload
+from mantle.substrate.events_protocol import EventActor, EventDraft
+from mantle.substrate.protocol import Owner
+
+_REFERENCE = "019be5b9-704a-781e-8430-30a86548d3dc"
+
+
+def test_m26_event_types_have_closed_json_schemas() -> None:
+    assert set(EVENT_SCHEMAS) == {
+        "user.registered",
+        "user.verified",
+        "user.approved",
+        "user.suspended",
+        "user.reactivated",
+        "user.mfa_reset",
+        "user.deleted",
+        "login.succeeded",
+        "login.failed",
+        "account.locked",
+        "session.created",
+        "session.revoked",
+        "credential.added",
+        "credential.removed",
+        "credential.counter_rejected",
+        "password.changed",
+        "password.reset",
+        "password.reset_link_issued",
+        "email.changed",
+        "token.created",
+        "token.revoked",
+        "device.enrollment_token.created",
+        "device.enrolled",
+        "device.online",
+        "device.offline",
+        "device.inventory_changed",
+        "device.updated",
+        "device.revoked",
+        "invitation.created",
+        "invitation.redeemed",
+        "invitation.confirmed",
+        "grant.created",
+        "grant.changed",
+        "grant.revoked",
+        "instance.settings_changed",
+        "registration.invite_issued",
+        "registration.invite_revoked",
+        "access.denied",
+    }
+    assert all(schema["additionalProperties"] is False for schema in EVENT_SCHEMAS.values())
+    assert EVENT_SCHEMAS["access.denied"]["required"] == ["operation", "reason"]
+
+
+def test_sensitive_fields_are_dropped_but_opaque_identifiers_are_retained() -> None:
+    assert validate_event_payload(
+        "token.created",
+        {
+            "user_id": _REFERENCE,
+            "token_id": _REFERENCE,
+            "token": "synthetic-secret",
+            "new-password": "synthetic-password",
+            "Authorization": "Bearer synthetic-auth",
+            "refreshToken": "synthetic-refresh-token",
+            "request_body": {"password": "synthetic-body"},
+            "otp_code": "synthetic-code",
+        },
+    ) == {"user_id": _REFERENCE, "token_id": _REFERENCE}
+
+
+@pytest.mark.parametrize(
+    ("event_type", "payload", "message"),
+    [
+        ("synthetic-secret", {}, "Unregistered audit event type"),
+        ("user.registered", {"email": "synthetic-secret"}, "Invalid audit event payload"),
+        ("user.registered", {"user_id": "synthetic-secret"}, "Invalid audit event payload"),
+        ("login.failed", {"user_agent_digest": "synthetic-secret"}, "Invalid audit event payload"),
+        ("login.failed", {"client_ip_prefix": "192.0.2.55/24"}, "Invalid audit event payload"),
+        ("login.failed", {"client_ip_prefix": "2001:db8::/24"}, "Invalid audit event payload"),
+        (
+            "login.failed",
+            {"client_ip_prefix": "2001:db8::%synthetic-secret/48"},
+            "Invalid audit event payload",
+        ),
+        ("access.denied", {}, "Invalid audit event payload"),
+        (
+            "access.denied",
+            {"operation": "records.write:synthetic-secret", "reason": "forbidden"},
+            "Invalid audit event payload",
+        ),
+        (
+            "access.denied",
+            {"operation": "scopes.read", "reason": "synthetic-secret"},
+            "Invalid audit event payload",
+        ),
+    ],
+)
+def test_bad_audit_inputs_are_rejected_without_echoing_values(
+    event_type: str, payload: dict[str, JsonValue], message: str
+) -> None:
+    with pytest.raises(EventValidationError, match=f"^{message}$") as caught:
+        validate_event_payload(event_type, payload)
+    assert "synthetic-secret" not in str(caught.value)
+
+
+def test_valid_networks_are_canonical_and_a_denial_preserves_only_bounded_metadata() -> None:
+    assert validate_event_payload("login.failed", {}) == {}
+    assert validate_event_payload("login.succeeded", {"client_ip_prefix": "192.0.2.0/24"}) == {
+        "client_ip_prefix": "192.0.2.0/24"
+    }
+    assert validate_event_payload(
+        "access.denied",
+        {
+            "client_ip_prefix": "2001:0DB8:0000::/48",
+            "user_agent_digest": "1" * 64,
+            "operation": "events.read",
+            "reason": "scope_forbidden",
+            "result": "denied",
+        },
+    ) == {
+        "client_ip_prefix": "2001:db8::/48",
+        "user_agent_digest": "1" * 64,
+        "operation": "events.read",
+        "reason": "scope_forbidden",
+        "result": "denied",
+    }
+
+
+def test_log_redaction_scans_compact_fields_after_benign_values() -> None:
+    result = redact_text("status_code=403,token_count=2&password=synthetic-secret")
+    assert result == "status_code=403,token_count=2&password=[REDACTED]"
+    assert redact_text('request_body={"example":"synthetic-private-content"}') == (
+        "request_body=[REDACTED]"
+    )
+    assert redact_text("refreshToken=synthetic-refresh-token") == "refreshToken=[REDACTED]"
+
+
+@pytest.mark.parametrize("suffix", ["/mtl_pat_synthetic", "/project:valid\n", "/project:bad/.."])
+def test_scope_metadata_rejects_noncanonical_values(suffix: str) -> None:
+    actor = UUID(_REFERENCE)
+    with pytest.raises(ValueError, match="valid path for the event owner"):
+        EventDraft(
+            owner=Owner.user(actor),
+            actor=EventActor("user", actor),
+            type="user.registered",
+            payload={},
+            scope_id=f"user:{actor}{suffix}",
+        )

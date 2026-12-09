@@ -3,6 +3,7 @@
 import json
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
+from uuid import UUID
 
 import asyncpg
 from asyncpg.pool import PoolConnectionProxy
@@ -10,7 +11,7 @@ from asyncpg.pool import PoolConnectionProxy
 from mantle.core.roles import APP_ROLE, SCHEMA_HEAD
 from mantle.core.tenancy import TenantContext
 
-from .protocol import require_tenant
+from .protocol import InvalidUnitOfWork, UnitOfWork, require_tenant
 
 type Connection = asyncpg.Connection | PoolConnectionProxy
 """A direct connection or one borrowed from the pool; both expose the query methods."""
@@ -25,6 +26,35 @@ _ROLE_CHECK = """
 
 class WrongDatabaseRole(RuntimeError):
     """The connection is not the unprivileged application role."""
+
+
+class DatabaseUnitOfWork:
+    """Bind repository calls to the same tenant transaction."""
+
+    def __init__(
+        self, database: "Database", tenant: TenantContext | None, connection: Connection
+    ) -> None:
+        self._database = database
+        self._tenant = tenant
+        self._connection: Connection | None = connection
+
+    @property
+    def tenant(self) -> TenantContext | None:
+        return self._tenant
+
+    def connection_for(self, database: "Database", tenant: TenantContext | None) -> Connection:
+        connection = self._connection
+        if (
+            connection is None
+            or database is not self._database
+            or tenant != self._tenant
+            or not connection.is_in_transaction()
+        ):
+            raise InvalidUnitOfWork("The unit of work must be active for this database and tenant")
+        return connection
+
+    def _release(self) -> None:
+        self._connection = None
 
 
 def asyncpg_dsn(dsn: str) -> str:
@@ -139,14 +169,66 @@ class Database:
             yield connection
 
     @asynccontextmanager
-    async def unscoped_transaction(self) -> AsyncIterator[Connection]:
+    async def unit_of_work(
+        self, context: TenantContext | None, work: UnitOfWork | None = None
+    ) -> AsyncIterator[DatabaseUnitOfWork]:
+        tenant = require_tenant(context)
+        if work is not None:
+            if not isinstance(work, DatabaseUnitOfWork):
+                raise InvalidUnitOfWork("A PostgreSQL tenant unit of work is required")
+            work.connection_for(self, tenant)
+            yield work
+            return
+        async with self.tenant_transaction(tenant) as connection:
+            unit = DatabaseUnitOfWork(self, tenant, connection)
+            try:
+                yield unit
+            finally:
+                unit._release()
+
+    @asynccontextmanager
+    async def unscoped_transaction(
+        self, work: UnitOfWork | None = None
+    ) -> AsyncIterator[Connection]:
         """A transaction with no tenant settings, for work that happens before sign-in.
 
         Row-level security still applies, so tenant tables return no rows here. Only the
         instance administration and authentication repositories use it.
         """
+        if work is not None:
+            if not isinstance(work, DatabaseUnitOfWork):
+                raise InvalidUnitOfWork("An unscoped PostgreSQL unit of work is required")
+            yield work.connection_for(self, None)
+            return
         async with self._pool.acquire() as connection, connection.transaction():
             yield connection
+
+    @asynccontextmanager
+    async def unscoped_unit_of_work(self) -> AsyncIterator[DatabaseUnitOfWork]:
+        async with self.unscoped_transaction() as connection:
+            unit = DatabaseUnitOfWork(self, None, connection)
+            try:
+                yield unit
+            finally:
+                unit._release()
+
+    @asynccontextmanager
+    async def claimed_user(self, connection: Connection, owner_id: UUID) -> AsyncIterator[None]:
+        """Confine writes for a verified pre-authentication claim to one savepoint."""
+        if not connection.is_in_transaction():
+            raise InvalidUnitOfWork("A verified claim requires a transaction")
+        async with connection.transaction():
+            bound = await connection.fetchval(
+                """
+                SELECT pg_catalog.set_config('mantle.user_id', $1, true)
+                WHERE NULLIF(pg_catalog.current_setting('mantle.user_id', true), '') IS NULL
+                """,
+                str(owner_id),
+            )
+            if bound is None:
+                raise InvalidUnitOfWork("A verified claim requires an unscoped transaction")
+            yield
+            await connection.fetchval("SELECT pg_catalog.set_config('mantle.user_id', '', true)")
 
 
 class TenantRepository:

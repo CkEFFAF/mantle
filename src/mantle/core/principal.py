@@ -9,6 +9,7 @@ from uuid import UUID
 from .tenancy import TenantContext
 
 _PRINCIPAL_ISSUER = object()
+type GrantConfirmation = Literal["never", "first", "always"]
 
 
 class PrincipalKind(StrEnum):
@@ -22,7 +23,7 @@ class PrincipalKind(StrEnum):
 class Grant:
     scope_pattern: str
     ops: tuple[str, ...]
-    confirm: Literal["never", "first", "always"] = "never"
+    confirm: GrantConfirmation = "never"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

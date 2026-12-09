@@ -8,6 +8,7 @@ import pytest
 from mantle.bench.cli import main
 from mantle.bench.dataset import SIZES, generate
 from mantle.bench.http_reads import measure_reads
+from mantle.bench.identity import IDENTITY_OPERATIONS
 
 
 def test_smoke_dataset_is_reproducible_and_tenant_consistent(tmp_path: Path) -> None:
@@ -63,3 +64,32 @@ def test_check_reports_regression_and_hard_budget(
 def test_http_measurement_rejects_non_loopback_endpoint() -> None:
     with pytest.raises(ValueError, match="loopback"):
         measure_reads("http://192.0.2.1:8000", samples=1)
+
+
+def test_identity_check_applies_regression_and_requires_matching_coverage(tmp_path: Path) -> None:
+    result = tmp_path / "result.json"
+    baseline = tmp_path / "baseline.json"
+    output = tmp_path / "check.json"
+    public = {"p95_ms": {"/v1/health": 10, "/v1/openapi.json": 10}}
+    identity = dict.fromkeys(IDENTITY_OPERATIONS, 10)
+    baseline.write_text(json.dumps(public), encoding="utf-8")
+    result.write_text(json.dumps({**public, "service_p95_ms": identity}), encoding="utf-8")
+    budgets = Path(__file__).resolve().parents[2] / "bench" / "budgets.json"
+    args = [
+        "check",
+        "--results",
+        str(result),
+        "--baseline",
+        str(baseline),
+        "--budgets",
+        str(budgets),
+        "--output",
+        str(output),
+    ]
+    assert main(args) == 2
+    baseline.write_text(result.read_text(encoding="utf-8"), encoding="utf-8")
+    identity["auth.login"] = 12
+    result.write_text(json.dumps({**public, "service_p95_ms": identity}), encoding="utf-8")
+    assert main(args) == 1
+    failures = json.loads(output.read_text(encoding="utf-8"))["failures"]
+    assert failures == ["auth.login p95 regressed 20.00% (limit 10%)"]

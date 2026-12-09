@@ -45,7 +45,16 @@ services:
       MANTLE_SECRETS_DIR: /run/mantle-secrets
       MANTLE_STORAGE_PATH: /var/lib/mantle/storage
       MANTLE_HOST: 0.0.0.0
+      MANTLE_FEATURES: ${MANTLE_FEATURES:-}
+      MANTLE_PUBLIC_URL: ${MANTLE_PUBLIC_URL:-}
       MANTLE_METRICS_BIND: 0.0.0.0:9090
+      MANTLE_SMTP_HOST:
+      MANTLE_SMTP_PORT:
+      MANTLE_SMTP_FROM:
+      MANTLE_SMTP_SECURITY:
+      MANTLE_SMTP_USERNAME:
+      MANTLE_SMTP_PASSWORD:
+      MANTLE_SMTP_TIMEOUT:
     ports:
       - "127.0.0.1:${MANTLE_HTTP_PORT:-8000}:8000"
       - "127.0.0.1:${MANTLE_METRICS_PORT:-9090}:9090"
@@ -72,6 +81,17 @@ services:
       migrate:
         condition: service_completed_successfully
     command: [mantle-worker]
+    environment:
+      MANTLE_DATABASE_URL: postgresql://mantle_app:${MANTLE_APP_PASSWORD}@postgres:5432/mantle
+
+  mailpit:
+    image: ghcr.io/axllent/mailpit:v1.34.1@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d
+    profiles: [mailpit]
+    environment:
+      MP_DISABLE_VERSION_CHECK: "true"
+      MP_ALLOWED_HOSTS: "localhost,127.0.0.1"
+    ports:
+      - "127.0.0.1:${MANTLE_MAILPIT_PORT:-8025}:8025"
 
 volumes:
   postgres:

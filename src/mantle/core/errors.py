@@ -14,7 +14,11 @@ class ErrorCode(StrEnum):
     APPROVAL_REQUIRED = "approval_required"
     NOT_FOUND = "not_found"
     VERSION_CONFLICT = "version_conflict"
+    STATE_CONFLICT = "state_conflict"
+    ALREADY_EXISTS = "already_exists"
     VALIDATION_FAILED = "validation_failed"
+    IDEMPOTENCY_MISMATCH = "idempotency_mismatch"
+    IDEMPOTENCY_IN_PROGRESS = "idempotency_in_progress"
     RATE_LIMITED = "rate_limited"
     USAGE_LIMIT_REACHED = "usage_limit_reached"
     PROVIDER_UNAVAILABLE = "provider_unavailable"
@@ -45,9 +49,11 @@ class MantleError(Exception):
         *,
         status_code: int,
         details: dict[str, JsonValue] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.status_code = status_code
         self.details = details if details is not None else {}
+        self.headers = headers if headers is not None else {}

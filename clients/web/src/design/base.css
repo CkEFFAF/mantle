@@ -1,0 +1,14 @@
+@import './tokens.css';
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-inline-size: 320px;
+  background: var(--canvas);
+  color: var(--ink);
+  font: 14px/1.55 var(--body-font);
+}
+button, input, select { font: inherit; }
+button:enabled { cursor: pointer; }
+a { color: light-dark(var(--primary), #a9bcff); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }

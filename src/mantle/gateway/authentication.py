@@ -1,16 +1,138 @@
+from collections.abc import Awaitable, Callable
 from http import HTTPStatus
 from typing import Annotated
 
-from fastapi import Depends
+from fastapi import BackgroundTasks, Depends, Request, Response
 
+from mantle.auth.management import administrator
+from mantle.auth.sessions import (
+    CSRF_HEADER,
+    SESSION_COOKIE,
+    SessionService,
+    authentication_required,
+    browser_session_id,
+    session_digest,
+    stepped_session,
+)
+from mantle.auth.tokens import TokenService
 from mantle.core import context
 from mantle.core.errors import ErrorCode, MantleError
-from mantle.core.principal import Principal
+from mantle.core.grants import GrantOperation
+from mantle.core.principal import Principal, PrincipalKind
+from mantle.core.protocol import Clock, IdSource
+from mantle.core.secrets import MantleSecrets
+from mantle.substrate.admin import PostgresInstanceAdmin
+from mantle.substrate.auth import PostgresLoginStore, PostgresTokenStore
+from mantle.substrate.auth_protocol import SESSION_TOUCH_INTERVAL, SessionIdentity, SessionRecord
+from mantle.substrate.database import Database
+from mantle.substrate.events import PostgresEventLog
+
+from .readiness import DatabaseProvider
 
 
-async def resolve_principal() -> Principal | None:
-    """Return an anonymous identity until a credential resolver is installed."""
-    return None
+async def identity_database(request: Request) -> Database:
+    provider: DatabaseProvider = request.app.state.databases
+    database = await provider.get()
+    if database is None:
+        raise MantleError(
+            ErrorCode.SERVICE_UNAVAILABLE, "Authentication storage unavailable", status_code=503
+        )
+    return database
+
+
+async def cookie_session(
+    request: Request, background: BackgroundTasks
+) -> tuple[SessionService, SessionIdentity] | None:
+    clock: Clock | None = getattr(request.app.state, "login_clock", None)
+    if clock is None or request.headers.getlist("Authorization"):
+        return None
+    token = request.cookies.get(SESSION_COOKIE)
+    if session_digest(token) is None:
+        return None
+    database = await identity_database(request)
+    store = PostgresLoginStore(database, PostgresEventLog(database, clock))
+    service = SessionService(store, PostgresInstanceAdmin(database), clock)
+    csrf_values = request.headers.getlist(CSRF_HEADER)
+    csrf = csrf_values[0] if len(csrf_values) == 1 else None
+    now = clock.now()
+    identity = await service.authenticate(
+        token, csrf, method=request.method, path=request.url.path, now=now
+    )
+    if identity is None:
+        return None
+    session = identity.session
+    if not session.mfa_pending and now - session.last_seen_at > SESSION_TOUCH_INTERVAL:
+        background.add_task(service.touch, session.id, now)
+    return service, identity
+
+
+CookieSession = Annotated[tuple[SessionService, SessionIdentity] | None, Depends(cookie_session)]
+
+
+async def authenticated_browser(identity: CookieSession) -> SessionIdentity:
+    if identity is None:
+        raise authentication_required()
+    return identity[1]
+
+
+AuthenticatedBrowser = Annotated[SessionIdentity, Depends(authenticated_browser)]
+
+
+def set_session_cookie(response: Response, token: str, session: SessionRecord) -> None:
+    duration = session.absolute_expires_at - session.created_at
+    response.set_cookie(
+        SESSION_COOKIE,
+        token,
+        max_age=int(duration.total_seconds()),
+        path="/",
+        secure=True,
+        httponly=True,
+        samesite="lax",
+    )
+    response.headers["Cache-Control"] = "no-store"
+
+
+async def token_service(request: Request) -> TokenService:
+    database = await identity_database(request)
+    clock: Clock = request.app.state.login_clock
+    ids: IdSource = request.app.state.login_ids
+    secrets: MantleSecrets = request.app.state.secrets
+    return TokenService(
+        PostgresTokenStore(database, PostgresEventLog(database, clock)),
+        secrets.token_hmac_key,
+        clock,
+        ids,
+    )
+
+
+TokenDependency = Annotated[TokenService, Depends(token_service)]
+
+
+async def resolve_principal(
+    request: Request, background: BackgroundTasks, authenticated: CookieSession
+) -> Principal | None:
+    authorization = request.headers.getlist("Authorization")
+    if authorization:
+        if len(authorization) != 1 or not hasattr(request.app.state, "login_clock"):
+            return None
+        parts = authorization[0].split()
+        if (
+            len(parts) != 2
+            or parts[0].casefold() != "bearer"
+            or not parts[1].startswith("mtl_pat_")
+        ):
+            return None
+        service = await token_service(request)
+        verified = await service.authenticate_bearer(parts[1])
+        if verified is None:
+            return None
+        if verified.touch:
+            background.add_task(service.touch, verified)
+        return verified.principal
+    if authenticated is None:
+        return None
+    session_service, identity = authenticated
+    return session_service.principal(identity)
 
 
 async def current_principal(
@@ -28,3 +150,58 @@ async def current_principal(
 
 
 CurrentPrincipal = Annotated[Principal, Depends(current_principal)]
+
+
+async def require_browser(principal: CurrentPrincipal) -> Principal:
+    browser_session_id(principal)
+    return principal
+
+
+BrowserPrincipal = Annotated[Principal, Depends(require_browser)]
+
+
+def require_grant(
+    operation: GrantOperation, scope_param: str | None = None
+) -> Callable[[Request, Principal], Awaitable[Principal]]:
+    """Authorize an operation on a path scope or, by default, the caller's own root."""
+
+    async def check(request: Request, principal: CurrentPrincipal) -> Principal:
+        if scope_param is None and principal.kind is PrincipalKind.SESSION:
+            return principal
+        scope = (
+            f"user:{principal.user_id}"
+            if scope_param is None
+            else request.path_params.get(scope_param)
+        )
+        if not isinstance(scope, str):
+            raise MantleError(ErrorCode.NOT_FOUND, "Scope was not found", status_code=404)
+        service = await token_service(request)
+        await service.require_grant(principal, operation, scope)
+        return principal
+
+    return check
+
+
+async def require_step_up(request: Request, principal: CurrentPrincipal) -> Principal:
+    clock: Clock = request.app.state.login_clock
+    stepped_session(principal, clock.now())
+    return principal
+
+
+RecentPrincipal = Annotated[Principal, Depends(require_step_up)]
+
+
+async def require_admin(principal: CurrentPrincipal) -> Principal:
+    return administrator(principal)
+
+
+AdminPrincipal = Annotated[Principal, Depends(require_admin)]
+
+
+async def require_recent_admin(request: Request, principal: AdminPrincipal) -> Principal:
+    clock: Clock = request.app.state.login_clock
+    stepped_session(principal, clock.now())
+    return principal
+
+
+RecentAdmin = Annotated[Principal, Depends(require_recent_admin)]

@@ -1,6 +1,5 @@
 import json
 import logging
-import re
 import traceback
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -12,45 +11,17 @@ from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, star
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from mantle.core import context
+from mantle.core.redaction import redact_text
 
 from .readiness import DatabaseProvider
 
-_SENSITIVE_FIELD = re.compile(
-    r"(?i)(?P<key>(?<![\w-])(?:[\w-]+[_-])?"
-    r"(?:password|token|secret|cookie|authorization|otp|code|credential|pepper|api_key|data_key)"
-    r"(?:[_-][\w-]+)?(?![\w-])['\"]?\s*[:=]\s*)"
-    r"(?:\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|[^\r\n]+)"
-)
-_CREDENTIAL = re.compile(r"(?i)\b(?:mtl_pat_[a-z0-9_-]+|Bearer\s+[a-z0-9_.~+/=-]+)")
 _METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
-
-
-# Field names that match the sensitive pattern but never carry credentials.
-_BENIGN_FIELDS = frozenset(
-    {"status_code", "error_code", "http_code", "exit_code", "code_path", "token_count", "tokens"}
-)
-_FIELD_NAME = re.compile(r"[\w-]+")
 _MAX_FRAMES = 30
-
-
-def _redact_field(match: re.Match[str]) -> str:
-    name = _FIELD_NAME.search(match["key"])
-    if name is not None and name.group().lower().replace("-", "_") in _BENIGN_FIELDS:
-        # Keep only this field's own value; the rest of the line is checked again.
-        value = match.group()[len(match["key"]) :]
-        parts = re.split(r"(\s+)", value, maxsplit=1)
-        head, separator, tail = (parts + ["", ""])[:3]
-        return f"{match['key']}{head}{separator}{_SENSITIVE_FIELD.sub(_redact_field, tail)}"
-    return f"{match['key']}[REDACTED]"
-
-
-def _redact(message: str) -> str:
-    return _CREDENTIAL.sub("[REDACTED]", _SENSITIVE_FIELD.sub(_redact_field, message))
 
 
 class RequestLogFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
-        record.msg = _redact(record.getMessage())
+        record.msg = redact_text(record.getMessage())
         record.args = ()
         # Exception values and exception chains can contain unlabelled credentials, so only
         # the exception type and the code locations of the traceback are kept.
@@ -114,16 +85,11 @@ class Metrics:
         )
         for state in ("idle", "in_use"):
             self.pool.labels(state).set(0)
-
-    def observe_pool(self, databases: DatabaseProvider) -> None:
-        """Read pool sizes when metrics are scraped, so idle periods are reported correctly."""
-
-        def in_use() -> float:
-            size, idle = databases.pool_sizes()
-            return size - idle
-
-        self.pool.labels("idle").set_function(lambda: databases.pool_sizes()[1])
-        self.pool.labels("in_use").set_function(in_use)
+        self.password_queue = Gauge(
+            "mantle_auth_hash_queue",
+            "Requests waiting for password hashing",
+            registry=self.registry,
+        )
         self.logins = Counter(
             "mantle_auth_logins_total",
             "Login attempts by outcome",
@@ -135,6 +101,16 @@ class Metrics:
         self.lockouts = Counter(
             "mantle_auth_lockouts_total", "Account lockouts", registry=self.registry
         )
+
+    def observe_pool(self, databases: DatabaseProvider) -> None:
+        """Read pool sizes when metrics are scraped, so idle periods are reported correctly."""
+
+        def in_use() -> float:
+            size, idle = databases.pool_sizes()
+            return size - idle
+
+        self.pool.labels("idle").set_function(lambda: databases.pool_sizes()[1])
+        self.pool.labels("in_use").set_function(in_use)
 
 
 class MetricsMiddleware:
