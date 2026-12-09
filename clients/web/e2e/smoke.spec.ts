@@ -6,7 +6,8 @@ test('mobile sign-in is usable and has no serious accessibility violations', asy
     json: { bootstrap_required: false, registration_mode: 'open', mail_enabled: false, mfa_methods: ['totp'] },
   }))
   await page.route('**/v1/auth/session', (route) => route.fulfill({ status: 401, json: { error: { code: 'unauthenticated' } } }))
-  await page.goto('/login')
+  await page.goto('/')
+  await expect(page).toHaveURL(/\/login$/)
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
   await expect(page.getByLabel('Username or email')).toBeVisible()
   await expect(page.getByLabel('Password', { exact: true })).toBeVisible()

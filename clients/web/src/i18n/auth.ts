@@ -1,4 +1,7 @@
 export const authEn = {
+  brandDescription: 'Manage your account and devices on your own server.',
+  accountNavigation: 'Account access',
+  signupTab: 'Register',
   setup: 'Create the first administrator',
   signup: 'Create an account',
   login: 'Sign in',
@@ -44,6 +47,9 @@ export const authEn = {
 }
 
 export const authZh = {
+  brandDescription: '在自己的服务器上管理账户和设备。',
+  accountNavigation: '账户入口',
+  signupTab: '注册',
   setup: '创建首位管理员',
   signup: '注册账户',
   login: '登录',

@@ -19,6 +19,10 @@
   --space-6: 32px;
   --radius-control: 8px;
   --radius-card: 16px;
+  --radius-auth: 20px;
+  --radius-panel: 12px;
+  --auth-backdrop: radial-gradient(ellipse at 30% 20%, light-dark(#dce4fc, #1a2a63), var(--canvas) 68%);
+  --shadow-auth: 0 24px 56px rgb(30 42 74 / 20%);
   --body-font: 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
   --display-font: Fredoka, var(--body-font);
 }

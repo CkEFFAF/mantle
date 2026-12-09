@@ -1,35 +1,69 @@
 .screen {
   display: grid;
-  min-block-size: calc(100svh - 110px);
+  min-block-size: 100svh;
   place-items: center;
   padding: var(--space-4);
-  background: radial-gradient(ellipse at 30% 20%, light-dark(#dce5ff, #1a2a63), var(--canvas) 68%);
-  border-radius: var(--radius-card);
+  background: var(--auth-backdrop);
 }
 .card {
-  inline-size: min(100%, 440px);
-  padding: clamp(20px, 5vw, 36px);
+  inline-size: min(100%, 380px);
+  padding: var(--space-5);
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-card);
-  box-shadow: 0 14px 40px rgba(30, 57, 120, 0.13);
+  border-radius: var(--radius-auth);
+  box-shadow: var(--shadow-auth);
   display: grid;
   gap: var(--space-4);
 }
-.title { margin: 0; font-size: 25px; }
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--ink);
+  text-decoration: none;
+}
+.brand svg { flex: none; }
+.wordmark { display: block; font: 600 24px/1.2 var(--display-font); }
+.brand .note { font-size: 12px; margin-block-start: var(--space-1); }
+.tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-1);
+  padding: 3px;
+  background: var(--sidebar);
+  border-radius: var(--radius-control);
+}
+.tabs a {
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-control);
+  color: var(--muted);
+  text-align: center;
+  text-decoration: none;
+  font-size: 13px;
+}
+.tabs a[aria-current="page"] { background: var(--surface); color: var(--ink); font-weight: 600; }
+.tabs a:hover { color: var(--ink); }
+.title { margin: 0; font-size: 22px; }
+.hiddenTitle {
+  position: absolute;
+  block-size: 1px;
+  inline-size: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+}
 .form, .field { display: grid; gap: var(--space-3); margin: 0; }
-.field { gap: var(--space-1); color: var(--ink); }
+.field { gap: var(--space-1); color: var(--muted); font-size: 13px; }
 .field input, .input {
   inline-size: 100%;
-  min-block-size: 42px;
+  min-block-size: 40px;
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
-  background: var(--canvas);
+  background: var(--surface);
   color: var(--ink);
   padding: var(--space-2) var(--space-3);
 }
 .primary, .secondary {
-  min-block-size: 40px;
+  min-block-size: 38px;
   padding: var(--space-2) var(--space-4);
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
@@ -44,3 +78,37 @@
 .slider { display: grid; gap: var(--space-2); }
 .board { inline-size: 100%; display: block; border-radius: var(--radius-control); background: var(--subtle); }
 .range { display: block; inline-size: 100%; margin: 0; accent-color: var(--primary); min-block-size: 30px; }
+.board, .range { max-inline-size: 260px; margin-inline: auto; }
+.range {
+  appearance: none;
+  block-size: 36px;
+  border-radius: 999px;
+  background: var(--sidebar);
+}
+.range::-webkit-slider-thumb {
+  appearance: none;
+  inline-size: 34px;
+  block-size: 34px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--primary);
+}
+.range::-moz-range-thumb {
+  inline-size: 34px;
+  block-size: 34px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--primary);
+}
+.sliderActions button {
+  min-block-size: 32px;
+  padding-inline: 0;
+  border: 0;
+  background: transparent;
+  color: light-dark(var(--primary), #a9bcff);
+  font-size: 13px;
+  font-weight: 500;
+}
+@media (max-width: 480px) {
+  .field input, .input { font-size: 16px; }
+}

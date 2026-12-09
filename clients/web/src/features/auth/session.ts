@@ -1,6 +1,8 @@
 import { queryOptions } from '@tanstack/react-query'
 import { api, setCsrf } from '../../api/client'
 
+export const viewerKey = (id: string) => ['viewer', id] as const
+
 export const authConfig = queryOptions({
   queryKey: ['auth', 'config'],
   queryFn: async ({ signal }) => {

@@ -153,7 +153,7 @@ export function Slider({ email, mailEnabled, onProof }: Props) {
       )}
       {busy && <p className={styles.note} role="status">{t('auth.loadingPuzzle')}</p>}
       <FormError message={error} />
-      <div className={styles.actions}>
+      <div className={`${styles.actions} ${styles.sliderActions}`}>
         <button type="button" className={styles.secondary} disabled={busy} onClick={() => { void refresh() }}>
           {t('auth.newPuzzle')}
         </button>

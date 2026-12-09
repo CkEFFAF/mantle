@@ -1,47 +1,33 @@
 import { useQuery } from '@tanstack/react-query'
-import { Link, Navigate, Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent } from '@tanstack/react-router'
+import { Navigate, Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
-import { api } from '../api/client'
 import { authConfig, browserSession } from '../features/auth/session'
 import { invitationAfterLogin } from '../features/devices/invite-navigation'
+import { MantleMark } from '../ui/mantle-mark'
 import styles from './shell.module.css'
 
 function Shell() {
-  return (
-    <div className={styles.root}>
-      <header className={styles.bar}>
-        <Link className={styles.brand} to="/">Mantle</Link>
-      </header>
-      <main className={styles.main}><Outlet /></main>
-    </div>
-  )
+  return <Outlet />
 }
 
 function Home() {
   const { t } = useTranslation()
   const config = useQuery(authConfig)
   const current = useQuery(browserSession)
-  const health = useQuery({
-    queryKey: ['health'],
-    queryFn: async () => {
-      const response = await api.GET('/v1/health')
-      if (!response.data) throw new Error('Gateway is unavailable')
-      return response.data
-    },
-    retry: false,
-  })
   if (config.data?.bootstrap_required) return <Navigate to="/setup" replace />
-  if (current.data?.pending) return <Navigate to="/login" replace />
+  if (current.data === null || current.data?.pending) return <Navigate to="/login" replace />
   if (current.data) return <Navigate to={invitationAfterLogin() ? '/devices/share' : '/devices'} replace />
 
+  const failed = current.isError || config.isError
   return (
-    <div>
-      <p className={styles.status} role="status">
-        {health.isPending ? t('loading') : health.isError ? t('errors.service_unavailable') : t('ready')}
-      </p>
-      {health.isError && <button onClick={() => { void health.refetch() }}>{t('retry')}</button>}
-      <Link to="/login">{t('auth.login')}</Link>
-    </div>
+    <main className={styles.entry}>
+      <MantleMark />
+      <p role="status">{t(failed ? 'errors.service_unavailable' : 'loading')}</p>
+      {failed && <button type="button" onClick={() => {
+        void config.refetch()
+        void current.refetch()
+      }}>{t('retry')}</button>}
+    </main>
   )
 }
 

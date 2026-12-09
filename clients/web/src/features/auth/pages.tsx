@@ -59,7 +59,7 @@ function Registration({ setup }: { setup: boolean }) {
   }
 
   return (
-    <AuthCard title={title}>
+    <AuthCard title={title} mode={setup ? undefined : 'signup'}>
       {config.isPending && <p role="status">{t('loading')}</p>}
       {config.isError && <FormError message={describeError(config.error, t)} />}
       {outcome !== null ? (
@@ -81,7 +81,7 @@ function Registration({ setup }: { setup: boolean }) {
           <button className={styles.primary} disabled={busy || proof === null}>{title}</button>
         </form>
       )}
-      <Link to="/login">{t('auth.login')}</Link>
+      {setup && <Link to="/login">{t('auth.login')}</Link>}
     </AuthCard>
   )
 }
@@ -162,7 +162,7 @@ export function LoginPage() {
 
   const passkey = config.data?.mfa_methods.includes('passkey') === true && passkeysSupported()
   return (
-    <AuthCard title={t(factor ? 'auth.verifyIdentity' : 'auth.login')}>
+    <AuthCard title={t(factor ? 'auth.verifyIdentity' : 'auth.login')} mode={factor ? undefined : 'login'}>
       <form className={styles.form} onSubmit={submit}>
         {factor ? (
           <>
@@ -212,7 +212,6 @@ export function LoginPage() {
       )}
       {!factor && (
         <div className={styles.actions}>
-          <Link to="/signup">{t('auth.signup')}</Link>
           <Link to="/password-reset">{t('auth.forgot')}</Link>
         </div>
       )}

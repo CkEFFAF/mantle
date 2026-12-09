@@ -1,14 +1,37 @@
+import { Link } from '@tanstack/react-router'
 import type { ComponentProps, ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
+import { MantleMark } from '../../ui/mantle-mark'
 import styles from './auth.module.css'
 
-export function AuthCard({ title, children }: { title: string; children: ReactNode }) {
+export function AuthCard({ title, mode, children }: {
+  title: string
+  mode?: 'login' | 'signup'
+  children: ReactNode
+}) {
+  const { t } = useTranslation()
   return (
-    <div className={styles.screen}>
+    <main className={styles.screen}>
       <section className={styles.card} aria-labelledby="auth-title">
-        <h1 id="auth-title" className={styles.title}>{title}</h1>
+        <header>
+          <Link className={styles.brand} to="/" aria-label="Mantle">
+            <MantleMark />
+            <div>
+              <span className={styles.wordmark}>Mantle</span>
+              <p className={styles.note}>{t('auth.brandDescription')}</p>
+            </div>
+          </Link>
+        </header>
+        {mode && (
+          <nav className={styles.tabs} aria-label={t('auth.accountNavigation')}>
+            <Link to="/login" aria-current={mode === 'login' ? 'page' : undefined}>{t('auth.login')}</Link>
+            <Link to="/signup" aria-current={mode === 'signup' ? 'page' : undefined}>{t('auth.signupTab')}</Link>
+          </nav>
+        )}
+        <h1 id="auth-title" className={mode ? styles.hiddenTitle : styles.title}>{title}</h1>
         {children}
       </section>
-    </div>
+    </main>
   )
 }
 

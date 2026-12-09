@@ -9,31 +9,23 @@ import { ActionError, Input, QueryStatus, Section, formatTime } from '../../ui/w
 import styles from '../../ui/workspace.module.css'
 import { useStepUp } from '../auth/step-up'
 import { useViewer, viewerKey } from '../auth/viewer'
+import { deviceListOptions, listedDeviceStatus, liveDeviceStatus } from './device-list'
 import { EnrollDialog } from './enrollment'
 import { DeviceSharing } from './sharing'
 
 type Device = components['schemas']['DeviceReply'] | components['schemas']['SharedDeviceReply']
 const route = getRouteApi('/workspace/devices/$deviceId')
-const live = { refetchInterval: 5_000, refetchIntervalInBackground: false }
 
 function DeviceStatus({ device }: { device: Device }) {
   const { t } = useTranslation()
-  const status = 'revoked_at' in device && device.revoked_at !== null ? 'revoked' : device.status
-  return <span className={status === 'online' ? styles.status : styles.meta}>{t('devices.status.' + status)}</span>
+  const status = listedDeviceStatus(device)
+  return <span className={styles.deviceBadge} data-status={status}>{t('devices.status.' + status)}</span>
 }
 
 export function DeviceListPage() {
   const { t, i18n } = useTranslation()
   const { profile } = useViewer()
-  const devices = useInfiniteQuery({
-    queryKey: [...viewerKey(profile.user_id), 'devices', 'list'],
-    initialPageParam: undefined as string | undefined,
-    queryFn: async ({ pageParam, signal }) => responseData(await api.GET('/v1/devices', {
-      params: { query: { cursor: pageParam } }, signal,
-    })),
-    getNextPageParam: (page) => page.next_cursor ?? undefined,
-    ...live,
-  })
+  const devices = useInfiniteQuery(deviceListOptions(profile.user_id))
   const rows = devices.data?.pages.flatMap((page) => page.items) ?? []
   return (
     <>
@@ -43,10 +35,11 @@ export function DeviceListPage() {
       </div>
       <QueryStatus {...devices} />
       {devices.isSuccess && rows.length === 0 && <p className={styles.meta}>{t('devices.empty')}</p>}
-      <div className={styles.columns}>
+      <div className={styles.deviceGroups}>
         {[false, true].map((shared) => (
-          <Section key={String(shared)} title={t(shared ? 'devices.shared' : 'devices.owned')}>
-            <ul className={styles.list}>
+          <section key={String(shared)} className={styles.deviceGroup}>
+            <h2>{t(shared ? 'devices.shared' : 'devices.owned')}</h2>
+            <ul className={styles.deviceList}>
               {rows.filter((device) => ('shared_by' in device) === shared).map((device) => (
                 <li key={device.id} className={styles.row}>
                   <div>
@@ -59,7 +52,7 @@ export function DeviceListPage() {
                 </li>
               ))}
             </ul>
-          </Section>
+          </section>
         ))}
       </div>
       {devices.hasNextPage && <div className={styles.actions}>
@@ -82,7 +75,7 @@ function DeviceDetail({ deviceId }: { deviceId: string }) {
     queryFn: async ({ signal }) => responseData(await api.GET('/v1/devices/{device_id}', {
       params: { path: { device_id: deviceId } }, signal,
     })),
-    ...live,
+    ...liveDeviceStatus,
     retry: false,
   })
   const row = device.data
