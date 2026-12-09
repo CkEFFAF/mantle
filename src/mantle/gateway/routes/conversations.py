@@ -1,0 +1,345 @@
+"""Conversations and messages (M2-16, m20)."""
+
+from datetime import datetime
+from typing import Annotated, Literal, NoReturn
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
+
+from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
+from mantle.core.grants import GrantOperation
+from mantle.core.principal import Principal
+from mantle.core.protocol import Clock, IdSource
+from mantle.substrate.conversations import PostgresConversationStore
+from mantle.substrate.conversations_protocol import (
+    USER_BLOCKS,
+    Conversation,
+    ConversationChanges,
+    ConversationConflict,
+    ConversationDraft,
+    ConversationKind,
+    ConversationNotFound,
+    InvalidMessage,
+    Message,
+    MessageDraft,
+    MessageNotFound,
+    MessageStatus,
+    validate_content,
+)
+from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.protocol import UnitOfWork
+
+from ..authentication import BrowserPrincipal, identity_database, require_grant
+from ..idempotency import IdempotentRequest, WriteResponse
+
+router = APIRouter(tags=["conversations"])
+_ERRORS: dict[int | str, dict[str, object]] = {
+    401: {"model": ErrorEnvelope, "description": "Authentication required"},
+    403: {"model": ErrorEnvelope, "description": "Permission or CSRF verification failed"},
+    404: {"model": ErrorEnvelope, "description": "Conversation or message unavailable"},
+    409: {"model": ErrorEnvelope, "description": "The conversation changed since it was read"},
+    422: {"model": ErrorEnvelope, "description": "Invalid conversation or message"},
+    503: {"model": ErrorEnvelope, "description": "Conversation storage unavailable"},
+}
+_READ = {"x-mantle-idempotent": False}
+Reader = Annotated[Principal, Depends(require_grant(GrantOperation.CONVERSATIONS_READ))]
+Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+ScopeId = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
+Blocks = Annotated[list[dict[str, JsonValue]], Field(min_length=1, max_length=50)]
+
+
+class ConversationReply(BaseModel):
+    id: UUID
+    kind: ConversationKind
+    scope_id: str
+    title: str | None
+    bot_ids: list[UUID]
+    archived_at: datetime | None
+    last_message_at: datetime | None
+    version: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class MessageReply(BaseModel):
+    id: UUID
+    conversation_id: UUID
+    thread_id: UUID | None
+    author_kind: Literal["user", "bot", "system"]
+    author_id: UUID | None
+    role: Literal["user", "assistant", "tool", "system"]
+    content: list[dict[str, JsonValue]]
+    task_id: UUID | None
+    run_id: UUID | None
+    reply_to: UUID | None
+    status: MessageStatus
+    trust: Literal["trusted", "internal", "untrusted"]
+    edited_at: datetime | None
+    created_at: datetime
+
+
+class CreateConversation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["direct", "project"] = "direct"
+    scope_id: ScopeId | None = None
+    """A project's scope for project channels; direct chats live in the user root."""
+    title: Title | None = None
+    bot_ids: list[UUID] = Field(default_factory=list, max_length=20)
+
+
+class UpdateConversation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=1)
+    title: Title | None = None
+    bot_ids: list[UUID] | None = Field(default=None, max_length=20)
+    archived: bool | None = None
+
+
+class PostMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    content: Blocks
+    reply_to: UUID | None = None
+    thread_id: UUID | None = None
+    task_id: UUID | None = None
+
+
+class EditMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    content: Blocks
+
+
+def conversation_reply(conversation: Conversation) -> ConversationReply:
+    return ConversationReply(
+        id=conversation.id,
+        kind=conversation.kind,
+        scope_id=conversation.scope_id,
+        title=conversation.title,
+        bot_ids=conversation.bot_ids,
+        archived_at=conversation.archived_at,
+        last_message_at=conversation.last_message_at,
+        version=conversation.version,
+        created_at=conversation.created_at,
+        updated_at=conversation.updated_at,
+    )
+
+
+def message_reply(message: Message) -> MessageReply:
+    return MessageReply(
+        id=message.id,
+        conversation_id=message.conversation_id,
+        thread_id=message.thread_id,
+        author_kind=message.author_kind,
+        author_id=message.author_id,
+        role=message.role,
+        content=message.content,
+        task_id=message.task_id,
+        run_id=message.run_id,
+        reply_to=message.reply_to,
+        status=message.status,
+        trust=message.trust,
+        edited_at=message.edited_at,
+        created_at=message.created_at,
+    )
+
+
+def _not_found() -> NoReturn:
+    raise MantleError(
+        ErrorCode.NOT_FOUND, "Conversation or message unavailable", status_code=404
+    ) from None
+
+
+def _invalid(message: str) -> NoReturn:
+    raise MantleError(ErrorCode.VALIDATION_FAILED, message, status_code=422) from None
+
+
+class Found:
+    def __init__(self, store: PostgresConversationStore, clock: Clock, ids: IdSource) -> None:
+        self.store = store
+        self.clock = clock
+        self.ids = ids
+
+
+async def found(request: Request) -> Found:
+    database = await identity_database(request)
+    clock: Clock = request.app.state.conversation_clock
+    ids: IdSource = request.app.state.conversation_ids
+    return Found(PostgresConversationStore(database, PostgresEventLog(database, clock)), clock, ids)
+
+
+Stores = Annotated[Found, Depends(found)]
+
+
+@router.get("/v1/conversations", openapi_extra=_READ, responses=_ERRORS)
+async def list_conversations(
+    response: Response,
+    principal: Reader,
+    stores: Stores,
+    archived: bool = False,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> list[ConversationReply]:
+    response.headers["Cache-Control"] = "no-store"
+    found_list = await stores.store.list_conversations(
+        principal.tenant(), archived=archived, limit=limit
+    )
+    return [conversation_reply(c) for c in found_list]
+
+
+@router.post("/v1/conversations", status_code=201, openapi_extra=_READ, responses=_ERRORS)
+async def create_conversation(
+    body: CreateConversation, principal: BrowserPrincipal, stores: Stores
+) -> ConversationReply:
+    tenant = principal.tenant()
+    if (body.kind == "project") != (body.scope_id is not None):
+        _invalid("Project channels name their project scope; direct chats do not")
+    scope = body.scope_id or f"user:{tenant.user_id}"
+    if body.kind == "project" and "/project:" not in scope:
+        _invalid("A project channel needs a project scope")
+    draft = ConversationDraft(stores.ids(), body.kind, scope, body.title, tuple(body.bot_ids))
+    try:
+        conversation = await stores.store.create(tenant, draft, stores.clock.now())
+    except ConversationNotFound:
+        _invalid("The scope or one of the bots is not available")
+    return conversation_reply(conversation)
+
+
+@router.get("/v1/conversations/{conversation_id}", openapi_extra=_READ, responses=_ERRORS)
+async def get_conversation(
+    conversation_id: UUID, principal: Reader, stores: Stores
+) -> ConversationReply:
+    conversation = await stores.store.get(principal.tenant(), conversation_id)
+    if conversation is None:
+        _not_found()
+    return conversation_reply(conversation)
+
+
+@router.patch("/v1/conversations/{conversation_id}", openapi_extra=_READ, responses=_ERRORS)
+async def update_conversation(
+    conversation_id: UUID, body: UpdateConversation, principal: BrowserPrincipal, stores: Stores
+) -> ConversationReply:
+    tenant = principal.tenant()
+    if await stores.store.get(tenant, conversation_id) is None:
+        _not_found()
+    changes = ConversationChanges(
+        body.title, None if body.bot_ids is None else tuple(body.bot_ids), body.archived
+    )
+    try:
+        conversation = await stores.store.update(
+            tenant, conversation_id, changes, body.version, stores.clock.now()
+        )
+    except ConversationConflict as error:
+        raise MantleError(
+            ErrorCode.VERSION_CONFLICT,
+            "The conversation changed since it was read",
+            status_code=409,
+            details={"current_version": error.current},
+        ) from None
+    except ConversationNotFound:
+        _invalid("One of the bots is not available")
+    return conversation_reply(conversation)
+
+
+@router.get("/v1/conversations/{conversation_id}/messages", openapi_extra=_READ, responses=_ERRORS)
+async def list_messages(
+    conversation_id: UUID,
+    response: Response,
+    principal: Reader,
+    stores: Stores,
+    before: UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> list[MessageReply]:
+    response.headers["Cache-Control"] = "no-store"
+    tenant = principal.tenant()
+    if await stores.store.get(tenant, conversation_id) is None:
+        _not_found()
+    page = await stores.store.messages(tenant, conversation_id, before=before, limit=limit)
+    return [message_reply(m) for m in page]
+
+
+@router.post(
+    "/v1/conversations/{conversation_id}/messages",
+    status_code=201,
+    response_model=MessageReply,
+    openapi_extra={"x-mantle-idempotent": True},
+    responses=_ERRORS,
+)
+async def post_message(
+    conversation_id: UUID,
+    body: PostMessage,
+    request: Request,
+    principal: BrowserPrincipal,
+    stores: Stores,
+    idem: IdempotentRequest,
+) -> Response:
+    tenant = principal.tenant()
+    if "Idempotency-Key" not in request.headers:
+        _invalid("Sending a message needs an Idempotency-Key")
+    try:
+        content, text = validate_content(list(body.content), allowed=USER_BLOCKS)
+    except InvalidMessage as error:
+        _invalid(str(error))
+    if await stores.store.get(tenant, conversation_id) is None:
+        _not_found()
+
+    async def post(work: UnitOfWork | None) -> WriteResponse:
+        draft = MessageDraft(
+            stores.ids(),
+            conversation_id,
+            "user",
+            tenant.user_id,
+            "user",
+            content,
+            text,
+            thread_id=body.thread_id,
+            task_id=body.task_id,
+            reply_to=body.reply_to,
+        )
+        try:
+            message = await stores.store.post(tenant, draft, stores.clock.now(), work=work)
+        except ConversationNotFound:
+            _invalid("The conversation is archived, or the task is not available")
+        return WriteResponse(201, message_reply(message).model_dump(mode="json"))
+
+    response = await idem.execute(tenant, body.model_dump(mode="json"), post)
+    hook = getattr(request.app.state, "on_user_message", None)
+    if hook is not None and response.status_code == 201:
+        await hook(request, tenant, conversation_id, response)
+    return response
+
+
+@router.patch("/v1/messages/{message_id}", openapi_extra=_READ, responses=_ERRORS)
+async def edit_message(
+    message_id: UUID, body: EditMessage, principal: BrowserPrincipal, stores: Stores
+) -> MessageReply:
+    """Edit your own message. Runs it already started are not replayed."""
+    try:
+        content, text = validate_content(list(body.content), allowed=USER_BLOCKS)
+    except InvalidMessage as error:
+        _invalid(str(error))
+    try:
+        message = await stores.store.edit(
+            principal.tenant(), message_id, content, text, stores.clock.now()
+        )
+    except MessageNotFound:
+        _not_found()
+    return message_reply(message)
+
+
+@router.delete("/v1/messages/{message_id}", status_code=204, openapi_extra=_READ, responses=_ERRORS)
+async def redact_message(message_id: UUID, principal: BrowserPrincipal, stores: Stores) -> Response:
+    """Clear a message's content and keep a placeholder (m20 §5)."""
+    try:
+        await stores.store.redact(principal.tenant(), message_id, stores.clock.now())
+    except MessageNotFound:
+        _not_found()
+    return Response(status_code=204)
+
+
+def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
+    app.state.conversation_clock = clock
+    app.state.conversation_ids = ids
+    app.include_router(router)

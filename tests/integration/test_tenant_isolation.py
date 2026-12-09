@@ -25,6 +25,7 @@ from mantle.core.clock import SystemClock
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.auth import PostgresTokenStore
 from mantle.substrate.bots import PostgresBotStore
+from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.database import Database, WrongDatabaseRole, check_database
 from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.events import PostgresEventLog
@@ -145,6 +146,23 @@ TENANT_REF_QUERIES = {
     f"PostgresRefStore.{name}"
     for name in ("create", "get", "get_many", "backlinks", "pin", "unpin", "pins")
 }
+# The fake/PostgreSQL cases for these methods live in test_conversation_store.py.
+TENANT_CONVERSATION_QUERIES = {
+    f"PostgresConversationStore.{name}"
+    for name in (
+        "create",
+        "list_conversations",
+        "get",
+        "update",
+        "post",
+        "messages",
+        "get_message",
+        "edit",
+        "finish",
+        "redact",
+        "search",
+    )
+}
 # The fake/PostgreSQL cases for these methods live in test_task_store.py.
 TENANT_TASK_QUERIES = {
     f"PostgresTaskStore.{name}"
@@ -249,6 +267,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresRoutingStore,
             PostgresBotStore,
             PostgresTaskStore,
+            PostgresConversationStore,
         }
         for name, method in vars(cls).items()
         if not name.startswith("_")
@@ -293,6 +312,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_ROUTING_QUERIES
         | TENANT_BOT_QUERIES
         | TENANT_TASK_QUERIES
+        | TENANT_CONVERSATION_QUERIES
     )
     assert covered == set(TENANT_QUERIES), "Add a cross-tenant case per query"
 

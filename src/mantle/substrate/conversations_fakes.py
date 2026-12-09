@@ -1,0 +1,254 @@
+"""In-memory conversations and messages."""
+
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from datetime import datetime
+from typing import Literal
+from uuid import UUID
+
+from mantle.core.protocol import JsonObject
+from mantle.core.tenancy import TenantContext
+
+from .conversations_protocol import (
+    Conversation,
+    ConversationChanges,
+    ConversationConflict,
+    ConversationDraft,
+    ConversationNotFound,
+    Message,
+    MessageDraft,
+    MessageNotFound,
+    conversation_event,
+    message_event,
+)
+from .events_fakes import InMemoryEventLog, _MemoryUnitOfWork
+from .protocol import UnitOfWork
+
+type Ownership = Callable[[TenantContext, UUID], bool]
+"""Whether the caller owns a bot."""
+type ScopeCheck = Callable[[TenantContext, str], bool]
+
+
+class InMemoryConversationStore:
+    def __init__(
+        self, events: InMemoryEventLog, owns_bot: Ownership, scope_exists: ScopeCheck
+    ) -> None:
+        self._events = events
+        self._owns_bot = owns_bot
+        self._scope_exists = scope_exists
+        self._conversations: dict[UUID, tuple[UUID, Conversation]] = {}
+        self._messages: dict[UUID, tuple[UUID, Message]] = {}
+
+    @asynccontextmanager
+    async def _work(
+        self, ctx: TenantContext, work: UnitOfWork | None
+    ) -> AsyncIterator[_MemoryUnitOfWork]:
+        if work is not None:
+            yield self._events._check_unit(ctx, work)
+        else:
+            async with self._events._unit_of_work(ctx) as unit:
+                yield unit
+
+    def _mine(self, ctx: TenantContext, conversation_id: UUID) -> Conversation | None:
+        found = self._conversations.get(conversation_id)
+        return None if found is None or found[0] != ctx.user_id else found[1]
+
+    async def create(
+        self, ctx: TenantContext, draft: ConversationDraft, now: datetime
+    ) -> Conversation:
+        bots = list(dict.fromkeys(draft.bot_ids))
+        if not self._scope_exists(ctx, draft.scope_id) or not all(
+            self._owns_bot(ctx, bot) for bot in bots
+        ):
+            raise ConversationNotFound
+        conversation = Conversation(
+            draft.id, draft.kind, draft.scope_id, draft.title, bots, [], None, None, 1, now, now
+        )
+        self._conversations[draft.id] = (ctx.user_id, conversation)
+        await self._events.append(
+            ctx, conversation_event(ctx, conversation, "conversation.created")
+        )
+        return conversation
+
+    async def list_conversations(
+        self, ctx: TenantContext, *, archived: bool = False, limit: int = 50
+    ) -> list[Conversation]:
+        found = [
+            c
+            for owner, c in self._conversations.values()
+            if owner == ctx.user_id and (c.archived_at is not None) == archived
+        ]
+        found.sort(key=lambda c: str(c.id))
+        found.sort(key=lambda c: c.created_at, reverse=True)
+        found.sort(key=lambda c: (c.last_message_at is not None, c.last_message_at), reverse=True)
+        return found[: max(1, min(limit, 200))]
+
+    async def get(self, ctx: TenantContext, conversation_id: UUID) -> Conversation | None:
+        return self._mine(ctx, conversation_id)
+
+    async def update(
+        self,
+        ctx: TenantContext,
+        conversation_id: UUID,
+        changes: ConversationChanges,
+        expected_version: int,
+        now: datetime,
+    ) -> Conversation:
+        current = self._mine(ctx, conversation_id)
+        if current is None:
+            raise ConversationNotFound
+        bots = current.bot_ids if changes.bot_ids is None else list(dict.fromkeys(changes.bot_ids))
+        if not all(self._owns_bot(ctx, bot) for bot in bots):
+            raise ConversationNotFound
+        if current.version != expected_version:
+            raise ConversationConflict(current.version)
+        archived_at = current.archived_at
+        if changes.archived is not None:
+            archived_at = (archived_at or now) if changes.archived else None
+        conversation = replace(
+            current,
+            title=current.title if changes.title is None else changes.title,
+            bot_ids=bots,
+            archived_at=archived_at,
+            version=current.version + 1,
+            updated_at=now,
+        )
+        self._conversations[conversation_id] = (ctx.user_id, conversation)
+        await self._events.append(
+            ctx, conversation_event(ctx, conversation, "conversation.updated")
+        )
+        return conversation
+
+    async def post(
+        self,
+        ctx: TenantContext,
+        draft: MessageDraft,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> Message:
+        conversation = self._mine(ctx, draft.conversation_id)
+        if conversation is None or conversation.archived_at is not None:
+            raise ConversationNotFound
+        message = Message(
+            id=draft.id,
+            conversation_id=draft.conversation_id,
+            thread_id=draft.thread_id,
+            author_kind=draft.author_kind,
+            author_id=draft.author_id,
+            role=draft.role,
+            content=list(draft.content),
+            text=draft.text,
+            task_id=draft.task_id,
+            run_id=draft.run_id,
+            reply_to=draft.reply_to,
+            status=draft.status,
+            trust=draft.trust,
+            edited_at=None,
+            created_at=now,
+            provenance=dict(draft.provenance),
+        )
+        async with self._work(ctx, work) as unit:
+            await self._events.append(
+                ctx, message_event(ctx, conversation.scope_id, message, "message.created"), uow=unit
+            )
+            self._messages[message.id] = (ctx.user_id, message)
+            last = conversation.last_message_at
+            self._conversations[conversation.id] = (
+                ctx.user_id,
+                replace(conversation, last_message_at=now if last is None else max(last, now)),
+            )
+
+            def undo() -> None:
+                self._messages.pop(message.id, None)
+                self._conversations[conversation.id] = (ctx.user_id, conversation)
+
+            unit.undo.append(undo)
+        return message
+
+    async def messages(
+        self,
+        ctx: TenantContext,
+        conversation_id: UUID,
+        *,
+        before: UUID | None = None,
+        limit: int = 50,
+    ) -> list[Message]:
+        found = sorted(
+            (
+                m
+                for owner, m in self._messages.values()
+                if owner == ctx.user_id
+                and m.conversation_id == conversation_id
+                and (before is None or m.id < before)
+            ),
+            key=lambda m: m.id,
+        )
+        return found[-max(1, min(limit, 200)) :]
+
+    async def get_message(self, ctx: TenantContext, message_id: UUID) -> Message | None:
+        found = self._messages.get(message_id)
+        return None if found is None or found[0] != ctx.user_id else found[1]
+
+    async def _store(self, ctx: TenantContext, message: Message, event_type: str) -> Message:
+        self._messages[message.id] = (ctx.user_id, message)
+        conversation = self._mine(ctx, message.conversation_id)
+        assert conversation is not None
+        await self._events.append(
+            ctx, message_event(ctx, conversation.scope_id, message, event_type)
+        )
+        return message
+
+    async def edit(
+        self,
+        ctx: TenantContext,
+        message_id: UUID,
+        content: list[JsonObject],
+        text: str,
+        now: datetime,
+    ) -> Message:
+        current = await self.get_message(ctx, message_id)
+        if (
+            current is None
+            or current.author_kind != "user"
+            or current.author_id != ctx.user_id
+            or current.status != "complete"
+        ):
+            raise MessageNotFound
+        updated = replace(current, content=list(content), text=text, edited_at=now)
+        return await self._store(ctx, updated, "message.updated")
+
+    async def finish(
+        self,
+        ctx: TenantContext,
+        message_id: UUID,
+        content: list[JsonObject],
+        text: str,
+        status: Literal["complete", "failed"],
+        now: datetime,
+    ) -> Message:
+        current = await self.get_message(ctx, message_id)
+        if current is None or current.status != "streaming":
+            raise MessageNotFound
+        updated = replace(current, content=list(content), text=text, status=status)
+        return await self._store(ctx, updated, "message.completed")
+
+    async def redact(self, ctx: TenantContext, message_id: UUID, now: datetime) -> Message:
+        current = await self.get_message(ctx, message_id)
+        if current is None or current.status == "redacted":
+            raise MessageNotFound
+        updated = replace(current, content=[], text="", status="redacted", edited_at=now)
+        return await self._store(ctx, updated, "message.updated")
+
+    async def search(self, ctx: TenantContext, text: str, *, limit: int = 20) -> list[Message]:
+        words = [word.lower() for word in text.split() if word]
+        found = [
+            m
+            for owner, m in self._messages.values()
+            if owner == ctx.user_id
+            and m.status != "redacted"
+            and words
+            and all(word in m.text.lower() for word in words)
+        ]
+        return sorted(found, key=lambda m: m.id, reverse=True)[: max(1, min(limit, 50))]
