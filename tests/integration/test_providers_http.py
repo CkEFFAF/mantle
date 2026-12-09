@@ -1,0 +1,129 @@
+"""Check personal provider accounts over HTTP against the provider simulator."""
+
+import asyncio
+from pathlib import Path
+from uuid import UUID
+
+import psycopg
+import pytest
+from conftest import DatabaseUrls, psycopg_url
+from httpx2 import ASGITransport, AsyncClient
+from pydantic import SecretStr
+from test_group_store import OWNER, STRANGER
+from test_group_store import group_db as group_db
+
+from mantle.auth.sessions import CSRF_HEADER
+from mantle.core.clock import SystemClock
+from mantle.core.device_pki import init_device_ca
+from mantle.core.fakes import FakeClock
+from mantle.core.secrets import init_secrets
+from mantle.core.settings import PasswordKdfSettings, Settings
+from mantle.gateway.app import create_app
+from mantle.substrate.auth import PostgresAuthStore
+from mantle.substrate.database import Database
+from sim.provider import REJECTED_KEY
+from sim.provider import app as provider_app
+
+PASSWORD = "synthetic cherry sky and sandy fields"
+KEY = "synthetic-test-credential"
+
+
+@pytest.mark.integration
+async def test_provider_check_sets_the_account_status(
+    migrated_database: DatabaseUrls, group_db: Database, tmp_path: Path
+) -> None:
+    origin = "https://mantle.example.test"
+    secrets = tmp_path / "secrets"
+    init_secrets(secrets)
+    init_device_ca(secrets, FakeClock(SystemClock().now()))
+    app = create_app(
+        Settings(
+            database_url=SecretStr(migrated_database.app),
+            database_pool_min_size=1,
+            database_pool_max_size=2,
+            secrets_dir=secrets,
+            features=frozenset({"m1", "m2"}),
+            public_url=origin,
+            password_kdf=PasswordKdfSettings(time_cost=1, memory_cost_kib=8),
+        )
+    )
+    transport = ASGITransport(app=app, client=("192.0.2.119", 12345))
+    try:
+        async with (
+            app.router.lifespan_context(app),
+            AsyncClient(transport=ASGITransport(app=provider_app)) as simulator,
+            AsyncClient(base_url=origin, transport=transport) as owner,
+            AsyncClient(base_url=origin, transport=transport) as stranger,
+            asyncio.timeout(30),
+        ):
+            app.state.provider_http = simulator
+            while (db := await app.state.databases.get()) is None:
+                await asyncio.sleep(0.01)
+            auth = PostgresAuthStore(db)
+
+            async def login(client: AsyncClient, user_id: UUID) -> dict[str, str]:
+                user = await auth.user_by_id(user_id)
+                assert user is not None
+                digest = await app.state.password_hasher.hash_new(
+                    PASSWORD, username=user.username, email=user.email
+                )
+                await auth.update_user(user.id, {"password_hash": digest})
+                reply = await client.post(
+                    "/v1/auth/login", json={"login": user.username, "password": PASSWORD}
+                )
+                assert reply.status_code == 200
+                stepped = await client.post(
+                    "/v1/auth/step-up",
+                    json={"password": PASSWORD},
+                    headers={CSRF_HEADER: reply.json()["csrf_token"]},
+                )
+                assert stepped.status_code == 204
+                return {CSRF_HEADER: stepped.headers[CSRF_HEADER]}
+
+            headers = await login(owner, OWNER)
+            stranger_headers = await login(stranger, STRANGER)
+            created = await owner.post(
+                "/v1/providers",
+                json={
+                    "adapter": "openai_compat",
+                    "label": "Simulator",
+                    "base_url": "http://sim/v1",
+                    "credential": KEY,
+                },
+                headers={**headers, "Idempotency-Key": str(UUID(int=1990))},
+            )
+            assert created.status_code == 201, created.text
+            account = created.json()
+            assert account["status"] == "unchecked"
+            check = f"/v1/providers/{account['id']}/test"
+
+            assert (await owner.post(check)).status_code == 403
+            checked = await owner.post(check, headers=headers)
+            assert checked.status_code == 200
+            assert checked.json()["status"] == "ok" and "sim-chat" in checked.json()["models"]
+            listed = (await owner.get("/v1/providers")).json()
+            assert [(a["id"], a["status"]) for a in listed] == [(account["id"], "ok")]
+            assert listed[0]["last_checked_at"] is not None
+
+            assert (await stranger.post(check, headers=stranger_headers)).status_code == 404
+
+            changed = await owner.patch(
+                f"/v1/providers/{account['id']}",
+                json={"version": listed[0]["version"], "credential": REJECTED_KEY},
+                headers=headers,
+            )
+            assert changed.status_code == 200, changed.text
+            rejected = await owner.post(check, headers=headers)
+            assert rejected.json() == {"status": "invalid", "models": []}
+            assert (await owner.get("/v1/providers")).json()[0]["status"] == "invalid"
+    finally:
+        with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+            conn.execute(
+                "DELETE FROM public.provider_accounts WHERE owner_id = ANY(%s::uuid[])",
+                ([OWNER, STRANGER],),
+            )
+            conn.execute(
+                "DELETE FROM public.events WHERE owner_id = ANY(%s::uuid[])"
+                " AND type LIKE 'provider.%%'",
+                ([OWNER, STRANGER],),
+            )

@@ -6,9 +6,24 @@ from dataclasses import asdict
 
 from mantle.models.protocol import ModelGateway, ModelRequest, ModelResponse
 
+_OPTIONAL = ("tools", "max_output_tokens", "temperature", "tool_calls", "tool_call_id")
+
+
+def _without_unset(value: object) -> object:
+    """Leave out optional fields that are unset, so older recordings keep their keys."""
+    if isinstance(value, dict):
+        return {
+            key: _without_unset(item)
+            for key, item in value.items()
+            if not (key in _OPTIONAL and item in (None, (), []))
+        }
+    if isinstance(value, (list, tuple)):
+        return [_without_unset(item) for item in value]
+    return value
+
 
 def request_hash(request: ModelRequest) -> str:
-    payload = json.dumps(asdict(request), sort_keys=True, separators=(",", ":"))
+    payload = json.dumps(_without_unset(asdict(request)), sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
