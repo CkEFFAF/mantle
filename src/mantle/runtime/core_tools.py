@@ -30,8 +30,9 @@ from mantle.substrate.tasks_protocol import TaskChanges, TaskConflict, TaskStore
 
 from .tools import Tool, ToolContext, ToolError, ToolResult
 
-_UUID = {"type": "string", "minLength": 36, "maxLength": 36}
-_RECORD_TYPES = ["note", "todo", "bookmark", "decision", "item"]
+_UUID: dict[str, JsonValue] = {"type": "string", "minLength": 36, "maxLength": 36}
+_RECORD_TYPES: list[JsonValue] = ["note", "todo", "bookmark", "decision", "item"]
+_MEMORY_KINDS: list[JsonValue] = list(MEMORY_KINDS)
 
 
 def _uuid(value: object) -> UUID:
@@ -186,7 +187,7 @@ def build_core_tools(
         changes = TaskChanges(
             title=str(args["title"]) if args.get("title") else None,
             description=str(args["description"]) if args.get("description") else None,
-            progress=cast(JsonObject, progress) if isinstance(progress, dict) else None,
+            progress=progress if isinstance(progress, dict) else None,
         )
         try:
             await tasks.update(call.tenant, current.id, changes, current.version, clock.now())
@@ -223,7 +224,7 @@ def build_core_tools(
             {
                 "type": "object",
                 "properties": {
-                    "kind": {"type": "string", "enum": list(MEMORY_KINDS)},
+                    "kind": {"type": "string", "enum": _MEMORY_KINDS},
                     "content": {"type": "string", "minLength": 1, "maxLength": 4000},
                     "project": {"type": "string", "maxLength": 1024},
                 },
