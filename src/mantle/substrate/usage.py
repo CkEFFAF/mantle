@@ -40,7 +40,7 @@ _BUCKET = """
       owner_kind, owner_id, hour, account_id, model, bot_id, scope_id, currency,
       input_tokens, cached_tokens, output_tokens, reasoning_tokens, cost, requests, errors
     ) VALUES ('user', $1, pg_catalog.date_trunc('hour', $2::timestamptz, 'UTC'), $3, $4, $5,
-      $6, $7, $8, $9, $10, $11, COALESCE($12, 0), 1, $13)
+      $6, $7, $8, $9, $10, $11, COALESCE($12::numeric, 0), 1, $13)
     ON CONFLICT ON CONSTRAINT usage_hourly_bucket_key DO UPDATE SET
       input_tokens = h.input_tokens + EXCLUDED.input_tokens,
       cached_tokens = h.cached_tokens + EXCLUDED.cached_tokens,
@@ -271,7 +271,7 @@ class PostgresUsageStore:
                     window.status,
                     window.resets_at,
                     window.observed_at.astimezone(UTC),
-                    json.dumps(window.details),
+                    window.details,
                 )
 
     @tenant_query
@@ -290,7 +290,7 @@ class PostgresUsageStore:
                 draft.id,
                 ctx.user_id,
                 draft.label,
-                json.dumps(draft.target),
+                draft.target,
                 draft.period,
                 draft.amount,
                 draft.unit,
@@ -320,7 +320,7 @@ class PostgresUsageStore:
                 limit_id,
                 expected_version,
                 draft.label,
-                json.dumps(draft.target),
+                draft.target,
                 draft.period,
                 draft.amount,
                 draft.unit,
