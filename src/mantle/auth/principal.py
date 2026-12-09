@@ -1,9 +1,12 @@
 """Build principals from verified authentication and membership facts."""
 
+from collections.abc import Iterable
+from dataclasses import replace
 from datetime import datetime
 from uuid import UUID
 
 from mantle.core.principal import _PRINCIPAL_ISSUER, Grant, Principal, PrincipalKind
+from mantle.substrate.groups_protocol import WRITE_ROLES, Membership
 
 
 def _issue_principal(
@@ -31,4 +34,22 @@ def _issue_principal(
         grants=grants,
         step_up_at=step_up_at,
         is_admin=is_admin,
+    )
+
+
+def with_memberships(principal: Principal, memberships: Iterable[Membership]) -> Principal:
+    """Reissue a principal with the groups its user belongs to right now."""
+    readable: list[UUID] = []
+    writable: list[UUID] = []
+    for membership in memberships:
+        if membership.group_id in readable:
+            continue
+        readable.append(membership.group_id)
+        if membership.role in WRITE_ROLES:
+            writable.append(membership.group_id)
+    return replace(
+        principal,
+        _issuer=_PRINCIPAL_ISSUER,
+        group_ids=tuple(readable),
+        group_write_ids=tuple(writable),
     )

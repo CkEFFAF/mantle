@@ -110,6 +110,16 @@ class _GrantPayload(_DevicePayload):
     grantee_id: UUID | None = None
 
 
+class _GroupPayload(_UserPayload):
+    group_id: UUID
+    member_id: UUID | None = None
+    role: Literal["owner", "editor", "viewer"] | None = None
+
+
+class _ScopePayload(_UserPayload):
+    kind: str = Field(max_length=32, pattern=r"^[a-z]+$")
+
+
 _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
     {
         "user.registered": _UserPayload,
@@ -150,6 +160,13 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "registration.invite_issued": _RegistrationInvitePayload,
         "registration.invite_revoked": _RegistrationInvitePayload,
         "access.denied": _DeniedPayload,
+        "group.created": _GroupPayload,
+        "group.renamed": _GroupPayload,
+        "group.member_added": _GroupPayload,
+        "group.member_role_changed": _GroupPayload,
+        "group.member_removed": _GroupPayload,
+        "scope.created": _ScopePayload,
+        "scope.updated": _ScopePayload,
     }
 )
 EVENT_SCHEMAS: Mapping[str, dict[str, JsonValue]] = MappingProxyType(

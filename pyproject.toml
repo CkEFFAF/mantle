@@ -127,6 +127,8 @@ ignore_imports = [
     "mantle.** -> mantle.substrate.devices_protocol",
     "mantle.** -> mantle.substrate.shares_protocol",
     "mantle.** -> mantle.substrate.jobs_protocol",
+    "mantle.** -> mantle.substrate.groups_protocol",
+    "mantle.** -> mantle.substrate.scopes_protocol",
 ]
 unmatched_ignore_imports_alerting = "none"
 

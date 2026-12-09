@@ -30,11 +30,13 @@ from .routes import (
     account,
     admin,
     devices,
+    groups,
     login,
     mfa,
     passkeys,
     recovery,
     registration,
+    scopes,
     sharing,
     slider,
     step_up,
@@ -211,6 +213,9 @@ def create_app(
         sharing.install(app)
         if config.device_endpoint is not None and config.device_auth == "challenge":
             install_challenge(app)
+        if "m2" in config.features:
+            groups.install(app, clock=clock, ids=next_id)
+            scopes.install(app, clock=clock)
         install_web(app, config.web_dir)
     return app
 

@@ -51,9 +51,17 @@ def test_m26_event_types_have_closed_json_schemas() -> None:
         "registration.invite_issued",
         "registration.invite_revoked",
         "access.denied",
+        "group.created",
+        "group.renamed",
+        "group.member_added",
+        "group.member_role_changed",
+        "group.member_removed",
+        "scope.created",
+        "scope.updated",
     }
     assert all(schema["additionalProperties"] is False for schema in EVENT_SCHEMAS.values())
     assert EVENT_SCHEMAS["access.denied"]["required"] == ["operation", "reason"]
+    assert EVENT_SCHEMAS["group.member_added"]["required"] == ["group_id"]
 
 
 def test_sensitive_fields_are_dropped_but_opaque_identifiers_are_retained() -> None:
