@@ -30,7 +30,7 @@ _APP_PATHS = frozenset(
 )
 _DEVICE = re.compile(r"devices/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _BUILD_ASSET = re.compile(r"assets/[^/]+-[A-Za-z0-9_-]{8,}\.[a-zA-Z0-9]+")
-_CSP = "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+_CSP = "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
 
 
 class WebBuild(StaticFiles):

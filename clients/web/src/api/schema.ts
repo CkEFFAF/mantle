@@ -1697,6 +1697,11 @@ export interface components {
         };
         /** RegistrationConfig */
         RegistrationConfig: {
+            /**
+             * Bootstrap Required
+             * @default false
+             */
+            bootstrap_required: boolean;
             /** Mail Enabled */
             mail_enabled: boolean;
             /**

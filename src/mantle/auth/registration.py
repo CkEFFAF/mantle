@@ -49,6 +49,7 @@ class RegistrationConfig:
     mail_enabled: bool
     mfa_methods: tuple[str, ...] = MFA_METHODS
     slider_required: bool = True
+    bootstrap_required: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,7 +111,10 @@ class RegistrationService:
         policy = await self._admin.registration_policy()
         methods = (*MFA_METHODS, "passkey") if self._passkeys_enabled else MFA_METHODS
         return RegistrationConfig(
-            policy.registration_mode if policy.has_admin else "open", self._mail_enabled, methods
+            policy.registration_mode if policy.has_admin else "open",
+            self._mail_enabled,
+            methods,
+            bootstrap_required=not policy.has_admin,
         )
 
     async def prepare(

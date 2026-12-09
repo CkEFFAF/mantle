@@ -344,6 +344,7 @@ async def test_registration_http_flow_on_a_single_connection(
             "mail_enabled": True,
             "mfa_methods": ["totp", "recovery_code", "passkey"],
             "slider_required": True,
+            "bootstrap_required": True,
         }
         admin = PostgresInstanceAdmin(database)
         founder = await client.post(
@@ -359,6 +360,7 @@ async def test_registration_http_flow_on_a_single_connection(
         assert not mailer.messages
         config = await client.get("/v1/auth/config")
         assert config.json()["registration_mode"] == "invite"
+        assert config.json()["bootstrap_required"] is False
         policy = await admin.registration_policy()
         await admin.update_settings(policy.settings_version, {"registration_mode": "open"})
 

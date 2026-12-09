@@ -2049,6 +2049,11 @@
       },
       "RegistrationConfig": {
         "properties": {
+          "bootstrap_required": {
+            "default": false,
+            "title": "Bootstrap Required",
+            "type": "boolean"
+          },
           "mail_enabled": {
             "title": "Mail Enabled",
             "type": "boolean"

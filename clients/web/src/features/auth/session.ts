@@ -1,0 +1,30 @@
+import { queryOptions } from '@tanstack/react-query'
+import { api, setCsrf } from '../../api/client'
+
+export const authConfig = queryOptions({
+  queryKey: ['auth', 'config'],
+  queryFn: async ({ signal }) => {
+    const result = await api.GET('/v1/auth/config', { signal })
+    if (result.data === undefined) throw result.error ?? new Error('Configuration unavailable')
+    return result.data
+  },
+  staleTime: 30_000,
+  retry: false,
+})
+
+export const browserSession = queryOptions({
+  queryKey: ['auth', 'session'],
+  queryFn: async ({ signal }) => {
+    const result = await api.GET('/v1/auth/session', { signal })
+    signal.throwIfAborted()
+    if (result.response.status === 401) {
+      setCsrf(null)
+      return null
+    }
+    if (result.data === undefined) throw result.error ?? new Error('Session unavailable')
+    setCsrf(result.data.csrf_token)
+    return { id: result.data.user_id, pending: result.data.mfa_pending }
+  },
+  staleTime: 15_000,
+  retry: false,
+})
