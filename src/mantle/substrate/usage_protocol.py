@@ -176,7 +176,13 @@ class UsageStore(Protocol):
         ...
 
     async def totals(
-        self, ctx: TenantContext, group_by: GroupBy | None, start: datetime, end: datetime
+        self,
+        ctx: TenantContext,
+        group_by: GroupBy | None,
+        start: datetime,
+        end: datetime,
+        *,
+        account_id: UUID | None = None,
     ) -> list[UsageTotal]:
         """Hourly totals with ``start <= hour < end``, grouped and sorted by key."""
         ...

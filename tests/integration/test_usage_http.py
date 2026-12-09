@@ -146,6 +146,44 @@ async def test_usage_http_journey(
             assert (await owner.get("/v1/usage/windows")).json() == [balance]
             assert (await stranger.get("/v1/usage/windows")).json() == []
 
+            opencode = await owner.post(
+                "/v1/providers",
+                json={
+                    "adapter": "opencode_go",
+                    "label": "Go",
+                    "base_url": "http://sim/inference/go/v1",
+                    "credential": KEY,
+                },
+                headers={**headers, "Idempotency-Key": str(UUID(int=2791))},
+            )
+            assert opencode.status_code == 201, opencode.text
+            assert (await owner.post("/v1/usage/windows/refresh", headers=headers)).is_success
+            cards = await owner.get("/v1/usage/cards", params={"tz": "Asia/Shanghai"})
+            assert cards.status_code == 200
+            by_kind = {card["kind"]: card for card in cards.json()}
+            deepseek = by_kind["deepseek"]
+            assert deepseek["account_id"] == account_id
+            assert deepseek["period"] in ("peak", "off_peak") and len(deepseek["hours"]) == 24
+            assert deepseek["next_switch_in_s"] > 0
+            assert [b["currency"] for b in deepseek["balances"]] == ["cny"]
+            assert deepseek["balances"][0]["granted"] == 4.0
+            assert set(deepseek["spend"]) == {"day", "week", "month"}
+            assert deepseek["days_left"] is None  # No DeepSeek spending yet.
+            go = by_kind["opencode_go"]
+            assert {w["kind"]: w["status"] for w in go["windows"]} == {
+                "rolling_5h": "ok",
+                "weekly": "limited",
+                "monthly": "ok",
+            }
+            assert go["extra_usage"] is False and go["time_of_day_pricing"] == "none"
+            assert go["daily"] == {
+                "spent": "0",
+                "budget": None,
+                "percent": None,
+                "source": "mantle",
+            }
+            assert (await stranger.get("/v1/usage/cards")).json() == []
+
             limit = {
                 "label": "Daily spend",
                 "period": "day",

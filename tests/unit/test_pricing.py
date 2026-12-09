@@ -7,7 +7,15 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from mantle.models.limits import blocks, period_bounds, state
-from mantle.models.pricing import PeakSchedule, cost, parse_prices, price_at, rate_period
+from mantle.models.pricing import (
+    PeakSchedule,
+    cost,
+    hour_bar,
+    next_switch,
+    parse_prices,
+    price_at,
+    rate_period,
+)
 
 PRICES = [
     {"from": "2026-09-01T00:00:00Z", "currency": "cny", "input": "2", "output": "8",
@@ -96,3 +104,23 @@ def test_limit_states_and_actions() -> None:
     assert state(Decimal(8), Decimal(10), Decimal(2)).state == "reached"
     assert state(Decimal(5), Decimal(10)).fraction == Decimal("0.5")
     assert [blocks(a) for a in ("warn", "ask", "pause", "switch")] == [False, True, True, False]
+
+
+def test_next_switch_and_the_hour_bar() -> None:
+    assert next_switch("deepseek", datetime(2026, 11, 2, 2, 30, tzinfo=UTC)) == datetime(
+        2026, 11, 2, 4, tzinfo=UTC
+    )
+    assert next_switch("deepseek", datetime(2026, 11, 2, 12, tzinfo=UTC)) == datetime(
+        2026, 11, 3, 1, tzinfo=UTC
+    )
+    # Friday evening: off-peak runs through the weekend to Monday 01:00 UTC.
+    assert next_switch("deepseek", datetime(2026, 11, 6, 12, tzinfo=UTC)) == datetime(
+        2026, 11, 9, 1, tzinfo=UTC
+    )
+    assert next_switch("openai", datetime(2026, 11, 2, tzinfo=UTC)) is None
+    bar = hour_bar("deepseek", datetime(2026, 11, 2, tzinfo=UTC))
+    assert [hour for hour, period in enumerate(bar) if period == "peak"] == [1, 2, 3, 6, 7, 8, 9]
+    shanghai = hour_bar("deepseek", datetime(2026, 11, 2, tzinfo=ZoneInfo("Asia/Shanghai")))
+    assert [hour for hour, period in enumerate(shanghai) if period == "peak"] == [
+        9, 10, 11, 14, 15, 16, 17,
+    ]  # fmt: skip

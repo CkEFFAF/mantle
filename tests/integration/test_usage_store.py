@@ -121,6 +121,8 @@ async def test_records_roll_up_into_hourly_totals(stores: Stores) -> None:
     assert [t.key for t in await usage.totals(ALICE_CTX, "project", *window)] == [
         f"user:{ALICE}/notes"
     ]
+    (other,) = await usage.totals(ALICE_CTX, "model", *window, account_id=OTHER_ACCOUNT)
+    assert (other.key, other.requests, other.cost) == ("sim-chat", 1, {})
     first_hour = await usage.totals(ALICE_CTX, None, HOUR, HOUR + timedelta(hours=1))
     assert first_hour[0].requests == 3
     assert await usage.totals(ALICE_CTX, None, HOUR - timedelta(hours=1), HOUR) == []

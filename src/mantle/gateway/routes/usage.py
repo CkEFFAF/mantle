@@ -14,6 +14,7 @@ from mantle.core.grants import GrantOperation
 from mantle.core.principal import Principal
 from mantle.core.protocol import Clock, IdSource
 from mantle.models.limits import period_bounds, state
+from mantle.models.pricing import hour_bar, next_switch, rate_period
 from mantle.models.protocol import ProviderError
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.providers import PostgresProviderStore
@@ -51,6 +52,7 @@ _ERRORS: dict[int | str, dict[str, object]] = {
 }
 _READ = {"x-mantle-idempotent": False}
 _MAX_RANGE = timedelta(days=400)
+_PERIODS: tuple[Literal["day", "week", "month"], ...] = ("day", "week", "month")
 UsageReader = Annotated[Principal, Depends(require_grant(GrantOperation.USAGE_READ))]
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 TargetValue = Annotated[str, StringConstraints(min_length=1, max_length=256)]
@@ -275,6 +277,195 @@ async def refresh_windows(
     if observed:
         await store.observe(ctx, observed)
     return [_window(window) for window in await store.windows(ctx)]
+
+
+class WindowCard(BaseModel):
+    kind: WindowKind
+    percent_used: str | None
+    status: WindowStatus
+    resets_at: datetime | None
+    resets_in_s: int | None
+    observed_at: datetime
+
+
+class Budget(BaseModel):
+    spent: str
+    budget: str | None
+    percent: str | None
+    source: Literal["mantle"] = "mantle"
+
+
+class ModelUse(BaseModel):
+    model: str
+    requests: int
+    input_tokens: int
+    output_tokens: int
+    cost: dict[str, str]
+
+
+class Balance(BaseModel):
+    currency: str
+    total: str | None
+    granted: JsonValue
+    topped_up: JsonValue
+    observed_at: datetime
+
+
+class OpenCodeGoCard(BaseModel):
+    kind: Literal["opencode_go"] = "opencode_go"
+    account_id: UUID
+    label: str
+    windows: list[WindowCard]
+    daily: Budget
+    by_model: list[ModelUse]
+    extra_usage: bool | None
+    time_of_day_pricing: Literal["none"] = "none"
+
+
+class DeepSeekCard(BaseModel):
+    kind: Literal["deepseek"] = "deepseek"
+    account_id: UUID
+    label: str
+    period: Literal["peak", "off_peak", "standard"]
+    next_switch_at: datetime | None
+    next_switch_in_s: int | None
+    hours: list[Literal["peak", "off_peak", "standard"]]
+    balances: list[Balance]
+    spend: dict[str, Budget]
+    days_left: str | None
+
+
+def _seconds(until: datetime | None, now: datetime) -> int | None:
+    return None if until is None else max(0, int((until - now).total_seconds()))
+
+
+def _percent(spent: Decimal, budget: Decimal | None) -> str | None:
+    return None if budget is None else str((spent * 100 / budget).quantize(Decimal("0.1")))
+
+
+def _budget(limits: list[UsageLimit], account_id: UUID, period: str, unit: str) -> Decimal | None:
+    amounts = [
+        limit.amount
+        for limit in limits
+        if limit.period == period
+        and limit.unit == unit
+        and limit.target in ({}, {"account": str(account_id)})
+    ]
+    return min(amounts) if amounts else None
+
+
+@router.get("/cards", openapi_extra=_READ, responses=_ERRORS)
+async def usage_cards(
+    request: Request,
+    response: Response,
+    principal: BrowserPrincipal,
+    store: Store,
+    providers: Providers,
+    tz: Zone = "UTC",
+) -> list[OpenCodeGoCard | DeepSeekCard]:
+    """Cards for OpenCode Go and DeepSeek accounts (m27 §4.5)."""
+    response.headers["Cache-Control"] = "no-store"
+    ctx = principal.tenant()
+    zone = _zone(tz)
+    now = _clock(request).now()
+    windows = await store.windows(ctx)
+    limits = await store.limits(ctx)
+    day = period_bounds("day", now, zone)
+    assert day is not None
+    cards: list[OpenCodeGoCard | DeepSeekCard] = []
+    for account in await providers.list_accounts(ctx):
+        own = [w for w in windows if w.account_id == account.id and w.source == "provider"]
+        target = {"account": str(account.id)}
+        if account.adapter == "opencode_go":
+            spent = await store.spent(ctx, target, "usd", *day)
+            budget = _budget(limits, account.id, "day", "usd")
+            week = await store.totals(
+                ctx, "model", now - timedelta(days=7), now, account_id=account.id
+            )
+            extra = next(
+                (w.details.get("extra_usage") for w in own if "extra_usage" in w.details), None
+            )
+            cards.append(
+                OpenCodeGoCard(
+                    account_id=account.id,
+                    label=account.label,
+                    windows=[
+                        WindowCard(
+                            kind=w.kind,
+                            percent_used=None if w.used_value is None else str(w.used_value),
+                            status=w.status,
+                            resets_at=w.resets_at,
+                            resets_in_s=_seconds(w.resets_at, now),
+                            observed_at=w.observed_at,
+                        )
+                        for w in own
+                        if w.unit == "percent"
+                    ],
+                    daily=Budget(
+                        spent=str(spent), budget=_text(budget), percent=_percent(spent, budget)
+                    ),
+                    by_model=[
+                        ModelUse(
+                            model=t.key or "",
+                            requests=t.requests,
+                            input_tokens=t.input_tokens,
+                            output_tokens=t.output_tokens,
+                            cost={c: str(v) for c, v in sorted(t.cost.items())},
+                        )
+                        for t in week
+                    ],
+                    extra_usage=extra if isinstance(extra, bool) else None,
+                )
+            )
+        elif account.adapter == "deepseek":
+            spend: dict[str, Budget] = {}
+            for period in _PERIODS:
+                bounds = period_bounds(period, now, zone)
+                assert bounds is not None
+                spent = await store.spent(ctx, target, "cny", *bounds)
+                budget = _budget(limits, account.id, period, "cny")
+                spend[period] = Budget(
+                    spent=str(spent), budget=_text(budget), percent=_percent(spent, budget)
+                )
+            recent = await store.spent(ctx, target, "cny", now - timedelta(days=7), now)
+            balances = [
+                Balance(
+                    currency=w.unit,
+                    total=_text(w.limit_value),
+                    granted=w.details.get("granted"),
+                    topped_up=w.details.get("topped_up"),
+                    observed_at=w.observed_at,
+                )
+                for w in own
+                if w.kind == "balance"
+            ]
+            cny = next(
+                (w.limit_value for w in own if w.kind == "balance" and w.unit == "cny"), None
+            )
+            days_left = (
+                None
+                if cny is None or recent <= 0
+                else str((cny / (recent / 7)).quantize(Decimal("0.1")))
+            )
+            switch = next_switch("deepseek", now)
+            cards.append(
+                DeepSeekCard(
+                    account_id=account.id,
+                    label=account.label,
+                    period=rate_period("deepseek", now),
+                    next_switch_at=switch,
+                    next_switch_in_s=_seconds(switch, now),
+                    hours=hour_bar("deepseek", day[0]),
+                    balances=balances,
+                    spend=spend,
+                    days_left=days_left,
+                )
+            )
+    return cards
+
+
+def _text(value: Decimal | None) -> str | None:
+    return None if value is None else str(value)
 
 
 async def _limit_reply(

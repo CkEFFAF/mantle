@@ -11,7 +11,7 @@ at the time of the call.
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Literal, cast
 
@@ -133,3 +133,33 @@ def cost(
     if period == "off_peak":
         total *= price.off_peak_factor
     return total.quantize(_SIX_PLACES)
+
+
+def next_switch(
+    adapter: str,
+    at: datetime,
+    schedules: Sequence[PeakSchedule] = DEEPSEEK_SCHEDULES,
+    horizon: timedelta = timedelta(days=8),
+) -> datetime | None:
+    """When the rate period next changes; peak windows start and end on the hour."""
+    current = rate_period(adapter, at, schedules)
+    if current == "standard":
+        return None
+    moment = at.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+    end = at + horizon
+    while moment < end:
+        moment += timedelta(hours=1)
+        if rate_period(adapter, moment, schedules) != current:
+            return moment
+    return None
+
+
+def hour_bar(
+    adapter: str,
+    day_start: datetime,
+    schedules: Sequence[PeakSchedule] = DEEPSEEK_SCHEDULES,
+) -> list[RatePeriod]:
+    """The rate period of each local hour of a day, from its local midnight."""
+    return [
+        rate_period(adapter, day_start + timedelta(hours=hour), schedules) for hour in range(24)
+    ]
