@@ -43,6 +43,7 @@ from .routes import (
     recovery,
     refs,
     registration,
+    routing,
     scopes,
     search,
     sharing,
@@ -236,6 +237,7 @@ def create_app(
             search.install(app, clock=clock)
             providers.install(app, clock=clock, ids=next_id)
             usage.install(app, clock=clock, ids=next_id)
+            routing.install(app, clock=clock)
             install_realtime(app, config)
         install_web(app, config.web_dir)
     return app
