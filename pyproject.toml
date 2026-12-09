@@ -121,6 +121,7 @@ ignore_imports = [
     "mantle.** -> mantle.substrate.auth_protocol",
     "mantle.** -> mantle.substrate.events_protocol",
     "mantle.** -> mantle.substrate.idempotency_protocol",
+    "mantle.** -> mantle.substrate.devices_protocol",
 ]
 unmatched_ignore_imports_alerting = "none"
 

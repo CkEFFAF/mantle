@@ -25,6 +25,7 @@ from mantle.core.clock import SystemClock
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.auth import PostgresTokenStore
 from mantle.substrate.database import Database, WrongDatabaseRole, check_database
+from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_protocol import EventActor, EventDraft, ForbiddenEventOwner
 from mantle.substrate.fakes import InMemoryScopeRepository
@@ -54,6 +55,14 @@ TENANT_TOKEN_QUERIES = {
     "PostgresTokenStore.touch_token",
     "PostgresTokenStore.record_access_denied",
 }
+# The fake/PostgreSQL cases for these methods live in test_device_store.py.
+TENANT_DEVICE_QUERIES = {
+    "PostgresDeviceRegistry.create_enrollment",
+    "PostgresDeviceRegistry.get",
+    "PostgresDeviceRegistry.list_devices",
+    "PostgresDeviceRegistry.list_ads",
+    "PostgresDeviceRegistry.replace_ads",
+}
 
 
 @pytest.fixture
@@ -80,11 +89,12 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
     }
     public_methods = {
         f"{cls.__name__}.{name}": method
-        for cls in scope_classes | {PostgresEventLog, PostgresTokenStore}
+        for cls in scope_classes | {PostgresEventLog, PostgresTokenStore, PostgresDeviceRegistry}
         for name, method in vars(cls).items()
         if not name.startswith("_")
         and inspect.iscoroutinefunction(method)
         and (cls is not PostgresTokenStore or name != "resolve_token_prefix")
+        and (cls is not PostgresDeviceRegistry or name not in {"enroll", "identity"})
     }
     unregistered = {
         qualified
@@ -99,6 +109,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_WRITES
         | TENANT_IDEMPOTENCY
         | TENANT_TOKEN_QUERIES
+        | TENANT_DEVICE_QUERIES
     )
     assert covered == set(TENANT_QUERIES), "Add a cross-tenant case per query"
 

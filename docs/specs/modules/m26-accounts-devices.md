@@ -47,6 +47,8 @@ M1 全部交付：注册（三种模式、首位管理员、邀请码、邮件�
 
 **B-03 设备**（租户表）：`devices`、`device_enrollment_tokens`、`capability_ads`，列见 [数据库模式 0003 节](../../mantle/design/database-schema.md#0003-devices)，补充：`devices.public_key bytea`、`cert_serial text UNIQUE`、`last_inventory_at`、`inventory_hash bytea`；`device_enrollment_tokens` 加 `owner_kind`；所有指向 `devices` 的外键为 `(device_id, owner_id)` 复合键。登记时按令牌查找同样经 `SECURITY DEFINER` 函数 `public.mantle_claim_enrollment(p_token_hash bytea, p_now timestamptz)`（原子消费，返回令牌属主和建议的名称与标签）。
 
+设备表在当前迁移链中使用下一个编号 `0013`，外键同时包含 `owner_kind`。登记令牌消费、设备登记和审计在同一事务中提交。握手根据设备编号经 `public.mantle_device_identity(uuid)` 读取活动账户的证书状态，该函数不返回库存或账户资料。项目标识作为登记建议保留，不授予项目权限。
+
 **0010 设备共享**：`device_invitations`、`device_grants`，列见数据库模式。设备、能力广告、运行增加“持有有效授权者可读”的 SELECT 策略（技术设计中的 `guest` 策略），授权表本身对授予者与被授予者都可读（两条 SELECT 策略）。领取邀请码经 `SECURITY DEFINER` 函数 `public.mantle_redeem_invitation(p_code_hash bytea, p_grantee uuid, p_now timestamptz)`。
 
 ## 3. 接口

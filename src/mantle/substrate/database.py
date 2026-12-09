@@ -169,9 +169,15 @@ class Database:
 
     @asynccontextmanager
     async def unit_of_work(
-        self, context: TenantContext | None
+        self, context: TenantContext | None, work: UnitOfWork | None = None
     ) -> AsyncIterator[DatabaseUnitOfWork]:
         tenant = require_tenant(context)
+        if work is not None:
+            if not isinstance(work, DatabaseUnitOfWork):
+                raise InvalidUnitOfWork("A PostgreSQL tenant unit of work is required")
+            work.connection_for(self, tenant)
+            yield work
+            return
         async with self.tenant_transaction(tenant) as connection:
             unit = DatabaseUnitOfWork(self, tenant, connection)
             try:
