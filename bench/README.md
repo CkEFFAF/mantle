@@ -18,6 +18,8 @@ uv run mantle-bench check --results identity-results.json
 
 The integration suite creates its own disposable account, starts a loopback gateway with the default Argon2id settings, and enforces the identity budgets. Set `MANTLE_TEST_IDENTITY_BENCH_REPORT` to keep its JSON report.
 
+The device benchmark verifies v4 challenge authentication and heartbeat round trips against a test-owned loopback gateway and disposable PostgreSQL database. Set `MANTLE_TEST_DEVICE_BENCH_SCALE=reference` for 1,000 simultaneous connections with three heartbeats per connection at 25-second intervals. The report records both the initial fleet startup timing and the handshake timing for individual devices joining the active fleet. The process CPU measurement includes the gateway and simulated peers, normalized to the four-core reference machine. Set `MANTLE_TEST_DEVICE_BENCH_REPORT` to retain the count, timings, and CPU results.
+
 The smoke dataset has two users, two project scopes per user, and ten memory items per user. `--size reference` streams 20 users, ten project scopes per user, and 100,000 memory items per user. Each user also has a root scope. IDs and tenant relationships are reproducible across runs. The JSONL fixtures contain synthetic records for future database workloads.
 
 Capture a baseline on the same benchmark host and compare a later run against it. A p95 increase greater than 10% fails even when the timing remains within the absolute budget.

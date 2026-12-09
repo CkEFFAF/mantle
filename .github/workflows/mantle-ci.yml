@@ -52,6 +52,7 @@ jobs:
         env:
           MANTLE_REQUIRE_DATABASE_TESTS: "1"
           MANTLE_TEST_IDENTITY_BENCH_REPORT: bench-identity-results.json
+          MANTLE_TEST_DEVICE_BENCH_REPORT: bench-device-results.json
         run: uv run --locked pytest tests/integration -rs
       - name: Upload benchmark timings
         if: always()
@@ -61,6 +62,7 @@ jobs:
           path: |
             bench-results.json
             bench-identity-results.json
+            bench-device-results.json
           if-no-files-found: ignore
       - name: Show service logs
         if: failure() && env.POSTGRES_PASSWORD != ''
