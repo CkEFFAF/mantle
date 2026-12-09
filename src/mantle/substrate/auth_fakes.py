@@ -1,7 +1,7 @@
 """In-memory authentication store with the same rules as the PostgreSQL implementation."""
 
 from collections.abc import Collection
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from hmac import compare_digest
 from typing import Any, cast
@@ -29,17 +29,34 @@ from .auth_protocol import (
     LoginWindow,
     OneTimePurpose,
     ProfileChanges,
+    RecoveryLink,
+    RecoveryStatus,
     RegistrationDraft,
     RegistrationForbidden,
+    SecondFactorUse,
     SessionIdentity,
     SessionRecord,
     UnknownTimeZone,
     UserRecord,
     check_fields,
     login_audit,
+    recent_step_up,
+    same_account_credentials,
 )
-from .events_fakes import InMemoryEventLog
+from .events_fakes import InMemoryEventLog, _MemoryUnitOfWork
+from .events_protocol import AccountEventType
 from .protocol import InvalidUnitOfWork, UnitOfWork
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingEmail:
+    user_id: UUID
+    email: str
+    link: RecoveryLink
+    used_at: datetime | None = None
+
+    def usable_at(self, now: datetime) -> bool:
+        return self.used_at is None and now < self.link.expires_at
 
 
 class InMemoryAuthStore:
@@ -49,6 +66,7 @@ class InMemoryAuthStore:
         self.sessions: dict[UUID, SessionRecord] = {}
         self.credential_rows: dict[UUID, CredentialRecord] = {}
         self.one_time: dict[bytes, tuple[UUID, OneTimePurpose, datetime, datetime | None]] = {}
+        self.pending_emails: dict[bytes, _PendingEmail] = {}
         self.challenges: dict[UUID, tuple[ChallengeRecord, datetime | None]] = {}
         self.challenge_verdicts: dict[UUID, tuple[bool, str]] = {}
         self.buckets: dict[tuple[str, datetime], int] = {}
@@ -556,12 +574,172 @@ class InMemoryAccountStore:
         self, user_id: UUID, now: datetime, *, keep: UUID | None = None
     ) -> int:
         async with self._events._unit_of_work(None) as work:
-            sessions = await self._auth.list_sessions(user_id, now)
-            revoked = [session for session in sessions if session.id != keep]
-            for session in revoked:
-                self._events._append_account_event(
-                    work, user_id, "session.revoked", {"session_id": str(session.id)}
-                )
-            for session in revoked:
-                await self._auth.revoke_session(user_id, session.id, now)
-            return len(revoked)
+            return await self._revoke_live_sessions(work, user_id, now, keep=keep)
+
+    async def _revoke_live_sessions(
+        self, work: _MemoryUnitOfWork, user_id: UUID, now: datetime, *, keep: UUID | None
+    ) -> int:
+        sessions = await self._auth.list_sessions(user_id, now)
+        revoked = [session for session in sessions if session.id != keep]
+        for session in revoked:
+            self._events._append_account_event(
+                work, user_id, "session.revoked", {"session_id": str(session.id)}
+            )
+        for session in revoked:
+            await self._auth.revoke_session(user_id, session.id, now)
+        return len(revoked)
+
+
+class InMemoryRecoveryStore:
+    def __init__(self, auth: InMemoryAuthStore, events: InMemoryEventLog) -> None:
+        self._auth = auth
+        self._events = events
+        self._sessions = InMemoryAccountStore(auth, events)
+
+    def _step_up(self, user_id: UUID, session_id: UUID, now: datetime) -> RecoveryStatus:
+        session = self._auth.sessions.get(session_id)
+        if (
+            session is None
+            or session.user_id != user_id
+            or session.mfa_pending
+            or not session.active_at(now)
+        ):
+            return "unauthenticated"
+        return "done" if recent_step_up(session.step_up_at, now) else "step_up_required"
+
+    async def issue_reset(self, user: UserRecord, link: RecoveryLink) -> bool:
+        async with self._events._unit_of_work(None):
+            if not same_account_credentials(self._auth.users.get(user.id), user):
+                return False
+            if link.token_hash in self._auth.pending_emails:
+                raise ValueError("Duplicate one-time token")
+            await self._auth.create_one_time(
+                link.id, user.id, "reset_password", link.token_hash, link.issued_at, link.expires_at
+            )
+            return True
+
+    async def reset_account(self, token_hash: bytes, now: datetime) -> UserRecord | None:
+        entry = self._auth.one_time.get(token_hash)
+        if entry is None:
+            return None
+        user_id, purpose, expires_at, used_at = entry
+        if purpose != "reset_password" or expires_at <= now or used_at is not None:
+            return None
+        account = self._auth.users.get(user_id)
+        return account if account is not None and account.status == "active" else None
+
+    async def reset_password(
+        self,
+        user: UserRecord,
+        token_hash: bytes,
+        password_hash: str,
+        now: datetime,
+        *,
+        factor: SecondFactorUse | None,
+    ) -> RecoveryStatus:
+        async with self._events._unit_of_work(None) as work:
+            account = await self.reset_account(token_hash, now)
+            if account is None or not same_account_credentials(account, user):
+                return "not_found"
+            updates = None
+            if account.mfa_enabled:
+                if factor is None or factor.verified.user_id != user.id:
+                    return "mfa_required"
+                credential = self._auth.credential_rows.get(factor.verified.id)
+                updates = factor.updates(credential, now) if credential is not None else None
+                if updates is None:
+                    return "mfa_required"
+            await self._save_password(
+                work, user.id, password_hash, now, keep=None, audit="password.reset"
+            )
+            if factor is not None and updates is not None:
+                if factor.verified.kind == "recovery_code":
+                    await self._auth.use_credential_once(user.id, factor.verified.id, now)
+                else:
+                    await self._auth.update_credential(factor.verified.id, updates)
+            return "done"
+
+    async def change_password(
+        self, user: UserRecord, session_id: UUID, password_hash: str, now: datetime
+    ) -> RecoveryStatus:
+        async with self._events._unit_of_work(None) as work:
+            if not same_account_credentials(self._auth.users.get(user.id), user):
+                return "unauthenticated"
+            step = self._step_up(user.id, session_id, now)
+            if step != "done":
+                return step
+            await self._save_password(
+                work, user.id, password_hash, now, keep=session_id, audit="password.changed"
+            )
+            return "done"
+
+    async def _save_password(
+        self,
+        work: _MemoryUnitOfWork,
+        user_id: UUID,
+        password_hash: str,
+        now: datetime,
+        *,
+        keep: UUID | None,
+        audit: AccountEventType,
+    ) -> None:
+        self._events._append_account_event(work, user_id, audit)
+        await self._sessions._revoke_live_sessions(work, user_id, now, keep=keep)
+        self._auth.users[user_id] = replace(
+            self._auth.users[user_id],
+            password_hash=password_hash,
+            failed_logins=0,
+            locked_until=None,
+        )
+        self._invalidate_links(user_id, now)
+
+    def _invalidate_pending_emails(self, user_id: UUID, now: datetime) -> None:
+        for digest, entry in self._auth.pending_emails.items():
+            if entry.user_id == user_id and entry.used_at is None:
+                self._auth.pending_emails[digest] = replace(entry, used_at=now)
+
+    def _invalidate_links(self, user_id: UUID, now: datetime) -> None:
+        self._invalidate_pending_emails(user_id, now)
+        for digest, (owner, purpose, expires_at, used_at) in self._auth.one_time.items():
+            if owner == user_id and purpose == "reset_password" and used_at is None:
+                self._auth.one_time[digest] = owner, purpose, expires_at, now
+
+    def _check_email_available(self, email: str) -> None:
+        if any(user.email.casefold() == email.casefold() for user in self._auth.users.values()):
+            raise DuplicateUser("email")
+
+    async def begin_email_change(
+        self, user_id: UUID, session_id: UUID, email: str, link: RecoveryLink
+    ) -> RecoveryStatus:
+        async with self._events._unit_of_work(None):
+            current = self._auth.users.get(user_id)
+            if current is None or current.status != "active":
+                return "unauthenticated"
+            step = self._step_up(user_id, session_id, link.issued_at)
+            if step != "done":
+                return step
+            self._check_email_available(email)
+            if (
+                link.token_hash in self._auth.one_time
+                or link.token_hash in self._auth.pending_emails
+            ):
+                raise ValueError("Duplicate one-time token")
+            self._invalidate_pending_emails(user_id, link.issued_at)
+            self._auth.pending_emails[link.token_hash] = _PendingEmail(user_id, email, link)
+            return "done"
+
+    async def confirm_email_change(self, token_hash: bytes, now: datetime) -> bool:
+        async with self._events._unit_of_work(None) as work:
+            pending = self._auth.pending_emails.get(token_hash)
+            if pending is None or not pending.usable_at(now):
+                return False
+            account = self._auth.users.get(pending.user_id)
+            if account is None or account.status != "active":
+                return False
+            self._check_email_available(pending.email)
+            self._events._append_account_event(work, pending.user_id, "email.changed")
+            self._auth.users[pending.user_id] = replace(
+                account, email=pending.email, email_verified_at=now
+            )
+            self._invalidate_links(pending.user_id, now)
+            return True

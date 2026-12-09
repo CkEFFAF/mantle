@@ -7,6 +7,7 @@ no tenant row-level security. Only the authentication service uses this contract
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from hashlib import sha256
+from hmac import compare_digest
 from ipaddress import IPv4Address, IPv6Address, ip_network
 from typing import Literal, Protocol, TypedDict
 from uuid import UUID
@@ -23,6 +24,12 @@ type CredentialKind = Literal["totp", "passkey", "recovery_code"]
 type OneTimePurpose = Literal["verify_email", "reset_password"]
 type ClientAddress = IPv4Address | IPv6Address
 _VERIFICATION_TTL = timedelta(minutes=30)
+STEP_UP_TTL = timedelta(minutes=10)
+TOTP_INTERVAL = 30
+
+
+def recent_step_up(confirmed: datetime | None, now: datetime) -> bool:
+    return confirmed is not None and now - STEP_UP_TTL <= confirmed <= now
 
 
 class DuplicateUser(ValueError):
@@ -259,6 +266,91 @@ class CredentialRecord:
     confirmed_at: datetime | None = None
     last_used_at: datetime | None = None
     used_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RecoveryLink:
+    id: UUID
+    token_hash: bytes = field(repr=False)
+    issued_at: datetime
+
+    @property
+    def expires_at(self) -> datetime:
+        return self.issued_at + _VERIFICATION_TTL
+
+
+@dataclass(frozen=True, slots=True)
+class SecondFactorUse:
+    verified: CredentialRecord = field(repr=False)
+    step: int | None = None
+
+    def updates(self, current: CredentialRecord, now: datetime) -> dict[str, object] | None:
+        expected = self.verified
+        if (
+            current.id != expected.id
+            or current.user_id != expected.user_id
+            or current.kind != expected.kind
+            or current.key_version != expected.key_version
+            or current.used_at is not None
+            or current.secret is None
+            or expected.secret is None
+            or not compare_digest(current.secret, expected.secret)
+        ):
+            return None
+        if current.kind == "recovery_code" and self.step is None:
+            return {"used_at": now, "last_used_at": now}
+        if (
+            current.kind != "totp"
+            or self.step is None
+            or current.confirmed_at is None
+            or abs(int(now.timestamp()) // TOTP_INTERVAL - self.step) > 1
+        ):
+            return None
+        last_step = current.public_data.get("last_step", -1)
+        if type(last_step) is not int or last_step >= self.step:
+            return None
+        return {"public_data": {**current.public_data, "last_step": self.step}, "last_used_at": now}
+
+
+type RecoveryStatus = Literal[
+    "done", "not_found", "unauthenticated", "step_up_required", "mfa_required"
+]
+
+
+def same_account_credentials(current: UserRecord | None, expected: UserRecord) -> bool:
+    return (
+        current is not None
+        and current.status == "active"
+        and current.id == expected.id
+        and current.email == expected.email
+        and compare_digest(current.password_hash.encode(), expected.password_hash.encode())
+    )
+
+
+class RecoveryStore(Protocol):
+    async def issue_reset(self, user: UserRecord, link: RecoveryLink) -> bool: ...
+
+    async def reset_account(self, token_hash: bytes, now: datetime) -> UserRecord | None: ...
+
+    async def reset_password(
+        self,
+        user: UserRecord,
+        token_hash: bytes,
+        password_hash: str,
+        now: datetime,
+        *,
+        factor: SecondFactorUse | None,
+    ) -> RecoveryStatus: ...
+
+    async def change_password(
+        self, user: UserRecord, session_id: UUID, password_hash: str, now: datetime
+    ) -> RecoveryStatus: ...
+
+    async def begin_email_change(
+        self, user_id: UUID, session_id: UUID, email: str, link: RecoveryLink
+    ) -> RecoveryStatus: ...
+
+    async def confirm_email_change(self, token_hash: bytes, now: datetime) -> bool: ...
 
 
 @dataclass(frozen=True, slots=True)

@@ -5,7 +5,7 @@ This is the only module that may reference the ``auth`` schema in SQL.
 
 from datetime import datetime, timedelta
 from hmac import compare_digest
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 import asyncpg
@@ -32,14 +32,19 @@ from .auth_protocol import (
     LoginWindow,
     OneTimePurpose,
     ProfileChanges,
+    RecoveryLink,
+    RecoveryStatus,
     RegistrationDraft,
     RegistrationForbidden,
+    SecondFactorUse,
     SessionIdentity,
     SessionRecord,
     UnknownTimeZone,
     UserRecord,
     check_fields,
     login_audit,
+    recent_step_up,
+    same_account_credentials,
 )
 from .database import Connection, Database, DatabaseUnitOfWork
 from .events import PostgresEventLog
@@ -111,6 +116,14 @@ _LIST_CREDENTIALS = (
     f"SELECT {_CREDENTIAL_COLUMNS} FROM auth.credentials "
     "WHERE user_id = $1 AND kind = $2 ORDER BY created_at, id"
 )
+_LOCK_CREDENTIAL = f"SELECT {_CREDENTIAL_COLUMNS} FROM auth.credentials WHERE id = $1 FOR UPDATE"
+_RESET_ACCOUNT = f"""
+    SELECT {_USER_COLUMNS} FROM auth.users
+    WHERE status = 'active' AND id = (
+        SELECT user_id FROM auth.one_time_tokens
+        WHERE purpose = 'reset_password' AND token_hash = $1 AND used_at IS NULL AND expires_at > $2
+    )
+"""
 
 
 def _user(row: asyncpg.Record) -> UserRecord:
@@ -139,9 +152,11 @@ class PostgresAuthStore:
         allowed: frozenset[str],
         key: UUID,
         changes: dict[str, Any],
+        *,
+        work: UnitOfWork | None = None,
     ) -> None:
         check_fields(changes, allowed)
-        async with self._database.unscoped_transaction() as connection:
+        async with self._database.unscoped_transaction(work) as connection:
             for name, value in changes.items():
                 await connection.execute(statements[name], key, value)
 
@@ -294,8 +309,10 @@ class PostgresAuthStore:
             rows = await connection.fetch(_LIST_CREDENTIALS, user_id, kind)
         return [_credential(row) for row in rows]
 
-    async def update_credential(self, credential_id: UUID, changes: dict[str, object]) -> None:
-        await self._update(_SET_CREDENTIAL, CREDENTIAL_UPDATABLE, credential_id, changes)
+    async def update_credential(
+        self, credential_id: UUID, changes: dict[str, object], *, work: UnitOfWork | None = None
+    ) -> None:
+        await self._update(_SET_CREDENTIAL, CREDENTIAL_UPDATABLE, credential_id, changes, work=work)
 
     async def delete_credentials(self, user_id: UUID, kind: CredentialKind) -> int:
         async with self._database.unscoped_transaction() as connection:
@@ -304,8 +321,10 @@ class PostgresAuthStore:
             )
         return _count(result)
 
-    async def use_credential_once(self, user_id: UUID, credential_id: UUID, at: datetime) -> bool:
-        async with self._database.unscoped_transaction() as connection:
+    async def use_credential_once(
+        self, user_id: UUID, credential_id: UUID, at: datetime, *, work: UnitOfWork | None = None
+    ) -> bool:
+        async with self._database.unscoped_transaction(work) as connection:
             result = await connection.execute(
                 "UPDATE auth.credentials SET used_at = $3, last_used_at = $3 "
                 "WHERE id = $2 AND user_id = $1 AND used_at IS NULL",
@@ -794,19 +813,250 @@ class PostgresAccountStore:
             connection = work.connection_for(self._database, None)
             # Serialize with session issuance for this account.
             await connection.fetchval("SELECT id FROM auth.users WHERE id = $1 FOR UPDATE", user_id)
-            rows = await connection.fetch(
-                """
-                UPDATE auth.login_sessions SET revoked_at = $2
-                WHERE user_id = $1 AND id IS DISTINCT FROM $3 AND revoked_at IS NULL
-                  AND idle_expires_at > $2 AND absolute_expires_at > $2
-                RETURNING id
-                """,
-                user_id,
-                now,
-                keep,
+            return await self._revoke_live_sessions(work, user_id, now, keep=keep)
+
+    async def _revoke_live_sessions(
+        self, work: DatabaseUnitOfWork, user_id: UUID, now: datetime, *, keep: UUID | None
+    ) -> int:
+        connection = work.connection_for(self._database, None)
+        rows = await connection.fetch(
+            """
+            UPDATE auth.login_sessions SET revoked_at = $2
+            WHERE user_id = $1 AND id IS DISTINCT FROM $3 AND revoked_at IS NULL
+              AND idle_expires_at > $2 AND absolute_expires_at > $2
+            RETURNING id
+            """,
+            user_id,
+            now,
+            keep,
+        )
+        for row in rows:
+            await self._events._append_account_event(
+                work, user_id, "session.revoked", {"session_id": str(row["id"])}
             )
-            for row in rows:
-                await self._events._append_account_event(
-                    work, user_id, "session.revoked", {"session_id": str(row["id"])}
+        return len(rows)
+
+
+class PostgresRecoveryStore:
+    def __init__(self, database: Database, events: PostgresEventLog) -> None:
+        self._database = database
+        self._auth = PostgresAuthStore(database)
+        self._sessions = PostgresAccountStore(database, events)
+        self._events = events
+
+    @staticmethod
+    async def _lock_account(connection: Connection, user_id: UUID) -> UserRecord | None:
+        row = await connection.fetchrow(_LOCK_USER, user_id)
+        return _user(row) if row is not None else None
+
+    @staticmethod
+    async def _step_up(
+        connection: Connection, user_id: UUID, session_id: UUID, now: datetime
+    ) -> RecoveryStatus:
+        row = await connection.fetchrow(
+            """
+            SELECT step_up_at FROM auth.login_sessions
+            WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL AND NOT mfa_pending
+              AND idle_expires_at > $3 AND absolute_expires_at > $3
+            FOR UPDATE
+            """,
+            session_id,
+            user_id,
+            now,
+        )
+        if row is None:
+            return "unauthenticated"
+        return "done" if recent_step_up(row["step_up_at"], now) else "step_up_required"
+
+    @staticmethod
+    async def _lock_link(
+        connection: Connection,
+        user_id: UUID,
+        purpose: Literal["reset_password", "change_email"],
+        token_hash: bytes,
+        now: datetime,
+    ) -> asyncpg.Record | None:
+        return await connection.fetchrow(
+            """
+            SELECT id, email_target FROM auth.one_time_tokens
+            WHERE user_id = $1 AND purpose = $2 AND token_hash = $3 AND used_at IS NULL
+              AND expires_at > $4 FOR UPDATE
+            """,
+            user_id,
+            purpose,
+            token_hash,
+            now,
+        )
+
+    async def issue_reset(self, user: UserRecord, link: RecoveryLink) -> bool:
+        async with self._database.unscoped_unit_of_work() as work:
+            connection = work.connection_for(self._database, None)
+            account = await self._lock_account(connection, user.id)
+            if not same_account_credentials(account, user):
+                return False
+            await self._auth.create_one_time(
+                link.id,
+                user.id,
+                "reset_password",
+                link.token_hash,
+                link.issued_at,
+                link.expires_at,
+                work=work,
+            )
+            return True
+
+    async def reset_account(self, token_hash: bytes, now: datetime) -> UserRecord | None:
+        async with self._database.unscoped_transaction() as connection:
+            row = await connection.fetchrow(_RESET_ACCOUNT, token_hash, now)
+        return _user(row) if row is not None else None
+
+    async def _consume_factor(
+        self, work: DatabaseUnitOfWork, user_id: UUID, factor: SecondFactorUse | None, now: datetime
+    ) -> bool:
+        if factor is None or factor.verified.user_id != user_id:
+            return False
+        connection = work.connection_for(self._database, None)
+        row = await connection.fetchrow(_LOCK_CREDENTIAL, factor.verified.id)
+        if row is None:
+            return False
+        updates = factor.updates(_credential(row), now)
+        if updates is None:
+            return False
+        if factor.verified.kind == "recovery_code":
+            return await self._auth.use_credential_once(user_id, factor.verified.id, now, work=work)
+        await self._auth.update_credential(factor.verified.id, updates, work=work)
+        return True
+
+    async def reset_password(
+        self,
+        user: UserRecord,
+        token_hash: bytes,
+        password_hash: str,
+        now: datetime,
+        *,
+        factor: SecondFactorUse | None,
+    ) -> RecoveryStatus:
+        async with self._database.unscoped_unit_of_work() as work:
+            connection = work.connection_for(self._database, None)
+            account = await self._lock_account(connection, user.id)
+            if account is None or not same_account_credentials(account, user):
+                return "not_found"
+            if (
+                await self._lock_link(connection, user.id, "reset_password", token_hash, now)
+                is None
+            ):
+                return "not_found"
+            if account.mfa_enabled and not await self._consume_factor(work, user.id, factor, now):
+                return "mfa_required"
+            await self._save_password(work, user.id, password_hash, now, keep=None)
+            await self._events._append_account_event(work, user.id, "password.reset")
+            return "done"
+
+    async def change_password(
+        self, user: UserRecord, session_id: UUID, password_hash: str, now: datetime
+    ) -> RecoveryStatus:
+        async with self._database.unscoped_unit_of_work() as work:
+            connection = work.connection_for(self._database, None)
+            account = await self._lock_account(connection, user.id)
+            if not same_account_credentials(account, user):
+                return "unauthenticated"
+            step = await self._step_up(connection, user.id, session_id, now)
+            if step != "done":
+                return step
+            await self._save_password(work, user.id, password_hash, now, keep=session_id)
+            await self._events._append_account_event(work, user.id, "password.changed")
+            return "done"
+
+    async def _save_password(
+        self,
+        work: DatabaseUnitOfWork,
+        user_id: UUID,
+        password_hash: str,
+        now: datetime,
+        *,
+        keep: UUID | None,
+    ) -> None:
+        connection = work.connection_for(self._database, None)
+        await connection.execute(
+            "UPDATE auth.users SET password_hash = $2, failed_logins = 0, locked_until = NULL, "
+            "updated_at = $3 WHERE id = $1",
+            user_id,
+            password_hash,
+            now,
+        )
+        await self._invalidate_links(connection, user_id, now)
+        await self._sessions._revoke_live_sessions(work, user_id, now, keep=keep)
+
+    @staticmethod
+    async def _invalidate_links(connection: Connection, user_id: UUID, now: datetime) -> None:
+        await connection.execute(
+            "UPDATE auth.one_time_tokens SET used_at = $2 WHERE user_id = $1 "
+            "AND purpose IN ('reset_password', 'change_email') AND used_at IS NULL",
+            user_id,
+            now,
+        )
+
+    async def begin_email_change(
+        self, user_id: UUID, session_id: UUID, email: str, link: RecoveryLink
+    ) -> RecoveryStatus:
+        async with self._database.unscoped_transaction() as connection:
+            account = await self._lock_account(connection, user_id)
+            if account is None or account.status != "active":
+                return "unauthenticated"
+            step = await self._step_up(connection, user_id, session_id, link.issued_at)
+            if step != "done":
+                return step
+            if await connection.fetchval(
+                "SELECT EXISTS (SELECT FROM auth.users WHERE email = $1::text::public.citext)",
+                email,
+            ):
+                raise DuplicateUser("email")
+            await connection.execute(
+                "UPDATE auth.one_time_tokens SET used_at = $2 "
+                "WHERE user_id = $1 AND purpose = 'change_email' AND used_at IS NULL",
+                user_id,
+                link.issued_at,
+            )
+            await connection.execute(
+                "INSERT INTO auth.one_time_tokens "
+                "(id, user_id, purpose, token_hash, created_at, expires_at, email_target) "
+                "VALUES ($1, $2, 'change_email', $3, $4, $5, $6)",
+                link.id,
+                user_id,
+                link.token_hash,
+                link.issued_at,
+                link.expires_at,
+                email,
+            )
+            return "done"
+
+    async def confirm_email_change(self, token_hash: bytes, now: datetime) -> bool:
+        async with self._database.unscoped_unit_of_work() as work:
+            connection = work.connection_for(self._database, None)
+            user_id = await connection.fetchval(
+                "SELECT user_id FROM auth.one_time_tokens WHERE purpose = 'change_email' "
+                "AND token_hash = $1 AND used_at IS NULL AND expires_at > $2",
+                token_hash,
+                now,
+            )
+            if user_id is None:
+                return False
+            account = await self._lock_account(connection, user_id)
+            if account is None or account.status != "active":
+                return False
+            link = await self._lock_link(connection, user_id, "change_email", token_hash, now)
+            if link is None:
+                return False
+            try:
+                await connection.execute(
+                    "UPDATE auth.users SET email = $2, email_verified_at = $3, updated_at = $3 "
+                    "WHERE id = $1",
+                    user_id,
+                    link["email_target"],
+                    now,
                 )
-            return len(rows)
+            except asyncpg.UniqueViolationError:
+                raise DuplicateUser("email") from None
+            await self._invalidate_links(connection, user_id, now)
+            await self._events._append_account_event(work, user_id, "email.changed")
+            return True

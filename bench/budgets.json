@@ -10,7 +10,9 @@
     "auth.password.verify": 400,
     "auth.login": 400,
     "auth.session.authenticate": 2,
-    "auth.account.profile": 50
+    "auth.account.profile": 50,
+    "auth.password.reset": 400,
+    "auth.password.change": 800
   },
   "max_regression_percent": 10
 }

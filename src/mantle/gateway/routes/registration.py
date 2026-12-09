@@ -19,7 +19,11 @@ from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.secrets import MantleSecrets
 from mantle.substrate.admin import PostgresInstanceAdmin
-from mantle.substrate.auth import PostgresAuthStore, PostgresRegistrationStore
+from mantle.substrate.auth import (
+    PostgresAuthStore,
+    PostgresRecoveryStore,
+    PostgresRegistrationStore,
+)
 from mantle.substrate.auth_protocol import UserStatus
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.protocol import UnitOfWork
@@ -74,8 +78,10 @@ async def registration_service(request: Request) -> RegistrationService:
     public_url: str | None = state.registration_public_url
     secrets: MantleSecrets = state.secrets
     slider = SliderService(PostgresAuthStore(database), clock, ids, secrets.token_hmac_key)
+    events = PostgresEventLog(database, clock)
+    recovery = PostgresRecoveryStore(database, events)
     return RegistrationService(
-        PostgresRegistrationStore(database, PostgresEventLog(database, clock)),
+        PostgresRegistrationStore(database, events),
         PostgresInstanceAdmin(database),
         passwords,
         slider,
@@ -83,6 +89,7 @@ async def registration_service(request: Request) -> RegistrationService:
         ids,
         mailer=mailer,
         public_url=public_url,
+        confirm_email_change=recovery.confirm_email_change,
     )
 
 
@@ -146,6 +153,7 @@ async def register(
     responses={
         400: {"model": ErrorEnvelope, "description": "Unreadable request body"},
         404: {"model": ErrorEnvelope, "description": "Verification token unavailable"},
+        409: {"model": ErrorEnvelope, "description": "Email address is already registered"},
         422: _INVALID_INPUT,
         503: _STORAGE_UNAVAILABLE,
     },

@@ -3,7 +3,9 @@
 import logging
 import re
 import secrets
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from hashlib import sha256
 from uuid import UUID
 
@@ -23,6 +25,7 @@ from mantle.substrate.protocol import UnitOfWork
 
 from .mail import MailDeliveryError, Mailer, MailMessage
 from .passwords import InvalidPassword, PasswordHasher
+from .recovery import email_unavailable
 from .slider import EmailProof, SliderService, VisualProof, normalize_email_address
 
 _LOGGER = logging.getLogger(__name__)
@@ -74,6 +77,7 @@ class RegistrationService:
         *,
         mailer: Mailer | None = None,
         public_url: str | None = None,
+        confirm_email_change: Callable[[bytes, datetime], Awaitable[bool]] | None = None,
     ) -> None:
         self._store = store
         self._admin = admin
@@ -83,6 +87,7 @@ class RegistrationService:
         self._ids = ids
         self._mailer = mailer
         self._public_url = public_url
+        self._confirm_email_change = confirm_email_change
 
     @property
     def _mail_enabled(self) -> bool:
@@ -180,9 +185,16 @@ class RegistrationService:
 
     async def verify_email(self, token: SecretStr) -> None:
         raw = token.get_secret_value()
-        if _VERIFICATION_TOKEN.fullmatch(
-            raw
-        ) is None or not await self._store.verify_registration_email(
-            sha256(raw.encode("ascii")).digest(), self._clock.now()
-        ):
+        if _VERIFICATION_TOKEN.fullmatch(raw) is None:
             raise _not_found()
+        token_hash = sha256(raw.encode("ascii")).digest()
+        now = self._clock.now()
+        if await self._store.verify_registration_email(token_hash, now):
+            return
+        if self._confirm_email_change is not None:
+            try:
+                if await self._confirm_email_change(token_hash, now):
+                    return
+            except DuplicateUser:
+                raise email_unavailable() from None
+        raise _not_found()

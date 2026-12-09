@@ -23,6 +23,8 @@ M1 全部交付：注册（三种模式、首位管理员、邀请码、邮件�
 
 **个人资料（A-09）**：`auth.users` 增加可空的 `locale`、`time_zone`。已有或新注册账户未设置时返回 `null`。仅修改 PATCH 中出现的字段，显式 `null` 清除设置。语言使用 BCP 47 形式的标签，时区由 PostgreSQL 时区目录校验。
 
+**邮箱变更（A-10）**：`auth.one_time_tokens` 增加 `change_email` 用途及可空的 `email_target`。只有该用途保存一个待验证的新地址。既有注册验证与口令重置记录继续有效。
+
 **A-14 `public.access_tokens`**（租户表，属主为用户。迁移编号按合并顺序分配）
 
 | 列 | 类型 | 说明 |
@@ -42,7 +44,7 @@ M1 全部交付：注册（三种模式、首位管理员、邀请码、邮件�
 
 令牌查找发生在认证之前，没有租户上下文：新增 `admin` 风格的 `SECURITY DEFINER` 函数 `public.mantle_resolve_token(p_prefix text)`，返回 `id, owner_id, secret_hash, key_id, expires_at, revoked_at, kind`，只授权给 `mantle_app`；授予列表在认证成功后用租户事务读取。
 
-**0009 设备**（租户表）：`devices`、`device_enrollment_tokens`、`capability_ads`，列见 [数据库模式 0003 节](../../mantle/design/database-schema.md#0003-devices)，补充：`devices.public_key bytea`、`cert_serial text UNIQUE`、`last_inventory_at`、`inventory_hash bytea`；`device_enrollment_tokens` 加 `owner_kind`；所有指向 `devices` 的外键为 `(device_id, owner_id)` 复合键。登记时按令牌查找同样经 `SECURITY DEFINER` 函数 `public.mantle_claim_enrollment(p_token_hash bytea, p_now timestamptz)`（原子消费，返回令牌属主和建议的名称与标签）。
+**B-03 设备**（租户表）：`devices`、`device_enrollment_tokens`、`capability_ads`，列见 [数据库模式 0003 节](../../mantle/design/database-schema.md#0003-devices)，补充：`devices.public_key bytea`、`cert_serial text UNIQUE`、`last_inventory_at`、`inventory_hash bytea`；`device_enrollment_tokens` 加 `owner_kind`；所有指向 `devices` 的外键为 `(device_id, owner_id)` 复合键。登记时按令牌查找同样经 `SECURITY DEFINER` 函数 `public.mantle_claim_enrollment(p_token_hash bytea, p_now timestamptz)`（原子消费，返回令牌属主和建议的名称与标签）。
 
 **0010 设备共享**：`device_invitations`、`device_grants`，列见数据库模式。设备、能力广告、运行增加“持有有效授权者可读”的 SELECT 策略（技术设计中的 `guest` 策略），授权表本身对授予者与被授予者都可读（两条 SELECT 策略）。领取邀请码经 `SECURITY DEFINER` 函数 `public.mantle_redeem_invitation(p_code_hash bytea, p_grantee uuid, p_now timestamptz)`。
 
@@ -79,18 +81,18 @@ M1 全部交付：注册（三种模式、首位管理员、邀请码、邮件�
 | `POST /v1/auth/slider` | — | 201 `SliderChallenge` | `rate_limited` |
 | `POST /v1/auth/slider/{id}/email-fallback` | `email`、已有的浏览器绑定 Cookie | 202 `{id, proof, expires_at}`（`id` 是新的邮件挑战） | `slider_failed`、`validation_failed`、`rate_limited`、`service_unavailable` |
 | `POST /v1/auth/register`（幂等） | `username`、`email`、`password`、`invite_code?`、`slider: {challenge_id, x, trace}` 或 `{challenge_id, code, proof}` | 201 `{user_id, status}` | `validation_failed`（字段级）、`slider_required`、`slider_failed`、`forbidden`（注册关闭或邀请码无效）、`already_exists`（409，用户名或邮箱已用，`details.field`） |
-| `POST /v1/auth/verify-email` | `token` | 204 | `not_found`（无效或过期，统一） |
+| `POST /v1/auth/verify-email` | `token` | 204，确认注册或新邮箱 | `not_found`（无效或过期，统一）、`already_exists`（新邮箱被占用） |
 | `POST /v1/auth/login` | `login`、`password`、`slider?` | 200 `{mfa_required, csrf_token}` + Cookie | `unauthenticated`（统一）、`forbidden`（正确口令且账户未激活）、`slider_required`、`slider_failed`、`locked`、`rate_limited` |
 | `POST /v1/auth/mfa` | `code` 或 `recovery_code` | 200 `{csrf_token}` + 新 Cookie | `unauthenticated`、`rate_limited` |
 | `POST /v1/auth/passkey/options`、`/v1/auth/passkey/login` | WebAuthn | 同登录 | `unauthenticated` |
 | `POST /v1/auth/step-up` | `password` 或 `code` | 204 | `unauthenticated`、`rate_limited` |
 | `POST /v1/auth/logout` | — | 204，撤销当前会话并清除 Cookie。没有有效会话时也清除 Cookie | `forbidden`（有效会话缺少或提供了无效 CSRF） |
 | `GET /v1/auth/session` | — | 200 `{user_id, mfa_pending, csrf_token}`（页面刷新后取回 CSRF 令牌；每次调用轮换并使旧 CSRF 令牌失效） | `unauthenticated` |
-| `POST /v1/auth/password-reset` | `email` | 202（无论是否存在） | `rate_limited` |
-| `POST /v1/auth/password-reset/confirm` | `token`、`password`、`code?` | 204 | `not_found`、`validation_failed`、`mfa_required` |
+| `POST /v1/auth/password-reset` | `email`、`slider` | 202（无论是否存在） | `rate_limited`、`slider_required`、`slider_failed` |
+| `POST /v1/auth/password-reset/confirm` | `token`、`password`、`code?`（TOTP 或恢复码） | 204 | `not_found`、`validation_failed`、`mfa_required`、`rate_limited` |
 | `GET /v1/me`、`PATCH /v1/me` | PATCH `{locale?, time_zone?}` | `{user_id, username, email, email_verified_at, is_admin, mfa_enabled, locale, time_zone}` | `unauthenticated`、`forbidden`、`validation_failed` |
-| `POST /v1/me/password` ↑ | `current`、`new` | 204 | `unauthenticated`、`validation_failed` |
-| `POST /v1/me/email` ↑ | `email` | 202（发验证） | `already_exists` |
+| `POST /v1/me/password` ↑ | `current`、`new` | 204 | `unauthenticated`、`step_up_required`、`validation_failed` |
+| `POST /v1/me/email` ↑ | `email` | 202（发验证） | `step_up_required`、`already_exists`、`service_unavailable` |
 | `GET /v1/me/sessions` | — | 当前账户的有效会话，按最近活动排序，当前标记 `current` | `unauthenticated` |
 | `DELETE /v1/me/sessions/{id}` | — | 204 | `not_found` |
 | `DELETE /v1/me/sessions` | 查询参数 `keep_current`，默认 `false` | 204 | `unauthenticated`、`forbidden` |
@@ -209,6 +211,13 @@ Cookie：`__Host-mantle_session`（`HttpOnly; Secure; SameSite=Lax; Path=/`）�
 - 撤销：`revoking` 状态在 `grace_seconds`（默认 600）内只允许收尾，之后 `revoked`。
 - 领取错误码限速：每账户每小时 10 次失败。
 
+### 4.11 口令恢复及邮箱变更
+
+- 重置申请先限制可信来源（IPv4 /32 或 IPv6 /64，每 15 分钟 15 次），再核验滑块。通过后同一邮箱每小时最多接受 3 次申请。公开响应对已存在、未知和停用的账户一致。SMTP 可用时后台向活动账号发送链接。未配置 SMTP 时，由 A-15 的管理员接口签发同格式链接。
+- 重置链接和邮箱变更链接有效 30 分钟，含 32 字节随机令牌。数据库只存令牌的 SHA-256。使用配置的公开 Web 地址和 URL 片段传递令牌。重置确认每来源每 15 分钟最多 30 次，每个可用令牌每 15 分钟最多 5 次。
+- 重置口令需通过新的口令策略。已经开启 MFA 的账号还需有效的 TOTP 或单次恢复码。重置、二次验证材料消费、撤销会话及失效其他恢复链接在同一事务提交。口令重置清除账户锁定。改口令需要当前口令和有效的二次确认，保留当前会话并撤销其余会话。
+- 邮箱变更需要有效的二次确认和 SMTP。每次申请替换此前待确认的新地址，登录邮箱在新地址通过验证后才更新。确认时再次校验邮箱唯一性并使此前的重置链接失效。邮箱验证无需同浏览器。口令和邮箱变更都在同一事务写入审计，审计不保存地址、口令、令牌或验证码。
+
 ## 5. 权限与安全
 
 - 管理员不能读取任何用户内容；管理路由测试遍历全部非管理路由断言管理员访问他人数据得到 404。
@@ -220,6 +229,7 @@ Cookie：`__Host-mantle_session`（`HttpOnly; Secure; SameSite=Lax; Path=/`）�
 
 - `GET /v1/me` p95 < 50 ms；会话认证在 2 ms 内完成（不含数据库往返）。
 - 登录 p95 < 400 ms（含 Argon2），并发 50 时排队可见于指标 `mantle_auth_hash_queue`。
+- 默认口令参数下，重置确认 p95 < 400 ms，验证旧口令并保存新口令的改密请求 p95 < 800 ms。
 
 ## 7. 测试与验收
 
