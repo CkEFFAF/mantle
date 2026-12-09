@@ -326,6 +326,9 @@ class InMemoryAuthStore:
             if challenge.expires_at < now:
                 del self.challenges[challenge_id]
                 self.challenge_verdicts.pop(challenge_id, None)
+        self.passkey_challenges = {
+            key: row for key, row in self.passkey_challenges.items() if row.expires_at > now
+        }
         for key in [key for key in self.buckets if key[1] < now - timedelta(days=1)]:
             del self.buckets[key]
 

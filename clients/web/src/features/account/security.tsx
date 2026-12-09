@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { v7 as uuidv7 } from 'uuid'
 import { api, setCsrf } from '../../api/client'
 import { errorCode } from '../../api/errors'
 import { requireOk, responseData } from '../../api/result'
@@ -268,6 +269,7 @@ function PersonalTokens() {
   const confirm = useStepUp()
   const { action, busy, error, setError } = useAction()
   const [secret, setSecret] = useState<string | null>(null)
+  const pendingToken = useRef<{ form: string; expiresAt: string; key: string } | null>(null)
   return (
     <Section title={t('security.tokens')}>
       <QueryStatus {...tokens} />
@@ -283,12 +285,24 @@ function PersonalTokens() {
           return
         }
         const name = String(data.get('name')).trim()
-        const expires_at = new Date(Date.now() + Number(data.get('days')) * 86_400_000).toISOString()
+        const days = Number(data.get('days'))
+        const form = JSON.stringify([name, days, ops])
         void action(async () => {
-          const result = await confirm(async (headers) => responseData(await api.POST('/v1/tokens', {
-            headers,
-            body: { name, expires_at, grants: [{ scope_pattern: 'user:' + profile.user_id, ops, confirm: 'never' }] },
-          })), true)
+          const existing = pendingToken.current
+          const intent = existing?.form === form ? existing : {
+            form, key: uuidv7(), expiresAt: new Date(Date.now() + days * 86_400_000).toISOString(),
+          }
+          pendingToken.current = intent
+          const result = await confirm(async (headers) => {
+            const reply = await api.POST('/v1/tokens', {
+              headers,
+              body: { name, expires_at: intent.expiresAt, grants: [{ scope_pattern: 'user:' + profile.user_id, ops, confirm: 'never' }] },
+            })
+            if (reply.response.status < 500 && errorCode(reply.error) !== 'idempotency_in_progress') {
+              pendingToken.current = null
+            }
+            return responseData(reply)
+          }, true, intent.key)
           setSecret(result.token)
           if (result.token === null) setError(t('security.secretUnavailable'))
           element.reset()

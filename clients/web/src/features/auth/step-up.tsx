@@ -12,7 +12,7 @@ import styles from '../../ui/workspace.module.css'
 import { browserSession } from './session'
 
 type WriteHeaders = { 'Idempotency-Key': string }
-type Confirm = <T>(write: (headers: WriteHeaders) => Promise<T>, always?: boolean) => Promise<T>
+type Confirm = <T>(write: (headers: WriteHeaders) => Promise<T>, always?: boolean, idempotencyKey?: string) => Promise<T>
 type Request = { resolve: () => void; reject: (reason: Error) => void }
 const stepUp = createContext<Confirm | null>(null)
 
@@ -49,8 +49,8 @@ export function StepUpProvider({ children }: { children: ReactNode }) {
     })
   }
 
-  const confirm: Confirm = async (write, always = false) => {
-    const headers = { 'Idempotency-Key': uuidv7() }
+  const confirm: Confirm = async (write, always = false, idempotencyKey = uuidv7()) => {
+    const headers = { 'Idempotency-Key': idempotencyKey }
     if (always) {
       await requestConfirmation()
       return write(headers)

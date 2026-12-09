@@ -135,6 +135,27 @@ test('registered accounts enroll, share, approve and revoke a device through the
     await shared.getByRole('button', { name: 'Revoke', exact: true }).click()
     await expect(page.getByText('Access revoked', { exact: true })).toBeVisible()
     await expect(guest.getByRole('link', { name: 'Journey workstation' })).toHaveCount(0, { timeout: 12_000 })
+
+    await page.getByRole('link', { name: 'Account security', exact: true }).click()
+    await page.getByLabel('Token name').fill('Journey retry token')
+    let lostResponse = false
+    await page.route('**/v1/tokens', async (route) => {
+      if (route.request().method() !== 'POST' || lostResponse) {
+        await route.continue()
+        return
+      }
+      lostResponse = true
+      const first = await route.fetch()
+      expect(first.status()).toBe(201)
+      await route.abort('failed')
+    })
+    await page.getByRole('button', { name: 'Create access token' }).click()
+    await confirmPassword(page)
+    await expect(page.getByText('The request could not be completed.')).toBeVisible()
+    await page.getByRole('button', { name: 'Create access token' }).click()
+    await confirmPassword(page)
+    await expect(page.getByText('The token has already been created.', { exact: false })).toBeVisible()
+    await expect(page.getByText('Journey retry token', { exact: true })).toHaveCount(1)
   } finally {
     await guestContext.close()
   }
