@@ -228,7 +228,10 @@ async def create_task(
 
     response = await idem.execute(tenant, body.model_dump(mode="json"), create)
     if response.status_code == 201:
-        await found.service.fill(tenant, body.bot_id)
+        if getattr(request.app.state, "run_bots", True):
+            request.app.state.supervision_run_wake.set()
+        else:
+            await found.service.fill(tenant, body.bot_id)
     return response
 
 

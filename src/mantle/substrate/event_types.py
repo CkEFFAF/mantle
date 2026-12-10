@@ -170,6 +170,11 @@ class _MessagePayload(_UserPayload):
     status: Literal["streaming", "complete", "failed", "redacted"]
 
 
+class _MessageDeltaPayload(_MessagePayload):
+    start: int = Field(ge=0)
+    end: int = Field(ge=1)
+
+
 class _LimitPayload(_UserPayload):
     limit_id: UUID
 
@@ -246,10 +251,12 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "task.created": _TaskPayload,
         "task.updated": _TaskPayload,
         "run.started": _RunPayload,
+        "run.progress": _RunPayload,
         "run.ended": _RunPayload,
         "conversation.created": _ConversationPayload,
         "conversation.updated": _ConversationPayload,
         "message.created": _MessagePayload,
+        "message.delta": _MessageDeltaPayload,
         "message.updated": _MessagePayload,
         "message.completed": _MessagePayload,
     }

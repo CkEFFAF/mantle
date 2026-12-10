@@ -107,6 +107,67 @@ async def test_last_attempt_lease_expiry_is_visible_as_a_dead_letter(queue: JobQ
 
 
 @pytest.mark.integration
+async def test_route_jobs_are_reserved_and_claimed_in_conversation_order(
+    postgres: JobQueue, migrated_database: DatabaseUrls
+) -> None:
+    first = await postgres.enqueue(
+        JobDraft(
+            "interactive",
+            "conversation.route",
+            NOW,
+            "first",
+            ALICE,
+            payload={"conversation_id": "chat-1"},
+        ),
+        NOW,
+    )
+    later = await postgres.enqueue(
+        JobDraft(
+            "interactive",
+            "conversation.route",
+            NOW,
+            "later",
+            ALICE,
+            payload={"conversation_id": "chat-1"},
+            priority=10,
+        ),
+        NOW,
+    )
+    separate = await postgres.enqueue(
+        JobDraft(
+            "interactive",
+            "conversation.route",
+            NOW,
+            "separate",
+            ALICE,
+            payload={"conversation_id": "chat-2"},
+        ),
+        NOW,
+    )
+    generic = await postgres.enqueue(JobDraft("interactive", "fixture", NOW, "general"), NOW)
+    assert [job.id for job in await postgres.claim("interactive", 10, 30, NOW)] == [generic]
+
+    database = await Database.open(migrated_database.app, min_size=1, max_size=2)
+    try:
+        routes = PostgresJobQueue(database, kinds=("conversation.route",))
+        claimed = await routes.claim("interactive", 10, 30, NOW)
+        assert {job.id for job in claimed} == {first, separate}
+        first_job = next(job for job in claimed if job.id == first)
+        retry_at = NOW + timedelta(seconds=1)
+        failed = await routes.fail(first_job, "handler_failed", retry_at, NOW)
+        assert failed
+        blocked = await routes.claim("interactive", 10, 30, NOW)
+        assert blocked == []
+        (retry,) = await routes.claim("interactive", 10, 30, retry_at)
+        assert retry.id == first and retry.attempts == 2
+        completed = await routes.complete(retry, retry_at)
+        assert completed
+        assert [job.id for job in await routes.claim("interactive", 10, 30, retry_at)] == [later]
+    finally:
+        await database.close()
+
+
+@pytest.mark.integration
 def test_event_partition_maintenance_is_idempotent_and_keeps_leaves_private(
     migrated_database: DatabaseUrls,
 ) -> None:

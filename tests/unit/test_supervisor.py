@@ -3,6 +3,9 @@
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from statistics import quantiles
+from time import perf_counter
 from uuid import UUID
 
 from mantle.core.fakes import FakeClock
@@ -215,7 +218,7 @@ async def test_unsure_routing_asks_and_the_choice_decides() -> None:
     assert block["type"] == "choice" and block["options"][-1]["id"] == NEW  # type: ignore[index]
 
     trip = next(t for t in tasks if t.title == "Book the trip")
-    option = f"t{trip.id.hex[:24]}"
+    option = next(item["id"] for item in block["options"] if item["label"] == "Book the trip")  # type: ignore[union-attr, index]
     chosen = await world.supervisor.choose(ALICE, choice, option)
     assert chosen is not None and (chosen.decision, chosen.task_id) == ("steer", trip.id)
     (run,) = await world.tasks.runs(ALICE, trip.id)
@@ -223,10 +226,12 @@ async def test_unsure_routing_asks_and_the_choice_decides() -> None:
     assert steering.message_id == message.id
     again = await world.conversations.get_message(ALICE, choice.id)
     assert again is not None
-    assert await world.supervisor.choose(ALICE, again, NEW) is None  # Answered once only.
+    chosen_again = await world.supervisor.choose(ALICE, again, NEW)
+    assert chosen_again is None  # Answered once only.
 
     failed = await world.say("And the flights?")  # The classifier fails: ask again.
-    assert (await world.supervisor.handle(ALICE, world.conversation, failed)).decision == "ask"
+    fallback = await world.supervisor.handle(ALICE, world.conversation, failed)
+    assert fallback.decision == "ask"
     confident = await world.say("Something else entirely")
     decided = await world.supervisor.handle(ALICE, world.conversation, confident)
     assert decided.decision == "new_task"
@@ -260,4 +265,68 @@ async def test_named_tasks_skip_the_classifier_and_bots_can_be_absent() -> None:
         MessageDraft(world.id(), empty.id, "user", ALICE.user_id, "user", content, text),
         world.clock.now(),
     )
-    assert (await world.supervisor.handle(ALICE, empty, alone)).decision == "chat_only"
+    chat_only = await world.supervisor.handle(ALICE, empty, alone)
+    assert chat_only.decision == "chat_only"
+
+
+async def test_named_steering_to_a_queued_task_stays_in_its_own_history() -> None:
+    world = await _world([], [], execute=False)
+    tasks = [
+        await world.tasks.create(
+            ALICE,
+            TaskDraft(world.id(), world.bot_id, title, {}, conversation_id=world.conversation.id),
+            world.clock.now(),
+        )
+        for title in ("Patch the report", "Review the itinerary")
+    ]
+    for task, instruction in zip(tasks, ("Use the third chart", "Leave on Sunday"), strict=True):
+        message = await world.say(f"#task:{task.id} {instruction}")
+        result = await world.supervisor.handle(ALICE, world.conversation, message)
+        assert (result.decision, result.task_id) == ("steer", task.id)
+    history = conversation_history(world.conversations)
+    for task, instruction in zip(tasks, ("Use the third chart", "Leave on Sunday"), strict=True):
+        (turn,) = await history(ALICE, task)
+        assert turn.role == "user" and turn.content.endswith(instruction)
+
+
+async def test_labeled_routing_corpus() -> None:
+    tests = Path(__file__).resolve().parents[1]
+    cases = [
+        json.loads(line)
+        for line in (tests / "fixtures/routing/conversation.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    assert len({case["text"] for case in cases}) >= 200
+    classified_ms: list[float] = []
+    explicit_ms: list[float] = []
+    matches = 0
+    for sample in cases:
+        task_id = UUID(int=3850)
+        explicit = sample.get("explicit", False)
+        model = sample["model"]
+        if model is not None and model.get("task_id") == "current":
+            model["task_id"] = str(task_id)
+        script = None if model is None else ModelReply(json.dumps(model), (), "routing-replay")
+        world = await _world([], [script], execute=False)
+        task = await world.tasks.create(
+            ALICE,
+            TaskDraft(
+                task_id, world.bot_id, sample["task"], {}, conversation_id=world.conversation.id
+            ),
+            world.clock.now(),
+        )
+        message = await world.say(sample["text"].replace("{task_id}", str(task.id)))
+        started = perf_counter()
+        decision = await world.supervisor.route(ALICE, world.conversation, message)
+        (explicit_ms if explicit else classified_ms).append((perf_counter() - started) * 1000)
+        matches += int(decision.decision == sample["expected"])
+        if sample.get("uncertain", False):
+            assert decision.decision == "ask", sample["text"]
+        if sample["expected"] == "steer":
+            assert decision.task_id == task.id, sample["text"]
+        assert len(world.classifier.calls) == (0 if explicit else 1)
+    assert matches / len(cases) >= 0.90
+    budgets = json.loads((tests.parent / "bench/budgets.json").read_text(encoding="utf-8"))
+    assert quantiles(explicit_ms, n=100)[94] < budgets["supervision_p95_ms"]["explicit_route"]
+    assert quantiles(classified_ms, n=100)[94] < budgets["supervision_p95_ms"]["classified_route"]

@@ -83,10 +83,12 @@ def test_m26_event_types_have_closed_json_schemas() -> None:
         "task.created",
         "task.updated",
         "run.started",
+        "run.progress",
         "run.ended",
         "conversation.created",
         "conversation.updated",
         "message.created",
+        "message.delta",
         "message.updated",
         "message.completed",
     }

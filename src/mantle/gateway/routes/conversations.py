@@ -28,11 +28,16 @@ from mantle.substrate.conversations_protocol import (
     MessageStatus,
     validate_content,
 )
+from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.jobs import PostgresJobQueue
+from mantle.substrate.jobs_protocol import JobDraft
 from mantle.substrate.protocol import UnitOfWork
+from mantle.substrate.tasks_protocol import TaskConflict
 
 from ..authentication import BrowserPrincipal, CurrentPrincipal, authorize_scope, identity_database
 from ..idempotency import IdempotentRequest, WriteResponse
+from ..supervision import ROUTE_MESSAGE, supervisor
 
 router = APIRouter(tags=["conversations"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -116,6 +121,12 @@ class EditMessage(BaseModel):
     content: Blocks
 
 
+class ChooseMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    option_id: Annotated[str, Field(pattern=r"^[a-z0-9_-]{1,32}$")]
+
+
 def conversation_reply(conversation: Conversation) -> ConversationReply:
     return ConversationReply(
         id=conversation.id,
@@ -161,8 +172,10 @@ def _invalid(message: str) -> NoReturn:
 
 
 class Found:
-    def __init__(self, store: PostgresConversationStore, clock: Clock, ids: IdSource) -> None:
-        self.store = store
+    def __init__(self, database: Database, clock: Clock, ids: IdSource) -> None:
+        self.database = database
+        self.store = PostgresConversationStore(database, PostgresEventLog(database, clock))
+        self.jobs = PostgresJobQueue(database)
         self.clock = clock
         self.ids = ids
 
@@ -171,7 +184,7 @@ async def found(request: Request) -> Found:
     database = await identity_database(request)
     clock: Clock = request.app.state.conversation_clock
     ids: IdSource = request.app.state.conversation_ids
-    return Found(PostgresConversationStore(database, PostgresEventLog(database, clock)), clock, ids)
+    return Found(database, clock, ids)
 
 
 Stores = Annotated[Found, Depends(found)]
@@ -331,22 +344,34 @@ async def post_message(
             reply_to=body.reply_to,
             via="pat" if principal.kind is PrincipalKind.PAT else "session",
         )
-        try:
-            message = await stores.store.post(tenant, draft, stores.clock.now(), work=work)
-        except ConversationArchived:
-            _invalid("The conversation is archived")
-        except ConversationNotFound:
-            _not_found()
+        now = stores.clock.now()
+        async with stores.database.unit_of_work(tenant, work) as unit:
+            try:
+                message = await stores.store.post(tenant, draft, now, work=unit)
+            except ConversationArchived:
+                _invalid("The conversation is archived")
+            except ConversationNotFound:
+                _not_found()
+            await stores.jobs.enqueue(
+                JobDraft(
+                    "interactive",
+                    ROUTE_MESSAGE,
+                    now,
+                    f"{ROUTE_MESSAGE}:{message.id}",
+                    owner_id=tenant.user_id,
+                    payload={
+                        "conversation_id": str(conversation_id),
+                        "message_id": str(message.id),
+                    },
+                ),
+                now,
+                work=unit,
+            )
         return WriteResponse(201, message_reply(message).model_dump(mode="json"))
 
     response = await idem.execute(tenant, body.model_dump(mode="json"), post)
-    hook = getattr(request.app.state, "on_user_message", None)
-    if (
-        hook is not None
-        and response.status_code == 201
-        and response.headers.get("Idempotent-Replayed") != "true"
-    ):
-        await hook(request, tenant, conversation_id, response)
+    if response.status_code == 201:
+        request.app.state.supervision_wake.set()
     return response
 
 
@@ -366,6 +391,41 @@ async def edit_message(
     except MessageNotFound:
         _not_found()
     return message_reply(message)
+
+
+@router.post(
+    "/v1/messages/{message_id}/choose", status_code=202, openapi_extra=_READ, responses=_ERRORS
+)
+async def choose_message(
+    message_id: UUID,
+    body: ChooseMessage,
+    request: Request,
+    principal: BrowserPrincipal,
+    stores: Stores,
+) -> Response:
+    tenant = principal.tenant()
+    choice = await stores.store.get_message(tenant, message_id)
+    if choice is None:
+        _not_found()
+    found = await supervisor(request)
+    async with stores.database.unit_of_work(tenant, None) as work:
+        try:
+            decision = await found.choose(tenant, choice, body.option_id, work=work)
+        except TaskConflict:
+            raise MantleError(
+                ErrorCode.STATE_CONFLICT, "The choice is unavailable", status_code=409
+            ) from None
+        if decision is None:
+            current = await stores.store.get_message(tenant, message_id, work=work)
+            if current is None or not any(
+                block.get("type") == "choice" and block.get("answered") == body.option_id
+                for block in current.content
+            ):
+                raise MantleError(
+                    ErrorCode.STATE_CONFLICT, "The choice is unavailable", status_code=409
+                )
+    request.app.state.supervision_run_wake.set()
+    return Response(status_code=202)
 
 
 @router.delete("/v1/messages/{message_id}", status_code=204, openapi_extra=_READ, responses=_ERRORS)

@@ -294,6 +294,7 @@ M3 开工前完成 R5。作业领取应按队列和计划时间筛出有限候�
 | 0027 | `admin.role_templates`、`bots` | M2-13 |
 | 0028 | `tasks`、`runs`、`steering_messages` | M2-14 |
 | 0029 | `conversations`、`threads`、`messages`、`summaries` | M2-16 |
+| 0030 | 消息路由标记、作业领取过滤与运行回收查询 | M2-17 |
 
 ---
 

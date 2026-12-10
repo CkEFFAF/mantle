@@ -61,7 +61,7 @@ flowchart LR
 ```
 
 - `mantle-server` 与 `mantle-worker` 可以各运行多个实例；需要单实例的消费者（触发器引擎、持久分发消费者）用 PostgreSQL 咨询锁选主（键见 §6.4）。
-- 进程间通知全部用 `LISTEN/NOTIFY`：`mantle_events`（新事件）、`mantle_cache`（缓存失效）、`mantle_devices`（设备撤销与授权变更，M1 已有）、`mantle_runs`（运行控制：转向、中断、取消）。
+- 进程间通知用 `LISTEN/NOTIFY`。`mantle_events` 通知新事件及运行结束，`mantle_cache` 通知缓存失效，`mantle_devices` 通知设备撤销和授权变更。
 
 ### 2.2 包结构（最终）
 
@@ -156,7 +156,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0027 | `admin.role_templates`、`bots` | M2-13 |
 | 0028 | `tasks`、`runs`、`steering_messages` | M2-14 |
 | 0029 | `conversations`、`threads`、`messages`、`summaries` | M2-16 |
-| 0030 | `memory_candidates`、`memory_lineage`、`eval_cases`、`eval_runs` | M3-03、M3-05、M3-07 |
+| 0030 | `messages.routed_at`、路由作业领取过滤、运行回收查询 | M2-17 |
 | 0031 | `import_jobs` | M3-09 |
 | 0032 | `blobs`、`library_items`、`file_versions`、`upload_sessions` | M4-03 |
 | 0033 | `documents`、`document_updates` | M4-06 |
@@ -175,7 +175,8 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0046 | `plugin_installs`、`plugin_storage` | M7-01 |
 | 0047 | `admin.backup_destinations`、`admin.backup_runs`、`export_jobs` | M7-05 |
 | 0048 | `user_data_keys` 的口令包装模式与加密列标记 | M7-07 |
-| 待分配 | `notifications`、`notification_settings` | M2-17（应用内）、M4-10、M5-08 |
+| 待分配 | `memory_candidates`、`memory_lineage`、`eval_cases`、`eval_runs` | M3-03、M3-05、M3-07 |
+| 待分配 | `notifications`、`notification_settings` | M4-10、M5-08 |
 
 ### 4.2 表定义
 
@@ -375,9 +376,9 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `GET /v1/conversations` / `POST /v1/conversations` | S, T:conversations.read / S | |
 | `GET/PATCH /v1/conversations/{id}` | S | 标题、机器人、归档 |
 | `GET /v1/conversations/{id}/messages?before=&limit=` | S, T:conversations.read | |
-| `POST /v1/conversations/{id}/messages` | S, T:messages.write, I | `{content, reply_to?, thread_id?, task_id?}` → 201 立即返回消息与路由决定 |
+| `POST /v1/conversations/{id}/messages` | S, T:messages.write, I | `{content, reply_to?, thread_id?, task_id?}` → 201 返回消息，后台路由 |
 | `PATCH /v1/messages/{id}` | S | 编辑自己的用户消息 |
-| `POST /v1/messages/{id}/choose` | S | 回答机器人的选项问题（`{option_id}`） |
+| `POST /v1/messages/{id}/choose` | S | `{option_id}` → 202 保存选择和路由结果，相同选项可重试 |
 | `POST /v1/conversations/{id}/summaries` | S | 手动摘要 |
 | `GET /v1/notifications` / `POST /v1/notifications/read` / `PATCH /v1/notifications/{id}` | S, T:notifications.read | 已读、稍后提醒 |
 | `GET/PUT /v1/notification-settings` | S | |
@@ -435,9 +436,9 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 频道 | 内容 | 里程碑 |
 | --- | --- | --- |
 | `devices` | 设备在线状态、库存变化 | M2（M1 的轮询改为推送） |
-| `conversation:<id>` | `message.created|delta|completed|updated`、`typing`、`presence` | M2 |
+| `conversation:<id>` | `message.created`、`message.delta`、`message.completed`、`message.updated` | M2（`typing` 与 `presence` 随 M4 上线） |
 | `tasks:<bot_id>` | `task.*`、`run.*` | M2 |
-| `notifications` | 新通知、计数 | M2 |
+| `notifications` | 新通知、计数 | M4 |
 | `usage` | `window.updated`、`limit.reached` | M2 |
 | `records:<scope>` | 记录变化 | M2 |
 | `memory.review` | 候选新增与处理 | M3 |
@@ -446,7 +447,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `triggers:<bot_id>` | 触发与结果 | M5 |
 | `transfers` | 进度 | M6 |
 
-已持久化的事件使用 `(xid, id)` 编码的不透明游标。流式消息的增量按消息 ID 和增量序号组装，断线后以持久化消息补齐。
+已持久化的事件使用 `(xid, id)` 编码的不透明游标。流式事件保存消息 ID 和字符区间，网关只向通过会话读取权限检查的订阅者发送 `data.delta`。客户端可用事件游标恢复增量或读取持久化消息补齐。
 
 ### 6.2 事件目录（新增）
 
@@ -526,7 +527,7 @@ sequenceDiagram
   participant A as 运行时
   participant M as 模型网关
   C->>G: POST /conversations/{id}/messages（幂等键）
-  G->>G: 写 messages(complete) + message.created 事件（同一事务）
+  G->>G: 同一事务写消息、事件、路由作业和幂等响应
   G-->>C: 201 消息（< 150 ms）
   G->>R: route(message)（后台任务）
   R-->>G: new_task | steer(run) | answer(question) | ask(candidates) | chat_only
@@ -539,13 +540,13 @@ sequenceDiagram
     A->>A: 工具调用 → 权限判定 → 执行 → 结果
     A-->>C: WS message.completed、run.ended
   else steer
-    G->>S: 写 steering_messages + NOTIFY mantle_runs
+    G->>S: 保存 steering_messages
     S->>A: 下一个安全点注入
   end
 ```
 
-- 运行在接收消息的服务器进程内以 asyncio 任务执行；租约（`runs.lease_expires_at`，30 s 租期、10 s 续期）保证进程崩溃后另一进程接管（`lost` → 重新排队）。M5 之前运行只在服务器端调用模型和底座工具，不触及设备。
-- 监督器在每个进程维护本地运行表；跨进程控制（转向、中断、取消）经 `NOTIFY mantle_runs '<run_id>:<op>'`，持有租约的进程执行。
+- 路由作业由网关进程领取，路由标记与效果原子提交。运行由取得租约的网关进程执行。租约有效期 30 秒，每 10 秒续期。进程失联后，其他进程将过期运行标为 `lost` 并创建下一次尝试。M5 之前仅调用模型和底座工具。
+- 运行在安全点读取转向和中断。暂停与取消通过 `mantle_events` 分发已提交的 `run.ended` 事件来停止活动流。状态和消息写入校验运行 ID 与租约纪元。
 - `chat_only`：没有机器人被提及且会话不是机器人会话时（例如 M4 的群组闲聊），不启动运行。
 
 ### 7.3 工具调用与权限判定
@@ -792,9 +793,9 @@ M3 依赖 M2 的记忆、会话、运行；M4 依赖 M2 的引用与会话、M1 
 | m01 §2.2、§2.3 | 群组迁移 0018，记录 0019，记忆 0020；成员关系函数由 `mantle_maintenance` 持有，成员与群组只能经函数修改（§4.2） |
 | m06 | 分页参数统一 `cursor`（D-6）；新增授权操作见 §5 |
 | m13 §2 | 信任级别沿用三级枚举和 `provenance`（D-3）。`runs.tainted_by` 随 0028 建立，M3-01 复用该列 |
-| m14 §2 | 候选、谱系、评估表为 0030；记忆与嵌入为 0020 |
+| m14 §2 | 候选、谱系、评估表编号待分配，记忆与嵌入为 0020 |
 | m20 §2 | 会话相关表为 0029，使用 0023 的全文索引函数。会话存储位于 `mantle.substrate.conversations` |
-| m22 §2 | 任务与运行为 0028 |
+| m22 §2 | 任务与运行为 0028，路由作业过滤与运行回收为 0030 |
 | m25 §25.3、§25.4、§25.6 | 通知迁移号待分配。动作日志为 0036，模板为 0037，通知渠道为 0041 |
 | m27 §2、§4.1 | 供应商、用量和路由的实际迁移为 0024、0025、0026。当前供应商凭证使用实例 `data_key` 加密，并绑定账户 ID |
 | m28 §2 | 导入任务为 0031；包名 `mantle.importer` |

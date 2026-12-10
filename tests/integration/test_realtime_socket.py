@@ -23,6 +23,8 @@ from mantle.core.fakes import FakeClock
 from mantle.core.secrets import init_secrets
 from mantle.core.settings import PasswordKdfSettings, Settings
 from mantle.gateway.app import create_app
+from mantle.gateway.model_router import RouterCaller
+from mantle.runtime.model import ModelCall, ModelPiece, ModelReply
 from mantle.substrate.events_protocol import EventPosition
 
 ORIGIN = "https://mantle.example.test"
@@ -44,10 +46,14 @@ def users(migrated_database: DatabaseUrls) -> Iterator[None]:
     finally:
         owners = list(USERS)
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+            conn.execute("DELETE FROM admin.jobs WHERE owner_id = ANY(%s::uuid[])", (owners,))
             conn.execute("DELETE FROM public.messages WHERE owner_id = ANY(%s::uuid[])", (owners,))
+            conn.execute("DELETE FROM public.runs WHERE owner_id = ANY(%s::uuid[])", (owners,))
+            conn.execute("DELETE FROM public.tasks WHERE owner_id = ANY(%s::uuid[])", (owners,))
             conn.execute(
                 "DELETE FROM public.conversations WHERE owner_id = ANY(%s::uuid[])", (owners,)
             )
+            conn.execute("DELETE FROM public.bots WHERE owner_id = ANY(%s::uuid[])", (owners,))
             conn.execute("DELETE FROM public.records WHERE owner_id = ANY(%s::uuid[])", (owners,))
             conn.execute(
                 "DELETE FROM public.scopes WHERE owner_id = ANY(%s::uuid[]) "
@@ -239,3 +245,159 @@ async def test_conversation_subscription_is_private_and_replayable(
             await ws.send(json.dumps(subscribe))
             replay = await _next(ws, "message.created")
             assert replay["seq"] == delivered["seq"]
+
+
+@pytest.mark.integration
+async def test_streams_before_completion_and_replays_after_reconnect(
+    migrated_database: DatabaseUrls, server: tuple[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    continue_stream = asyncio.Event()
+    provider_stopped = asyncio.Event()
+
+    async def model(self: RouterCaller, ctx: Any, call: ModelCall) -> AsyncIterator[ModelPiece]:
+        if call.profile == "classify":
+            text = '{"decision":"steer","confidence":0.2}'
+        elif call.messages[-1].content == "Investigate the traces":
+            yield ModelPiece("token", "开始")
+            await continue_stream.wait()
+            yield ModelPiece("token", "完成")
+            text = "开始完成"
+        elif call.messages[-1].content == "Cancel this stream":
+            try:
+                yield ModelPiece("token", "Partial")
+                await asyncio.Event().wait()
+            finally:
+                provider_stopped.set()
+            return
+        else:
+            text = "Handled separately"
+        yield ModelPiece("done", reply=ModelReply(text, (), "scripted"))
+
+    monkeypatch.setattr(RouterCaller, "stream", model)
+    async with AsyncClient(trust_env=False) as http, asyncio.timeout(35):
+        alice, bob = await _login_users(migrated_database, server, http)
+        bot = await alice.post(
+            "/v1/bots",
+            {"template": "general", "name": "Reviewer", "slug": "reviewer"},
+            key=UUID(int=2550),
+        )
+        chat = await alice.post("/v1/conversations", {"bot_ids": [bot["id"]]})
+        channel = f"conversation:{chat['id']}"
+        bot_channel = f"tasks:{bot['id']}"
+        path = f"/v1/conversations/{chat['id']}/messages"
+        subscribe = {"op": "subscribe", "channels": [{"name": channel}, {"name": bot_channel}]}
+        alice_headers = {"Cookie": alice.cookie, CSRF_HEADER: alice.csrf}
+
+        async def messages() -> list[dict[str, Any]]:
+            response = await http.get(alice.base + path, headers=alice_headers)
+            assert response.status_code == 200
+            result: list[dict[str, Any]] = response.json()
+            return result
+
+        async with alice.socket() as ws:
+            await ws.send(json.dumps(subscribe))
+            await _next(ws, "subscribed")
+            await _next(ws, "subscribed")
+            await alice.post(
+                path,
+                {"content": [{"type": "text", "text": "Investigate the traces"}]},
+                key=UUID(int=2551),
+            )
+            progress = await _next(ws, "run.progress")
+            assert progress["ch"] == bot_channel
+            delta = await _next(ws, "message.delta")
+            partial_id = delta["data"]["payload"]["message_id"]
+            assert delta["data"]["delta"] == "开始"
+            assert (delta["data"]["payload"]["start"], delta["data"]["payload"]["end"]) == (0, 2)
+            partial = next(msg for msg in await messages() if msg["id"] == partial_id)
+            assert partial["status"] == "streaming"
+
+            await alice.post(
+                path,
+                {"content": [{"type": "text", "text": "What about that?"}]},
+                key=UUID(int=2552),
+            )
+            while not (
+                options := [
+                    msg for msg in await messages() if msg["content"][0]["type"] == "choice"
+                ]
+            ):
+                await asyncio.sleep(0.02)
+            (choice,) = options
+            choice_url = alice.base + f"/v1/messages/{choice['id']}/choose"
+            selection = {"option_id": "new"}
+            guest = await http.post(choice_url, json=selection)
+            stranger = await http.post(
+                choice_url, json=selection, headers={"Cookie": bob.cookie, CSRF_HEADER: bob.csrf}
+            )
+            no_csrf = await http.post(choice_url, json=selection, headers={"Cookie": alice.cookie})
+            malformed = await http.post(choice_url, json={"option_id": " "}, headers=alice_headers)
+            assert (
+                guest.status_code,
+                stranger.status_code,
+                no_csrf.status_code,
+                malformed.status_code,
+            ) == (401, 404, 403, 422)
+            chosen = await asyncio.gather(
+                *[http.post(choice_url, json=selection, headers=alice_headers) for _ in range(2)]
+            )
+            assert [response.status_code for response in chosen] == [202, 202]
+            earlier_option = choice["content"][0]["options"][0]["id"]
+            conflicting = await http.post(
+                choice_url, json={"option_id": earlier_option}, headers=alice_headers
+            )
+            assert conflicting.status_code == 409
+        continue_stream.set()
+        while True:
+            visible = await messages()
+            partial = next(msg for msg in visible if msg["id"] == partial_id)
+            if partial["status"] == "complete" and any(
+                msg["content"][0].get("text") == "Handled separately" for msg in visible
+            ):
+                break
+            await asyncio.sleep(0.02)
+        assert partial["content"][0]["text"] == "开始完成"
+        answered = next(msg for msg in visible if msg["id"] == choice["id"])
+        assert answered["content"][0]["answered"] == "new"
+
+        async with alice.socket() as ws:
+            await ws.send(
+                json.dumps(
+                    {"op": "subscribe", "channels": [{"name": channel, "cursor": delta["seq"]}]}
+                )
+            )
+            replayed = await _next(ws, "message.delta")
+            assert replayed["data"]["delta"] == "完成"
+            assert replayed["data"]["payload"]["start"] == 2
+            completed = await _next(ws, "message.completed")
+            assert completed["data"]["payload"]["message_id"] == partial_id
+            listed = await http.get(alice.base + "/v1/tasks", headers=alice_headers)
+            assert len(listed.json()) == 2
+            while any(task["status"] != "done" for task in listed.json()):
+                await asyncio.sleep(0.02)
+                listed = await http.get(alice.base + "/v1/tasks", headers=alice_headers)
+            await alice.post(
+                path,
+                {"content": [{"type": "text", "text": "Cancel this stream"}]},
+                key=UUID(int=2553),
+            )
+            allowed_delta = await _next(ws, "message.delta")
+            failed_id = allowed_delta["data"]["payload"]["message_id"]
+            streaming = next(msg for msg in await messages() if msg["id"] == failed_id)
+            task_id = streaming["task_id"]
+            cancelled = await http.post(
+                alice.base + f"/v1/tasks/{task_id}/cancel", headers=alice_headers
+            )
+            assert cancelled.status_code == 200
+            await asyncio.wait_for(provider_stopped.wait(), 5)
+            failed = next(msg for msg in await messages() if msg["id"] == failed_id)
+            assert failed["status"] == "failed"
+
+    # The event log stores offsets. Only the authorized conversation stream may read text.
+    with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+        rows = conn.execute(
+            "SELECT payload FROM public.events WHERE type = 'message.delta' AND owner_id = %s",
+            (next(iter(USERS)),),
+        ).fetchall()
+    assert rows
+    assert all("text" not in payload and "delta" not in payload for (payload,) in rows)

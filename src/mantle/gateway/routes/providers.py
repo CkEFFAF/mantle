@@ -300,11 +300,12 @@ _CHECK_TIMEOUT = httpx2.Timeout(15.0, connect=5.0)
 
 @asynccontextmanager
 async def account_adapter(
-    request: Request, account: ProviderAccount, sealed: SealedSecret
+    app: FastAPI, account: ProviderAccount, sealed: SealedSecret
 ) -> AsyncIterator[ProviderAdapter]:
     """An adapter holding the decrypted credential only while the block runs."""
-    key = _cipher(request).decrypt(account.id, sealed.ciphertext, sealed.kid).decode()
-    shared: httpx2.AsyncClient | None = getattr(request.app.state, "provider_http", None)
+    cipher: CredentialCipher = app.state.credential_cipher
+    key = cipher.decrypt(account.id, sealed.ciphertext, sealed.kid).decode()
+    shared: httpx2.AsyncClient | None = getattr(app.state, "provider_http", None)
     if shared is not None:
         yield adapter_for(account.adapter, account.base_url, key, shared)
         return
@@ -315,7 +316,7 @@ async def account_adapter(
 async def _probe(request: Request, account: ProviderAccount, sealed: SealedSecret) -> CheckReply:
     """List the account's models; the answer decides the account status."""
     try:
-        async with account_adapter(request, account, sealed) as adapter:
+        async with account_adapter(request.app, account, sealed) as adapter:
             names = await adapter.list_models()
     except ProviderAuthError:
         return CheckReply(status="invalid", models=[])

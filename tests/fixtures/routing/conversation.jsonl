@@ -1,0 +1,208 @@
+{"task":"Quarterly budget","text":"#task:{task_id} move the license costs into operations.","expected":"steer","model":null,"explicit":true}
+{"task":"Quarterly budget","text":"给 #task:{task_id} 补一条：把许可费移到运维项。","expected":"steer","model":null,"explicit":true}
+{"task":"Quarterly budget","text":"On the quarterly budget, move the license costs into operations.","expected":"steer","model":{"decision":"steer","task_id":"current","confidence":0.91}}
+{"task":"Quarterly budget","text":"另开一个任务，梳理下周的值班表。","expected":"new_task","model":{"decision":"new_task","confidence":0.89}}
+{"task":"Quarterly budget","text":"Is there an update? I was thinking about quarterly budget.","expected":"ask","model":{"decision":"steer","task_id":"current","confidence":0.51},"uncertain":true}
+{"task":"Quarterly budget","text":"季度预算，或者前一件事，稍微改下？","expected":"ask","model":{"decision":"new_task","confidence":0.74},"uncertain":true}
+{"task":"Quarterly budget","text":"Can you handle the other item after the quarterly budget?","expected":"ask","model":{"decision":"steer","task_id":"unavailable","confidence":0.98},"uncertain":true}
+{"task":"Quarterly budget","text":"继续刚才那个，把许可费移到运维项就行。","expected":"ask","model":null,"uncertain":true}
+{"task":"Trip to Chengdu","text":"#task:{task_id} switch the return train to Sunday.","expected":"steer","model":null,"explicit":true}
+{"task":"Trip to Chengdu","text":"给 #task:{task_id} 补一条：把回程高铁改到周日。","expected":"steer","model":null,"explicit":true}
+{"task":"Trip to Chengdu","text":"On the trip to chengdu, switch the return train to Sunday.","expected":"steer","model":{"decision":"steer","task_id":"current","confidence":0.91}}
+{"task":"Trip to Chengdu","text":"另开一个任务，整理新员工入职流程。","expected":"new_task","model":{"decision":"new_task","confidence":0.89}}
+{"task":"Trip to Chengdu","text":"Is there an update? I was thinking about trip to chengdu.","expected":"ask","model":{"decision":"steer","task_id":"current","confidence":0.51},"uncertain":true}
+{"task":"Trip to Chengdu","text":"成都行程，或者前一件事，稍微改下？","expected":"ask","model":{"decision":"new_task","confidence":0.74},"uncertain":true}
+{"task":"Trip to Chengdu","text":"Can you handle the other item after the trip to chengdu?","expected":"ask","model":{"decision":"steer","task_id":"unavailable","confidence":0.98},"uncertain":true}
+{"task":"Trip to Chengdu","text":"继续刚才那个，把回程高铁改到周日就行。","expected":"ask","model":null,"uncertain":true}
+{"task":"Incident report","text":"#task:{task_id} include the recovery timestamp.","expected":"steer","model":null,"explicit":true}
+{"task":"Incident report","text":"给 #task:{task_id} 补一条：补上故障恢复时间。","expected":"steer","model":null,"explicit":true}
+{"task":"Incident report","text":"On the incident report, include the recovery timestamp.","expected":"steer","model":{"decision":"steer","task_id":"current","confidence":0.91}}
+{"task":"Incident report","text":"另开一个任务，比较三个会议室的设备。","expected":"new_task","model":{"decision":"new_task","confidence":0.89}}
+{"task":"Incident report","text":"Is there an update? I was thinking about incident report.","expected":"ask","model":{"decision":"steer","task_id":"current","confidence":0.51},"uncertain":true}
+{"task":"Incident report","text":"故障报告，或者前一件事，稍微改下？","expected":"ask","model":{"decision":"new_task","confidence":0.74},"uncertain":true}
+{"task":"Incident report","text":"Can you handle the other item after the incident report?","expected":"ask","model":{"decision":"steer","task_id":"unavailable","confidence":0.98},"uncertain":true}
+{"task":"Incident report","text":"继续刚才那个，补上故障恢复时间就行。","expected":"ask","model":null,"uncertain":true}
+{"task":"Release notes","text":"#task:{task_id} mention the upgrade requirement first.","expected":"steer","model":null,"explicit":true}
+{"task":"Release notes","text":"给 #task:{task_id} 补一条：把升级要求放在开头。","expected":"steer","model":null,"explicit":true}
+{"task":"Release notes","text":"On the release notes, mention the upgrade requirement first.","expected":"steer","model":{"decision":"steer","task_id":"current","confidence":0.91}}
+{"task":"Release notes","text":"另开一个任务，汇总这周的用户访谈。","expected":"new_task","model":{"decision":"new_task","confidence":0.89}}
+{"task":"Release notes","text":"Is there an update? I was thinking about release notes.","expected":"ask","model":{"decision":"steer","task_id":"current","confidence":0.51},"uncertain":true}
+{"task":"Release notes","text":"发布说明，或者前一件事，稍微改下？","expected":"ask","model":{"decision":"new_task","confidence":0.74},"uncertain":true}
+{"task":"Release notes","text":"Can you handle the other item after the release notes?","expected":"ask","model":{"decision":"steer","task_id":"unavailable","confidence":0.98},"uncertain":true}
+{"task":"Release notes","text":"继续刚才那个，把升级要求放在开头就行。","expected":"ask","model":null,"uncertain":true}
+{"task":"Accessibility audit","text":"#task:{task_id} check the tab order in the settings screen.","expected":"steer","model":null,"explicit":true}
+{"task":"Accessibility audit","text":"给 #task:{task_id} 补一条：再测一下设置页的 Tab 顺序。","expected":"steer","model":null,"explicit":true}
+{"task":"Accessibility audit","text":"On the accessibility audit, check the tab order in the settings screen.","expected":"steer","model":{"decision":"steer","task_id":"current","confidence":0.91}}
+{"task":"Accessibility audit","text":"另开一个任务，写一份年假交接清单。","expected":"new_task","model":{"decision":"new_task","confidence":0.89}}
+{"task":"Accessibility audit","text":"Is there an update? I was thinking about accessibility audit.","expected":"ask","model":{"decision":"steer","task_id":"current","confidence":0.51},"uncertain":true}
+{"task":"Accessibility audit","text":"无障碍审计，或者前一件事，稍微改下？","expected":"ask","model":{"decision":"new_task","confidence":0.74},"uncertain":true}
+{"task":"Accessibility audit","text":"Can you handle the other item after the accessibility audit?","expected":"ask","model":{"decision":"steer","task_id":"unavailable","confidence":0.98},"uncertain":true}
+{"task":"Accessibility audit","text":"继续刚才那个，再测一下设置页的 Tab 顺序就行。","expected":"ask","model":null,"uncertain":true}
+{"task":"Reading list","text":"#task:{task_id} add the article on background jobs.","expected":"steer","model":null,"explicit":true}
+{"task":"Reading list","text":"给 #task:{task_id} 补一条：加上后台作业那篇文章。","expected":"steer","model":null,"explicit":true}
+{"task":"Reading list","text":"On the reading list, add the article on background jobs.","expected":"steer","model":{"decision":"steer","task_id":"current","confidence":0.91}}
+{"task":"Reading list","text":"另开一个任务，安排合作方的演示会议。","expected":"new_task","model":{"decision":"new_task","confidence":0.89}}
+{"task":"Reading list","text":"Is there an update? I was thinking about reading list.","expected":"ask","model":{"decision":"steer","task_id":"current","confidence":0.51},"uncertain":true}
+{"task":"Reading list","text":"阅读清单，或者前一件事，稍微改下？","expected":"ask","model":{"decision":"new_task","confidence":0.74},"uncertain":true}
+{"task":"Reading list","text":"Can you handle the other item after the reading list?","expected":"ask","model":{"decision":"steer","task_id":"unavailable","confidence":0.98},"uncertain":true}
+{"task":"Reading list","text":"继续刚才那个，加上后台作业那篇文章就行。","expected":"ask","model":null,"uncertain":true}
+{"task":"Supplier comparison","text":"#task:{task_id} rank the options by renewal cost.","expected":"steer","model":null,"explicit":true}
+{"task":"Supplier comparison","text":"给 #task:{task_id} 补一条：按续费成本给三个方案排序。","expected":"steer","model":null,"explicit":true}
+{"task":"Supplier comparison","text":"On the supplier comparison, rank the options by renewal cost.","expected":"steer","model":{"decision":"steer","task_id":"current","confidence":0.91}}
+{"task":"Supplier comparison","text":"另开一个任务，给旧照片生成目录。","expected":"new_task","model":{"decision":"new_task","confidence":0.89}}
+{"task":"Supplier comparison","text":"Is there an update? I was thinking about supplier comparison.","expected":"ask","model":{"decision":"steer","task_id":"current","confidence":0.51},"uncertain":true}
+{"task":"Supplier comparison","text":"供应商对比，或者前一件事，稍微改下？","expected":"ask","model":{"decision":"new_task","confidence":0.74},"uncertain":true}
+{"task":"Supplier comparison","text":"Can you handle the other item after the supplier comparison?","expected":"ask","model":{"decision":"steer","task_id":"unavailable","confidence":0.98},"uncertain":true}
+{"task":"Supplier comparison","text":"继续刚才那个，按续费成本给三个方案排序就行。","expected":"ask","model":null,"uncertain":true}
+{"task":"Training agenda","text":"#task:{task_id} move the hands-on exercise before lunch.","expected":"steer","model":null,"explicit":true}
+{"task":"Training agenda","text":"给 #task:{task_id} 补一条：把实操练习提前到午饭前。","expected":"steer","model":null,"explicit":true}
+{"task":"Training agenda","text":"On the training agenda, move the hands-on exercise before lunch.","expected":"steer","model":{"decision":"steer","task_id":"current","confidence":0.91}}
+{"task":"Training agenda","text":"另开一个任务，整理收到的报价单。","expected":"new_task","model":{"decision":"new_task","confidence":0.89}}
+{"task":"Training agenda","text":"Is there an update? I was thinking about training agenda.","expected":"ask","model":{"decision":"steer","task_id":"current","confidence":0.51},"uncertain":true}
+{"task":"Training agenda","text":"培训议程，或者前一件事，稍微改下？","expected":"ask","model":{"decision":"new_task","confidence":0.74},"uncertain":true}
+{"task":"Training agenda","text":"Can you handle the other item after the training agenda?","expected":"ask","model":{"decision":"steer","task_id":"unavailable","confidence":0.98},"uncertain":true}
+{"task":"Training agenda","text":"继续刚才那个，把实操练习提前到午饭前就行。","expected":"ask","model":null,"uncertain":true}
+{"task":"Database migration plan","text":"#task:{task_id} add a verification step after rollback.","expected":"steer","model":null,"explicit":true}
+{"task":"Database migration plan","text":"给 #task:{task_id} 补一条：回滚后加一项验证。","expected":"steer","model":null,"explicit":true}
+{"task":"Database migration plan","text":"On the database migration plan, add a verification step after rollback.","expected":"steer","model":{"decision":"steer","task_id":"current","confidence":0.91}}
+{"task":"Database migration plan","text":"另开一个任务，为招聘网页起草文案。","expected":"new_task","model":{"decision":"new_task","confidence":0.89}}
+{"task":"Database migration plan","text":"Is there an update? I was thinking about database migration plan.","expected":"ask","model":{"decision":"steer","task_id":"current","confidence":0.51},"uncertain":true}
+{"task":"Database migration plan","text":"数据库迁移计划，或者前一件事，稍微改下？","expected":"ask","model":{"decision":"new_task","confidence":0.74},"uncertain":true}
+{"task":"Database migration plan","text":"Can you handle the other item after the database migration plan?","expected":"ask","model":{"decision":"steer","task_id":"unavailable","confidence":0.98},"uncertain":true}
+{"task":"Database migration plan","text":"继续刚才那个，回滚后加一项验证就行。","expected":"ask","model":null,"uncertain":true}
+{"task":"Team survey","text":"#task:{task_id} replace the last scale with a free response.","expected":"steer","model":null,"explicit":true}
+{"task":"Team survey","text":"给 #task:{task_id} 补一条：把最后一个量表改为开放题。","expected":"steer","model":null,"explicit":true}
+{"task":"Team survey","text":"On the team survey, replace the last scale with a free response.","expected":"steer","model":{"decision":"steer","task_id":"current","confidence":0.91}}
+{"task":"Team survey","text":"另开一个任务，对去年的差旅记录分类。","expected":"new_task","model":{"decision":"new_task","confidence":0.89}}
+{"task":"Team survey","text":"Is there an update? I was thinking about team survey.","expected":"ask","model":{"decision":"steer","task_id":"current","confidence":0.51},"uncertain":true}
+{"task":"Team survey","text":"团队问卷，或者前一件事，稍微改下？","expected":"ask","model":{"decision":"new_task","confidence":0.74},"uncertain":true}
+{"task":"Team survey","text":"Can you handle the other item after the team survey?","expected":"ask","model":{"decision":"steer","task_id":"unavailable","confidence":0.98},"uncertain":true}
+{"task":"Team survey","text":"继续刚才那个，把最后一个量表改为开放题就行。","expected":"ask","model":null,"uncertain":true}
+{"task":"Data retention policy","text":"#task:{task_id} clarify which drafts expire after a month.","expected":"steer","model":null,"explicit":true}
+{"task":"Data retention policy","text":"给 #task:{task_id} 补一条：写清楚哪些草稿一个月后清理。","expected":"steer","model":null,"explicit":true}
+{"task":"Data retention policy","text":"On the data retention policy, clarify which drafts expire after a month.","expected":"steer","model":{"decision":"steer","task_id":"current","confidence":0.91}}
+{"task":"Data retention policy","text":"另开一个任务，梳理办公室用品的采购需求。","expected":"new_task","model":{"decision":"new_task","confidence":0.89}}
+{"task":"Data retention policy","text":"Is there an update? I was thinking about data retention policy.","expected":"ask","model":{"decision":"steer","task_id":"current","confidence":0.51},"uncertain":true}
+{"task":"Data retention policy","text":"数据保留政策，或者前一件事，稍微改下？","expected":"ask","model":{"decision":"new_task","confidence":0.74},"uncertain":true}
+{"task":"Data retention policy","text":"Can you handle the other item after the data retention policy?","expected":"ask","model":{"decision":"steer","task_id":"unavailable","confidence":0.98},"uncertain":true}
+{"task":"Data retention policy","text":"继续刚才那个，写清楚哪些草稿一个月后清理就行。","expected":"ask","model":null,"uncertain":true}
+{"task":"Support handoff","text":"#task:{task_id} include the weekend response window.","expected":"steer","model":null,"explicit":true}
+{"task":"Support handoff","text":"给 #task:{task_id} 补一条：加上周末响应时间。","expected":"steer","model":null,"explicit":true}
+{"task":"Support handoff","text":"On the support handoff, include the weekend response window.","expected":"steer","model":{"decision":"steer","task_id":"current","confidence":0.91}}
+{"task":"Support handoff","text":"另开一个任务，比对这两份产品手册。","expected":"new_task","model":{"decision":"new_task","confidence":0.89}}
+{"task":"Support handoff","text":"Is there an update? I was thinking about support handoff.","expected":"ask","model":{"decision":"steer","task_id":"current","confidence":0.51},"uncertain":true}
+{"task":"Support handoff","text":"客服交接，或者前一件事，稍微改下？","expected":"ask","model":{"decision":"new_task","confidence":0.74},"uncertain":true}
+{"task":"Support handoff","text":"Can you handle the other item after the support handoff?","expected":"ask","model":{"decision":"steer","task_id":"unavailable","confidence":0.98},"uncertain":true}
+{"task":"Support handoff","text":"继续刚才那个，加上周末响应时间就行。","expected":"ask","model":null,"uncertain":true}
+{"task":"Catalog cleanup","text":"#task:{task_id} keep the archived category intact.","expected":"steer","model":null,"explicit":true}
+{"task":"Catalog cleanup","text":"给 #task:{task_id} 补一条：保留归档分类。","expected":"steer","model":null,"explicit":true}
+{"task":"Catalog cleanup","text":"On the catalog cleanup, keep the archived category intact.","expected":"steer","model":{"decision":"steer","task_id":"current","confidence":0.91}}
+{"task":"Catalog cleanup","text":"另开一个任务，准备项目例会的纪要。","expected":"new_task","model":{"decision":"new_task","confidence":0.89}}
+{"task":"Catalog cleanup","text":"Is there an update? I was thinking about catalog cleanup.","expected":"ask","model":{"decision":"steer","task_id":"current","confidence":0.51},"uncertain":true}
+{"task":"Catalog cleanup","text":"目录清理，或者前一件事，稍微改下？","expected":"ask","model":{"decision":"new_task","confidence":0.74},"uncertain":true}
+{"task":"Catalog cleanup","text":"Can you handle the other item after the catalog cleanup?","expected":"ask","model":{"decision":"steer","task_id":"unavailable","confidence":0.98},"uncertain":true}
+{"task":"Catalog cleanup","text":"继续刚才那个，保留归档分类就行。","expected":"ask","model":null,"uncertain":true}
+{"task":"Workshop handout","text":"#task:{task_id} add a glossary after the last exercise.","expected":"steer","model":null,"explicit":true}
+{"task":"Workshop handout","text":"给 #task:{task_id} 补一条：在最后一题后加个术语表。","expected":"steer","model":null,"explicit":true}
+{"task":"Workshop handout","text":"On the workshop handout, add a glossary after the last exercise.","expected":"steer","model":{"decision":"steer","task_id":"current","confidence":0.91}}
+{"task":"Workshop handout","text":"另开一个任务，搜索附近有投影的会议室。","expected":"new_task","model":{"decision":"new_task","confidence":0.89}}
+{"task":"Workshop handout","text":"Is there an update? I was thinking about workshop handout.","expected":"ask","model":{"decision":"steer","task_id":"current","confidence":0.51},"uncertain":true}
+{"task":"Workshop handout","text":"工作坊讲义，或者前一件事，稍微改下？","expected":"ask","model":{"decision":"new_task","confidence":0.74},"uncertain":true}
+{"task":"Workshop handout","text":"Can you handle the other item after the workshop handout?","expected":"ask","model":{"decision":"steer","task_id":"unavailable","confidence":0.98},"uncertain":true}
+{"task":"Workshop handout","text":"继续刚才那个，在最后一题后加个术语表就行。","expected":"ask","model":null,"uncertain":true}
+{"task":"Invoice check","text":"#task:{task_id} compare the tax total against the ledger.","expected":"steer","model":null,"explicit":true}
+{"task":"Invoice check","text":"给 #task:{task_id} 补一条：拿总税额和台账再核一下。","expected":"steer","model":null,"explicit":true}
+{"task":"Invoice check","text":"On the invoice check, compare the tax total against the ledger.","expected":"steer","model":{"decision":"steer","task_id":"current","confidence":0.91}}
+{"task":"Invoice check","text":"另开一个任务，把采访提纲改成英文。","expected":"new_task","model":{"decision":"new_task","confidence":0.89}}
+{"task":"Invoice check","text":"Is there an update? I was thinking about invoice check.","expected":"ask","model":{"decision":"steer","task_id":"current","confidence":0.51},"uncertain":true}
+{"task":"Invoice check","text":"发票核对，或者前一件事，稍微改下？","expected":"ask","model":{"decision":"new_task","confidence":0.74},"uncertain":true}
+{"task":"Invoice check","text":"Can you handle the other item after the invoice check?","expected":"ask","model":{"decision":"steer","task_id":"unavailable","confidence":0.98},"uncertain":true}
+{"task":"Invoice check","text":"继续刚才那个，拿总税额和台账再核一下就行。","expected":"ask","model":null,"uncertain":true}
+{"task":"Experiment log","text":"#task:{task_id} note the repeat measurements.","expected":"steer","model":null,"explicit":true}
+{"task":"Experiment log","text":"给 #task:{task_id} 补一条：把重复测量也记进去。","expected":"steer","model":null,"explicit":true}
+{"task":"Experiment log","text":"On the experiment log, note the repeat measurements.","expected":"steer","model":{"decision":"steer","task_id":"current","confidence":0.91}}
+{"task":"Experiment log","text":"另开一个任务，为客服团队设计轮班计划。","expected":"new_task","model":{"decision":"new_task","confidence":0.89}}
+{"task":"Experiment log","text":"Is there an update? I was thinking about experiment log.","expected":"ask","model":{"decision":"steer","task_id":"current","confidence":0.51},"uncertain":true}
+{"task":"Experiment log","text":"实验记录，或者前一件事，稍微改下？","expected":"ask","model":{"decision":"new_task","confidence":0.74},"uncertain":true}
+{"task":"Experiment log","text":"Can you handle the other item after the experiment log?","expected":"ask","model":{"decision":"steer","task_id":"unavailable","confidence":0.98},"uncertain":true}
+{"task":"Experiment log","text":"继续刚才那个，把重复测量也记进去就行。","expected":"ask","model":null,"uncertain":true}
+{"task":"Portfolio review","text":"#task:{task_id} keep the earlier title for the second example.","expected":"steer","model":null,"explicit":true}
+{"task":"Portfolio review","text":"给 #task:{task_id} 补一条：第二个示例用回之前的标题。","expected":"steer","model":null,"explicit":true}
+{"task":"Portfolio review","text":"On the portfolio review, keep the earlier title for the second example.","expected":"steer","model":{"decision":"steer","task_id":"current","confidence":0.91}}
+{"task":"Portfolio review","text":"另开一个任务，汇总下月的采购需求。","expected":"new_task","model":{"decision":"new_task","confidence":0.89}}
+{"task":"Portfolio review","text":"Is there an update? I was thinking about portfolio review.","expected":"ask","model":{"decision":"steer","task_id":"current","confidence":0.51},"uncertain":true}
+{"task":"Portfolio review","text":"作品集评审，或者前一件事，稍微改下？","expected":"ask","model":{"decision":"new_task","confidence":0.74},"uncertain":true}
+{"task":"Portfolio review","text":"Can you handle the other item after the portfolio review?","expected":"ask","model":{"decision":"steer","task_id":"unavailable","confidence":0.98},"uncertain":true}
+{"task":"Portfolio review","text":"继续刚才那个，第二个示例用回之前的标题就行。","expected":"ask","model":null,"uncertain":true}
+{"task":"Office move","text":"#task:{task_id} include an extra day for packing.","expected":"steer","model":null,"explicit":true}
+{"task":"Office move","text":"给 #task:{task_id} 补一条：给打包多留一天。","expected":"steer","model":null,"explicit":true}
+{"task":"Office move","text":"On the office move, include an extra day for packing.","expected":"steer","model":{"decision":"steer","task_id":"current","confidence":0.91}}
+{"task":"Office move","text":"另开一个任务，整理已完成的培训反馈。","expected":"new_task","model":{"decision":"new_task","confidence":0.89}}
+{"task":"Office move","text":"Is there an update? I was thinking about office move.","expected":"ask","model":{"decision":"steer","task_id":"current","confidence":0.51},"uncertain":true}
+{"task":"Office move","text":"办公室搬迁，或者前一件事，稍微改下？","expected":"ask","model":{"decision":"new_task","confidence":0.74},"uncertain":true}
+{"task":"Office move","text":"Can you handle the other item after the office move?","expected":"ask","model":{"decision":"steer","task_id":"unavailable","confidence":0.98},"uncertain":true}
+{"task":"Office move","text":"继续刚才那个，给打包多留一天就行。","expected":"ask","model":null,"uncertain":true}
+{"task":"Project report","text":"#task:{task_id} replace the second chart with a table.","expected":"steer","model":null,"explicit":true}
+{"task":"Project report","text":"给 #task:{task_id} 补一条：把第二张图换成表格。","expected":"steer","model":null,"explicit":true}
+{"task":"Project report","text":"On the project report, replace the second chart with a table.","expected":"steer","model":{"decision":"steer","task_id":"current","confidence":0.91}}
+{"task":"Project report","text":"另开一个任务，给试用版写三条入门提示。","expected":"new_task","model":{"decision":"new_task","confidence":0.89}}
+{"task":"Project report","text":"Is there an update? I was thinking about project report.","expected":"ask","model":{"decision":"steer","task_id":"current","confidence":0.51},"uncertain":true}
+{"task":"Project report","text":"项目报告，或者前一件事，稍微改下？","expected":"ask","model":{"decision":"new_task","confidence":0.74},"uncertain":true}
+{"task":"Project report","text":"Can you handle the other item after the project report?","expected":"ask","model":{"decision":"steer","task_id":"unavailable","confidence":0.98},"uncertain":true}
+{"task":"Project report","text":"继续刚才那个，把第二张图换成表格就行。","expected":"ask","model":null,"uncertain":true}
+{"task":"Conference submission","text":"#task:{task_id} shorten the introduction by one paragraph.","expected":"steer","model":null,"explicit":true}
+{"task":"Conference submission","text":"给 #task:{task_id} 补一条：引言再缩一段。","expected":"steer","model":null,"explicit":true}
+{"task":"Conference submission","text":"On the conference submission, shorten the introduction by one paragraph.","expected":"steer","model":{"decision":"steer","task_id":"current","confidence":0.91}}
+{"task":"Conference submission","text":"另开一个任务，对照新版租约条款。","expected":"new_task","model":{"decision":"new_task","confidence":0.89}}
+{"task":"Conference submission","text":"Is there an update? I was thinking about conference submission.","expected":"ask","model":{"decision":"steer","task_id":"current","confidence":0.51},"uncertain":true}
+{"task":"Conference submission","text":"会议投稿，或者前一件事，稍微改下？","expected":"ask","model":{"decision":"new_task","confidence":0.74},"uncertain":true}
+{"task":"Conference submission","text":"Can you handle the other item after the conference submission?","expected":"ask","model":{"decision":"steer","task_id":"unavailable","confidence":0.98},"uncertain":true}
+{"task":"Conference submission","text":"继续刚才那个，引言再缩一段就行。","expected":"ask","model":null,"uncertain":true}
+{"task":"Team retrospective","text":"#task:{task_id} include the decision from Friday's meeting.","expected":"steer","model":null,"explicit":true}
+{"task":"Team retrospective","text":"给 #task:{task_id} 补一条：补上周五确定的事项。","expected":"steer","model":null,"explicit":true}
+{"task":"Team retrospective","text":"On the team retrospective, include the decision from Friday's meeting.","expected":"steer","model":{"decision":"steer","task_id":"current","confidence":0.91}}
+{"task":"Team retrospective","text":"另开一个任务，为七月活动列出物料。","expected":"new_task","model":{"decision":"new_task","confidence":0.89}}
+{"task":"Team retrospective","text":"Is there an update? I was thinking about team retrospective.","expected":"ask","model":{"decision":"steer","task_id":"current","confidence":0.51},"uncertain":true}
+{"task":"Team retrospective","text":"团队复盘，或者前一件事，稍微改下？","expected":"ask","model":{"decision":"new_task","confidence":0.74},"uncertain":true}
+{"task":"Team retrospective","text":"Can you handle the other item after the team retrospective?","expected":"ask","model":{"decision":"steer","task_id":"unavailable","confidence":0.98},"uncertain":true}
+{"task":"Team retrospective","text":"继续刚才那个，补上周五确定的事项就行。","expected":"ask","model":null,"uncertain":true}
+{"task":"Kitchen inventory","text":"#task:{task_id} exclude the borrowed coffee machines.","expected":"steer","model":null,"explicit":true}
+{"task":"Kitchen inventory","text":"给 #task:{task_id} 补一条：借来的咖啡机不用算。","expected":"steer","model":null,"explicit":true}
+{"task":"Kitchen inventory","text":"On the kitchen inventory, exclude the borrowed coffee machines.","expected":"steer","model":{"decision":"steer","task_id":"current","confidence":0.91}}
+{"task":"Kitchen inventory","text":"另开一个任务，对导出的日历做去重。","expected":"new_task","model":{"decision":"new_task","confidence":0.89}}
+{"task":"Kitchen inventory","text":"Is there an update? I was thinking about kitchen inventory.","expected":"ask","model":{"decision":"steer","task_id":"current","confidence":0.51},"uncertain":true}
+{"task":"Kitchen inventory","text":"厨房库存，或者前一件事，稍微改下？","expected":"ask","model":{"decision":"new_task","confidence":0.74},"uncertain":true}
+{"task":"Kitchen inventory","text":"Can you handle the other item after the kitchen inventory?","expected":"ask","model":{"decision":"steer","task_id":"unavailable","confidence":0.98},"uncertain":true}
+{"task":"Kitchen inventory","text":"继续刚才那个，借来的咖啡机不用算就行。","expected":"ask","model":null,"uncertain":true}
+{"task":"Travel reimbursement","text":"#task:{task_id} include the route from the airport.","expected":"steer","model":null,"explicit":true}
+{"task":"Travel reimbursement","text":"给 #task:{task_id} 补一条：加上从机场出来的一段车费。","expected":"steer","model":null,"explicit":true}
+{"task":"Travel reimbursement","text":"On the travel reimbursement, include the route from the airport.","expected":"steer","model":{"decision":"steer","task_id":"current","confidence":0.91}}
+{"task":"Travel reimbursement","text":"另开一个任务，评估内部文档的可搜索性。","expected":"new_task","model":{"decision":"new_task","confidence":0.89}}
+{"task":"Travel reimbursement","text":"Is there an update? I was thinking about travel reimbursement.","expected":"ask","model":{"decision":"steer","task_id":"current","confidence":0.51},"uncertain":true}
+{"task":"Travel reimbursement","text":"差旅报销，或者前一件事，稍微改下？","expected":"ask","model":{"decision":"new_task","confidence":0.74},"uncertain":true}
+{"task":"Travel reimbursement","text":"Can you handle the other item after the travel reimbursement?","expected":"ask","model":{"decision":"steer","task_id":"unavailable","confidence":0.98},"uncertain":true}
+{"task":"Travel reimbursement","text":"继续刚才那个，加上从机场出来的一段车费就行。","expected":"ask","model":null,"uncertain":true}
+{"task":"Reading room schedule","text":"#task:{task_id} leave a buffer on Thursday afternoon.","expected":"steer","model":null,"explicit":true}
+{"task":"Reading room schedule","text":"给 #task:{task_id} 补一条：周四下午留点缓冲时间。","expected":"steer","model":null,"explicit":true}
+{"task":"Reading room schedule","text":"On the reading room schedule, leave a buffer on Thursday afternoon.","expected":"steer","model":{"decision":"steer","task_id":"current","confidence":0.91}}
+{"task":"Reading room schedule","text":"另开一个任务，列出客户调研要准备的资料。","expected":"new_task","model":{"decision":"new_task","confidence":0.89}}
+{"task":"Reading room schedule","text":"Is there an update? I was thinking about reading room schedule.","expected":"ask","model":{"decision":"steer","task_id":"current","confidence":0.51},"uncertain":true}
+{"task":"Reading room schedule","text":"阅览室排班，或者前一件事，稍微改下？","expected":"ask","model":{"decision":"new_task","confidence":0.74},"uncertain":true}
+{"task":"Reading room schedule","text":"Can you handle the other item after the reading room schedule?","expected":"ask","model":{"decision":"steer","task_id":"unavailable","confidence":0.98},"uncertain":true}
+{"task":"Reading room schedule","text":"继续刚才那个，周四下午留点缓冲时间就行。","expected":"ask","model":null,"uncertain":true}
+{"task":"Podcast transcript","text":"#task:{task_id} restore the guest's final sentence.","expected":"steer","model":null,"explicit":true}
+{"task":"Podcast transcript","text":"给 #task:{task_id} 补一条：把嘉宾最后一句恢复进去。","expected":"steer","model":null,"explicit":true}
+{"task":"Podcast transcript","text":"On the podcast transcript, restore the guest's final sentence.","expected":"steer","model":{"decision":"steer","task_id":"current","confidence":0.91}}
+{"task":"Podcast transcript","text":"另开一个任务，核查工作室的云存储账单。","expected":"new_task","model":{"decision":"new_task","confidence":0.89}}
+{"task":"Podcast transcript","text":"Is there an update? I was thinking about podcast transcript.","expected":"ask","model":{"decision":"steer","task_id":"current","confidence":0.51},"uncertain":true}
+{"task":"Podcast transcript","text":"播客转录，或者前一件事，稍微改下？","expected":"ask","model":{"decision":"new_task","confidence":0.74},"uncertain":true}
+{"task":"Podcast transcript","text":"Can you handle the other item after the podcast transcript?","expected":"ask","model":{"decision":"steer","task_id":"unavailable","confidence":0.98},"uncertain":true}
+{"task":"Podcast transcript","text":"继续刚才那个，把嘉宾最后一句恢复进去就行。","expected":"ask","model":null,"uncertain":true}
+{"task":"Customer interview","text":"#task:{task_id} separate the renewal question from pricing.","expected":"steer","model":null,"explicit":true}
+{"task":"Customer interview","text":"给 #task:{task_id} 补一条：把续约和定价的问题拆开。","expected":"steer","model":null,"explicit":true}
+{"task":"Customer interview","text":"On the customer interview, separate the renewal question from pricing.","expected":"steer","model":{"decision":"steer","task_id":"current","confidence":0.91}}
+{"task":"Customer interview","text":"另开一个任务，给团队准备月度工作回顾。","expected":"new_task","model":{"decision":"new_task","confidence":0.89}}
+{"task":"Customer interview","text":"Is there an update? I was thinking about customer interview.","expected":"ask","model":{"decision":"steer","task_id":"current","confidence":0.51},"uncertain":true}
+{"task":"Customer interview","text":"客户访谈，或者前一件事，稍微改下？","expected":"ask","model":{"decision":"new_task","confidence":0.74},"uncertain":true}
+{"task":"Customer interview","text":"Can you handle the other item after the customer interview?","expected":"ask","model":{"decision":"steer","task_id":"unavailable","confidence":0.98},"uncertain":true}
+{"task":"Customer interview","text":"继续刚才那个，把续约和定价的问题拆开就行。","expected":"ask","model":null,"uncertain":true}

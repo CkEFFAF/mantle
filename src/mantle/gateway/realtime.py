@@ -26,6 +26,7 @@ from mantle.core.grants import GrantOperation
 from mantle.core.principal import Principal
 from mantle.core.protocol import Clock
 from mantle.core.settings import Settings
+from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.events import PostgresEventLog, PostgresOutbox
 from mantle.substrate.events_protocol import EventPosition, Outbox, StreamEvent
@@ -53,6 +54,7 @@ CLOSE_TRY_LATER = 1013
 type Frame = dict[str, object]
 type Authenticate = Callable[[], Awaitable[Principal | None]]
 type ChannelCheck = Callable[[Principal, str], Awaitable[bool]]
+type PrepareFrame = Callable[[Principal, Frame], Awaitable[Frame | None]]
 
 
 def can_read(principal: Principal, owner: Owner) -> bool:
@@ -65,11 +67,17 @@ def can_read(principal: Principal, owner: Owner) -> bool:
 
 
 def channel_matches(channel: str, event: StreamEvent) -> bool:
+    if event.event.type == "message.delta" and not channel.startswith("conversation:"):
+        return False
     if channel == "user":
         return True
     if channel.startswith("conversation:"):
         return event.event.type.startswith(("conversation.", "message.", "summary.")) and (
             event.event.payload.get("conversation_id") == channel.removeprefix("conversation:")
+        )
+    if channel.startswith("tasks:"):
+        return event.event.type.startswith(("task.", "run.")) and (
+            event.event.payload.get("bot_id") == channel.removeprefix("tasks:")
         )
     scope = channel.removeprefix("scope:")
     scope_id = event.event.scope_id
@@ -108,21 +116,56 @@ class Subscriber:
     principal: Principal
     queue: asyncio.Queue[Frame] = field(default_factory=lambda: asyncio.Queue(QUEUE_SIZE))
     channels: set[str] = field(default_factory=set)
+    _resync: dict[str, int] = field(default_factory=dict)
+    _replay: dict[str, list[Frame]] = field(default_factory=dict)
+    _offered: int = 0
+    _taken: int = 0
 
     def offer(self, message: Frame) -> None:
         if self.queue.full():
             channel = message.get("ch")
-            self.channels.discard(str(channel))
-            with contextlib.suppress(asyncio.QueueFull):
-                self.queue.put_nowait({"op": "resync", "ch": channel})
+            if isinstance(channel, str) and channel in self.channels:
+                self.resync(channel)
             return
         self.queue.put_nowait(message)
+        self._offered += 1
+
+    def resync(self, channel: str) -> None:
+        self.channels.discard(channel)
+        self._replay.pop(channel, None)
+        if channel in self._resync:
+            return
+        if self.queue.full():
+            self._resync[channel] = self._offered
+        else:
+            self.offer({"op": "resync", "ch": channel})
+
+    async def next_frame(self) -> Frame:
+        if self._resync:
+            channel = next(iter(self._resync))
+            if self._resync[channel] <= self._taken:
+                del self._resync[channel]
+                return {"op": "resync", "ch": channel}
+        message = await self.queue.get()
+        self._taken += 1
+        return message
+
+    def live(self, channel: str, message: Frame) -> None:
+        backlog = self._replay.get(channel)
+        if backlog is None:
+            self.offer(message)
+        elif len(backlog) >= QUEUE_SIZE:
+            self.resync(channel)
+        else:
+            backlog.append(message)
 
 
 class EventHub:
-    def __init__(self) -> None:
+    def __init__(self, on_event: Callable[[StreamEvent], None] | None = None) -> None:
         self.position = EventPosition(0, 0)
+        self.initialized = False
         self.ready = asyncio.Event()
+        self._on_event = on_event
         self._subscribers: set[Subscriber] = set()
 
     def connections(self, user_id: UUID) -> int:
@@ -135,12 +178,14 @@ class EventHub:
         self._subscribers.discard(subscriber)
 
     def publish(self, stream: StreamEvent) -> None:
+        if self._on_event is not None:
+            self._on_event(stream)
         for subscriber in list(self._subscribers):
             if not can_read(subscriber.principal, stream.event.owner):
                 continue
             for channel in list(subscriber.channels):
                 if channel_matches(channel, stream):
-                    subscriber.offer(frame(channel, stream))
+                    subscriber.live(channel, frame(channel, stream))
         self.position = stream.position
 
 
@@ -151,7 +196,9 @@ async def dispatch(
     resolver: MembershipResolver | None,
 ) -> None:
     """Follow the event log until the notification connection ends."""
-    hub.position = await outbox.watermark()
+    if not hub.initialized:
+        hub.position = await outbox.watermark()
+        hub.initialized = True
     hub.ready.set()
     while True:
         try:
@@ -172,10 +219,14 @@ async def dispatch(
 
 @asynccontextmanager
 async def run_realtime(
-    app: FastAPI, config: Settings, outbox_for: Callable[[], Awaitable[Outbox | None]]
+    app: FastAPI,
+    config: Settings,
+    outbox_for: Callable[[], Awaitable[Outbox | None]],
+    *,
+    on_event: Callable[[StreamEvent], None] | None = None,
 ) -> AsyncIterator[None]:
     """Run the dispatcher for this process; reconnect after database interruptions."""
-    hub = EventHub()
+    hub = EventHub(on_event)
     app.state.event_hub = hub
     if "m2" not in config.features or config.database_url is None:
         yield
@@ -239,6 +290,8 @@ async def _backfill(
     position = cursor
     while position < until:
         batch = await outbox.events_since(position, 200)
+        if channel not in subscriber.channels:
+            return False
         if not batch:
             return True
         for stream in batch:
@@ -252,6 +305,8 @@ async def _backfill(
                 if sent > BACKFILL_LIMIT:
                     return False
                 subscriber.offer(frame(channel, stream))
+                if channel not in subscriber.channels:
+                    return False
     return True
 
 
@@ -264,6 +319,7 @@ async def serve_socket(
     authenticate: Authenticate,
     refresh: Callable[[Principal], Awaitable[Principal]],
     allowed: ChannelCheck,
+    prepare: PrepareFrame | None = None,
 ) -> None:
     if hub.connections(principal.user_id) >= MAX_CONNECTIONS_PER_USER:
         await websocket.close(CLOSE_TOO_MANY)
@@ -274,9 +330,13 @@ async def serve_socket(
 
     async def send() -> None:
         while True:
-            await websocket.send_text(
-                json.dumps(await subscriber.queue.get(), separators=(",", ":"))
-            )
+            message = await subscriber.next_frame()
+            if prepare is not None:
+                prepared = await prepare(subscriber.principal, message)
+                if prepared is None:
+                    continue
+                message = prepared
+            await websocket.send_text(json.dumps(message, separators=(",", ":")))
 
     async def watch() -> None:
         elapsed = 0.0
@@ -313,7 +373,9 @@ async def serve_socket(
                 if message.op == "unsubscribe":
                     subscriber.channels.discard(request.name)
                     continue
-                if len(subscriber.channels) >= MAX_CHANNELS:
+                if request.name in subscriber._resync:
+                    continue
+                if len(subscriber.channels) + len(subscriber._resync) >= MAX_CHANNELS:
                     subscriber.offer({"op": "error", "code": "rate_limited", "ch": request.name})
                     continue
                 try:
@@ -331,10 +393,15 @@ async def serve_socket(
                 until = hub.position
                 subscriber.channels.add(request.name)
                 subscriber.offer({"op": "subscribed", "ch": request.name, "seq": until.encode()})
-                if cursor is not None and cursor < until:
+                if cursor is not None and cursor < until and request.name in subscriber.channels:
+                    subscriber._replay[request.name] = []
                     if not await _backfill(subscriber, outbox, request.name, cursor, until):
-                        subscriber.channels.discard(request.name)
-                        subscriber.offer({"op": "resync", "ch": request.name})
+                        subscriber.resync(request.name)
+                    backlog = subscriber._replay.pop(request.name, [])
+                    for frame_in_order in backlog:
+                        if request.name not in subscriber.channels:
+                            break
+                        subscriber.offer(frame_in_order)
 
     tasks = [asyncio.create_task(job()) for job in (send, watch, receive)]
     try:
@@ -376,6 +443,7 @@ def install(app: FastAPI, config: Settings) -> None:
         clock: Clock = app.state.login_clock
         events = PostgresEventLog(database, clock)
         conversations = PostgresConversationStore(database, events)
+        bots = PostgresBotStore(database, events)
 
         async def authenticate() -> Principal | None:
             return (await socket_principal(websocket))[0]
@@ -391,19 +459,26 @@ def install(app: FastAPI, config: Settings) -> None:
                 scope = f"user:{principal.user_id}"
             elif channel.startswith("scope:"):
                 scope = channel.removeprefix("scope:")
-            elif channel.startswith("conversation:"):
-                raw_id = channel.removeprefix("conversation:")
+            elif channel.startswith(("conversation:", "tasks:")):
+                channel_kind, _, raw_id = channel.partition(":")
                 try:
-                    conversation_id = UUID(raw_id)
+                    subject_id = UUID(raw_id)
                 except ValueError:
                     return False
-                if raw_id != str(conversation_id):
+                if raw_id != str(subject_id):
                     return False
-                conversation = await conversations.get(principal.tenant(), conversation_id)
-                if conversation is None:
-                    return False
-                scope = conversation.scope_id
-                operation = GrantOperation.CONVERSATIONS_READ
+                if channel_kind == "conversation":
+                    conversation = await conversations.get(principal.tenant(), subject_id)
+                    if conversation is None:
+                        return False
+                    scope = conversation.scope_id
+                    operation = GrantOperation.CONVERSATIONS_READ
+                else:
+                    bot = await bots.get(principal.tenant(), subject_id)
+                    if bot is None:
+                        return False
+                    scope = bot.scope_id
+                    operation = GrantOperation.TASKS_READ
             else:
                 return False
             try:
@@ -415,10 +490,36 @@ def install(app: FastAPI, config: Settings) -> None:
             scopes = PostgresScopeStore(database, events)
             return await scopes.get(principal.tenant(), scope) is not None
 
+        async def prepare(principal: Principal, frame_to_send: Frame) -> Frame | None:
+            if frame_to_send.get("type") != "message.delta":
+                return frame_to_send
+            channel = frame_to_send.get("ch")
+            data = frame_to_send.get("data")
+            if not isinstance(channel, str) or not isinstance(data, dict):
+                return None
+            if not channel.startswith("conversation:") or not await allowed(principal, channel):
+                return None
+            payload = data.get("payload")
+            if not isinstance(payload, dict):
+                return None
+            message = await conversations.get_message(
+                principal.tenant(), UUID(payload["message_id"])
+            )
+            start, end = payload["start"], payload["end"]
+            if (
+                message is None
+                or message.status == "redacted"
+                or str(message.conversation_id) != channel.removeprefix("conversation:")
+            ):
+                return None
+            if not 0 <= start < end <= len(message.text):
+                return {"op": "resync", "ch": channel}
+            return {**frame_to_send, "data": {**data, "delta": message.text[start:end]}}
+
         principal, subprotocol = await socket_principal(websocket)
         if principal is None:
             await websocket.close(CLOSE_UNAUTHENTICATED)
             return
         await serve_socket(
-            websocket, hub, outbox, principal, subprotocol, authenticate, refresh, allowed
+            websocket, hub, outbox, principal, subprotocol, authenticate, refresh, allowed, prepare
         )
