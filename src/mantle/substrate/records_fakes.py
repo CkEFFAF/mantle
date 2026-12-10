@@ -13,6 +13,7 @@ from .events_fakes import InMemoryEventLog, _MemoryUnitOfWork
 from .memory_protocol import tokens
 from .protocol import UnitOfWork
 from .records_protocol import (
+    PROJECT_TYPE,
     REL,
     InvalidRecord,
     Predicate,
@@ -24,13 +25,13 @@ from .records_protocol import (
     RecordNotFound,
     RecordQuery,
     RecordVersion,
+    Trust,
     actor_json,
     jsonpath_filter,
     record_event,
     validate_body,
 )
-from .scopes_fakes import InMemoryScopeStore, readable
-from .scopes_protocol import can_write
+from .scopes_protocol import ScopeStore, can_read, can_write
 
 _MISSING = object()
 
@@ -123,7 +124,7 @@ def _text_matches(record: Record, text: str) -> bool:
 
 
 class InMemoryRecordStore:
-    def __init__(self, events: InMemoryEventLog, scopes: InMemoryScopeStore) -> None:
+    def __init__(self, events: InMemoryEventLog, scopes: ScopeStore) -> None:
         self._events = events
         self._scopes = scopes
         self._records: dict[UUID, Record] = {}
@@ -142,9 +143,15 @@ class InMemoryRecordStore:
 
     def _visible(self, ctx: TenantContext, record_id: UUID) -> Record:
         record = self._records.get(record_id)
-        if record is None or not readable(ctx, record.owner):
+        if record is None or not can_read(ctx, record.owner):
             raise RecordNotFound
         return record
+
+    def _project(self, ctx: TenantContext, scope_id: str) -> Record:
+        for record in self._records.values():
+            if record.scope_id == scope_id and record.type == PROJECT_TYPE:
+                return self._visible(ctx, record.id)
+        raise RecordNotFound
 
     def _writable(self, ctx: TenantContext, record_id: UUID) -> Record:
         record = self._visible(ctx, record_id)
@@ -168,6 +175,16 @@ class InMemoryRecordStore:
             if not can_write(ctx, scope.owner):
                 raise RecordForbidden
             if scope.status != "active":
+                raise InvalidRecord
+            if draft.type == PROJECT_TYPE and scope.kind != "project":
+                raise InvalidRecord
+            if draft.id in self._records or (
+                draft.type == PROJECT_TYPE
+                and any(
+                    record.scope_id == scope.id and record.type == PROJECT_TYPE
+                    for record in self._records.values()
+                )
+            ):
                 raise InvalidRecord
             actor = actor_json(ctx)
             record = Record(
@@ -212,7 +229,7 @@ class InMemoryRecordStore:
         found = [
             record
             for record in self._records.values()
-            if readable(ctx, record.owner)
+            if can_read(ctx, record.owner)
             and (
                 record.scope_id == query.scope_id
                 or (query.descendants and record.scope_id.startswith(query.scope_id + "/"))
@@ -234,6 +251,8 @@ class InMemoryRecordStore:
         now: datetime,
         *,
         work: UnitOfWork | None = None,
+        trust: Trust | None = None,
+        provenance: JsonObject | None = None,
     ) -> Record:
         async with self._work(ctx, work) as unit:
             current = self._writable(ctx, record_id)
@@ -246,6 +265,8 @@ class InMemoryRecordStore:
                 schema_version=schema_version,
                 title=title,
                 body=normalized,
+                trust=current.trust if trust is None else trust,
+                provenance=current.provenance if provenance is None else provenance,
                 version=current.version + 1,
                 updated_by=actor,
                 updated_at=now,
@@ -267,6 +288,8 @@ class InMemoryRecordStore:
     ) -> None:
         async with self._work(ctx, work) as unit:
             record = self._writable(ctx, record_id)
+            if record.type == PROJECT_TYPE:
+                raise RecordForbidden
             self._events._append(unit, record_event(ctx, record, "record.deleted"))
             versions = self._versions.pop(record_id)
             links = {key: at for key, at in self._links.items() if record_id in (key[0], key[2])}
@@ -304,7 +327,7 @@ class InMemoryRecordStore:
         async with self._work(ctx, work) as unit:
             source = self._writable(ctx, src_id)
             target = self._records.get(dst_id)
-            if target is None or not readable(ctx, target.owner) or target.owner != source.owner:
+            if target is None or not can_read(ctx, target.owner) or target.owner != source.owner:
                 raise RecordNotFound
             key = (src_id, rel, dst_id)
             if key in self._links:
@@ -361,7 +384,7 @@ class InMemoryRecordStore:
         found = [
             record
             for record in self._records.values()
-            if readable(ctx, record.owner) and _text_matches(record, text)
+            if can_read(ctx, record.owner) and _text_matches(record, text)
         ]
         found.sort(key=lambda record: (record.updated_at, record.id), reverse=True)
         return found[:limit]
