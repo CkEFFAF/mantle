@@ -237,6 +237,57 @@ class MessageDraft:
         return EventActor(self.author_kind, self.author_id, via)
 
 
+type SummaryKind = Literal["idle", "manual", "rolling"]
+SUMMARY_BATCH_SIZE = 32
+
+
+@dataclass(frozen=True, slots=True)
+class Summary:
+    id: UUID
+    conversation_id: UUID
+    upto_message_id: UUID
+    content: str = field(repr=False)
+    model: str | None
+    kind: SummaryKind
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class SummaryTarget:
+    conversation_id: UUID
+    revision: int
+    after_id: UUID | None
+    through_id: UUID
+
+    def covers(self, message_id: UUID) -> bool:
+        return (
+            self.after_id is None or self.after_id < message_id
+        ) and message_id <= self.through_id
+
+
+@dataclass(frozen=True, slots=True)
+class SummaryBatch:
+    scope_id: str
+    previous: Summary | None
+    messages: list[Message]
+
+
+def summary_event(ctx: TenantContext, scope_id: str, summary: Summary) -> EventDraft:
+    return EventDraft(
+        Owner.user(ctx.user_id),
+        EventActor("system", None, "internal"),
+        "summary.created",
+        {
+            "user_id": str(ctx.user_id),
+            "conversation_id": str(summary.conversation_id),
+            "summary_id": str(summary.id),
+            "upto_message_id": str(summary.upto_message_id),
+            "kind": summary.kind,
+        },
+        scope_id=scope_id,
+    )
+
+
 def message_event(
     ctx: TenantContext,
     scope_id: str,
@@ -334,10 +385,44 @@ class ConversationStore(Protocol):
         conversation_id: UUID,
         *,
         before: UUID | None = None,
+        after: UUID | None = None,
         limit: int = 50,
         task_id: UUID | None = None,
     ) -> list[Message]:
         """Up to ``limit`` messages older than ``before``, oldest first."""
+        ...
+
+    async def summaries(
+        self,
+        ctx: TenantContext,
+        conversation_id: UUID,
+        *,
+        limit: int = 20,
+        task_id: UUID | None = None,
+    ) -> list[Summary]:
+        """Latest coverage first. A task receives only prefixes from its own transcript."""
+        ...
+
+    async def summary_target(
+        self, ctx: TenantContext, conversation_id: UUID
+    ) -> SummaryTarget | None:
+        """Return uncovered committed content. An unavailable conversation raises."""
+        ...
+
+    async def summary_batch(
+        self, ctx: TenantContext, target: SummaryTarget, *, idle_before: datetime | None = None
+    ) -> SummaryBatch | None: ...
+
+    async def save_summary(
+        self,
+        ctx: TenantContext,
+        target: SummaryTarget,
+        summary: Summary,
+        *,
+        idle_before: datetime | None = None,
+        work: UnitOfWork | None = None,
+    ) -> bool:
+        """Publish once if the revision and predecessor still match the planned batch."""
         ...
 
     async def get_message(

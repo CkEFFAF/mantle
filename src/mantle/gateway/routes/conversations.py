@@ -1,5 +1,6 @@
 """Conversations and messages (M2-16, m20)."""
 
+import asyncio
 from datetime import datetime
 from typing import Annotated, Literal, NoReturn
 from uuid import UUID
@@ -7,6 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
+from mantle.convo.summaries import summary_job
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.grants import GrantOperation, covers
 from mantle.core.principal import PrincipalKind
@@ -26,6 +28,7 @@ from mantle.substrate.conversations_protocol import (
     MessageDraft,
     MessageNotFound,
     MessageStatus,
+    SummaryKind,
     validate_content,
 )
 from mantle.substrate.database import Database
@@ -85,6 +88,21 @@ class MessageReply(BaseModel):
     trust: Literal["trusted", "internal", "untrusted"]
     edited_at: datetime | None
     created_at: datetime
+
+
+class SummaryReply(BaseModel):
+    id: UUID
+    conversation_id: UUID
+    upto_message_id: UUID
+    content: str
+    model: str | None
+    kind: SummaryKind
+    created_at: datetime
+
+
+class SummaryRequestReply(BaseModel):
+    queued: bool
+    upto_message_id: UUID | None
 
 
 class CreateConversation(BaseModel):
@@ -375,6 +393,50 @@ async def post_message(
     return response
 
 
+@router.get("/v1/conversations/{conversation_id}/summaries", openapi_extra=_READ, responses=_ERRORS)
+async def list_summaries(
+    conversation_id: UUID,
+    response: Response,
+    principal: BrowserPrincipal,
+    stores: Stores,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> list[SummaryReply]:
+    tenant = principal.tenant()
+    if await stores.store.get(tenant, conversation_id) is None:
+        _not_found()
+    response.headers["Cache-Control"] = "no-store"
+    return [
+        SummaryReply.model_validate(summary, from_attributes=True)
+        for summary in await stores.store.summaries(tenant, conversation_id, limit=limit)
+    ]
+
+
+@router.post(
+    "/v1/conversations/{conversation_id}/summaries",
+    status_code=202,
+    openapi_extra=_READ,
+    responses=_ERRORS,
+)
+async def request_summary(
+    conversation_id: UUID, request: Request, principal: BrowserPrincipal, stores: Stores
+) -> SummaryRequestReply:
+    tenant = principal.tenant()
+    try:
+        target = await stores.store.summary_target(tenant, conversation_id)
+    except ConversationNotFound:
+        _not_found()
+    except ConversationArchived:
+        raise MantleError(
+            ErrorCode.STATE_CONFLICT, "The conversation is archived", status_code=409
+        ) from None
+    if target is None:
+        return SummaryRequestReply(queued=False, upto_message_id=None)
+    now = stores.clock.now()
+    await stores.jobs.enqueue_summary(tenant, summary_job(tenant, target, "manual", now), now)
+    request.app.state.conversation_summary_wake.set()
+    return SummaryRequestReply(queued=True, upto_message_id=target.through_id)
+
+
 @router.patch("/v1/messages/{message_id}", openapi_extra=_READ, responses=_ERRORS)
 async def edit_message(
     message_id: UUID, body: EditMessage, principal: BrowserPrincipal, stores: Stores
@@ -441,4 +503,5 @@ async def redact_message(message_id: UUID, principal: BrowserPrincipal, stores: 
 def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
     app.state.conversation_clock = clock
     app.state.conversation_ids = ids
+    app.state.conversation_summary_wake = asyncio.Event()
     app.include_router(router)

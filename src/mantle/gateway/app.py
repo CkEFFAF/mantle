@@ -23,6 +23,7 @@ from mantle.core.secrets import load_secrets
 from mantle.core.settings import Settings
 from mantle.substrate.events import PostgresOutbox
 
+from .conversation_summaries import run_summaries
 from .device_links import install_challenge, run_device_links
 from .middleware import RequestContextMiddleware, error_json
 from .protocol import Readiness
@@ -137,6 +138,7 @@ def create_app(
                 run_device_links(app, config),
                 run_realtime(app, config, outbox, on_event=lambda stream: on_event(app, stream)),
                 run_supervision(app, config),
+                run_summaries(app, config),
             ):
                 yield
         finally:

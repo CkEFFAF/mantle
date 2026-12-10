@@ -12,6 +12,7 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .conversations_protocol import (
+    SUMMARY_BATCH_SIZE,
     Conversation,
     ConversationArchived,
     ConversationChanges,
@@ -21,8 +22,12 @@ from .conversations_protocol import (
     Message,
     MessageDraft,
     MessageNotFound,
+    Summary,
+    SummaryBatch,
+    SummaryTarget,
     conversation_event,
     message_event,
+    summary_event,
 )
 from .events_fakes import InMemoryEventLog, _MemoryUnitOfWork
 from .protocol import UnitOfWork
@@ -42,6 +47,8 @@ class InMemoryConversationStore:
         self._conversations: dict[UUID, tuple[UUID, Conversation]] = {}
         self._messages: dict[UUID, tuple[UUID, Message]] = {}
         self._routed: set[UUID] = set()
+        self._summaries: dict[UUID, tuple[UUID, Summary]] = {}
+        self._summary_revisions: dict[UUID, int] = {}
 
     @asynccontextmanager
     async def _work(
@@ -140,6 +147,10 @@ class InMemoryConversationStore:
             updated_at=now,
         )
         self._conversations[conversation_id] = (ctx.user_id, conversation)
+        if archived_at != current.archived_at:
+            self._summary_revisions[conversation_id] = (
+                self._summary_revisions.get(conversation_id, 0) + 1
+            )
         await self._events.append(
             ctx, conversation_event(ctx, conversation, "conversation.updated")
         )
@@ -210,6 +221,7 @@ class InMemoryConversationStore:
         conversation_id: UUID,
         *,
         before: UUID | None = None,
+        after: UUID | None = None,
         limit: int = 50,
         task_id: UUID | None = None,
     ) -> list[Message]:
@@ -220,11 +232,127 @@ class InMemoryConversationStore:
                 if owner == ctx.user_id
                 and m.conversation_id == conversation_id
                 and (before is None or m.id < before)
+                and (after is None or m.id > after)
                 and (task_id is None or m.task_id == task_id)
             ),
             key=lambda m: m.id,
         )
         return found[-max(1, min(limit, 200)) :]
+
+    def _conversation_messages(self, ctx: TenantContext, conversation_id: UUID) -> list[Message]:
+        return [
+            message
+            for owner, message in self._messages.values()
+            if owner == ctx.user_id and message.conversation_id == conversation_id
+        ]
+
+    async def summaries(
+        self,
+        ctx: TenantContext,
+        conversation_id: UUID,
+        *,
+        limit: int = 20,
+        task_id: UUID | None = None,
+    ) -> list[Summary]:
+        foreign = [
+            message.id
+            for message in self._conversation_messages(ctx, conversation_id)
+            if task_id is not None
+            and message.task_id != task_id
+            and message.status == "complete"
+            and message.text
+        ]
+        found = [
+            summary
+            for owner, summary in self._summaries.values()
+            if owner == ctx.user_id
+            and summary.conversation_id == conversation_id
+            and not any(message_id <= summary.upto_message_id for message_id in foreign)
+        ]
+        return sorted(
+            found,
+            key=lambda summary: (summary.upto_message_id, summary.created_at, summary.id),
+            reverse=True,
+        )[: max(1, min(limit, 100))]
+
+    async def summary_target(
+        self, ctx: TenantContext, conversation_id: UUID
+    ) -> SummaryTarget | None:
+        conversation = self._mine(ctx, conversation_id)
+        if conversation is None:
+            raise ConversationNotFound
+        if conversation.archived_at is not None:
+            raise ConversationArchived
+        messages = self._conversation_messages(ctx, conversation_id)
+        pending = min((m.id for m in messages if m.status == "streaming"), default=None)
+        boundary = max(
+            (
+                m.id
+                for m in messages
+                if m.status == "complete" and m.text and (pending is None or m.id < pending)
+            ),
+            default=None,
+        )
+        latest = await self.summaries(ctx, conversation_id, limit=1)
+        after = latest[0].upto_message_id if latest else None
+        if boundary is None or (after is not None and after >= boundary):
+            return None
+        return SummaryTarget(
+            conversation_id, self._summary_revisions.get(conversation_id, 0), after, boundary
+        )
+
+    async def summary_batch(
+        self, ctx: TenantContext, target: SummaryTarget, *, idle_before: datetime | None = None
+    ) -> SummaryBatch | None:
+        conversation = self._mine(ctx, target.conversation_id)
+        if (
+            conversation is None
+            or conversation.archived_at is not None
+            or self._summary_revisions.get(conversation.id, 0) != target.revision
+            or (
+                idle_before is not None
+                and (
+                    conversation.last_message_at is None
+                    or conversation.last_message_at > idle_before
+                )
+            )
+        ):
+            return None
+        latest = await self.summaries(ctx, conversation.id, limit=1)
+        previous = latest[0] if latest else None
+        if (None if previous is None else previous.upto_message_id) != target.after_id:
+            return None
+        messages = sorted(
+            (
+                m
+                for m in self._conversation_messages(ctx, conversation.id)
+                if target.covers(m.id) and m.status == "complete" and m.text
+            ),
+            key=lambda message: message.id,
+        )[:SUMMARY_BATCH_SIZE]
+        return SummaryBatch(conversation.scope_id, previous, messages)
+
+    async def save_summary(
+        self,
+        ctx: TenantContext,
+        target: SummaryTarget,
+        summary: Summary,
+        *,
+        idle_before: datetime | None = None,
+        work: UnitOfWork | None = None,
+    ) -> bool:
+        if summary.conversation_id != target.conversation_id or not target.covers(
+            summary.upto_message_id
+        ):
+            return False
+        async with self._work(ctx, work) as unit:
+            batch = await self.summary_batch(ctx, target, idle_before=idle_before)
+            if batch is None or not any(m.id == summary.upto_message_id for m in batch.messages):
+                return False
+            await self._events.append(ctx, summary_event(ctx, batch.scope_id, summary), uow=unit)
+            self._summaries[summary.id] = (ctx.user_id, summary)
+            unit.undo.append(lambda: self._summaries.__delitem__(summary.id))
+        return True
 
     async def get_message(
         self, ctx: TenantContext, message_id: UUID, *, work: UnitOfWork | None = None
@@ -272,6 +400,7 @@ class InMemoryConversationStore:
         *,
         work: UnitOfWork | None = None,
         delta_start: int | None = None,
+        activity_at: datetime | None = None,
     ) -> Message:
         async with self._work(ctx, work) as unit:
             previous = self._messages[message.id]
@@ -286,7 +415,48 @@ class InMemoryConversationStore:
             )
             self._messages[message.id] = (ctx.user_id, message)
             unit.undo.append(lambda: self._messages.__setitem__(message.id, previous))
+            if activity_at is not None:
+                last = conversation.last_message_at
+                self._conversations[conversation.id] = (
+                    ctx.user_id,
+                    replace(
+                        conversation,
+                        last_message_at=activity_at if last is None else max(last, activity_at),
+                    ),
+                )
+                unit.undo.append(
+                    lambda: self._conversations.__setitem__(
+                        conversation.id, (ctx.user_id, conversation)
+                    )
+                )
+            old = previous[1]
+            if old.status == "complete" and (
+                old.text != message.text or old.status != message.status
+            ):
+                self._invalidate_summaries(ctx, unit, message)
         return message
+
+    def _invalidate_summaries(
+        self, ctx: TenantContext, unit: _MemoryUnitOfWork, message: Message
+    ) -> None:
+        conversation_id = message.conversation_id
+        revision = self._summary_revisions.get(conversation_id, 0)
+        self._summary_revisions[conversation_id] = revision + 1
+        removed = {
+            key: item
+            for key, item in self._summaries.items()
+            if item[0] == ctx.user_id
+            and item[1].conversation_id == conversation_id
+            and item[1].upto_message_id >= message.id
+        }
+        for key in removed:
+            del self._summaries[key]
+
+        def undo() -> None:
+            self._summary_revisions[conversation_id] = revision
+            self._summaries.update(removed)
+
+        unit.undo.append(undo)
 
     async def edit(
         self,
@@ -305,7 +475,7 @@ class InMemoryConversationStore:
         ):
             raise MessageNotFound
         updated = replace(current, content=list(content), text=text, edited_at=now)
-        return await self._store(ctx, updated, "message.updated")
+        return await self._store(ctx, updated, "message.updated", activity_at=now)
 
     async def finish(
         self,
@@ -322,7 +492,7 @@ class InMemoryConversationStore:
         if current is None or current.status != "streaming":
             raise MessageNotFound
         updated = replace(current, content=list(content), text=text, status=status)
-        return await self._store(ctx, updated, "message.completed", work=work)
+        return await self._store(ctx, updated, "message.completed", work=work, activity_at=now)
 
     async def append_stream(
         self, ctx: TenantContext, message_id: UUID, delta: str, *, work: UnitOfWork | None = None
@@ -343,7 +513,7 @@ class InMemoryConversationStore:
         if current is None or current.status == "redacted":
             raise MessageNotFound
         updated = replace(current, content=[], text="", status="redacted", edited_at=now)
-        return await self._store(ctx, updated, "message.updated")
+        return await self._store(ctx, updated, "message.updated", activity_at=now)
 
     async def mark_answered(
         self,

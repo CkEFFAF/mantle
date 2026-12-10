@@ -8,6 +8,7 @@ from statistics import quantiles
 from time import perf_counter
 from uuid import UUID
 
+from mantle.convo.summaries import summarize_batch
 from mantle.core.fakes import FakeClock
 from mantle.core.tenancy import TenantContext
 from mantle.runtime.agent import AgentRuntime
@@ -25,6 +26,7 @@ from mantle.substrate.conversations_protocol import (
     ConversationDraft,
     Message,
     MessageDraft,
+    Summary,
     validate_content,
 )
 from mantle.substrate.events_fakes import InMemoryEventLog
@@ -287,6 +289,90 @@ async def test_named_steering_to_a_queued_task_stays_in_its_own_history() -> Non
     for task, instruction in zip(tasks, ("Use the third chart", "Leave on Sunday"), strict=True):
         (turn,) = await history(ALICE, task)
         assert turn.role == "user" and turn.content.endswith(instruction)
+
+
+async def test_history_replaces_covered_turns_only_for_the_task_that_owns_them() -> None:
+    world = await _world([], [], execute=False)
+    first_task, second_task = [
+        await world.tasks.create(
+            ALICE,
+            TaskDraft(world.id(), world.bot_id, title, {}, conversation_id=world.conversation.id),
+            world.clock.now(),
+        )
+        for title in ("Document the deployment", "Compare the invoices")
+    ]
+    first = await world.say("Use the recent draft")
+    await world.conversations.assign_task(ALICE, first.id, first_task.id)
+    target = await world.conversations.summary_target(ALICE, world.conversation.id)
+    assert target is not None
+    summary = Summary(
+        world.id(),
+        world.conversation.id,
+        first.id,
+        "Use the deployment draft",
+        "fixture",
+        "manual",
+        world.clock.now(),
+    )
+    saved = await world.conversations.save_summary(ALICE, target, summary)
+    assert saved
+
+    other = await world.say("Check the March invoice")
+    await world.conversations.assign_task(ALICE, other.id, second_task.id)
+    newer = await world.say("Add the rollout dates")
+    await world.conversations.assign_task(ALICE, newer.id, first_task.id)
+    mixed = await world.conversations.summary_target(ALICE, world.conversation.id)
+    assert mixed is not None
+    saved = await world.conversations.save_summary(
+        ALICE,
+        mixed,
+        Summary(
+            world.id(),
+            world.conversation.id,
+            newer.id,
+            "Deployment and invoice",
+            "fixture",
+            "manual",
+            world.clock.now(),
+        ),
+    )
+    assert saved
+
+    history = conversation_history(world.conversations)
+    first_history = await history(ALICE, first_task)
+    second_history = await history(ALICE, second_task)
+    assert [turn.content for turn in first_history] == [
+        "Earlier conversation summary:\nUse the deployment draft",
+        "Add the rollout dates",
+    ]
+    assert [turn.content for turn in second_history] == ["Check the March invoice"]
+
+
+async def test_summary_coverage_advances_only_over_turns_sent_to_the_model() -> None:
+    world = await _world([], [], execute=False)
+    first = await world.say("a" * 60_000)
+    await world.say("b" * 50_000)
+    target = await world.conversations.summary_target(ALICE, world.conversation.id)
+    assert target is not None
+    batch = await world.conversations.summary_batch(ALICE, target)
+    assert batch is not None
+    sent: list[str] = []
+
+    async def model(ctx: TenantContext, scope: str, transcript: str) -> tuple[str, str]:
+        sent.extend(turn["text"] for turn in json.loads(transcript)["messages"])
+        return "First part", "scripted"
+
+    summary = await summarize_batch(
+        ALICE,
+        target,
+        batch,
+        "manual",
+        summarize=model,
+        clock=world.clock,
+        ids=world.id,
+    )
+    assert summary is not None and summary.upto_message_id == first.id
+    assert sent == [first.text]
 
 
 async def test_labeled_routing_corpus() -> None:

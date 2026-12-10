@@ -175,6 +175,12 @@ class _MessageDeltaPayload(_MessagePayload):
     end: int = Field(ge=1)
 
 
+class _SummaryPayload(_ConversationPayload):
+    summary_id: UUID
+    upto_message_id: UUID
+    kind: Literal["idle", "manual", "rolling"]
+
+
 class _LimitPayload(_UserPayload):
     limit_id: UUID
 
@@ -259,6 +265,7 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "message.delta": _MessageDeltaPayload,
         "message.updated": _MessagePayload,
         "message.completed": _MessagePayload,
+        "summary.created": _SummaryPayload,
     }
 )
 EVENT_SCHEMAS: Mapping[str, dict[str, JsonValue]] = MappingProxyType(

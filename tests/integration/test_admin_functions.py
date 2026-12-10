@@ -25,6 +25,8 @@ APP_ADMIN_FUNCTIONS = {
     "claim_jobs_for",
     "supervision_due_runs",
     "supervision_queued_bots",
+    "due_conversation_summaries",
+    "clear_finished_summary_job",
     "complete_job",
     "consume_invite",
     "cursor",

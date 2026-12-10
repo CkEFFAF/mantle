@@ -127,7 +127,7 @@
 | M2-15 | 代理运行时的工具循环、工具注册表与底座工具 | [m03](specs/modules/m03-agent-runtime.md) | M2-11 M2-14 | ✅ PR #33 |
 | M2-16 | 会话、消息与实时订阅，线程和摘要表（迁移 0029） | [m20](specs/modules/m20-conversations.md) | M2-14 | ✅ PR #35 |
 | M2-17 | 监督器的消息路由、转向、控制与兄弟运行上下文（迁移 0030） | [m22](specs/modules/m22-async-interaction.md) | M2-15 M2-16 | ✅ PR #36 |
-| M2-18 | 空闲与手动摘要 | m20 | M2-16 C-07 | ⬜ 待开发 |
+| M2-18 | 空闲与手动摘要（迁移 0031） | [m20](specs/modules/m20-conversations.md) | M2-16 C-07 | 🔶 开发中 |
 | M2-19 | Web 聊天面板、任务卡片、用量与供应商页 | m07 | M2-17 M2-12 | ⬜ 待开发 |
 | M2-20 | 退出门槛验证 | m30 | 以上 | ⬜ 待验收 |
 
@@ -145,7 +145,7 @@ M3 开工前完成 R5。作业领取应按队列和计划时间筛出有限候�
 | M3-06 | 污染会话规则与隔离读取器 | m13 |
 | M3-07 | 评估框架：公开基准、个人金标准集、场景测试、回放对比 | m14 |
 | M3-08 | 嵌入模型选型 | m14、m29 |
-| M3-09 | 导入任务（预留迁移 0031）、导入包、管线 | [m28](specs/modules/m28-knowledge-import.md) |
+| M3-09 | 导入任务（迁移编号待分配）、导入包、管线 | [m28](specs/modules/m28-knowledge-import.md) |
 | M3-10 | 配方：ChatGPT、Claude、Octopus | m28 |
 | M3-11 | Octopus 数据迁移演练与正式迁移 | m28 |
 
@@ -295,6 +295,7 @@ M3 开工前完成 R5。作业领取应按队列和计划时间筛出有限候�
 | 0028 | `tasks`、`runs`、`steering_messages` | M2-14 |
 | 0029 | `conversations`、`threads`、`messages`、`summaries` | M2-16 |
 | 0030 | 消息路由标记、作业领取过滤与运行回收查询 | M2-17 |
+| 0031 | 摘要覆盖索引、消息修改失效和空闲作业查询 | M2-18 |
 
 ---
 

@@ -106,12 +106,25 @@ def conversation_history(
     async def history(ctx: TenantContext, task: Task) -> list[ModelMessage]:
         if task.conversation_id is None:
             return []
-        page = await store.messages(ctx, task.conversation_id, limit=limit, task_id=task.id)
-        return [
+        summaries = await store.summaries(ctx, task.conversation_id, limit=1, task_id=task.id)
+        summary = summaries[0] if summaries else None
+        page = await store.messages(
+            ctx,
+            task.conversation_id,
+            limit=limit,
+            task_id=task.id,
+            after=None if summary is None else summary.upto_message_id,
+        )
+        messages = [
             ModelMessage("user" if m.author_kind == "user" else "assistant", m.text)
             for m in page
             if m.status == "complete" and m.text and m.author_kind != "system"
         ]
+        if summary is not None:
+            messages.insert(
+                0, ModelMessage("assistant", f"Earlier conversation summary:\n{summary.content}")
+            )
+        return messages
 
     return history
 

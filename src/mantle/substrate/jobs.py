@@ -2,9 +2,11 @@
 
 from datetime import datetime
 
+from mantle.core.tenancy import TenantContext
+
 from .database import Connection, Database, DatabaseUnitOfWork
 from .jobs_protocol import Job, JobDraft, JobHealth, Lane, validate_claim, validate_error
-from .protocol import InvalidUnitOfWork
+from .protocol import InvalidUnitOfWork, UnitOfWork
 
 
 class PostgresJobQueue:
@@ -37,6 +39,22 @@ class PostgresJobQueue:
             now,
         )
         return int(row_id)
+
+    async def enqueue_summary(
+        self, ctx: TenantContext, draft: JobDraft, now: datetime, *, work: UnitOfWork | None = None
+    ) -> int:
+        if draft.owner_id != ctx.user_id or draft.kind != "conversation.summarize":
+            raise InvalidUnitOfWork("A summary job must use its owner's transaction")
+        async with self._database.unit_of_work(ctx, work) as unit:
+            connection = unit.connection_for(self._database, ctx)
+            # A fresh job ID keeps any expired claimant from completing the replacement.
+            await connection.execute(
+                "SELECT admin.clear_finished_summary_job($1, $2, $3)",
+                draft.idempotency_key,
+                now,
+                draft.payload.get("kind") == "manual",
+            )
+            return await self._enqueue(connection, draft, now)
 
     async def claim(self, lane: Lane, limit: int, lease_seconds: int, now: datetime) -> list[Job]:
         validate_claim(lane, limit, lease_seconds)
