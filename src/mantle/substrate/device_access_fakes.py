@@ -12,6 +12,7 @@ from .device_access_protocol import (
     Approval,
     ApprovalDraft,
     ApprovalStatus,
+    ApprovalUse,
     FolderGrant,
     OpClass,
     covers,
@@ -51,21 +52,17 @@ class InMemoryDeviceAccessStore:
             raise AccessNotFound
         del self._grants[grant_id]
 
-    async def allows(
-        self, ctx: TenantContext, device_id: UUID, op_class: OpClass, path: str, bot_id: UUID
-    ) -> bool:
-        return any(
-            owner == ctx.user_id
-            and g.device_id == device_id
-            and g.op_class == op_class
-            and g.bot_id in (None, bot_id)
-            and covers(g.root, path)
-            for owner, g in self._grants.values()
-        )
-
     async def use(
-        self, ctx: TenantContext, device_id: UUID, op_class: OpClass, path: str, bot_id: UUID
-    ) -> bool:
+        self,
+        ctx: TenantContext,
+        device_id: UUID,
+        op_class: OpClass,
+        path: str,
+        bot_id: UUID,
+        approval: ApprovalUse | None = None,
+        *,
+        consume: bool = True,
+    ) -> str | None:
         candidates = sorted(
             (
                 g
@@ -74,13 +71,26 @@ class InMemoryDeviceAccessStore:
                 and g.device_id == device_id
                 and g.op_class == op_class
                 and g.bot_id in (None, bot_id)
+                and (g.uses_left is None or g.uses_left > 0)
             ),
             key=lambda g: (g.uses_left is not None, g.created_at),
         )
         for found in candidates:
             if not covers(found.root, path):
                 continue
-            if found.uses_left is not None:
+            if found.approval_id is not None:
+                issued = await self.get(ctx, found.approval_id)
+                if (
+                    issued is None
+                    or issued.status != "approved"
+                    or approval is None
+                    or issued.task_id != approval.task_id
+                    or issued.op != approval.op
+                    or issued.path != path
+                    or issued.detail.get("fingerprint") != approval.fingerprint
+                ):
+                    continue
+            if consume and found.uses_left is not None:
                 if found.uses_left <= 1:
                     del self._grants[found.id]
                 else:
@@ -88,8 +98,8 @@ class InMemoryDeviceAccessStore:
                         ctx.user_id,
                         replace(found, uses_left=found.uses_left - 1),
                     )
-            return True
-        return False
+            return found.root
+        return None
 
     async def request(self, ctx: TenantContext, draft: ApprovalDraft, now: datetime) -> Approval:
         if not self._owns(ctx, draft.device_id) or not self._owns(ctx, draft.bot_id):
@@ -143,7 +153,7 @@ class InMemoryDeviceAccessStore:
         if approve:
             grant = FolderGrant(
                 grant_id, decided.device_id, decided.path, decided.op_class, decided.bot_id,
-                None if remember else 1, now,
+                None if remember else 1, now, None if remember else decided.id,
             )  # fmt: skip
             self._grants[grant_id] = (ctx.user_id, grant)
         return decided

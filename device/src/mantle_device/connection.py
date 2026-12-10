@@ -215,6 +215,7 @@ async def _session(
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        operations.close_transfers()
 
 
 async def _loop(

@@ -21,6 +21,8 @@ mantle.finish()
 
 - Nested dicts become `a/b` keys; numpy/torch scalars are accepted; NaN and inf are skipped.
 - Points are sent in the background every 2 s (or every 1000 points); outages are retried.
+- A failed `finish()` can be retried. Creation is sent once because its response can be lost
+  after the server has already created the run.
 - An uncaught exception marks the run `failed`; a normal exit marks it `finished`. A run not
   heard from for 10 minutes is shown as `crashed`.
 - `with mantle.init(...) as run:` closes the run at the end of the block.

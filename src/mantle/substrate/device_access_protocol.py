@@ -6,11 +6,16 @@ grant can be for every bot or one bot, and either standing or good for a number 
 Without a grant the bot asks: an approval waits for the owner's decision.
 """
 
+import hashlib
+import json
 import posixpath
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal, Protocol
 from uuid import UUID
+
+from pydantic import JsonValue
 
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
@@ -61,6 +66,19 @@ class FolderGrant:
     bot_id: UUID | None
     uses_left: int | None
     created_at: datetime
+    approval_id: UUID | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalUse:
+    task_id: UUID
+    op: str
+    fingerprint: str
+
+
+def operation_fingerprint(args: Mapping[str, JsonValue]) -> str:
+    encoded = json.dumps(dict(args), sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,17 +124,19 @@ class DeviceAccessStore(Protocol):
 
     async def revoke(self, ctx: TenantContext, grant_id: UUID) -> None: ...
 
-    async def allows(
-        self, ctx: TenantContext, device_id: UUID, op_class: OpClass, path: str, bot_id: UUID
-    ) -> bool:
-        """Whether a grant would allow this, without spending a use."""
-        ...
-
     async def use(
-        self, ctx: TenantContext, device_id: UUID, op_class: OpClass, path: str, bot_id: UUID
-    ) -> bool:
-        """Whether a grant allows this; a counted grant loses one use."""
-        ...
+        self,
+        ctx: TenantContext,
+        device_id: UUID,
+        op_class: OpClass,
+        path: str,
+        bot_id: UUID,
+        approval: ApprovalUse | None = None,
+        *,
+        consume: bool = True,
+    ) -> str | None:
+        """Return the authorized root. With consume=False, leave the grant intact."""
+        raise NotImplementedError
 
     async def request(
         self, ctx: TenantContext, draft: ApprovalDraft, now: datetime

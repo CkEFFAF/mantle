@@ -205,7 +205,6 @@ TENANT_DEVICE_ACCESS_QUERIES = {
         "grants",
         "grant",
         "revoke",
-        "allows",
         "use",
         "request",
         "attach_message",

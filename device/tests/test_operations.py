@@ -43,6 +43,23 @@ async def test_paths_cannot_escape_the_allowed_folder(ops: Operations, tmp_path:
     assert allowed_roots(ops.directory) == [work.resolve()]
 
 
+async def test_writes_and_bot_reads_respect_resolved_roots(ops: Operations, tmp_path: Path) -> None:
+    work = tmp_path / "work"
+    other = tmp_path / "other"
+    other.mkdir()
+    original = other / "original.txt"
+    original.write_bytes(b"original")
+    alias = work / "alias"
+    alias.symlink_to(original)
+    for mode in ("overwrite", "append"):
+        with pytest.raises(OperationError, match="outside the allowed folders"):
+            await ops.run("files.write", {"path": str(alias), "mode": mode, "data": "eA=="}, _quiet)
+    set_allowed(ops.directory, [work, other])
+    with pytest.raises(OperationError, match="outside the granted folder"):
+        await ops.run("files.read", {"path": str(alias), "allowed_root": str(work)}, _quiet)
+    assert original.read_bytes() == b"original"
+
+
 async def test_files_round_trip_in_chunks(ops: Operations, tmp_path: Path) -> None:
     target = tmp_path / "work" / "notes" / "a.txt"
     data = base64.b64encode(b"hello world").decode()
@@ -54,6 +71,21 @@ async def test_files_round_trip_in_chunks(ops: Operations, tmp_path: Path) -> No
     assert base64.b64decode(chunk["data"]) == b"wor" and chunk["eof"] is False  # type: ignore[index]
     listing = await ops.run("files.list", {"path": str(target.parent)}, _quiet)
     assert [e["name"] for e in listing["entries"]] == ["a.txt"]  # type: ignore[index]
+
+
+async def test_transfer_replaces_a_file_only_on_commit(ops: Operations, tmp_path: Path) -> None:
+    file = tmp_path / "work" / "receiver"
+    file.write_bytes(b"original")
+    request = {"path": str(file), "transfer_id": "f20ce764-fcae-44d7-a73f-278490b4e380"}
+    chunk = {**request, "mode": "stage", "offset": 0, "data": "bmV3", "overwrite": True}
+    await ops.run("files.write", chunk, _quiet)
+    assert file.read_bytes() == b"original"
+    await ops.run("files.write", {**request, "mode": "abort"}, _quiet)
+    assert list(file.parent.iterdir()) == [file]
+    await ops.run("files.write", chunk, _quiet)
+    await ops.run("files.write", {**request, "mode": "commit", "offset": 3}, _quiet)
+    assert file.read_bytes() == b"new"
+    assert list(file.parent.iterdir()) == [file]
 
 
 async def test_commands_stream_lines_and_report_exit_codes(ops: Operations, tmp_path: Path) -> None:
@@ -102,7 +134,7 @@ async def test_an_acp_agent_runs_in_an_allowed_folder(ops: Operations, tmp_path:
         {"agent": "fake", "cwd": str(work), "prompt": f"write|{target}"},
         collect,
     )
-    assert result["text"] == "chose=yes read=hi outside=True"  # type: ignore[index]
+    assert result["text"] == "chose=no read=hi outside=True"  # type: ignore[index]
     assert (result["session_id"], result["tool_calls"]) == ("s-1", 1)  # type: ignore[index]
     assert target.read_text() == "hi\n"
     assert any('"permission"' in e and "Edit notes.md" in e for e in events)

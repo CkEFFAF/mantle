@@ -12,11 +12,14 @@ import os
 import platform
 import socket
 import sys
+import tempfile
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from contextlib import suppress
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from .acp import AgentError, available_agents, configured_agents, run_agent
 from .errors import DeviceError
@@ -24,6 +27,7 @@ from .storage import _read, atomic_write
 
 MAX_READ = 512 * 1024
 MAX_WRITE = 512 * 1024
+MAX_TRANSFER = 1024 * 1024 * 1024
 MAX_LIST = 1000
 MAX_LINE = 4000
 TAIL = 16 * 1024
@@ -59,25 +63,44 @@ def set_allowed(directory: Path, roots: list[Path]) -> None:
     atomic_write(_allowed_file(directory), json.dumps(unique).encode("utf-8"))
 
 
+@dataclass(frozen=True, slots=True)
+class _StagedFile:
+    target: Path
+    temporary: Path
+    overwrite: bool
+
+
 @dataclass(slots=True)
 class Operations:
     directory: Path
     """The client's configuration directory, where ``allowed.json`` lives."""
 
-    def _inside(self, raw: object, *, must_exist: bool = True) -> Path:
+    _staged: dict[UUID, _StagedFile] = field(default_factory=dict, init=False)
+
+    def close_transfers(self) -> None:
+        for upload in self._staged.values():
+            with suppress(OSError):
+                upload.temporary.unlink(missing_ok=True)
+        self._staged.clear()
+
+    def _inside(self, raw: object, *, must_exist: bool = True, granted_root: object = None) -> Path:
         if not isinstance(raw, str) or not raw or "\x00" in raw:
             raise OperationError("validation_failed", "A path is required")
-        roots = [root.resolve() for root in allowed_roots(self.directory)]
+        roots = allowed_roots(self.directory)
         if not roots:
             raise OperationError(
                 "forbidden", "No folder is allowed on this device (mantle device allow PATH)"
             )
         path = Path(raw).expanduser()
-        target = (
-            path.resolve(strict=must_exist) if must_exist else path.parent.resolve() / path.name
-        )
+        target = path.resolve(strict=must_exist)
         if not any(target == root or target.is_relative_to(root) for root in roots):
             raise OperationError("forbidden", "The path is outside the allowed folders")
+        if granted_root is not None:
+            if not isinstance(granted_root, str) or not granted_root:
+                raise OperationError("validation_failed", "Invalid granted folder")
+            boundary = Path(os.path.abspath(Path(granted_root).expanduser()))
+            if not target.is_relative_to(boundary):
+                raise OperationError("forbidden", "The path is outside the granted folder")
         return target
 
     async def run(self, op: str, args: dict[str, Any], emit: Emit) -> object:
@@ -109,7 +132,7 @@ class Operations:
         }
 
     async def list_files(self, args: dict[str, Any], emit: Emit) -> object:
-        folder = self._inside(args.get("path"))
+        folder = self._inside(args.get("path"), granted_root=args.get("allowed_root"))
         if not folder.is_dir():
             raise OperationError("validation_failed", "The path is not a folder")
         entries = []
@@ -125,25 +148,28 @@ class Operations:
         return {"path": str(folder), "entries": entries, "truncated": len(entries) >= MAX_LIST}
 
     async def read_file(self, args: dict[str, Any], emit: Emit) -> object:
-        path = self._inside(args.get("path"))
+        path = self._inside(args.get("path"), granted_root=args.get("allowed_root"))
         offset = int(args.get("offset", 0))
         length = min(int(args.get("length", MAX_READ)), MAX_READ)
         if offset < 0 or length < 0 or not path.is_file():
             raise OperationError("validation_failed", "Read a file with a non-negative range")
-        size = path.stat().st_size
         with path.open("rb") as handle:
+            info = os.fstat(handle.fileno())
             handle.seek(offset)
             data = handle.read(length)
         return {
             "path": str(path),
-            "size": size,
+            "size": info.st_size,
+            "version": f"{info.st_ino}:{info.st_mtime_ns}",
             "offset": offset,
             "data": base64.b64encode(data).decode("ascii"),
-            "eof": offset + len(data) >= size,
+            "eof": offset + len(data) >= info.st_size,
         }
 
     async def write_file(self, args: dict[str, Any], emit: Emit) -> object:
-        path = self._inside(args.get("path"), must_exist=False)
+        path = self._inside(
+            args.get("path"), must_exist=False, granted_root=args.get("allowed_root")
+        )
         try:
             data = base64.b64decode(str(args.get("data", "")), validate=True)
         except ValueError:
@@ -151,17 +177,66 @@ class Operations:
         if len(data) > MAX_WRITE:
             raise OperationError("validation_failed", "Write at most 512 KiB at a time")
         mode = args.get("mode", "create")
+        if args.get("transfer_id") is not None:
+            return self._write_transfer(path, mode, data, args)
         if mode not in ("create", "overwrite", "append"):
             raise OperationError("validation_failed", "Unknown write mode")
-        if path.exists() and mode == "create":
-            raise OperationError("already_exists", "The file already exists")
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("ab" if mode == "append" else "wb") as handle:
-            handle.write(data)
+        file_mode = {"create": "xb", "overwrite": "wb", "append": "ab"}[mode]
+        try:
+            with path.open(file_mode) as handle:
+                handle.write(data)
+        except FileExistsError:
+            raise OperationError("already_exists", "The file already exists") from None
         return {"path": str(path), "written": len(data)}
 
+    def _write_transfer(
+        self, path: Path, mode: object, data: bytes, args: dict[str, Any]
+    ) -> dict[str, object]:
+        try:
+            identity = UUID(str(args.get("transfer_id")))
+        except ValueError:
+            raise OperationError("validation_failed", "Invalid transfer id") from None
+        upload = self._staged.get(identity)
+        if upload is not None and upload.target != path:
+            raise OperationError("validation_failed", "The transfer destination changed")
+        if mode == "abort":
+            if upload is not None:
+                upload.temporary.unlink(missing_ok=True)
+                del self._staged[identity]
+            return {"path": str(path), "written": 0}
+        offset = args.get("offset")
+        if mode not in ("stage", "commit") or type(offset) is not int or offset < 0:
+            raise OperationError("validation_failed", "Invalid transfer mode or offset")
+        if offset + len(data) > MAX_TRANSFER:
+            raise OperationError("too_large", "The file exceeds 1 GiB")
+        if mode == "stage" and upload is None and offset == 0:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                dir=path.parent, prefix=".mantle-", delete=False
+            ) as temp:
+                upload = _StagedFile(path, Path(temp.name), args.get("overwrite") is True)
+            self._staged[identity] = upload
+        if upload is None or upload.temporary.stat().st_size != offset:
+            raise OperationError("validation_failed", "The transfer offset changed")
+        if mode == "stage":
+            with upload.temporary.open("ab") as handle:
+                handle.write(data)
+            return {"path": str(path), "written": len(data)}
+        try:
+            if upload.overwrite:
+                upload.temporary.replace(path)
+            else:
+                os.link(upload.temporary, path)
+                upload.temporary.unlink()
+        except FileExistsError:
+            raise OperationError("already_exists", "The file already exists") from None
+        del self._staged[identity]
+        return {"path": str(path), "written": offset}
+
     async def agent(self, args: dict[str, Any], emit: Emit) -> object:
-        cwd = self._inside(args.get("cwd"))
+        granted_root = args.get("allowed_root")
+        cwd = self._inside(args.get("cwd"), granted_root=granted_root)
         if not cwd.is_dir():
             raise OperationError("validation_failed", "The working folder does not exist")
         name = str(args.get("agent", ""))
@@ -172,14 +247,16 @@ class Operations:
         if not isinstance(prompt, str) or not prompt.strip():
             raise OperationError("validation_failed", "A prompt is required")
         session = args.get("session_id")
+        fallback = args.get("fallback_prompt")
         try:
             return await run_agent(
                 command,
                 cwd,
                 prompt,
-                lambda raw: self._inside(raw, must_exist=False),
+                lambda raw: self._inside(raw, must_exist=False, granted_root=granted_root),
                 emit,
                 session_id=session if isinstance(session, str) else None,
+                fallback_prompt=fallback if isinstance(fallback, str) else None,
                 timeout=min(float(args.get("timeout_s", 3600)), MAX_TIMEOUT),
             )
         except AgentError as error:
@@ -193,7 +270,7 @@ class Operations:
             ) from None
 
     async def execute(self, args: dict[str, Any], emit: Emit) -> object:
-        cwd = self._inside(args.get("cwd"))
+        cwd = self._inside(args.get("cwd"), granted_root=args.get("allowed_root"))
         if not cwd.is_dir():
             raise OperationError("validation_failed", "The working folder does not exist")
         timeout = min(float(args.get("timeout_s", 600)), MAX_TIMEOUT)
@@ -235,11 +312,14 @@ async def stream_process(
             if text:
                 await emit("error" if name == "stderr" else "info", text)
 
-    readers = asyncio.gather(pump("stdout", process.stdout), pump("stderr", process.stderr))
     timed_out = False
     try:
-        await asyncio.wait_for(readers, timeout)
-        await process.wait()
+        await asyncio.wait_for(
+            asyncio.gather(
+                pump("stdout", process.stdout), pump("stderr", process.stderr), process.wait()
+            ),
+            timeout,
+        )
     except TimeoutError:
         timed_out = True
         _stop(process)
@@ -262,8 +342,8 @@ def _stop(process: asyncio.subprocess.Process) -> None:
         return
     try:
         if sys.platform != "win32":
-            os.killpg(process.pid, 15)
+            os.killpg(process.pid, 9)
         else:
-            process.terminate()
+            process.kill()
     except ProcessLookupError:
         pass

@@ -140,13 +140,20 @@ function DeviceFiles({ deviceId }: { deviceId: string }) {
     if (!current) return
     void action.action(async () => {
       const target = join(current, file.name)
+      const transfer_id = crypto.randomUUID()
       let offset = 0
-      do {
-        const chunk = new Uint8Array(await file.slice(offset, offset + CHUNK).arrayBuffer())
-        await invoke(deviceId, 'files.write', { path: target, data: toBase64(chunk), mode: offset === 0 ? 'create' : 'append' })
-        offset += chunk.length
-        setNotice(t('devices.work.progress', { done: size(offset, i18n.language), total: size(file.size, i18n.language) }))
-      } while (offset < file.size)
+      try {
+        do {
+          const chunk = new Uint8Array(await file.slice(offset, offset + CHUNK).arrayBuffer())
+          await invoke(deviceId, 'files.write', { path: target, data: toBase64(chunk), mode: 'stage', transfer_id, offset })
+          offset += chunk.length
+          setNotice(t('devices.work.progress', { done: size(offset, i18n.language), total: size(file.size, i18n.language) }))
+        } while (offset < file.size)
+        await invoke(deviceId, 'files.write', { path: target, mode: 'commit', transfer_id, offset })
+      } catch (error) {
+        await invoke(deviceId, 'files.write', { path: target, mode: 'abort', transfer_id }).catch(() => undefined)
+        throw error
+      }
       setNotice(t('devices.work.uploaded', { name: file.name }))
       await listing.refetch()
     })
@@ -281,7 +288,10 @@ function BotAccess({ deviceId }: { deviceId: string }) {
   return <Section title={t('devices.work.access')}>
     <p className={styles.meta}>{t('devices.work.accessHint')}</p>
     {pending.length > 0 && <ul className={styles.list}>{pending.map((approval) => <li key={approval.id} className={styles.row}>
-      <span><strong>{botName(approval.bot_id)}</strong> · {approval.op} · <code>{approval.path}</code></span>
+      <span><strong>{botName(approval.bot_id)}</strong> · {approval.op} · <code>{approval.path}</code>
+        {typeof approval.detail.description === 'string' && <span className={styles.meta}> · {approval.detail.description}</span>}
+        {typeof approval.detail.agent === 'string' && <span className={styles.meta}> · {approval.detail.agent}</span>}
+      </span>
       <span className={styles.actions}>{(['once', 'always', 'deny'] as const).map((decision) => <button key={decision}
         type="button" className={decision === 'deny' ? styles.danger : styles.button} disabled={action.busy}
         onClick={() => { void action.action(async () => {

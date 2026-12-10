@@ -13,7 +13,7 @@ from mantle.runtime.agent import AgentRuntime
 from mantle.runtime.devices import DeviceOffline, DeviceView, InvokeOutcome, LogSink
 from mantle.runtime.external import ExternalRuntime, RuntimeSelector
 from mantle.runtime.fakes import ScriptedModel
-from mantle.runtime.supervisor import APPROVE_ALWAYS, Supervisor, conversation_history
+from mantle.runtime.supervisor import APPROVE_ALWAYS, DENY, Supervisor, conversation_history
 from mantle.runtime.tasks import TaskService
 from mantle.runtime.tools import ToolRegistry
 from mantle.substrate.bots_fakes import InMemoryBotStore, sample_template
@@ -196,6 +196,19 @@ async def test_a_local_agent_bot_asks_once_then_streams_and_keeps_its_session() 
     assert second["prompt"] == "Now add a test for the edge case"
     assert (await world.bot_messages())[-1].text == "Answer 2: done."
     assert len(await world.access.approvals(ALICE, status=None)) == 1  # Asked only once.
+
+
+async def test_denial_ends_an_external_agent_task() -> None:
+    world = await _world()
+    await world.say("Run the agent")
+    (approval,) = await world.access.approvals(ALICE)
+    decided = await world.supervisor.decide_approval(ALICE, approval.id, DENY)
+    assert decided is not None
+    await world.supervisor.wait_idle()
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    assert task.status == "cancelled"
+    assert world.device.prompts == []
+    assert await world.access.approvals(ALICE) == []
 
 
 async def test_an_offline_device_makes_the_task_wait() -> None:

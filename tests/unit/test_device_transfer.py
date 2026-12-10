@@ -22,7 +22,6 @@ from mantle.runtime.devices import (
 from mantle.runtime.tools import ToolContext, ToolError
 from mantle.runtime.transfer import CHUNK, TransferFailed, copy_file
 from mantle.substrate.device_access_fakes import InMemoryDeviceAccessStore
-from mantle.substrate.device_access_protocol import FolderGrant
 
 ALICE = TenantContext(UUID(int=4901))
 LAPTOP = UUID(int=4910)
@@ -37,6 +36,8 @@ class TwoDevices:
     files: dict[UUID, dict[str, bytes]] = field(default_factory=lambda: {LAPTOP: {}, SERVER: {}})
     offline: set[UUID] = field(default_factory=set)
     calls: list[tuple[UUID, str]] = field(default_factory=list)
+    staged: dict[tuple[UUID, str], bytes] = field(default_factory=dict)
+    fail_after: int | None = None
 
     async def devices(self, ctx: TenantContext) -> list[DeviceView]:
         return [
@@ -65,6 +66,8 @@ class TwoDevices:
                 return InvokeOutcome(False, None, "not_found", "No such file")
             content = disk[path]
             offset = int(cast(int, args["offset"]))
+            if self.fail_after is not None and offset >= self.fail_after:
+                raise DeviceOffline
             chunk = content[offset : offset + int(cast(int, args["length"]))]
             return InvokeOutcome(
                 True,
@@ -77,10 +80,18 @@ class TwoDevices:
             )
         data = base64.b64decode(str(args["data"]))
         mode = args["mode"]
-        if mode == "create" and path in disk:
+        key = (device_id, str(args["transfer_id"]))
+        if mode == "stage":
+            self.staged[key] = self.staged.get(key, b"") + data
+            return InvokeOutcome(True, {"path": path, "written": len(data)})
+        if mode == "abort":
+            self.staged.pop(key, None)
+            return InvokeOutcome(True, {"path": path})
+        assert mode == "commit"
+        if not args.get("overwrite") and path in disk:
             return InvokeOutcome(False, None, "already_exists", "The file already exists")
-        disk[path] = disk.get(path, b"") + data if mode == "append" else data
-        return InvokeOutcome(True, {"path": path, "written": len(data)})
+        disk[path] = self.staged.pop(key)
+        return InvokeOutcome(True, {"path": path, "written": len(disk[path])})
 
 
 async def test_copies_large_and_empty_files_in_chunks() -> None:
@@ -152,6 +163,39 @@ async def test_copies_large_and_empty_files_in_chunks() -> None:
     assert large.value.code == "too_large" and "/srv/x" not in devices.files[SERVER]
 
 
+async def test_interrupted_and_same_file_copies_preserve_the_original() -> None:
+    devices = TwoDevices()
+    payload = b"a" * (CHUNK + 1)
+    devices.files[LAPTOP]["/source"] = payload
+    devices.files[SERVER]["/target"] = b"original"
+    devices.fail_after = CHUNK
+    with pytest.raises(DeviceOffline):
+        await copy_file(
+            devices,
+            ALICE,
+            source=LAPTOP,
+            source_path="/source",
+            target=SERVER,
+            target_path="/target",
+            run_id=RUN,
+            overwrite=True,
+        )
+    assert devices.files[SERVER]["/target"] == b"original"
+    assert devices.staged == {}
+    devices.fail_after = None
+    result = await copy_file(
+        devices,
+        ALICE,
+        source=LAPTOP,
+        source_path="/source",
+        target=LAPTOP,
+        target_path="/source",
+        run_id=RUN,
+        overwrite=True,
+    )
+    assert result.bytes == len(payload) and devices.files[LAPTOP]["/source"] == payload
+
+
 async def test_the_copy_tool_asks_for_each_side_without_spending_the_other() -> None:
     devices = TwoDevices()
     devices.files[LAPTOP]["/data/a.txt"] = b"hello"
@@ -169,7 +213,7 @@ async def test_the_copy_tool_asks_for_each_side_without_spending_the_other() -> 
             tenant=ALICE,
             bot=SimpleNamespace(id=BOT, name="Helper"),
             task=SimpleNamespace(id=UUID(int=1)),
-            run=SimpleNamespace(id=RUN),
+            run=SimpleNamespace(id=RUN, lease_epoch=0),
         ),
     )
     args: dict[str, JsonValue] = {
@@ -181,21 +225,20 @@ async def test_the_copy_tool_asks_for_each_side_without_spending_the_other() -> 
     copy = tools["device.copy"]
     assert copy.action_class == "files.write"
 
-    async def approve_once(device: UUID, op_class: str, root: str) -> None:
-        await access.grant(
-            ALICE,
-            FolderGrant(UUID(int=next(counter)), device, root, op_class, BOT, 1, NOW),  # type: ignore[arg-type]
-        )
-
     asked = await copy.handler(call, args)
     assert asked.wait_on == "approval" and asked.question is not None
     assert "read /data/a.txt on Laptop" in asked.question
-    await approve_once(LAPTOP, "files.read", "/data/a.txt")
+    assert asked.approval_id is not None
+    await access.decide(ALICE, asked.approval_id, True, False, UUID(int=next(counter)), NOW)
+    altered = await copy.handler(call, {**args, "to_path": "/srv/changed.txt"})
+    assert altered.question is not None and "read /data/a.txt on Laptop" in altered.question
     asked = await copy.handler(call, args)
     assert asked.question is not None and "write /srv/a.txt on Server" in asked.question
     # The one-use read grant is still there while the write side waits.
-    assert await access.allows(ALICE, LAPTOP, "files.read", "/data/a.txt", BOT)
-    await approve_once(SERVER, "files.write", "/srv")
+    (grant,) = await access.grants(ALICE, LAPTOP)
+    assert grant.uses_left == 1
+    assert asked.approval_id is not None
+    await access.decide(ALICE, asked.approval_id, True, False, UUID(int=next(counter)), NOW)
     done = await copy.handler(call, args)
     assert done.content == "Copied 5 bytes to Server:/srv/a.txt."
     assert devices.files[SERVER]["/srv/a.txt"] == b"hello"
