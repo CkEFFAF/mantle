@@ -285,11 +285,15 @@ async def test_summary_writes_are_private_fenced_and_invalidated(world: World) -
     result = Summary(world.id(), chat.id, last, "Decide by Wednesday", "sim", "manual", now)
     denied = await world.store.save_summary(BOB, target, result)
     assert not denied
-    with pytest.raises(RuntimeError, match="abort"):
+
+    async def save_and_abort() -> None:
         async with world.transaction(ALICE) as work:
             saved = await world.store.save_summary(ALICE, target, result, work=work)
             assert saved
             raise RuntimeError("abort")
+
+    with pytest.raises(RuntimeError, match="abort"):
+        await save_and_abort()
     assert await world.store.summaries(ALICE, chat.id) == []
     writes = await asyncio.gather(
         world.store.save_summary(ALICE, target, result),

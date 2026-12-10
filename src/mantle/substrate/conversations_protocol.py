@@ -401,17 +401,18 @@ class ConversationStore(Protocol):
         task_id: UUID | None = None,
     ) -> list[Summary]:
         """Latest coverage first. A task receives only prefixes from its own transcript."""
-        ...
+        raise NotImplementedError
 
     async def summary_target(
         self, ctx: TenantContext, conversation_id: UUID
     ) -> SummaryTarget | None:
         """Return uncovered committed content. An unavailable conversation raises."""
-        ...
+        raise NotImplementedError
 
     async def summary_batch(
         self, ctx: TenantContext, target: SummaryTarget, *, idle_before: datetime | None = None
-    ) -> SummaryBatch | None: ...
+    ) -> SummaryBatch | None:
+        raise NotImplementedError
 
     async def save_summary(
         self,
@@ -423,7 +424,7 @@ class ConversationStore(Protocol):
         work: UnitOfWork | None = None,
     ) -> bool:
         """Publish once if the revision and predecessor still match the planned batch."""
-        ...
+        raise NotImplementedError
 
     async def get_message(
         self, ctx: TenantContext, message_id: UUID, *, work: UnitOfWork | None = None

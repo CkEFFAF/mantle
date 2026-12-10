@@ -220,6 +220,21 @@ async def test_summary_requests_retry_and_idle_work_continues_in_batches(
             assert redacted.status_code == 204
             after_redaction = await owner.get(summary_path)
             assert after_redaction.json() == []
+
+            archived = await owner.patch(
+                path, json={"version": created.json()["version"], "archived": True}, headers=headers
+            )
+            assert archived.status_code == 200
+            archived_request = await owner.post(summary_path, headers=headers)
+            assert archived_request.status_code == 409
+            reopened = await owner.patch(
+                path,
+                json={"version": archived.json()["version"], "archived": False},
+                headers=headers,
+            )
+            assert reopened.status_code == 200
+            queued_again = await owner.post(summary_path, headers=headers)
+            assert queued_again.status_code == 202 and queued_again.json()["queued"]
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             for statement in (

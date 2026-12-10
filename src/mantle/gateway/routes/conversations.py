@@ -423,12 +423,12 @@ async def request_summary(
     tenant = principal.tenant()
     try:
         target = await stores.store.summary_target(tenant, conversation_id)
-    except ConversationNotFound:
-        _not_found()
     except ConversationArchived:
         raise MantleError(
             ErrorCode.STATE_CONFLICT, "The conversation is archived", status_code=409
         ) from None
+    except ConversationNotFound:
+        _not_found()
     if target is None:
         return SummaryRequestReply(queued=False, upto_message_id=None)
     now = stores.clock.now()

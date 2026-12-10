@@ -26,7 +26,6 @@ from mantle.ops.jobs import Worker
 from mantle.runtime.model import Message, ModelCall, ModelUnavailable
 from mantle.substrate.conversations import PostgresConversationStore, PostgresSummaryDiscovery
 from mantle.substrate.conversations_protocol import (
-    ConversationArchived,
     ConversationNotFound,
     SummaryTarget,
 )
@@ -72,7 +71,7 @@ def _worker(app: FastAPI, database: Database, queue: PostgresJobQueue) -> Worker
         return reply.content, reply.model
 
     async def replan_manual(ctx: TenantContext, original: SummaryTarget) -> None:
-        with suppress(ConversationNotFound, ConversationArchived):
+        with suppress(ConversationNotFound):
             candidate = await store.summary_target(ctx, original.conversation_id)
             if candidate is None:
                 return
