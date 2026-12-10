@@ -28,6 +28,8 @@ HTTP：`/v1/conversations`（列表、创建、修改、归档）、`GET /v1/con
 
 WebSocket 频道 `conversation:<id>` 使用和消息读取相同的权限检查。`message.created`、`message.delta`、`message.completed`、`message.updated` 使用可重放的事件游标。增量事件只存消息 ID 和字符区间，网关在授权后读取消息文本并填入 `data.delta`。`typing` 与 `presence` 随 M4 上线。
 
+客户端按会话合并实时事件触发的历史读取。当前读取完成后补读一次在途新事件所需的快照。会话访问撤销时一并丢弃待处理的刷新和缓存。
+
 浏览器从 `GET /v1/conversations/{id}/summaries?limit=` 读取最近的会话摘要。手动 `POST /v1/conversations/{id}/summaries` 需要 CSRF，返回 202 和 `{queued, upto_message_id}`。已有摘要覆盖全部可用内容时返回 `queued: false`。摘要完成时发送 `summary.created`，事件只含标识和覆盖边界。
 
 ## 4. 行为

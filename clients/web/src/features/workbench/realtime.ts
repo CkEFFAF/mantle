@@ -37,6 +37,53 @@ function applyDelta(query: QueryClient, user: string, id: string, frame: EventFr
   return applied
 }
 
+export function messageRefresher(query: QueryClient, user: string) {
+  const active = new Map<string, { dirty: boolean }>()
+  async function request(id: string) {
+    const current = active.get(id)
+    if (current) {
+      current.dirty = true
+      return
+    }
+    const refresh = { dirty: false }
+    const filters = { queryKey: messageKey(user, id), exact: true }
+    active.set(id, refresh)
+    try {
+      while (active.get(id) === refresh) {
+        const cached = query.getQueryCache().find(filters)
+        const alreadyFetching = cached?.isActive() && cached.state.fetchStatus !== 'idle'
+        refresh.dirty = false
+        const invalidation = query.invalidateQueries(filters, { cancelRefetch: false })
+        // TanStack resolves invalidation immediately when a request is paused.
+        const paused = cached?.isActive() && cached.state.fetchStatus === 'paused'
+          ? cached.promise : undefined
+        await Promise.allSettled([invalidation, paused])
+        // Fetching an older page can replace the current read without updating its first page.
+        const paginated = cached?.isActive() && cached.state.fetchStatus === 'idle'
+          && cached.state.fetchMeta?.fetchMore !== undefined
+        if (!alreadyFetching && !refresh.dirty && !paginated) break
+      }
+    } finally {
+      if (active.get(id) === refresh) active.delete(id)
+    }
+  }
+  return {
+    request,
+    delta(id: string, frame: EventFrame) {
+      // A pending history response can overwrite a delta applied to the cache.
+      const status = query.getQueryState(messageKey(user, id))?.fetchStatus
+      if (status === 'fetching' || status === 'paused'
+        || !applyDelta(query, user, id, frame)) return request(id)
+    },
+    forget(id: string) {
+      active.delete(id)
+    },
+    close() {
+      active.clear()
+    },
+  }
+}
+
 export function useWorkbenchEvents(user: string, conversationId: string | null, discardDraft: (id: string) => void) {
   const query = useQueryClient()
   const navigate = useNavigate()
@@ -45,6 +92,7 @@ export function useWorkbenchEvents(user: string, conversationId: string | null, 
 
   useEffect(() => {
     const usage = ['usage-totals', 'usage-cards', 'usage-limits']
+    const history = messageRefresher(query, user)
     function invalidate(...parts: string[]) {
       void query.invalidateQueries({ queryKey: [...m2Key(user), ...parts] })
     }
@@ -54,6 +102,7 @@ export function useWorkbenchEvents(user: string, conversationId: string | null, 
       revoke(channel) {
         if (!channel.startsWith('conversation:')) return
         const id = channel.slice('conversation:'.length)
+        history.forget(id)
         for (const name of ['messages', 'summaries', 'conversation']) {
           query.removeQueries({ queryKey: [...m2Key(user), name, id] })
         }
@@ -67,7 +116,7 @@ export function useWorkbenchEvents(user: string, conversationId: string | null, 
           for (const name of ['conversations', 'bots', 'tasks', 'runs', 'providers', 'models', ...usage]) invalidate(name)
         } else if (channel.startsWith('conversation:')) {
           const id = channel.slice('conversation:'.length)
-          invalidate('messages', id)
+          void history.request(id)
           invalidate('summaries', id)
           invalidate('conversation', id)
         }
@@ -89,9 +138,9 @@ export function useWorkbenchEvents(user: string, conversationId: string | null, 
         }
         const id = frame.channel.slice('conversation:'.length)
         if (frame.type === 'message.delta') {
-          if (!applyDelta(query, user, id, frame)) invalidate('messages', id)
+          void history.delta(id, frame)
         } else if (frame.type.startsWith('message.')) {
-          invalidate('messages', id)
+          void history.request(id)
         } else if (frame.type === 'summary.created') {
           invalidate('summaries', id)
         } else if (frame.type.startsWith('conversation.')) {
@@ -102,6 +151,7 @@ export function useWorkbenchEvents(user: string, conversationId: string | null, 
     events.current = client
     return () => {
       events.current = null
+      history.close()
       client.close()
     }
   }, [discardDraft, navigate, query, user])
