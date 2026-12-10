@@ -121,6 +121,7 @@ def _sse(chunks: list[dict[str, Any]], *, done: bool) -> AsyncIterator[str]:
 
 
 @app.post("/inference/go/v1/chat/completions", include_in_schema=False)
+@app.post("/inference/go/openai/v1/chat/completions", include_in_schema=False)
 @app.post("/chat/completions", include_in_schema=False)
 @app.post("/v1/chat/completions")
 async def chat(
@@ -448,18 +449,17 @@ async def deepseek_balance() -> dict[str, object]:
 @app.get("/inference/go/v1/usage")
 async def opencode_usage() -> dict[str, object]:
     return {
-        "windows": {
-            "5h": {"percent_used": 20, "status": "available", "resets_at": "2026-12-08T08:00:00Z"},
+        "usage": {
+            "rolling": {"percent": 20, "status": "ok", "resetsAt": "2026-12-08T08:00:00Z"},
             "weekly": {
-                "percent_used": 100,
-                "status": "limited",
-                "resets_at": "2026-12-14T00:00:00Z",
+                "percent": 100,
+                "status": "rate-limited",
+                "resetsAt": "2026-12-14T00:00:00Z",
             },
             "monthly": {
-                "percent_used": 45,
-                "status": "available",
-                "resets_at": "2027-01-01T00:00:00Z",
+                "percent": 45,
+                "status": "ok",
+                "resetsAt": "2027-01-01T00:00:00Z",
             },
         },
-        "extra_usage_enabled": False,
     }

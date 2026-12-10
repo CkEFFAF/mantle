@@ -175,7 +175,7 @@ async def test_usage_http_journey(
                 "weekly": "limited",
                 "monthly": "ok",
             }
-            assert go["extra_usage"] is False and go["time_of_day_pricing"] == "none"
+            assert go["extra_usage"] is None and go["time_of_day_pricing"] == "none"
             assert go["daily"] == {
                 "spent": "0",
                 "budget": None,

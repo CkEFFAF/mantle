@@ -18,6 +18,8 @@ jobs:
       MANTLE_TEST_DEVICE_BENCH_REPORT: bench-device-results.json
       MANTLE_TEST_IDENTITY_BENCH_REPORT: bench-identity-results.json
       MANTLE_TEST_EVENT_BENCH_REPORT: bench-event-results.json
+      MANTLE_TEST_WORKSPACE_EVENT_REPORT: bench-workspace-event-results.json
+      MANTLE_TEST_MEMORY_RECALL_REPORT: bench-memory-recall-results.json
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,13 +42,15 @@ jobs:
           npm run build
           npx playwright install --with-deps chromium
       - name: Run browser journeys
-        run: uv run --locked pytest tests/integration/web_journey.py -s --tb=short
-      - name: Run identity, device, and event benchmarks
+        run: uv run --locked pytest tests/integration/web_journey.py tests/integration/web_m2_journey.py -s --tb=short
+      - name: Run identity, device, event, and recall benchmarks
         run: >-
           uv run --locked pytest -s --tb=short
           tests/integration/test_registration_store.py::test_identity_http_benchmark
           tests/integration/test_device_benchmark.py
           tests/integration/event_throughput.py
+          tests/integration/event_delivery_load.py
+          tests/integration/memory_recall_load.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -56,4 +60,6 @@ jobs:
             bench-device-results.json
             bench-identity-results.json
             bench-event-results.json
+            bench-workspace-event-results.json
+            bench-memory-recall-results.json
             clients/web/test-results/

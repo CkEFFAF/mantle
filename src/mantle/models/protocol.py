@@ -41,6 +41,7 @@ class ModelRequest:
     tools: tuple[ToolSpec, ...] = ()
     max_output_tokens: int | None = None
     temperature: float | None = None
+    session_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

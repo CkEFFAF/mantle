@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from datetime import datetime, timedelta
+from functools import partial
 from uuid import UUID
 
 from fastapi import FastAPI
@@ -55,12 +56,15 @@ def _worker(app: FastAPI, database: Database, queue: PostgresJobQueue) -> Worker
     model = RouterCaller(process_router(app, database))
     worker = Worker(queue, clock)
 
-    async def summarize(ctx: TenantContext, scope_id: str, transcript: str) -> tuple[str, str]:
+    async def summarize(
+        ctx: TenantContext, scope_id: str, transcript: str, *, conversation_id: UUID
+    ) -> tuple[str, str]:
         call = ModelCall(
             profile="summarize",
             messages=(Message("system", _PROMPT), Message("user", transcript)),
             scope_id=scope_id,
             max_output_tokens=1600,
+            conversation_id=conversation_id,
         )
         reply = None
         async for piece in model.stream(ctx, call):
@@ -105,7 +109,13 @@ def _worker(app: FastAPI, database: Database, queue: PostgresJobQueue) -> Worker
                 await replan_manual(ctx, target)
             return
         summary = await summarize_batch(
-            ctx, target, batch, kind, summarize=summarize, clock=clock, ids=ids
+            ctx,
+            target,
+            batch,
+            kind,
+            summarize=partial(summarize, conversation_id=target.conversation_id),
+            clock=clock,
+            ids=ids,
         )
         if summary is None:
             return

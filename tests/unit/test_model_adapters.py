@@ -193,9 +193,66 @@ async def test_rate_limit_headers_are_read(client: AsyncClient) -> None:
 
 async def test_adapters_need_a_known_name_and_a_base_url(client: AsyncClient) -> None:
     with pytest.raises(ProviderRequestError):
-        adapter_for("opencode_go", None, KEY, client)
+        adapter_for("openai_compat", None, KEY, client)
     with pytest.raises(ProviderRequestError):
         adapter_for("mystery", "http://sim", KEY, client)
+
+
+async def test_opencode_go_uses_official_paths_and_session_header() -> None:
+    received: list[str] = []
+
+    def respond(request: Request) -> HTTPResponse:
+        received.append(request.url.path)
+        assert request.headers["User-Agent"] == "Mantle"
+        if request.method == "POST":
+            assert request.headers["x-opencode-session"] == "fixture-conversation"
+            return HTTPResponse(
+                200, json={"choices": [{"message": {"content": "Ready"}}], "usage": {}}
+            )
+        if request.url.path.endswith("/models"):
+            return HTTPResponse(200, json={"data": [{"id": "fixture-chat"}]})
+        return HTTPResponse(
+            200,
+            json={
+                "usage": {
+                    "rolling": {"percent": 32, "status": "ok", "resetsAt": "2026-12-11T00:00:00Z"}
+                }
+            },
+        )
+
+    async with AsyncClient(transport=MockTransport(respond)) as http:
+        adapter = adapter_for("opencode_go", None, KEY, http)
+        found = await adapter.list_models()
+        assert found == ["fixture-chat"]
+        (window,) = await adapter.quotas()
+        assert window.used == 32 and window.resets_at is not None and window.details == {}
+        result = await adapter.complete(
+            ModelRequest("fixture-chat", _ask().messages, session_id="fixture-conversation")
+        )
+        assert result.content == "Ready"
+    assert received == [
+        "/inference/go/v1/models",
+        "/inference/go/v1/usage",
+        "/inference/go/openai/v1/chat/completions",
+    ]
+
+
+@pytest.mark.parametrize("body", [[], {"usage": {}}, {"usage": {"rolling": {"percent": "NaN"}}}])
+async def test_opencode_go_does_not_replace_usage_with_invalid_windows(body) -> None:
+    async with AsyncClient(transport=MockTransport(lambda _: HTTPResponse(200, json=body))) as http:
+        adapter = OpenCodeGoAdapter("http://sim", KEY, http)
+        with pytest.raises(ProviderUnavailable, match="OpenCode Go"):
+            await adapter.quotas()
+
+
+async def test_opencode_go_keeps_legacy_proxy_contract() -> None:
+    body = {
+        "windows": {"5h": {"percent_used": 92, "status": "available"}},
+        "extra_usage_enabled": False,
+    }
+    async with AsyncClient(transport=MockTransport(lambda _: HTTPResponse(200, json=body))) as http:
+        (window,) = await OpenCodeGoAdapter("http://sim", KEY, http).quotas()
+    assert (window.used, window.status, window.details) == (92, "near", {"extra_usage": False})
 
 
 def test_new_request_fields_keep_old_hashes() -> None:

@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from hashlib import sha256
 from uuid import UUID
 
 from fastapi import FastAPI, Request
@@ -99,6 +100,7 @@ class RouterCaller:
         self._router = router
 
     async def stream(self, ctx: TenantContext, call: ModelCall) -> AsyncIterator[ModelPiece]:
+        session = call.conversation_id or call.task_id
         request = ModelRequest(
             "",
             tuple(
@@ -113,6 +115,9 @@ class RouterCaller:
             response_format="json_object" if call.profile == "classify" else "text",
             tools=tuple(ToolSpec(t.name, t.description, t.parameters) for t in call.tools),
             max_output_tokens=call.max_output_tokens,
+            session_id=None
+            if session is None
+            else sha256(ctx.user_id.bytes + session.bytes).hexdigest(),
         )
         route = RouteRequest(
             call.profile,

@@ -28,12 +28,13 @@ from .protocol import (
 )
 
 type AdapterName = Literal["openai_compat", "openai", "deepseek", "opencode_go", "anthropic"]
+_GO_ROOT = "https://opencode.ai/inference/go"
 DEFAULT_BASE_URLS: dict[str, str | None] = {
     "openai": "https://api.openai.com/v1",
     "deepseek": "https://api.deepseek.com",
     "anthropic": "https://api.anthropic.com",
     "openai_compat": None,
-    "opencode_go": None,
+    "opencode_go": f"{_GO_ROOT}/openai/v1",
 }
 ANTHROPIC_VERSION = "2023-06-01"
 _DEFAULT_MAX_TOKENS = 4096
@@ -111,6 +112,7 @@ class OpenAICompatibleAdapter:
         client: httpx2.AsyncClient,
     ) -> None:
         self._base = base_url.rstrip("/")
+        self._metadata_base = self._base
         self._headers = {"Authorization": f"Bearer {api_key}"}
         self._client = client
         self.last_limits = RateLimits()
@@ -172,11 +174,14 @@ class OpenAICompatibleAdapter:
             int(completion.get("reasoning_tokens") or 0),
         )
 
+    def _chat_headers(self, request: ModelRequest) -> dict[str, str]:
+        return self._headers
+
     async def complete(self, request: ModelRequest) -> ModelResponse:
         try:
             response = await self._client.post(
                 f"{self._base}/chat/completions",
-                headers=self._headers,
+                headers=self._chat_headers(request),
                 json=self._payload(request, stream=False),
             )
         except httpx2.HTTPError:
@@ -220,7 +225,7 @@ class OpenAICompatibleAdapter:
             async with self._client.stream(
                 "POST",
                 f"{self._base}/chat/completions",
-                headers=self._headers,
+                headers=self._chat_headers(request),
                 json=self._payload(request, stream=True),
             ) as response:
                 self.last_limits = rate_limits(response.headers)
@@ -272,11 +277,14 @@ class OpenAICompatibleAdapter:
 
     async def _get(self, path: str) -> Any:
         try:
-            response = await self._client.get(f"{self._base}{path}", headers=self._headers)
+            response = await self._client.get(f"{self._metadata_base}{path}", headers=self._headers)
         except httpx2.HTTPError:
             raise ProviderUnavailable("Provider could not be reached") from None
         _raise_for(response)
-        return response.json()
+        try:
+            return response.json()
+        except ValueError:
+            raise ProviderUnavailable("Provider sent an unreadable response") from None
 
     async def list_models(self) -> list[str]:
         body = await self._get("/models")
@@ -311,38 +319,66 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
 
 
 class OpenCodeGoAdapter(OpenAICompatibleAdapter):
-    _WINDOWS: dict[str, Literal["rolling_5h", "weekly", "monthly"]] = {
-        "5h": "rolling_5h",
-        "weekly": "weekly",
-        "monthly": "monthly",
-    }
+    def __init__(self, base_url: str, api_key: str, client: httpx2.AsyncClient) -> None:
+        base = base_url.rstrip("/")
+        official = base in (_GO_ROOT, f"{_GO_ROOT}/v1", f"{_GO_ROOT}/openai/v1")
+        super().__init__(f"{_GO_ROOT}/openai/v1" if official else base, api_key, client)
+        if official:
+            self._metadata_base = f"{_GO_ROOT}/v1"
+        self._headers["User-Agent"] = "Mantle"
+
+    def _chat_headers(self, request: ModelRequest) -> dict[str, str]:
+        if request.session_id is None:
+            return self._headers
+        return {**self._headers, "x-opencode-session": request.session_id}
 
     async def quotas(self) -> list[QuotaObservation]:
         body = await self._get("/usage")
+        if not isinstance(body, dict):
+            raise ProviderUnavailable("OpenCode Go sent an invalid usage response")
+        official = "usage" in body
+        windows = body.get("usage" if official else "windows")
+        if not isinstance(windows, dict):
+            raise ProviderUnavailable("OpenCode Go sent an invalid usage response")
+        extra = body.get("extra_usage_enabled")
         found: list[QuotaObservation] = []
-        for name, window in (body.get("windows") or {}).items():
-            kind = self._WINDOWS.get(name)
-            if kind is None or not isinstance(window, dict):
+        names = (
+            ("rolling" if official else "5h", "rolling_5h"),
+            ("weekly", "weekly"),
+            ("monthly", "monthly"),
+        )
+        for name, kind in names:
+            window = windows.get(name)
+            if not isinstance(window, dict):
                 continue
-            used = _number(window.get("percent_used"))
-            limited = window.get("status") == "limited" or (used is not None and used >= 100)
+            percent = window.get("percent" if official else "percent_used")
+            used = _number(percent)
+            if isinstance(percent, bool) or used is None or not 0 <= used <= 100:
+                continue
+            limited = window.get("status") in ("rate-limited", "limited") or used >= 100
             status: Literal["ok", "near", "limited"] = (
-                "limited" if limited else "near" if used is not None and used >= 90 else "ok"
+                "limited" if limited else "near" if used >= 90 else "ok"
             )
-            resets = window.get("resets_at")
+            resets = window.get("resetsAt" if official else "resets_at")
+            try:
+                reset_at = datetime.fromisoformat(resets) if isinstance(resets, str) else None
+            except ValueError:
+                continue
+            if reset_at is not None and reset_at.utcoffset() is None:
+                continue
             found.append(
                 QuotaObservation(
-                    kind=kind,
+                    kind=cast(Literal["rolling_5h", "weekly", "monthly"], kind),
                     used=used,
                     limit=100.0,
                     unit="percent",
                     status=status,
-                    resets_at=datetime.fromisoformat(resets.replace("Z", "+00:00"))
-                    if isinstance(resets, str)
-                    else None,
-                    details={"extra_usage": bool(body.get("extra_usage_enabled"))},
+                    resets_at=reset_at,
+                    details={"extra_usage": extra} if isinstance(extra, bool) else {},
                 )
             )
+        if not found:
+            raise ProviderUnavailable("OpenCode Go sent no recognized usage windows")
         return found
 
 

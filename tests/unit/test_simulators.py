@@ -103,7 +103,7 @@ def test_provider_supplies_deepseek_balance_and_opencode_go_windows() -> None:
 
     usage = client.get("/inference/go/v1/usage")
     assert usage.status_code == 200
-    windows = usage.json()["windows"]
-    assert set(windows) == {"5h", "weekly", "monthly"}
-    assert windows["weekly"]["percent_used"] == 100
-    assert windows["weekly"]["status"] == "limited"
+    windows = usage.json()["usage"]
+    assert set(windows) == {"rolling", "weekly", "monthly"}
+    assert windows["weekly"]["percent"] == 100
+    assert windows["weekly"]["status"] == "rate-limited"

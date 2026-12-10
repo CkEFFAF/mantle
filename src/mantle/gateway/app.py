@@ -292,4 +292,5 @@ def main() -> None:
             access_log=False,
             ws="websockets-sansio",
             ws_max_size=1_048_576,
+            ws_per_message_deflate="m2" not in settings.features,
         )

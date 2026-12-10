@@ -1,5 +1,6 @@
 """Group memberships widen a principal only to the groups the user belongs to now."""
 
+import asyncio
 from datetime import timedelta
 from uuid import UUID
 
@@ -60,6 +61,34 @@ async def test_resolver_caches_briefly_and_forgets_on_change() -> None:
         await resolver.attach(other, lookup)
     await resolver.attach(principal, lookup)
     assert calls[-1] == USER and len(calls) == 6
+
+
+async def test_concurrent_refresh_uses_one_lookup_and_retries_after_invalidation() -> None:
+    resolver = MembershipResolver(FakeClock())
+    principal = _issue_principal(kind=PrincipalKind.SESSION, user_id=USER)
+    loaded = asyncio.Event()
+    revoked = asyncio.Event()
+    lookups = 0
+
+    async def lookup(user: UUID) -> tuple[Membership, ...]:
+        nonlocal lookups
+        assert user == USER
+        lookups += 1
+        if lookups == 1:
+            loaded.set()
+            await revoked.wait()
+            return MEMBERSHIPS
+        return ()
+
+    async with asyncio.TaskGroup() as group:
+        requests = [group.create_task(resolver.attach(principal, lookup)) for _ in range(5)]
+        await loaded.wait()
+        await asyncio.sleep(0)
+        assert lookups == 1
+        resolver.invalidate(USER)
+        revoked.set()
+    assert lookups == 2
+    assert all(not request.result().group_ids for request in requests)
 
 
 def test_resolver_rejects_an_unbounded_cache() -> None:

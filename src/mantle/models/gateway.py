@@ -295,45 +295,62 @@ class ModelRouter:
         outcome: Literal["ok", "error", "rate_limited", "cancelled"],
         response: ModelResponse | None,
         first_token: datetime | None = None,
+        *,
+        held: Sequence[tuple[UUID, Decimal]],
     ) -> None:
-        price: Price | None = price_at(parse_prices(entry.prices), started)
-        period = rate_period(entry.adapter, started)
-        amount = None
-        if response is not None and price is not None:
-            amount = cost(
-                price,
-                period,
-                response.input_tokens,
-                response.cached_tokens,
-                response.output_tokens,
-            )
         ended = self._clock.now()
-        await self._usage.record(
-            ctx,
-            UsageEntry(
-                ts=started,
-                account_id=entry.account_id,
-                account_kind=entry.account_kind,
-                model=entry.model,
-                outcome=outcome,
-                input_tokens=0 if response is None else response.input_tokens,
-                cached_tokens=0 if response is None else response.cached_tokens,
-                output_tokens=0 if response is None else response.output_tokens,
-                reasoning_tokens=0 if response is None else response.reasoning_tokens,
-                cost=amount,
-                currency=None if amount is None or price is None else price.currency,
-                rate_period=period,
-                bot_id=route.attribution.bot_id,
-                scope_id=route.attribution.scope_id,
-                task_id=route.attribution.task_id,
-                run_id=route.attribution.run_id,
-                latency_ms=max(0, int((ended - started).total_seconds() * 1000)),
-                first_token_ms=None
-                if first_token is None
-                else max(0, int((first_token - started).total_seconds() * 1000)),
-                request_id=None if response is None else (response.request_id or None),
-            ),
-        )
+
+        async def write() -> None:
+            price: Price | None = price_at(parse_prices(entry.prices), started)
+            period = rate_period(entry.adapter, started)
+            amount = None
+            if response is not None and price is not None:
+                amount = cost(
+                    price,
+                    period,
+                    response.input_tokens,
+                    response.cached_tokens,
+                    response.output_tokens,
+                )
+            await self._usage.record(
+                ctx,
+                UsageEntry(
+                    ts=started,
+                    account_id=entry.account_id,
+                    account_kind=entry.account_kind,
+                    model=entry.model,
+                    outcome=outcome,
+                    input_tokens=0 if response is None else response.input_tokens,
+                    cached_tokens=0 if response is None else response.cached_tokens,
+                    output_tokens=0 if response is None else response.output_tokens,
+                    reasoning_tokens=0 if response is None else response.reasoning_tokens,
+                    cost=amount,
+                    currency=None if amount is None or price is None else price.currency,
+                    rate_period=period,
+                    bot_id=route.attribution.bot_id,
+                    scope_id=route.attribution.scope_id,
+                    task_id=route.attribution.task_id,
+                    run_id=route.attribution.run_id,
+                    latency_ms=max(0, int((ended - started).total_seconds() * 1000)),
+                    first_token_ms=None
+                    if first_token is None
+                    else max(0, int((first_token - started).total_seconds() * 1000)),
+                    request_id=None if response is None else (response.request_id or None),
+                ),
+            )
+
+        async def commit() -> None:
+            if not held:
+                await write()
+                return
+            # A reserve must see either the pending amount or its committed usage.
+            async with self._locks[ctx.user_id]:
+                try:
+                    await write()
+                finally:
+                    self._release(held)
+
+        await asyncio.shield(commit())
 
     # Calls -----------------------------------------------------------------------------
 
@@ -380,6 +397,9 @@ class ModelRouter:
             if entry is None:
                 attempts.append(Attempt(binding.account_id, binding.model, "unavailable"))
                 continue
+            if not entry.enabled:
+                attempts.append(Attempt(binding.account_id, binding.model, "disabled"))
+                continue
             reason = skip_reason(binding, situation)
             if reason is not None:
                 attempts.append(Attempt(binding.account_id, binding.model, reason))
@@ -419,27 +439,25 @@ class ModelRouter:
                         limits = adapter.last_limits
                         bucket.observe(limits.remaining_requests, limits.retry_after_s)
             except ProviderError as error:
-                self._release(held)
                 breaker.record(False)
                 outcome: Literal["error", "rate_limited"] = (
                     "rate_limited" if isinstance(error, ProviderRateLimited) else "error"
                 )
                 if isinstance(error, ProviderRateLimited):
                     bucket.observe(0, error.retry_after_s)
-                await self._record(ctx, route, entry, started, outcome, None)
+                await self._record(ctx, route, entry, started, outcome, None, held=held)
                 attempts.append(Attempt(binding.account_id, binding.model, outcome))
                 if emitted or not error.retryable:
                     raise
                 continue
             except BaseException:
-                self._release(held)
-                await asyncio.shield(self._record(ctx, route, entry, started, "cancelled", None))
+                await self._record(ctx, route, entry, started, "cancelled", None, held=held)
                 raise
-            self._release(held)
             if response is None:
+                await self._record(ctx, route, entry, started, "error", None, held=held)
                 raise NoRouteAvailable([*attempts, Attempt(*key, "empty_stream")])
             breaker.record(True)
-            await self._record(ctx, route, entry, started, "ok", response, first)
+            await self._record(ctx, route, entry, started, "ok", response, first, held=held)
             attempts.append(Attempt(binding.account_id, binding.model, "ok"))
             if sticky_key is not None:
                 if len(self._sticky) >= _STICKY_LIMIT:
