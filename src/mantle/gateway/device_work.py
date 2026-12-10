@@ -1,0 +1,349 @@
+"""Device work: the bridge bots use, direct invocation, folder grants and approvals."""
+
+from collections.abc import Callable
+from datetime import datetime
+from typing import Annotated, Literal, NoReturn
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
+
+from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
+from mantle.core.protocol import Clock, IdSource
+from mantle.core.tenancy import TenantContext
+from mantle.fabric.links import DeviceLinks, DeviceUnavailable, InvokeEvent
+from mantle.runtime.devices import DeviceOffline, DeviceView, InvokeOutcome, LogSink
+from mantle.substrate.database import Database
+from mantle.substrate.device_access import PostgresDeviceAccessStore
+from mantle.substrate.device_access_protocol import (
+    AccessNotFound,
+    Approval,
+    ApprovalStatus,
+    FolderGrant,
+    InvalidPath,
+    OpClass,
+    normal_path,
+)
+from mantle.substrate.devices import PostgresDeviceRegistry
+from mantle.substrate.events import PostgresEventLog
+
+from .authentication import BrowserPrincipal, identity_database
+
+router = APIRouter(tags=["device work"])
+_ERRORS: dict[int | str, dict[str, object]] = {
+    401: {"model": ErrorEnvelope, "description": "Authentication required"},
+    403: {"model": ErrorEnvelope, "description": "CSRF verification failed"},
+    404: {"model": ErrorEnvelope, "description": "Device, grant or approval unavailable"},
+    409: {"model": ErrorEnvelope, "description": "The device refused or the approval is decided"},
+    422: {"model": ErrorEnvelope, "description": "Invalid request"},
+    503: {"model": ErrorEnvelope, "description": "The device is offline"},
+}
+_PLAIN = {"x-mantle-idempotent": False}
+Op = Annotated[
+    str, StringConstraints(pattern=r"^(system\.info|files\.(list|read|write)|shell\.exec)$")
+]
+
+
+class LinkBridge:
+    """Reach devices through this process's device links."""
+
+    def __init__(
+        self, links: Callable[[], DeviceLinks | None], database: Database, clock: Clock
+    ) -> None:
+        self._find_links = links
+        self._registry = PostgresDeviceRegistry(database, PostgresEventLog(database, clock))
+
+    async def devices(self, ctx: TenantContext) -> list[DeviceView]:
+        found = await self._registry.list_devices(ctx, limit=100)
+        views = []
+        for device in found:
+            if device.revoked_at is not None:
+                continue
+            links = self._find_links()
+            features = None if links is None else links.online(ctx.user_id, device.id)
+            views.append(
+                DeviceView(device.id, device.name, features is not None, features or frozenset())
+            )
+        return views
+
+    async def invoke(
+        self,
+        ctx: TenantContext,
+        device_id: UUID,
+        op: str,
+        args: dict[str, JsonValue],
+        *,
+        run_id: UUID,
+        timeout_s: float,
+        on_log: LogSink | None = None,
+    ) -> InvokeOutcome:
+        links = self._find_links()
+        if links is None:
+            raise DeviceOffline
+
+        async def listen(event: InvokeEvent) -> None:
+            if on_log is not None and event.message:
+                await on_log(event.level or "info", event.message)
+
+        try:
+            result = await links.invoke(
+                ctx.user_id,
+                device_id,
+                op,
+                args,
+                run_id=run_id,
+                timeout_s=timeout_s,
+                listener=listen,
+            )
+        except DeviceUnavailable:
+            raise DeviceOffline from None
+        except TimeoutError:
+            return InvokeOutcome(False, None, "timeout", "The device did not answer in time")
+        if result.ok:
+            return InvokeOutcome(True, result.data)
+        error = result.error
+        return InvokeOutcome(
+            False,
+            None,
+            None if error is None else error.code.value,
+            None if error is None else error.message,
+        )
+
+
+async def bridge(request: Request) -> LinkBridge:
+    database = await identity_database(request)
+    return LinkBridge(
+        lambda: getattr(request.app.state, "device_links", None),
+        database,
+        request.app.state.work_clock,
+    )
+
+
+async def access_store(request: Request) -> PostgresDeviceAccessStore:
+    return PostgresDeviceAccessStore(await identity_database(request))
+
+
+Bridge = Annotated[LinkBridge, Depends(bridge)]
+Access = Annotated[PostgresDeviceAccessStore, Depends(access_store)]
+
+
+class DeviceInvokeBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    op: Op
+    args: dict[str, JsonValue] = Field(default_factory=dict)
+    timeout_s: float = Field(default=120, gt=0, le=3600)
+
+
+class DeviceInvokeReply(BaseModel):
+    ok: bool
+    data: JsonValue = None
+    error_code: str | None = None
+    error: str | None = None
+    logs: list[str] = Field(default_factory=list)
+
+
+class FolderGrantBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    root: Annotated[str, StringConstraints(min_length=1, max_length=1024)]
+    op_class: OpClass
+    bot_id: UUID | None = None
+
+
+class FolderGrantReply(BaseModel):
+    id: UUID
+    device_id: UUID
+    root: str
+    op_class: OpClass
+    bot_id: UUID | None
+    uses_left: int | None
+    created_at: datetime
+
+
+class ApprovalReply(BaseModel):
+    id: UUID
+    device_id: UUID
+    bot_id: UUID
+    task_id: UUID | None
+    op: str
+    op_class: OpClass
+    path: str
+    detail: dict[str, JsonValue]
+    status: ApprovalStatus
+    remember: bool
+    message_id: UUID | None
+    created_at: datetime
+    decided_at: datetime | None
+
+
+class ApprovalDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["once", "always", "deny"]
+
+
+def _grant(grant: FolderGrant) -> FolderGrantReply:
+    return FolderGrantReply(
+        id=grant.id,
+        device_id=grant.device_id,
+        root=grant.root,
+        op_class=grant.op_class,
+        bot_id=grant.bot_id,
+        uses_left=grant.uses_left,
+        created_at=grant.created_at,
+    )
+
+
+def _approval(approval: Approval) -> ApprovalReply:
+    return ApprovalReply(
+        id=approval.id,
+        device_id=approval.device_id,
+        bot_id=approval.bot_id,
+        task_id=approval.task_id,
+        op=approval.op,
+        op_class=approval.op_class,
+        path=approval.path,
+        detail=approval.detail,
+        status=approval.status,
+        remember=approval.remember,
+        message_id=approval.message_id,
+        created_at=approval.created_at,
+        decided_at=approval.decided_at,
+    )
+
+
+def _missing(what: str = "Device unavailable") -> NoReturn:
+    raise MantleError(ErrorCode.NOT_FOUND, what, status_code=404) from None
+
+
+async def _own_device(found: LinkBridge, ctx: TenantContext, device_id: UUID) -> DeviceView:
+    for device in await found.devices(ctx):
+        if device.id == device_id:
+            return device
+    _missing()
+
+
+@router.post("/v1/devices/{device_id}/invoke", openapi_extra=_PLAIN, responses=_ERRORS)
+async def invoke(
+    device_id: UUID,
+    body: DeviceInvokeBody,
+    request: Request,
+    principal: BrowserPrincipal,
+    found: Bridge,
+) -> DeviceInvokeReply:
+    """Run an operation on your own device now (no approval: you are the owner)."""
+    ctx = principal.tenant()
+    await _own_device(found, ctx, device_id)
+    logs: list[str] = []
+
+    async def keep(level: str, message: str) -> None:
+        if len(logs) < 500:
+            logs.append(f"[{level}] {message}")
+
+    ids: IdSource = request.app.state.work_ids
+    try:
+        outcome = await found.invoke(
+            ctx, device_id, body.op, body.args, run_id=ids(), timeout_s=body.timeout_s, on_log=keep
+        )
+    except DeviceOffline:
+        raise MantleError(
+            ErrorCode.DEVICE_UNAVAILABLE, "The device is offline", status_code=503
+        ) from None
+    return DeviceInvokeReply(
+        ok=outcome.ok,
+        data=outcome.data,
+        error_code=outcome.error_code,
+        error=outcome.error,
+        logs=logs,
+    )
+
+
+@router.get("/v1/devices/{device_id}/folder-grants", openapi_extra=_PLAIN, responses=_ERRORS)
+async def list_grants(
+    device_id: UUID, principal: BrowserPrincipal, found: Bridge, access: Access
+) -> list[FolderGrantReply]:
+    ctx = principal.tenant()
+    await _own_device(found, ctx, device_id)
+    return [_grant(g) for g in await access.grants(ctx, device_id)]
+
+
+@router.post(
+    "/v1/devices/{device_id}/folder-grants",
+    status_code=201,
+    openapi_extra=_PLAIN,
+    responses=_ERRORS,
+)
+async def add_grant(
+    device_id: UUID,
+    body: FolderGrantBody,
+    request: Request,
+    principal: BrowserPrincipal,
+    access: Access,
+) -> FolderGrantReply:
+    """Let bots (or one bot) work in a folder of the device without asking."""
+    try:
+        root = normal_path(body.root)
+    except InvalidPath as error:
+        raise MantleError(ErrorCode.VALIDATION_FAILED, str(error), status_code=422) from None
+    ids: IdSource = request.app.state.work_ids
+    clock: Clock = request.app.state.work_clock
+    grant = FolderGrant(ids(), device_id, root, body.op_class, body.bot_id, None, clock.now())
+    try:
+        return _grant(await access.grant(principal.tenant(), grant))
+    except AccessNotFound:
+        _missing("Device or bot unavailable")
+
+
+@router.delete(
+    "/v1/devices/{device_id}/folder-grants/{grant_id}",
+    status_code=204,
+    openapi_extra=_PLAIN,
+    responses=_ERRORS,
+)
+async def remove_grant(
+    device_id: UUID, grant_id: UUID, principal: BrowserPrincipal, access: Access
+) -> Response:
+    try:
+        await access.revoke(principal.tenant(), grant_id)
+    except AccessNotFound:
+        _missing("Grant unavailable")
+    return Response(status_code=204)
+
+
+@router.get("/v1/approvals", openapi_extra=_PLAIN, responses=_ERRORS)
+async def list_approvals(
+    response: Response,
+    principal: BrowserPrincipal,
+    access: Access,
+    status: ApprovalStatus | None = "pending",
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> list[ApprovalReply]:
+    response.headers["Cache-Control"] = "no-store"
+    found = await access.approvals(principal.tenant(), status=status, limit=limit)
+    return [_approval(a) for a in found]
+
+
+@router.post("/v1/approvals/{approval_id}/decide", openapi_extra=_PLAIN, responses=_ERRORS)
+async def decide(
+    approval_id: UUID, body: ApprovalDecision, request: Request, principal: BrowserPrincipal
+) -> ApprovalReply:
+    """Approve once, approve for the folder, or deny; the waiting task then resumes."""
+    from .supervision import supervisor
+
+    decided = await (await supervisor(request)).decide_approval(
+        principal.tenant(), approval_id, body.decision
+    )
+    if decided is None:
+        raise MantleError(
+            ErrorCode.STATE_CONFLICT,
+            "This approval is unavailable or already decided",
+            status_code=409,
+        )
+    return _approval(decided)
+
+
+def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
+    app.state.work_clock = clock
+    app.state.work_ids = ids
+    app.include_router(router)

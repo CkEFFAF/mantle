@@ -355,8 +355,13 @@ class AgentRuntime:
                     )
                     return
                 if result.question is not None:
-                    yield RunEvent("question", result.question)
-                    await self._end(handle, Transition("waiting", "user", result.question[:500]))
+                    data: dict[str, JsonValue] = {"wait_on": result.wait_on}
+                    if result.approval_id is not None:
+                        data["approval_id"] = str(result.approval_id)
+                    yield RunEvent("question", result.question, data)
+                    await self._end(
+                        handle, Transition("waiting", result.wait_on, result.question[:500])
+                    )
                     return
             messages.extend(steering)
         yield RunEvent("error", "The run reached its turn limit", {"code": "turn_limit"})

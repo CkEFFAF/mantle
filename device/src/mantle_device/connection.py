@@ -18,12 +18,17 @@ from mantle_protocol import (
     MAX_FRAME_BYTES,
     ChallengeFrame,
     CloseCode,
+    ErrorCode,
     ErrorFrame,
+    ErrorPayload,
     Frame,
     HelloFrame,
     HelloPayload,
     InventoryFrame,
     InventoryPayload,
+    InvokeFrame,
+    LogFrame,
+    LogPayload,
     PingFrame,
     PongFrame,
     ProofFrame,
@@ -33,6 +38,8 @@ from mantle_protocol import (
     RenewCSRPayload,
     RenewedFrame,
     RenewFrame,
+    ResultFrame,
+    ResultPayload,
     RevokedFrame,
     TimestampPayload,
     WelcomeFrame,
@@ -51,9 +58,11 @@ from . import VERSION
 from .enrollment import _url, make_csr, tls_context, verify_certificate
 from .errors import DeviceError
 from .inventory import JsonObject, collect_inventory
+from .operations import FEATURES, OperationError, Operations
 from .storage import Configuration, Enrollment, PreviousCredential, _read, atomic_write
 
 _REFRESH_SECONDS = 86400
+CANCEL_OP = "invoke.cancel"
 
 
 class _Reconnect(Exception):
@@ -75,6 +84,7 @@ class _Wire:
         self._socket = socket
         self.next_id = count(1).__next__
         self._last = -1
+        self._sending = asyncio.Lock()
 
     async def receive(self, seconds: int) -> Frame:
         async with asyncio.timeout(seconds):
@@ -87,8 +97,12 @@ class _Wire:
         self._last = frame.id
         return frame
 
-    async def send(self, frame: Frame) -> None:
-        await self._socket.send(encode_frame(frame))
+    async def send(self, frame: Frame) -> int:
+        """Number the frame as it is sent, so identifiers always increase on the wire."""
+        async with self._sending:
+            numbered = frame.model_copy(update={"id": self.next_id()})
+            await self._socket.send(encode_frame(numbered))
+            return numbered.id
 
 
 def _ssl(config: Configuration, enrolled: Enrollment, key: Ed25519PrivateKey) -> ssl.SSLContext:
@@ -117,25 +131,23 @@ def connected_recently(directory: Path) -> bool:
 
 async def _welcome(wire: _Wire, enrolled: Enrollment, key: Ed25519PrivateKey) -> int:
     hello = HelloFrame(
-        id=wire.next_id(),
+        id=0,
         p=HelloPayload(
             versions=[DEVICE_PROTOCOL],
-            features=[],
+            features=list(FEATURES),
             client_version=VERSION,
             device_id=str(enrolled.device_id),
         ),
     )
-    await wire.send(hello)
+    hello_id = await wire.send(hello)
     first = await wire.receive(10)
     if isinstance(first, ChallengeFrame):
-        if first.re != hello.id:
+        if first.re != hello_id:
             raise DeviceError("The gateway challenge does not match this device session")
         signature = key.sign(proof_message(first.p.nonce, enrolled.device_id, first.p.server_time))
-        await wire.send(
-            ProofFrame(id=wire.next_id(), re=first.id, p=ProofPayload(signature=signature))
-        )
+        await wire.send(ProofFrame(id=0, re=first.id, p=ProofPayload(signature=signature)))
         first = await wire.receive(10)
-    if not isinstance(first, WelcomeFrame) or first.re != hello.id:
+    if not isinstance(first, WelcomeFrame) or first.re != hello_id:
         raise DeviceError("The gateway did not accept the device protocol session")
     return first.p.heartbeat_s
 
@@ -153,7 +165,7 @@ async def _inventory(
             "hash": digest.hex(),
         }
     )
-    await wire.send(InventoryFrame(id=wire.next_id(), p=payload))
+    await wire.send(InventoryFrame(id=0, p=payload))
 
 
 def _activate_saved(config: Configuration, enrolled: Enrollment) -> Enrollment:
@@ -193,12 +205,32 @@ async def _session(
     heartbeat_s: int,
     collect: Callable[[tuple[str, ...]], JsonObject],
 ) -> None:
+    operations = Operations(config.directory)
+    running: dict[int, asyncio.Task[None]] = {}
+    await _inventory(wire, enrolled, collect)
+    try:
+        await _loop(wire, config, enrolled, heartbeat_s, collect, operations, running, None)
+    finally:
+        tasks = list(running.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def _loop(
+    wire: _Wire,
+    config: Configuration,
+    enrolled: Enrollment,
+    heartbeat_s: int,
+    collect: Callable[[tuple[str, ...]], JsonObject],
+    operations: Operations,
+    running: dict[int, asyncio.Task[None]],
+    pending: _OutgoingRenewal | None,
+) -> None:
     loop = asyncio.get_running_loop()
     next_report = loop.time() + _REFRESH_SECONDS
     next_status = loop.time()
     quiet = 0
-    pending: _OutgoingRenewal | None = None
-    await _inventory(wire, enrolled, collect)
     while True:
         if loop.time() >= next_report:
             await _inventory(wire, enrolled, collect)
@@ -209,35 +241,79 @@ async def _session(
             quiet += 1
             if quiet >= 3:
                 raise
-            await wire.send(PingFrame(id=wire.next_id(), p=TimestampPayload(ts=int(time() * 1000))))
+            await wire.send(PingFrame(id=0, p=TimestampPayload(ts=int(time() * 1000))))
             continue
         quiet = 0
         if loop.time() >= next_status:
             _status(config, online=True, heartbeat_s=heartbeat_s)
             next_status = loop.time() + heartbeat_s
         if isinstance(frame, PingFrame):
-            await wire.send(PongFrame(id=wire.next_id(), re=frame.id, p=frame.p))
+            await wire.send(PongFrame(id=0, re=frame.id, p=frame.p))
         elif isinstance(frame, RevokedFrame):
             raise _Revoked("This device registration has been revoked")
         elif isinstance(frame, RenewFrame):
             if pending is not None:
                 raise DeviceError("The gateway sent duplicate renewal requests")
             key = Ed25519PrivateKey.generate()
-            pending = _OutgoingRenewal(wire.next_id(), key)
-            await wire.send(
-                RenewCSRFrame(
-                    id=pending.request_id, re=frame.id, p=RenewCSRPayload(csr=make_csr(key))
-                )
+            request_id = await wire.send(
+                RenewCSRFrame(id=0, re=frame.id, p=RenewCSRPayload(csr=make_csr(key)))
             )
+            pending = _OutgoingRenewal(request_id, key)
         elif isinstance(frame, RenewedFrame):
             if pending is None or frame.re != pending.request_id:
                 raise DeviceError("The returned certificate does not match the renewal request")
             _save_renewal(config, enrolled, frame, pending)
             raise _Reconnect
+        elif isinstance(frame, InvokeFrame):
+            if frame.p.op == CANCEL_OP:
+                task = running.get(int(frame.p.args.get("invoke", -1)))  # type: ignore[arg-type]
+                if task is not None:
+                    task.cancel()
+                continue
+            job = asyncio.create_task(_invoke(wire, operations, frame))
+            running[frame.id] = job
+            job.add_done_callback(lambda _, key=frame.id: running.pop(key, None))
         elif isinstance(frame, ErrorFrame):
             print(f"Mantle device update rejected ({frame.p.code.value})", file=sys.stderr)
         elif not isinstance(frame, PongFrame):
             raise DeviceError("The gateway sent a frame outside the device session protocol")
+
+
+async def _invoke(wire: _Wire, operations: Operations, frame: InvokeFrame) -> None:
+    """Run one operation and answer with logs and a result; failures become safe errors."""
+
+    async def emit(level: str, message: str) -> None:
+        await wire.send(
+            LogFrame(
+                id=0,
+                re=frame.id,
+                p=LogPayload(ts=int(time() * 1000), level=level, message=message[:4096]),  # type: ignore[arg-type]
+            )
+        )
+
+    try:
+        data = await operations.run(frame.p.op, dict(frame.p.args), emit)
+        result = ResultPayload(ok=True, data=data)  # type: ignore[arg-type]
+    except asyncio.CancelledError:
+        result = _failure("state_conflict", "The operation was cancelled")
+    except OperationError as refused:
+        result = _failure(refused.code, str(refused))
+    except Exception as error:  # noqa: BLE001 - the gateway sees only the type.
+        result = _failure("internal_error", f"The operation failed ({type(error).__name__})")
+    try:
+        await wire.send(ResultFrame(id=0, re=frame.id, p=result))
+    except (ConnectionClosed, OSError):
+        pass
+
+
+def _failure(code: str, message: str) -> ResultPayload:
+    try:
+        known = ErrorCode(code)
+    except ValueError:
+        known = ErrorCode.INTERNAL_ERROR
+    return ResultPayload(
+        ok=False, error=ErrorPayload(code=known, message=message[:4096] or "Failed")
+    )
 
 
 async def run_device(

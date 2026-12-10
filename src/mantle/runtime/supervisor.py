@@ -32,6 +32,7 @@ from mantle.substrate.conversations_protocol import (
     text_blocks,
     validate_content,
 )
+from mantle.substrate.device_access_protocol import AccessNotFound, Approval, DeviceAccessStore
 from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.tasks_protocol import (
     Run,
@@ -138,6 +139,11 @@ def _to_task(task: Task) -> RouteDecision:
     return RouteDecision("answer" if waiting else "steer", task.bot_id, task.id)
 
 
+APPROVE_ONCE = "once"
+APPROVE_ALWAYS = "always"
+DENY = "deny"
+
+
 def _task_option(task_id: UUID) -> str:
     return "t" + base64.b32encode(task_id.bytes).decode("ascii").rstrip("=").lower()
 
@@ -161,6 +167,7 @@ class Supervisor:
         instructions: Instructions = _no_instructions,
         execute: bool = True,
         transaction: RunTransaction | None = None,
+        access: DeviceAccessStore | None = None,
     ) -> None:
         self._clock = clock
         self._ids = ids
@@ -173,6 +180,7 @@ class Supervisor:
         self._instructions = instructions
         self._execute = execute
         self._transaction = transaction
+        self._access = access
         self._running: dict[tuple[UUID, int], asyncio.Task[None]] = {}
         service.on_started = self.dispatch
 
@@ -281,10 +289,13 @@ class Supervisor:
             yield work
 
     async def _stream(self, handle: RunHandle) -> None:
+        approval_id: UUID | None = None
         async with aclosing(self._runtime.execute(handle)) as events:
             if handle.task.conversation_id is None:
-                async for _ in events:
-                    pass
+                async for item in events:
+                    if item.kind == "question" and item.data.get("approval_id"):
+                        approval_id = UUID(str(item.data["approval_id"]))
+                await self._reconcile_approval(handle.tenant, approval_id)
                 return
             reply = _StreamingReply()
             loop = asyncio.get_running_loop()
@@ -318,11 +329,21 @@ class Supervisor:
                         await self._finish_reply(handle, reply, None, "failed")
                         reply = _StreamingReply()
                         await self._publish(handle, event)
+                        if event.kind == "question" and event.data.get("approval_id"):
+                            approval_id = UUID(str(event.data["approval_id"]))
                     pending = asyncio.create_task(advance())
             finally:
                 if not pending.done():
                     pending.cancel()
                 await asyncio.gather(pending, return_exceptions=True)
+        await self._reconcile_approval(handle.tenant, approval_id)
+
+    async def _reconcile_approval(self, ctx: TenantContext, approval_id: UUID | None) -> None:
+        if approval_id is None or self._access is None:
+            return
+        approval = await self._access.get(ctx, approval_id)
+        if approval is not None and approval.status != "pending":
+            await self._apply_approval(ctx, approval)
 
     async def _flush(self, handle: RunHandle, reply: _StreamingReply) -> None:
         if not reply.pending:
@@ -384,6 +405,19 @@ class Supervisor:
         blocks: list[dict[str, object]] = []
         if event.kind == "message" and event.text.strip():
             blocks = [{"type": "text", "text": event.text}]
+        elif event.kind == "question" and event.data.get("approval_id"):
+            blocks = [
+                {
+                    "type": "choice",
+                    "question_id": str(event.data["approval_id"]),
+                    "prompt": _safe_reply(event.text)[:2000] or "May I go ahead?",
+                    "options": [
+                        {"id": APPROVE_ONCE, "label": "Allow once"},
+                        {"id": APPROVE_ALWAYS, "label": "Always allow in this folder"},
+                        {"id": DENY, "label": "Deny"},
+                    ],
+                }
+            ]
         elif event.kind == "question":
             blocks = [
                 {
@@ -403,8 +437,9 @@ class Supervisor:
         if not blocks:
             return
         content, text = validate_content(blocks)
+        approval = event.data.get("approval_id") if event.kind == "question" else None
         async with self._publication(handle) as work:
-            await self._conversations.post(
+            posted = await self._conversations.post(
                 ctx,
                 MessageDraft(
                     self._ids(),
@@ -416,10 +451,84 @@ class Supervisor:
                     text,
                     task_id=task.id,
                     run_id=run.id,
+                    provenance={"approval": str(approval)} if approval else {},
                 ),
                 self._clock.now(),
                 work=work,
             )
+        if approval and self._access is not None:
+            await self._access.attach_message(ctx, UUID(str(approval)), posted.id)
+
+    async def decide_approval(
+        self, ctx: TenantContext, approval_id: UUID, decision: str
+    ) -> Approval | None:
+        """Record the owner's decision, tell the bot in the chat and resume its task."""
+        if self._access is None or decision not in (APPROVE_ONCE, APPROVE_ALWAYS, DENY):
+            return None
+        try:
+            decided = await self._access.decide(
+                ctx,
+                approval_id,
+                decision != DENY,
+                decision == APPROVE_ALWAYS,
+                self._ids(),
+                self._clock.now(),
+            )
+        except AccessNotFound:
+            return None
+        await self._apply_approval(ctx, decided)
+        return decided
+
+    async def _apply_approval(self, ctx: TenantContext, decided: Approval) -> None:
+        decision = (
+            DENY
+            if decided.status == "denied"
+            else APPROVE_ALWAYS
+            if decided.remember
+            else APPROVE_ONCE
+        )
+        if decided.message_id is not None and await self._conversations.mark_answered(
+            ctx, decided.message_id, decision
+        ):
+            choice = await self._conversations.get_message(ctx, decided.message_id)
+            if choice is not None:
+                outcome = {
+                    APPROVE_ONCE: "Approved once. Call the tool again to go ahead.",
+                    APPROVE_ALWAYS: "Approved for this folder. Call the tool again to go ahead.",
+                    DENY: "Denied. Do not try this again; find another way or ask the user.",
+                }[decision]
+                notice, plain = validate_content(
+                    [{"type": "notice", "level": "info", "text": outcome}]
+                )
+                await self._conversations.post(
+                    ctx,
+                    MessageDraft(
+                        self._ids(),
+                        choice.conversation_id,
+                        "bot",
+                        decided.bot_id,
+                        "assistant",
+                        notice,
+                        plain,
+                        task_id=decided.task_id,
+                        reply_to=choice.id,
+                    ),
+                    self._clock.now(),
+                )
+        if decided.task_id is not None:
+            task = await self._tasks.get(ctx, decided.task_id)
+            if task is not None and task.status == "waiting" and task.waiting_on == "approval":
+                if decided.run_id is not None:
+                    run = await self._tasks.get_run(ctx, decided.run_id)
+                    if (
+                        run is None
+                        or run.status != "waiting"
+                        or run.lease_epoch != decided.detail.get("lease_epoch")
+                    ):
+                        return
+                with suppress(TaskConflict, TaskNotFound, RunNotFound):
+                    await self._service.move(ctx, task.id, Transition("running"), task.version)
+                    await self.start_after_route(ctx, RouteDecision("answer", task.bot_id, task.id))
 
     # Routing ---------------------------------------------------------------------------
 

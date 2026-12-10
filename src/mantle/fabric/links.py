@@ -3,10 +3,11 @@
 import asyncio
 import secrets
 from collections import OrderedDict, deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from itertools import count
 from time import monotonic
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import UUID
 
 from cryptography import x509
@@ -23,14 +24,20 @@ from mantle_protocol import (
     Frame,
     HelloFrame,
     InventoryFrame,
+    InvokeFrame,
+    InvokePayload,
+    LogFrame,
     PingFrame,
     PongFrame,
+    ProgressFrame,
     ProofFrame,
     ProtocolError,
     RenewCSRFrame,
     RenewedFrame,
     RenewedPayload,
     RenewFrame,
+    ResultFrame,
+    ResultPayload,
     RevokedFrame,
     TimestampPayload,
     WelcomeFrame,
@@ -40,6 +47,7 @@ from mantle_protocol import (
     negotiate_version,
     proof_message,
 )
+from pydantic import JsonValue
 
 from mantle.core.device_pki import (
     CERTIFICATE_LIFETIME,
@@ -56,6 +64,30 @@ _HANDSHAKE_TIMEOUT = 10
 _RECONNECT_LIMIT = 8
 _RECONNECT_WINDOW = 60
 _RECONNECT_TRACKED = 4096
+_TOUCH_EVERY = 10.0
+INVOKE_FEATURE = "invoke.v1"
+CANCEL_OP = "invoke.cancel"
+
+
+class DeviceUnavailable(Exception):
+    """The device is offline, belongs to someone else, or does not support the operation."""
+
+
+@dataclass(frozen=True, slots=True)
+class InvokeEvent:
+    kind: Literal["progress", "log"]
+    message: str | None
+    percent: float | None = None
+    level: str | None = None
+
+
+type InvokeListener = Callable[[InvokeEvent], Awaitable[None]]
+
+
+@dataclass(slots=True)
+class _Pending:
+    result: "asyncio.Future[ResultPayload]"
+    listener: InvokeListener | None
 
 
 class SocketClosed(Exception):
@@ -89,11 +121,19 @@ class _Wire:
         self._received_id = frame.id
         return frame
 
-    async def send(self, frame: Frame) -> None:
+    async def send(self, frame: Frame, *, on_id: Callable[[int], None] | None = None) -> int:
+        """Number the frame as it is sent, so identifiers always increase on the wire.
+
+        ``on_id`` runs before the bytes leave, so a reply cannot outrun its bookkeeping.
+        """
         async with self._sending:
             if self._closed:
                 raise SocketClosed
-            await self.socket.send(encode_frame(frame))
+            numbered = frame.model_copy(update={"id": self.next_id()})
+            if on_id is not None:
+                on_id(numbered.id)
+            await self.socket.send(encode_frame(numbered))
+            return numbered.id
 
     async def close(self, code: CloseCode, *, revoked: bool = False) -> None:
         async with self._sending:
@@ -118,6 +158,9 @@ class _Session:
     renewal_id: int | None = None
     renewal_issued: bool = False
     pings: deque[int] = field(default_factory=lambda: deque(maxlen=3))
+    features: frozenset[str] = frozenset()
+    pending: dict[int, _Pending] = field(default_factory=dict)
+    touched: float = 0.0
 
 
 class DeviceLinks:
@@ -160,10 +203,9 @@ class DeviceLinks:
             raise CertificateError("Device credential is unavailable")
         if challenge:
             payload = ChallengePayload(nonce=secrets.token_bytes(32), server_time=self._timestamp())
-            request = ChallengeFrame(id=wire.next_id(), re=hello.id, p=payload)
-            await wire.send(request)
+            request_id = await wire.send(ChallengeFrame(id=0, re=hello.id, p=payload))
             proof = await wire.receive(_HANDSHAKE_TIMEOUT)
-            if not isinstance(proof, ProofFrame) or proof.re != request.id:
+            if not isinstance(proof, ProofFrame) or proof.re != request_id:
                 raise CertificateError("Device signature proof is unavailable")
             return self._verify_proof(
                 found,
@@ -239,18 +281,20 @@ class DeviceLinks:
             async with self._attach_locks[device_id.int % len(self._attach_locks)]:
                 if not await store.change_link(link, "attach", self._clock.now()):
                     raise CertificateError("Device registration is unavailable")
-                session = _Session(wire, store, link, identity)
+                session = _Session(
+                    wire, store, link, identity, features=frozenset(hello.p.features)
+                )
                 previous = self._active.get(device_id)
                 self._active[device_id] = session
             if previous is not None:
                 await previous.wire.close(CloseCode.CONNECTION_REPLACED)
             await wire.send(
                 WelcomeFrame(
-                    id=wire.next_id(),
+                    id=0,
                     re=hello.id,
                     p=WelcomePayload(
                         version=version,
-                        features=[],
+                        features=[INVOKE_FEATURE] if INVOKE_FEATURE in hello.p.features else [],
                         heartbeat_s=self._heartbeat_s,
                         server_time=self._timestamp(),
                     ),
@@ -267,10 +311,99 @@ class DeviceLinks:
             pass
         finally:
             if session is not None:
+                for pending in session.pending.values():
+                    if not pending.result.done():
+                        pending.result.set_exception(DeviceUnavailable("The device disconnected"))
+                session.pending.clear()
                 device_id = session.link.device_id
                 if self._active.get(device_id) is session:
                     del self._active[device_id]
                 await store.change_link(session.link, "detach", self._clock.now())
+
+    def online(self, owner_id: UUID, device_id: UUID) -> frozenset[str] | None:
+        """The connected device's features, or ``None`` when it is not online for this owner."""
+        session = self._active.get(device_id)
+        if session is None or session.identity.owner_id != owner_id:
+            return None
+        return session.features
+
+    async def invoke(
+        self,
+        owner_id: UUID,
+        device_id: UUID,
+        op: str,
+        args: dict[str, JsonValue],
+        *,
+        run_id: UUID,
+        lease_epoch: int = 0,
+        timeout_s: float = 600,
+        listener: InvokeListener | None = None,
+    ) -> ResultPayload:
+        """Run an operation on a connected device of the owner and wait for its result."""
+        session = self._active.get(device_id)
+        if (
+            session is None
+            or session.identity.owner_id != owner_id
+            or INVOKE_FEATURE not in session.features
+        ):
+            raise DeviceUnavailable("The device is not online")
+        pending = _Pending(asyncio.get_running_loop().create_future(), listener)
+        frame_id = -1
+
+        def track(number: int) -> None:
+            nonlocal frame_id
+            frame_id = number
+            session.pending[number] = pending
+
+        try:
+            await session.wire.send(
+                InvokeFrame(
+                    id=0,
+                    p=InvokePayload(op=op, args=args, run_id=str(run_id), lease_epoch=lease_epoch),
+                ),
+                on_id=track,
+            )
+            return await asyncio.wait_for(asyncio.shield(pending.result), timeout_s)
+        except SocketClosed:
+            raise DeviceUnavailable("The device disconnected") from None
+        except (TimeoutError, asyncio.CancelledError):
+            await self._cancel(session, frame_id, run_id)
+            raise
+        finally:
+            session.pending.pop(frame_id, None)
+
+    async def _cancel(self, session: _Session, invoke_id: int, run_id: UUID) -> None:
+        try:
+            await session.wire.send(
+                InvokeFrame(
+                    id=0,
+                    p=InvokePayload(
+                        op=CANCEL_OP, args={"invoke": invoke_id}, run_id=str(run_id), lease_epoch=0
+                    ),
+                )
+            )
+        except SocketClosed:
+            pass
+
+    async def _reply(self, session: _Session, frame: Frame) -> None:
+        pending = session.pending.get(frame.re) if frame.re is not None else None
+        if pending is None or pending.result.done():
+            return  # A late answer to a cancelled or timed-out invocation.
+        if isinstance(frame, ResultFrame):
+            pending.result.set_result(frame.p)
+            return
+        if pending.listener is None:
+            return
+        if isinstance(frame, ProgressFrame):
+            event = InvokeEvent("progress", frame.p.message, percent=frame.p.percent)
+        elif isinstance(frame, LogFrame):
+            event = InvokeEvent("log", frame.p.message, level=frame.p.level)
+        else:
+            return
+        try:
+            await pending.listener(event)
+        except Exception:  # noqa: BLE001 - a listener must not break the device session.
+            pass
 
     async def refresh(self, device_id: UUID) -> None:
         session = self._active.get(device_id)
@@ -297,8 +430,7 @@ class DeviceLinks:
                 and not session.renewal_issued
                 and session.identity.renewal_due(self._clock.now())
             ):
-                session.renewal_id = wire.next_id()
-                await wire.send(RenewFrame(id=session.renewal_id, p=EmptyPayload()))
+                session.renewal_id = await wire.send(RenewFrame(id=0, p=EmptyPayload()))
             try:
                 frame = await wire.receive(self._heartbeat_s)
             except TimeoutError:
@@ -311,20 +443,28 @@ class DeviceLinks:
                 ):
                     await self._close_stale(session)
                     return
-                ping = wire.next_id()
-                session.pings.append(ping)
-                await wire.send(PingFrame(id=ping, p=TimestampPayload(ts=self._timestamp())))
+                await wire.send(
+                    PingFrame(id=0, p=TimestampPayload(ts=self._timestamp())),
+                    on_id=session.pings.append,
+                )
                 continue
             quiet = 0
             if isinstance(frame, InventoryFrame):
                 if not await self._inventory(session, frame):
                     return
                 continue
+            if isinstance(frame, (ResultFrame, ProgressFrame, LogFrame)):
+                await self._reply(session, frame)
+                if monotonic() - session.touched < _TOUCH_EVERY:
+                    continue
             if not await session.store.change_link(session.link, "touch", self._clock.now()):
                 await self._close_stale(session)
                 return
+            session.touched = monotonic()
+            if isinstance(frame, (ResultFrame, ProgressFrame, LogFrame)):
+                continue
             if isinstance(frame, PingFrame):
-                await wire.send(PongFrame(id=wire.next_id(), re=frame.id, p=frame.p))
+                await wire.send(PongFrame(id=0, re=frame.id, p=frame.p))
             elif isinstance(frame, PongFrame):
                 if frame.re is None or frame.re not in session.pings:
                     raise ProtocolError(
@@ -345,7 +485,7 @@ class DeviceLinks:
         except ValueError:
             await session.wire.send(
                 ErrorFrame(
-                    id=session.wire.next_id(),
+                    id=0,
                     re=frame.id,
                     p=ErrorPayload(
                         code=ErrorCode.VALIDATION_FAILED, message="Inventory report is invalid"
@@ -372,7 +512,7 @@ class DeviceLinks:
         session.renewal_issued = True
         await session.wire.send(
             RenewedFrame(
-                id=session.wire.next_id(),
+                id=0,
                 re=frame.id,
                 p=RenewedPayload(certificate_pem=new.pem.decode("ascii")),
             )

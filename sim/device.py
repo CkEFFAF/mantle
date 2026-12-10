@@ -1,5 +1,6 @@
 import asyncio
 import hmac
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from itertools import count
 from time import perf_counter, time
@@ -16,11 +17,17 @@ from mantle_protocol import (
     HelloFrame,
     HelloPayload,
     InventoryFrame,
+    InvokeFrame,
+    InvokePayload,
+    LogFrame,
+    LogPayload,
     PingFrame,
     PongFrame,
     ProofFrame,
     ProofPayload,
     ProtocolError,
+    ResultFrame,
+    ResultPayload,
     TimestampPayload,
     WelcomeFrame,
     WelcomePayload,
@@ -141,15 +148,30 @@ async def _reference(socket: WebSocket, raw: bytes) -> None:
         await socket.close(code=int(CloseCode.INVALID_FRAME))
 
 
+type InvokeHandler = Callable[[InvokePayload], Awaitable[tuple[list[str], ResultPayload]]]
+"""Answer an invocation with log lines and a result."""
+
+
 class SimulatedPeer:
     """A protocol client for benchmark-owned sockets and synthetic keys."""
 
-    def __init__(self, socket: ClientConnection) -> None:
+    def __init__(
+        self,
+        socket: ClientConnection,
+        *,
+        features: tuple[str, ...] = (),
+        on_invoke: InvokeHandler | None = None,
+    ) -> None:
         self._socket = socket
         self._ids = count(1)
         self._reader: asyncio.Task[None] | None = None
         self._pings: dict[int, asyncio.Future[float]] = {}
         self._last = -1
+        self._features = list(features)
+        self._on_invoke = on_invoke
+        self._sending = asyncio.Lock()
+        self._jobs: set[asyncio.Task[None]] = set()
+        self.invokes: list[InvokePayload] = []
 
     async def _get(self) -> Frame:
         raw = await self._socket.recv()
@@ -162,14 +184,16 @@ class SimulatedPeer:
         return frame
 
     async def _send(self, frame: Frame) -> None:
-        await self._socket.send(encode_frame(frame))
+        async with self._sending:
+            numbered = frame if frame.id else frame.model_copy(update={"id": next(self._ids)})
+            await self._socket.send(encode_frame(numbered))
 
     async def start(self, device_id: UUID, signer: Ed25519PrivateKey) -> None:
         hello = HelloFrame(
             id=next(self._ids),
             p=HelloPayload(
                 versions=[VERSION],
-                features=[],
+                features=self._features,
                 client_version="0.1.0-sim",
                 device_id=str(device_id),
             ),
@@ -198,10 +222,23 @@ class SimulatedPeer:
             elif isinstance(frame, PongFrame) and frame.re is not None:
                 if (future := self._pings.get(frame.re)) is not None and not future.done():
                     future.set_result(perf_counter())
+            elif isinstance(frame, InvokeFrame) and self._on_invoke is not None:
+                self.invokes.append(frame.p)
+                job = asyncio.create_task(self._answer(frame))
+                self._jobs.add(job)
+                job.add_done_callback(self._jobs.discard)
             else:
                 raise ProtocolError(
                     CloseCode.INVALID_FRAME, "Unexpected frame in benchmark session"
                 )
+
+    async def _answer(self, frame: InvokeFrame) -> None:
+        assert self._on_invoke is not None
+        logs, result = await self._on_invoke(frame.p)
+        for line in logs:
+            payload = LogPayload(ts=int(time() * 1000), level="info", message=line)
+            await self._send(LogFrame(id=0, re=frame.id, p=payload))
+        await self._send(ResultFrame(id=0, re=frame.id, p=result))
 
     async def heartbeat(self) -> float:
         if self._reader is None:

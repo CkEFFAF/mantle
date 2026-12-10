@@ -25,6 +25,7 @@ from mantle.substrate.events import PostgresOutbox
 
 from .conversation_summaries import run_summaries
 from .device_links import install_challenge, run_device_links
+from .device_work import install as install_device_work
 from .middleware import RequestContextMiddleware, error_json
 from .protocol import Readiness
 from .readiness import DatabaseProvider, DependencyReadiness
@@ -263,6 +264,7 @@ def create_app(
             usage.install(app, clock=clock, ids=next_id)
             routing.install(app, clock=clock)
             bots.install(app, clock=clock, ids=next_id)
+            install_device_work(app, clock=clock, ids=next_id)
             tasks.install(app, clock=clock, ids=next_id)
             conversations.install(app, clock=clock, ids=next_id)
             install_supervision(app, clock=clock, ids=next_id)
