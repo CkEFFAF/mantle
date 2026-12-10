@@ -1,0 +1,217 @@
+"""Run the memory contract against the fake and PostgreSQL stores."""
+
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from datetime import timedelta
+from uuid import UUID
+
+import psycopg
+import pytest
+from conftest import DatabaseUrls, psycopg_url
+
+from mantle.core.clock import SystemClock
+from mantle.core.fakes import FakeClock
+from mantle.core.tenancy import TenantContext
+from mantle.substrate.database import Database
+from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.events_fakes import InMemoryEventLog
+from mantle.substrate.events_protocol import EventLog
+from mantle.substrate.memory import PostgresMemoryStore
+from mantle.substrate.memory_fakes import InMemoryMemoryStore
+from mantle.substrate.memory_protocol import (
+    Embedding,
+    InvalidMemory,
+    MemoryChanges,
+    MemoryConflict,
+    MemoryDraft,
+    MemoryForbidden,
+    MemoryKind,
+    MemoryNotFound,
+    MemoryStore,
+    RecallQuery,
+)
+from mantle.substrate.protocol import Owner
+from mantle.substrate.scopes import PostgresScopeStore
+from mantle.substrate.scopes_fakes import InMemoryScopeStore
+from mantle.substrate.scopes_protocol import Scope, ScopeStore
+
+ALICE = UUID(int=2101)
+BOB = UUID(int=2102)
+LAB = UUID(int=2103)
+LAB_ROOT = f"group:{LAB}"
+ALICE_ROOT = f"user:{ALICE}"
+WRITER = TenantContext(ALICE, (LAB,), (LAB,))
+READER = TenantContext(BOB, (LAB,), ())
+OUTSIDER = TenantContext(UUID(int=2104))
+
+
+@dataclass(slots=True)
+class Stores:
+    memory: MemoryStore
+    scopes: ScopeStore
+    events: EventLog
+    clock: FakeClock
+
+    async def project(self, slug: str = "thesis") -> str:
+        scope = await self.scopes.create(
+            WRITER, ALICE_ROOT, "project", slug, None, self.clock.now()
+        )
+        return scope.id
+
+    async def remember(
+        self, number: int, scope: str, content: str, kind: MemoryKind = "fact", **extra: object
+    ) -> UUID:
+        draft = MemoryDraft(UUID(int=number), scope, kind, content, **extra)  # type: ignore[arg-type]
+        item = await self.memory.remember(WRITER, draft, self.clock.now())
+        return item.id
+
+
+@pytest.fixture
+async def memory_db(migrated_database: DatabaseUrls) -> AsyncIterator[Database]:
+    with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+        conn.execute(
+            "INSERT INTO public.scopes (id, owner_kind, owner_id, kind) "
+            "VALUES (%s, 'group', %s, 'group')",
+            (LAB_ROOT, LAB),
+        )
+    db = await Database.open(migrated_database.app, min_size=1, max_size=2)
+    try:
+        yield db
+    finally:
+        await db.close()
+        owners = [ALICE, BOB, LAB, OUTSIDER.user_id]
+        with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+            conn.execute(
+                "DELETE FROM public.memory_items WHERE owner_id = ANY(%s::uuid[])", (owners,)
+            )
+            conn.execute(
+                "DELETE FROM public.scopes WHERE owner_id = ANY(%s::uuid[]) "
+                "AND parent_id IS NOT NULL",
+                (owners,),
+            )
+            conn.execute("DELETE FROM public.scopes WHERE owner_id = ANY(%s::uuid[])", (owners,))
+            conn.execute("DELETE FROM public.events WHERE owner_id = ANY(%s::uuid[])", (owners,))
+
+
+@pytest.fixture(params=("fake", pytest.param("postgres", marks=pytest.mark.integration)))
+def stores(request: pytest.FixtureRequest) -> Stores:
+    clock = FakeClock(SystemClock().now())
+    if request.param == "postgres":
+        db = request.getfixturevalue("memory_db")
+        events = PostgresEventLog(db, clock)
+        return Stores(
+            PostgresMemoryStore(db, events), PostgresScopeStore(db, events), events, clock
+        )
+    memory = InMemoryEventLog(clock)
+    now = clock.now()
+    lab = Scope(LAB_ROOT, Owner.group(LAB), "group", None, None, "active", {}, now, now)
+    scopes = InMemoryScopeStore(memory, (lab,))
+    return Stores(InMemoryMemoryStore(memory, scopes), scopes, memory, clock)
+
+
+async def test_remember_update_and_retract(stores: Stores) -> None:
+    project = await stores.project()
+    memory_id = await stores.remember(2110, project, "Alice prefers PyTorch over JAX")
+    item = await stores.memory.get(WRITER, memory_id)
+    assert item is not None and item.owner == Owner.user(ALICE) and item.version == 1
+    assert await stores.memory.get(OUTSIDER, memory_id) is None
+    with pytest.raises(InvalidMemory):
+        await stores.remember(2111, project, " ")
+    with pytest.raises(MemoryNotFound):
+        await stores.memory.remember(
+            OUTSIDER, MemoryDraft(UUID(int=2112), project, "fact", "x"), stores.clock.now()
+        )
+
+    later = stores.clock.now() + timedelta(minutes=1)
+    changed = await stores.memory.update(
+        WRITER, memory_id, MemoryChanges(content="Alice prefers JAX now", importance=0.9), 1, later
+    )
+    assert changed.version == 2 and changed.importance == pytest.approx(0.9)
+    with pytest.raises(MemoryConflict):
+        await stores.memory.update(WRITER, memory_id, MemoryChanges(summary="x"), 1, later)
+    listed = await stores.memory.list_items(WRITER, project)
+    assert [entry.id for entry in listed] == [memory_id]
+    retracted = await stores.memory.retract(WRITER, memory_id, later)
+    assert retracted.status == "deleted"
+    assert await stores.memory.get(WRITER, memory_id) is None
+    assert await stores.memory.list_items(WRITER, project) == []
+    events = await stores.events.list(
+        WRITER, types={"memory.created", "memory.updated", "memory.retracted"}
+    )
+    assert [event.type for event in events] == [
+        "memory.created",
+        "memory.updated",
+        "memory.retracted",
+    ]
+
+
+async def test_group_memory_follows_group_roles(stores: Stores) -> None:
+    memory_id = await stores.remember(2120, LAB_ROOT, "The lab GPU budget is 400 hours")
+    assert await stores.memory.get(READER, memory_id) is not None
+    with pytest.raises(MemoryForbidden):
+        await stores.memory.update(
+            READER, memory_id, MemoryChanges(content="x"), 1, stores.clock.now()
+        )
+    with pytest.raises(MemoryForbidden):
+        await stores.memory.feedback(READER, memory_id, "wrong", stores.clock.now())
+    with pytest.raises(MemoryNotFound):
+        await stores.memory.retract(OUTSIDER, memory_id, stores.clock.now())
+
+
+async def test_recall_ranks_by_text_vector_and_scope(stores: Stores) -> None:
+    project = await stores.project()
+    other = await stores.project("other")
+    gpu = await stores.remember(
+        2130, project, "Training runs use the A100 GPU node", importance=0.9
+    )
+    cpu = await stores.remember(2131, project, "Data cleaning runs on CPU workers")
+    side = await stores.remember(2132, other, "The other GPU cluster is retired")
+    await stores.remember(2133, LAB_ROOT, "Lab GPU reservations open on Mondays", kind="procedure")
+
+    hits = await stores.memory.recall(
+        WRITER, RecallQuery((project,), "gpu node"), stores.clock.now()
+    )
+    assert [hit.item.id for hit in hits] == [gpu]
+    both = await stores.memory.recall(
+        WRITER, RecallQuery((project, other), "GPU"), stores.clock.now()
+    )
+    assert [hit.item.id for hit in both] == [gpu, side]
+    assert both[0].parts["scope"] == 1.0 and both[1].parts["scope"] == 0.5
+    group = await stores.memory.recall(
+        READER, RecallQuery((LAB_ROOT,), "gpu", kinds=("procedure",)), stores.clock.now()
+    )
+    assert len(group) == 1 and group[0].item.kind == "procedure"
+    assert (
+        await stores.memory.recall(OUTSIDER, RecallQuery((project,), "gpu"), stores.clock.now())
+        == []
+    )
+
+    now = stores.clock.now()
+    await stores.memory.store_embedding(WRITER, cpu, Embedding("test-embed", (1.0, 0.0)), now)
+    await stores.memory.store_embedding(WRITER, gpu, Embedding("test-embed", (0.0, 1.0)), now)
+    vector = RecallQuery(
+        (project,), "workers", embedding=Embedding("test-embed", (0.9, 0.1)), touch=False
+    )
+    ranked = await stores.memory.recall(WRITER, vector, now)
+    assert [hit.item.id for hit in ranked] == [cpu, gpu]
+    assert ranked[0].parts["relevance"] > ranked[1].parts["relevance"]
+    used = await stores.memory.get(WRITER, gpu)
+    assert used is not None and used.use_count == 2 and used.last_used_at == now
+
+    stale = await stores.memory.feedback(WRITER, gpu, "stale", now)
+    assert stale.valid_until == now
+    after = await stores.memory.recall(WRITER, RecallQuery((project,), "gpu"), now)
+    assert after == []
+    wrong = await stores.memory.feedback(WRITER, cpu, "wrong", now)
+    assert wrong.status == "archived" and wrong.feedback == -1
+
+
+def test_recall_and_embedding_limits() -> None:
+    with pytest.raises(InvalidMemory):
+        RecallQuery((), "x")
+    with pytest.raises(InvalidMemory):
+        RecallQuery(("user:x",), " ")
+    with pytest.raises(InvalidMemory):
+        Embedding("bad model", (1.0,))
+    with pytest.raises(InvalidMemory):
+        Embedding("ok", (float("inf"),))

@@ -1,0 +1,379 @@
+"""PostgreSQL memory items with full-text and vector recall."""
+
+import json
+from dataclasses import replace
+from datetime import datetime
+from typing import cast
+from uuid import UUID
+
+import asyncpg
+
+from mantle.core.protocol import JsonObject
+from mantle.core.tenancy import TenantContext
+
+from .database import Connection, Database
+from .events import PostgresEventLog
+from .memory_protocol import (
+    CANDIDATES,
+    Embedding,
+    InvalidMemory,
+    MemoryChanges,
+    MemoryConflict,
+    MemoryDraft,
+    MemoryForbidden,
+    MemoryItem,
+    MemoryKind,
+    MemoryNotFound,
+    MemoryStatus,
+    RecallQuery,
+    ScoredMemory,
+    Signal,
+    Trust,
+    memory_event,
+    score,
+    validate_draft,
+)
+from .protocol import Owner, OwnerKind, UnitOfWork
+from .registry import tenant_query
+from .scopes_protocol import can_write
+
+_SCOPE = "SELECT owner_kind, owner_id, status FROM public.scopes WHERE id = $1"
+_INSERT = """
+    INSERT INTO public.memory_items (
+      id, owner_kind, owner_id, scope_id, kind, content, summary, importance, confidence,
+      trust, provenance, authority_bot_id, valid_until, created_at, updated_at
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14)
+    RETURNING id, owner_kind, owner_id, scope_id, kind, content, summary, importance,
+      confidence, trust, provenance, status, superseded_by, authority_bot_id, valid_until,
+      last_used_at, use_count, feedback, version, created_at, updated_at
+"""
+_GET = """
+    SELECT id, owner_kind, owner_id, scope_id, kind, content, summary, importance, confidence,
+      trust, provenance, status, superseded_by, authority_bot_id, valid_until, last_used_at,
+      use_count, feedback, version, created_at, updated_at
+    FROM public.memory_items WHERE id = $1
+"""
+_LOCK = "SELECT version FROM public.memory_items WHERE id = $1 FOR UPDATE"
+_LIST = """
+    SELECT id, owner_kind, owner_id, scope_id, kind, content, summary, importance, confidence,
+      trust, provenance, status, superseded_by, authority_bot_id, valid_until, last_used_at,
+      use_count, feedback, version, created_at, updated_at
+    FROM public.memory_items
+    WHERE scope_id = $1 AND status = $2
+      AND (cardinality($3::text[]) = 0 OR kind = ANY($3::text[]))
+      AND ($4::timestamptz IS NULL OR (updated_at, id) < ($4::timestamptz, $5::uuid))
+    ORDER BY updated_at DESC, id DESC
+    LIMIT $6
+"""
+_UPDATE = """
+    UPDATE public.memory_items
+    SET content = $2, summary = $3, kind = $4, importance = $5, valid_until = $6,
+        status = $7, feedback = $8, version = version + 1, updated_at = $9
+    WHERE id = $1
+    RETURNING id, owner_kind, owner_id, scope_id, kind, content, summary, importance,
+      confidence, trust, provenance, status, superseded_by, authority_bot_id, valid_until,
+      last_used_at, use_count, feedback, version, created_at, updated_at
+"""
+_DROP_EMBEDDINGS = "DELETE FROM public.memory_embeddings WHERE memory_id = $1"
+_STORE_EMBEDDING = """
+    INSERT INTO public.memory_embeddings
+      (owner_kind, owner_id, memory_id, model, dim, embedding, created_at)
+    VALUES ($1, $2, $3, $4, $5, $6::text::public.vector, $7)
+    ON CONFLICT (owner_id, memory_id, model)
+    DO UPDATE SET dim = EXCLUDED.dim, embedding = EXCLUDED.embedding,
+      created_at = EXCLUDED.created_at
+"""
+_TEXT_CANDIDATES = """
+    SELECT id FROM public.memory_items
+    WHERE status = 'active' AND (valid_until IS NULL OR valid_until > $4)
+      AND (cardinality($3::text[]) = 0 OR kind = ANY($3::text[]))
+      AND EXISTS (SELECT 1 FROM unnest($1::text[]) AS s(scope)
+                  WHERE scope_id = s.scope OR ($5 AND starts_with(scope_id, s.scope || '/')))
+      AND search @@ pg_catalog.plainto_tsquery('pg_catalog.simple'::pg_catalog.regconfig, $2)
+    ORDER BY pg_catalog.ts_rank_cd(search,
+               pg_catalog.plainto_tsquery('pg_catalog.simple'::pg_catalog.regconfig, $2)) DESC,
+             id
+    LIMIT $6
+"""
+_VECTOR_CANDIDATES = """
+    SELECT m.id FROM public.memory_embeddings AS e
+    JOIN public.memory_items AS m
+      ON m.id = e.memory_id AND m.owner_id = e.owner_id AND m.owner_kind = e.owner_kind
+    WHERE e.model = $2 AND e.dim = $7
+      AND m.status = 'active' AND (m.valid_until IS NULL OR m.valid_until > $4)
+      AND (cardinality($3::text[]) = 0 OR m.kind = ANY($3::text[]))
+      AND EXISTS (SELECT 1 FROM unnest($1::text[]) AS s(scope)
+                  WHERE m.scope_id = s.scope OR ($5 AND starts_with(m.scope_id, s.scope || '/')))
+    ORDER BY e.embedding OPERATOR(public.<=>) $8::text::public.vector, m.id
+    LIMIT $6
+"""
+_BY_IDS = """
+    SELECT id, owner_kind, owner_id, scope_id, kind, content, summary, importance, confidence,
+      trust, provenance, status, superseded_by, authority_bot_id, valid_until, last_used_at,
+      use_count, feedback, version, created_at, updated_at
+    FROM public.memory_items WHERE id = ANY($1::uuid[])
+"""
+_TOUCH = """
+    UPDATE public.memory_items SET last_used_at = $2, use_count = use_count + 1
+    WHERE id = ANY($1::uuid[])
+"""
+
+
+def _item(row: asyncpg.Record) -> MemoryItem:
+    provenance = row["provenance"]
+    return MemoryItem(
+        id=row["id"],
+        owner=Owner(cast(OwnerKind, row["owner_kind"]), row["owner_id"]),
+        scope_id=row["scope_id"],
+        kind=cast(MemoryKind, row["kind"]),
+        content=row["content"],
+        summary=row["summary"],
+        importance=float(row["importance"]),
+        confidence=float(row["confidence"]),
+        trust=cast(Trust, row["trust"]),
+        provenance=cast(
+            JsonObject, json.loads(provenance) if isinstance(provenance, str) else provenance
+        ),
+        status=cast(MemoryStatus, row["status"]),
+        superseded_by=row["superseded_by"],
+        authority_bot_id=row["authority_bot_id"],
+        valid_until=row["valid_until"],
+        last_used_at=row["last_used_at"],
+        use_count=row["use_count"],
+        feedback=row["feedback"],
+        version=row["version"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+class PostgresMemoryStore:
+    def __init__(self, database: Database, events: PostgresEventLog) -> None:
+        self._database = database
+        self._events = events
+
+    @staticmethod
+    async def _writable(conn: Connection, ctx: TenantContext, memory_id: UUID) -> MemoryItem:
+        row = await conn.fetchrow(_GET, memory_id)
+        if row is None or row["status"] == "deleted":
+            raise MemoryNotFound
+        if not can_write(ctx, _item(row).owner):
+            raise MemoryForbidden
+        await conn.fetchval(_LOCK, memory_id)
+        locked = await conn.fetchrow(_GET, memory_id)
+        assert locked is not None
+        return _item(locked)
+
+    async def _save(
+        self,
+        conn: Connection,
+        current: MemoryItem,
+        changed: MemoryItem,
+        now: datetime,
+    ) -> MemoryItem:
+        row = await conn.fetchrow(
+            _UPDATE,
+            current.id,
+            changed.content,
+            changed.summary,
+            changed.kind,
+            changed.importance,
+            changed.valid_until,
+            changed.status,
+            changed.feedback,
+            now,
+        )
+        assert row is not None
+        return _item(row)
+
+    @tenant_query
+    async def remember(
+        self,
+        ctx: TenantContext,
+        draft: MemoryDraft,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> MemoryItem:
+        validate_draft(draft)
+        async with self._database.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            scope = await conn.fetchrow(_SCOPE, draft.scope_id)
+            if scope is None:
+                raise MemoryNotFound
+            owner = Owner(cast(OwnerKind, scope["owner_kind"]), scope["owner_id"])
+            if not can_write(ctx, owner):
+                raise MemoryForbidden
+            if scope["status"] != "active":
+                raise InvalidMemory
+            row = await conn.fetchrow(
+                _INSERT,
+                draft.id,
+                owner.kind,
+                owner.id,
+                draft.scope_id,
+                draft.kind,
+                draft.content,
+                draft.summary,
+                draft.importance,
+                draft.confidence,
+                draft.trust,
+                draft.provenance,
+                draft.authority_bot_id,
+                draft.valid_until,
+                now,
+            )
+            assert row is not None
+            item = _item(row)
+            await self._events.append(ctx, memory_event(ctx, item, "memory.created"), uow=unit)
+            return item
+
+    @tenant_query
+    async def get(self, ctx: TenantContext, memory_id: UUID) -> MemoryItem | None:
+        async with self._database.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(_GET, memory_id)
+        return None if row is None or row["status"] == "deleted" else _item(row)
+
+    @tenant_query
+    async def list_items(
+        self,
+        ctx: TenantContext,
+        scope_id: str,
+        *,
+        kinds: tuple[MemoryKind, ...] = (),
+        status: MemoryStatus = "active",
+        before: tuple[datetime, UUID] | None = None,
+        limit: int = 50,
+    ) -> list[MemoryItem]:
+        if not 1 <= limit <= 201 or status == "deleted":
+            raise InvalidMemory
+        before_at, before_id = before if before is not None else (None, None)
+        async with self._database.tenant_transaction(ctx) as conn:
+            if await conn.fetchrow(_SCOPE, scope_id) is None:
+                raise MemoryNotFound
+            rows = await conn.fetch(
+                _LIST, scope_id, status, list(kinds), before_at, before_id, limit
+            )
+        return [_item(row) for row in rows]
+
+    @tenant_query
+    async def update(
+        self,
+        ctx: TenantContext,
+        memory_id: UUID,
+        changes: MemoryChanges,
+        expected_version: int,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> MemoryItem:
+        async with self._database.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            current = await self._writable(conn, ctx, memory_id)
+            if current.version != expected_version:
+                raise MemoryConflict(current.version)
+            changed = replace(
+                current,
+                content=current.content if changes.content is None else changes.content,
+                summary=current.summary if changes.summary is None else changes.summary,
+                kind=current.kind if changes.kind is None else changes.kind,
+                importance=current.importance if changes.importance is None else changes.importance,
+                valid_until=current.valid_until
+                if changes.valid_until is None
+                else changes.valid_until,
+            )
+            validate_draft(
+                MemoryDraft(
+                    changed.id,
+                    changed.scope_id,
+                    changed.kind,
+                    changed.content,
+                    changed.summary,
+                    changed.importance,
+                )
+            )
+            if changed.content != current.content:
+                await conn.execute(_DROP_EMBEDDINGS, memory_id)
+            item = await self._save(conn, current, changed, now)
+            await self._events.append(ctx, memory_event(ctx, item, "memory.updated"), uow=unit)
+            return item
+
+    @tenant_query
+    async def retract(
+        self, ctx: TenantContext, memory_id: UUID, now: datetime, *, work: UnitOfWork | None = None
+    ) -> MemoryItem:
+        async with self._database.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            current = await self._writable(conn, ctx, memory_id)
+            await conn.execute(_DROP_EMBEDDINGS, memory_id)
+            item = await self._save(conn, current, replace(current, status="deleted"), now)
+            await self._events.append(ctx, memory_event(ctx, item, "memory.retracted"), uow=unit)
+            return item
+
+    @tenant_query
+    async def feedback(
+        self, ctx: TenantContext, memory_id: UUID, signal: Signal, now: datetime
+    ) -> MemoryItem:
+        async with self._database.unit_of_work(ctx, None) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            current = await self._writable(conn, ctx, memory_id)
+            if signal == "useful":
+                changed = replace(current, feedback=current.feedback + 1)
+            elif signal == "wrong":
+                changed = replace(current, feedback=current.feedback - 1, status="archived")
+            else:
+                changed = replace(current, valid_until=now)
+            item = await self._save(conn, current, changed, now)
+            await self._events.append(
+                ctx, memory_event(ctx, item, "memory.feedback", signal=signal), uow=unit
+            )
+            return item
+
+    @tenant_query
+    async def store_embedding(
+        self, ctx: TenantContext, memory_id: UUID, embedding: Embedding, now: datetime
+    ) -> None:
+        async with self._database.tenant_transaction(ctx) as conn:
+            current = await self._writable(conn, ctx, memory_id)
+            await conn.execute(
+                _STORE_EMBEDDING,
+                current.owner.kind,
+                current.owner.id,
+                memory_id,
+                embedding.model,
+                len(embedding.vector),
+                embedding.literal(),
+                now,
+            )
+
+    @tenant_query
+    async def recall(
+        self, ctx: TenantContext, query: RecallQuery, now: datetime
+    ) -> list[ScoredMemory]:
+        scopes = list(query.scopes)
+        kinds = list(query.kinds)
+        async with self._database.tenant_transaction(ctx) as conn:
+            text_rows = await conn.fetch(
+                _TEXT_CANDIDATES, scopes, query.text, kinds, now, query.descendants, CANDIDATES
+            )
+            vector_rows: list[asyncpg.Record] = []
+            if query.embedding is not None:
+                vector_rows = await conn.fetch(
+                    _VECTOR_CANDIDATES,
+                    scopes,
+                    query.embedding.model,
+                    kinds,
+                    now,
+                    query.descendants,
+                    CANDIDATES,
+                    len(query.embedding.vector),
+                    query.embedding.literal(),
+                )
+            text_ranks = {row["id"]: rank for rank, row in enumerate(text_rows, start=1)}
+            vector_ranks = {row["id"]: rank for rank, row in enumerate(vector_rows, start=1)}
+            candidates = list({*text_ranks, *vector_ranks})
+            rows = await conn.fetch(_BY_IDS, candidates) if candidates else []
+            results = score([_item(row) for row in rows], text_ranks, vector_ranks, query, now)
+            if query.touch and results:
+                await conn.execute(_TOUCH, [entry.item.id for entry in results], now)
+        return results

@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime
 
+from mantle.core.ids import UUID7Source
 from mantle.core.protocol import IdSource
 from mantle.core.tenancy import TenantContext
 
@@ -29,11 +30,15 @@ from .scopes_protocol import (
     user_root,
 )
 
+readable = can_read
+
 
 class InMemoryScopeStore:
-    def __init__(self, events: InMemoryEventLog, ids: IdSource, seed: Iterable[Scope] = ()) -> None:
+    def __init__(
+        self, events: InMemoryEventLog, seed: Iterable[Scope] = (), *, ids: IdSource | None = None
+    ) -> None:
         self._events = events
-        self._ids = ids
+        self._ids = ids if ids is not None else UUID7Source()
         self._scopes = {scope.id: scope for scope in seed}
         self.records = InMemoryRecordStore(events, self)
 
@@ -56,7 +61,7 @@ class InMemoryScopeStore:
 
     def _visible(self, ctx: TenantContext, scope_id: str) -> Scope:
         scope = self._scopes.get(scope_id)
-        if scope is None or not can_read(ctx, scope.owner):
+        if scope is None or not readable(ctx, scope.owner):
             raise ScopeNotFound
         return scope
 
@@ -65,7 +70,7 @@ class InMemoryScopeStore:
         found = [
             scope
             for scope in self._scopes.values()
-            if scope.parent_id is None and can_read(ctx, scope.owner)
+            if scope.parent_id is None and readable(ctx, scope.owner)
         ]
         return sorted(found, key=lambda scope: scope.id)[:201]
 

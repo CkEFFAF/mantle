@@ -85,7 +85,7 @@ def scopes(request: pytest.FixtureRequest) -> Scopes:
     memory = InMemoryEventLog(clock)
     now = clock.now()
     lab = Scope(LAB_ROOT, Owner.group(LAB), "group", None, None, "active", {}, now, now)
-    return Scopes(InMemoryScopeStore(memory, ids, (lab,)), memory, clock)
+    return Scopes(InMemoryScopeStore(memory, (lab,), ids=ids), memory, clock)
 
 
 async def test_roots_include_the_personal_root_and_group_roots(scopes: Scopes) -> None:

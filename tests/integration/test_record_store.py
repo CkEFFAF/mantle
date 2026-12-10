@@ -104,7 +104,7 @@ def stores(request: pytest.FixtureRequest) -> Stores:
     memory = InMemoryEventLog(clock)
     now = clock.now()
     lab = Scope(LAB_ROOT, Owner.group(LAB), "group", None, None, "active", {}, now, now)
-    scopes = InMemoryScopeStore(memory, ids, (lab,))
+    scopes = InMemoryScopeStore(memory, (lab,), ids=ids)
     return Stores(scopes.records, scopes, memory, clock, memory.unit_of_work)
 
 

@@ -6,6 +6,7 @@ from typing import cast
 
 import asyncpg
 
+from mantle.core.ids import UUID7Source
 from mantle.core.protocol import IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 
@@ -88,10 +89,12 @@ def _settings_size(settings: JsonObject) -> None:
 
 
 class PostgresScopeStore:
-    def __init__(self, database: Database, events: PostgresEventLog, ids: IdSource) -> None:
+    def __init__(
+        self, database: Database, events: PostgresEventLog, ids: IdSource | None = None
+    ) -> None:
         self._database = database
         self._events = events
-        self._ids = ids
+        self._ids = ids if ids is not None else UUID7Source()
         self._records = PostgresRecordStore(database, events)
 
     @staticmethod
