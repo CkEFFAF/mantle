@@ -77,6 +77,8 @@ class Bot:
     updated_at: datetime
     home_device: UUID | None = None
     allowed_devices: list[UUID] = field(default_factory=list)
+    runtime: JsonObject = field(default_factory=lambda: {"kind": "native"})
+    """``{"kind": "native"}`` or ``{"kind": "acp", "device_id", "agent", "cwd"}``."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,6 +107,7 @@ class BotChanges:
     home_device: UUID | None = None
     allowed_devices: tuple[UUID, ...] | None = None
     status: BotStatus | None = None
+    runtime: JsonObject | None = None
 
 
 def apply_changes(current: Bot, changes: BotChanges) -> Bot:
@@ -131,6 +134,7 @@ def apply_changes(current: Bot, changes: BotChanges) -> Bot:
         allowed_devices=current.allowed_devices
         if changes.allowed_devices is None
         else list(changes.allowed_devices),
+        runtime=current.runtime if changes.runtime is None else dict(changes.runtime),
     )
 
 

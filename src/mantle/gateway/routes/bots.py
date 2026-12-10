@@ -24,6 +24,8 @@ from mantle.substrate.bots_protocol import (
     RoleTemplate,
     TemplateNotFound,
 )
+from mantle.substrate.device_access_protocol import InvalidPath, normal_path
+from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.scopes import PostgresScopeStore
@@ -71,6 +73,10 @@ class TemplateReply(BaseModel):
     default_permission_mode: dict[str, JsonValue]
 
 
+def _native_runtime() -> dict[str, JsonValue]:
+    return {"kind": "native"}
+
+
 class BotReply(BaseModel):
     id: UUID
     slug: str
@@ -92,6 +98,27 @@ class BotReply(BaseModel):
     version: int
     created_at: datetime
     updated_at: datetime
+    runtime: dict[str, JsonValue] = Field(default_factory=_native_runtime)
+
+
+class NativeRuntime(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["native"]
+
+
+class AcpRuntime(BaseModel):
+    """Answer with a coding agent on one of your devices, through ACP."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["acp"]
+    device_id: UUID
+    agent: Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,31}$")]
+    cwd: Annotated[str, StringConstraints(min_length=1, max_length=1024)]
+
+
+Runtime = Annotated[NativeRuntime | AcpRuntime, Field(discriminator="kind")]
 
 
 class CreateBot(BaseModel):
@@ -118,6 +145,7 @@ class UpdateBot(BaseModel):
     notify: dict[str, JsonValue] | None = None
     max_concurrent_runs: int | None = Field(default=None, ge=1, le=10)
     night_policy: NightPolicy | None = None
+    runtime: Runtime | None = None
 
 
 class PermissionRule(BaseModel):
@@ -171,6 +199,7 @@ def _reply(bot: Bot) -> BotReply:
         tools=bot.tools,
         max_concurrent_runs=bot.max_concurrent_runs,
         night_policy=bot.night_policy,
+        runtime=bot.runtime,
         status=bot.status,
         version=bot.version,
         created_at=bot.created_at,
@@ -224,11 +253,13 @@ class Stores:
         templates: PostgresTemplateStore,
         scopes: PostgresScopeStore,
         clock: Clock,
+        devices: PostgresDeviceRegistry,
     ) -> None:
         self.bots = bots
         self.templates = templates
         self.scopes = scopes
         self.clock = clock
+        self.devices = devices
 
 
 async def stores(request: Request) -> Stores:
@@ -240,6 +271,7 @@ async def stores(request: Request) -> Stores:
         PostgresTemplateStore(database),
         PostgresScopeStore(database, events),
         clock,
+        PostgresDeviceRegistry(database, events),
     )
 
 
@@ -341,6 +373,19 @@ async def update_bot(
     projects = None if body.projects is None else list(dict.fromkeys(body.projects))
     if projects is not None:
         await _check_projects(found, tenant, projects)
+    runtime: JsonObject | None = None
+    if isinstance(body.runtime, AcpRuntime):
+        try:
+            cwd = normal_path(body.runtime.cwd)
+        except InvalidPath as error:
+            raise MantleError(ErrorCode.VALIDATION_FAILED, str(error), status_code=422) from None
+        if await found.devices.get(tenant, body.runtime.device_id) is None:
+            raise MantleError(
+                ErrorCode.VALIDATION_FAILED, "The device is not one of yours", status_code=422
+            )
+        runtime = {**body.runtime.model_dump(mode="json"), "cwd": cwd}
+    elif body.runtime is not None:
+        runtime = {"kind": "native"}
     changes = BotChanges(
         name=body.name,
         avatar_color=body.avatar_color,
@@ -350,6 +395,7 @@ async def update_bot(
         notify=body.notify,
         max_concurrent_runs=body.max_concurrent_runs,
         night_policy=body.night_policy,
+        runtime=runtime,
     )
     return await _update(found, principal, bot_id, changes, body.version)
 

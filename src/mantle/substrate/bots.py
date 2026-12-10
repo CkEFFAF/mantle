@@ -42,7 +42,8 @@ _SCOPE = """
 """
 _COLUMNS = """id, slug, name, avatar_color, role, instructions, scope_id, projects, publishes,
       sidebar, permission_mode, notify, model_profiles, tools, max_concurrent_runs,
-      night_policy, status, version, created_at, updated_at, home_device, allowed_devices"""
+      night_policy, status, version, created_at, updated_at, home_device, allowed_devices,
+      runtime"""
 _INSERT = f"""
     INSERT INTO public.bots (
       id, owner_kind, owner_id, slug, name, avatar_color, role, instructions, scope_id,
@@ -58,7 +59,7 @@ _UPDATE = f"""
     UPDATE public.bots SET
       name = $3, avatar_color = $4, instructions = $5, projects = $6, model_profiles = $7,
       permission_mode = $8, notify = $9, max_concurrent_runs = $10, night_policy = $11,
-      home_device = $12, allowed_devices = $13, status = $14,
+      home_device = $12, allowed_devices = $13, status = $14, runtime = $16,
       version = version + 1, updated_at = $15
     WHERE id = $1 AND version = $2
     RETURNING {_COLUMNS}
@@ -108,6 +109,7 @@ def _bot(row: asyncpg.Record) -> Bot:
         updated_at=row["updated_at"],
         home_device=row["home_device"],
         allowed_devices=list(row["allowed_devices"]),
+        runtime=cast(JsonObject, _json(row["runtime"])),
     )
 
 
@@ -215,6 +217,7 @@ class PostgresBotStore:
                 merged.allowed_devices,
                 merged.status,
                 now,
+                merged.runtime,
             )
             if row is None:
                 raise BotConflict(current.version)

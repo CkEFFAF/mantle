@@ -16,6 +16,7 @@ from mantle.ops.jobs import Worker
 from mantle.runtime.agent import AgentRuntime
 from mantle.runtime.core_tools import build_core_tools
 from mantle.runtime.devices import build_device_tools
+from mantle.runtime.external import ExternalRuntime, RuntimeSelector
 from mantle.runtime.supervisor import Supervisor, conversation_history
 from mantle.runtime.tasks import TaskService
 from mantle.runtime.tools import ToolRegistry
@@ -112,6 +113,15 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         steering_text=steering_text,
         siblings=siblings,
     )
+    external = ExternalRuntime(
+        bridge=devices,
+        access=access,
+        tasks=tasks,
+        service=service,
+        clock=clock,
+        ids=ids,
+        history=history,
+    )
     found = Supervisor(
         clock=clock,
         ids=ids,
@@ -119,7 +129,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         service=service,
         bots=PostgresBotStore(database, events),
         conversations=conversations,
-        runtime=runtime,
+        runtime=RuntimeSelector(runtime, external),
         model=caller,
         instructions=instructions,
         execute=execute,

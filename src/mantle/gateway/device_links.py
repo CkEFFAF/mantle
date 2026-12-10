@@ -18,6 +18,7 @@ from websockets.http11 import Response as UpgradeResponse
 from mantle.core.device_pki import DeviceAuthority
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.settings import Settings
+from mantle.core.tenancy import TenantContext
 from mantle.fabric.links import DeviceLinks, DeviceSocket, SocketClosed
 from mantle.substrate.database import CONNECTION_ERRORS
 from mantle.substrate.devices import PostgresDeviceRegistry, device_link_notifications
@@ -151,6 +152,17 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
     ids: IdSource = app.state.device_ids
     links = DeviceLinks(authority, clock, ids, heartbeat_s=config.device_heartbeat_s)
     app.state.device_links = links
+
+    async def resume(owner: UUID, device_id: UUID) -> None:
+        if getattr(app.state, "supervision_clock", None) is None:
+            return
+        database = await app.state.databases.get()
+        if database is not None:
+            from .supervision import _supervisor
+
+            await _supervisor(app, database).resume_waiting(TenantContext(owner), "device")
+
+    links.on_online = resume
 
     async def native(socket: ServerConnection) -> None:
         tls = socket.transport.get_extra_info("ssl_object")

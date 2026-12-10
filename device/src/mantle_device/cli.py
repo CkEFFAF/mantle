@@ -9,6 +9,7 @@ from pathlib import Path
 
 from cryptography import x509
 
+from .acp import available_agents, configured_agents, set_agent
 from .connection import connected_recently, run_device
 from .enrollment import enroll
 from .errors import DeviceError
@@ -42,6 +43,14 @@ def _arguments() -> argparse.ArgumentParser:
     disallow = commands.add_parser("disallow", help="Stop Mantle working inside a folder")
     disallow.add_argument("path", type=Path)
     commands.add_parser("allowed", help="List the folders Mantle may work in")
+    agent = commands.add_parser("agent", help="Configure ACP coding agents on this device")
+    agent_commands = agent.add_subparsers(dest="agent_command", required=True)
+    add = agent_commands.add_parser("add", help="Add an agent: NAME -- COMMAND ARGS")
+    add.add_argument("name")
+    add.add_argument("argv", nargs=argparse.REMAINDER)
+    agent_commands.add_parser("list", help="List configured agents and whether they are installed")
+    remove = agent_commands.add_parser("remove", help="Remove a configured agent")
+    remove.add_argument("name")
     return parser
 
 
@@ -118,6 +127,22 @@ def main(argv: list[str] | None = None) -> int:
             case "allowed":
                 for root in allowed_roots(config.directory):
                     print(root)
+            case "agent":
+                config.directory.mkdir(parents=True, exist_ok=True)
+                if args.agent_command == "add":
+                    argv = [a for a in args.argv if a != "--"]
+                    if not argv:
+                        raise DeviceError("Give the agent's command after --")
+                    set_agent(config.directory, args.name, argv)
+                    print(f"Added {args.name}: {' '.join(argv)}")
+                elif args.agent_command == "remove":
+                    set_agent(config.directory, args.name, None)
+                    print(f"Removed {args.name}")
+                else:
+                    installed = set(available_agents(config.directory))
+                    for name, argv in sorted(configured_agents(config.directory).items()):
+                        state = "installed" if name in installed else "missing"
+                        print(f"{name}\t{state}\t{' '.join(argv)}")
             case "forget":
                 with config.running():
                     config.forget()
