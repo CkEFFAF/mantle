@@ -128,9 +128,9 @@ HTTP（M2）：`/v1/scopes`、`/v1/scopes/{id}`、`/v1/records`（查询用 `POS
 ### 4.2 作用域与记录
 
 - 作用域 id 由服务端生成：`<父 id>/<kind>:<slug>`，slug 为 `[a-z0-9-]{1,64}`，冲突时加 `-2`、`-3`。
-- 创建项目作用域同时创建同 id 的 `Project` 记录（作用域即记录），二者在同一事务。
+- 创建项目作用域同时创建对应的 `project` 记录，二者在同一事务。作用域保留路径 ID，记录使用 UUIDv7，通过 `scope_id` 唯一关联。项目标题与归档状态由作用域更新时同步。
 - 记录写入：校验 schema 与 `scope_kinds`；`if_version` 不匹配 → `version_conflict` 并在 `details.current` 返回当前版本号；每次写入追加 `record_versions` 与 `record.changed` 事件。
-- 删除记录：硬删除记录、版本、出入链接，写 `record.deleted` 事件，动作日志保存删除前内容（m25.4）。
+- 删除记录：硬删除记录、版本、出入链接，写 `record.deleted` 事件。删除前内容随 M4-11 的动作日志接入（m25.4）。
 
 ### 4.3 记忆检索
 

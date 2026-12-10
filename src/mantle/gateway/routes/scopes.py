@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.grants import GrantOperation
-from mantle.core.protocol import Clock
+from mantle.core.protocol import Clock, IdSource
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.scopes import PostgresScopeStore
@@ -113,7 +113,8 @@ def _fail(error: Exception) -> NoReturn:
 async def scope_store(request: Request) -> PostgresScopeStore:
     database = await identity_database(request)
     clock: Clock = request.app.state.scope_clock
-    return PostgresScopeStore(database, PostgresEventLog(database, clock))
+    ids: IdSource = request.app.state.scope_ids
+    return PostgresScopeStore(database, PostgresEventLog(database, clock), ids)
 
 
 StoreDependency = Annotated[PostgresScopeStore, Depends(scope_store)]
@@ -215,6 +216,7 @@ async def update_scope(
     return _reply(scope)
 
 
-def install(app: FastAPI, *, clock: Clock) -> None:
+def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
     app.state.scope_clock = clock
+    app.state.scope_ids = ids
     app.include_router(router)
