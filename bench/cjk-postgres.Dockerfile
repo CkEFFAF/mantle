@@ -4,7 +4,7 @@ FROM pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c26
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-        automake build-essential ca-certificates git libtool pkg-config postgresql-server-dev-16; \
+        automake build-essential ca-certificates git libicu-dev libtool pkg-config postgresql-server-dev-16; \
     fetch() { \
         git init --quiet "$1"; \
         git -C "$1" fetch --quiet --depth=1 "$2" "$3"; \
