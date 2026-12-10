@@ -3,6 +3,7 @@ import { initReactI18next } from 'react-i18next'
 import { adminEn, adminZh } from './admin'
 import { authEn, authZh } from './auth'
 import { devicesEn, devicesZh } from './devices'
+import { experimentsEn, experimentsZh } from './experiments'
 import { m2En, m2Zh } from './m2'
 import { securityEn, securityZh, workspaceEn, workspaceZh } from './workspace'
 
@@ -15,6 +16,7 @@ const en = {
   security: securityEn,
   workspace: workspaceEn,
   m2: m2En,
+  experiments: experimentsEn,
   retry: 'Retry',
   errors: {
     generic: 'The request could not be completed.',
@@ -43,6 +45,7 @@ const zh = {
   security: securityZh,
   workspace: workspaceZh,
   m2: m2Zh,
+  experiments: experimentsZh,
   retry: '重试',
   errors: {
     generic: '操作未完成，请重试。',

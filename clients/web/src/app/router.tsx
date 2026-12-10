@@ -97,6 +97,18 @@ const routeTree = root.addChildren([
         component: lazyRouteComponent(() => import('../features/providers/models'), 'ModelsPage'),
       }),
       createRoute({
+        getParentRoute: () => workbench, path: '/experiments',
+        component: lazyRouteComponent(() => import('../features/experiments/page'), 'ExperimentsPage'),
+      }),
+      createRoute({
+        getParentRoute: () => workbench, path: '/experiments/$experimentId',
+        component: lazyRouteComponent(() => import('../features/experiments/detail'), 'ExperimentPage'),
+      }),
+      createRoute({
+        getParentRoute: () => workbench, path: '/experiments/compare/$ids',
+        component: lazyRouteComponent(() => import('../features/experiments/compare'), 'ComparePage'),
+      }),
+      createRoute({
         getParentRoute: () => workbench, path: '/usage',
         component: lazyRouteComponent(() => import('../features/usage/page'), 'UsagePage'),
       }),

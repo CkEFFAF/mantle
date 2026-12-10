@@ -66,7 +66,7 @@ export const securityEn = {
   tokenPermissions: 'Permissions',
   selectOperation: 'Select at least one permission.',
   secretUnavailable: 'The token has already been created. Revoke it and create another if you need a new secret.',
-  permissions: { account_read: 'Read your profile', devices_read: 'Read your devices', events_read: 'Read your events' },
+  permissions: { account_read: 'Read your profile', devices_read: 'Read your devices', events_read: 'Read your events', experiments_read: 'Read experiments', experiments_write: 'Write experiments' },
 }
 
 export const securityZh = {
@@ -107,5 +107,5 @@ export const securityZh = {
   tokenPermissions: '权限',
   selectOperation: '至少选择一项权限。',
   secretUnavailable: '令牌已创建。如需新的令牌值，请先撤销该令牌，再创建一个。',
-  permissions: { account_read: '读取个人资料', devices_read: '读取设备', events_read: '读取事件' },
+  permissions: { account_read: '读取个人资料', devices_read: '读取设备', events_read: '读取事件', experiments_read: '读取实验', experiments_write: '写入实验' },
 }

@@ -140,7 +140,7 @@
 | F-01 | 设备调用通道（invoke/log/result/取消）、设备侧操作（系统信息、文件列表/读/写、命令）与允许文件夹；文件夹授权与审批（每次询问、可按文件夹永久允许）；机器人设备工具 | M5-01/02 最小部分、M6 | ✅ |
 | F-02 | 本地代理机器人：经 ACP 在设备上驱动任意 CLI 代理，输出流回聊天；机器人 `runtime={kind:acp, device_id, agent, cwd}`，同一会话续接 ACP 会话，设备上线时恢复等待设备的任务；`device.agent` 工具 | M6-01 | 🔶 |
 | F-03 | 实验：`experiments`/`experiment_metrics` 表、Python SDK（`packages/mantle-sdk`，`mantle_sdk.init/log/finish`，令牌权限 `experiments.write`）、指标序列查询与抽稀、超时标记 crashed、机器人工具 `experiments.list/get` | M7-03 | 🔶 |
-| F-04 | 实验看板：曲线、对比、运行列表（Web） | M7-03 | ⬜ |
+| F-04 | 实验面板：`/experiments` 列表（项目/状态筛选、摘要指标列、运行中自动刷新）、详情（配置/摘要/备注、按前缀分组的指标曲线、平滑、对数坐标、悬停读数、表格视图、标记完成/失败、删除）、最多 8 个实验对比（叠加曲线、配置差异）；令牌表单加入 `experiments.read/write` | M7-04 | 🔶 |
 | F-05 | 跨设备文件传输与设备面板 | M6-05、M4-04 | ⬜ |
 
 ### M3 记忆与导入

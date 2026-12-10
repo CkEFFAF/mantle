@@ -253,7 +253,7 @@ function Sessions() {
   )
 }
 
-const tokenOperations = ['account.read', 'devices.read', 'events.read']
+const tokenOperations = ['account.read', 'devices.read', 'events.read', 'experiments.read', 'experiments.write']
 
 function PersonalTokens() {
   const { t, i18n } = useTranslation()
