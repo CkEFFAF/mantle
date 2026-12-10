@@ -75,10 +75,12 @@ class Session:
         return connect(url, origin=origin, additional_headers={"Cookie": self.cookie}, proxy=None)  # type: ignore[arg-type]
 
 
-async def _next(ws: ClientConnection, kind: str) -> dict[str, Any]:
+async def _next(ws: ClientConnection, kind: str, *, record_id: str | None = None) -> dict[str, Any]:
     for _ in range(30):
         message: dict[str, Any] = json.loads(await asyncio.wait_for(ws.recv(), 10))
-        if kind in (message.get("type"), message.get("op")):
+        if kind not in (message.get("type"), message.get("op")):
+            continue
+        if record_id is None or message["data"]["payload"]["record_id"] == record_id:
             return message
     raise AssertionError(f"no {kind}")
 
@@ -155,7 +157,8 @@ async def test_events_reach_subscribed_sockets(
             created = await alice.post(
                 "/v1/records", {"scope": project, "type": "note", "body": {"text": "Live note"}}
             )
-            event = await _next(ws, "record.created")
+            # The dispatcher may still be delivering the linked project record.
+            event = await _next(ws, "record.created", record_id=created["id"])
             assert event["ch"] == channel
             assert event["data"]["payload"]["record_id"] == created["id"]
             first_seq = event["seq"]
