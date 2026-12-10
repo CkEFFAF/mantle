@@ -238,6 +238,41 @@
         ],
         "type": "string"
       },
+      "AcpRuntime": {
+        "additionalProperties": false,
+        "description": "Answer with a coding agent on one of your devices, through ACP.",
+        "properties": {
+          "agent": {
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+            "title": "Agent",
+            "type": "string"
+          },
+          "cwd": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Cwd",
+            "type": "string"
+          },
+          "device_id": {
+            "format": "uuid",
+            "title": "Device Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "acp",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "device_id",
+          "agent",
+          "cwd"
+        ],
+        "title": "AcpRuntime",
+        "type": "object"
+      },
       "Adapter": {
         "enum": [
           "openai_compat",
@@ -688,6 +723,13 @@
           "role": {
             "title": "Role",
             "type": "string"
+          },
+          "runtime": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Runtime",
+            "type": "object"
           },
           "scope_id": {
             "title": "Scope Id",
@@ -4333,6 +4375,21 @@
         "title": "ModelUse",
         "type": "object"
       },
+      "NativeRuntime": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "native",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "NativeRuntime",
+        "type": "object"
+      },
       "NightPolicy": {
         "enum": [
           "quiet",
@@ -6680,6 +6737,31 @@
               }
             ],
             "title": "Projects"
+          },
+          "runtime": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "acp": "#/components/schemas/AcpRuntime",
+                    "native": "#/components/schemas/NativeRuntime"
+                  },
+                  "propertyName": "kind"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/NativeRuntime"
+                  },
+                  {
+                    "$ref": "#/components/schemas/AcpRuntime"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runtime"
           },
           "version": {
             "minimum": 1.0,
