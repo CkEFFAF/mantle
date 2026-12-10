@@ -74,9 +74,7 @@ def upgrade() -> None:
     )
     enable_tenant_rls("approvals")
     protect_owner("approvals")
-    op.execute(
-        "GRANT SELECT, INSERT, UPDATE, DELETE ON public.device_folder_grants TO mantle_app"
-    )
+    op.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON public.device_folder_grants TO mantle_app")
     op.execute("GRANT SELECT, INSERT, UPDATE ON public.approvals TO mantle_app")
 
 

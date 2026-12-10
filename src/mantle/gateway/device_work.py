@@ -127,7 +127,7 @@ Bridge = Annotated[LinkBridge, Depends(bridge)]
 Access = Annotated[PostgresDeviceAccessStore, Depends(access_store)]
 
 
-class InvokeBody(BaseModel):
+class DeviceInvokeBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     op: Op
@@ -135,7 +135,7 @@ class InvokeBody(BaseModel):
     timeout_s: float = Field(default=120, gt=0, le=3600)
 
 
-class InvokeReply(BaseModel):
+class DeviceInvokeReply(BaseModel):
     ok: bool
     data: JsonValue = None
     error_code: str | None = None
@@ -143,7 +143,7 @@ class InvokeReply(BaseModel):
     logs: list[str] = Field(default_factory=list)
 
 
-class GrantBody(BaseModel):
+class FolderGrantBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     root: Annotated[str, StringConstraints(min_length=1, max_length=1024)]
@@ -151,7 +151,7 @@ class GrantBody(BaseModel):
     bot_id: UUID | None = None
 
 
-class GrantReply(BaseModel):
+class FolderGrantReply(BaseModel):
     id: UUID
     device_id: UUID
     root: str
@@ -177,14 +177,14 @@ class ApprovalReply(BaseModel):
     decided_at: datetime | None
 
 
-class DecideBody(BaseModel):
+class ApprovalDecision(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     decision: Literal["once", "always", "deny"]
 
 
-def _grant(grant: FolderGrant) -> GrantReply:
-    return GrantReply(
+def _grant(grant: FolderGrant) -> FolderGrantReply:
+    return FolderGrantReply(
         id=grant.id,
         device_id=grant.device_id,
         root=grant.root,
@@ -227,11 +227,11 @@ async def _own_device(found: LinkBridge, ctx: TenantContext, device_id: UUID) ->
 @router.post("/v1/devices/{device_id}/invoke", openapi_extra=_PLAIN, responses=_ERRORS)
 async def invoke(
     device_id: UUID,
-    body: InvokeBody,
+    body: DeviceInvokeBody,
     request: Request,
     principal: BrowserPrincipal,
     found: Bridge,
-) -> InvokeReply:
+) -> DeviceInvokeReply:
     """Run an operation on your own device now (no approval: you are the owner)."""
     ctx = principal.tenant()
     await _own_device(found, ctx, device_id)
@@ -250,7 +250,7 @@ async def invoke(
         raise MantleError(
             ErrorCode.DEVICE_UNAVAILABLE, "The device is offline", status_code=503
         ) from None
-    return InvokeReply(
+    return DeviceInvokeReply(
         ok=outcome.ok,
         data=outcome.data,
         error_code=outcome.error_code,
@@ -262,7 +262,7 @@ async def invoke(
 @router.get("/v1/devices/{device_id}/folder-grants", openapi_extra=_PLAIN, responses=_ERRORS)
 async def list_grants(
     device_id: UUID, principal: BrowserPrincipal, found: Bridge, access: Access
-) -> list[GrantReply]:
+) -> list[FolderGrantReply]:
     ctx = principal.tenant()
     await _own_device(found, ctx, device_id)
     return [_grant(g) for g in await access.grants(ctx, device_id)]
@@ -276,11 +276,11 @@ async def list_grants(
 )
 async def add_grant(
     device_id: UUID,
-    body: GrantBody,
+    body: FolderGrantBody,
     request: Request,
     principal: BrowserPrincipal,
     access: Access,
-) -> GrantReply:
+) -> FolderGrantReply:
     """Let bots (or one bot) work in a folder of the device without asking."""
     try:
         root = normal_path(body.root)
@@ -326,7 +326,7 @@ async def list_approvals(
 
 @router.post("/v1/approvals/{approval_id}/decide", openapi_extra=_PLAIN, responses=_ERRORS)
 async def decide(
-    approval_id: UUID, body: DecideBody, request: Request, principal: BrowserPrincipal
+    approval_id: UUID, body: ApprovalDecision, request: Request, principal: BrowserPrincipal
 ) -> ApprovalReply:
     """Approve once, approve for the folder, or deny; the waiting task then resumes."""
     from .supervision import supervisor
