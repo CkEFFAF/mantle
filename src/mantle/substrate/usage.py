@@ -65,7 +65,8 @@ _TOTALS = """
       pg_catalog.sum(requests)::bigint AS requests,
       pg_catalog.sum(errors)::bigint AS errors,
       pg_catalog.sum(cost) AS cost
-    FROM public.usage_hourly WHERE hour >= $1 AND hour < $2
+    FROM public.usage_hourly
+    WHERE hour >= $1 AND hour < $2 AND ($4::uuid IS NULL OR account_id = $4)
     GROUP BY 1, currency
 """
 _SPENT = """
@@ -190,10 +191,16 @@ class PostgresUsageStore:
 
     @tenant_query
     async def totals(
-        self, ctx: TenantContext, group_by: GroupBy | None, start: datetime, end: datetime
+        self,
+        ctx: TenantContext,
+        group_by: GroupBy | None,
+        start: datetime,
+        end: datetime,
+        *,
+        account_id: UUID | None = None,
     ) -> list[UsageTotal]:
         async with self._database.tenant_transaction(ctx) as conn:
-            rows = await conn.fetch(_TOTALS, start, end, group_by)
+            rows = await conn.fetch(_TOTALS, start, end, group_by, account_id)
         merged: dict[str | None, UsageTotal] = {}
         for row in rows:
             key = row["key"]

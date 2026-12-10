@@ -66,10 +66,18 @@ class InMemoryUsageStore:
         self._entries.append((ctx.user_id, entry))
 
     async def totals(
-        self, ctx: TenantContext, group_by: GroupBy | None, start: datetime, end: datetime
+        self,
+        ctx: TenantContext,
+        group_by: GroupBy | None,
+        start: datetime,
+        end: datetime,
+        *,
+        account_id: UUID | None = None,
     ) -> list[UsageTotal]:
         merged: dict[str | None, UsageTotal] = {}
         for entry in self._own(ctx, start, end):
+            if account_id is not None and entry.account_id != account_id:
+                continue
             key = _key(entry, group_by)
             before = merged.get(key) or UsageTotal(key, 0, 0, 0, 0, 0, 0, {})
             cost = dict(before.cost)
