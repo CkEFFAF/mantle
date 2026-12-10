@@ -72,7 +72,7 @@ class Session:
 
     def socket(self, origin: str = ORIGIN) -> Any:
         url = self.base.replace("http://", "ws://") + "/v1/ws"
-        return connect(url, origin=origin, additional_headers={"Cookie": self.cookie})  # type: ignore[arg-type]
+        return connect(url, origin=origin, additional_headers={"Cookie": self.cookie}, proxy=None)  # type: ignore[arg-type]
 
 
 async def _next(ws: ClientConnection, kind: str) -> dict[str, Any]:
@@ -121,7 +121,7 @@ async def test_events_reach_subscribed_sockets(
 ) -> None:
     base, app = server
     sessions: dict[UUID, Session] = {}
-    async with AsyncClient() as http:
+    async with AsyncClient(trust_env=False) as http:
         for user_id, name in USERS.items():
             digest = await app.state.password_hasher.hash_new(
                 PASSWORD, username=name, email=f"{name}@example.test"
@@ -183,10 +183,13 @@ async def test_events_reach_subscribed_sockets(
             await alice.post(
                 "/v1/records", {"scope": project, "type": "note", "body": {"text": "Private"}}
             )
-            await bob.post(
+            owned_project = await bob.post(
                 "/v1/scopes", {"parent": f"user:{bob_id}", "kind": "project", "slug": "own"}
             )
-            mine = json.loads(await asyncio.wait_for(ws.recv(), 10))
-            # Alice's private record is never delivered; Bob's own event is the first one.
-            assert mine["type"] == "scope.created"
-            assert mine["data"]["owner_id"] == str(bob_id)
+            # Creating Bob's project emits its linked record first. Alice's note must
+            # not appear before either of Bob's events.
+            for event_type in ("record.created", "scope.created"):
+                mine = json.loads(await asyncio.wait_for(ws.recv(), 10))
+                assert mine["type"] == event_type
+                assert mine["data"]["owner_id"] == str(bob_id)
+                assert mine["data"]["scope_id"] == owned_project["id"]
