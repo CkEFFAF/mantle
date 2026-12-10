@@ -1,0 +1,49 @@
+.list { padding: var(--space-3); display: grid; gap: var(--space-2); }
+.card {
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  min-inline-size: 0;
+}
+.card[data-compact] { padding: var(--space-2); }
+.heading { display: flex; align-items: flex-start; gap: var(--space-2); }
+.identity { min-inline-size: 0; flex: 1; }
+.identity h3 { font-size: 14px; margin: 0; overflow-wrap: anywhere; }
+.identity p, .run small { color: var(--muted); margin: 0; font-size: 12px; overflow-wrap: anywhere; }
+.status {
+  font-size: 11px;
+  font-weight: 650;
+  padding: 2px 6px;
+  background: var(--sidebar);
+  color: var(--ink);
+  border-radius: 5px;
+  white-space: nowrap;
+}
+.status[data-status='running'] { color: light-dark(#2c418c, #b4c3ff); }
+.status[data-status='done'] { color: var(--success); }
+.status[data-status='failed'] { color: var(--danger); }
+.reason { margin-block: var(--space-2); color: var(--muted); overflow-wrap: anywhere; }
+.description { margin-block: var(--space-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.actions { display: flex; align-items: center; flex-wrap: wrap; gap: 2px var(--space-2); margin-block-start: 4px; }
+.actions button, .actions a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: none;
+  border: 0;
+  color: light-dark(var(--primary), #a9bcff);
+  padding: 3px;
+  min-block-size: 28px;
+  font-size: 12px;
+  text-decoration: none;
+}
+.actions :is(button, a):hover { text-decoration: underline; }
+.actions button:disabled { opacity: .5; }
+.card[data-compact] .actions { column-gap: var(--space-1); }
+.card[data-compact] .actions :is(button, a) { min-block-size: 24px; min-inline-size: 24px; }
+.confirm, .progress { display: flex; gap: var(--space-2); align-items: center; margin-block: var(--space-2); }
+.progress progress { min-inline-size: 0; flex: 1; accent-color: var(--primary); }
+.card[data-compact] .progress { font-size: 12px; margin-block: var(--space-1); }
+.runs { border-block-start: 1px solid var(--border); padding-block-start: var(--space-2); }
+.run { display: grid; align-items: start; justify-items: start; gap: var(--space-1); margin-block: var(--space-2); }
+.run p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }

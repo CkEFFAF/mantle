@@ -26,3 +26,8 @@
   margin: 0;
   color: var(--muted);
 }
+.root:has([data-mantle-workspace]) .bar { display: none; }
+.main:has([data-mantle-workspace]) {
+  inline-size: 100%;
+  padding: 0;
+}

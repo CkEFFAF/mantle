@@ -77,6 +77,10 @@ class HealthResponse(BaseModel):
     status: str
 
 
+class FeaturesResponse(BaseModel):
+    workspace: bool
+
+
 class _SliderMailer:
     def __init__(self, mailer: Mailer) -> None:
         self._mailer = mailer
@@ -202,6 +206,12 @@ def create_app(
     async def health() -> HealthResponse:
         return HealthResponse(status="ok")
 
+    if "m1" in config.features:
+
+        @api.get("/features", summary="Discover available client workspaces")
+        async def features() -> FeaturesResponse:
+            return FeaturesResponse(workspace="m2" in config.features)
+
     @api.get(
         "/ready",
         summary="Check the database and storage",
@@ -257,7 +267,7 @@ def create_app(
             conversations.install(app, clock=clock, ids=next_id)
             install_supervision(app, clock=clock, ids=next_id)
             install_realtime(app, config)
-        install_web(app, config.web_dir)
+        install_web(app, config.web_dir, workspace="m2" in config.features)
     return app
 
 

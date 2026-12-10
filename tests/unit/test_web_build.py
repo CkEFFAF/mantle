@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 from httpx2 import ASGITransport, AsyncClient
@@ -26,6 +27,46 @@ async def test_optional_web_build_serves_app_routes_and_keeps_api_errors(tmp_pat
         asset = await client.get("/assets/index-abcdefgh.js")
         assert asset.status_code == 200 and "immutable" in asset.headers["Cache-Control"]
         assert (await client.get("/v1/health")).json()["status"] == "ok"
+        assert (await client.get("/v1/features")).json() == {"workspace": False}
+        assert (await client.get("/tasks")).status_code == 404
         assert (await client.get("/v1/missing")).status_code == 404
         assert (await client.get("/assets/missing.js")).status_code == 404
-        assert (await client.post("/fixture/protected")).json() == {"available": True}
+        protected_response = await client.post("/fixture/protected")
+        assert protected_response.json() == {"available": True}
+
+
+async def test_workspace_deep_links_are_served_only_with_m2_enabled(tmp_path: Path) -> None:
+    (tmp_path / "index.html").write_text(
+        "<head><title>Mantle workspace</title></head>", encoding="utf-8"
+    )
+    features = frozenset({"m1", "m2"})
+    app = create_app(Settings(features=features, web_dir=tmp_path))
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        assert (await client.get("/v1/features")).json() == {"workspace": True}
+        entity = "01937fc9-2900-7000-8000-000000000001"
+        for path in (
+            f"/c/{entity}",
+            "/tasks",
+            "/bots/new",
+            f"/bots/{entity}/settings",
+            "/settings/providers",
+            "/settings/models",
+            "/usage",
+        ):
+            page = await client.get(path)
+            assert page.status_code == 200
+            assert page.headers["Cache-Control"] == "no-store"
+            assert "Mantle workspace" in page.text
+        assert (await client.get("/c/invalid")).status_code == 404
+        first = await client.get("/tasks")
+        second = await client.get("/tasks")
+        policies = [
+            first.headers["Content-Security-Policy"],
+            second.headers["Content-Security-Policy"],
+        ]
+        assert policies[0] != policies[1]
+        for response, policy in zip((first, second), policies, strict=True):
+            nonce = re.search(r"style-src 'self' 'nonce-([\w-]+)'", policy)
+            assert nonce is not None
+            assert f'<meta name="mantle-style-nonce" nonce="{nonce[1]}">' in response.text
+            assert "'unsafe-inline'" not in policy

@@ -178,10 +178,11 @@ async def list_tasks(
     bot: UUID | None = None,
     status: TaskStatus | None = None,
     scope: Annotated[str | None, Query(max_length=1024)] = None,
+    conversation: UUID | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> list[TaskReply]:
     response.headers["Cache-Control"] = "no-store"
-    filters = TaskFilter(bot_id=bot, status=status, scope_id=scope)
+    filters = TaskFilter(bot_id=bot, status=status, scope_id=scope, conversation_id=conversation)
     return [
         _task(t) for t in await found.store.list_tasks(principal.tenant(), filters, limit=limit)
     ]

@@ -26,6 +26,7 @@ from mantle.substrate.providers_protocol import (
     AccountNotFound,
     AccountStatus,
     Adapter,
+    CatalogModel,
     ProviderAccount,
     SealedSecret,
     mask,
@@ -145,6 +146,15 @@ class Toggle(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool
+
+
+class CatalogCapabilities(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tools: bool = False
+    json_output: bool = Field(default=False, alias="json")
+    vision: bool = False
+    reasoning: bool = False
 
 
 def _reply(account: ProviderAccount) -> AccountReply:
@@ -365,7 +375,7 @@ async def list_models(
 
 
 @router.patch(
-    "/v1/models/{account_id}/{model}", status_code=204, openapi_extra=_READ, responses=_ERRORS
+    "/v1/models/{account_id}/{model:path}", status_code=204, openapi_extra=_READ, responses=_ERRORS
 )
 async def toggle_model(
     account_id: UUID,
@@ -381,6 +391,37 @@ async def toggle_model(
         )
     except AccountNotFound as error:
         _fail(error)
+    return Response(status_code=204)
+
+
+@router.put(
+    "/admin/v1/models/{adapter}/{model:path}",
+    status_code=204,
+    openapi_extra=_RECENT,
+    responses=_ERRORS,
+)
+async def save_catalog_model(
+    adapter: Adapter,
+    model: ModelName,
+    body: CatalogCapabilities,
+    request: Request,
+    principal: RecentAdmin,
+    found: Stores,
+) -> Response:
+    del principal
+    catalog = found[1]
+    existing = next(
+        (
+            entry
+            for entry in await catalog.list_models()
+            if (entry.adapter, entry.model) == (adapter, model)
+        ),
+        None,
+    )
+    info: JsonObject = {**(existing.info if existing else {}), **body.model_dump(by_alias=True)}
+    await catalog.upsert_model(
+        CatalogModel(adapter, model, info, existing.prices if existing else [], _now(request))
+    )
     return Response(status_code=204)
 
 

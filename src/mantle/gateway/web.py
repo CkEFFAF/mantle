@@ -2,9 +2,11 @@
 
 import re
 from pathlib import Path
+from secrets import token_urlsafe
 
-from fastapi import FastAPI, Request
-from starlette.responses import Response
+from fastapi import FastAPI, HTTPException
+from starlette.concurrency import run_in_threadpool
+from starlette.responses import HTMLResponse, Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
@@ -24,6 +26,15 @@ _APP_PATHS = (
     "/devices/{device_id:uuid}",
     "/admin",
 )
+_WORKSPACE_PATHS = (
+    "/c/{conversation_id:uuid}",
+    "/tasks",
+    "/bots/new",
+    "/bots/{bot_id:uuid}/settings",
+    "/settings/providers",
+    "/settings/models",
+    "/usage",
+)
 _BUILD_ASSET = re.compile(r"[^/]+-[A-Za-z0-9_-]{8,}\.[a-zA-Z0-9]+")
 _CSP = "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
 
@@ -36,21 +47,30 @@ class BuildAssets(StaticFiles):
         return response
 
 
-def install_web(app: FastAPI, configured: Path | None) -> None:
-    directory = configured if configured is not None else Path("clients/web/dist")
-    if not (directory / "index.html").is_file():
+def install_web(app: FastAPI, configured: Path | None, *, workspace: bool = False) -> None:
+    directory = (configured if configured is not None else Path("clients/web/dist")).resolve()
+    index = (directory / "index.html").resolve()
+    if not index.is_relative_to(directory) or not index.is_file():
         if configured is not None:
             raise ValueError("MANTLE_WEB_DIR does not contain a built index.html")
         return
-    build = StaticFiles(directory=directory)
 
-    async def shell(request: Request) -> Response:
-        response = await build.get_response("index.html", request.scope)
-        response.headers["Cache-Control"] = "no-store"
-        response.headers["Content-Security-Policy"] = _CSP
-        return response
+    async def shell() -> Response:
+        try:
+            html = await run_in_threadpool(index.read_text, encoding="utf-8")
+        except FileNotFoundError:
+            raise HTTPException(status_code=404) from None
+        nonce = token_urlsafe(24)
+        tag = f'<meta name="mantle-style-nonce" nonce="{nonce}">'
+        return HTMLResponse(
+            html.replace("</head>", f"{tag}\n</head>", 1),
+            headers={
+                "Cache-Control": "no-store",
+                "Content-Security-Policy": f"{_CSP}; style-src 'self' 'nonce-{nonce}'",
+            },
+        )
 
-    for path in _APP_PATHS:
+    for path in (*_APP_PATHS, *(_WORKSPACE_PATHS if workspace else ())):
         app.add_api_route(path, shell, methods=["GET", "HEAD"], include_in_schema=False)
     assets = directory / "assets"
     if assets.is_dir():

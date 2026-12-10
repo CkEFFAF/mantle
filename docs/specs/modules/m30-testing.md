@@ -43,6 +43,8 @@ CI 永不调用真实模型、供应商或邮件服务。
 
 M1 浏览器旅程使用一次性 PostgreSQL 测试库、回环网关、进程内邮件夹具和 v4 模拟设备。浏览器验证滑块界面的备用邮件路径，拖动采样由前端组件测试验证。旅程调用实际注册、会话、设备登记和共享接口。通过 `uv run pytest tests/integration/web_journey.py -s` 单独运行，需提前构建 Web 客户端并安装 Playwright 浏览器。
 
+M2 每个 PR 运行 `clients/web` 的 `npm run e2e:m2`，用 HTTP 和 WebSocket 夹具驱动真实工作区。在 Python 集成套件中，聊天与任务同时经过实际 PostgreSQL、网关、监督器和供应商模拟器。
+
 ## 4. 端到端旅程
 
 每条旅程同时是原型中的演示路径，作为对应里程碑的退出门槛。

@@ -8,7 +8,7 @@ export default defineConfig({
   server: {
     host: '127.0.0.1',
     proxy: {
-      '/v1': gateway,
+      '/v1': { target: gateway, ws: true },
       '/admin/v1': gateway,
     },
   },

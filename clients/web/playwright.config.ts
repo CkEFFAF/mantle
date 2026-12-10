@@ -17,6 +17,7 @@ export default defineConfig({
   },
   projects: [
     { name: 'smoke', testMatch: 'smoke.spec.ts', use: { ...devices['Pixel 7'], defaultBrowserType: 'chromium' } },
+    { name: 'workspace', testMatch: 'm2.spec.ts', use: { ...devices['Desktop Chrome'] } },
     { name: 'journey', testMatch: 'm1.spec.ts', use: { ...devices['Desktop Chrome'] } },
   ],
 })

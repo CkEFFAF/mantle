@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link, Navigate, Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { api } from '../api/client'
+import { workspaceFeatures } from '../features/auth/features'
 import { authConfig, browserSession } from '../features/auth/session'
 import { invitationAfterLogin } from '../features/devices/invite-navigation'
 import styles from './shell.module.css'
@@ -21,6 +22,7 @@ function Home() {
   const { t } = useTranslation()
   const config = useQuery(authConfig)
   const current = useQuery(browserSession)
+  const features = useQuery({ ...workspaceFeatures, enabled: current.data != null && !current.data.pending })
   const health = useQuery({
     queryKey: ['health'],
     queryFn: async () => {
@@ -32,7 +34,15 @@ function Home() {
   })
   if (config.data?.bootstrap_required) return <Navigate to="/setup" replace />
   if (current.data?.pending) return <Navigate to="/login" replace />
-  if (current.data) return <Navigate to={invitationAfterLogin() ? '/devices/share' : '/devices'} replace />
+  if (current.data) {
+    if (invitationAfterLogin()) return <Navigate to="/devices/share" replace />
+    if (features.data?.workspace) return <HomeWorkspace />
+    if (features.data) return <Navigate to="/devices" replace />
+    return <div>
+      <p role="status">{features.isError ? t('errors.service_unavailable') : t('loading')}</p>
+      {features.isError && <button onClick={() => { void features.refetch() }}>{t('retry')}</button>}
+    </div>
+  }
 
   return (
     <div>
@@ -52,8 +62,45 @@ const workspace = createRoute({
   id: 'workspace',
   component: lazyRouteComponent(() => import('../features/auth/viewer'), 'ViewerOutlet'),
 })
+const workbench = createRoute({
+  getParentRoute: () => workspace,
+  id: 'm2',
+  component: lazyRouteComponent(() => import('../features/workbench/layout'), 'WorkbenchLayout'),
+})
+const HomeWorkspace = lazyRouteComponent(() => import('../features/workbench/home'), 'HomeWorkspace')
 const routeTree = root.addChildren([
   workspace.addChildren([
+    workbench.addChildren([
+      createRoute({ getParentRoute: () => workbench, path: '/', component: Home }),
+      createRoute({
+        getParentRoute: () => workbench, path: '/c/$conversationId',
+        component: lazyRouteComponent(() => import('../features/conversations/page'), 'ConversationPage'),
+      }),
+      createRoute({
+        getParentRoute: () => workbench, path: '/tasks',
+        component: lazyRouteComponent(() => import('../features/tasks/page'), 'TasksPage'),
+      }),
+      createRoute({
+        getParentRoute: () => workbench, path: '/bots/new',
+        component: lazyRouteComponent(() => import('../features/bots/pages'), 'CreateBotPage'),
+      }),
+      createRoute({
+        getParentRoute: () => workbench, path: '/bots/$botId/settings',
+        component: lazyRouteComponent(() => import('../features/bots/pages'), 'BotSettingsPage'),
+      }),
+      createRoute({
+        getParentRoute: () => workbench, path: '/settings/providers',
+        component: lazyRouteComponent(() => import('../features/providers/page'), 'ProvidersPage'),
+      }),
+      createRoute({
+        getParentRoute: () => workbench, path: '/settings/models',
+        component: lazyRouteComponent(() => import('../features/providers/models'), 'ModelsPage'),
+      }),
+      createRoute({
+        getParentRoute: () => workbench, path: '/usage',
+        component: lazyRouteComponent(() => import('../features/usage/page'), 'UsagePage'),
+      }),
+    ]),
     createRoute({ getParentRoute: () => workspace, path: '/settings/security',
       component: lazyRouteComponent(() => import('../features/account/security'), 'SecurityPage') }),
     createRoute({ getParentRoute: () => workspace, path: '/devices',
@@ -63,7 +110,6 @@ const routeTree = root.addChildren([
     createRoute({ getParentRoute: () => workspace, path: '/admin',
       component: lazyRouteComponent(() => import('../features/admin/pages'), 'AdminPage') }),
   ]),
-  createRoute({ getParentRoute: () => root, path: '/', component: Home }),
   createRoute({ getParentRoute: () => root, path: '/setup', component: lazyRouteComponent(authPages, 'SetupPage') }),
   createRoute({ getParentRoute: () => root, path: '/signup', component: lazyRouteComponent(authPages, 'SignupPage') }),
   createRoute({ getParentRoute: () => root, path: '/login', component: lazyRouteComponent(authPages, 'LoginPage') }),

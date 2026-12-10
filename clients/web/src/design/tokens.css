@@ -11,6 +11,7 @@
   --focus: #5b8cff;
   --danger: light-dark(#b42318, #ffa39a);
   --success: light-dark(#186753, #70dac0);
+  --warning: light-dark(#bb6b16, #f2b46e);
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;

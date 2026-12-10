@@ -9,6 +9,7 @@ import type { components } from '../../api/schema'
 import { useAction } from '../../ui/use-action'
 import { ActionError, QueryStatus } from '../../ui/workspace'
 import styles from '../../ui/workspace.module.css'
+import { isWorkbenchPath, workspaceFeatures } from './features'
 import { browserSession } from './session'
 import { StepUpProvider } from './step-up'
 
@@ -22,6 +23,10 @@ export function useViewer(): Viewer {
   const viewer = use(viewerContext)
   if (viewer === null) throw new Error('Authenticated workspace missing')
   return viewer
+}
+
+export function useOptionalViewer() {
+  return use(viewerContext)
 }
 
 export const viewerKey = (id: string) => ['viewer', id] as const
@@ -57,18 +62,35 @@ export function useClearSession() {
 
 export function ViewerOutlet() {
   const session = useQuery(browserSession)
+  const path = useRouterState({ select: ({ location }) => location.pathname })
+  const immersive = isWorkbenchPath(path)
+  const features = useQuery({ ...workspaceFeatures, enabled: immersive && session.data != null && !session.data.pending })
+  if (path === '/' && (session.data == null || session.data.pending || features.data?.workspace !== true)) {
+    return <Outlet />
+  }
   if (session.data === null || session.data?.pending) return <Navigate to="/login" replace />
   if (session.data === undefined) return <QueryStatus {...session} />
-  return <Workspace key={session.data.id} userId={session.data.id} />
+  if (immersive && features.data === undefined) return <QueryStatus {...features} />
+  if (immersive && !features.data?.workspace) return <Navigate to="/" replace />
+  return <Workspace key={session.data.id} userId={session.data.id} immersive={immersive} path={path} />
 }
 
-function Workspace({ userId }: { userId: string }) {
+export function useSignOut() {
+  const query = useQueryClient()
+  const clearSession = useClearSession()
+  return async () => {
+    await query.cancelQueries({ queryKey: browserSession.queryKey })
+    requireOk(await api.POST('/v1/auth/logout'))
+    await clearSession()
+  }
+}
+
+function Workspace({ userId, immersive, path }: { userId: string; immersive: boolean; path: string }) {
   const { t } = useTranslation()
   const profile = useQuery(profileOptions(userId))
   const mfa = useQuery(mfaOptions(userId))
-  const path = useRouterState({ select: ({ location }) => location.pathname })
-  const query = useQueryClient()
   const clearSession = useClearSession()
+  const signOut = useSignOut()
   const logout = useAction()
 
   if (errorCode(profile.error) === 'unauthenticated' || errorCode(mfa.error) === 'unauthenticated') {
@@ -84,7 +106,7 @@ function Workspace({ userId }: { userId: string }) {
   return (
     <viewerContext.Provider value={{ profile: profile.data, mfa: mfa.data }}>
       <StepUpProvider>
-        <div className={styles.page}>
+        {immersive ? <Outlet /> : <div className={styles.page}>
           <div className={styles.row}>
             <nav className={styles.actions} aria-label={t('workspace.navigation')}>
               {!mfa.data.setup_required && <Link to="/devices">{t('devices.title')}</Link>}
@@ -94,17 +116,13 @@ function Workspace({ userId }: { userId: string }) {
             <div className={styles.actions}>
               <span className={styles.meta}>{profile.data.username}</span>
               <button className={styles.button} type="button" disabled={logout.busy} onClick={() => {
-                void logout.action(async () => {
-                  await query.cancelQueries({ queryKey: browserSession.queryKey })
-                  requireOk(await api.POST('/v1/auth/logout'))
-                  await clearSession()
-                })
+                void logout.action(signOut)
               }}>{t('auth.logout')}</button>
             </div>
           </div>
           <ActionError error={logout.error} />
           <Outlet />
-        </div>
+        </div>}
       </StepUpProvider>
     </viewerContext.Provider>
   )
