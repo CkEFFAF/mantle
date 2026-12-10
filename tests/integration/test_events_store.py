@@ -210,32 +210,17 @@ async def test_postgres_rolls_back_business_write_event_and_notification_togethe
 async def test_cursor_cannot_skip_an_earlier_event_that_commits_later(
     event_database: Database, event_clock: FakeClock
 ) -> None:
+    """Since revision 0022 a later writer no longer waits; the reader holds back instead."""
     log = PostgresEventLog(event_database, event_clock)
     outbox = PostgresOutbox(event_database)
-    second_started = asyncio.Event()
-
-    async def append_second() -> int:
-        async with event_database.unit_of_work(BOB_CONTEXT) as uow:
-            second_started.set()
-            return (await log.append(BOB_CONTEXT, BOB_EVENT, uow=uow)).id
-
-    second: asyncio.Task[int] | None = None
-    try:
-        async with event_database.unit_of_work(ALICE_CONTEXT) as uow:
-            first = await log.append(ALICE_CONTEXT, ALICE_EVENT, uow=uow)
-            second = asyncio.create_task(append_second())
-            await asyncio.wait_for(second_started.wait(), timeout=2)
-            with pytest.raises(TimeoutError):
-                await asyncio.wait_for(asyncio.shield(second), timeout=0.15)
-            assert await outbox.events_after(0) == []
-
-        second_id = await asyncio.wait_for(second, timeout=2)
-        assert first.id < second_id
-        assert [entry.id for entry in await outbox.events_after(0)] == [first.id, second_id]
-    finally:
-        if second is not None and not second.done():
-            second.cancel()
-            await asyncio.gather(second, return_exceptions=True)
+    start = await outbox.watermark()
+    async with event_database.unit_of_work(ALICE_CONTEXT) as uow:
+        first = await log.append(ALICE_CONTEXT, ALICE_EVENT, uow=uow)
+        second = await asyncio.wait_for(log.append(BOB_CONTEXT, BOB_EVENT), timeout=2)
+        assert first.id < second.id
+        assert await outbox.events_since(start) == []
+    delivered = await outbox.events_since(start)
+    assert [stream.event.id for stream in delivered] == [first.id, second.id]
 
 
 @pytest.mark.integration
@@ -344,3 +329,27 @@ async def test_scope_deletion_retains_the_historical_event_reference(
             await connection.execute("DELETE FROM public.scopes WHERE id = $1", scope) == "DELETE 1"
         )
     assert await log.list(ALICE_CONTEXT, scope_id=scope) == [appended]
+
+
+@pytest.mark.integration
+async def test_stream_waits_for_earlier_transactions_and_never_skips(
+    event_database: Database, event_clock: FakeClock
+) -> None:
+    log = PostgresEventLog(event_database, event_clock)
+    outbox = PostgresOutbox(event_database)
+    start = await outbox.watermark()
+    async with event_database.unit_of_work(ALICE_CONTEXT) as slow:
+        # The slow writer takes its transaction id and event id first, then commits last.
+        early = await log.append(ALICE_CONTEXT, ALICE_EVENT, uow=slow)
+        late = await log.append(BOB_CONTEXT, BOB_EVENT)
+        assert late.id > early.id
+        assert await outbox.events_since(start) == []
+    delivered = await outbox.events_since(start)
+    assert [stream.event.id for stream in delivered] == [early.id, late.id]
+    assert [stream.position for stream in delivered] == sorted(
+        stream.position for stream in delivered
+    )
+    assert delivered[0].event == early
+    assert await outbox.events_since(delivered[-1].position) == []
+    with pytest.raises(ValueError):
+        await outbox.events_since(start, limit=501)

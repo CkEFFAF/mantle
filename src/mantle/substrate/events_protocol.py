@@ -150,6 +150,34 @@ class OutboxEvent:
     type: str
 
 
+@dataclass(frozen=True, slots=True, order=True)
+class EventPosition:
+    """A place in the delivery order: the writing transaction id, then the event id."""
+
+    xid: int
+    id: int
+
+    def __post_init__(self) -> None:
+        if not (0 <= self.xid < 2**64 and 0 <= self.id < 2**63):
+            raise ValueError("Invalid event position")
+
+    def encode(self) -> str:
+        return f"{self.xid}.{self.id}"
+
+    @classmethod
+    def decode(cls, value: str) -> "EventPosition":
+        xid, separator, event_id = value.partition(".")
+        if not separator or not xid.isdigit() or not event_id.isdigit() or len(value) > 41:
+            raise ValueError("Invalid event position")
+        return cls(int(xid), int(event_id))
+
+
+@dataclass(frozen=True, slots=True)
+class StreamEvent:
+    position: EventPosition
+    event: Event
+
+
 class ForbiddenEventOwner(PermissionError):
     """The tenant may not append events for the requested owner."""
 
@@ -177,6 +205,14 @@ class Outbox(Protocol):
     async def advance_cursor(self, consumer: str, event_id: int) -> int: ...
 
     async def events_after(self, after: int, limit: int = 50) -> list[OutboxEvent]: ...
+
+    async def watermark(self) -> EventPosition:
+        """The position before every event whose transaction is still running."""
+        ...
+
+    async def events_since(self, position: EventPosition, limit: int = 200) -> list[StreamEvent]:
+        """Events after ``position`` whose transactions have all ended, in delivery order."""
+        ...
 
 
 def require_event_owner(ctx: TenantContext, owner: Owner) -> None:

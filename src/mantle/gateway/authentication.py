@@ -2,7 +2,8 @@ from collections.abc import Awaitable, Callable
 from http import HTTPStatus
 from typing import Annotated
 
-from fastapi import BackgroundTasks, Depends, Request, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, Request, Response, WebSocket
+from starlette.requests import HTTPConnection
 
 from mantle.auth.management import administrator
 from mantle.auth.memberships import MembershipResolver
@@ -32,7 +33,7 @@ from mantle.substrate.groups import PostgresGroupStore
 from .readiness import DatabaseProvider
 
 
-async def identity_database(request: Request) -> Database:
+async def identity_database(request: HTTPConnection) -> Database:
     provider: DatabaseProvider = request.app.state.databases
     database = await provider.get()
     if database is None:
@@ -99,7 +100,7 @@ def set_session_cookie(response: Response, token: str, session: SessionRecord) -
     response.headers["Cache-Control"] = "no-store"
 
 
-async def token_service(request: Request) -> TokenService:
+async def token_service(request: HTTPConnection) -> TokenService:
     database = await identity_database(request)
     clock: Clock = request.app.state.login_clock
     ids: IdSource = request.app.state.login_ids
@@ -241,3 +242,55 @@ async def require_recent_admin(request: Request, principal: AdminPrincipal) -> P
 
 
 RecentAdmin = Annotated[Principal, Depends(require_recent_admin)]
+
+
+async def socket_principal(websocket: WebSocket) -> tuple[Principal | None, str | None]:
+    """Authenticate a WebSocket by session cookie or by a ``bearer.<token>`` subprotocol.
+
+    Returns the principal (with current group memberships) and the subprotocol to accept.
+    Cookie sessions must come from the instance origin, so another site cannot open a
+    socket with the user's cookie.
+    """
+    app: FastAPI = websocket.app
+    clock: Clock | None = getattr(app.state, "login_clock", None)
+    if clock is None:
+        return None, None
+    database = await identity_database(websocket)
+    offered = [
+        item.strip() for item in websocket.headers.get("sec-websocket-protocol", "").split(",")
+    ]
+    bearer = [item.removeprefix("bearer.") for item in offered if item.startswith("bearer.")]
+    principal: Principal | None = None
+    subprotocol: str | None = None
+    if bearer:
+        if len(bearer) != 1 or "mantle.v1" not in offered:
+            return None, None
+        service = await token_service(websocket)
+        verified = await service.authenticate_bearer(bearer[0])
+        principal = None if verified is None else verified.principal
+        subprotocol = "mantle.v1"
+    else:
+        public_url = getattr(app.state, "public_origin", None)
+        if public_url is None or websocket.headers.get("origin") != public_url:
+            return None, None
+        token = websocket.cookies.get(SESSION_COOKIE)
+        if session_digest(token) is None:
+            return None, None
+        store = PostgresLoginStore(database, PostgresEventLog(database, clock))
+        secrets: MantleSecrets = app.state.secrets
+        sessions = SessionService(store, PostgresInstanceAdmin(database), secrets.token_hmac_key)
+        try:
+            identity = await sessions.authenticate(
+                token, None, method="GET", path="/v1/ws", now=clock.now()
+            )
+        except MantleError:
+            identity = None
+        principal = None if identity is None else sessions.principal(identity)
+        subprotocol = "mantle.v1" if "mantle.v1" in offered else None
+    if principal is None:
+        return None, None
+    resolver: MembershipResolver | None = getattr(app.state, "memberships", None)
+    if resolver is not None:
+        groups = PostgresGroupStore(database, PostgresEventLog(database, clock))
+        principal = await resolver.attach(principal, groups.memberships)
+    return principal, subprotocol
