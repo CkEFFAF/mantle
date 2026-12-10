@@ -117,6 +117,7 @@ TENANT_RECORD_QUERIES = {
         "link",
         "unlink",
         "links",
+        "search",
     )
 }
 # The fake/PostgreSQL cases for these methods live in test_memory_store.py.
@@ -131,6 +132,7 @@ TENANT_MEMORY_QUERIES = {
         "feedback",
         "store_embedding",
         "recall",
+        "search",
     )
 }
 # The fake/PostgreSQL cases for these methods live in test_ref_store.py.

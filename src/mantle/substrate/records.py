@@ -74,8 +74,16 @@ _QUERY = """
       AND (cardinality($3::text[]) = 0 OR type = ANY($3::text[]))
       AND ($4::text IS NULL OR body @@ $4::text::jsonpath)
       AND ($5::timestamptz IS NULL OR (updated_at, id) < ($5::timestamptz, $6::uuid))
+      AND ($8::text IS NULL OR search @@ public.mantle_search_query($8))
     ORDER BY updated_at DESC, id DESC
     LIMIT $7
+"""
+_SEARCH = """
+    SELECT * FROM public.records
+    WHERE search @@ public.mantle_search_query($1)
+    ORDER BY pg_catalog.ts_rank_cd(search, public.mantle_search_query($1)) DESC,
+             updated_at DESC, id DESC
+    LIMIT $2
 """
 _HISTORY = """
     SELECT version, title, body, actor, created_at FROM public.record_versions
@@ -234,6 +242,7 @@ class PostgresRecordStore:
                     before_at,
                     before_id,
                     query.limit,
+                    query.text,
                 )
             except (asyncpg.DataError, asyncpg.PostgresSyntaxError):
                 raise InvalidRecord from None
@@ -387,3 +396,11 @@ class PostgresRecordStore:
                 raise RecordNotFound
             rows = await conn.fetch(_LINKS, record_id)
         return [RecordLink(r["src_id"], r["rel"], r["dst_id"], r["created_at"]) for r in rows]
+
+    @tenant_query
+    async def search(self, ctx: TenantContext, text: str, *, limit: int = 20) -> list[Record]:
+        if not text.strip() or len(text) > 500 or not 1 <= limit <= 100:
+            raise InvalidRecord
+        async with self._database.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(_SEARCH, text, limit)
+        return [_record(row) for row in rows]

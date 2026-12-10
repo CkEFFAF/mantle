@@ -303,3 +303,22 @@ def test_jsonpath_filter_quotes_keys_and_values() -> None:
         jsonpath_filter([Predicate(path=["a"], op="eq", value=float("nan"))])
     with pytest.raises(ValueError):
         Predicate(path=['a"b'], op="eq", value=1)
+
+
+async def test_text_search_handles_chinese_and_mixed_terms(stores: Stores) -> None:
+    project = await stores.project()
+    now = stores.clock.now()
+    vector = await stores.records.create(
+        WRITER, _draft(2050, project, "note", text="我们用向量数据库存储嵌入"), now
+    )
+    other = await stores.records.create(
+        WRITER, _draft(2051, project, "note", text="数据清洗在 CPU 上运行"), now
+    )
+    found = await stores.records.query(WRITER, RecordQuery(project, text="向量数据库"))
+    assert [record.id for record in found] == [vector.id]
+    mixed = await stores.records.query(WRITER, RecordQuery(project, text="CPU 运行"))
+    assert [record.id for record in mixed] == [other.id]
+    assert [r.id for r in await stores.records.search(WRITER, "嵌入")] == [vector.id]
+    assert await stores.records.search(OUTSIDER, "嵌入") == []
+    with pytest.raises(InvalidRecord):
+        await stores.records.search(WRITER, " ")

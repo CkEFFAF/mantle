@@ -57,6 +57,7 @@ class QueryBody(BaseModel):
     where: list[Predicate] = Field(default_factory=list, max_length=16)
     cursor: Annotated[str, StringConstraints(max_length=128)] | None = None
     limit: int = Field(default=50, ge=1, le=200)
+    text: Annotated[str, StringConstraints(min_length=1, max_length=500)] | None = None
 
 
 class CreateBody(BaseModel):
@@ -247,6 +248,7 @@ async def query_records(
         where=tuple(body.where),
         before=None if body.cursor is None else _decode_cursor(body.cursor),
         limit=body.limit + 1,
+        text=body.text,
     )
     try:
         rows = await store.query(principal.tenant(), query)

@@ -43,6 +43,7 @@ from .routes import (
     refs,
     registration,
     scopes,
+    search,
     sharing,
     slider,
     step_up,
@@ -230,6 +231,7 @@ def create_app(
             records.install(app, clock=clock, ids=next_id)
             memory.install(app, clock=clock, ids=next_id)
             refs.install(app, clock=clock, ids=next_id)
+            search.install(app, clock=clock)
             install_realtime(app, config)
         install_web(app, config.web_dir)
     return app
