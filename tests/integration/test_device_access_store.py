@@ -1,6 +1,7 @@
 """Run the folder grant and approval contract against the fake and PostgreSQL stores."""
 
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import timedelta
 from uuid import UUID
 
@@ -132,7 +133,7 @@ async def test_approvals_are_decided_once_and_grant_the_folder(store: DeviceAcce
     assert await store.approvals(BOB) == []
     assert await store.get(BOB, asked.id) is None
     with pytest.raises(AccessNotFound):
-        await store.request(BOB, draft, NOW)
+        await store.request(BOB, replace(draft, id=UUID(int=15)), NOW)
     with pytest.raises(AccessNotFound):
         await store.decide(BOB, asked.id, True, True, UUID(int=11), NOW)
 
