@@ -217,6 +217,7 @@ class TokenService:
         scope: str,
         *,
         qualifier: str | None = None,
+        include_descendants: bool = False,
     ) -> None:
         try:
             if grant_scope(scope) != scope:
@@ -242,13 +243,25 @@ class TokenService:
             matching = [
                 grant for grant in principal.grants if covers(grant, scope, operation, qualifier)
             ]
-            if not matching:
+            has_coverage = bool(matching) and (
+                not include_descendants
+                or any(grant.scope_pattern.endswith("/**") for grant in matching)
+            )
+            if not has_coverage:
                 error = MantleError(
                     ErrorCode.SCOPE_FORBIDDEN,
                     "Access token does not grant this operation",
                     status_code=403,
                 )
-            elif any(grant.confirm != "never" for grant in matching):
+            elif any(grant.confirm != "never" for grant in matching) or (
+                include_descendants
+                and any(
+                    grant.confirm != "never"
+                    and (child := grant.scope_pattern.removesuffix("/**")).startswith(scope + "/")
+                    and covers(grant, child, operation, qualifier)
+                    for grant in principal.grants
+                )
+            ):
                 error = MantleError(
                     ErrorCode.APPROVAL_REQUIRED, "This operation requires approval", status_code=403
                 )

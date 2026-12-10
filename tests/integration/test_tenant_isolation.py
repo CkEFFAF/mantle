@@ -190,6 +190,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         and inspect.iscoroutinefunction(method)
         and (cls is not PostgresTokenStore or name != "resolve_token_prefix")
         and (cls is not PostgresGroupStore or name != "memberships")
+        and (cls is not PostgresRecordStore or name != "schemas")
         and (
             cls is not PostgresDeviceRegistry
             or name

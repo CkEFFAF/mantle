@@ -1,6 +1,8 @@
 """Run the record contract against the fake and PostgreSQL stores."""
 
-from collections.abc import AsyncIterator
+import asyncio
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import timedelta
 from uuid import UUID
@@ -11,17 +13,18 @@ from conftest import DatabaseUrls, psycopg_url
 
 from mantle.core.clock import SystemClock
 from mantle.core.fakes import FakeClock
+from mantle.core.ids import UUID7Source
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_fakes import InMemoryEventLog
 from mantle.substrate.events_protocol import EventLog
-from mantle.substrate.protocol import Owner
+from mantle.substrate.protocol import Owner, UnitOfWork
 from mantle.substrate.records import PostgresRecordStore
-from mantle.substrate.records_fakes import InMemoryRecordStore
 from mantle.substrate.records_protocol import (
     InvalidRecord,
     Predicate,
+    Record,
     RecordConflict,
     RecordDraft,
     RecordForbidden,
@@ -32,7 +35,7 @@ from mantle.substrate.records_protocol import (
 )
 from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.scopes_fakes import InMemoryScopeStore
-from mantle.substrate.scopes_protocol import Scope, ScopeStore
+from mantle.substrate.scopes_protocol import Scope, ScopeChanges, ScopeStore
 
 ALICE = UUID(int=2001)
 BOB = UUID(int=2002)
@@ -50,6 +53,7 @@ class Stores:
     scopes: ScopeStore
     events: EventLog
     clock: FakeClock
+    work: Callable[[TenantContext], AbstractAsyncContextManager[UnitOfWork]]
 
     async def project(self) -> str:
         scope = await self.scopes.create(
@@ -86,17 +90,22 @@ async def record_db(migrated_database: DatabaseUrls) -> AsyncIterator[Database]:
 @pytest.fixture(params=("fake", pytest.param("postgres", marks=pytest.mark.integration)))
 def stores(request: pytest.FixtureRequest) -> Stores:
     clock = FakeClock(SystemClock().now())
+    ids = UUID7Source(clock)
     if request.param == "postgres":
         db = request.getfixturevalue("record_db")
         events = PostgresEventLog(db, clock)
         return Stores(
-            PostgresRecordStore(db, events), PostgresScopeStore(db, events), events, clock
+            PostgresRecordStore(db, events),
+            PostgresScopeStore(db, events, ids),
+            events,
+            clock,
+            db.unit_of_work,
         )
     memory = InMemoryEventLog(clock)
     now = clock.now()
     lab = Scope(LAB_ROOT, Owner.group(LAB), "group", None, None, "active", {}, now, now)
-    scopes = InMemoryScopeStore(memory, (lab,))
-    return Stores(InMemoryRecordStore(memory, scopes), scopes, memory, clock)
+    scopes = InMemoryScopeStore(memory, (lab,), ids=ids)
+    return Stores(scopes.records, scopes, memory, clock, memory.unit_of_work)
 
 
 def _draft(number: int, scope: str, record_type: str = "note", **body: object) -> RecordDraft:
@@ -130,7 +139,11 @@ async def test_create_validates_and_versions_records(stores: Stores) -> None:
     assert await stores.records.get(OUTSIDER, note.id) is None
     with pytest.raises(RecordNotFound):
         await stores.records.history(OUTSIDER, note.id)
-    events = await stores.events.list(WRITER, types={"record.created", "record.updated"})
+    events = [
+        event
+        for event in await stores.events.list(WRITER, types={"record.created", "record.updated"})
+        if event.payload["record_id"] == str(note.id)
+    ]
     assert [e.type for e in events] == ["record.created", "record.updated"]
     assert events[0].scope_id == project and events[0].payload["record_id"] == str(note.id)
 
@@ -174,7 +187,7 @@ async def test_queries_filter_by_scope_type_and_body(stores: Stores) -> None:
     async def ids(query: RecordQuery) -> list[int]:
         return [record.id.int for record in await stores.records.query(WRITER, query)]
 
-    assert await ids(RecordQuery(project)) == [2033, 2031, 2030]
+    assert await ids(RecordQuery(project, types=("note", "todo"))) == [2033, 2031, 2030]
     assert await ids(RecordQuery(project, descendants=True, types=("todo",))) == [
         2032,
         2031,
@@ -190,7 +203,7 @@ async def test_queries_filter_by_scope_type_and_body(stores: Stores) -> None:
     later = (Predicate(path=["text"], op="ge", value="b"),)
     assert await ids(RecordQuery(project, where=later)) == [2033, 2031]
     page = await stores.records.query(WRITER, RecordQuery(project, limit=1))
-    rest = RecordQuery(project, before=(page[0].updated_at, page[0].id))
+    rest = RecordQuery(project, types=("note", "todo"), before=(page[0].updated_at, page[0].id))
     assert await ids(rest) == [2031, 2030]
     with pytest.raises(RecordNotFound):
         await stores.records.query(OUTSIDER, RecordQuery(project))
@@ -224,6 +237,62 @@ async def test_links_stay_within_one_owner(stores: Stores) -> None:
     await stores.records.link(WRITER, idea.id, "cites", paper.id, now)
     await stores.records.delete(WRITER, paper.id)
     assert await stores.records.links(WRITER, idea.id) == []
+
+
+async def test_project_record_tracks_the_scope_and_rolls_back_with_it(stores: Stores) -> None:
+    now = stores.clock.now()
+    await stores.scopes.roots(WRITER, now)
+    path = f"{ALICE_ROOT}/project:thesis"
+
+    async def abort_project_creation() -> None:
+        async with stores.work(WRITER) as unit:
+            await stores.scopes.create(
+                WRITER, ALICE_ROOT, "project", "thesis", None, now, work=unit
+            )
+            raise RuntimeError("abort test transaction")
+
+    with pytest.raises(RuntimeError, match="abort test transaction"):
+        await abort_project_creation()
+    assert await stores.scopes.get(WRITER, path) is None
+    assert not await stores.events.list(WRITER, scope_id=path)
+
+    project = await stores.project()
+    (record,) = await stores.records.query(WRITER, RecordQuery(project, types=("project",)))
+    assert (record.id.version, record.title, record.body) == (
+        7,
+        "thesis",
+        {"title": "thesis", "status": "active"},
+    )
+    await stores.scopes.update(
+        WRITER,
+        project,
+        ScopeChanges(title="New title", status="archived"),
+        now + timedelta(seconds=1),
+    )
+    versions = await stores.records.history(WRITER, record.id)
+    assert [version.version for version in versions] == [2, 1]
+    assert versions[0].body == {"title": "New title", "status": "archived"}
+    with pytest.raises(RecordForbidden):
+        await stores.records.delete(WRITER, record.id)
+
+
+async def test_concurrent_record_updates_append_only_one_new_version(stores: Stores) -> None:
+    project = await stores.project()
+    now = stores.clock.now()
+    record = await stores.records.create(WRITER, _draft(2050, project), now)
+    results = await asyncio.gather(
+        stores.records.update(WRITER, record.id, {"text": "First"}, record.version, now),
+        stores.records.update(WRITER, record.id, {"text": "Second"}, record.version, now),
+        return_exceptions=True,
+    )
+    (winner,) = [value for value in results if isinstance(value, Record)]
+    (conflict,) = [value for value in results if isinstance(value, RecordConflict)]
+    assert conflict.current == winner.version == 2
+    history = await stores.records.history(WRITER, record.id)
+    assert [(version.version, version.body) for version in history] == [
+        (winner.version, winner.body),
+        (record.version, record.body),
+    ]
 
 
 def test_jsonpath_filter_quotes_keys_and_values() -> None:
