@@ -15,10 +15,10 @@ from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request as UpgradeRequest
 from websockets.http11 import Response as UpgradeResponse
 
+from mantle.auth.principal import background_principal
 from mantle.core.device_pki import DeviceAuthority
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.settings import Settings
-from mantle.core.tenancy import TenantContext
 from mantle.fabric.links import DeviceLinks, DeviceSocket, SocketClosed
 from mantle.substrate.database import CONNECTION_ERRORS
 from mantle.substrate.devices import PostgresDeviceRegistry, device_link_notifications
@@ -160,7 +160,8 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
         if database is not None:
             from .supervision import _supervisor
 
-            await _supervisor(app, database).resume_waiting(TenantContext(owner), "device")
+            tenant = background_principal(owner).tenant()
+            await _supervisor(app, database).resume_waiting(tenant, "device")
 
     links.on_online = resume
 
