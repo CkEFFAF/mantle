@@ -9,6 +9,8 @@ from uuid import UUID
 
 from .jobs_protocol import Job, JobDraft, JobHealth, Lane, validate_claim, validate_error
 
+_CLAIM_WINDOW = 1000
+
 
 def _locked(job: Job, now: datetime) -> bool:
     return job.locked_until is not None and job.locked_until > now
@@ -50,7 +52,12 @@ class InMemoryJobQueue:
         async with self._guard:
             due: list[Job] = []
             for row in self._jobs.values():
-                if row.lane != lane or row.completed_at is not None or _locked(row, now):
+                if (
+                    row.lane != lane
+                    or row.kind in ("conversation.route", "conversation.summarize")
+                    or row.completed_at is not None
+                    or _locked(row, now)
+                ):
                     continue
                 if row.attempts >= row.max_attempts:
                     if row.locked_until is not None:
@@ -59,10 +66,12 @@ class InMemoryJobQueue:
                         )
                 elif row.run_after <= now:
                     due.append(row)
-            due.sort(key=lambda row: (-row.priority, row.run_after, row.id))
+            due.sort(key=lambda row: (row.run_after, -row.priority, row.id))
+            candidates = due[:_CLAIM_WINDOW]
+            candidates.sort(key=lambda row: (-row.priority, row.run_after, row.id))
             turns: defaultdict[UUID | None, int] = defaultdict(int)
             fair_order: list[tuple[int, int, Job]] = []
-            for index, row in enumerate(due):
+            for index, row in enumerate(candidates):
                 turns[row.owner_id] += 1
                 fair_order.append((turns[row.owner_id], index, row))
             fair_order.sort()
