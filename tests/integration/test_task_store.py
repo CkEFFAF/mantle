@@ -1,5 +1,6 @@
 """Run the task, run and steering contract against the fake and PostgreSQL stores."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import timedelta
@@ -231,3 +232,39 @@ async def test_steering_reaches_only_active_runs_once(world: World) -> None:
     await world.tasks.transition(ALICE, task_id, Transition("cancelled"), None, now)
     with pytest.raises(RunNotFound):
         await world.tasks.steer(ALICE, world.id(), run.id, "interrupt", None, now)
+
+
+async def test_run_lease_has_one_owner_and_fences_an_expired_attempt(world: World) -> None:
+    bot = await world.bot(ALICE, "recovery")
+    task_id = await world.task(ALICE, bot, "Restore")
+    service = TaskService(world.tasks, world.clock, world.id)
+    (run,) = await service.fill(ALICE, bot)
+    now = world.clock.now()
+    crossing = await world.tasks.claim_run(BOB, run.id, now)
+    assert crossing is None
+    claims = await asyncio.gather(
+        world.tasks.claim_run(ALICE, run.id, now),
+        world.tasks.claim_run(ALICE, run.id, now),
+    )
+    (lease,) = [claimed for claimed in claims if claimed is not None]
+    assert lease.lease_expires_at == now + timedelta(seconds=30)
+
+    world.clock.advance(timedelta(seconds=10))
+    crossing_renewal = await world.tasks.renew_run(BOB, lease, world.clock.now())
+    renewed = await world.tasks.renew_run(ALICE, lease, world.clock.now())
+    assert not crossing_renewal and renewed
+    await world.tasks.checkpoint(ALICE, run.id, {"turn": 2}, None, fence=(lease, world.clock.now()))
+    world.clock.advance(timedelta(seconds=31))
+    with pytest.raises(RunNotFound):
+        await world.tasks.transition(
+            ALICE, task_id, Transition("done"), None, world.clock.now(), lease=lease
+        )
+    await service.move(ALICE, task_id, Transition("queued", lost=True), lease=lease)
+    first, second = await world.tasks.runs(ALICE, task_id)
+    assert (first.status, second.attempt, second.status) == ("lost", 2, "running")
+    assert second.lease_epoch == first.lease_epoch + 1
+    assert second.checkpoint == {"turn": 2}
+    with pytest.raises(RunNotFound):
+        await world.tasks.checkpoint(
+            ALICE, run.id, {"stale": True}, None, fence=(lease, world.clock.now())
+        )

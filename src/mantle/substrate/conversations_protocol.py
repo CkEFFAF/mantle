@@ -244,23 +244,27 @@ def message_event(
     event_type: str,
     *,
     actor: EventActor | None = None,
+    delta_start: int | None = None,
 ) -> EventDraft:
     request_id = context.request_id.get()
     if actor is None:
-        if event_type == "message.completed":
+        if event_type in ("message.completed", "message.delta"):
             actor = EventActor(message.author_kind, message.author_id, "internal")
         else:
             actor = EventActor("user", ctx.user_id, "session")
+    payload: JsonObject = {
+        "user_id": str(ctx.user_id),
+        "conversation_id": str(message.conversation_id),
+        "message_id": str(message.id),
+        "status": message.status,
+    }
+    if delta_start is not None:
+        payload.update(start=delta_start, end=len(message.text))
     return EventDraft(
         Owner.user(ctx.user_id),
         actor,
         event_type,
-        {
-            "user_id": str(ctx.user_id),
-            "conversation_id": str(message.conversation_id),
-            "message_id": str(message.id),
-            "status": message.status,
-        },
+        payload,
         scope_id=scope_id,
         request_id=UUID(request_id) if request_id else None,
         trust=message.trust,
@@ -300,7 +304,9 @@ class ConversationStore(Protocol):
         """Most recently active first."""
         ...
 
-    async def get(self, ctx: TenantContext, conversation_id: UUID) -> Conversation | None: ...
+    async def get(
+        self, ctx: TenantContext, conversation_id: UUID, *, work: UnitOfWork | None = None
+    ) -> Conversation | None: ...
 
     async def update(
         self,
@@ -329,11 +335,24 @@ class ConversationStore(Protocol):
         *,
         before: UUID | None = None,
         limit: int = 50,
+        task_id: UUID | None = None,
     ) -> list[Message]:
         """Up to ``limit`` messages older than ``before``, oldest first."""
         ...
 
-    async def get_message(self, ctx: TenantContext, message_id: UUID) -> Message | None: ...
+    async def get_message(
+        self, ctx: TenantContext, message_id: UUID, *, work: UnitOfWork | None = None
+    ) -> Message | None: ...
+
+    async def claim_routing(
+        self, ctx: TenantContext, message_id: UUID, now: datetime, *, work: UnitOfWork
+    ) -> bool:
+        """Record delivery in the same unit of work as the routing side effect."""
+        ...
+
+    async def assign_task(
+        self, ctx: TenantContext, message_id: UUID, task_id: UUID, *, work: UnitOfWork | None = None
+    ) -> None: ...
 
     async def edit(
         self,
@@ -354,10 +373,27 @@ class ConversationStore(Protocol):
         text: str,
         status: Literal["complete", "failed"],
         now: datetime,
+        *,
+        work: UnitOfWork | None = None,
     ) -> Message:
         """Write the final content of a streaming bot message."""
         ...
 
+    async def append_stream(
+        self, ctx: TenantContext, message_id: UUID, delta: str, *, work: UnitOfWork | None = None
+    ) -> Message: ...
+
     async def redact(self, ctx: TenantContext, message_id: UUID, now: datetime) -> Message: ...
+
+    async def mark_answered(
+        self,
+        ctx: TenantContext,
+        message_id: UUID,
+        option_id: str,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> bool:
+        """Record the answer to a bot's choice once; ``False`` if already answered or none."""
+        ...
 
     async def search(self, ctx: TenantContext, text: str, *, limit: int = 20) -> list[Message]: ...

@@ -10,6 +10,10 @@
     "handshake_p95_ms": 200,
     "cpu_percent": 20
   },
+  "supervision_p95_ms": {
+    "explicit_route": 20,
+    "classified_route": 1500
+  },
   "service_p95_ms": {
     "auth.password.verify": 400,
     "auth.login": 400,

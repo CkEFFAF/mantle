@@ -18,6 +18,7 @@ type WaitingOn = Literal["user", "approval", "device", "quota", "schedule", "dep
 type SteeringKind = Literal["steer", "interrupt"]
 TERMINAL: frozenset[str] = frozenset({"done", "failed", "cancelled"})
 ACTIVE_RUN: frozenset[str] = frozenset({"running", "waiting"})
+RUN_LEASE_SECONDS = 30
 # Which task states each state may move to. ``queued → running`` only happens through
 # ``start_next``; ``running → queued`` is a lost run going back to the queue.
 TRANSITIONS: dict[str, frozenset[str]] = {
@@ -102,6 +103,24 @@ class Run:
     error_code: str | None
     started_at: datetime
     ended_at: datetime | None
+    lease_expires_at: datetime | None = None
+
+
+def owns_run_lease(
+    current: Run | None, lease: Run, now: datetime, *, expired: bool = False
+) -> bool:
+    if (
+        current is None
+        or current.id != lease.id
+        or current.lease_epoch != lease.lease_epoch
+        or current.status != "running"
+    ):
+        return False
+    if expired:
+        return current.lease_expires_at is not None and current.lease_expires_at <= now
+    if lease.lease_expires_at is None:
+        return current.lease_expires_at is None
+    return current.lease_expires_at is not None and current.lease_expires_at > now
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,6 +169,8 @@ class TaskFilter:
     bot_id: UUID | None = None
     status: TaskStatus | None = None
     scope_id: str | None = None
+    conversation_id: UUID | None = None
+    active_only: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,7 +222,14 @@ class TaskStore(Protocol):
         """Queue a task for one of the caller's bots; an unknown bot raises ``TaskNotFound``."""
         ...
 
-    async def get(self, ctx: TenantContext, task_id: UUID) -> Task | None: ...
+    async def get(
+        self,
+        ctx: TenantContext,
+        task_id: UUID,
+        *,
+        work: UnitOfWork | None = None,
+        lock: bool = False,
+    ) -> Task | None: ...
 
     async def list_tasks(
         self, ctx: TenantContext, filters: TaskFilter, *, limit: int = 50
@@ -225,6 +253,9 @@ class TaskStore(Protocol):
         change: Transition,
         expected_version: int | None,
         now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+        lease: Run | None = None,
     ) -> Task:
         """Move the task and its active run; disallowed moves raise ``TaskConflict``."""
         ...
@@ -236,14 +267,32 @@ class TaskStore(Protocol):
         ...
 
     async def checkpoint(
-        self, ctx: TenantContext, run_id: UUID, checkpoint: JsonObject, progress: JsonObject | None
+        self,
+        ctx: TenantContext,
+        run_id: UUID,
+        checkpoint: JsonObject,
+        progress: JsonObject | None,
+        *,
+        fence: tuple[Run, datetime] | None = None,
     ) -> None:
         """Save an active run's checkpoint (and the task's progress); else ``RunNotFound``."""
         ...
 
-    async def runs(self, ctx: TenantContext, task_id: UUID) -> list[Run]: ...
+    async def runs(
+        self, ctx: TenantContext, task_id: UUID, *, work: UnitOfWork | None = None
+    ) -> list[Run]: ...
 
     async def get_run(self, ctx: TenantContext, run_id: UUID) -> Run | None: ...
+
+    async def claim_run(
+        self, ctx: TenantContext, run_id: UUID, now: datetime, *, epoch: int | None = None
+    ) -> Run | None: ...
+
+    async def renew_run(self, ctx: TenantContext, run: Run, now: datetime) -> bool: ...
+
+    async def check_lease(
+        self, ctx: TenantContext, lease: Run, now: datetime, *, work: UnitOfWork
+    ) -> bool: ...
 
     async def steer(
         self,
@@ -253,12 +302,14 @@ class TaskStore(Protocol):
         kind: SteeringKind,
         message_id: UUID | None,
         now: datetime,
+        *,
+        work: UnitOfWork | None = None,
     ) -> Steering:
         """Queue a steer or an interrupt for an active run; else ``RunNotFound``."""
         ...
 
     async def take_steering(
-        self, ctx: TenantContext, run_id: UUID, now: datetime
+        self, ctx: TenantContext, run_id: UUID, now: datetime, *, lease: Run | None = None
     ) -> list[Steering]:
         """Undelivered steering for the run, oldest first, marked delivered."""
         ...

@@ -55,6 +55,8 @@ from .routes import (
     tokens,
     usage,
 )
+from .supervision import install as install_supervision
+from .supervision import on_event, run_supervision
 from .telemetry import JsonLogFormatter, Metrics, MetricsMiddleware, RequestLogFilter, serve_metrics
 from .web import install_web
 
@@ -131,9 +133,16 @@ def create_app(
             return None if database is None else PostgresOutbox(database)
 
         try:
-            async with run_device_links(app, config), run_realtime(app, config, outbox):
+            async with (
+                run_device_links(app, config),
+                run_realtime(app, config, outbox, on_event=lambda stream: on_event(app, stream)),
+                run_supervision(app, config),
+            ):
                 yield
         finally:
+            running = getattr(app.state, "supervisor", None)
+            if running is not None:
+                await running.shutdown()
             await databases.close()
 
     app = FastAPI(
@@ -244,6 +253,7 @@ def create_app(
             bots.install(app, clock=clock, ids=next_id)
             tasks.install(app, clock=clock, ids=next_id)
             conversations.install(app, clock=clock, ids=next_id)
+            install_supervision(app, clock=clock, ids=next_id)
             install_realtime(app, config)
         install_web(app, config.web_dir)
     return app

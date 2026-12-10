@@ -157,9 +157,13 @@ TENANT_CONVERSATION_QUERIES = {
         "post",
         "messages",
         "get_message",
+        "claim_routing",
+        "assign_task",
         "edit",
         "finish",
+        "append_stream",
         "redact",
+        "mark_answered",
         "search",
     )
 }
@@ -176,6 +180,9 @@ TENANT_TASK_QUERIES = {
         "checkpoint",
         "runs",
         "get_run",
+        "claim_run",
+        "renew_run",
+        "check_lease",
         "steer",
         "take_steering",
     )

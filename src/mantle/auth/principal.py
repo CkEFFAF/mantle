@@ -37,6 +37,11 @@ def _issue_principal(
     )
 
 
+def background_principal(owner_id: UUID) -> Principal:
+    """Derive an owner-only principal from a committed background work record."""
+    return _issue_principal(kind=PrincipalKind.AGENT, user_id=owner_id)
+
+
 def with_memberships(principal: Principal, memberships: Iterable[Membership]) -> Principal:
     """Reissue a principal with the groups its user belongs to right now."""
     readable: list[UUID] = []

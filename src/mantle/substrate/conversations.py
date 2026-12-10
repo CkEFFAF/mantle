@@ -24,7 +24,7 @@ from .conversations_protocol import (
     conversation_event,
     message_event,
 )
-from .database import Database
+from .database import Database, DatabaseUnitOfWork
 from .events import PostgresEventLog
 from .protocol import UnitOfWork
 from .registry import tenant_query
@@ -89,10 +89,24 @@ _TOUCH = """
 """
 _PAGE = f"""
     SELECT {_MESSAGE} FROM public.messages
-    WHERE conversation_id = $1 AND ($2::uuid IS NULL OR id < $2)
+    WHERE conversation_id = $1 AND ($2::uuid IS NULL OR id < $2) AND ($4::uuid IS NULL OR task_id = $4)
+      AND ($4::uuid IS NULL OR NOT EXISTS (
+          SELECT FROM public.steering_messages AS s JOIN public.runs AS r ON r.id = s.run_id
+          WHERE s.message_id = public.messages.id AND s.delivered_at IS NULL AND r.status = 'running'
+      ))
     ORDER BY id DESC LIMIT $3
 """
 _GET_MESSAGE = f"SELECT {_MESSAGE} FROM public.messages WHERE id = $1"
+_CLAIM_ROUTE = """
+    UPDATE public.messages SET routed_at = $2 WHERE id = $1
+    AND routed_at IS NULL AND status = 'complete'
+    RETURNING id
+"""
+_ASSIGN_TASK = f"""
+    UPDATE public.messages SET task_id = $2
+    WHERE id = $1 AND status = 'complete' AND author_kind = 'user' AND task_id IS DISTINCT FROM $2
+    RETURNING {_MESSAGE}
+"""
 _SCOPE = "SELECT scope_id FROM public.conversations WHERE id = $1"
 _EDIT = f"""
     UPDATE public.messages SET content = $2, text = $3, edited_at = $4
@@ -104,9 +118,30 @@ _FINISH = f"""
     WHERE id = $1 AND status = 'streaming'
     RETURNING {_MESSAGE}
 """
+_APPEND_STREAM = f"""
+    UPDATE public.messages SET text = text || $2,
+      content = pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('type', 'text', 'text', text || $2))
+    WHERE id = $1 AND status = 'streaming' AND author_kind = 'bot'
+    RETURNING {_MESSAGE}
+"""
+_FAIL_STREAMS = f"""
+    UPDATE public.messages SET status = 'failed'
+    WHERE run_id = $1 AND status = 'streaming'
+    RETURNING {_MESSAGE}
+"""
 _REDACT = f"""
     UPDATE public.messages SET content = '[]', text = '', status = 'redacted', edited_at = $2
     WHERE id = $1 AND status <> 'redacted'
+    RETURNING {_MESSAGE}
+"""
+_ANSWER = f"""
+    UPDATE public.messages
+    SET content = pg_catalog.jsonb_set(content, ARRAY['0', 'answered'], pg_catalog.to_jsonb($2::text))
+    WHERE id = $1 AND author_kind = 'bot' AND content -> 0 ->> 'type' = 'choice'
+      AND content -> 0 ->> 'answered' IS NULL
+      AND content -> 0 -> 'options' @> pg_catalog.jsonb_build_array(
+          pg_catalog.jsonb_build_object('id', $2::text)
+      )
     RETURNING {_MESSAGE}
 """
 _SEARCH = f"""
@@ -214,8 +249,11 @@ class PostgresConversationStore:
         return [_conversation(row) for row in rows]
 
     @tenant_query
-    async def get(self, ctx: TenantContext, conversation_id: UUID) -> Conversation | None:
-        async with self._database.tenant_transaction(ctx) as conn:
+    async def get(
+        self, ctx: TenantContext, conversation_id: UUID, *, work: UnitOfWork | None = None
+    ) -> Conversation | None:
+        async with self._database.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._database, ctx)
             row = await conn.fetchrow(_GET, conversation_id)
         return None if row is None else _conversation(row)
 
@@ -315,21 +353,59 @@ class PostgresConversationStore:
         *,
         before: UUID | None = None,
         limit: int = 50,
+        task_id: UUID | None = None,
     ) -> list[Message]:
         async with self._database.tenant_transaction(ctx) as conn:
-            rows = await conn.fetch(_PAGE, conversation_id, before, max(1, min(limit, 200)))
+            rows = await conn.fetch(
+                _PAGE, conversation_id, before, max(1, min(limit, 200)), task_id
+            )
         return [_message(row) for row in reversed(rows)]
 
     @tenant_query
-    async def get_message(self, ctx: TenantContext, message_id: UUID) -> Message | None:
-        async with self._database.tenant_transaction(ctx) as conn:
+    async def get_message(
+        self, ctx: TenantContext, message_id: UUID, *, work: UnitOfWork | None = None
+    ) -> Message | None:
+        async with self._database.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._database, ctx)
             row = await conn.fetchrow(_GET_MESSAGE, message_id)
         return None if row is None else _message(row)
 
+    @tenant_query
+    async def claim_routing(
+        self, ctx: TenantContext, message_id: UUID, now: datetime, *, work: UnitOfWork
+    ) -> bool:
+        async with self._database.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            return await conn.fetchval(_CLAIM_ROUTE, message_id, now) is not None
+
+    @tenant_query
+    async def assign_task(
+        self, ctx: TenantContext, message_id: UUID, task_id: UUID, *, work: UnitOfWork | None = None
+    ) -> None:
+        async with self._database.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            row = await conn.fetchrow(_ASSIGN_TASK, message_id, task_id)
+            if row is not None:
+                await self._updated(ctx, unit, _message(row))
+
+    async def _updated(
+        self, ctx: TenantContext, unit: DatabaseUnitOfWork, message: Message
+    ) -> None:
+        conn = unit.connection_for(self._database, ctx)
+        scope_id = await conn.fetchval(_SCOPE, message.conversation_id)
+        await self._events.append(
+            ctx, message_event(ctx, scope_id, message, "message.updated"), uow=unit
+        )
+
     async def _change(
-        self, ctx: TenantContext, statement: str, event_type: str, *args: object
+        self,
+        ctx: TenantContext,
+        statement: str,
+        event_type: str,
+        *args: object,
+        work: UnitOfWork | None = None,
     ) -> Message:
-        async with self._database.unit_of_work(ctx, None) as unit:
+        async with self._database.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._database, ctx)
             row = await conn.fetchrow(statement, *args)
             if row is None:
@@ -363,14 +439,69 @@ class PostgresConversationStore:
         text: str,
         status: Literal["complete", "failed"],
         now: datetime,
+        *,
+        work: UnitOfWork | None = None,
     ) -> Message:
         return await self._change(
-            ctx, _FINISH, "message.completed", message_id, content, text, status
+            ctx, _FINISH, "message.completed", message_id, content, text, status, work=work
         )
+
+    @tenant_query
+    async def append_stream(
+        self, ctx: TenantContext, message_id: UUID, delta: str, *, work: UnitOfWork | None = None
+    ) -> Message:
+        async with self._database.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            row = await conn.fetchrow(_APPEND_STREAM, message_id, delta)
+            if row is None:
+                raise MessageNotFound
+            message = _message(row)
+            if delta:
+                scope_id = await conn.fetchval(_SCOPE, message.conversation_id)
+                await self._events.append(
+                    ctx,
+                    message_event(
+                        ctx,
+                        scope_id,
+                        message,
+                        "message.delta",
+                        delta_start=len(message.text) - len(delta),
+                    ),
+                    uow=unit,
+                )
+            return message
+
+    async def _fail_run_streams(
+        self, ctx: TenantContext, run_id: UUID, work: DatabaseUnitOfWork
+    ) -> None:
+        conn = work.connection_for(self._database, ctx)
+        for row in await conn.fetch(_FAIL_STREAMS, run_id):
+            message = _message(row)
+            scope_id = await conn.fetchval(_SCOPE, message.conversation_id)
+            await self._events.append(
+                ctx, message_event(ctx, scope_id, message, "message.completed"), uow=work
+            )
 
     @tenant_query
     async def redact(self, ctx: TenantContext, message_id: UUID, now: datetime) -> Message:
         return await self._change(ctx, _REDACT, "message.updated", message_id, now)
+
+    @tenant_query
+    async def mark_answered(
+        self,
+        ctx: TenantContext,
+        message_id: UUID,
+        option_id: str,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> bool:
+        async with self._database.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            row = await conn.fetchrow(_ANSWER, message_id, option_id)
+            if row is None:
+                return False
+            await self._updated(ctx, unit, _message(row))
+            return True
 
     @tenant_query
     async def search(self, ctx: TenantContext, text: str, *, limit: int = 20) -> list[Message]:

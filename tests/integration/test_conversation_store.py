@@ -1,6 +1,7 @@
 """Run the conversation and message contract against the fake and PostgreSQL stores."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import timedelta
 from uuid import UUID
@@ -32,6 +33,7 @@ from mantle.substrate.conversations_protocol import (
 from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_fakes import InMemoryEventLog
+from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.scopes import PostgresScopeStore
 
 ALICE = TenantContext(UUID(int=3601))
@@ -43,6 +45,7 @@ class World:
     store: ConversationStore
     bots: BotStore
     clock: FakeClock
+    transaction: Callable[[TenantContext], AbstractAsyncContextManager[UnitOfWork]]
     next_id: int = 0x01900000_0000_7000_8000_000000000000
 
     def id(self) -> UUID:
@@ -91,7 +94,12 @@ def world(request: pytest.FixtureRequest) -> World:
     if request.param == "postgres":
         db = request.getfixturevalue("conversation_db")
         events = PostgresEventLog(db, clock)
-        return World(PostgresConversationStore(db, events), PostgresBotStore(db, events), clock)
+        return World(
+            PostgresConversationStore(db, events),
+            PostgresBotStore(db, events),
+            clock,
+            db.unit_of_work,
+        )
     memory = InMemoryEventLog(clock)
     bots = InMemoryBotStore(memory)
 
@@ -102,7 +110,9 @@ def world(request: pytest.FixtureRequest) -> World:
     def scope_exists(ctx: TenantContext, scope_id: str) -> bool:
         return scope_id.startswith(f"user:{ctx.user_id}")
 
-    return World(InMemoryConversationStore(memory, owns, scope_exists), bots, clock)
+    return World(
+        InMemoryConversationStore(memory, owns, scope_exists), bots, clock, memory.unit_of_work
+    )
 
 
 def test_content_blocks_are_checked_and_flattened() -> None:
@@ -190,6 +200,33 @@ async def test_messages_page_backwards_and_change_safely(world: World) -> None:
     reply = await world.store.post(ALICE, streaming, now)
     with pytest.raises(MessageNotFound):
         await world.store.edit(ALICE, reply.id, content, text, now)  # Not the user's message.
+    choice, choice_text = validate_content(
+        [
+            {
+                "type": "choice",
+                "question_id": "q1",
+                "prompt": "Which?",
+                "options": [{"id": "a", "label": "A"}],
+            }
+        ]
+    )
+    asked = await world.store.post(
+        ALICE,
+        MessageDraft(world.id(), chat.id, "bot", UUID(int=77), "assistant", choice, choice_text),
+        now,
+    )
+    foreign = await world.store.mark_answered(BOB, asked.id, "a")
+    first = await world.store.mark_answered(ALICE, asked.id, "a")
+    second = await world.store.mark_answered(ALICE, asked.id, "a")
+    assert not foreign and first and not second
+    answered = await world.store.get_message(ALICE, asked.id)
+    assert answered is not None and answered.content[0]["answered"] == "a"
+    user_message_choice = await world.store.mark_answered(ALICE, ids[2], "a")
+    assert not user_message_choice
+    with pytest.raises(MessageNotFound):
+        await world.store.append_stream(BOB, reply.id, "intruder")
+    partial = await world.store.append_stream(ALICE, reply.id, "第一段")
+    assert partial.text == "第一段" and partial.status == "streaming"
     done = await world.store.finish(ALICE, reply.id, content, "Here it is", "complete", now)
     assert done.status == "complete"
     with pytest.raises(MessageNotFound):
@@ -203,3 +240,25 @@ async def test_messages_page_backwards_and_change_safely(world: World) -> None:
     assert ids[1] not in {m.id for m in await world.store.search(ALICE, "vector database")}
     with pytest.raises(MessageNotFound):
         await world.store.redact(BOB, ids[2], now)
+
+
+async def test_routing_marker_rolls_back_and_can_be_retried(world: World) -> None:
+    root = f"user:{ALICE.user_id}"
+    chat = await world.store.create(
+        ALICE, ConversationDraft(world.id(), "direct", root), world.clock.now()
+    )
+    message_id = await world.say(ALICE, chat.id, "Schedule this")
+    now = world.clock.now()
+    async with world.transaction(BOB) as work:
+        denied = await world.store.claim_routing(BOB, message_id, now, work=work)
+    assert not denied
+    with pytest.raises(RuntimeError, match="interrupted"):
+        async with world.transaction(ALICE) as work:
+            claimed = await world.store.claim_routing(ALICE, message_id, now, work=work)
+            assert claimed
+            raise RuntimeError("interrupted")
+    async with world.transaction(ALICE) as work:
+        recovered = await world.store.claim_routing(ALICE, message_id, now, work=work)
+    async with world.transaction(ALICE) as work:
+        duplicate = await world.store.claim_routing(ALICE, message_id, now, work=work)
+    assert recovered and not duplicate

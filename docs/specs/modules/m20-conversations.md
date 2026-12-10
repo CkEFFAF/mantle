@@ -24,12 +24,13 @@
 
 HTTP：`/v1/conversations`（列表、创建、修改、归档）、`GET /v1/conversations/{id}/messages?before=&limit=`、`POST /v1/conversations/{id}/messages`（幂等键必需）、`PATCH /v1/messages/{id}`（编辑自己的用户消息，生成新版本，已触发的运行不回滚）、`POST /v1/messages/{id}/pin`、`GET /v1/search?q=&kind=messages`。
 
-WebSocket 频道 `conversation:<id>` 使用和消息读取相同的权限检查。已写入的 `message.created`、`message.completed`、`message.updated` 使用可重放的事件游标。`message.delta` 属于 M2-17 的流式输出，`typing` 与 `presence` 随 M4 上线。
+WebSocket 频道 `conversation:<id>` 使用和消息读取相同的权限检查。`message.created`、`message.delta`、`message.completed`、`message.updated` 使用可重放的事件游标。增量事件只存消息 ID 和字符区间，网关在授权后读取消息文本并填入 `data.delta`。`typing` 与 `presence` 随 M4 上线。
 
 ## 4. 行为
 
-- 发送：写消息（`complete`）→ 立即确认（< 150 ms）→ 交给路由器（m22）。
-- 机器人回复：先创建 `streaming` 消息，增量推送 `message.delta`（每 50 ms 或 32 token 合批）；完成时写最终内容并 `message.completed`。客户端按序号重组，断线重连后以 `GET` 补齐。
+- 发送时在同一事务中写入完成的消息、事件、路由作业和幂等响应。提交后返回 201（目标 < 150 ms），由后台作业路由（m22）。
+- 机器人回复先创建 `streaming` 消息，每 50 ms 或 32 个模型片段提交一次增量。完成时用同一消息 ID 保存最终内容并发送 `message.completed`。客户端可用最近的事件游标重连，遇到缺口或 `resync` 时用 `GET` 读取完整内容。
+- 路由选项用浏览器会话向 `POST /v1/messages/{id}/choose` 提交 `option_id`，需要 CSRF。选择和路由效果同时提交。相同选项重试返回 202，已回答后的其他选项返回 409。
 - 提及：`@bot` 把机器人加入路由候选；`@user`（M4）通知；`#task` 显式路由；`/` 命令由客户端解析为动作。
 - 摘要（M2-18）：会话空闲 30 分钟或用户手动请求时，作业队列生成摘要（档案 `summarize`），覆盖到某条消息为止；编译器用摘要替代更早的轮次。
 - 引用：引用块保存快照（m25 §25.1），原对象删除后仍显示快照并标记“已删除”。
@@ -56,4 +57,4 @@ WebSocket 频道 `conversation:<id>` 使用和消息读取相同的权限检查�
 
 ## 8. 工作项
 
-M2-07（中文全文）、M2-16、M2-18、M2-19（聊天面板，与 m07 共同）、M4（群组与访客）。
+M2-07（中文全文）、M2-16、M2-17（路由和流式）、M2-18、M2-19（聊天面板，与 m07 共同）、M4（群组与访客）。

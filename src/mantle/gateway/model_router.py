@@ -4,7 +4,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from uuid import UUID
 
-from fastapi import Request
+from fastapi import FastAPI, Request
 
 from mantle.core.protocol import Clock
 from mantle.core.tenancy import TenantContext
@@ -38,7 +38,7 @@ from .authentication import identity_database
 from .routes.providers import account_adapter
 
 
-def build_router(request: Request, database: Database, clock: Clock) -> ModelRouter:
+def build_router(app: FastAPI, database: Database, clock: Clock) -> ModelRouter:
     providers = PostgresProviderStore(database, PostgresEventLog(database, clock))
     instance = PostgresInstanceProviderStore(database)
 
@@ -65,7 +65,7 @@ def build_router(request: Request, database: Database, clock: Clock) -> ModelRou
     @asynccontextmanager
     async def open_account(ctx: TenantContext, account_id: UUID) -> AsyncIterator[Adapter]:
         account, sealed = await providers.credential(ctx, account_id)
-        async with account_adapter(request, account, sealed) as adapter:
+        async with account_adapter(app, account, sealed) as adapter:
             yield adapter
 
     return ModelRouter(
@@ -80,12 +80,15 @@ def build_router(request: Request, database: Database, clock: Clock) -> ModelRou
 
 async def model_router(request: Request) -> ModelRouter:
     """The app's router; health, stickiness and limit holds live as long as the process."""
-    found: ModelRouter | None = getattr(request.app.state, "model_router", None)
+    return process_router(request.app, await identity_database(request))
+
+
+def process_router(app: FastAPI, database: Database) -> ModelRouter:
+    found: ModelRouter | None = getattr(app.state, "model_router", None)
     if found is None:
-        database = await identity_database(request)
-        clock: Clock = request.app.state.routing_clock
-        found = build_router(request, database, clock)
-        request.app.state.model_router = found
+        clock: Clock = app.state.routing_clock
+        found = build_router(app, database, clock)
+        app.state.model_router = found
     return found
 
 
@@ -107,6 +110,7 @@ class RouterCaller:
                 )
                 for m in call.messages
             ),
+            response_format="json_object" if call.profile == "classify" else "text",
             tools=tuple(ToolSpec(t.name, t.description, t.parameters) for t in call.tools),
             max_output_tokens=call.max_output_tokens,
         )

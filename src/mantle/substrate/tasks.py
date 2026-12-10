@@ -1,7 +1,7 @@
 """PostgreSQL tasks, runs and steering messages."""
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import cast
 from uuid import UUID
 
@@ -10,12 +10,14 @@ import asyncpg
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
-from .database import Database
+from .conversations import PostgresConversationStore
+from .database import Connection, Database
 from .events import PostgresEventLog
 from .protocol import UnitOfWork
 from .registry import tenant_query
 from .tasks_protocol import (
     ACTIVE_RUN,
+    RUN_LEASE_SECONDS,
     TRANSITIONS,
     Run,
     RunNotFound,
@@ -28,6 +30,7 @@ from .tasks_protocol import (
     TaskFilter,
     TaskNotFound,
     Transition,
+    owns_run_lease,
     run_event,
     run_status_after,
     task_event,
@@ -37,7 +40,7 @@ _TASK = """id, bot_id, scope_id, conversation_id, title, description, status, wa
       waiting_reason, progress, priority, parent_id, created_by, version, created_at,
       updated_at"""
 _RUN = """id, task_id, bot_id, attempt, status, lease_epoch, checkpoint, summary, error_code,
-      started_at, ended_at"""
+      started_at, ended_at, lease_expires_at"""
 _INSERT = f"""
     INSERT INTO public.tasks (
       id, owner_kind, owner_id, bot_id, scope_id, conversation_id, title, description,
@@ -46,13 +49,16 @@ _INSERT = f"""
     RETURNING {_TASK}
 """
 _GET = f"SELECT {_TASK} FROM public.tasks WHERE id = $1"
-_LOCK = f"SELECT {_TASK} FROM public.tasks WHERE id = $1 FOR UPDATE"
+# State writes serialize with the lease without blocking message foreign key checks.
+_LOCK = f"SELECT {_TASK} FROM public.tasks WHERE id = $1 FOR NO KEY UPDATE"
 _LIST = f"""
     SELECT {_TASK} FROM public.tasks
     WHERE ($1::uuid IS NULL OR bot_id = $1)
       AND ($2::text IS NULL OR status = $2)
       AND ($3::text IS NULL OR scope_id = $3)
-    ORDER BY created_at DESC, id DESC LIMIT $4
+      AND ($4::uuid IS NULL OR conversation_id = $4)
+      AND (NOT $5 OR status IN ('queued', 'running', 'waiting', 'paused'))
+    ORDER BY created_at DESC, id DESC LIMIT $6
 """
 _UPDATE = f"""
     UPDATE public.tasks SET title = $3, description = $4, priority = $5, progress = $6,
@@ -69,12 +75,16 @@ _MOVE = f"""
 """
 _ACTIVE_RUN = f"""
     SELECT {_RUN} FROM public.runs
-    WHERE task_id = $1 AND status IN ('running', 'waiting') FOR UPDATE
+    WHERE task_id = $1 AND status IN ('running', 'waiting') FOR NO KEY UPDATE
 """
 _END_RUN = f"""
     UPDATE public.runs SET status = $2,
       ended_at = CASE WHEN $2 IN ('running', 'waiting') THEN NULL ELSE $3::timestamptz END,
-      summary = COALESCE($4, summary), error_code = COALESCE($5, error_code)
+      summary = COALESCE($4, summary), error_code = COALESCE($5, error_code),
+      lease_expires_at = CASE WHEN $2 = 'waiting' THEN lease_expires_at ELSE NULL END,
+      lease_epoch = CASE WHEN status = 'waiting' AND $2 = 'running'
+                              AND lease_expires_at IS NOT NULL THEN lease_epoch + 1
+                        ELSE lease_epoch END
     WHERE id = $1
     RETURNING {_RUN}
 """
@@ -88,7 +98,7 @@ _USER_ACTIVE = "SELECT pg_catalog.count(*) FROM public.runs WHERE status IN ('ru
 _NEXT = f"""
     SELECT {_TASK} FROM public.tasks
     WHERE bot_id = $1 AND status = 'queued'
-    ORDER BY priority DESC, created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
+    ORDER BY priority DESC, created_at, id LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED
 """
 _LAST_RUN = f"""
     SELECT {_RUN} FROM public.runs WHERE task_id = $1 ORDER BY attempt DESC LIMIT 1
@@ -114,6 +124,20 @@ _CHECKPOINT = """
 _PROGRESS = "UPDATE public.tasks SET progress = $2 WHERE id = $1"
 _RUNS = f"SELECT {_RUN} FROM public.runs WHERE task_id = $1 ORDER BY attempt"
 _GET_RUN = f"SELECT {_RUN} FROM public.runs WHERE id = $1"
+_LOCK_RUN = f"SELECT {_RUN} FROM public.runs WHERE id = $1 FOR NO KEY UPDATE"
+_LOCK_TASK_ID = "SELECT id FROM public.tasks WHERE id = $1 FOR NO KEY UPDATE"
+_RUN_TASK_ID = "SELECT task_id FROM public.runs WHERE id = $1"
+_CLAIM_RUN = f"""
+    UPDATE public.runs SET lease_expires_at = $2
+    WHERE id = $1 AND status = 'running' AND lease_expires_at IS NULL
+      AND ($3::integer IS NULL OR lease_epoch = $3)
+    RETURNING {_RUN}
+"""
+_RENEW_RUN = """
+    UPDATE public.runs SET lease_expires_at = $4
+    WHERE id = $1 AND lease_epoch = $2 AND status = 'running' AND lease_expires_at > $3
+    RETURNING id
+"""
 _STEER = """
     INSERT INTO public.steering_messages
       (id, owner_kind, owner_id, run_id, message_id, kind, created_at)
@@ -166,11 +190,31 @@ def _run(row: asyncpg.Record) -> Run:
         error_code=row["error_code"],
         started_at=row["started_at"],
         ended_at=row["ended_at"],
+        lease_expires_at=row["lease_expires_at"],
     )
 
 
 def _steering(row: asyncpg.Record) -> Steering:
     return Steering(row["id"], row["run_id"], row["message_id"], row["kind"], row["created_at"])
+
+
+class PostgresSupervisionWork:
+    """Discover due identifiers, leaving execution and recovery tenant scoped."""
+
+    def __init__(self, database: Database) -> None:
+        self._database = database
+
+    async def due_runs(self, now: datetime, limit: int = 32) -> list[tuple[UUID, UUID]]:
+        async with self._database.unscoped_transaction() as conn:
+            rows = await conn.fetch("SELECT * FROM admin.supervision_due_runs($1, $2)", now, limit)
+        return [(row["owner_id"], row["run_id"]) for row in rows]
+
+    async def queued_bots(self, user_limit: int, limit: int = 32) -> list[tuple[UUID, UUID]]:
+        async with self._database.unscoped_transaction() as conn:
+            rows = await conn.fetch(
+                "SELECT * FROM admin.supervision_queued_bots($1, $2)", user_limit, limit
+            )
+        return [(row["owner_id"], row["bot_id"]) for row in rows]
 
 
 class PostgresTaskStore:
@@ -208,9 +252,17 @@ class PostgresTaskStore:
             return task
 
     @tenant_query
-    async def get(self, ctx: TenantContext, task_id: UUID) -> Task | None:
-        async with self._database.tenant_transaction(ctx) as conn:
-            row = await conn.fetchrow(_GET, task_id)
+    async def get(
+        self,
+        ctx: TenantContext,
+        task_id: UUID,
+        *,
+        work: UnitOfWork | None = None,
+        lock: bool = False,
+    ) -> Task | None:
+        async with self._database.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            row = await conn.fetchrow(_LOCK if lock else _GET, task_id)
         return None if row is None else _task(row)
 
     @tenant_query
@@ -219,7 +271,13 @@ class PostgresTaskStore:
     ) -> list[Task]:
         async with self._database.tenant_transaction(ctx) as conn:
             rows = await conn.fetch(
-                _LIST, filters.bot_id, filters.status, filters.scope_id, max(1, min(limit, 200))
+                _LIST,
+                filters.bot_id,
+                filters.status,
+                filters.scope_id,
+                filters.conversation_id,
+                filters.active_only,
+                max(1, min(limit, 200)),
             )
         return [_task(row) for row in rows]
 
@@ -262,13 +320,21 @@ class PostgresTaskStore:
         change: Transition,
         expected_version: int | None,
         now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+        lease: Run | None = None,
     ) -> Task:
-        async with self._database.unit_of_work(ctx, None) as unit:
+        async with self._database.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._database, ctx)
             row = await conn.fetchrow(_LOCK, task_id)
             if row is None:
                 raise TaskNotFound
             current = _task(row)
+            active = await conn.fetchrow(_ACTIVE_RUN, task_id)
+            if lease is not None and not owns_run_lease(
+                None if active is None else _run(active), lease, now, expired=change.lost
+            ):
+                raise RunNotFound
             if expected_version is not None and current.version != expected_version:
                 raise TaskConflict(current.version)
             if change.to not in TRANSITIONS[current.status]:
@@ -280,7 +346,6 @@ class PostgresTaskStore:
             task = _task(moved)
             await self._events.append(ctx, task_event(ctx, task, "task.updated"), uow=unit)
             run_status = run_status_after(change.to, lost=change.lost)
-            active = await conn.fetchrow(_ACTIVE_RUN, task_id)
             if active is not None and run_status is not None:
                 ended = await conn.fetchrow(
                     _END_RUN, active["id"], run_status, now, change.summary, change.error_code
@@ -288,6 +353,10 @@ class PostgresTaskStore:
                 assert ended is not None
                 run = _run(ended)
                 if run.status not in ACTIVE_RUN:
+                    if run.status != "done":
+                        await PostgresConversationStore(
+                            self._database, self._events
+                        )._fail_run_streams(ctx, run.id, unit)
                     await self._events.append(ctx, run_event(ctx, run, "run.ended"), uow=unit)
             return task
 
@@ -328,18 +397,32 @@ class PostgresTaskStore:
 
     @tenant_query
     async def checkpoint(
-        self, ctx: TenantContext, run_id: UUID, checkpoint: JsonObject, progress: JsonObject | None
+        self,
+        ctx: TenantContext,
+        run_id: UUID,
+        checkpoint: JsonObject,
+        progress: JsonObject | None,
+        *,
+        fence: tuple[Run, datetime] | None = None,
     ) -> None:
-        async with self._database.tenant_transaction(ctx) as conn:
+        async with self._database.unit_of_work(ctx, None) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            run = await self._locked_run(conn, run_id)
+            if run is None or (fence is not None and not owns_run_lease(run, *fence)):
+                raise RunNotFound
             task_id = await conn.fetchval(_CHECKPOINT, run_id, checkpoint)
             if task_id is None:
                 raise RunNotFound
             if progress is not None:
                 await conn.execute(_PROGRESS, task_id, progress)
+                await self._events.append(ctx, run_event(ctx, run, "run.progress"), uow=unit)
 
     @tenant_query
-    async def runs(self, ctx: TenantContext, task_id: UUID) -> list[Run]:
-        async with self._database.tenant_transaction(ctx) as conn:
+    async def runs(
+        self, ctx: TenantContext, task_id: UUID, *, work: UnitOfWork | None = None
+    ) -> list[Run]:
+        async with self._database.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._database, ctx)
             return [_run(row) for row in await conn.fetch(_RUNS, task_id)]
 
     @tenant_query
@@ -347,6 +430,45 @@ class PostgresTaskStore:
         async with self._database.tenant_transaction(ctx) as conn:
             row = await conn.fetchrow(_GET_RUN, run_id)
         return None if row is None else _run(row)
+
+    @tenant_query
+    async def claim_run(
+        self, ctx: TenantContext, run_id: UUID, now: datetime, *, epoch: int | None = None
+    ) -> Run | None:
+        async with self._database.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(
+                _CLAIM_RUN, run_id, now + timedelta(seconds=RUN_LEASE_SECONDS), epoch
+            )
+        return None if row is None else _run(row)
+
+    @tenant_query
+    async def renew_run(self, ctx: TenantContext, run: Run, now: datetime) -> bool:
+        async with self._database.tenant_transaction(ctx) as conn:
+            return (
+                await conn.fetchval(
+                    _RENEW_RUN,
+                    run.id,
+                    run.lease_epoch,
+                    now,
+                    now + timedelta(seconds=RUN_LEASE_SECONDS),
+                )
+                is not None
+            )
+
+    async def _locked_run(self, conn: Connection, run_id: UUID) -> Run | None:
+        task_id = await conn.fetchval(_RUN_TASK_ID, run_id)
+        if task_id is None or await conn.fetchval(_LOCK_TASK_ID, task_id) is None:
+            return None
+        row = await conn.fetchrow(_LOCK_RUN, run_id)
+        return None if row is None else _run(row)
+
+    @tenant_query
+    async def check_lease(
+        self, ctx: TenantContext, lease: Run, now: datetime, *, work: UnitOfWork
+    ) -> bool:
+        async with self._database.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            return owns_run_lease(await self._locked_run(conn, lease.id), lease, now)
 
     @tenant_query
     async def steer(
@@ -357,8 +479,11 @@ class PostgresTaskStore:
         kind: SteeringKind,
         message_id: UUID | None,
         now: datetime,
+        *,
+        work: UnitOfWork | None = None,
     ) -> Steering:
-        async with self._database.tenant_transaction(ctx) as conn:
+        async with self._database.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._database, ctx)
             row = await conn.fetchrow(
                 _STEER, steering_id, ctx.user_id, run_id, message_id, kind, now
             )
@@ -368,8 +493,12 @@ class PostgresTaskStore:
 
     @tenant_query
     async def take_steering(
-        self, ctx: TenantContext, run_id: UUID, now: datetime
+        self, ctx: TenantContext, run_id: UUID, now: datetime, *, lease: Run | None = None
     ) -> list[Steering]:
         async with self._database.tenant_transaction(ctx) as conn:
+            if lease is not None and not owns_run_lease(
+                await self._locked_run(conn, run_id), lease, now
+            ):
+                raise RunNotFound
             rows = await conn.fetch(_TAKE, run_id, now)
         return sorted((_steering(row) for row in rows), key=lambda s: (s.created_at, s.id))

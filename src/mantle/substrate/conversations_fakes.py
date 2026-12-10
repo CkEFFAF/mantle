@@ -41,6 +41,7 @@ class InMemoryConversationStore:
         self._scope_exists = scope_exists
         self._conversations: dict[UUID, tuple[UUID, Conversation]] = {}
         self._messages: dict[UUID, tuple[UUID, Message]] = {}
+        self._routed: set[UUID] = set()
 
     @asynccontextmanager
     async def _work(
@@ -106,7 +107,9 @@ class InMemoryConversationStore:
         found.sort(key=lambda c: (c.last_message_at is not None, c.last_message_at), reverse=True)
         return found[: max(1, min(limit, 200))]
 
-    async def get(self, ctx: TenantContext, conversation_id: UUID) -> Conversation | None:
+    async def get(
+        self, ctx: TenantContext, conversation_id: UUID, *, work: UnitOfWork | None = None
+    ) -> Conversation | None:
         return self._mine(ctx, conversation_id)
 
     async def update(
@@ -208,6 +211,7 @@ class InMemoryConversationStore:
         *,
         before: UUID | None = None,
         limit: int = 50,
+        task_id: UUID | None = None,
     ) -> list[Message]:
         found = sorted(
             (
@@ -216,22 +220,72 @@ class InMemoryConversationStore:
                 if owner == ctx.user_id
                 and m.conversation_id == conversation_id
                 and (before is None or m.id < before)
+                and (task_id is None or m.task_id == task_id)
             ),
             key=lambda m: m.id,
         )
         return found[-max(1, min(limit, 200)) :]
 
-    async def get_message(self, ctx: TenantContext, message_id: UUID) -> Message | None:
+    async def get_message(
+        self, ctx: TenantContext, message_id: UUID, *, work: UnitOfWork | None = None
+    ) -> Message | None:
         found = self._messages.get(message_id)
         return None if found is None or found[0] != ctx.user_id else found[1]
 
-    async def _store(self, ctx: TenantContext, message: Message, event_type: str) -> Message:
-        self._messages[message.id] = (ctx.user_id, message)
-        conversation = self._mine(ctx, message.conversation_id)
+    async def claim_routing(
+        self, ctx: TenantContext, message_id: UUID, now: datetime, *, work: UnitOfWork
+    ) -> bool:
+        unit = self._events._check_unit(ctx, work)
+        message = await self.get_message(ctx, message_id)
+        if message is None or message.status != "complete" or message_id in self._routed:
+            return False
+        self._routed.add(message_id)
+        unit.undo.append(lambda: self._routed.remove(message_id))
+        return True
+
+    async def assign_task(
+        self, ctx: TenantContext, message_id: UUID, task_id: UUID, *, work: UnitOfWork | None = None
+    ) -> None:
+        async with self._work(ctx, work) as unit:
+            current = await self.get_message(ctx, message_id)
+            if current is None or current.status != "complete" or current.author_kind != "user":
+                return
+            if current.task_id != task_id:
+                await self._updated(ctx, unit, current, replace(current, task_id=task_id))
+
+    async def _updated(
+        self, ctx: TenantContext, unit: _MemoryUnitOfWork, before: Message, after: Message
+    ) -> None:
+        conversation = self._mine(ctx, after.conversation_id)
         assert conversation is not None
         await self._events.append(
-            ctx, message_event(ctx, conversation.scope_id, message, event_type)
+            ctx, message_event(ctx, conversation.scope_id, after, "message.updated"), uow=unit
         )
+        self._messages[after.id] = (ctx.user_id, after)
+        unit.undo.append(lambda: self._messages.__setitem__(before.id, (ctx.user_id, before)))
+
+    async def _store(
+        self,
+        ctx: TenantContext,
+        message: Message,
+        event_type: str,
+        *,
+        work: UnitOfWork | None = None,
+        delta_start: int | None = None,
+    ) -> Message:
+        async with self._work(ctx, work) as unit:
+            previous = self._messages[message.id]
+            conversation = self._mine(ctx, message.conversation_id)
+            assert conversation is not None
+            await self._events.append(
+                ctx,
+                message_event(
+                    ctx, conversation.scope_id, message, event_type, delta_start=delta_start
+                ),
+                uow=unit,
+            )
+            self._messages[message.id] = (ctx.user_id, message)
+            unit.undo.append(lambda: self._messages.__setitem__(message.id, previous))
         return message
 
     async def edit(
@@ -261,12 +315,28 @@ class InMemoryConversationStore:
         text: str,
         status: Literal["complete", "failed"],
         now: datetime,
+        *,
+        work: UnitOfWork | None = None,
     ) -> Message:
         current = await self.get_message(ctx, message_id)
         if current is None or current.status != "streaming":
             raise MessageNotFound
         updated = replace(current, content=list(content), text=text, status=status)
-        return await self._store(ctx, updated, "message.completed")
+        return await self._store(ctx, updated, "message.completed", work=work)
+
+    async def append_stream(
+        self, ctx: TenantContext, message_id: UUID, delta: str, *, work: UnitOfWork | None = None
+    ) -> Message:
+        current = await self.get_message(ctx, message_id)
+        if current is None or current.status != "streaming" or current.author_kind != "bot":
+            raise MessageNotFound
+        if not delta:
+            return current
+        text = current.text + delta
+        updated = replace(current, text=text, content=[{"type": "text", "text": text}])
+        return await self._store(
+            ctx, updated, "message.delta", work=work, delta_start=len(current.text)
+        )
 
     async def redact(self, ctx: TenantContext, message_id: UUID, now: datetime) -> Message:
         current = await self.get_message(ctx, message_id)
@@ -274,6 +344,34 @@ class InMemoryConversationStore:
             raise MessageNotFound
         updated = replace(current, content=[], text="", status="redacted", edited_at=now)
         return await self._store(ctx, updated, "message.updated")
+
+    async def mark_answered(
+        self,
+        ctx: TenantContext,
+        message_id: UUID,
+        option_id: str,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> bool:
+        async with self._work(ctx, work) as unit:
+            current = await self.get_message(ctx, message_id)
+            if (
+                current is None
+                or current.author_kind != "bot"
+                or not current.content
+                or current.content[0].get("type") != "choice"
+                or current.content[0].get("answered") is not None
+            ):
+                return False
+            options = current.content[0].get("options")
+            if not isinstance(options, list) or not any(
+                isinstance(option, dict) and option.get("id") == option_id for option in options
+            ):
+                return False
+            first = {**current.content[0], "answered": option_id}
+            updated = replace(current, content=[first, *current.content[1:]])
+            await self._updated(ctx, unit, current, updated)
+            return True
 
     async def search(self, ctx: TenantContext, text: str, *, limit: int = 20) -> list[Message]:
         words = [word.lower() for word in text.split() if word]

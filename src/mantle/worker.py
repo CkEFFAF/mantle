@@ -42,7 +42,7 @@ async def _run(config: Settings) -> None:
             delay = min(30, delay * 2)
             continue
         try:
-            queue = PostgresJobQueue(database)
+            queue = PostgresJobQueue(database, kinds=(PURGE_AUTH, MAINTAIN_EVENTS))
             auth = PostgresAuthStore(database)
             worker = Worker(queue, clock)
 

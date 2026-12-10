@@ -131,6 +131,7 @@ async def test_backfill_stops_at_the_hub_position_and_honours_visibility() -> No
             ctx, EventDraft(owner, EventActor("user", ctx.user_id), "user.verified", {})
         )
     subscriber = Subscriber(_issue_principal(kind=PrincipalKind.SESSION, user_id=ALICE))
+    subscriber.channels.add("user")
     complete = await _backfill(subscriber, outbox, "user", EventPosition(1, 0), EventPosition(1, 3))
     assert complete
     seqs = [subscriber.queue.get_nowait()["seq"] for _ in range(subscriber.queue.qsize())]

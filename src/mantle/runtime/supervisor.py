@@ -1,0 +1,687 @@
+"""The supervisor: route user messages to tasks and run bots in the background (m22 §4).
+
+Routing order (m22 §4.2):
+
+1. A message that names a task (``task_id``, or a reply to a message of a task) goes there:
+   it answers a task waiting on the user, or steers a running one.
+2. With no active task for the bot, the message starts a new task.
+3. Otherwise a classifier (profile ``classify``) decides between a new task and steering an
+   active one. A failure, a timeout (2 s) or confidence under 0.75 asks the user instead:
+   the bot posts a choice with each active task and "new task".
+"""
+
+import asyncio
+import base64
+import json
+import logging
+import re
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, aclosing, asynccontextmanager, suppress
+from dataclasses import dataclass, field
+from typing import Literal
+from uuid import UUID
+
+from mantle.core.protocol import Clock, IdSource
+from mantle.core.tenancy import TenantContext
+from mantle.substrate.bots_protocol import Bot, BotStore
+from mantle.substrate.conversations_protocol import (
+    Conversation,
+    ConversationStore,
+    Message,
+    MessageDraft,
+    text_blocks,
+    validate_content,
+)
+from mantle.substrate.protocol import UnitOfWork
+from mantle.substrate.tasks_protocol import (
+    Run,
+    RunNotFound,
+    Task,
+    TaskConflict,
+    TaskDraft,
+    TaskFilter,
+    TaskNotFound,
+    TaskStore,
+    Transition,
+    owns_run_lease,
+)
+
+from .agent import AgentRuntime, RunEvent, RunHandle
+from .model import Message as ModelMessage
+from .model import ModelCall, ModelCaller
+from .tasks import TaskService
+
+CONFIDENT = 0.75
+CLASSIFY_TIMEOUT_S = 2.0
+HEARTBEAT_SECONDS = 10
+DELTA_INTERVAL = 0.05
+DELTA_PIECES = 32
+MAX_REPLY_CHARS = 40_000
+_LOGGER = logging.getLogger(__name__)
+NEW = "new"
+_MENTION = re.compile(r"@([a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?)")
+_TASK_TAG = re.compile(r"(?<!\w)#task:([0-9a-fA-F-]{36})(?![0-9a-fA-F-])")
+type Decision = Literal["new_task", "steer", "answer", "ask", "chat_only"]
+type Instructions = Callable[[Bot], Awaitable[str]]
+type RunTransaction = Callable[[TenantContext], AbstractAsyncContextManager[UnitOfWork]]
+
+
+@dataclass(frozen=True, slots=True)
+class RouteDecision:
+    decision: Decision
+    bot_id: UUID | None = None
+    task_id: UUID | None = None
+    candidates: tuple[UUID, ...] = ()
+
+
+@dataclass(slots=True)
+class _StreamingReply:
+    message_id: UUID | None = None
+    pending: list[str] = field(default_factory=list)
+    length: int = 0
+    deadline: float | None = None
+    text: str = ""
+
+    def add(self, text: str, now: float) -> None:
+        remaining = MAX_REPLY_CHARS - self.length
+        if remaining == 0:
+            return
+        piece = _safe_reply(text[:remaining])
+        if piece:
+            if not self.pending:
+                self.deadline = now + DELTA_INTERVAL
+            self.pending.append(piece)
+            self.length += len(piece)
+
+
+def _safe_reply(text: str) -> str:
+    return text[:MAX_REPLY_CHARS].replace("\x00", "\ufffd").encode("utf-8", "replace").decode()
+
+
+def conversation_history(
+    store: ConversationStore, limit: int = 20
+) -> Callable[[TenantContext, Task], Awaitable[list[ModelMessage]]]:
+    """The last messages of the task's conversation as model turns."""
+
+    async def history(ctx: TenantContext, task: Task) -> list[ModelMessage]:
+        if task.conversation_id is None:
+            return []
+        page = await store.messages(ctx, task.conversation_id, limit=limit, task_id=task.id)
+        return [
+            ModelMessage("user" if m.author_kind == "user" else "assistant", m.text)
+            for m in page
+            if m.status == "complete" and m.text and m.author_kind != "system"
+        ]
+
+    return history
+
+
+def _active(task: Task) -> bool:
+    return task.status in ("queued", "running", "waiting", "paused")
+
+
+def _to_task(task: Task) -> RouteDecision:
+    waiting = task.status == "waiting" and task.waiting_on == "user"
+    return RouteDecision("answer" if waiting else "steer", task.bot_id, task.id)
+
+
+def _task_option(task_id: UUID) -> str:
+    return "t" + base64.b32encode(task_id.bytes).decode("ascii").rstrip("=").lower()
+
+
+async def _no_instructions(bot: Bot) -> str:
+    return ""
+
+
+class Supervisor:
+    def __init__(
+        self,
+        *,
+        clock: Clock,
+        ids: IdSource,
+        tasks: TaskStore,
+        service: TaskService,
+        bots: BotStore,
+        conversations: ConversationStore,
+        runtime: AgentRuntime,
+        model: ModelCaller,
+        instructions: Instructions = _no_instructions,
+        execute: bool = True,
+        transaction: RunTransaction | None = None,
+    ) -> None:
+        self._clock = clock
+        self._ids = ids
+        self._tasks = tasks
+        self._service = service
+        self._bots = bots
+        self._conversations = conversations
+        self._runtime = runtime
+        self._model = model
+        self._instructions = instructions
+        self._execute = execute
+        self._transaction = transaction
+        self._running: dict[tuple[UUID, int], asyncio.Task[None]] = {}
+        service.on_started = self.dispatch
+
+    # Running bots ---------------------------------------------------------------------
+
+    async def dispatch(self, ctx: TenantContext, run: Run) -> None:
+        """Run a started run in the background of this process."""
+        key = (run.id, run.lease_epoch)
+        if not self._execute or key in self._running:
+            return
+        claimed = await self._tasks.claim_run(ctx, run.id, self._clock.now(), epoch=run.lease_epoch)
+        if claimed is not None:
+            job = asyncio.create_task(self._drive(ctx, claimed))
+            self._running[key] = job
+            job.add_done_callback(lambda _: self._running.pop(key, None))
+
+    def stop(self, run_id: UUID) -> None:
+        for (current, _), job in self._running.items():
+            if current == run_id:
+                job.cancel()
+
+    async def wait_idle(self) -> None:
+        """Wait for every background run (tests and shutdown)."""
+        while self._running:
+            await asyncio.gather(*list(self._running.values()), return_exceptions=True)
+
+    async def shutdown(self) -> None:
+        for job in list(self._running.values()):
+            job.cancel()
+        await asyncio.gather(*list(self._running.values()), return_exceptions=True)
+        self._running.clear()
+
+    async def recover(self, ctx: TenantContext, run_id: UUID) -> None:
+        run = await self._tasks.get_run(ctx, run_id)
+        if run is None or run.status != "running":
+            return
+        if run.lease_expires_at is None:
+            await self.dispatch(ctx, run)
+        elif run.lease_expires_at <= self._clock.now():
+            with suppress(RunNotFound, TaskNotFound):
+                await self._service.move(
+                    ctx, run.task_id, Transition("queued", lost=True), lease=run
+                )
+
+    async def start_queued(self, ctx: TenantContext, bot_id: UUID) -> bool:
+        return await self._service.start_next(ctx, bot_id) is not None
+
+    async def _drive(self, ctx: TenantContext, run: Run) -> None:
+        execution = asyncio.create_task(self._execute_run(ctx, run))
+
+        async def heartbeat() -> None:
+            while not execution.done():
+                await asyncio.sleep(HEARTBEAT_SECONDS)
+                try:
+                    active = await self._tasks.renew_run(ctx, run, self._clock.now())
+                except Exception as error:  # noqa: BLE001 - a failed renewal relinquishes the run.
+                    _LOGGER.warning("Run lease renewal failed (%s)", type(error).__name__)
+                    active = False
+                if not active:
+                    execution.cancel()
+                    return
+
+        monitor = asyncio.create_task(heartbeat())
+        try:
+            await execution
+        finally:
+            monitor.cancel()
+            with suppress(asyncio.CancelledError):
+                await monitor
+
+    async def _execute_run(self, ctx: TenantContext, run: Run) -> None:
+        try:
+            task = await self._tasks.get(ctx, run.task_id)
+            if task is None:
+                return
+            bot = await self._bots.get(ctx, task.bot_id)
+            if bot is None:
+                await self._service.move(
+                    ctx, task.id, Transition("failed", error_code="bot_missing"), lease=run
+                )
+                return
+            handle = RunHandle(ctx, bot, task, run, await self._instructions(bot))
+            await self._stream(handle)
+        except RunNotFound:
+            return
+        except Exception as error:  # noqa: BLE001 - isolate a failed run and release its slot.
+            _LOGGER.warning("Supervisor run failed (%s)", type(error).__name__)
+            try:
+                await self._service.move(
+                    ctx, run.task_id, Transition("failed", error_code="runtime_failed"), lease=run
+                )
+            except Exception as failure:  # noqa: BLE001 - an unavailable store leaves the lease to expire.
+                _LOGGER.warning("Run state update failed (%s)", type(failure).__name__)
+
+    @asynccontextmanager
+    async def _publication(self, handle: RunHandle) -> AsyncIterator[UnitOfWork | None]:
+        ctx, run = handle.tenant, handle.run
+        if self._transaction is None:
+            if not owns_run_lease(await self._tasks.get_run(ctx, run.id), run, self._clock.now()):
+                raise RunNotFound
+            yield None
+            return
+        async with self._transaction(ctx) as work:
+            if not await self._tasks.check_lease(ctx, run, self._clock.now(), work=work):
+                raise RunNotFound
+            yield work
+
+    async def _stream(self, handle: RunHandle) -> None:
+        async with aclosing(self._runtime.execute(handle)) as events:
+            if handle.task.conversation_id is None:
+                async for _ in events:
+                    pass
+                return
+            reply = _StreamingReply()
+            loop = asyncio.get_running_loop()
+
+            async def advance() -> RunEvent | None:
+                return await anext(events, None)
+
+            pending = asyncio.create_task(advance())
+            try:
+                while True:
+                    if reply.deadline is not None:
+                        done, _ = await asyncio.wait(
+                            {pending}, timeout=max(0, reply.deadline - loop.time())
+                        )
+                        if not done:
+                            await self._flush(handle, reply)
+                            continue
+                    event = await pending
+                    if event is None:
+                        break
+                    if event.kind == "token":
+                        reply.add(event.text, loop.time())
+                        if len(reply.pending) >= DELTA_PIECES or (
+                            reply.deadline is not None and loop.time() >= reply.deadline
+                        ):
+                            await self._flush(handle, reply)
+                    elif event.kind == "message":
+                        await self._finish_reply(handle, reply, _safe_reply(event.text), "complete")
+                        reply = _StreamingReply()
+                    elif event.kind in ("question", "error"):
+                        await self._finish_reply(handle, reply, None, "failed")
+                        reply = _StreamingReply()
+                        await self._publish(handle, event)
+                    pending = asyncio.create_task(advance())
+            finally:
+                if not pending.done():
+                    pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+
+    async def _flush(self, handle: RunHandle, reply: _StreamingReply) -> None:
+        if not reply.pending:
+            return
+        ctx, task, run, bot = handle.tenant, handle.task, handle.run, handle.bot
+        assert task.conversation_id is not None
+        message_id = reply.message_id or self._ids()
+        async with self._publication(handle) as work:
+            if reply.message_id is None:
+                await self._conversations.post(
+                    ctx,
+                    MessageDraft(
+                        message_id,
+                        task.conversation_id,
+                        "bot",
+                        bot.id,
+                        "assistant",
+                        [],
+                        "",
+                        status="streaming",
+                        task_id=task.id,
+                        run_id=run.id,
+                    ),
+                    self._clock.now(),
+                    work=work,
+                )
+            snapshot = await self._conversations.append_stream(
+                ctx, message_id, "".join(reply.pending), work=work
+            )
+        reply.message_id = message_id
+        reply.text = snapshot.text
+        reply.pending.clear()
+        reply.deadline = None
+
+    async def _finish_reply(
+        self,
+        handle: RunHandle,
+        reply: _StreamingReply,
+        final: str | None,
+        status: Literal["complete", "failed"],
+    ) -> None:
+        await self._flush(handle, reply)
+        if reply.message_id is None:
+            if final:
+                await self._publish(handle, RunEvent("message", final))
+            return
+        ctx = handle.tenant
+        async with self._publication(handle) as work:
+            text = final if final is not None else reply.text
+            await self._conversations.finish(
+                ctx, reply.message_id, text_blocks(text), text, status, self._clock.now(), work=work
+            )
+
+    async def _publish(self, handle: RunHandle, event: RunEvent) -> None:
+        """Write what the user should see into the task's conversation."""
+        ctx, bot, task, run = handle.tenant, handle.bot, handle.task, handle.run
+        if task.conversation_id is None:
+            return
+        blocks: list[dict[str, object]] = []
+        if event.kind == "message" and event.text.strip():
+            blocks = [{"type": "text", "text": event.text}]
+        elif event.kind == "question":
+            blocks = [
+                {
+                    "type": "notice",
+                    "level": "info",
+                    "text": _safe_reply(event.text)[:2000] or "Waiting",
+                }
+            ]
+        elif event.kind == "error":
+            blocks = [
+                {
+                    "type": "notice",
+                    "level": "error",
+                    "text": _safe_reply(event.text)[:2000] or "Failed",
+                }
+            ]
+        if not blocks:
+            return
+        content, text = validate_content(blocks)
+        async with self._publication(handle) as work:
+            await self._conversations.post(
+                ctx,
+                MessageDraft(
+                    self._ids(),
+                    task.conversation_id,
+                    "bot",
+                    bot.id,
+                    "assistant",
+                    content,
+                    text,
+                    task_id=task.id,
+                    run_id=run.id,
+                ),
+                self._clock.now(),
+                work=work,
+            )
+
+    # Routing ---------------------------------------------------------------------------
+
+    async def _bot_for(
+        self, ctx: TenantContext, conversation: Conversation, text: str
+    ) -> Bot | None:
+        bots = [b for b in [await self._bots.get(ctx, i) for i in conversation.bot_ids] if b]
+        mentioned = set(_MENTION.findall(text))
+        for bot in bots:
+            if bot.slug in mentioned:
+                return bot
+        return bots[0] if bots else None
+
+    async def _task_of(self, ctx: TenantContext, message: Message) -> Task | None:
+        task_id = message.task_id
+        if task_id is None and message.reply_to is not None:
+            parent = await self._conversations.get_message(ctx, message.reply_to)
+            if parent is not None and parent.conversation_id == message.conversation_id:
+                task_id = parent.task_id
+        if task_id is None and (tag := _TASK_TAG.search(message.text)) is not None:
+            try:
+                task_id = UUID(tag[1])
+            except ValueError:
+                return None
+        task = None if task_id is None else await self._tasks.get(ctx, task_id)
+        return (
+            task if task is not None and task.conversation_id == message.conversation_id else None
+        )
+
+    async def _classify(
+        self, ctx: TenantContext, bot: Bot, message: Message, active: list[Task]
+    ) -> RouteDecision | None:
+        listing = "\n".join(
+            f"{task.id}: {task.title} ({task.status}; {task.progress.get('stage', '')})"
+            for task in active
+        )
+        prompt = (
+            "Decide whether the user's message starts a new task or adds to one of these "
+            "tasks. Answer with JSON: "
+            '{"decision": "new_task" or "steer", "task_id": id or null, "confidence": 0..1}.\n'
+            f"Tasks:\n{listing}"
+        )
+        call = ModelCall(
+            profile="classify",
+            messages=(ModelMessage("system", prompt), ModelMessage("user", message.text)),
+            bot_profiles=bot.model_profiles,
+            bot_id=bot.id,
+            max_output_tokens=200,
+        )
+
+        async def ask_model() -> str:
+            reply = ""
+            async for piece in self._model.stream(ctx, call):
+                if piece.kind == "done" and piece.reply is not None:
+                    reply = piece.reply.content
+            return reply
+
+        try:
+            raw = await asyncio.wait_for(ask_model(), CLASSIFY_TIMEOUT_S)
+            answer = json.loads(raw)
+            confidence = answer["confidence"]
+            decision = answer["decision"]
+        except Exception:  # noqa: BLE001 - any failure means asking the user.
+            return None
+        if (
+            isinstance(confidence, bool)
+            or not isinstance(confidence, (float, int))
+            or not CONFIDENT <= confidence <= 1
+        ):
+            return None
+        if decision == "new_task":
+            return RouteDecision("new_task", bot.id)
+        ids = {str(task.id): task.id for task in active}
+        if decision == "steer" and str(answer.get("task_id")) in ids:
+            task = next(task for task in active if task.id == ids[str(answer["task_id"])])
+            return _to_task(task)
+        return None
+
+    async def route(
+        self, ctx: TenantContext, conversation: Conversation, message: Message
+    ) -> RouteDecision:
+        named = await self._task_of(ctx, message)
+        if named is not None and named.bot_id in conversation.bot_ids and _active(named):
+            return _to_task(named)
+        bot = await self._bot_for(ctx, conversation, message.text)
+        if bot is None:
+            return RouteDecision("chat_only")
+        active = await self._tasks.list_tasks(
+            ctx, TaskFilter(bot_id=bot.id, conversation_id=conversation.id, active_only=True)
+        )
+        if not active:
+            return RouteDecision("new_task", bot.id)
+        decided = await self._classify(ctx, bot, message, active)
+        if decided is not None:
+            return decided
+        return RouteDecision("ask", bot.id, candidates=tuple(task.id for task in active[:7]))
+
+    async def handle(
+        self, ctx: TenantContext, conversation: Conversation, message: Message
+    ) -> RouteDecision:
+        """Route a user's message and act on the decision."""
+        decision = await self.route(ctx, conversation, message)
+        await self.apply(ctx, conversation, message, decision)
+        return decision
+
+    async def apply(
+        self,
+        ctx: TenantContext,
+        conversation: Conversation,
+        message: Message,
+        decision: RouteDecision,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> None:
+        if decision.decision == "new_task" and decision.bot_id is not None:
+            title = message.text.strip().split("\n", 1)[0][:200] or "New task"
+            draft = TaskDraft(
+                self._ids(),
+                decision.bot_id,
+                title,
+                {"kind": "user", "id": str(ctx.user_id), "message_id": str(message.id)},
+                message.text[:20000],
+                scope_id=conversation.scope_id if conversation.kind == "project" else None,
+                conversation_id=conversation.id,
+            )
+            if work is None:
+                await self._tasks.create(ctx, draft, self._clock.now())
+                await self._conversations.assign_task(ctx, message.id, draft.id)
+                await self.start_after_route(ctx, decision)
+            else:
+                await self._tasks.create(ctx, draft, self._clock.now(), work=work)
+                await self._conversations.assign_task(ctx, message.id, draft.id, work=work)
+        elif decision.decision in ("steer", "answer") and decision.task_id is not None:
+            await self._route_to_task(ctx, conversation, message, decision.task_id, work=work)
+        elif decision.decision == "ask" and decision.bot_id is not None:
+            await self._ask(ctx, conversation, message, decision, work=work)
+
+    async def _route_to_task(
+        self,
+        ctx: TenantContext,
+        conversation: Conversation,
+        message: Message,
+        task_id: UUID,
+        *,
+        work: UnitOfWork | None,
+    ) -> None:
+        task = await self._tasks.get(ctx, task_id, work=work, lock=work is not None)
+        if (
+            task is None
+            or not _active(task)
+            or task.conversation_id != conversation.id
+            or task.bot_id not in conversation.bot_ids
+        ):
+            raise TaskConflict(reason="routing_target")
+        await self._conversations.assign_task(ctx, message.id, task_id, work=work)
+        decision = _to_task(task)
+        if decision.decision == "answer":
+            await self._tasks.transition(
+                ctx, task_id, Transition("running"), None, self._clock.now(), work=work
+            )
+            if work is None:
+                await self.start_after_route(ctx, decision)
+        elif task.status == "running":
+            active = await self._tasks.runs(ctx, task_id, work=work)
+            running = next((run for run in reversed(active) if run.status == "running"), None)
+            if running is None:
+                raise TaskConflict(reason="routing_target")
+            await self._tasks.steer(
+                ctx, self._ids(), running.id, "steer", message.id, self._clock.now(), work=work
+            )
+
+    async def start_after_route(self, ctx: TenantContext, decision: RouteDecision) -> None:
+        """Start model execution after the routing transaction has committed."""
+        if decision.decision == "new_task" and decision.bot_id is not None:
+            await self._service.fill(ctx, decision.bot_id)
+        elif decision.decision == "answer" and decision.task_id is not None:
+            for run in await self._tasks.runs(ctx, decision.task_id):
+                if run.status == "running":
+                    await self.dispatch(ctx, run)
+
+    async def _ask(
+        self,
+        ctx: TenantContext,
+        conversation: Conversation,
+        message: Message,
+        decision: RouteDecision,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> None:
+        options = []
+        for task_id in decision.candidates:
+            task = await self._tasks.get(ctx, task_id, work=work)
+            if task is not None and _active(task):
+                options.append({"id": _task_option(task_id), "label": task.title[:200]})
+        options.append({"id": NEW, "label": "Start a new task"})
+        content, text = validate_content(
+            [
+                {
+                    "type": "choice",
+                    "question_id": str(message.id),
+                    "prompt": "Is this about one of my tasks, or something new?",
+                    "options": options,
+                }
+            ]
+        )
+        await self._conversations.post(
+            ctx,
+            MessageDraft(
+                self._ids(),
+                conversation.id,
+                "bot",
+                decision.bot_id,
+                "assistant",
+                content,
+                text,
+                reply_to=message.id,
+                provenance={"routing": "ask"},
+            ),
+            self._clock.now(),
+            work=work,
+        )
+
+    async def choose(
+        self, ctx: TenantContext, choice: Message, option_id: str, *, work: UnitOfWork | None = None
+    ) -> RouteDecision | None:
+        """Act on the user's answer to a routing question; ``None`` if it was not one."""
+        if choice.reply_to is None or choice.provenance.get("routing") != "ask":
+            return None
+        blocks = [b for b in choice.content if b.get("type") == "choice"]
+        if not blocks or blocks[0].get("answered"):
+            return None
+        options = blocks[0].get("options")
+        labels = (
+            [o.get("id") for o in options if isinstance(o, dict)]
+            if isinstance(options, list)
+            else []
+        )
+        if option_id not in labels:
+            return None
+        original = await self._conversations.get_message(ctx, choice.reply_to, work=work)
+        conversation = (
+            None
+            if original is None
+            else await self._conversations.get(ctx, original.conversation_id, work=work)
+        )
+        if (
+            original is None
+            or conversation is None
+            or conversation.archived_at is not None
+            or original.conversation_id != choice.conversation_id
+            or original.author_kind != "user"
+            or original.status != "complete"
+            or choice.author_id is None
+            or choice.author_id not in conversation.bot_ids
+        ):
+            return None
+        if option_id == NEW:
+            decision = RouteDecision("new_task", choice.author_id)
+        else:
+            if not option_id.startswith("t") or len(option_id) != 27:
+                return None
+            try:
+                task_id = UUID(bytes=base64.b32decode(option_id[1:].upper() + "======"))
+            except ValueError:
+                return None
+            task = await self._tasks.get(ctx, task_id, work=work)
+            if (
+                task is None
+                or task.bot_id != choice.author_id
+                or task.conversation_id != conversation.id
+                or not _active(task)
+            ):
+                return None
+            decision = _to_task(task)
+        if not await self._conversations.mark_answered(ctx, choice.id, option_id, work=work):
+            return None
+        await self.apply(ctx, conversation, original, decision, work=work)
+        return decision

@@ -92,6 +92,8 @@ async def test_task_http_journey(
                 assert made.status_code == 201, made.text
                 return str(made.json()["id"])
 
+            # This journey checks queueing and slots, so started runs are not executed.
+            app.state.run_bots = False
             bot = await make_bot(owner, headers, 3301)
             foreign_bot = await make_bot(stranger, stranger_headers, 3302)
             changed = await owner.patch(

@@ -3,7 +3,7 @@
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import UUID
 
 from mantle.core.protocol import JsonObject
@@ -13,6 +13,7 @@ from .events_fakes import InMemoryEventLog, _MemoryUnitOfWork
 from .protocol import UnitOfWork
 from .tasks_protocol import (
     ACTIVE_RUN,
+    RUN_LEASE_SECONDS,
     TRANSITIONS,
     Run,
     RunNotFound,
@@ -25,6 +26,7 @@ from .tasks_protocol import (
     TaskFilter,
     TaskNotFound,
     Transition,
+    owns_run_lease,
     run_event,
     run_status_after,
     task_event,
@@ -95,7 +97,14 @@ class InMemoryTaskStore:
     def _drop(self, task_id: UUID) -> None:
         self._tasks.pop(task_id, None)
 
-    async def get(self, ctx: TenantContext, task_id: UUID) -> Task | None:
+    async def get(
+        self,
+        ctx: TenantContext,
+        task_id: UUID,
+        *,
+        work: UnitOfWork | None = None,
+        lock: bool = False,
+    ) -> Task | None:
         return self._mine(ctx, task_id)
 
     async def list_tasks(
@@ -108,6 +117,10 @@ class InMemoryTaskStore:
             and (filters.bot_id is None or task.bot_id == filters.bot_id)
             and (filters.status is None or task.status == filters.status)
             and (filters.scope_id is None or task.scope_id == filters.scope_id)
+            and (filters.conversation_id is None or task.conversation_id == filters.conversation_id)
+            and (
+                not filters.active_only or task.status in ("queued", "running", "waiting", "paused")
+            )
         ]
         found.sort(key=lambda t: (t.created_at, t.id), reverse=True)
         return found[: max(1, min(limit, 200))]
@@ -145,10 +158,32 @@ class InMemoryTaskStore:
         change: Transition,
         expected_version: int | None,
         now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+        lease: Run | None = None,
+    ) -> Task:
+        async with self._work(ctx, work) as unit:
+            return await self._transition(ctx, task_id, change, expected_version, now, unit, lease)
+
+    async def _transition(
+        self,
+        ctx: TenantContext,
+        task_id: UUID,
+        change: Transition,
+        expected_version: int | None,
+        now: datetime,
+        unit: _MemoryUnitOfWork,
+        lease: Run | None,
     ) -> Task:
         current = self._mine(ctx, task_id)
         if current is None:
             raise TaskNotFound
+        active = next(
+            (r for r in self._own_runs(ctx) if r.task_id == task_id and r.status in ACTIVE_RUN),
+            None,
+        )
+        if lease is not None and not owns_run_lease(active, lease, now, expired=change.lost):
+            raise RunNotFound
         if expected_version is not None and current.version != expected_version:
             raise TaskConflict(current.version)
         if change.to not in TRANSITIONS[current.status]:
@@ -162,12 +197,9 @@ class InMemoryTaskStore:
             updated_at=now,
         )
         self._tasks[task_id] = (ctx.user_id, task)
-        await self._events.append(ctx, task_event(ctx, task, "task.updated"))
+        unit.undo.append(lambda: self._tasks.__setitem__(task_id, (ctx.user_id, current)))
+        await self._events.append(ctx, task_event(ctx, task, "task.updated"), uow=unit)
         run_status = run_status_after(change.to, lost=change.lost)
-        active = next(
-            (r for r in self._own_runs(ctx) if r.task_id == task_id and r.status in ACTIVE_RUN),
-            None,
-        )
         if active is not None and run_status is not None:
             run = replace(
                 active,
@@ -175,10 +207,18 @@ class InMemoryTaskStore:
                 ended_at=None if run_status in ACTIVE_RUN else now,
                 summary=change.summary or active.summary,
                 error_code=change.error_code or active.error_code,
+                lease_expires_at=active.lease_expires_at if run_status == "waiting" else None,
+                lease_epoch=active.lease_epoch
+                + int(
+                    active.status == "waiting"
+                    and run_status == "running"
+                    and active.lease_expires_at is not None
+                ),
             )
             self._runs[run.id] = (ctx.user_id, run)
+            unit.undo.append(lambda: self._runs.__setitem__(active.id, (ctx.user_id, active)))
             if run.status not in ACTIVE_RUN:
-                await self._events.append(ctx, run_event(ctx, run, "run.ended"))
+                await self._events.append(ctx, run_event(ctx, run, "run.ended"), uow=unit)
         return task
 
     async def start_next(
@@ -228,17 +268,32 @@ class InMemoryTaskStore:
         return run
 
     async def checkpoint(
-        self, ctx: TenantContext, run_id: UUID, checkpoint: JsonObject, progress: JsonObject | None
+        self,
+        ctx: TenantContext,
+        run_id: UUID,
+        checkpoint: JsonObject,
+        progress: JsonObject | None,
+        *,
+        fence: tuple[Run, datetime] | None = None,
     ) -> None:
         run = await self.get_run(ctx, run_id)
-        if run is None or run.status not in ACTIVE_RUN:
+        if (
+            run is None
+            or run.status not in ACTIVE_RUN
+            or (fence and not owns_run_lease(run, *fence))
+        ):
             raise RunNotFound
         self._runs[run_id] = (ctx.user_id, replace(run, checkpoint=dict(checkpoint)))
         task = self._mine(ctx, run.task_id)
         if task is not None and progress is not None:
             self._tasks[task.id] = (ctx.user_id, replace(task, progress=dict(progress)))
+            await self._events.append(ctx, run_event(ctx, run, "run.progress"))
 
-    async def runs(self, ctx: TenantContext, task_id: UUID) -> list[Run]:
+    async def runs(
+        self, ctx: TenantContext, task_id: UUID, *, work: UnitOfWork | None = None
+    ) -> list[Run]:
+        if work is not None:
+            self._events._check_unit(ctx, work)
         return sorted(
             (r for r in self._own_runs(ctx) if r.task_id == task_id), key=lambda r: r.attempt
         )
@@ -246,6 +301,39 @@ class InMemoryTaskStore:
     async def get_run(self, ctx: TenantContext, run_id: UUID) -> Run | None:
         found = self._runs.get(run_id)
         return None if found is None or found[0] != ctx.user_id else found[1]
+
+    async def claim_run(
+        self, ctx: TenantContext, run_id: UUID, now: datetime, *, epoch: int | None = None
+    ) -> Run | None:
+        run = await self.get_run(ctx, run_id)
+        if (
+            run is None
+            or run.status != "running"
+            or run.lease_expires_at is not None
+            or (epoch is not None and run.lease_epoch != epoch)
+        ):
+            return None
+        claimed = replace(run, lease_expires_at=now + timedelta(seconds=RUN_LEASE_SECONDS))
+        self._runs[run_id] = (ctx.user_id, claimed)
+        return claimed
+
+    async def renew_run(self, ctx: TenantContext, run: Run, now: datetime) -> bool:
+        current = await self.get_run(ctx, run.id)
+        if (
+            current is None
+            or current.lease_expires_at is None
+            or not owns_run_lease(current, run, now)
+        ):
+            return False
+        renewed = replace(current, lease_expires_at=now + timedelta(seconds=RUN_LEASE_SECONDS))
+        self._runs[run.id] = (ctx.user_id, renewed)
+        return True
+
+    async def check_lease(
+        self, ctx: TenantContext, lease: Run, now: datetime, *, work: UnitOfWork
+    ) -> bool:
+        self._events._check_unit(ctx, work)
+        return owns_run_lease(await self.get_run(ctx, lease.id), lease, now)
 
     async def steer(
         self,
@@ -255,17 +343,27 @@ class InMemoryTaskStore:
         kind: SteeringKind,
         message_id: UUID | None,
         now: datetime,
+        *,
+        work: UnitOfWork | None = None,
     ) -> Steering:
         run = await self.get_run(ctx, run_id)
         if run is None or run.status not in ACTIVE_RUN:
             raise RunNotFound
         steering = Steering(steering_id, run_id, message_id, kind, now)
-        self._steering[steering_id] = (ctx.user_id, steering, False)
+        async with self._work(ctx, work) as unit:
+            self._steering[steering_id] = (ctx.user_id, steering, False)
+
+            def undo() -> None:
+                self._steering.pop(steering_id, None)
+
+            unit.undo.append(undo)
         return steering
 
     async def take_steering(
-        self, ctx: TenantContext, run_id: UUID, now: datetime
+        self, ctx: TenantContext, run_id: UUID, now: datetime, *, lease: Run | None = None
     ) -> list[Steering]:
+        if lease is not None and not owns_run_lease(await self.get_run(ctx, run_id), lease, now):
+            raise RunNotFound
         taken = [
             steering
             for owner, steering, delivered in self._steering.values()

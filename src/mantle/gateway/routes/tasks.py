@@ -31,6 +31,7 @@ from mantle.substrate.tasks_protocol import (
 
 from ..authentication import BrowserPrincipal, identity_database, require_grant
 from ..idempotency import IdempotentRequest, WriteResponse
+from ..supervision import supervisor
 
 router = APIRouter(tags=["tasks"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -160,10 +161,10 @@ class Services:
 async def services(request: Request) -> Services:
     database = await identity_database(request)
     clock: Clock = request.app.state.task_clock
-    ids: IdSource = request.app.state.task_ids
     store = PostgresTaskStore(database, PostgresEventLog(database, clock))
-    limit: int = request.app.state.task_user_limit
-    return Services(store, TaskService(store, clock, ids, user_limit=limit), clock)
+    await supervisor(request)  # Started runs go to the process's supervisor.
+    service: TaskService = request.app.state.supervised_service
+    return Services(store, service, clock)
 
 
 Found = Annotated[Services, Depends(services)]
@@ -227,7 +228,10 @@ async def create_task(
 
     response = await idem.execute(tenant, body.model_dump(mode="json"), create)
     if response.status_code == 201:
-        await found.service.fill(tenant, body.bot_id)
+        if getattr(request.app.state, "run_bots", True):
+            request.app.state.supervision_run_wake.set()
+        else:
+            await found.service.fill(tenant, body.bot_id)
     return response
 
 

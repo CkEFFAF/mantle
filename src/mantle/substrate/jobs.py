@@ -2,36 +2,62 @@
 
 from datetime import datetime
 
-from .database import Database
+from .database import Connection, Database, DatabaseUnitOfWork
 from .jobs_protocol import Job, JobDraft, JobHealth, Lane, validate_claim, validate_error
+from .protocol import InvalidUnitOfWork
 
 
 class PostgresJobQueue:
-    def __init__(self, database: Database) -> None:
+    def __init__(self, database: Database, *, kinds: tuple[str, ...] | None = None) -> None:
         self._database = database
+        self._kinds = kinds
 
-    async def enqueue(self, draft: JobDraft, now: datetime) -> int:
+    async def enqueue(
+        self, draft: JobDraft, now: datetime, *, work: DatabaseUnitOfWork | None = None
+    ) -> int:
+        if work is not None:
+            tenant = work.tenant
+            if tenant is None or draft.owner_id != tenant.user_id:
+                raise InvalidUnitOfWork("A tenant job must use its owner's transaction")
+            return await self._enqueue(work.connection_for(self._database, tenant), draft, now)
         async with self._database.unscoped_transaction() as connection:
-            row_id = await connection.fetchval(
-                "SELECT admin.enqueue($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9)",
-                draft.lane,
-                draft.kind,
-                draft.owner_id,
-                draft.payload,
-                draft.priority,
-                draft.run_after,
-                draft.max_attempts,
-                draft.idempotency_key,
-                now,
-            )
+            return await self._enqueue(connection, draft, now)
+
+    async def _enqueue(self, connection: Connection, draft: JobDraft, now: datetime) -> int:
+        row_id = await connection.fetchval(
+            "SELECT admin.enqueue($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9)",
+            draft.lane,
+            draft.kind,
+            draft.owner_id,
+            draft.payload,
+            draft.priority,
+            draft.run_after,
+            draft.max_attempts,
+            draft.idempotency_key,
+            now,
+        )
         return int(row_id)
 
     async def claim(self, lane: Lane, limit: int, lease_seconds: int, now: datetime) -> list[Job]:
         validate_claim(lane, limit, lease_seconds)
         async with self._database.unscoped_transaction() as connection:
-            rows = await connection.fetch(
-                "SELECT * FROM admin.claim_jobs($1, $2, $3, $4)", lane, limit, lease_seconds, now
-            )
+            if self._kinds is None:
+                rows = await connection.fetch(
+                    "SELECT * FROM admin.claim_jobs($1, $2, $3, $4)",
+                    lane,
+                    limit,
+                    lease_seconds,
+                    now,
+                )
+            else:
+                rows = await connection.fetch(
+                    "SELECT * FROM admin.claim_jobs_for($1, $2, $3, $4, $5)",
+                    lane,
+                    limit,
+                    lease_seconds,
+                    now,
+                    self._kinds,
+                )
         return [Job(**dict(row)) for row in rows]
 
     async def complete(self, job: Job, now: datetime) -> bool:

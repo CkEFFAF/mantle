@@ -255,7 +255,7 @@ async def refresh_windows(
             continue
         try:
             found, sealed = await providers.credential(ctx, account.id)
-            async with account_adapter(request, found, sealed) as adapter:
+            async with account_adapter(request.app, found, sealed) as adapter:
                 quotas = await adapter.quotas()
         except (AccountNotFound, ProviderError):
             continue

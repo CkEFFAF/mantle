@@ -1,0 +1,332 @@
+"""Route user messages to tasks and run bots in the background, with fakes."""
+
+import json
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from statistics import quantiles
+from time import perf_counter
+from uuid import UUID
+
+from mantle.core.fakes import FakeClock
+from mantle.core.tenancy import TenantContext
+from mantle.runtime.agent import AgentRuntime
+from mantle.runtime.core_tools import build_core_tools
+from mantle.runtime.fakes import ScriptedModel
+from mantle.runtime.model import CallRef, ModelReply
+from mantle.runtime.supervisor import NEW, Supervisor, conversation_history
+from mantle.runtime.tasks import TaskService
+from mantle.runtime.tools import ToolRegistry
+from mantle.substrate.bots_fakes import InMemoryBotStore, sample_template
+from mantle.substrate.bots_protocol import BotDraft
+from mantle.substrate.conversations_fakes import InMemoryConversationStore
+from mantle.substrate.conversations_protocol import (
+    Conversation,
+    ConversationDraft,
+    Message,
+    MessageDraft,
+    validate_content,
+)
+from mantle.substrate.events_fakes import InMemoryEventLog
+from mantle.substrate.memory_fakes import InMemoryMemoryStore
+from mantle.substrate.protocol import Owner
+from mantle.substrate.records_fakes import InMemoryRecordStore
+from mantle.substrate.refs_fakes import InMemoryRefStore
+from mantle.substrate.scopes_fakes import InMemoryScopeStore
+from mantle.substrate.scopes_protocol import Scope
+from mantle.substrate.tasks_fakes import InMemoryTaskStore
+from mantle.substrate.tasks_protocol import TaskDraft, TaskFilter
+
+ALICE = TenantContext(UUID(int=3801))
+START = datetime(2026, 11, 2, 12, tzinfo=UTC)
+
+
+@dataclass(slots=True)
+class World:
+    supervisor: Supervisor
+    agent: ScriptedModel
+    classifier: ScriptedModel
+    tasks: InMemoryTaskStore
+    service: TaskService
+    conversations: InMemoryConversationStore
+    conversation: Conversation
+    bot_id: UUID
+    clock: FakeClock
+    counter: int = 0x01900000_0000_7000_8000_000000100000
+
+    def id(self) -> UUID:
+        self.counter += 1
+        return UUID(int=self.counter)
+
+    async def say(self, text: str, *, reply_to: UUID | None = None) -> Message:
+        self.clock.advance(timedelta(seconds=1))
+        content, plain = validate_content([{"type": "text", "text": text}])
+        draft = MessageDraft(
+            self.id(),
+            self.conversation.id,
+            "user",
+            ALICE.user_id,
+            "user",
+            content,
+            plain,
+            reply_to=reply_to,
+        )
+        return await self.conversations.post(ALICE, draft, self.clock.now())
+
+    async def bot_messages(self) -> list[Message]:
+        page = await self.conversations.messages(ALICE, self.conversation.id, limit=200)
+        return [m for m in page if m.author_kind == "bot"]
+
+
+def _reply(content: str = "", *calls: tuple[str, dict[str, object]]) -> ModelReply:
+    refs = tuple(CallRef(f"c{i}", name, json.dumps(args)) for i, (name, args) in enumerate(calls))
+    return ModelReply(content, refs, "sim-chat")
+
+
+def _classified(decision: str, confidence: float, task_id: UUID | None = None) -> ModelReply:
+    answer = {"decision": decision, "task_id": str(task_id) if task_id else None}
+    return ModelReply(json.dumps({**answer, "confidence": confidence}), (), "sim-classify")
+
+
+async def _world(
+    agent: list[ModelReply | None], classifier: list[ModelReply | None], *, execute: bool = True
+) -> World:
+    clock = FakeClock(START)
+    events = InMemoryEventLog(clock)
+    root = f"user:{ALICE.user_id}"
+    owner = Owner.user(ALICE.user_id)
+    scopes = InMemoryScopeStore(
+        events,
+        [
+            Scope(root, owner, "user", None, None, "active", {}, START, START),
+            Scope(f"{root}/agent:helper", owner, "agent", root, None, "active", {}, START, START),
+        ],
+    )
+    bots = InMemoryBotStore(events)
+    bot_id = UUID(int=3810)
+    await bots.create(
+        ALICE, BotDraft(bot_id, "helper", "Helper", "#4f46e5", sample_template()), START
+    )
+
+    def lookup(ctx: TenantContext, wanted: UUID) -> tuple[int, str] | None:
+        return (3, "active") if wanted == bot_id else None
+
+    tasks = InMemoryTaskStore(events, lookup)
+    conversations = InMemoryConversationStore(
+        events, lambda ctx, bot: bot == bot_id, lambda ctx, scope: scope.startswith(root)
+    )
+    world_ids = iter(range(10_000, 99_999))
+
+    def ids() -> UUID:
+        return UUID(int=0x01900000_0000_7000_8000_000000000000 + next(world_ids))
+
+    service = TaskService(tasks, clock, ids)
+    agent_model = ScriptedModel(agent)
+    classify_model = ScriptedModel(classifier)
+    registry = ToolRegistry(
+        build_core_tools(
+            memory=InMemoryMemoryStore(events, scopes),
+            records=InMemoryRecordStore(events, scopes),
+            refs=InMemoryRefStore(events, scopes),
+            tasks=tasks,
+            clock=clock,
+            ids=ids,
+        )
+    )
+    runtime = AgentRuntime(
+        model=agent_model,
+        tasks=tasks,
+        service=service,
+        registry=registry,
+        clock=clock,
+        history=conversation_history(conversations),
+    )
+    supervisor = Supervisor(
+        clock=clock,
+        ids=ids,
+        tasks=tasks,
+        service=service,
+        bots=bots,
+        conversations=conversations,
+        runtime=runtime,
+        model=classify_model,
+        execute=execute,
+    )
+    conversation = await conversations.create(
+        ALICE, ConversationDraft(ids(), "direct", root, None, (bot_id,)), START
+    )
+    return World(
+        supervisor, agent_model, classify_model, tasks, service, conversations, conversation,
+        bot_id, clock,
+    )  # fmt: skip
+
+
+async def test_a_first_message_starts_a_task_and_the_bot_replies() -> None:
+    world = await _world([_reply("Here is your plan.")], [])
+    message = await world.say("Plan my week")
+    decision = await world.supervisor.handle(ALICE, world.conversation, message)
+    assert decision.decision == "new_task"
+    await world.supervisor.wait_idle()
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    assert (task.title, task.status, task.conversation_id) == (
+        "Plan my week",
+        "done",
+        world.conversation.id,
+    )
+    (reply,) = await world.bot_messages()
+    assert reply.text == "Here is your plan." and reply.task_id == task.id
+    assert world.classifier.calls == []
+
+
+async def test_answering_a_question_resumes_the_waiting_task() -> None:
+    ask = _reply("", ("ask_user", {"question": "Which week?"}))
+    world = await _world([ask, _reply("Planned next week.")], [])
+    first = await world.say("Plan my week")
+    await world.supervisor.handle(ALICE, world.conversation, first)
+    await world.supervisor.wait_idle()
+    (question,) = await world.bot_messages()
+    assert "Which week?" in question.text
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    assert (task.status, task.waiting_on) == ("waiting", "user")
+
+    answer = await world.say("Next week", reply_to=question.id)
+    decision = await world.supervisor.handle(ALICE, world.conversation, answer)
+    assert (decision.decision, decision.task_id) == ("answer", task.id)
+    await world.supervisor.wait_idle()
+    finished = await world.tasks.get(ALICE, task.id)
+    assert finished is not None and finished.status == "done"
+    assert (await world.bot_messages())[-1].text == "Planned next week."
+    history = world.agent.calls[-1].messages
+    assert [m.content for m in history if m.role == "user"][-1] == "Next week"
+
+
+async def test_unsure_routing_asks_and_the_choice_decides() -> None:
+    world = await _world(
+        [], [_classified("steer", 0.4), None, _classified("new_task", 0.9)], execute=False
+    )
+    for title in ("Draft the report", "Book the trip"):
+        await world.service.create(
+            ALICE,
+            TaskDraft(world.id(), world.bot_id, title, {}, conversation_id=world.conversation.id),
+        )
+    tasks = await world.tasks.list_tasks(ALICE, TaskFilter())
+    message = await world.say("Also check the hotel")
+    decision = await world.supervisor.handle(ALICE, world.conversation, message)
+    assert decision.decision == "ask" and set(decision.candidates) == {t.id for t in tasks}
+    (choice,) = await world.bot_messages()
+    block = choice.content[0]
+    assert block["type"] == "choice" and block["options"][-1]["id"] == NEW  # type: ignore[index]
+
+    trip = next(t for t in tasks if t.title == "Book the trip")
+    option = next(item["id"] for item in block["options"] if item["label"] == "Book the trip")  # type: ignore[union-attr, index]
+    chosen = await world.supervisor.choose(ALICE, choice, option)
+    assert chosen is not None and (chosen.decision, chosen.task_id) == ("steer", trip.id)
+    (run,) = await world.tasks.runs(ALICE, trip.id)
+    (steering,) = await world.tasks.take_steering(ALICE, run.id, world.clock.now())
+    assert steering.message_id == message.id
+    again = await world.conversations.get_message(ALICE, choice.id)
+    assert again is not None
+    chosen_again = await world.supervisor.choose(ALICE, again, NEW)
+    assert chosen_again is None  # Answered once only.
+
+    failed = await world.say("And the flights?")  # The classifier fails: ask again.
+    fallback = await world.supervisor.handle(ALICE, world.conversation, failed)
+    assert fallback.decision == "ask"
+    confident = await world.say("Something else entirely")
+    decided = await world.supervisor.handle(ALICE, world.conversation, confident)
+    assert decided.decision == "new_task"
+    assert len(await world.tasks.list_tasks(ALICE, TaskFilter())) == 3
+
+
+async def test_named_tasks_skip_the_classifier_and_bots_can_be_absent() -> None:
+    world = await _world([], [], execute=False)
+    task = await world.service.create(
+        ALICE,
+        TaskDraft(world.id(), world.bot_id, "Draft", {}, conversation_id=world.conversation.id),
+    )
+    content, text = validate_content([{"type": "text", "text": "Use a shorter intro"}])
+    steer = await world.conversations.post(
+        ALICE,
+        MessageDraft(
+            world.id(), world.conversation.id, "user", ALICE.user_id, "user", content, text,
+            task_id=task.id,
+        ),
+        world.clock.now(),
+    )  # fmt: skip
+    decision = await world.supervisor.handle(ALICE, world.conversation, steer)
+    assert (decision.decision, decision.task_id) == ("steer", task.id)
+    assert world.classifier.calls == []
+
+    empty = await world.conversations.create(
+        ALICE, ConversationDraft(world.id(), "direct", f"user:{ALICE.user_id}"), START
+    )
+    alone = await world.conversations.post(
+        ALICE,
+        MessageDraft(world.id(), empty.id, "user", ALICE.user_id, "user", content, text),
+        world.clock.now(),
+    )
+    chat_only = await world.supervisor.handle(ALICE, empty, alone)
+    assert chat_only.decision == "chat_only"
+
+
+async def test_named_steering_to_a_queued_task_stays_in_its_own_history() -> None:
+    world = await _world([], [], execute=False)
+    tasks = [
+        await world.tasks.create(
+            ALICE,
+            TaskDraft(world.id(), world.bot_id, title, {}, conversation_id=world.conversation.id),
+            world.clock.now(),
+        )
+        for title in ("Patch the report", "Review the itinerary")
+    ]
+    for task, instruction in zip(tasks, ("Use the third chart", "Leave on Sunday"), strict=True):
+        message = await world.say(f"#task:{task.id} {instruction}")
+        result = await world.supervisor.handle(ALICE, world.conversation, message)
+        assert (result.decision, result.task_id) == ("steer", task.id)
+    history = conversation_history(world.conversations)
+    for task, instruction in zip(tasks, ("Use the third chart", "Leave on Sunday"), strict=True):
+        (turn,) = await history(ALICE, task)
+        assert turn.role == "user" and turn.content.endswith(instruction)
+
+
+async def test_labeled_routing_corpus() -> None:
+    tests = Path(__file__).resolve().parents[1]
+    cases = [
+        json.loads(line)
+        for line in (tests / "fixtures/routing/conversation.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    assert len({case["text"] for case in cases}) >= 200
+    classified_ms: list[float] = []
+    explicit_ms: list[float] = []
+    matches = 0
+    for sample in cases:
+        task_id = UUID(int=3850)
+        explicit = sample.get("explicit", False)
+        model = sample["model"]
+        if model is not None and model.get("task_id") == "current":
+            model["task_id"] = str(task_id)
+        script = None if model is None else ModelReply(json.dumps(model), (), "routing-replay")
+        world = await _world([], [script], execute=False)
+        task = await world.tasks.create(
+            ALICE,
+            TaskDraft(
+                task_id, world.bot_id, sample["task"], {}, conversation_id=world.conversation.id
+            ),
+            world.clock.now(),
+        )
+        message = await world.say(sample["text"].replace("{task_id}", str(task.id)))
+        started = perf_counter()
+        decision = await world.supervisor.route(ALICE, world.conversation, message)
+        (explicit_ms if explicit else classified_ms).append((perf_counter() - started) * 1000)
+        matches += int(decision.decision == sample["expected"])
+        if sample.get("uncertain", False):
+            assert decision.decision == "ask", sample["text"]
+        if sample["expected"] == "steer":
+            assert decision.task_id == task.id, sample["text"]
+        assert len(world.classifier.calls) == (0 if explicit else 1)
+    assert matches / len(cases) >= 0.90
+    budgets = json.loads((tests.parent / "bench/budgets.json").read_text(encoding="utf-8"))
+    assert quantiles(explicit_ms, n=100)[94] < budgets["supervision_p95_ms"]["explicit_route"]
+    assert quantiles(classified_ms, n=100)[94] < budgets["supervision_p95_ms"]["classified_route"]
