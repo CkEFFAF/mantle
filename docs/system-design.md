@@ -54,7 +54,7 @@ flowchart TB
 | `mantle-worker` | 后台作业：蒸馏、嵌入、导入、文档转换、备份、定时器轮、分区维护 | `mantle.ops.worker:main` |
 | `mantle-admin` | 运维命令：`init-secrets`、`doctor`，后续加入 `backup`、`restore`、`upgrade` | `mantle.gateway.admin:main` |
 | `mantle-bench` | 基准数据生成、负载、预算检查 | `mantle.bench.cli:main` |
-| PostgreSQL 16+ | 唯一服务器数据库，pgvector、pg_trgm、citext；中文分词在 M2 选定 | Compose `postgres` |
+| PostgreSQL 16+ | 唯一服务器数据库，支持 pgvector、pg_trgm、citext 和[中日韩逐字短语检索](development/m2-cjk-search.md) | Compose `postgres` |
 | 对象存储 | 本地目录或 S3 兼容；blob、资料库、导出、备份 | `MANTLE_STORAGE_PATH`（M4 引入 S3） |
 | 反向代理（部署时） | TLS、HTTP/2、WebSocket；设备连接不经过它（见 §7.3） | Caddy/nginx |
 
