@@ -39,6 +39,7 @@ from mantle.substrate.records import PostgresRecordStore
 from mantle.substrate.refs import PostgresRefStore
 from mantle.substrate.registry import TENANT_QUERIES, TENANT_QUERY_MARKER
 from mantle.substrate.repository import PostgresScopeRepository
+from mantle.substrate.routing import PostgresRoutingStore
 from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.shares import PostgresSharingStore
 from mantle.substrate.usage import PostgresUsageStore
@@ -142,6 +143,8 @@ TENANT_REF_QUERIES = {
     f"PostgresRefStore.{name}"
     for name in ("create", "get", "get_many", "backlinks", "pin", "unpin", "pins")
 }
+# The fake/PostgreSQL cases for these methods live in test_routing_store.py.
+TENANT_ROUTING_QUERIES = {f"PostgresRoutingStore.{name}" for name in ("profiles", "put", "delete")}
 # The fake/PostgreSQL cases for these methods live in test_usage_store.py.
 TENANT_USAGE_QUERIES = {
     f"PostgresUsageStore.{name}"
@@ -220,6 +223,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresRefStore,
             PostgresProviderStore,
             PostgresUsageStore,
+            PostgresRoutingStore,
         }
         for name, method in vars(cls).items()
         if not name.startswith("_")
@@ -262,6 +266,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_REF_QUERIES
         | TENANT_PROVIDER_QUERIES
         | TENANT_USAGE_QUERIES
+        | TENANT_ROUTING_QUERIES
     )
     assert covered == set(TENANT_QUERIES), "Add a cross-tenant case per query"
 

@@ -1,0 +1,260 @@
+"""Route model calls through bindings against the provider simulator, with fake stores."""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from uuid import UUID
+
+import pytest
+from httpx2 import ASGITransport, AsyncClient
+
+from mantle.core.fakes import FakeClock
+from mantle.core.tenancy import TenantContext
+from mantle.models.adapters import adapter_for
+from mantle.models.gateway import (
+    Adapter,
+    Attribution,
+    CatalogEntry,
+    LimitReached,
+    ModelRouter,
+    NoRouteAvailable,
+    RouteRequest,
+)
+from mantle.models.health import HealthBoard
+from mantle.models.protocol import ModelMessage, ModelRequest, ToolSpec
+from mantle.substrate.events_fakes import InMemoryEventLog
+from mantle.substrate.routing_fakes import InMemoryRoutingStore
+from mantle.substrate.usage_fakes import InMemoryUsageStore
+from mantle.substrate.usage_protocol import LimitDraft, QuotaWindow
+from sim.provider import app as provider_app
+
+ALICE = TenantContext(UUID(int=2801))
+OPENAI = UUID(int=2810)
+DEEPSEEK = UUID(int=2811)
+MONDAY_NOON = datetime(2026, 11, 2, 12, tzinfo=UTC)
+USD = [{"from": "2026-01-01T00:00:00Z", "currency": "usd", "input": "1", "output": "2"}]
+CNY = [
+    {
+        "from": "2026-01-01T00:00:00Z",
+        "currency": "cny",
+        "input": "2",
+        "output": "8",
+        "off_peak_factor": "0.5",
+    }
+]
+BASES = {OPENAI: ("openai_compat", "http://sim/v1"), DEEPSEEK: ("deepseek", "http://sim")}
+
+
+def _entry(account: UUID, model: str, *, enabled: bool = True, **info: bool) -> CatalogEntry:
+    adapter = BASES[account][0]
+    return CatalogEntry(
+        account,
+        "user",
+        adapter,
+        model,
+        {"tools": True, "json": True, **info},
+        USD if account == OPENAI else CNY,
+        enabled,
+    )
+
+
+@dataclass(slots=True)
+class World:
+    router: ModelRouter
+    clock: FakeClock
+    usage: InMemoryUsageStore
+    routing: InMemoryRoutingStore
+    catalog: list[CatalogEntry]
+    opened: list[UUID]
+
+
+@pytest.fixture
+async def world() -> AsyncIterator[World]:
+    clock = FakeClock(MONDAY_NOON)
+    usage = InMemoryUsageStore(InMemoryEventLog(clock))
+    routing = InMemoryRoutingStore()
+    catalog = [
+        _entry(OPENAI, "sim-chat"),
+        _entry(OPENAI, "sim-rate-limited"),
+        _entry(OPENAI, "sim-unavailable"),
+        _entry(DEEPSEEK, "sim-chat", tools=False),
+    ]
+    opened: list[UUID] = []
+
+    async def sleep(seconds: float) -> None:
+        clock.advance(timedelta(seconds=seconds))
+
+    async with AsyncClient(transport=ASGITransport(app=provider_app)) as http:
+
+        async def list_catalog(ctx: TenantContext) -> list[CatalogEntry]:
+            return list(catalog)
+
+        @asynccontextmanager
+        async def open_account(ctx: TenantContext, account: UUID) -> AsyncIterator[Adapter]:
+            opened.append(account)
+            adapter, base = BASES[account]
+            yield adapter_for(adapter, base, "synthetic-test-credential", http)
+
+        router = ModelRouter(
+            clock=clock,
+            routing=routing,
+            usage=usage,
+            catalog=list_catalog,
+            open_account=open_account,
+            health=HealthBoard(clock, sleep=sleep),
+        )
+        yield World(router, clock, usage, routing, catalog, opened)
+
+
+def _route(profile: str = "chat", **changes: object) -> RouteRequest:
+    request = ModelRequest("", (ModelMessage("user", "What is on my list today?"),))
+    return replace(RouteRequest(profile, request), **changes)  # type: ignore[arg-type]
+
+
+async def _profile(world: World, name: str, *bindings: tuple[UUID, str], **rules: object) -> None:
+    raw = [
+        {"account_id": str(account), "model": model, "conditions": dict(rules)}
+        for account, model in bindings
+    ]
+    await world.routing.put(ALICE, name, raw, None, world.clock.now())  # type: ignore[arg-type]
+
+
+async def test_without_a_profile_every_enabled_model_is_a_binding(world: World) -> None:
+    world.catalog[:] = [
+        _entry(OPENAI, "sim-chat", enabled=False),
+        _entry(DEEPSEEK, "sim-chat"),
+    ]
+    routed = await world.router.complete(ALICE, _route())
+    assert (routed.account_id, routed.model) == (DEEPSEEK, "sim-chat")
+    assert routed.response.content.startswith("simulated-")
+    world.catalog.clear()
+    with pytest.raises(NoRouteAvailable) as none:
+        await world.router.complete(ALICE, _route())
+    assert none.value.attempts == ()
+
+
+async def test_failover_follows_the_profile_and_records_every_attempt(world: World) -> None:
+    await _profile(
+        world,
+        "chat",
+        (OPENAI, "sim-rate-limited"),
+        (OPENAI, "sim-unavailable"),
+        (OPENAI, "sim-chat"),
+    )
+    scope = f"user:{ALICE.user_id}/notes"
+    routed = await world.router.complete(ALICE, _route(attribution=Attribution(scope_id=scope)))
+    assert routed.model == "sim-chat"
+    assert [a.outcome for a in routed.attempts] == ["rate_limited", "error", "ok"]
+    window = (MONDAY_NOON - timedelta(hours=1), MONDAY_NOON + timedelta(hours=1))
+    (total,) = await world.usage.totals(ALICE, "project", *window)
+    assert (total.key, total.requests, total.errors) == (scope, 3, 2)
+    assert total.cost["usd"] > 0
+
+
+async def test_conditions_skip_bindings_with_a_reason(world: World) -> None:
+    await _profile(world, "tools", (DEEPSEEK, "sim-chat"), (OPENAI, "sim-chat"))
+    search = ToolSpec("search", "Search", {"type": "object"})
+    tooled = replace(_route("tools").request, tools=(search,))
+    routed = await world.router.complete(ALICE, _route("tools", request=tooled))
+    assert [(a.account_id, a.outcome) for a in routed.attempts] == [
+        (DEEPSEEK, "capability"),
+        (OPENAI, "ok"),
+    ]
+    assert routed.response.tool_calls[0].name == "search"
+
+    await _profile(world, "cheap", (DEEPSEEK, "sim-chat"), avoid_peak=True)
+    world.clock.advance(timedelta(hours=-10))  # Monday 02:00 UTC is DeepSeek peak time.
+    with pytest.raises(NoRouteAvailable) as peak:
+        await world.router.complete(ALICE, _route("cheap"))
+    assert [a.outcome for a in peak.value.attempts] == ["peak"]
+
+    await _profile(world, "scoped", (OPENAI, "sim-chat"), projects=["user:x/work"])
+    with pytest.raises(NoRouteAvailable) as scoped:
+        await world.router.complete(ALICE, _route("scoped"))
+    assert [a.outcome for a in scoped.value.attempts] == ["project"]
+
+    await world.usage.observe(
+        ALICE,
+        [
+            QuotaWindow(
+                OPENAI, "weekly", "provider", Decimal(100), Decimal(95), "percent", "near",
+                None, world.clock.now(),
+            )
+        ],
+    )  # fmt: skip
+    await _profile(world, "headroom", (OPENAI, "sim-chat"), min_quota_headroom="10")
+    with pytest.raises(NoRouteAvailable) as quota:
+        await world.router.complete(ALICE, _route("headroom"))
+    assert [a.outcome for a in quota.value.attempts] == ["quota"]
+
+
+async def test_repeated_failures_open_the_circuit(world: World) -> None:
+    await _profile(world, "chat", (OPENAI, "sim-unavailable"))
+    for _ in range(5):
+        with pytest.raises(NoRouteAvailable):
+            await world.router.complete(ALICE, _route())
+    world.opened.clear()
+    with pytest.raises(NoRouteAvailable) as blocked:
+        await world.router.complete(ALICE, _route())
+    assert [a.outcome for a in blocked.value.attempts] == ["circuit_open"]
+    assert world.opened == []  # No credential was decrypted for an open circuit.
+
+
+async def test_limits_pause_switch_or_warn(world: World) -> None:
+    now = world.clock.now()
+    await _profile(world, "chat", (OPENAI, "sim-chat"))
+    await _profile(world, "fallback", (DEEPSEEK, "sim-chat"))
+    pause = LimitDraft(UUID(int=1), "One a day", {}, "day", Decimal(1), "requests", "pause")
+    await world.usage.create_limit(ALICE, pause, now)
+    await world.router.complete(ALICE, _route())
+    with pytest.raises(LimitReached) as reached:
+        await world.router.complete(ALICE, _route())
+    assert (reached.value.limit_id, reached.value.action) == (pause.id, "pause")
+
+    await world.usage.delete_limit(ALICE, pause.id)
+    switch = replace(
+        pause,
+        id=UUID(int=2),
+        target={"account": str(OPENAI)},
+        action="switch",
+        switch_profile="fallback",
+    )
+    await world.usage.create_limit(ALICE, switch, now)
+    routed = await world.router.complete(ALICE, _route())
+    assert routed.account_id == DEEPSEEK
+
+    await world.usage.delete_limit(ALICE, switch.id)
+    warn = replace(pause, id=UUID(int=3), action="warn")
+    await world.usage.create_limit(ALICE, warn, now)
+    assert (await world.router.complete(ALICE, _route())).warnings == (warn.id,)
+
+
+async def test_sticky_keys_reuse_the_binding_that_worked(world: World) -> None:
+    await _profile(world, "chat", (OPENAI, "sim-unavailable"), (OPENAI, "sim-chat"))
+    first = await world.router.complete(ALICE, _route(sticky_key="thread-1"))
+    assert [a.outcome for a in first.attempts] == ["error", "ok"]
+    again = await world.router.complete(ALICE, _route(sticky_key="thread-1"))
+    assert [(a.model, a.outcome) for a in again.attempts] == [("sim-chat", "ok")]
+    other = await world.router.complete(ALICE, _route(sticky_key="thread-2"))
+    assert [a.outcome for a in other.attempts] == ["error", "ok"]
+
+
+async def test_streaming_yields_text_then_the_routed_response(world: World) -> None:
+    await _profile(world, "chat", (OPENAI, "sim-rate-limited"), (OPENAI, "sim-chat"))
+    pieces = [delta async for delta in world.router.stream(ALICE, _route())]
+    assert [p.kind for p in pieces][-1] == "done"
+    text = "".join(p.text for p in pieces if p.kind == "token")
+    routed = pieces[-1].routed
+    assert routed is not None and text.strip() == routed.response.content.strip()
+    assert [a.outcome for a in routed.attempts] == ["rate_limited", "ok"]
+
+
+async def test_layers_override_the_users_profile(world: World) -> None:
+    await _profile(world, "chat", (OPENAI, "sim-chat"))
+    from mantle.models.routing import Binding
+
+    bot_layer = {"chat": [Binding(DEEPSEEK, "sim-chat")]}
+    routed = await world.router.complete(ALICE, _route(layers=(bot_layer,)))
+    assert routed.account_id == DEEPSEEK
