@@ -216,6 +216,13 @@ async def test_steering_reaches_only_active_runs_once(world: World) -> None:
     await world.tasks.steer(ALICE, world.id(), run.id, "interrupt", None, now)
     with pytest.raises(RunNotFound):
         await world.tasks.steer(BOB, world.id(), run.id, "interrupt", None, now)
+    await world.tasks.checkpoint(ALICE, run.id, {"turn": 2}, {"stage": "reading"})
+    saved = await world.tasks.get_run(ALICE, run.id)
+    assert saved is not None and saved.checkpoint == {"turn": 2}
+    task = await world.tasks.get(ALICE, task_id)
+    assert task is not None and task.progress == {"stage": "reading"}
+    with pytest.raises(RunNotFound):
+        await world.tasks.checkpoint(BOB, run.id, {}, None)
     taken = await world.tasks.take_steering(ALICE, run.id, now)
     assert [(s.kind, s.message_id) for s in taken] == [("steer", message), ("interrupt", None)]
     assert await world.tasks.take_steering(ALICE, run.id, now) == []

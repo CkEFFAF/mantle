@@ -8,8 +8,26 @@ from fastapi import Request
 
 from mantle.core.protocol import Clock
 from mantle.core.tenancy import TenantContext
-from mantle.models.gateway import Adapter, CatalogEntry, ModelRouter
+from mantle.models.gateway import (
+    Adapter,
+    Attribution,
+    CatalogEntry,
+    LimitReached,
+    ModelRouter,
+    NoRouteAvailable,
+    RouteRequest,
+    profile_layer,
+)
 from mantle.models.health import HealthBoard
+from mantle.models.protocol import ModelMessage, ModelRequest, ToolCall, ToolSpec
+from mantle.runtime.model import (
+    CallRef,
+    ModelCall,
+    ModelPiece,
+    ModelReply,
+    ModelUnavailable,
+    UsageLimitHit,
+)
 from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.providers import PostgresInstanceProviderStore, PostgresProviderStore
@@ -69,3 +87,53 @@ async def model_router(request: Request) -> ModelRouter:
         found = build_router(request, database, clock)
         request.app.state.model_router = found
     return found
+
+
+class RouterCaller:
+    """Adapt the model router to the runtime's ``ModelCaller`` contract."""
+
+    def __init__(self, router: ModelRouter) -> None:
+        self._router = router
+
+    async def stream(self, ctx: TenantContext, call: ModelCall) -> AsyncIterator[ModelPiece]:
+        request = ModelRequest(
+            "",
+            tuple(
+                ModelMessage(
+                    m.role,
+                    m.content,
+                    tuple(ToolCall(c.id, c.name, c.arguments) for c in m.tool_calls),
+                    m.tool_call_id,
+                )
+                for m in call.messages
+            ),
+            tools=tuple(ToolSpec(t.name, t.description, t.parameters) for t in call.tools),
+            max_output_tokens=call.max_output_tokens,
+        )
+        route = RouteRequest(
+            call.profile,
+            request,
+            Attribution(call.bot_id, call.scope_id, call.task_id, call.run_id),
+            sticky_key=None if call.run_id is None else str(call.run_id),
+            layers=(profile_layer(call.bot_profiles),),
+        )
+        try:
+            async for delta in self._router.stream(ctx, route):
+                if delta.kind != "done":
+                    yield ModelPiece(delta.kind, delta.text)
+                    continue
+                assert delta.routed is not None
+                response = delta.routed.response
+                yield ModelPiece(
+                    "done",
+                    reply=ModelReply(
+                        response.content,
+                        tuple(CallRef(c.id, c.name, c.arguments) for c in response.tool_calls),
+                        delta.routed.model,
+                        response.reasoning,
+                    ),
+                )
+        except NoRouteAvailable:
+            raise ModelUnavailable from None
+        except LimitReached:
+            raise UsageLimitHit from None

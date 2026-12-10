@@ -155,6 +155,7 @@ TENANT_TASK_QUERIES = {
         "update",
         "transition",
         "start_next",
+        "checkpoint",
         "runs",
         "get_run",
         "steer",

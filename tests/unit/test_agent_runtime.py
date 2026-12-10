@@ -1,0 +1,281 @@
+"""Drive the tool loop with a scripted model and in-memory stores."""
+
+import asyncio
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from uuid import UUID
+
+from pydantic import JsonValue
+
+from mantle.core.fakes import FakeClock
+from mantle.core.tenancy import TenantContext
+from mantle.runtime.agent import AgentRuntime, Limits, RunEvent, RunHandle
+from mantle.runtime.core_tools import build_core_tools
+from mantle.runtime.fakes import ScriptedModel
+from mantle.runtime.model import CallRef, ModelReply
+from mantle.runtime.tasks import TaskService
+from mantle.runtime.tools import Tool, ToolContext, ToolRegistry, ToolResult, check_arguments
+from mantle.substrate.bots_fakes import InMemoryBotStore, sample_template
+from mantle.substrate.bots_protocol import BotDraft
+from mantle.substrate.events_fakes import InMemoryEventLog
+from mantle.substrate.memory_fakes import InMemoryMemoryStore
+from mantle.substrate.protocol import Owner
+from mantle.substrate.records_fakes import InMemoryRecordStore
+from mantle.substrate.refs_fakes import InMemoryRefStore
+from mantle.substrate.scopes_fakes import InMemoryScopeStore
+from mantle.substrate.scopes_protocol import Scope
+from mantle.substrate.tasks_fakes import InMemoryTaskStore
+from mantle.substrate.tasks_protocol import TaskDraft
+
+ALICE = TenantContext(UUID(int=3401))
+START = datetime(2026, 11, 2, 12, tzinfo=UTC)
+ALL_TOOLS = [
+    "memory.recall",
+    "memory.remember",
+    "records.query",
+    "records.get",
+    "records.put",
+    "refs.open",
+    "shell.exec",
+]
+
+
+def _scope(scope_id: str, kind: str, parent: str | None) -> Scope:
+    return Scope(
+        scope_id, Owner.user(ALICE.user_id), kind, parent, None, "active", {}, START, START
+    )
+
+
+@dataclass(slots=True)
+class World:
+    runtime: AgentRuntime
+    model: ScriptedModel
+    tasks: InMemoryTaskStore
+    service: TaskService
+    records: InMemoryRecordStore
+    memory: InMemoryMemoryStore
+    registry: ToolRegistry
+    handle: RunHandle
+
+
+def _reply(content: str = "", *calls: tuple[str, Mapping[str, JsonValue]]) -> ModelReply:
+    return ModelReply(
+        content,
+        tuple(CallRef(f"call-{i}", name, json.dumps(args)) for i, (name, args) in enumerate(calls)),
+        "sim-chat",
+    )
+
+
+async def _world(
+    replies: list[ModelReply | None],
+    *,
+    limits: Limits | None = None,
+    extra: tuple[Tool, ...] = (),
+) -> World:
+    clock = FakeClock(START)
+    counter = iter(range(3500, 9999))
+
+    def ids() -> UUID:
+        return UUID(int=next(counter))
+
+    events = InMemoryEventLog(clock)
+    root = f"user:{ALICE.user_id}"
+    bot_scope = f"{root}/agent:helper"
+    scopes = InMemoryScopeStore(
+        events, [_scope(root, "user", None), _scope(bot_scope, "agent", root)]
+    )
+    bots = InMemoryBotStore(events)
+    bot_id = ids()
+    template = sample_template()
+    await bots.create(ALICE, BotDraft(bot_id, "helper", "Helper", "#4f46e5", template), START)
+    created = await bots.get(ALICE, bot_id)
+    assert created is not None
+    # More tools than M2 allows, so the registry's class filter is exercised.
+    bot = replace(created, tools=ALL_TOOLS)
+
+    def lookup(ctx: TenantContext, wanted: UUID) -> tuple[int, str] | None:
+        return (3, "active") if wanted == bot_id and ctx == ALICE else None
+
+    tasks = InMemoryTaskStore(events, lookup)
+    service = TaskService(tasks, clock, ids)
+    task = await service.create(ALICE, TaskDraft(ids(), bot_id, "Summarise my notes", {}))
+    (run,) = await tasks.runs(ALICE, task.id)
+    memory = InMemoryMemoryStore(events, scopes)
+    records = InMemoryRecordStore(events, scopes)
+    refs = InMemoryRefStore(events, scopes)
+    registry = ToolRegistry(
+        [
+            *build_core_tools(
+                memory=memory, records=records, refs=refs, tasks=tasks, clock=clock, ids=ids
+            ),
+            *extra,
+        ]
+    )
+    model = ScriptedModel(replies)
+    runtime = AgentRuntime(
+        model=model,
+        tasks=tasks,
+        service=service,
+        registry=registry,
+        clock=clock,
+        limits=limits,
+    )
+    handle = RunHandle(ALICE, bot, task, run, template.instructions)
+    return World(runtime, model, tasks, service, records, memory, registry, handle)
+
+
+async def _run(world: World) -> list[RunEvent]:
+    return [event async for event in world.runtime.execute(world.handle)]
+
+
+async def _status(world: World) -> tuple[str, str]:
+    task = await world.tasks.get(ALICE, world.handle.task.id)
+    run = await world.tasks.get_run(ALICE, world.handle.run.id)
+    assert task is not None and run is not None
+    return task.status, run.status
+
+
+async def test_tool_loop_writes_a_record_then_answers() -> None:
+    world = await _world(
+        [
+            _reply("", ("records.put", {"type": "note", "body": {"text": "Milk and eggs"}})),
+            _reply("", ("records.query", {"type": "note"}), ("memory.recall", {"query": "milk"})),
+            _reply("Saved your list."),
+        ]
+    )
+    events = await _run(world)
+    kinds = [event.kind for event in events]
+    assert kinds.count("tool_call") == 3 and kinds[-1] == "done"
+    results = [event for event in events if event.kind == "tool_result"]
+    assert all(event.data["ok"] for event in results)
+    assert "Milk and eggs" in results[1].text and "[note]" in results[1].text
+    assert await _status(world) == ("done", "done")
+    (run,) = await world.tasks.runs(ALICE, world.handle.task.id)
+    assert run.summary == "Saved your list."
+    first_call = world.model.calls[0]
+    assert first_call.messages[0].role == "system" and "Helper" in first_call.messages[0].content
+    assert first_call.messages[-1].content == "Summarise my notes"
+    names = {tool.name for tool in first_call.tools}
+    assert "shell.exec" not in names and {"ask_user", "tasks.update"} <= names
+    third = world.model.calls[2].messages
+    assert [m.role for m in third[-3:]] == ["assistant", "tool", "tool"]
+
+
+async def test_bad_arguments_and_unknown_tools_go_back_to_the_model() -> None:
+    world = await _world(
+        [
+            _reply("", ("records.put", {"body": "not an object"}), ("nope", {})),
+            _reply("", ("records.get", {"id": str(UUID(int=1))})),
+            _reply("Done."),
+        ]
+    )
+    events = await _run(world)
+    results = [event for event in events if event.kind == "tool_result"]
+    assert [event.data["ok"] for event in results] == [False, False, False]
+    assert "body must be object" in results[0].text
+    assert "no tool named nope" in results[1].text
+    assert results[2].text == "No such record"
+    assert await _status(world) == ("done", "done")
+
+
+async def test_the_same_tool_failing_three_times_fails_the_run() -> None:
+    bad = ("records.get", {"id": str(UUID(int=7))})
+    world = await _world([_reply("", bad, bad, bad)])
+    events = await _run(world)
+    assert events[-1].kind == "error" and events[-1].data["code"] == "tool_failures"
+    assert await _status(world) == ("failed", "failed")
+
+
+async def test_slow_and_crashing_tools_return_safe_errors() -> None:
+    async def slow(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        await asyncio.sleep(1)
+        return ToolResult("late")
+
+    async def crash(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        raise RuntimeError("secret detail")
+
+    extra = (
+        Tool("tasks.slow", "Slow", {"type": "object"}, "task.write", slow, timeout_s=0.01),
+        Tool("tasks.crash", "Crash", {"type": "object"}, "task.write", crash),
+        Tool("device.run", "Not allowed yet", {"type": "object"}, "device.exec", crash),
+    )
+    world = await _world(
+        [_reply("", ("tasks.slow", {}), ("tasks.crash", {}), ("device.run", {})), _reply("ok")],
+        extra=extra,
+    )
+    bot = replace(
+        world.handle.bot, tools=[*world.handle.bot.tools, "tasks.slow", "tasks.crash", "device.run"]
+    )
+    world.handle = replace(world.handle, bot=bot)
+    events = await _run(world)
+    results = [event.text for event in events if event.kind == "tool_result"]
+    assert results[0] == "tasks.slow timed out."
+    assert results[1] == "tasks.crash failed (RuntimeError)."
+    assert "secret" not in " ".join(results)
+    assert results[2] == "There is no tool named device.run."  # Not offered before M5.
+
+
+async def test_ask_user_waits_and_interrupts_stop_at_a_safe_point() -> None:
+    world = await _world(
+        [_reply("", ("ask_user", {"question": "Which list?", "options": ["Home", "Work"]}))]
+    )
+    events = await _run(world)
+    assert events[-1].kind == "question" and "Which list?" in events[-1].text
+    task = await world.tasks.get(ALICE, world.handle.task.id)
+    assert task is not None and (task.status, task.waiting_on) == ("waiting", "user")
+    assert "- Home" in (task.waiting_reason or "")
+
+    interrupted = await _world([_reply("never")])
+    await interrupted.service.interrupt(ALICE, interrupted.handle.run.id)
+    events = await _run(interrupted)
+    assert [event.kind for event in events] == ["question"]
+    assert interrupted.model.calls == []
+    assert await _status(interrupted) == ("waiting", "waiting")
+
+
+async def test_cancel_and_limits_and_model_failure() -> None:
+    cancelled = await _world([_reply("", ("tasks.update", {"progress": {"percent": 50}}))])
+    stream = cancelled.runtime.execute(cancelled.handle)
+    async for event in stream:
+        if event.kind == "tool_result":
+            cancelled.runtime.cancel(cancelled.handle.run.id)
+    assert await _status(cancelled) == ("cancelled", "cancelled")
+    task = await cancelled.tasks.get(ALICE, cancelled.handle.task.id)
+    assert task is not None and task.progress == {"percent": 50}
+
+    loop = ("memory.recall", {"query": "x"})
+    limited = await _world([_reply("", loop), _reply("", loop)], limits=Limits(max_turns=2))
+    events = await _run(limited)
+    assert events[-1].data["code"] == "turn_limit"
+    assert await _status(limited) == ("failed", "failed")
+
+    broken = await _world([None])
+    events = await _run(broken)
+    assert events[-1].data["code"] == "model_unavailable"
+    assert await _status(broken) == ("failed", "failed")
+
+
+def test_argument_checks_cover_the_supported_schema() -> None:
+    schema: dict[str, JsonValue] = {
+        "type": "object",
+        "properties": {
+            "n": {"type": "integer", "minimum": 1, "maximum": 3},
+            "tags": {"type": "array", "items": {"type": "string", "maxLength": 3}, "maxItems": 2},
+            "mode": {"type": "string", "enum": ["a", "b"]},
+        },
+        "required": ["n"],
+        "additionalProperties": False,
+    }
+    assert check_arguments(schema, {"n": 2, "tags": ["ab"], "mode": "a"}) is None
+    assert check_arguments(schema, {}) == "arguments.n is required"
+    assert check_arguments(schema, {"n": True}) == "arguments.n must be integer"
+    assert check_arguments(schema, {"n": 9}) == "arguments.n is above 3"
+    assert check_arguments(schema, {"n": 1, "x": 1}) == "arguments has unknown field x"
+    assert check_arguments(schema, {"n": 1, "tags": ["abcd"]}) == "arguments.tags[0] is too long"
+    assert check_arguments(schema, {"n": 1, "tags": ["a", "b", "c"]}) == (
+        "arguments.tags has too many items"
+    )
+    assert "must be one of" in (check_arguments(schema, {"n": 1, "mode": "c"}) or "")
+    assert check_arguments({"type": "number"}, float("nan")) == "arguments must be number"

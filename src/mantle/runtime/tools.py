@@ -1,0 +1,162 @@
+"""Tools a native bot can call, their argument checks and the registry (m03 §3)."""
+
+import math
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Literal
+
+from pydantic import JsonValue
+
+from mantle.core.tenancy import TenantContext
+from mantle.substrate.bots_protocol import Bot
+from mantle.substrate.tasks_protocol import Run, Task
+
+from .model import ToolDef
+
+type ActionClass = Literal[
+    "read", "record.write", "memory.write", "task.write", "ask", "files.write", "device.exec"
+]
+# Until the permission engine (M5) decides each call, native bots only get these classes.
+ALLOWED_CLASSES: frozenset[str] = frozenset(
+    {"read", "record.write", "memory.write", "task.write", "ask"}
+)
+ALWAYS_AVAILABLE = frozenset({"ask_user", "tasks.update"})
+
+
+class ToolError(Exception):
+    """A failure whose message is safe to show the model."""
+
+
+@dataclass(frozen=True, slots=True)
+class ToolResult:
+    content: str
+    ok: bool = True
+    trust: Literal["internal", "untrusted"] = "internal"
+    question: str | None = None
+    """Set by ``ask_user``: the run waits for the user's answer."""
+
+
+@dataclass(frozen=True, slots=True)
+class ToolContext:
+    tenant: TenantContext
+    bot: Bot
+    task: Task
+    run: Run
+
+    def readable(self, scope_id: str) -> bool:
+        """The bot's knowledge boundary: its own scope, its projects and the user root."""
+        if scope_id == f"user:{self.tenant.user_id}":
+            return True
+        roots = (self.bot.scope_id, *self.bot.projects)
+        return any(scope_id == root or scope_id.startswith(root + "/") for root in roots)
+
+    def writable(self, scope_id: str) -> bool:
+        return scope_id != f"user:{self.tenant.user_id}" and self.readable(scope_id)
+
+
+type Handler = Callable[[ToolContext, Mapping[str, JsonValue]], Awaitable[ToolResult]]
+
+
+@dataclass(frozen=True, slots=True)
+class Tool:
+    name: str
+    description: str
+    parameters: dict[str, JsonValue]
+    action_class: ActionClass
+    handler: Handler = field(repr=False)
+    timeout_s: float = 60.0
+
+    def definition(self) -> ToolDef:
+        return ToolDef(self.name, self.description, self.parameters)
+
+
+def _type_ok(kind: object, value: object) -> bool:
+    if kind == "object":
+        return isinstance(value, dict)
+    if kind == "array":
+        return isinstance(value, list)
+    if kind == "string":
+        return isinstance(value, str)
+    if kind == "boolean":
+        return isinstance(value, bool)
+    if kind == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if kind == "number":
+        return (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(float(value))
+        )
+    if kind == "null":
+        return value is None
+    return True
+
+
+def check_arguments(schema: Mapping[str, JsonValue], value: object, path: str = "") -> str | None:
+    """A small JSON Schema subset: type, required, properties, additionalProperties,
+    enum, minLength, maxLength, minimum, maximum, maxItems and items."""
+    where = path or "arguments"
+    kind = schema.get("type")
+    if kind is not None and not _type_ok(kind, value):
+        return f"{where} must be {kind}"
+    enum = schema.get("enum")
+    if isinstance(enum, list) and value not in enum:
+        return f"{where} must be one of {enum}"
+    if isinstance(value, str):
+        low, high = schema.get("minLength"), schema.get("maxLength")
+        if isinstance(low, int) and len(value) < low:
+            return f"{where} is too short"
+        if isinstance(high, int) and len(value) > high:
+            return f"{where} is too long"
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        low, high = schema.get("minimum"), schema.get("maximum")
+        if isinstance(low, (int, float)) and value < low:
+            return f"{where} is below {low}"
+        if isinstance(high, (int, float)) and value > high:
+            return f"{where} is above {high}"
+    if isinstance(value, list):
+        most = schema.get("maxItems")
+        if isinstance(most, int) and len(value) > most:
+            return f"{where} has too many items"
+        items = schema.get("items")
+        if isinstance(items, dict):
+            for index, item in enumerate(value):
+                if problem := check_arguments(items, item, f"{where}[{index}]"):
+                    return problem
+    if isinstance(value, dict):
+        properties = schema.get("properties")
+        properties = properties if isinstance(properties, dict) else {}
+        required = schema.get("required")
+        for name in required if isinstance(required, list) else []:
+            if name not in value:
+                return f"{where}.{name} is required"
+        if schema.get("additionalProperties") is False:
+            extra = sorted(set(value) - set(properties))
+            if extra:
+                return f"{where} has unknown field {extra[0]}"
+        for name, item in value.items():
+            sub = properties.get(name)
+            if isinstance(sub, dict) and (problem := check_arguments(sub, item, f"{where}.{name}")):
+                return problem
+    return None
+
+
+class ToolRegistry:
+    def __init__(self, tools: list[Tool] | None = None) -> None:
+        self._tools: dict[str, Tool] = {}
+        for tool in tools or []:
+            self.register(tool)
+
+    def register(self, tool: Tool) -> None:
+        if tool.name in self._tools:
+            raise ValueError("A tool with this name is already registered")
+        self._tools[tool.name] = tool
+
+    def for_bot(self, bot: Bot) -> list[Tool]:
+        """The bot's tools that its permission class allows, in a stable order."""
+        wanted = set(bot.tools) | ALWAYS_AVAILABLE
+        return [
+            tool
+            for name, tool in sorted(self._tools.items())
+            if name in wanted and tool.action_class in ALLOWED_CLASSES
+        ]
