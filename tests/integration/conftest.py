@@ -148,11 +148,28 @@ def migrated_database(database_urls: DatabaseUrls) -> Iterator[DatabaseUrls]:
                     "'active', CURRENT_TIMESTAMP)",
                     (ALICE,),
                 )
+            command.upgrade(config, "0018")
+            old_project = f"{ALICE_ROOT}/project:before-records"
+            with psycopg.connect(psycopg_url(database_urls.admin)) as connection:
+                connection.execute(
+                    "INSERT INTO public.scopes (id, owner_kind, owner_id, kind, parent_id, title) "
+                    "VALUES (%s, 'user', %s, 'project', %s, 'Preexisting project')",
+                    (old_project, ALICE, ALICE_ROOT),
+                )
             command.upgrade(config, "head")
             with psycopg.connect(psycopg_url(database_urls.admin)) as connection:
                 assert connection.execute(
                     "SELECT version_num FROM public.alembic_version"
                 ).fetchone() == (SCHEMA_HEAD,)
+                backfill = connection.execute(
+                    "SELECT r.id, v.body FROM public.records AS r "
+                    "JOIN public.record_versions AS v ON v.record_id = r.id AND v.owner_id = r.owner_id "
+                    "WHERE r.scope_id = %s AND r.type = 'project' AND v.version = 1",
+                    (old_project,),
+                ).fetchone()
+                assert backfill is not None and backfill[0].version == 7
+                assert backfill[1] == {"title": "Preexisting project", "status": "active"}
+                connection.execute("DELETE FROM public.scopes WHERE id = %s", (old_project,))
                 rows = connection.execute("SELECT id, owner_kind, owner_id FROM public.scopes")
                 assert set(rows.fetchall()) == {
                     (scope.id, scope.owner.kind, scope.owner.id) for scope in SEED_SCOPES
