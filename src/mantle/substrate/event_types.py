@@ -138,6 +138,11 @@ class _RefPayload(_UserPayload):
     kind: Literal["record", "memory", "scope", "url"]
 
 
+class _ProviderPayload(_UserPayload):
+    account_id: UUID
+    adapter: Literal["openai_compat", "openai", "deepseek", "opencode_go", "anthropic"]
+
+
 _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
     {
         "user.registered": _UserPayload,
@@ -197,6 +202,9 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "ref.created": _RefPayload,
         "ref.pinned": _RefPayload,
         "ref.unpinned": _RefPayload,
+        "provider.created": _ProviderPayload,
+        "provider.updated": _ProviderPayload,
+        "provider.deleted": _ProviderPayload,
     }
 )
 EVENT_SCHEMAS: Mapping[str, dict[str, JsonValue]] = MappingProxyType(
