@@ -14,9 +14,11 @@ from mantle.substrate.device_access_protocol import (
     OP_CLASSES,
     AccessNotFound,
     ApprovalDraft,
+    ApprovalUse,
     DeviceAccessStore,
     InvalidPath,
     normal_path,
+    operation_fingerprint,
 )
 
 from .tools import Tool, ToolContext, ToolError, ToolResult
@@ -100,7 +102,21 @@ def build_device_tools(
             raise ToolError(str(error)) from None
         args = {**args, path_arg: path}
         op_class = OP_CLASSES[op]
-        if not await access.use(call.tenant, device.id, op_class, path, call.bot.id):
+        if not device.online:
+            raise ToolError(f"{device.name} is offline")
+        fingerprint = operation_fingerprint(args)
+        root = await access.use(
+            call.tenant,
+            device.id,
+            op_class,
+            path,
+            call.bot.id,
+            ApprovalUse(call.task.id, op, fingerprint),
+        )
+        if root is None:
+            description = describe(op, args)
+            if len(description) > 1000:
+                raise ToolError("Shorten the operation description before asking for approval")
             try:
                 approval = await access.request(
                     call.tenant,
@@ -112,24 +128,32 @@ def build_device_tools(
                         path,
                         call.task.id,
                         call.run.id,
-                        {"args": args, "device_name": device.name},
+                        {
+                            "fingerprint": fingerprint,
+                            "description": description,
+                            "device_name": device.name,
+                            "lease_epoch": call.run.lease_epoch,
+                        },
                     ),
                     clock.now(),
                 )
             except AccessNotFound:
                 raise ToolError("No such device") from None
-            question = f"May {call.bot.name} {describe(op, args)} on {device.name}?"
+            question = f"May {call.bot.name} {description} on {device.name}?"
             return ToolResult(
                 "Waiting for the owner's approval. When it is given, call the tool again.",
                 question=question,
                 wait_on="approval",
                 approval_id=approval.id,
             )
-        if not device.online:
-            raise ToolError(f"{device.name} is offline")
         try:
             return await bridge.invoke(
-                call.tenant, device.id, op, args, run_id=call.run.id, timeout_s=timeout_s
+                call.tenant,
+                device.id,
+                op,
+                {**args, "allowed_root": root},
+                run_id=call.run.id,
+                timeout_s=timeout_s,
             )
         except DeviceOffline:
             raise ToolError(f"{device.name} is offline") from None

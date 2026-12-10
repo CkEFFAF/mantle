@@ -62,6 +62,7 @@ def upgrade() -> None:
           created_at timestamptz NOT NULL,
           decided_at timestamptz,
           CHECK ((status = 'pending') = (decided_at IS NULL)),
+          UNIQUE (id, owner_kind, owner_id),
           FOREIGN KEY (device_id, owner_kind, owner_id)
             REFERENCES public.devices (id, owner_kind, owner_id) ON DELETE CASCADE,
           FOREIGN KEY (bot_id, owner_kind, owner_id)
@@ -74,10 +75,17 @@ def upgrade() -> None:
     )
     enable_tenant_rls("approvals")
     protect_owner("approvals")
+    op.execute(
+        """
+        ALTER TABLE public.device_folder_grants ADD COLUMN approval_id uuid,
+          ADD FOREIGN KEY (approval_id, owner_kind, owner_id)
+            REFERENCES public.approvals (id, owner_kind, owner_id) ON DELETE CASCADE
+        """
+    )
     op.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON public.device_folder_grants TO mantle_app")
     op.execute("GRANT SELECT, INSERT, UPDATE ON public.approvals TO mantle_app")
 
 
 def downgrade() -> None:
-    op.execute("DROP TABLE public.approvals")
     op.execute("DROP TABLE public.device_folder_grants")
+    op.execute("DROP TABLE public.approvals")

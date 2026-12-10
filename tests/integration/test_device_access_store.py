@@ -20,6 +20,7 @@ from mantle.substrate.device_access_fakes import InMemoryDeviceAccessStore
 from mantle.substrate.device_access_protocol import (
     AccessNotFound,
     ApprovalDraft,
+    ApprovalUse,
     DeviceAccessStore,
     FolderGrant,
 )
@@ -125,9 +126,13 @@ async def test_grants_cover_folders_and_counted_grants_run_out(store: DeviceAcce
 
 
 async def test_approvals_are_decided_once_and_grant_the_folder(store: DeviceAccessStore) -> None:
-    draft = ApprovalDraft(UUID(int=10), LAPTOP, BOT, "shell.exec", "/work", detail={"a": 1})
+    use = ApprovalUse(UUID(int=40), "shell.exec", "approved arguments")
+    detail = {"fingerprint": use.fingerprint}
+    draft = ApprovalDraft(
+        UUID(int=10), LAPTOP, BOT, "shell.exec", "/work", task_id=use.task_id, detail=detail
+    )
     asked = await store.request(ALICE, draft, NOW)
-    assert (asked.status, asked.op_class, asked.detail) == ("pending", "shell", {"a": 1})
+    assert (asked.status, asked.op_class, asked.detail) == ("pending", "shell", detail)
     await store.attach_message(ALICE, asked.id, UUID(int=99))
     assert [a.id for a in await store.approvals(ALICE)] == [asked.id]
     assert await store.approvals(BOB) == []
@@ -147,7 +152,13 @@ async def test_approvals_are_decided_once_and_grant_the_folder(store: DeviceAcce
         await store.decide(ALICE, asked.id, True, True, UUID(int=12), NOW)
     (once,) = await store.grants(ALICE, LAPTOP)
     assert (once.root, once.uses_left, once.bot_id) == ("/work", 1, BOT)
-    assert await store.use(ALICE, LAPTOP, "shell", "/work", BOT)
+    assert not await store.use(ALICE, LAPTOP, "shell", "/work", BOT)
+    assert not await store.use(ALICE, LAPTOP, "shell", "/work/child", BOT, use)
+    another_task = replace(use, task_id=UUID(int=41))
+    assert not await store.use(ALICE, LAPTOP, "shell", "/work", BOT, another_task)
+    changed_command = replace(use, fingerprint="changed arguments")
+    assert not await store.use(ALICE, LAPTOP, "shell", "/work", BOT, changed_command)
+    assert await store.use(ALICE, LAPTOP, "shell", "/work", BOT, use) == "/work"
     assert await store.grants(ALICE, LAPTOP) == []
 
     again = await store.request(
