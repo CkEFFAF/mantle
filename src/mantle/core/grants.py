@@ -38,6 +38,7 @@ class GrantOperation(StrEnum):
     GROUPS_READ = "groups.read"
     BOTS_READ = "bots.read"
     BOTS_WRITE = "bots.write"
+    CONVERSATIONS_READ = "conversations.read"
 
 
 def grant_scope(pattern: str) -> str:
@@ -68,9 +69,13 @@ def parse_operation(value: str) -> tuple[GrantOperation, tuple[str, ...]]:
     raise ValueError("Invalid operation qualifier")
 
 
+def scope_matches(pattern: str, scope: str) -> bool:
+    base = pattern.removesuffix("/**")
+    return scope == base or (pattern.endswith("/**") and scope.startswith(base + "/"))
+
+
 def covers(grant: Grant, scope: str, operation: GrantOperation, qualifier: str | None) -> bool:
-    base = grant.scope_pattern.removesuffix("/**")
-    if scope != base and not (grant.scope_pattern.endswith("/**") and scope.startswith(base + "/")):
+    if not scope_matches(grant.scope_pattern, scope):
         return False
     for value in grant.ops:
         try:

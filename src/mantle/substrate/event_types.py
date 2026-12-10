@@ -160,6 +160,16 @@ class _RunPayload(_UserPayload):
     status: Literal["running", "waiting", "paused", "done", "failed", "cancelled", "lost"]
 
 
+class _ConversationPayload(_UserPayload):
+    conversation_id: UUID
+
+
+class _MessagePayload(_UserPayload):
+    conversation_id: UUID
+    message_id: UUID
+    status: Literal["streaming", "complete", "failed", "redacted"]
+
+
 class _LimitPayload(_UserPayload):
     limit_id: UUID
 
@@ -237,6 +247,11 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "task.updated": _TaskPayload,
         "run.started": _RunPayload,
         "run.ended": _RunPayload,
+        "conversation.created": _ConversationPayload,
+        "conversation.updated": _ConversationPayload,
+        "message.created": _MessagePayload,
+        "message.updated": _MessagePayload,
+        "message.completed": _MessagePayload,
     }
 )
 EVENT_SCHEMAS: Mapping[str, dict[str, JsonValue]] = MappingProxyType(

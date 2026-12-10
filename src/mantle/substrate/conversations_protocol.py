@@ -1,0 +1,363 @@
+"""Conversations, messages with content blocks, and threads (m20 §2, detailed design §5.6)."""
+
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Annotated, Literal, Protocol
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError
+
+from mantle.core import context
+from mantle.core.protocol import JsonObject
+from mantle.core.tenancy import TenantContext
+
+from .events_protocol import ActorVia, EventActor, EventDraft
+from .protocol import Owner, UnitOfWork
+
+type ConversationKind = Literal["direct", "project", "group"]
+type AuthorKind = Literal["user", "bot", "system"]
+type MessageRole = Literal["user", "assistant", "tool", "system"]
+type MessageStatus = Literal["streaming", "complete", "failed", "redacted"]
+type Trust = Literal["trusted", "internal", "untrusted"]
+MAX_BLOCKS = 50
+MAX_TEXT = 100_000
+MAX_CONTENT_BYTES = 262_144
+
+
+class ConversationNotFound(LookupError):
+    pass
+
+
+class ConversationArchived(ConversationNotFound):
+    pass
+
+
+class MessageNotFound(LookupError):
+    pass
+
+
+class ConversationConflict(ValueError):
+    def __init__(self, current: int | None = None) -> None:
+        super().__init__("Conversation version conflict")
+        self.current = current
+
+
+class InvalidMessage(ValueError):
+    pass
+
+
+class _Block(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class TextBlock(_Block):
+    type: Literal["text"]
+    text: Annotated[str, Field(min_length=1, max_length=MAX_TEXT)]
+
+
+class RefBlock(_Block):
+    type: Literal["ref"]
+    ref_id: UUID
+    display: Annotated[str, Field(max_length=200)] = ""
+
+
+class AttachmentBlock(_Block):
+    type: Literal["attachment"]
+    library_item_id: UUID
+
+
+class ToolCallBlock(_Block):
+    type: Literal["tool_call"]
+    id: Annotated[str, Field(min_length=1, max_length=128)]
+    tool: Annotated[str, Field(min_length=1, max_length=128)]
+    args: Annotated[str, Field(max_length=32_000)]
+
+
+class ToolResultBlock(_Block):
+    type: Literal["tool_result"]
+    call_id: Annotated[str, Field(min_length=1, max_length=128)]
+    ok: bool
+    summary: Annotated[str, Field(max_length=32_000)]
+    truncated: bool = False
+
+
+class ChoiceOption(_Block):
+    id: Annotated[str, Field(pattern=r"^[a-z0-9_-]{1,32}$")]
+    label: Annotated[str, Field(min_length=1, max_length=200)]
+
+
+class ChoiceBlock(_Block):
+    type: Literal["choice"]
+    question_id: Annotated[str, Field(min_length=1, max_length=64)]
+    prompt: Annotated[str, Field(min_length=1, max_length=2000)]
+    options: Annotated[list[ChoiceOption], Field(min_length=1, max_length=8)]
+    answered: Annotated[str | None, Field(max_length=32)] = None
+
+
+class NoticeBlock(_Block):
+    type: Literal["notice"]
+    level: Literal["info", "warning", "error"]
+    text: Annotated[str, Field(min_length=1, max_length=2000)]
+
+
+class CodeBlock(_Block):
+    type: Literal["code"]
+    language: Annotated[str, Field(max_length=32)] = ""
+    text: Annotated[str, Field(max_length=MAX_TEXT)]
+
+
+type Block = Annotated[
+    TextBlock
+    | RefBlock
+    | AttachmentBlock
+    | ToolCallBlock
+    | ToolResultBlock
+    | ChoiceBlock
+    | NoticeBlock
+    | CodeBlock,
+    Field(discriminator="type"),
+]
+_BLOCKS: TypeAdapter[list[Block]] = TypeAdapter(list[Block])
+USER_BLOCKS = frozenset({"text", "ref", "attachment", "code"})
+
+
+def validate_content(
+    raw: Sequence[object], *, allowed: frozenset[str] | None = None
+) -> tuple[list[JsonObject], str]:
+    """Check content blocks; return them normalised and the plain text used for search."""
+    if not 1 <= len(raw) <= MAX_BLOCKS:
+        raise InvalidMessage("A message has between 1 and 50 blocks")
+    try:
+        blocks = _BLOCKS.validate_python(raw)
+    except ValidationError:
+        raise InvalidMessage("Unknown or invalid content block") from None
+    if allowed is not None and any(block.type not in allowed for block in blocks):
+        raise InvalidMessage("This kind of block cannot be sent here")
+    texts = []
+    for block in blocks:
+        if isinstance(block, (TextBlock, CodeBlock, NoticeBlock)):
+            texts.append(block.text)
+        elif isinstance(block, ChoiceBlock):
+            texts.append(block.prompt)
+        elif isinstance(block, RefBlock) and block.display:
+            texts.append(block.display)
+    content: list[JsonObject] = [
+        block.model_dump(mode="json", exclude_none=True) for block in blocks
+    ]
+    text = "\n".join(texts)
+    try:
+        encoded = json.dumps(content, ensure_ascii=False)
+        size = len(encoded.encode("utf-8"))
+    except UnicodeError:
+        raise InvalidMessage("Message content must be valid UTF-8") from None
+    if r"\u0000" in encoded.replace("\\\\", ""):
+        raise InvalidMessage("Message content cannot contain a null character")
+    if len(text) > MAX_TEXT or size > MAX_CONTENT_BYTES:
+        raise InvalidMessage("Message content is too large")
+    return content, text
+
+
+def text_blocks(text: str) -> list[JsonObject]:
+    return [{"type": "text", "text": text}] if text else []
+
+
+@dataclass(frozen=True, slots=True)
+class Conversation:
+    id: UUID
+    kind: ConversationKind
+    scope_id: str
+    title: str | None
+    bot_ids: list[UUID]
+    pinned: list[JsonValue]
+    archived_at: datetime | None
+    last_message_at: datetime | None
+    version: int
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationDraft:
+    id: UUID
+    kind: ConversationKind
+    scope_id: str
+    title: str | None = None
+    bot_ids: tuple[UUID, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationChanges:
+    title: str | None = None
+    bot_ids: tuple[UUID, ...] | None = None
+    archived: bool | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Message:
+    id: UUID
+    conversation_id: UUID
+    thread_id: UUID | None
+    author_kind: AuthorKind
+    author_id: UUID | None
+    role: MessageRole
+    content: list[JsonObject]
+    text: str
+    task_id: UUID | None
+    run_id: UUID | None
+    reply_to: UUID | None
+    status: MessageStatus
+    trust: Trust
+    edited_at: datetime | None
+    created_at: datetime
+    provenance: JsonObject = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class MessageDraft:
+    id: UUID
+    conversation_id: UUID
+    author_kind: AuthorKind
+    author_id: UUID | None
+    role: MessageRole
+    content: list[JsonObject]
+    text: str
+    status: MessageStatus = "complete"
+    thread_id: UUID | None = None
+    task_id: UUID | None = None
+    run_id: UUID | None = None
+    reply_to: UUID | None = None
+    trust: Trust = "internal"
+    provenance: JsonObject = field(default_factory=dict)
+    via: ActorVia | None = None
+
+    def actor(self) -> EventActor:
+        via = self.via or ("session" if self.author_kind == "user" else "internal")
+        return EventActor(self.author_kind, self.author_id, via)
+
+
+def message_event(
+    ctx: TenantContext,
+    scope_id: str,
+    message: Message,
+    event_type: str,
+    *,
+    actor: EventActor | None = None,
+) -> EventDraft:
+    request_id = context.request_id.get()
+    if actor is None:
+        if event_type == "message.completed":
+            actor = EventActor(message.author_kind, message.author_id, "internal")
+        else:
+            actor = EventActor("user", ctx.user_id, "session")
+    return EventDraft(
+        Owner.user(ctx.user_id),
+        actor,
+        event_type,
+        {
+            "user_id": str(ctx.user_id),
+            "conversation_id": str(message.conversation_id),
+            "message_id": str(message.id),
+            "status": message.status,
+        },
+        scope_id=scope_id,
+        request_id=UUID(request_id) if request_id else None,
+        trust=message.trust,
+    )
+
+
+def conversation_event(
+    ctx: TenantContext, conversation: Conversation, event_type: str
+) -> EventDraft:
+    request_id = context.request_id.get()
+    return EventDraft(
+        Owner.user(ctx.user_id),
+        EventActor("user", ctx.user_id, "session"),
+        event_type,
+        {"user_id": str(ctx.user_id), "conversation_id": str(conversation.id)},
+        scope_id=conversation.scope_id,
+        request_id=UUID(request_id) if request_id else None,
+    )
+
+
+class ConversationStore(Protocol):
+    async def create(
+        self, ctx: TenantContext, draft: ConversationDraft, now: datetime
+    ) -> Conversation:
+        """Unknown scope or bots of someone else raise ``ConversationNotFound``."""
+        ...
+
+    async def list_conversations(
+        self,
+        ctx: TenantContext,
+        *,
+        archived: bool = False,
+        limit: int = 50,
+        scope_patterns: tuple[str, ...] | None = None,
+        blocked_patterns: tuple[str, ...] = (),
+    ) -> list[Conversation]:
+        """Most recently active first."""
+        ...
+
+    async def get(self, ctx: TenantContext, conversation_id: UUID) -> Conversation | None: ...
+
+    async def update(
+        self,
+        ctx: TenantContext,
+        conversation_id: UUID,
+        changes: ConversationChanges,
+        expected_version: int,
+        now: datetime,
+    ) -> Conversation: ...
+
+    async def post(
+        self,
+        ctx: TenantContext,
+        draft: MessageDraft,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> Message:
+        """Add a message; an unknown or archived conversation raises ``ConversationNotFound``."""
+        ...
+
+    async def messages(
+        self,
+        ctx: TenantContext,
+        conversation_id: UUID,
+        *,
+        before: UUID | None = None,
+        limit: int = 50,
+    ) -> list[Message]:
+        """Up to ``limit`` messages older than ``before``, oldest first."""
+        ...
+
+    async def get_message(self, ctx: TenantContext, message_id: UUID) -> Message | None: ...
+
+    async def edit(
+        self,
+        ctx: TenantContext,
+        message_id: UUID,
+        content: list[JsonObject],
+        text: str,
+        now: datetime,
+    ) -> Message:
+        """Change the caller's own complete user message."""
+        ...
+
+    async def finish(
+        self,
+        ctx: TenantContext,
+        message_id: UUID,
+        content: list[JsonObject],
+        text: str,
+        status: Literal["complete", "failed"],
+        now: datetime,
+    ) -> Message:
+        """Write the final content of a streaming bot message."""
+        ...
+
+    async def redact(self, ctx: TenantContext, message_id: UUID, now: datetime) -> Message: ...
+
+    async def search(self, ctx: TenantContext, text: str, *, limit: int = 20) -> list[Message]: ...

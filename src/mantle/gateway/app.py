@@ -33,6 +33,7 @@ from .routes import (
     account,
     admin,
     bots,
+    conversations,
     devices,
     groups,
     login,
@@ -242,6 +243,7 @@ def create_app(
             routing.install(app, clock=clock)
             bots.install(app, clock=clock, ids=next_id)
             tasks.install(app, clock=clock, ids=next_id)
+            conversations.install(app, clock=clock, ids=next_id)
             install_realtime(app, config)
         install_web(app, config.web_dir)
     return app

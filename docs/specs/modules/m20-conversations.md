@@ -6,7 +6,7 @@
 
 会话承载用户与机器人的交流。会话不是记忆：消息是事件与记录，蒸馏（m14）决定什么成为记忆。
 
-## 2. 数据模型（迁移 0020、0021）
+## 2. 数据模型（迁移 0029）
 
 | 表 | 关键列 |
 | --- | --- |
@@ -18,13 +18,13 @@
 
 引用与置顶表在迁移 0015（m25 §25.1）。
 
-全文：`messages` 上的生成列 `search_vector`；0021 引入中文分词（首选 `zhparser`，不可用时用 `pg_trgm` + 二元组回退，由迁移检测扩展可用性决定），见系统设计 §9 差异项。
+`messages.search` 是生成列，通过迁移 `0023` 提供的函数支持中日韩短语检索。消息的回复、线程和任务引用必须属于同一会话。旧版任务原有的会话编号在迁移中保留，新增的任务关联由外键校验。
 
 ## 3. 接口
 
 HTTP：`/v1/conversations`（列表、创建、修改、归档）、`GET /v1/conversations/{id}/messages?before=&limit=`、`POST /v1/conversations/{id}/messages`（幂等键必需）、`PATCH /v1/messages/{id}`（编辑自己的用户消息，生成新版本，已触发的运行不回滚）、`POST /v1/messages/{id}/pin`、`GET /v1/search?q=&kind=messages`。
 
-WebSocket 频道 `conversation:<id>`：`message.created`、`message.delta`（流式 token，带序号）、`message.completed`、`message.updated`、`typing`、`presence`（M4）。
+WebSocket 频道 `conversation:<id>` 使用和消息读取相同的权限检查。已写入的 `message.created`、`message.completed`、`message.updated` 使用可重放的事件游标。`message.delta` 属于 M2-17 的流式输出，`typing` 与 `presence` 随 M4 上线。
 
 ## 4. 行为
 
@@ -39,6 +39,7 @@ WebSocket 频道 `conversation:<id>`：`message.created`、`message.delta`（流
 ## 5. 权限与安全
 
 - 会话读取跟随作用域 RLS；群组会话以共享授权（`conversation.read|write`）表达。
+- 个人访问令牌的 `conversations.read` 和 `messages.write` 以实际会话的作用域为准。精确授权只覆盖该作用域，后缀 `/**` 允许访问后代作用域。会话详情由浏览器会话读取。
 - 机器人输出中的外部内容带 `trust=untrusted` 并在 UI 标示。
 - 删除消息为 `redacted`（内容清空、保留占位与事件），蒸馏产生的记忆另行处理（m14）。
 
