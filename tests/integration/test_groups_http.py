@@ -1,6 +1,7 @@
 """Exercise the group routes and group-aware principals over HTTP."""
 
 import asyncio
+from datetime import timedelta
 from pathlib import Path
 from uuid import UUID
 
@@ -20,6 +21,7 @@ from mantle.core.settings import PasswordKdfSettings, Settings
 from mantle.gateway.app import create_app
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.database import Database
+from mantle.substrate.records_protocol import RECORD_SCHEMAS
 
 PASSWORD = "synthetic cherry sky and sandy fields"
 
@@ -126,6 +128,18 @@ async def test_group_http_journey(
             headers={**editor_headers, "Idempotency-Key": str(UUID(int=1891))},
         )
         assert project.status_code == 201 and project.json()["owner_id"] == group["id"]
+        schemas = await owner.get("/v1/record-schemas")
+        assert schemas.status_code == 200 and schemas.json() == {
+            name: {"version": 1, "schema": schema} for name, schema in RECORD_SCHEMAS.items()
+        }
+        project_rows = await owner.post(
+            "/v1/records/query",
+            json={"scope": project.json()["id"], "types": ["project"]},
+            headers=owner_headers,
+        )
+        assert project_rows.status_code == 200
+        (project_record,) = project_rows.json()["items"]
+        assert project_record["body"] == {"title": "survey", "status": "active"}
         project_path = "/v1/scopes/" + project.json()["id"]
         assert (await owner.get(project_path)).status_code == 200
         assert (await stranger.get(project_path)).status_code == 404
@@ -155,6 +169,24 @@ async def test_group_http_journey(
             headers=owner_headers,
         )
         assert stale.status_code == 409 and stale.json()["error"]["details"]["current_version"] == 1
+        granted = await owner.post(
+            "/v1/tokens",
+            json={
+                "name": "Project task writer",
+                "expires_at": (SystemClock().now() + timedelta(minutes=10)).isoformat(),
+                "grants": [{"scope_pattern": project.json()["id"], "ops": ["records.write:todo"]}],
+            },
+            headers=owner_headers,
+        )
+        assert granted.status_code == 201
+        written_by_token = await owner.patch(
+            record_path,
+            json={"body": {"text": "Order 2 GPUs"}, "version": 1},
+            headers={"Authorization": "Bearer " + granted.json()["token"]},
+        )
+        assert written_by_token.status_code == 200
+        assert written_by_token.json()["trust"] == "untrusted"
+        assert written_by_token.json()["provenance"] == {"kind": "agent"}
         assert (await stranger.get(record_path)).status_code == 404
         bad = await editor.post(
             "/v1/records",

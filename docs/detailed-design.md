@@ -314,11 +314,13 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `GET /v1/scopes?parent=` | S, T:scopes.read | 子作用域 |
 | `POST /v1/scopes` | S, T:scopes.write | `{parent, kind: project|task|domain, slug, title}` |
 | `GET/PATCH /v1/scopes/{id}` | S, T:scopes.* | 标题、状态（`active|archived`）、`settings` |
-| `POST /v1/records/query` | S, T:records.read | `{scope, types, where, order, cursor, limit}`；`where` 为受限过滤（字段路径、`= != < <= > >= in contains`），编译成参数化 `jsonb` 路径表达式 |
+| `POST /v1/records/query` | S, T:records.read | `{scope, descendants, types, where, cursor, limit}`，按更新时间与 UUID 逆序。过滤操作为 `eq/ne/lt/le/gt/ge/in/contains/exists`。令牌递归查询须覆盖整个子树，并遵守子作用域的确认要求 |
 | `POST /v1/records` | S, T:records.write:<type>, I | 按模式校验 `body` |
-| `GET/PATCH/DELETE /v1/records/{id}` | 同上 | `PATCH` 带 `version` |
+| `GET /v1/records/{id}` | S, T:records.read | 当前记录 |
+| `PATCH/DELETE /v1/records/{id}` | S, T:records.write:<type> | `PATCH` 带 `version`，冲突返回 `details.current_version` |
 | `GET /v1/records/{id}/history` | S, T:records.read | 版本列表 |
-| `PUT/DELETE /v1/records/{id}/links/{rel}/{dst}` | S, T:records.write | |
+| `GET /v1/records/{id}/links` | S | 读取入向与出向链接 |
+| `PUT/DELETE /v1/records/{id}/links/{rel}/{dst}` | S, T:records.write:<type> | 令牌须能写入来源记录，并能读取目标记录 |
 | `GET /v1/record-schemas` | S | 已注册模式 |
 | `POST /v1/memory` | S, T:memory.write, I | 用户手写记忆（`trusted`） |
 | `POST /v1/memory/recall` | S, T:memory.recall | `{scopes, query, kinds, limit≤50}` → 带得分与解释 |
@@ -331,6 +333,8 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `PUT/DELETE /v1/scopes/{id}/pins/{ref_id}` | S | 置顶 |
 | `GET /v1/events?scope=&types=&cursor=&limit=` | S, T:events.read | 事件查询 |
 | `GET /v1/search?q=&kinds=&limit=` | S | 全局搜索（M2 先覆盖消息、记录、记忆；M4 扩展） |
+
+迁移 0019 在 `admin.record_schemas` 注册内置类型的首版 JSON Schema。项目作用域保留路径 ID，`project` 记录使用 UUIDv7，并以 `scope_id` 唯一对应项目。项目创建与首版记录在同一事务，标题与归档状态通过作用域 API 更新。旧项目在迁移中补齐首版。记录写入时校验注册的模式，插件在 M7 接入新模式的注册流程。浏览器输入标记为 `trusted`，令牌写入的内容标记为 `untrusted`。
 
 ### 5.2 模型与用量（M2-08–M2-12）
 
