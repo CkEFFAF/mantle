@@ -1,7 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
-import { Activity, Blocks, Bot as BotIcon, Cable, ChartNoAxesColumn, LayoutGrid, Laptop, LogOut, Plus, Settings2 } from 'lucide-react'
+import { Activity, Blocks, Bot as BotIcon, Cable, ChartNoAxesColumn, FlaskConical, LayoutGrid, Laptop, LogOut, Plus, Settings2 } from 'lucide-react'
 import { createContext, use, useCallback, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -48,6 +48,7 @@ function WorkbenchNav() {
     <Link to="/" aria-label="Mantle" className={styles.logo}>M</Link>
     <Link to="/" activeOptions={{ exact: true }}><LayoutGrid />{t('m2.overview')}</Link>
     <Link to="/tasks"><Activity />{t('m2.tasks')}</Link>
+    <Link to="/experiments"><FlaskConical />{t('experiments.nav')}</Link>
     <Link to="/usage"><ChartNoAxesColumn />{t('m2.usage')}</Link>
     <Link to="/settings/providers" className={styles.desktopNav}><Cable />{t('m2.providers')}</Link>
     <Link to="/settings/models" className={styles.desktopNav}><Blocks />{t('m2.models')}</Link>
