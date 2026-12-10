@@ -26,6 +26,16 @@ The M2 workspace benchmark runs `uv run --locked pytest tests/integration/event_
 
 The M2 recall benchmark runs `uv run --locked pytest tests/integration/memory_recall_load.py -s`. It loads 100,000 synthetic memories for each of two tenants and measures p95 of text recall, including the access metadata update. The target is less than 80 ms. Set `MANTLE_TEST_MEMORY_RECALL_REPORT` to save the JSON evidence.
 
+The M2-07 comparison runs in a disposable PostgreSQL image with pinned `zhparser`, SCWS, and `pg_bigm` sources. It measures index size, build time, query p95, and judged results for the current character phrase search and both extensions. It runs on demand in the nightly workflow.
+
+```sh
+docker build -f bench/cjk-postgres.Dockerfile -t mantle-cjk-bench:pg16 bench
+MANTLE_TEST_POSTGRES_IMAGE=mantle-cjk-bench:pg16 \
+  MANTLE_TEST_CJK_REPORT=bench-cjk-results.json \
+  MANTLE_REQUIRE_DATABASE_TESTS=1 \
+  uv run --locked pytest tests/integration/cjk_search_benchmark.py -q --tb=short
+```
+
 ```sh
 uv run --locked pytest -s tests/integration/event_throughput.py
 ```

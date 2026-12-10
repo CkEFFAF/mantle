@@ -84,9 +84,10 @@ def database_urls() -> Iterator[DatabaseUrls]:
         pytest.skip("Testcontainers or a configured PostgreSQL isolation test database is required")
     roles = ("postgres", "mantle_owner", "mantle_app", "mantle_backup")
     passwords = {role: token_hex(16) for role in roles}
+    image = os.environ.get("MANTLE_TEST_POSTGRES_IMAGE", POSTGRES_IMAGE)
     try:
         container = PostgresContainer(
-            POSTGRES_IMAGE,
+            image,
             username="postgres",
             password=passwords["postgres"],
             dbname="mantle_tests",

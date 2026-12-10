@@ -777,7 +777,7 @@ M3 依赖 M2 的记忆、会话、运行；M4 依赖 M2 的引用与会话、M1 
 
 | # | 问题 | 默认 | 决定时机 |
 | --- | --- | --- | --- |
-| Q1 | 中文分词 | `mantle_search_text` 与 `mantle_search_query` 在默认 PostgreSQL 镜像上实现中日韩逐字短语检索。`zhparser` 与 `pg_bigm` 的比较基准待完成 | M2-07 基准 |
+| Q1 | 中文分词 | 默认镜像使用 `mantle_search_text` 与 `mantle_search_query` 实现中日韩逐字短语检索。个人租户查询的标注召回与延迟支持这一选择。[三方基准](development/m2-cjk-search.md) | M2-07 已定 |
 | Q2 | 嵌入模型 | 默认 `bge-m3`（1024 维，可本地运行，也有托管供应商）；托管备选为供应商的通用嵌入 | M3-08 评估 |
 | Q3 | 办公编辑器 | Collabora Online（WOPI），作为可选 Compose profile | M4-08 |
 | Q4 | 插件运行时 | 首发只有 Python 宿主与 HTTP 插件；WASM 推迟到 1.0 之后 | M7-01 |

@@ -116,7 +116,7 @@
 | M2-04 | 记忆条目与嵌入表（迁移 0020）、写入与检索（全文、向量，嵌入异步） | m01、[m14](specs/modules/m14-memory-quality.md) | M2-02 C-07 | ✅ PR #22 |
 | M2-05 | 引用与置顶（迁移 0021）、解析服务、反向链接 | [m25](specs/modules/m25-cross-cutting.md) §25.1 | M2-03 | ✅ PR #23 |
 | M2-06 | 事件订阅 API 与 WebSocket 中枢，替换事件追加的实例级咨询锁（R4，迁移 0022） | m06、m01、m29 | A-02 | ✅ PR #24 |
-| M2-07 | 中文全文搜索与分词基准（迁移 0023） | m29 | M2-04 | 🔶 搜索已合并（PR #25），`zhparser` 与 `pg_bigm` 基准待完成 |
+| M2-07 | 中文全文搜索与分词基准（迁移 0023） | m29 | M2-04 | ✅ PR #25、#40。[三方基准](development/m2-cjk-search.md) |
 | M2-08 | 供应商账户、凭证加密、模型目录（迁移 0024） | [m27](specs/modules/m27-model-gateway.md) | M1 | ✅ PR #26 |
 | M2-09 | OpenAI 兼容、DeepSeek、OpenCode Go、Anthropic 适配器，录制回放与流式响应 | m27 | M2-08 | ✅ PR #27 |
 | M2-10 | 用量记录、小时汇总、配额窗口、用户限额（迁移 0025）与对账 | m27 | M2-09 | ✅ PR #28 |
@@ -329,7 +329,7 @@ M3 开工前完成 R5。作业领取应按队列和计划时间筛出有限候�
 | D5 | M1 Web 界面范围 | 阶段 C 的最小界面（认证、账户安全、设备、管理员） | C-01 开工前 |
 | D7 | 设备客户端形态 | Python，本仓库 `device/`，`uv tool install` 分发；单文件打包推迟到 M6 | B-08 开工前 |
 | D8 | 设备 CA | 实例生成 Ed25519 CA，密钥在密钥目录；吊销以数据库为准 | B-02 开工前 |
-| Q1 | 中文分词 | 当前使用 PostgreSQL 逐字短语检索。`zhparser` 与 `pg_bigm` 的比较基准待完成 | M2-07 |
+| Q1 | 中文分词 | M2 默认使用 PostgreSQL 逐字短语检索。[三方基准](development/m2-cjk-search.md) | M2-07 已定 |
 | Q2 | 嵌入模型 | 中英混合记忆基准后选定 | M3-08 |
 | Q3 | 办公编辑器 | OnlyOffice 或 Collabora，看许可与性能 | M4-08 |
 | Q4 | 每用户静态加密与服务端搜索的取舍 | M7 决定 | M7-07 |
