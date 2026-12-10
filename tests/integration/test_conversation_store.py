@@ -1,5 +1,6 @@
 """Run the conversation and message contract against the fake and PostgreSQL stores."""
 
+import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
@@ -28,6 +29,7 @@ from mantle.substrate.conversations_protocol import (
     InvalidMessage,
     MessageDraft,
     MessageNotFound,
+    Summary,
     validate_content,
 )
 from mantle.substrate.database import Database
@@ -79,6 +81,7 @@ async def conversation_db(migrated_database: DatabaseUrls) -> AsyncIterator[Data
         owners = ([ALICE.user_id, BOB.user_id],)
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             for statement in (
+                "DELETE FROM public.summaries WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.messages WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.conversations WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.bots WHERE owner_id = ANY(%s::uuid[])",
@@ -262,3 +265,83 @@ async def test_routing_marker_rolls_back_and_can_be_retried(world: World) -> Non
     async with world.transaction(ALICE) as work:
         duplicate = await world.store.claim_routing(ALICE, message_id, now, work=work)
     assert recovered and not duplicate
+
+
+async def test_summary_writes_are_private_fenced_and_invalidated(world: World) -> None:
+    now = world.clock.now()
+    chat = await world.store.create(
+        ALICE, ConversationDraft(world.id(), "direct", f"user:{ALICE.user_id}"), now
+    )
+    first = await world.say(ALICE, chat.id, "Review the old plan")
+    last = await world.say(ALICE, chat.id, "Decide by Wednesday")
+    target = await world.store.summary_target(ALICE, chat.id)
+    assert target is not None and target.after_id is None and target.through_id == last
+    batch = await world.store.summary_batch(ALICE, target)
+    assert batch is not None and [message.id for message in batch.messages] == [first, last]
+    with pytest.raises(ConversationNotFound):
+        await world.store.summary_target(BOB, chat.id)
+    assert await world.store.summary_batch(BOB, target) is None
+    assert await world.store.summaries(BOB, chat.id) == []
+    result = Summary(world.id(), chat.id, last, "Decide by Wednesday", "sim", "manual", now)
+    denied = await world.store.save_summary(BOB, target, result)
+    assert not denied
+
+    async def save_and_abort() -> None:
+        async with world.transaction(ALICE) as work:
+            saved = await world.store.save_summary(ALICE, target, result, work=work)
+            assert saved
+            raise RuntimeError("abort")
+
+    with pytest.raises(RuntimeError, match="abort"):
+        await save_and_abort()
+    assert await world.store.summaries(ALICE, chat.id) == []
+    writes = await asyncio.gather(
+        world.store.save_summary(ALICE, target, result),
+        world.store.save_summary(ALICE, target, result),
+    )
+    assert sorted(writes) == [False, True]
+    assert await world.store.summaries(ALICE, chat.id) == [result]
+    assert await world.store.summary_target(ALICE, chat.id) is None
+
+    new_content, new_text = validate_content([{"type": "text", "text": "Use the current plan"}])
+    await world.store.edit(ALICE, first, new_content, new_text, world.clock.now())
+    assert await world.store.summaries(ALICE, chat.id) == []
+    replacement = await world.store.summary_target(ALICE, chat.id)
+    assert replacement is not None and replacement.revision == target.revision + 1
+    stale = await world.store.save_summary(ALICE, target, result)
+    assert not stale
+    saved = await world.store.save_summary(ALICE, replacement, result)
+    assert saved
+    await world.store.redact(ALICE, last, world.clock.now())
+    assert await world.store.summaries(ALICE, chat.id) == []
+    surviving = await world.store.summary_target(ALICE, chat.id)
+    assert surviving is not None and surviving.through_id == first
+
+
+async def test_summary_coverage_stops_at_an_unfinished_message(world: World) -> None:
+    chat = await world.store.create(
+        ALICE, ConversationDraft(world.id(), "direct", f"user:{ALICE.user_id}"), world.clock.now()
+    )
+    first = await world.say(ALICE, chat.id, "First turn")
+    middle = await world.store.post(
+        ALICE,
+        MessageDraft(
+            world.id(), chat.id, "bot", UUID(int=900), "assistant", [], "", status="streaming"
+        ),
+        world.clock.now(),
+    )
+    last = await world.say(ALICE, chat.id, "Later turn")
+    target = await world.store.summary_target(ALICE, chat.id)
+    assert target is not None and target.through_id == first
+    saved = await world.store.save_summary(
+        ALICE,
+        target,
+        Summary(world.id(), chat.id, first, "First", None, "manual", world.clock.now()),
+    )
+    assert saved
+    content, text = validate_content([{"type": "text", "text": "Completed bot reply"}])
+    await world.store.finish(ALICE, middle.id, content, text, "complete", world.clock.now())
+    remaining = await world.store.summary_target(ALICE, chat.id)
+    assert remaining is not None and (remaining.after_id, remaining.through_id) == (first, last)
+    batch = await world.store.summary_batch(ALICE, remaining)
+    assert batch is not None and [message.id for message in batch.messages] == [middle.id, last]

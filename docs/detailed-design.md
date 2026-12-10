@@ -157,7 +157,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0028 | `tasks`、`runs`、`steering_messages` | M2-14 |
 | 0029 | `conversations`、`threads`、`messages`、`summaries` | M2-16 |
 | 0030 | `messages.routed_at`、路由作业领取过滤、运行回收查询 | M2-17 |
-| 0031 | `import_jobs` | M3-09 |
+| 0031 | 摘要覆盖索引、消息修改失效与空闲会话查询 | M2-18 |
 | 0032 | `blobs`、`library_items`、`file_versions`、`upload_sessions` | M4-03 |
 | 0033 | `documents`、`document_updates` | M4-06 |
 | 0034 | `comments` | M4-07 |
@@ -176,6 +176,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0047 | `admin.backup_destinations`、`admin.backup_runs`、`export_jobs` | M7-05 |
 | 0048 | `user_data_keys` 的口令包装模式与加密列标记 | M7-07 |
 | 待分配 | `memory_candidates`、`memory_lineage`、`eval_cases`、`eval_runs` | M3-03、M3-05、M3-07 |
+| 待分配 | `import_jobs` | M3-09 |
 | 待分配 | `notifications`、`notification_settings` | M4-10、M5-08 |
 
 ### 4.2 表定义
@@ -379,7 +380,8 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `POST /v1/conversations/{id}/messages` | S, T:messages.write, I | `{content, reply_to?, thread_id?, task_id?}` → 201 返回消息，后台路由 |
 | `PATCH /v1/messages/{id}` | S | 编辑自己的用户消息 |
 | `POST /v1/messages/{id}/choose` | S | `{option_id}` → 202 保存选择和路由结果，相同选项可重试 |
-| `POST /v1/conversations/{id}/summaries` | S | 手动摘要 |
+| `GET /v1/conversations/{id}/summaries?limit=` | S | 读取最新摘要，按覆盖边界倒序 |
+| `POST /v1/conversations/{id}/summaries` | S | 202 确认手动摘要请求，返回 `queued` 和目标消息 ID |
 | `GET /v1/notifications` / `POST /v1/notifications/read` / `PATCH /v1/notifications/{id}` | S, T:notifications.read | 已读、稍后提醒 |
 | `GET/PUT /v1/notification-settings` | S | |
 
@@ -436,7 +438,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 频道 | 内容 | 里程碑 |
 | --- | --- | --- |
 | `devices` | 设备在线状态、库存变化 | M2（M1 的轮询改为推送） |
-| `conversation:<id>` | `message.created`、`message.delta`、`message.completed`、`message.updated` | M2（`typing` 与 `presence` 随 M4 上线） |
+| `conversation:<id>` | `message.created`、`message.delta`、`message.completed`、`message.updated`、`summary.created` | M2（`typing` 与 `presence` 随 M4 上线） |
 | `tasks:<bot_id>` | `task.*`、`run.*` | M2 |
 | `notifications` | 新通知、计数 | M4 |
 | `usage` | `window.updated`、`limit.reached` | M2 |
@@ -798,7 +800,7 @@ M3 依赖 M2 的记忆、会话、运行；M4 依赖 M2 的引用与会话、M1 
 | m22 §2 | 任务与运行为 0028，路由作业过滤与运行回收为 0030 |
 | m25 §25.3、§25.4、§25.6 | 通知迁移号待分配。动作日志为 0036，模板为 0037，通知渠道为 0041 |
 | m27 §2、§4.1 | 供应商、用量和路由的实际迁移为 0024、0025、0026。当前供应商凭证使用实例 `data_key` 加密，并绑定账户 ID |
-| m28 §2 | 导入任务为 0031；包名 `mantle.importer` |
+| m28 §2 | 导入任务的迁移编号待分配，包名为 `mantle.importer` |
 | m29 §4 | 分发器使用事务号水位（D-2）；单实例消费者锁键见 §6.4 |
 | m05、m09–m12、m16、m19、m23、m24 | 迁移编号按 §4.1 |
 | 路线图 §6 | 由 §4.1 取代 |

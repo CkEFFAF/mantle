@@ -12,6 +12,7 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .conversations_protocol import (
+    SUMMARY_BATCH_SIZE,
     Conversation,
     ConversationArchived,
     ConversationChanges,
@@ -21,10 +22,14 @@ from .conversations_protocol import (
     Message,
     MessageDraft,
     MessageNotFound,
+    Summary,
+    SummaryBatch,
+    SummaryTarget,
     conversation_event,
     message_event,
+    summary_event,
 )
-from .database import Database, DatabaseUnitOfWork
+from .database import Connection, Database, DatabaseUnitOfWork
 from .events import PostgresEventLog
 from .protocol import UnitOfWork
 from .registry import tenant_query
@@ -33,6 +38,48 @@ _CONVERSATION = """id, kind, scope_id, title, bot_ids, pinned, archived_at, last
       version, created_at, updated_at"""
 _MESSAGE = """id, conversation_id, thread_id, author_kind, author_id, role, content, text,
       task_id, run_id, reply_to, status, trust, edited_at, created_at, provenance"""
+_SUMMARY = """id, conversation_id, upto_message_id, content, model, kind, created_at"""
+_SUMMARIES = f"""
+    SELECT {_SUMMARY} FROM public.summaries AS s
+    WHERE s.conversation_id = $1 AND s.thread_id IS NULL
+      AND ($3::uuid IS NULL OR NOT EXISTS (
+          SELECT 1 FROM public.messages AS m
+          WHERE m.owner_id = s.owner_id AND m.conversation_id = s.conversation_id
+            AND m.id <= s.upto_message_id AND m.status = 'complete' AND m.text <> ''
+            AND m.task_id IS DISTINCT FROM $3
+      ))
+    ORDER BY s.upto_message_id DESC, s.created_at DESC, s.id DESC LIMIT $2
+"""
+_SUMMARY_SOURCE = """
+    SELECT scope_id, archived_at, last_message_at, summary_revision
+    FROM public.conversations WHERE id = $1
+"""
+_LOCK_SUMMARY_SOURCE = _SUMMARY_SOURCE + " FOR NO KEY UPDATE"
+_SUMMARY_BOUNDARY = """
+    SELECT m.id FROM public.messages AS m
+    WHERE m.conversation_id = $1 AND m.status = 'complete' AND m.text <> ''
+      AND NOT EXISTS (
+          SELECT 1 FROM public.messages AS pending
+          WHERE pending.owner_id = m.owner_id AND pending.conversation_id = m.conversation_id
+            AND pending.status = 'streaming' AND pending.id <= m.id
+      )
+    ORDER BY m.id DESC LIMIT 1
+"""
+_SUMMARY_BATCH = f"""
+    SELECT {_MESSAGE} FROM public.messages
+    WHERE conversation_id = $1 AND ($2::uuid IS NULL OR id > $2) AND id <= $3
+      AND status = 'complete' AND text <> ''
+    ORDER BY id LIMIT $4
+"""
+_SAVE_SUMMARY = """
+    INSERT INTO public.summaries
+      (id, owner_kind, owner_id, conversation_id, upto_message_id, content, model, kind, created_at)
+    SELECT $1::uuid, 'user'::public.owner_kind, $2::uuid, $3::uuid, $4::uuid,
+           $5::text, $6::text, $7::text, $8::timestamptz
+    FROM public.messages
+    WHERE id = $4 AND conversation_id = $3 AND owner_id = $2 AND status = 'complete' AND text <> ''
+    RETURNING id
+"""
 _ROOT = """
     INSERT INTO public.scopes (id, owner_kind, owner_id, kind, created_at, updated_at)
     VALUES ($1, 'user', $2, 'user', $3, $3)
@@ -69,6 +116,8 @@ _UPDATE = f"""
     UPDATE public.conversations SET title = $3, bot_ids = $4,
       archived_at = CASE WHEN $5::boolean IS NULL THEN archived_at
                          WHEN $5 THEN COALESCE(archived_at, $6) ELSE NULL END,
+      summary_revision = summary_revision + CASE
+          WHEN $5::boolean IS NOT NULL AND $5 <> (archived_at IS NOT NULL) THEN 1 ELSE 0 END,
       version = version + 1, updated_at = $6
     WHERE id = $1 AND version = $2
     RETURNING {_CONVERSATION}
@@ -90,6 +139,7 @@ _TOUCH = """
 _PAGE = f"""
     SELECT {_MESSAGE} FROM public.messages
     WHERE conversation_id = $1 AND ($2::uuid IS NULL OR id < $2) AND ($4::uuid IS NULL OR task_id = $4)
+      AND ($5::uuid IS NULL OR id > $5)
       AND ($4::uuid IS NULL OR NOT EXISTS (
           SELECT FROM public.steering_messages AS s JOIN public.runs AS r ON r.id = s.run_id
           WHERE s.message_id = public.messages.id AND s.delivered_at IS NULL AND r.status = 'running'
@@ -191,6 +241,28 @@ def _message(row: asyncpg.Record) -> Message:
         created_at=row["created_at"],
         provenance=cast(JsonObject, _json(row["provenance"])),
     )
+
+
+class PostgresSummaryDiscovery:
+    """Return identifiers for idle work. Summary text always uses a tenant transaction."""
+
+    def __init__(self, database: Database) -> None:
+        self._database = database
+
+    async def due(self, before: datetime, limit: int = 32) -> list[tuple[UUID, SummaryTarget]]:
+        async with self._database.unscoped_transaction() as conn:
+            rows = await conn.fetch(
+                "SELECT * FROM admin.due_conversation_summaries($1, $2)", before, limit
+            )
+        return [
+            (
+                row["owner_id"],
+                SummaryTarget(
+                    row["conversation_id"], row["revision"], row["after_id"], row["through_id"]
+                ),
+            )
+            for row in rows
+        ]
 
 
 class PostgresConversationStore:
@@ -352,14 +424,127 @@ class PostgresConversationStore:
         conversation_id: UUID,
         *,
         before: UUID | None = None,
+        after: UUID | None = None,
         limit: int = 50,
         task_id: UUID | None = None,
     ) -> list[Message]:
         async with self._database.tenant_transaction(ctx) as conn:
             rows = await conn.fetch(
-                _PAGE, conversation_id, before, max(1, min(limit, 200)), task_id
+                _PAGE, conversation_id, before, max(1, min(limit, 200)), task_id, after
             )
         return [_message(row) for row in reversed(rows)]
+
+    @tenant_query
+    async def summaries(
+        self,
+        ctx: TenantContext,
+        conversation_id: UUID,
+        *,
+        limit: int = 20,
+        task_id: UUID | None = None,
+    ) -> list[Summary]:
+        async with self._database.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(_SUMMARIES, conversation_id, max(1, min(limit, 100)), task_id)
+        return [Summary(**dict(row)) for row in rows]
+
+    @staticmethod
+    async def _previous_summary(conn: Connection, conversation_id: UUID) -> Summary | None:
+        row = await conn.fetchrow(_SUMMARIES, conversation_id, 1, None)
+        return None if row is None else Summary(**dict(row))
+
+    @tenant_query
+    async def summary_target(
+        self, ctx: TenantContext, conversation_id: UUID
+    ) -> SummaryTarget | None:
+        async with self._database.tenant_transaction(ctx) as conn:
+            source = await conn.fetchrow(_SUMMARY_SOURCE, conversation_id)
+            if source is None:
+                raise ConversationNotFound
+            if source["archived_at"] is not None:
+                raise ConversationArchived
+            boundary = await conn.fetchval(_SUMMARY_BOUNDARY, conversation_id)
+            previous = await self._previous_summary(conn, conversation_id)
+        after = None if previous is None else previous.upto_message_id
+        if boundary is None or (after is not None and after >= boundary):
+            return None
+        return SummaryTarget(conversation_id, source["summary_revision"], after, boundary)
+
+    @staticmethod
+    def _summary_available(
+        source: asyncpg.Record | None, target: SummaryTarget, idle_before: datetime | None
+    ) -> bool:
+        return (
+            source is not None
+            and source["archived_at"] is None
+            and source["summary_revision"] == target.revision
+            and (
+                idle_before is None
+                or (
+                    source["last_message_at"] is not None
+                    and source["last_message_at"] <= idle_before
+                )
+            )
+        )
+
+    @tenant_query
+    async def summary_batch(
+        self, ctx: TenantContext, target: SummaryTarget, *, idle_before: datetime | None = None
+    ) -> SummaryBatch | None:
+        async with self._database.tenant_transaction(ctx) as conn:
+            source = await conn.fetchrow(_SUMMARY_SOURCE, target.conversation_id)
+            if source is None or not self._summary_available(source, target, idle_before):
+                return None
+            previous = await self._previous_summary(conn, target.conversation_id)
+            if (None if previous is None else previous.upto_message_id) != target.after_id:
+                return None
+            rows = await conn.fetch(
+                _SUMMARY_BATCH,
+                target.conversation_id,
+                target.after_id,
+                target.through_id,
+                SUMMARY_BATCH_SIZE,
+            )
+        return SummaryBatch(source["scope_id"], previous, [_message(row) for row in rows])
+
+    @tenant_query
+    async def save_summary(
+        self,
+        ctx: TenantContext,
+        target: SummaryTarget,
+        summary: Summary,
+        *,
+        idle_before: datetime | None = None,
+        work: UnitOfWork | None = None,
+    ) -> bool:
+        if summary.conversation_id != target.conversation_id or not target.covers(
+            summary.upto_message_id
+        ):
+            return False
+        async with self._database.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            source = await conn.fetchrow(_LOCK_SUMMARY_SOURCE, target.conversation_id)
+            if source is None or not self._summary_available(source, target, idle_before):
+                return False
+            previous = await self._previous_summary(conn, target.conversation_id)
+            if (None if previous is None else previous.upto_message_id) != target.after_id:
+                return False
+            stored = await conn.fetchval(
+                _SAVE_SUMMARY,
+                summary.id,
+                ctx.user_id,
+                summary.conversation_id,
+                summary.upto_message_id,
+                summary.content,
+                summary.model,
+                summary.kind,
+                summary.created_at,
+            )
+            if stored is None:
+                return False
+            await self._events.append(
+                ctx, summary_event(ctx, source["scope_id"], summary), uow=unit
+            )
+        return True
 
     @tenant_query
     async def get_message(
@@ -404,6 +589,7 @@ class PostgresConversationStore:
         event_type: str,
         *args: object,
         work: UnitOfWork | None = None,
+        activity_at: datetime | None = None,
     ) -> Message:
         async with self._database.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._database, ctx)
@@ -411,6 +597,8 @@ class PostgresConversationStore:
             if row is None:
                 raise MessageNotFound
             message = _message(row)
+            if activity_at is not None:
+                await conn.execute(_TOUCH, message.conversation_id, activity_at)
             scope_id = await conn.fetchval(_SCOPE, message.conversation_id)
             await self._events.append(
                 ctx, message_event(ctx, scope_id, message, event_type), uow=unit
@@ -427,7 +615,15 @@ class PostgresConversationStore:
         now: datetime,
     ) -> Message:
         return await self._change(
-            ctx, _EDIT, "message.updated", message_id, content, text, now, ctx.user_id
+            ctx,
+            _EDIT,
+            "message.updated",
+            message_id,
+            content,
+            text,
+            now,
+            ctx.user_id,
+            activity_at=now,
         )
 
     @tenant_query
@@ -443,7 +639,15 @@ class PostgresConversationStore:
         work: UnitOfWork | None = None,
     ) -> Message:
         return await self._change(
-            ctx, _FINISH, "message.completed", message_id, content, text, status, work=work
+            ctx,
+            _FINISH,
+            "message.completed",
+            message_id,
+            content,
+            text,
+            status,
+            work=work,
+            activity_at=now,
         )
 
     @tenant_query
@@ -484,7 +688,7 @@ class PostgresConversationStore:
 
     @tenant_query
     async def redact(self, ctx: TenantContext, message_id: UUID, now: datetime) -> Message:
-        return await self._change(ctx, _REDACT, "message.updated", message_id, now)
+        return await self._change(ctx, _REDACT, "message.updated", message_id, now, activity_at=now)
 
     @tenant_query
     async def mark_answered(

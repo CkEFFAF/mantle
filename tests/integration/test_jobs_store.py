@@ -10,6 +10,7 @@ import pytest
 from conftest import DatabaseUrls, psycopg_url
 
 from mantle.core.clock import SystemClock
+from mantle.core.tenancy import TenantContext
 from mantle.substrate.database import Database
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_fakes import InMemoryJobQueue
@@ -145,10 +146,17 @@ async def test_route_jobs_are_reserved_and_claimed_in_conversation_order(
         NOW,
     )
     generic = await postgres.enqueue(JobDraft("interactive", "fixture", NOW, "general"), NOW)
+    summary = await postgres.enqueue(
+        JobDraft("background", "conversation.summarize", NOW, "summary-fixture", ALICE), NOW
+    )
     assert [job.id for job in await postgres.claim("interactive", 10, 30, NOW)] == [generic]
+    unfiltered = await postgres.claim("background", 10, 30, NOW)
+    assert unfiltered == []
 
     database = await Database.open(migrated_database.app, min_size=1, max_size=2)
     try:
+        summaries = PostgresJobQueue(database, kinds=("conversation.summarize",))
+        assert [job.id for job in await summaries.claim("background", 10, 30, NOW)] == [summary]
         routes = PostgresJobQueue(database, kinds=("conversation.route",))
         claimed = await routes.claim("interactive", 10, 30, NOW)
         assert {job.id for job in claimed} == {first, separate}
@@ -163,6 +171,50 @@ async def test_route_jobs_are_reserved_and_claimed_in_conversation_order(
         completed = await routes.complete(retry, retry_at)
         assert completed
         assert [job.id for job in await routes.claim("interactive", 10, 30, retry_at)] == [later]
+    finally:
+        await database.close()
+
+
+@pytest.mark.integration
+async def test_an_uncovered_summary_can_restart_with_a_new_lease_identity(
+    postgres: JobQueue, migrated_database: DatabaseUrls
+) -> None:
+    database = await Database.open(migrated_database.app, min_size=1, max_size=2)
+    try:
+        queue = PostgresJobQueue(database, kinds=("conversation.summarize",))
+        owner = TenantContext(ALICE)
+        draft = JobDraft(
+            "background",
+            "conversation.summarize",
+            NOW,
+            "requeue-summary",
+            ALICE,
+            payload={"kind": "manual"},
+            max_attempts=1,
+        )
+        first_id = await queue.enqueue_summary(owner, draft, NOW)
+        (old,) = await queue.claim("background", 1, 10, NOW)
+        assert old.id == first_id
+        same_id = await queue.enqueue_summary(owner, draft, NOW)
+        assert same_id == first_id
+        expired_at = NOW + timedelta(seconds=10)
+        async with database.tenant_transaction(TenantContext(BOB)) as connection:
+            await connection.execute(
+                "SELECT admin.clear_finished_summary_job($1, $2, $3)",
+                draft.idempotency_key,
+                expired_at,
+                True,
+            )
+        assert (await queue.health(expired_at)).dead_letters == 1
+        new_id = await queue.enqueue_summary(owner, draft, expired_at)
+        assert new_id != first_id
+        (replacement,) = await queue.claim("background", 1, 10, expired_at)
+        stale = await queue.complete(old, expired_at)
+        assert not stale and replacement.id == new_id
+        completed = await queue.complete(replacement, expired_at)
+        assert completed
+        resumed = await queue.enqueue_summary(owner, draft, expired_at)
+        assert resumed != new_id
     finally:
         await database.close()
 

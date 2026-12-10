@@ -151,6 +151,10 @@ TENANT_CONVERSATION_QUERIES = {
     f"PostgresConversationStore.{name}"
     for name in (
         "create",
+        "summaries",
+        "summary_target",
+        "summary_batch",
+        "save_summary",
         "list_conversations",
         "get",
         "update",

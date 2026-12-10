@@ -22,9 +22,13 @@ from mantle.core.device_pki import init_device_ca
 from mantle.core.fakes import FakeClock
 from mantle.core.secrets import init_secrets
 from mantle.core.settings import PasswordKdfSettings, Settings
+from mantle.core.tenancy import TenantContext
 from mantle.gateway.app import create_app
 from mantle.gateway.model_router import RouterCaller
 from mantle.runtime.model import ModelCall, ModelPiece, ModelReply
+from mantle.substrate.conversations import PostgresConversationStore
+from mantle.substrate.conversations_protocol import Summary
+from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_protocol import EventPosition
 
 ORIGIN = "https://mantle.example.test"
@@ -47,6 +51,7 @@ def users(migrated_database: DatabaseUrls) -> Iterator[None]:
         owners = list(USERS)
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             conn.execute("DELETE FROM admin.jobs WHERE owner_id = ANY(%s::uuid[])", (owners,))
+            conn.execute("DELETE FROM public.summaries WHERE owner_id = ANY(%s::uuid[])", (owners,))
             conn.execute("DELETE FROM public.messages WHERE owner_id = ANY(%s::uuid[])", (owners,))
             conn.execute("DELETE FROM public.runs WHERE owner_id = ANY(%s::uuid[])", (owners,))
             conn.execute("DELETE FROM public.tasks WHERE owner_id = ANY(%s::uuid[])", (owners,))
@@ -240,6 +245,32 @@ async def test_conversation_subscription_is_private_and_replayable(
             delivered = await _next(ws, "message.created")
             assert delivered["ch"] == channel
             assert delivered["data"]["payload"]["message_id"] == message["id"]
+            _, app = server
+            database = await app.state.databases.get()
+            clock = SystemClock()
+            store = PostgresConversationStore(database, PostgresEventLog(database, clock))
+            ctx = TenantContext(next(iter(USERS)))
+            conversation_id = UUID(target["id"])
+            plan = await store.summary_target(ctx, conversation_id)
+            assert plan is not None
+            stored = await store.save_summary(
+                ctx,
+                plan,
+                Summary(
+                    UUID(int=2493),
+                    conversation_id,
+                    plan.through_id,
+                    "Latest updates",
+                    "scripted",
+                    "manual",
+                    clock.now(),
+                ),
+            )
+            assert stored
+            summary = await _next(ws, "summary.created")
+            assert summary["ch"] == channel
+            assert summary["data"]["payload"]["summary_id"] == str(UUID(int=2493))
+            assert "content" not in summary["data"]["payload"]
         async with alice.socket() as ws:
             subscribe["channels"][0]["cursor"] = subscribed["seq"]
             await ws.send(json.dumps(subscribe))
