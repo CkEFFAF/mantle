@@ -11,6 +11,7 @@ from conftest import DatabaseUrls, psycopg_url
 
 from mantle.core.clock import SystemClock
 from mantle.core.fakes import FakeClock
+from mantle.core.ids import UUID7Source
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
@@ -76,14 +77,15 @@ async def scope_db(migrated_database: DatabaseUrls) -> AsyncIterator[Database]:
 @pytest.fixture(params=("fake", pytest.param("postgres", marks=pytest.mark.integration)))
 def scopes(request: pytest.FixtureRequest) -> Scopes:
     clock = FakeClock(SystemClock().now())
+    ids = UUID7Source(clock)
     if request.param == "postgres":
         db = request.getfixturevalue("scope_db")
         events = PostgresEventLog(db, clock)
-        return Scopes(PostgresScopeStore(db, events), events, clock)
+        return Scopes(PostgresScopeStore(db, events, ids), events, clock)
     memory = InMemoryEventLog(clock)
     now = clock.now()
     lab = Scope(LAB_ROOT, Owner.group(LAB), "group", None, None, "active", {}, now, now)
-    return Scopes(InMemoryScopeStore(memory, (lab,)), memory, clock)
+    return Scopes(InMemoryScopeStore(memory, (lab,), ids=ids), memory, clock)
 
 
 async def test_roots_include_the_personal_root_and_group_roots(scopes: Scopes) -> None:

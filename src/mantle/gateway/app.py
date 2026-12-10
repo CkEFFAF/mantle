@@ -229,7 +229,7 @@ def create_app(
             install_challenge(app)
         if "m2" in config.features:
             groups.install(app, clock=clock, ids=next_id)
-            scopes.install(app, clock=clock)
+            scopes.install(app, clock=clock, ids=next_id)
             records.install(app, clock=clock, ids=next_id)
             memory.install(app, clock=clock, ids=next_id)
             refs.install(app, clock=clock, ids=next_id)
