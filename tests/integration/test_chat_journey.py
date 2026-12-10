@@ -172,6 +172,13 @@ async def test_a_message_becomes_a_task_a_bot_answers(
             assert (task["status"], task["title"]) == ("done", "What is on my list today?")
             listed_tasks = await owner.get("/v1/tasks")
             assert [row["id"] for row in listed_tasks.json()] == [task["id"]]
+            for conversation, expected in (
+                (chat.json()["id"], [task["id"]]),
+                (str(UUID(int=3918)), []),
+            ):
+                matching = await owner.get("/v1/tasks", params={"conversation": conversation})
+                assert matching.status_code == 200
+                assert [row["id"] for row in matching.json()] == expected
             (run,) = (await owner.get(f"/v1/tasks/{task['id']}/runs")).json()
             assert run["status"] == "done" and run["summary"].startswith("simulated-")
             usage = (await owner.get("/v1/usage", params={"group_by": "model"})).json()

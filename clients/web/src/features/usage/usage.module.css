@@ -1,0 +1,32 @@
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: var(--space-3); }
+.card {
+  display: grid; gap: var(--space-2); align-content: start; min-inline-size: 0;
+  border: 1px solid var(--border); border-radius: var(--radius-card); padding: var(--space-3);
+}
+.card header { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-1) var(--space-2); }
+.card h3 { margin: 0; overflow-wrap: anywhere; }
+.card :is(header span, small) { color: var(--muted); font-size: 12px; }
+.entry { display: grid; min-inline-size: 0; gap: var(--space-1); }
+.line { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: var(--space-1) var(--space-2); }
+.line > * { overflow-wrap: anywhere; }
+.meter { display: flex; align-items: center; gap: var(--space-2); font-variant-numeric: tabular-nums; }
+.meter progress { flex: 1; min-inline-size: 0; block-size: 8px; accent-color: var(--primary); }
+.meter[data-status='near'] progress { accent-color: var(--warning); }
+.meter[data-status='limited'] progress { accent-color: var(--danger); }
+.hours { display: grid; grid-template-columns: repeat(24, 1fr); gap: 2px; padding: 0; margin: 0; list-style: none; }
+.hours li { block-size: 15px; border-radius: 2px; background: var(--border); }
+.hours li[data-period='peak'] { background: var(--warning); }
+.hours li[data-period='off_peak'] { background: var(--success); }
+.hourLabels { display: flex; justify-content: space-between; gap: 2px; color: var(--muted); font-size: 11px; }
+.period[data-period='peak'], .stale { color: var(--danger); }
+.period[data-period='off_peak'] { color: var(--success); }
+.models, .limits { list-style: none; margin: var(--space-1) 0; padding: 0; display: grid; gap: var(--space-2); }
+.models li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-1) var(--space-2); overflow-wrap: anywhere; }
+.limit { border: 1px solid var(--border); border-radius: var(--radius-control); padding: var(--space-2); }
+.limit[data-state='reached'] { border-color: var(--danger); }
+.limit[data-state='near'] { border-color: var(--warning); }
+.tableWrap { overflow-x: auto; }
+.table { inline-size: 100%; border-collapse: collapse; }
+.table :is(th, td) { text-align: start; vertical-align: top; padding: var(--space-2); border-block-end: 1px solid var(--border); overflow-wrap: anywhere; }
+.table :is(small, span) { display: block; }
+.table small { color: var(--muted); }

@@ -1,0 +1,19 @@
+.navigation { display: flex; flex-wrap: wrap; gap: var(--space-1); border-block-end: 1px solid var(--border); }
+.navigation a { padding: var(--space-2) var(--space-3); color: var(--muted); text-decoration: none; border-radius: var(--radius-control) var(--radius-control) 0 0; }
+.navigation a:is(:hover, [aria-current='page']) { color: var(--ink); background: var(--surface); }
+.navigation a[aria-current='page'] { box-shadow: inset 0 -2px var(--primary); }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); gap: var(--space-3); }
+.provider { display: grid; gap: var(--space-2); align-content: start; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-control); min-inline-size: 0; }
+.providerHead { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2); }
+.providerHead h3, .providerHead p { margin: 0; overflow-wrap: anywhere; }
+.providerHead p { color: var(--muted); }
+.state { font-size: 12px; font-weight: 600; }
+.state[data-status='ok'] { color: var(--success); }
+.state[data-status='invalid'], .state[data-status='unreachable'] { color: var(--danger); }
+.modelResult { padding-inline-start: var(--space-4); margin-block: var(--space-1); overflow-wrap: anywhere; }
+.table { border-collapse: collapse; inline-size: 100%; text-align: start; }
+.table :is(th, td) { text-align: start; padding: var(--space-2); border-block-end: 1px solid var(--border); min-inline-size: 0; overflow-wrap: anywhere; }
+.tableWrap { overflow-x: auto; }
+.modelName { font-weight: 650; }
+.binding { border: 1px solid var(--border); border-radius: var(--radius-control); padding: var(--space-2); display: grid; gap: var(--space-2); }
+.binding legend { padding-inline: var(--space-1); font-weight: 600; }

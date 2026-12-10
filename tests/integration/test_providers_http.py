@@ -107,6 +107,25 @@ async def test_provider_check_sets_the_account_status(
 
             assert (await stranger.post(check, headers=stranger_headers)).status_code == 404
 
+            catalog_path = "/admin/v1/models/openai_compat/sim%2Fchat"
+            flags = {"tools": True, "json": True}
+            denied = await stranger.put(catalog_path, json=flags, headers=stranger_headers)
+            assert denied.status_code == 403
+            with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+                conn.execute("UPDATE auth.users SET is_admin = true WHERE id = %s", (OWNER,))
+            saved = await owner.put(catalog_path, json=flags, headers=headers)
+            assert saved.status_code == 204, saved.text
+            models = await owner.get("/v1/models")
+            model = next(row for row in models.json() if row["model"] == "sim/chat")
+            assert model["info"]["tools"] is True and model["enabled"] is True
+            model_path = f"/v1/models/{account['id']}/sim%2Fchat"
+            disabled = await owner.patch(model_path, json={"enabled": False}, headers=headers)
+            assert disabled.status_code == 204, disabled.text
+            models = await owner.get("/v1/models")
+            assert (
+                next(row for row in models.json() if row["model"] == "sim/chat")["enabled"] is False
+            )
+
             changed = await owner.patch(
                 f"/v1/providers/{account['id']}",
                 json={"version": listed[0]["version"], "credential": REJECTED_KEY},
@@ -118,6 +137,9 @@ async def test_provider_check_sets_the_account_status(
             assert (await owner.get("/v1/providers")).json()[0]["status"] == "invalid"
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+            conn.execute(
+                "DELETE FROM admin.models WHERE adapter = 'openai_compat' AND model = 'sim/chat'"
+            )
             conn.execute(
                 "DELETE FROM public.provider_accounts WHERE owner_id = ANY(%s::uuid[])",
                 ([OWNER, STRANGER],),

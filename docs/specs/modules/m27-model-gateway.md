@@ -58,6 +58,8 @@ class ProviderAdapter(Protocol):     # mantle.models.adapters.*
 
 HTTP：`/v1/providers`（↑ 创建、修改、删除）、`POST /v1/providers/{id}/test`、`GET /v1/models`、`PATCH /v1/models/{account}/{model}`、`GET /v1/usage?group_by=bot|project|model|provider&from=&to=`、`GET /v1/usage/windows`、`POST /v1/usage/windows/refresh`、`GET /v1/usage/schedules`、`/v1/usage/limits`（增删改查）、`GET/PUT /v1/routing`。WebSocket 频道 `usage`：`window.updated`、`limit.reached`。
 
+实例目录由管理员维护。管理员可在模型页通过 `PUT /admin/v1/models/{adapter}/{model}` 登记模型 ID 和能力，需要近期二次确认。登记沿用现有价格历史，供应商连接测试返回的模型名称可用来填写 ID。用户管理自己账户下模型的启用状态与路由。两个模型写入路径都支持含斜杠的模型 ID。
+
 ## 4. 行为
 
 ### 4.1 凭证
