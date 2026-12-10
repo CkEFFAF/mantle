@@ -39,6 +39,8 @@ class GrantOperation(StrEnum):
     BOTS_READ = "bots.read"
     BOTS_WRITE = "bots.write"
     CONVERSATIONS_READ = "conversations.read"
+    EXPERIMENTS_READ = "experiments.read"
+    EXPERIMENTS_WRITE = "experiments.write"
 
 
 def grant_scope(pattern: str) -> str:
