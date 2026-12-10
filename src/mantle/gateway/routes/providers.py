@@ -4,12 +4,15 @@ from datetime import datetime
 from typing import Annotated, Literal, NoReturn
 from uuid import UUID
 
+import httpx2
 from fastapi import APIRouter, Depends, FastAPI, Path, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, JsonValue, SecretStr, StringConstraints
 
 from mantle.auth.credential_cipher import CredentialCipher
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock, IdSource, JsonObject
+from mantle.models.adapters import adapter_for
+from mantle.models.protocol import ProviderAuthError, ProviderError
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.providers import PostgresInstanceProviderStore, PostgresProviderStore
@@ -128,6 +131,11 @@ class ModelReply(BaseModel):
     model: str
     info: dict[str, JsonValue]
     enabled: bool
+
+
+class CheckReply(BaseModel):
+    status: AccountStatus
+    models: list[str]
 
 
 class Toggle(BaseModel):
@@ -282,6 +290,43 @@ async def delete_provider(account_id: UUID, principal: RecentPrincipal, found: S
     except AccountNotFound as error:
         _fail(error)
     return Response(status_code=204)
+
+
+_CHECK_TIMEOUT = httpx2.Timeout(15.0, connect=5.0)
+
+
+async def _probe(request: Request, account: ProviderAccount, key: str) -> CheckReply:
+    """List the account's models; the answer decides the account status."""
+    shared: httpx2.AsyncClient | None = getattr(request.app.state, "provider_http", None)
+    try:
+        if shared is not None:
+            names = await adapter_for(account.adapter, account.base_url, key, shared).list_models()
+        else:
+            async with httpx2.AsyncClient(timeout=_CHECK_TIMEOUT) as client:
+                adapter = adapter_for(account.adapter, account.base_url, key, client)
+                names = await adapter.list_models()
+    except ProviderAuthError:
+        return CheckReply(status="invalid", models=[])
+    except ProviderError:
+        return CheckReply(status="unreachable", models=[])
+    return CheckReply(status="ok", models=names[:500])
+
+
+@router.post("/v1/providers/{account_id}/test", openapi_extra=_READ, responses=_ERRORS)
+async def check_provider(
+    account_id: UUID, request: Request, principal: BrowserPrincipal, found: Stores
+) -> CheckReply:
+    ctx = principal.tenant()
+    try:
+        account, sealed = await found[0].credential(ctx, account_id)
+    except AccountNotFound as error:
+        _fail(error)
+    if account.kind != "user":
+        _fail(AccountNotFound(account_id))
+    key = _cipher(request).decrypt(account.id, sealed.ciphertext, sealed.kid).decode()
+    reply = await _probe(request, account, key)
+    await found[0].set_status(ctx, account.id, reply.status, _now(request))
+    return reply
 
 
 @router.get("/v1/models", openapi_extra=_READ, responses=_ERRORS)

@@ -1,0 +1,207 @@
+"""Drive every provider adapter against the provider simulator, with no network."""
+
+import json
+from collections.abc import AsyncIterator
+
+import pytest
+from httpx2 import ASGITransport, AsyncClient, ConnectError, MockTransport, Request
+from httpx2 import Response as HTTPResponse
+
+from mantle.models.adapters import (
+    AnthropicAdapter,
+    DeepSeekAdapter,
+    OpenAICompatibleAdapter,
+    OpenCodeGoAdapter,
+    adapter_for,
+    rate_limits,
+)
+from mantle.models.protocol import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    ProviderAuthError,
+    ProviderRateLimited,
+    ProviderRequestError,
+    ProviderUnavailable,
+    StreamDelta,
+    ToolSpec,
+)
+from mantle.models.replay import request_hash
+from sim.provider import RATE_LIMITED_MODEL, REJECTED_KEY, UNAVAILABLE_MODEL
+from sim.provider import app as provider_app
+
+KEY = "synthetic-test-credential"
+SEARCH = ToolSpec("search", "Search the notes", {"type": "object", "properties": {}})
+
+
+@pytest.fixture
+async def client() -> AsyncIterator[AsyncClient]:
+    async with AsyncClient(transport=ASGITransport(app=provider_app)) as http:
+        yield http
+
+
+def _adapters(http: AsyncClient) -> dict[str, OpenAICompatibleAdapter | AnthropicAdapter]:
+    return {
+        "openai": adapter_for("openai", "http://sim/v1", KEY, http),
+        "deepseek": adapter_for("deepseek", "http://sim", KEY, http),
+        "opencode_go": adapter_for("opencode_go", "http://sim/inference/go/v1", KEY, http),
+        "anthropic": adapter_for("anthropic", "http://sim", KEY, http),
+    }
+
+
+def _ask(model: str = "sim-chat", *, tools: tuple[ToolSpec, ...] = ()) -> ModelRequest:
+    return ModelRequest(
+        model,
+        (ModelMessage("system", "Be brief."), ModelMessage("user", "What is on my list?")),
+        tools=tools,
+        max_output_tokens=256,
+    )
+
+
+async def _drain(stream: AsyncIterator[StreamDelta]) -> tuple[str, str, ModelResponse]:
+    text, thought, final = [], [], None
+    async for delta in stream:
+        if delta.kind == "token":
+            text.append(delta.text)
+        elif delta.kind == "reasoning":
+            thought.append(delta.text)
+        else:
+            final = delta.response
+    assert final is not None
+    return "".join(text), "".join(thought), final
+
+
+@pytest.mark.parametrize("name", ["openai", "deepseek", "opencode_go", "anthropic"])
+async def test_complete_and_stream_agree(client: AsyncClient, name: str) -> None:
+    adapter = _adapters(client)[name]
+    whole = await adapter.complete(_ask())
+    assert whole.content.startswith("simulated-")
+    assert whole.input_tokens > 0 and whole.output_tokens > 0
+    assert whole.finish_reason in ("stop", "end_turn")
+    assert whole.model == "sim-chat" and whole.request_id
+
+    text, _, streamed = await _drain(adapter.stream(_ask()))
+    assert text.strip() == streamed.content.strip() == whole.content
+    assert (streamed.input_tokens, streamed.output_tokens) == (
+        whole.input_tokens,
+        whole.output_tokens,
+    )
+    assert (streamed.cached_tokens,) == (whole.cached_tokens,)
+
+
+@pytest.mark.parametrize("name", ["openai", "deepseek", "anthropic"])
+async def test_tool_calls_round_trip(client: AsyncClient, name: str) -> None:
+    adapter = _adapters(client)[name]
+    first = await adapter.complete(_ask(tools=(SEARCH,)))
+    assert first.content == "" and len(first.tool_calls) == 1
+    call = first.tool_calls[0]
+    assert call.name == "search" and json.loads(call.arguments)["query"]
+
+    _, _, streamed = await _drain(adapter.stream(_ask(tools=(SEARCH,))))
+    assert streamed.tool_calls == first.tool_calls
+
+    follow = ModelRequest(
+        "sim-chat",
+        (
+            *_ask().messages,
+            ModelMessage("assistant", "", first.tool_calls),
+            ModelMessage("tool", "Milk and eggs", tool_call_id=call.id),
+        ),
+        tools=(SEARCH,),
+    )
+    answer = await adapter.complete(follow)
+    assert answer.content.startswith("simulated-") and answer.tool_calls == ()
+
+
+async def test_reasoning_text_is_kept_apart(client: AsyncClient) -> None:
+    for adapter in (_adapters(client)["deepseek"], _adapters(client)["anthropic"]):
+        whole = await adapter.complete(_ask("sim-reasoner"))
+        assert whole.reasoning.startswith("thinking-")
+        assert not whole.content.startswith("thinking-")
+        _, thought, streamed = await _drain(adapter.stream(_ask("sim-reasoner")))
+        assert thought == streamed.reasoning == whole.reasoning
+
+
+async def test_anthropic_reports_cached_input(client: AsyncClient) -> None:
+    whole = await _adapters(client)["anthropic"].complete(_ask())
+    assert 0 < whole.cached_tokens < whole.input_tokens
+
+
+@pytest.mark.parametrize("name", ["openai", "anthropic"])
+async def test_errors_map_to_provider_errors(client: AsyncClient, name: str) -> None:
+    adapter = _adapters(client)[name]
+    with pytest.raises(ProviderRateLimited) as limited:
+        await adapter.complete(_ask(RATE_LIMITED_MODEL))
+    assert limited.value.retry_after_s == 7 and limited.value.retryable
+    with pytest.raises(ProviderUnavailable):
+        await _drain(adapter.stream(_ask(UNAVAILABLE_MODEL)))
+    rejected = adapter_for(
+        name, "http://sim/v1" if name == "openai" else "http://sim", REJECTED_KEY, client
+    )
+    with pytest.raises(ProviderAuthError):
+        await rejected.complete(_ask())
+    with pytest.raises(ProviderAuthError):
+        await rejected.list_models()
+
+
+async def test_unreachable_provider_is_unavailable() -> None:
+    def refuse(request: Request) -> HTTPResponse:
+        raise ConnectError("refused", request=request)
+
+    async with AsyncClient(transport=MockTransport(refuse)) as offline:
+        adapter = OpenAICompatibleAdapter("http://sim/v1", KEY, offline)
+        with pytest.raises(ProviderUnavailable):
+            await adapter.complete(_ask())
+        with pytest.raises(ProviderUnavailable):
+            await _drain(adapter.stream(_ask()))
+
+
+async def test_model_lists_and_quotas(client: AsyncClient) -> None:
+    adapters = _adapters(client)
+    for adapter in adapters.values():
+        assert "sim-chat" in await adapter.list_models()
+    deepseek = adapters["deepseek"]
+    assert isinstance(deepseek, DeepSeekAdapter)
+    (balance,) = await deepseek.quotas()
+    assert (balance.kind, balance.unit, balance.limit, balance.status) == (
+        "balance",
+        "cny",
+        24.0,
+        "ok",
+    )
+    opencode = adapters["opencode_go"]
+    assert isinstance(opencode, OpenCodeGoAdapter)
+    windows = {window.kind: window for window in await opencode.quotas()}
+    assert set(windows) == {"rolling_5h", "weekly", "monthly"}
+    assert windows["weekly"].status == "limited" and windows["rolling_5h"].status == "ok"
+    assert windows["monthly"].resets_at is not None
+    assert await adapters["anthropic"].quotas() == []
+
+
+async def test_rate_limit_headers_are_read(client: AsyncClient) -> None:
+    adapter = _adapters(client)["openai"]
+    assert isinstance(adapter, OpenAICompatibleAdapter)
+    await adapter.complete(_ask())
+    assert adapter.last_limits.remaining_requests == 99
+    anthropic = _adapters(client)["anthropic"]
+    assert isinstance(anthropic, AnthropicAdapter)
+    await anthropic.complete(_ask())
+    assert anthropic.last_limits.remaining_requests == 49
+    assert rate_limits({"x-ratelimit-remaining-requests": "0"}).remaining_requests == 0
+    assert rate_limits({"retry-after": "soon"}).retry_after_s is None
+
+
+async def test_adapters_need_a_known_name_and_a_base_url(client: AsyncClient) -> None:
+    with pytest.raises(ProviderRequestError):
+        adapter_for("opencode_go", None, KEY, client)
+    with pytest.raises(ProviderRequestError):
+        adapter_for("mystery", "http://sim", KEY, client)
+
+
+def test_new_request_fields_keep_old_hashes() -> None:
+    plain = ModelRequest("sim", (ModelMessage("user", "hello"),))
+    assert request_hash(plain) == request_hash(
+        ModelRequest("sim", (ModelMessage("user", "hello", (), None),), "text", (), None, None)
+    )
+    assert request_hash(plain) != request_hash(ModelRequest("sim", plain.messages, tools=(SEARCH,)))
+    assert request_hash(plain) != request_hash(ModelRequest("sim", plain.messages, temperature=0))

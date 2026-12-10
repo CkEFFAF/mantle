@@ -1,0 +1,550 @@
+"""Provider adapters: OpenAI-compatible (OpenAI, DeepSeek, OpenCode Go) and Anthropic.
+
+Adapters receive the decrypted credential only for the duration of a call and never
+log request or response bodies. Errors are mapped to the ``ProviderError`` family so
+the router can decide whether another binding may help.
+"""
+
+import json
+from collections.abc import AsyncIterator, Mapping
+from datetime import datetime
+from typing import Any, Literal, cast
+
+import httpx2
+
+from .protocol import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    ProviderAuthError,
+    ProviderError,
+    ProviderRateLimited,
+    ProviderRequestError,
+    ProviderUnavailable,
+    QuotaObservation,
+    RateLimits,
+    StreamDelta,
+    ToolCall,
+)
+
+type AdapterName = Literal["openai_compat", "openai", "deepseek", "opencode_go", "anthropic"]
+DEFAULT_BASE_URLS: dict[str, str | None] = {
+    "openai": "https://api.openai.com/v1",
+    "deepseek": "https://api.deepseek.com",
+    "anthropic": "https://api.anthropic.com",
+    "openai_compat": None,
+    "opencode_go": None,
+}
+ANTHROPIC_VERSION = "2023-06-01"
+_DEFAULT_MAX_TOKENS = 4096
+_REQUEST_HEADERS = (
+    "x-ratelimit-remaining-requests",
+    "anthropic-ratelimit-requests-remaining",
+)
+_TOKEN_HEADERS = (
+    "x-ratelimit-remaining-tokens",
+    "anthropic-ratelimit-tokens-remaining",
+)
+
+
+def _number(value: object) -> float | None:
+    try:
+        return None if value is None else float(cast(str, value))
+    except (TypeError, ValueError):
+        return None
+
+
+def rate_limits(headers: Mapping[str, str]) -> RateLimits:
+    def whole(name: str) -> int | None:
+        value = _number(headers.get(name))
+        return None if value is None else int(value)
+
+    def first(*names: str) -> int | None:
+        return next((found for name in names if (found := whole(name)) is not None), None)
+
+    return RateLimits(
+        remaining_requests=first(*_REQUEST_HEADERS),
+        remaining_tokens=first(*_TOKEN_HEADERS),
+        retry_after_s=_number(headers.get("retry-after")),
+    )
+
+
+def _raise_for(response: httpx2.Response) -> None:
+    status = response.status_code
+    if status < 400:
+        return
+    if status in (401, 403):
+        raise ProviderAuthError("Provider rejected the credential")
+    if status == 429:
+        raise ProviderRateLimited(rate_limits(response.headers).retry_after_s)
+    if status >= 500 or status in (408, 409):
+        raise ProviderUnavailable(f"Provider returned {status}")
+    raise ProviderRequestError(f"Provider rejected the request ({status})")
+
+
+async def _sse(lines: AsyncIterator[str]) -> AsyncIterator[tuple[str, dict[str, Any]]]:
+    event = "message"
+    async for line in lines:
+        if line.startswith("event:"):
+            event = line[6:].strip()
+        elif line.startswith("data:"):
+            data = line[5:].strip()
+            if data == "[DONE]":
+                return
+            try:
+                parsed = json.loads(data)
+            except json.JSONDecodeError:
+                raise ProviderUnavailable("Provider sent an unreadable stream") from None
+            if isinstance(parsed, dict):
+                yield event, parsed
+        elif not line:
+            event = "message"
+
+
+class OpenAICompatibleAdapter:
+    """Chat Completions with tool calls, JSON mode, streaming and usage."""
+
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str,
+        client: httpx2.AsyncClient,
+    ) -> None:
+        self._base = base_url.rstrip("/")
+        self._headers = {"Authorization": f"Bearer {api_key}"}
+        self._client = client
+        self.last_limits = RateLimits()
+
+    @staticmethod
+    def _message(message: ModelMessage) -> dict[str, Any]:
+        body: dict[str, Any] = {"role": message.role, "content": message.content}
+        if message.tool_calls:
+            body["tool_calls"] = [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {"name": call.name, "arguments": call.arguments},
+                }
+                for call in message.tool_calls
+            ]
+        if message.tool_call_id is not None:
+            body["tool_call_id"] = message.tool_call_id
+        return body
+
+    def _payload(self, request: ModelRequest, *, stream: bool) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "model": request.model,
+            "messages": [self._message(message) for message in request.messages],
+        }
+        if request.response_format == "json_object":
+            payload["response_format"] = {"type": "json_object"}
+        if request.tools:
+            payload["tools"] = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": tool.name,
+                        "description": tool.description,
+                        "parameters": tool.parameters,
+                    },
+                }
+                for tool in request.tools
+            ]
+        if request.max_output_tokens is not None:
+            payload["max_tokens"] = request.max_output_tokens
+        if request.temperature is not None:
+            payload["temperature"] = request.temperature
+        if stream:
+            payload["stream"] = True
+            payload["stream_options"] = {"include_usage": True}
+        return payload
+
+    @staticmethod
+    def _usage(usage: Mapping[str, Any] | None) -> tuple[int, int, int, int]:
+        usage = usage or {}
+        prompt = cast(Mapping[str, Any], usage.get("prompt_tokens_details") or {})
+        completion = cast(Mapping[str, Any], usage.get("completion_tokens_details") or {})
+        cached = prompt.get("cached_tokens") or usage.get("prompt_cache_hit_tokens") or 0
+        return (
+            int(usage.get("prompt_tokens") or 0),
+            int(usage.get("completion_tokens") or 0),
+            int(cached),
+            int(completion.get("reasoning_tokens") or 0),
+        )
+
+    async def complete(self, request: ModelRequest) -> ModelResponse:
+        try:
+            response = await self._client.post(
+                f"{self._base}/chat/completions",
+                headers=self._headers,
+                json=self._payload(request, stream=False),
+            )
+        except httpx2.HTTPError:
+            raise ProviderUnavailable("Provider could not be reached") from None
+        self.last_limits = rate_limits(response.headers)
+        _raise_for(response)
+        body = response.json()
+        choice = (body.get("choices") or [{}])[0]
+        message = choice.get("message") or {}
+        calls = tuple(
+            ToolCall(
+                str(call.get("id")),
+                str((call.get("function") or {}).get("name")),
+                str((call.get("function") or {}).get("arguments") or "{}"),
+            )
+            for call in message.get("tool_calls") or []
+        )
+        prompt, completion, cached, reasoning = self._usage(body.get("usage"))
+        return ModelResponse(
+            content=message.get("content") or "",
+            input_tokens=prompt,
+            output_tokens=completion,
+            cached_tokens=cached,
+            reasoning_tokens=reasoning,
+            reasoning=message.get("reasoning_content") or "",
+            tool_calls=calls,
+            finish_reason=choice.get("finish_reason") or "stop",
+            model=body.get("model"),
+            request_id=body.get("id"),
+        )
+
+    async def stream(self, request: ModelRequest) -> AsyncIterator[StreamDelta]:
+        content: list[str] = []
+        reasoning: list[str] = []
+        calls: dict[int, dict[str, str]] = {}
+        usage: Mapping[str, Any] | None = None
+        finish = "stop"
+        model: str | None = None
+        request_id: str | None = None
+        try:
+            async with self._client.stream(
+                "POST",
+                f"{self._base}/chat/completions",
+                headers=self._headers,
+                json=self._payload(request, stream=True),
+            ) as response:
+                self.last_limits = rate_limits(response.headers)
+                if response.status_code >= 400:
+                    await response.aread()
+                    _raise_for(response)
+                async for _, chunk in _sse(response.aiter_lines()):
+                    model = chunk.get("model") or model
+                    request_id = chunk.get("id") or request_id
+                    usage = chunk.get("usage") or usage
+                    for choice in chunk.get("choices") or []:
+                        delta = choice.get("delta") or {}
+                        if text := delta.get("content"):
+                            content.append(text)
+                            yield StreamDelta("token", text)
+                        if thought := delta.get("reasoning_content"):
+                            reasoning.append(thought)
+                            yield StreamDelta("reasoning", thought)
+                        for call in delta.get("tool_calls") or []:
+                            slot = calls.setdefault(
+                                int(call.get("index", 0)), {"id": "", "name": "", "arguments": ""}
+                            )
+                            function = call.get("function") or {}
+                            slot["id"] = call.get("id") or slot["id"]
+                            slot["name"] = function.get("name") or slot["name"]
+                            slot["arguments"] += function.get("arguments") or ""
+                        finish = choice.get("finish_reason") or finish
+        except httpx2.HTTPError:
+            raise ProviderUnavailable("Provider stream was interrupted") from None
+        prompt, completion, cached, reasoning_tokens = self._usage(usage)
+        yield StreamDelta(
+            "done",
+            response=ModelResponse(
+                content="".join(content),
+                input_tokens=prompt,
+                output_tokens=completion,
+                cached_tokens=cached,
+                reasoning_tokens=reasoning_tokens,
+                reasoning="".join(reasoning),
+                tool_calls=tuple(
+                    ToolCall(slot["id"], slot["name"], slot["arguments"] or "{}")
+                    for _, slot in sorted(calls.items())
+                ),
+                finish_reason=finish,
+                model=model,
+                request_id=request_id,
+            ),
+        )
+
+    async def _get(self, path: str) -> Any:
+        try:
+            response = await self._client.get(f"{self._base}{path}", headers=self._headers)
+        except httpx2.HTTPError:
+            raise ProviderUnavailable("Provider could not be reached") from None
+        _raise_for(response)
+        return response.json()
+
+    async def list_models(self) -> list[str]:
+        body = await self._get("/models")
+        return sorted(str(item.get("id")) for item in body.get("data") or [] if item.get("id"))
+
+    async def quotas(self) -> list[QuotaObservation]:
+        return []
+
+
+class DeepSeekAdapter(OpenAICompatibleAdapter):
+    async def quotas(self) -> list[QuotaObservation]:
+        body = await self._get("/user/balance")
+        found: list[QuotaObservation] = []
+        for info in body.get("balance_infos") or []:
+            currency = str(info.get("currency", "")).lower()
+            if currency not in ("cny", "usd"):
+                continue
+            found.append(
+                QuotaObservation(
+                    kind="balance",
+                    used=None,
+                    limit=_number(info.get("total_balance")),
+                    unit=cast(Literal["cny", "usd"], currency),
+                    status="ok" if body.get("is_available") else "limited",
+                    details={
+                        "granted": _number(info.get("granted_balance")),
+                        "topped_up": _number(info.get("topped_up_balance")),
+                    },
+                )
+            )
+        return found
+
+
+class OpenCodeGoAdapter(OpenAICompatibleAdapter):
+    _WINDOWS: dict[str, Literal["rolling_5h", "weekly", "monthly"]] = {
+        "5h": "rolling_5h",
+        "weekly": "weekly",
+        "monthly": "monthly",
+    }
+
+    async def quotas(self) -> list[QuotaObservation]:
+        body = await self._get("/usage")
+        found: list[QuotaObservation] = []
+        for name, window in (body.get("windows") or {}).items():
+            kind = self._WINDOWS.get(name)
+            if kind is None or not isinstance(window, dict):
+                continue
+            used = _number(window.get("percent_used"))
+            limited = window.get("status") == "limited" or (used is not None and used >= 100)
+            status: Literal["ok", "near", "limited"] = (
+                "limited" if limited else "near" if used is not None and used >= 90 else "ok"
+            )
+            resets = window.get("resets_at")
+            found.append(
+                QuotaObservation(
+                    kind=kind,
+                    used=used,
+                    limit=100.0,
+                    unit="percent",
+                    status=status,
+                    resets_at=datetime.fromisoformat(resets.replace("Z", "+00:00"))
+                    if isinstance(resets, str)
+                    else None,
+                    details={"extra_usage": bool(body.get("extra_usage_enabled"))},
+                )
+            )
+        return found
+
+
+class AnthropicAdapter:
+    """Messages API with tools, thinking text, streaming and prompt cache usage."""
+
+    def __init__(self, base_url: str, api_key: str, client: httpx2.AsyncClient) -> None:
+        self._base = base_url.rstrip("/")
+        self._headers = {
+            "x-api-key": api_key,
+            "anthropic-version": ANTHROPIC_VERSION,
+        }
+        self._client = client
+        self.last_limits = RateLimits()
+
+    @staticmethod
+    def _payload(request: ModelRequest, *, stream: bool) -> dict[str, Any]:
+        system = "\n\n".join(
+            m.content for m in request.messages if m.role in ("system", "developer")
+        )
+        messages: list[dict[str, Any]] = []
+        for message in request.messages:
+            if message.role in ("system", "developer"):
+                continue
+            if message.role == "tool":
+                block: dict[str, Any] = {
+                    "type": "tool_result",
+                    "tool_use_id": message.tool_call_id,
+                    "content": message.content,
+                }
+                messages.append({"role": "user", "content": [block]})
+                continue
+            blocks: list[dict[str, Any]] = []
+            if message.content:
+                blocks.append({"type": "text", "text": message.content})
+            for call in message.tool_calls:
+                try:
+                    arguments = json.loads(call.arguments or "{}")
+                except json.JSONDecodeError:
+                    arguments = {}
+                blocks.append(
+                    {"type": "tool_use", "id": call.id, "name": call.name, "input": arguments}
+                )
+            messages.append({"role": message.role, "content": blocks})
+        limit = request.max_output_tokens or _DEFAULT_MAX_TOKENS
+        payload: dict[str, Any] = {"model": request.model, "messages": messages}
+        payload["max_tokens"] = limit
+        if system:
+            payload["system"] = system
+        if request.tools:
+            payload["tools"] = [
+                {"name": t.name, "description": t.description, "input_schema": t.parameters}
+                for t in request.tools
+            ]
+        if request.temperature is not None:
+            payload["temperature"] = request.temperature
+        if stream:
+            payload["stream"] = True
+        return payload
+
+    async def complete(self, request: ModelRequest) -> ModelResponse:
+        try:
+            response = await self._client.post(
+                f"{self._base}/v1/messages",
+                headers=self._headers,
+                json=self._payload(request, stream=False),
+            )
+        except httpx2.HTTPError:
+            raise ProviderUnavailable("Provider could not be reached") from None
+        self.last_limits = rate_limits(response.headers)
+        _raise_for(response)
+        body = response.json()
+        text: list[str] = []
+        thinking: list[str] = []
+        calls: list[ToolCall] = []
+        for block in body.get("content") or []:
+            if block.get("type") == "text":
+                text.append(block.get("text") or "")
+            elif block.get("type") == "thinking":
+                thinking.append(block.get("thinking") or "")
+            elif block.get("type") == "tool_use":
+                calls.append(
+                    ToolCall(
+                        str(block.get("id")), str(block.get("name")), json.dumps(block.get("input"))
+                    )
+                )
+        usage = body.get("usage") or {}
+        return ModelResponse(
+            content="".join(text),
+            input_tokens=int(usage.get("input_tokens") or 0)
+            + int(usage.get("cache_read_input_tokens") or 0),
+            output_tokens=int(usage.get("output_tokens") or 0),
+            cached_tokens=int(usage.get("cache_read_input_tokens") or 0),
+            reasoning="".join(thinking),
+            tool_calls=tuple(calls),
+            finish_reason=body.get("stop_reason") or "stop",
+            model=body.get("model"),
+            request_id=body.get("id"),
+        )
+
+    async def stream(self, request: ModelRequest) -> AsyncIterator[StreamDelta]:
+        text: list[str] = []
+        thinking: list[str] = []
+        blocks: dict[int, dict[str, str]] = {}
+        input_tokens = cached = output_tokens = 0
+        finish = "stop"
+        model: str | None = None
+        request_id: str | None = None
+        try:
+            async with self._client.stream(
+                "POST",
+                f"{self._base}/v1/messages",
+                headers=self._headers,
+                json=self._payload(request, stream=True),
+            ) as response:
+                self.last_limits = rate_limits(response.headers)
+                if response.status_code >= 400:
+                    await response.aread()
+                    _raise_for(response)
+                async for event, data in _sse(response.aiter_lines()):
+                    kind = data.get("type", event)
+                    if kind == "message_start":
+                        message = data.get("message") or {}
+                        model, request_id = message.get("model"), message.get("id")
+                        usage = message.get("usage") or {}
+                        cached = int(usage.get("cache_read_input_tokens") or 0)
+                        input_tokens = int(usage.get("input_tokens") or 0) + cached
+                    elif kind == "content_block_start":
+                        block = data.get("content_block") or {}
+                        if block.get("type") == "tool_use":
+                            blocks[int(data.get("index", 0))] = {
+                                "id": str(block.get("id")),
+                                "name": str(block.get("name")),
+                                "arguments": "",
+                            }
+                    elif kind == "content_block_delta":
+                        delta = data.get("delta") or {}
+                        if delta.get("type") == "text_delta":
+                            text.append(delta.get("text") or "")
+                            yield StreamDelta("token", delta.get("text") or "")
+                        elif delta.get("type") == "thinking_delta":
+                            thinking.append(delta.get("thinking") or "")
+                            yield StreamDelta("reasoning", delta.get("thinking") or "")
+                        elif delta.get("type") == "input_json_delta":
+                            slot = blocks.get(int(data.get("index", 0)))
+                            if slot is not None:
+                                slot["arguments"] += delta.get("partial_json") or ""
+                    elif kind == "message_delta":
+                        finish = (data.get("delta") or {}).get("stop_reason") or finish
+                        output_tokens = int((data.get("usage") or {}).get("output_tokens") or 0)
+                    elif kind == "error":
+                        raise ProviderUnavailable("Provider reported a stream error")
+        except httpx2.HTTPError:
+            raise ProviderUnavailable("Provider stream was interrupted") from None
+        yield StreamDelta(
+            "done",
+            response=ModelResponse(
+                content="".join(text),
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                cached_tokens=cached,
+                reasoning="".join(thinking),
+                tool_calls=tuple(
+                    ToolCall(slot["id"], slot["name"], slot["arguments"] or "{}")
+                    for _, slot in sorted(blocks.items())
+                ),
+                finish_reason=finish,
+                model=model,
+                request_id=request_id,
+            ),
+        )
+
+    async def list_models(self) -> list[str]:
+        try:
+            response = await self._client.get(f"{self._base}/v1/models", headers=self._headers)
+        except httpx2.HTTPError:
+            raise ProviderUnavailable("Provider could not be reached") from None
+        _raise_for(response)
+        return sorted(str(item.get("id")) for item in response.json().get("data") or [])
+
+    async def quotas(self) -> list[QuotaObservation]:
+        return []
+
+
+type Adapter = OpenAICompatibleAdapter | AnthropicAdapter
+
+
+def adapter_for(
+    name: str, base_url: str | None, api_key: str, client: httpx2.AsyncClient
+) -> Adapter:
+    base = base_url or DEFAULT_BASE_URLS.get(name)
+    if base is None:
+        raise ProviderRequestError("This provider needs a base URL")
+    if name == "anthropic":
+        return AnthropicAdapter(base, api_key, client)
+    if name == "deepseek":
+        return DeepSeekAdapter(base, api_key, client)
+    if name == "opencode_go":
+        return OpenCodeGoAdapter(base, api_key, client)
+    if name in ("openai", "openai_compat"):
+        return OpenAICompatibleAdapter(base, api_key, client)
+    raise ProviderRequestError("Unknown provider adapter")
+
+
+__all__ = ["ProviderError", "adapter_for", "rate_limits"]
