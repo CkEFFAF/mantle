@@ -16,6 +16,7 @@ from mantle.ops.jobs import Worker
 from mantle.runtime.agent import AgentRuntime
 from mantle.runtime.core_tools import build_core_tools
 from mantle.runtime.devices import build_device_tools
+from mantle.runtime.experiment_tools import build_experiment_tools
 from mantle.runtime.external import ExternalRuntime, RuntimeSelector
 from mantle.runtime.supervisor import Supervisor, conversation_history
 from mantle.runtime.tasks import TaskService
@@ -27,6 +28,7 @@ from mantle.substrate.database import CONNECTION_ERRORS, Database
 from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_protocol import StreamEvent
+from mantle.substrate.experiments import PostgresExperimentStore
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job
 from mantle.substrate.memory import PostgresMemoryStore
@@ -78,6 +80,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 ids=ids,
             ),
             *build_device_tools(bridge=devices, access=access, clock=clock, ids=ids),
+            *build_experiment_tools(PostgresExperimentStore(database)),
         ]
     )
 
