@@ -470,6 +470,18 @@ async def choose_message(
     if choice is None:
         _not_found()
     found = await supervisor(request)
+    approval = choice.provenance.get("approval")
+    if isinstance(approval, str) and choice.author_kind == "bot":
+        try:
+            approval_id = UUID(approval)
+        except ValueError:
+            _not_found()
+        if await found.decide_approval(tenant, approval_id, body.option_id) is None:
+            raise MantleError(
+                ErrorCode.STATE_CONFLICT, "The approval is already decided", status_code=409
+            )
+        request.app.state.supervision_run_wake.set()
+        return Response(status_code=202)
     async with stores.database.unit_of_work(tenant, None) as work:
         try:
             decision = await found.choose(tenant, choice, body.option_id, work=work)

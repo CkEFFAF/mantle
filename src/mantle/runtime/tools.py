@@ -4,6 +4,7 @@ import math
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Literal
+from uuid import UUID
 
 from pydantic import JsonValue
 
@@ -14,13 +15,44 @@ from mantle.substrate.tasks_protocol import Run, Task
 from .model import ToolDef
 
 type ActionClass = Literal[
-    "read", "record.write", "memory.write", "task.write", "ask", "files.write", "device.exec"
+    "read",
+    "record.write",
+    "memory.write",
+    "task.write",
+    "ask",
+    "files.read",
+    "files.write",
+    "device.exec",
+    "agent",
+    "network",
 ]
 # Until the permission engine (M5) decides each call, native bots only get these classes.
+# Device classes are offered because every device call passes a folder grant or an approval.
 ALLOWED_CLASSES: frozenset[str] = frozenset(
-    {"read", "record.write", "memory.write", "task.write", "ask"}
+    {
+        "read",
+        "record.write",
+        "memory.write",
+        "task.write",
+        "ask",
+        "files.read",
+        "files.write",
+        "device.exec",
+        "agent",
+    }
 )
-ALWAYS_AVAILABLE = frozenset({"ask_user", "tasks.update"})
+ALWAYS_AVAILABLE = frozenset(
+    {
+        "ask_user",
+        "tasks.update",
+        "devices.list",
+        "device.ls",
+        "device.read",
+        "device.write",
+        "device.run",
+        "device.agent",
+    }
+)
 
 
 class ToolError(Exception):
@@ -33,7 +65,9 @@ class ToolResult:
     ok: bool = True
     trust: Literal["internal", "untrusted"] = "internal"
     question: str | None = None
-    """Set by ``ask_user``: the run waits for the user's answer."""
+    """Set by ``ask_user`` and approvals: the run waits for an answer."""
+    wait_on: Literal["user", "approval"] = "user"
+    approval_id: UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)

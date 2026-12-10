@@ -199,14 +199,14 @@ async def test_slow_and_crashing_tools_return_safe_errors() -> None:
     extra = (
         Tool("tasks.slow", "Slow", {"type": "object"}, "task.write", slow, timeout_s=0.01),
         Tool("tasks.crash", "Crash", {"type": "object"}, "task.write", crash),
-        Tool("device.run", "Not allowed yet", {"type": "object"}, "device.exec", crash),
+        Tool("net.fetch", "Not allowed yet", {"type": "object"}, "network", crash),
     )
     world = await _world(
-        [_reply("", ("tasks.slow", {}), ("tasks.crash", {}), ("device.run", {})), _reply("ok")],
+        [_reply("", ("tasks.slow", {}), ("tasks.crash", {}), ("net.fetch", {})), _reply("ok")],
         extra=extra,
     )
     bot = replace(
-        world.handle.bot, tools=[*world.handle.bot.tools, "tasks.slow", "tasks.crash", "device.run"]
+        world.handle.bot, tools=[*world.handle.bot.tools, "tasks.slow", "tasks.crash", "net.fetch"]
     )
     world.handle = replace(world.handle, bot=bot)
     events = await _run(world)
@@ -214,7 +214,8 @@ async def test_slow_and_crashing_tools_return_safe_errors() -> None:
     assert results[0] == "tasks.slow timed out."
     assert results[1] == "tasks.crash failed (RuntimeError)."
     assert "secret" not in " ".join(results)
-    assert results[2] == "There is no tool named device.run."  # Not offered before M5.
+    # Device classes are offered behind approvals; network access is not offered yet.
+    assert results[2] == "There is no tool named net.fetch."
 
 
 async def test_ask_user_waits_and_interrupts_stop_at_a_safe_point() -> None:

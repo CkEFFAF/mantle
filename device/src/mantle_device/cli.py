@@ -13,6 +13,7 @@ from .connection import connected_recently, run_device
 from .enrollment import enroll
 from .errors import DeviceError
 from .inventory import collect_inventory, exclusions
+from .operations import allowed_roots, set_allowed
 from .storage import Configuration
 
 
@@ -36,6 +37,11 @@ def _arguments() -> argparse.ArgumentParser:
     commands.add_parser("status", help="Show local enrollment and connection status")
     commands.add_parser("run", help="Connect and stay online")
     commands.add_parser("forget", help="Remove this device's local credentials")
+    allow = commands.add_parser("allow", help="Let Mantle work inside a folder on this device")
+    allow.add_argument("path", type=Path)
+    disallow = commands.add_parser("disallow", help="Stop Mantle working inside a folder")
+    disallow.add_argument("path", type=Path)
+    commands.add_parser("allowed", help="List the folders Mantle may work in")
     return parser
 
 
@@ -97,6 +103,21 @@ def main(argv: list[str] | None = None) -> int:
                 _display_status(config)
             case "run":
                 asyncio.run(run_device(config))
+            case "allow":
+                folder = args.path.expanduser().resolve()
+                if not folder.is_dir():
+                    raise DeviceError("Allow an existing folder")
+                config.directory.mkdir(parents=True, exist_ok=True)
+                set_allowed(config.directory, [*allowed_roots(config.directory), folder])
+                print(f"Allowed {folder}")
+            case "disallow":
+                folder = args.path.expanduser().resolve()
+                roots = [r for r in allowed_roots(config.directory) if r != folder]
+                set_allowed(config.directory, roots)
+                print(f"Disallowed {folder}")
+            case "allowed":
+                for root in allowed_roots(config.directory):
+                    print(root)
             case "forget":
                 with config.running():
                     config.forget()

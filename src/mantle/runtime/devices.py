@@ -1,0 +1,293 @@
+"""Bot tools that work on the owner's devices, behind folder grants and approvals."""
+
+import base64
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from typing import Protocol, cast
+from uuid import UUID
+
+from pydantic import JsonValue
+
+from mantle.core.protocol import Clock, IdSource
+from mantle.core.tenancy import TenantContext
+from mantle.substrate.device_access_protocol import (
+    OP_CLASSES,
+    AccessNotFound,
+    ApprovalDraft,
+    DeviceAccessStore,
+    InvalidPath,
+    normal_path,
+)
+
+from .tools import Tool, ToolContext, ToolError, ToolResult
+
+MAX_TEXT = 32_000
+
+
+@dataclass(frozen=True, slots=True)
+class DeviceView:
+    id: UUID
+    name: str
+    online: bool
+    features: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
+class InvokeOutcome:
+    ok: bool
+    data: JsonValue = None
+    error_code: str | None = None
+    error: str | None = None
+
+
+type LogSink = Callable[[str, str], Awaitable[None]]
+
+
+class DeviceBridge(Protocol):
+    async def devices(self, ctx: TenantContext) -> list[DeviceView]: ...
+
+    async def invoke(
+        self,
+        ctx: TenantContext,
+        device_id: UUID,
+        op: str,
+        args: dict[str, JsonValue],
+        *,
+        run_id: UUID,
+        timeout_s: float,
+        on_log: LogSink | None = None,
+    ) -> InvokeOutcome:
+        """Raises ``DeviceOffline`` when the device cannot be reached."""
+        ...
+
+
+class DeviceOffline(Exception):
+    pass
+
+
+def describe(op: str, args: Mapping[str, JsonValue]) -> str:
+    if op == "shell.exec":
+        return f"run `{args.get('command')}` in {args.get('cwd')}"
+    if op == "files.write":
+        return f"write {args.get('path')}"
+    if op == "agent.run":
+        return f"run the {args.get('agent')} agent in {args.get('cwd')}"
+    return f"read {args.get('path')}"
+
+
+def build_device_tools(
+    *, bridge: DeviceBridge, access: DeviceAccessStore, clock: Clock, ids: IdSource
+) -> list[Tool]:
+    async def find(call: ToolContext, raw: JsonValue) -> DeviceView:
+        wanted = str(raw).strip().lower()
+        for device in await bridge.devices(call.tenant):
+            if str(device.id) == wanted or device.name.lower() == wanted:
+                return device
+        raise ToolError("No such device; call devices.list")
+
+    async def gated(
+        call: ToolContext,
+        device: DeviceView,
+        op: str,
+        path_arg: str,
+        args: dict[str, JsonValue],
+        timeout_s: float,
+    ) -> ToolResult | InvokeOutcome:
+        """Invoke when a grant covers the call; otherwise ask the owner to approve it."""
+        try:
+            path = normal_path(str(args.get(path_arg, "")))
+        except InvalidPath as error:
+            raise ToolError(str(error)) from None
+        args = {**args, path_arg: path}
+        op_class = OP_CLASSES[op]
+        if not await access.use(call.tenant, device.id, op_class, path, call.bot.id):
+            try:
+                approval = await access.request(
+                    call.tenant,
+                    ApprovalDraft(
+                        ids(),
+                        device.id,
+                        call.bot.id,
+                        op,
+                        path,
+                        call.task.id,
+                        call.run.id,
+                        {"args": args, "device_name": device.name},
+                    ),
+                    clock.now(),
+                )
+            except AccessNotFound:
+                raise ToolError("No such device") from None
+            question = f"May {call.bot.name} {describe(op, args)} on {device.name}?"
+            return ToolResult(
+                "Waiting for the owner's approval. When it is given, call the tool again.",
+                question=question,
+                wait_on="approval",
+                approval_id=approval.id,
+            )
+        if not device.online:
+            raise ToolError(f"{device.name} is offline")
+        try:
+            return await bridge.invoke(
+                call.tenant, device.id, op, args, run_id=call.run.id, timeout_s=timeout_s
+            )
+        except DeviceOffline:
+            raise ToolError(f"{device.name} is offline") from None
+
+    def failed(outcome: InvokeOutcome) -> ToolError:
+        return ToolError(f"The device refused: {outcome.error or outcome.error_code}")
+
+    async def list_devices(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        found = await bridge.devices(call.tenant)
+        lines = [
+            f"- {d.name} ({d.id}) {'online' if d.online else 'offline'}"
+            + (f"; can: {', '.join(sorted(d.features))}" if d.features else "")
+            for d in found
+        ]
+        return ToolResult("\n".join(lines) or "No devices are enrolled.")
+
+    async def list_files(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        device = await find(call, args["device"])
+        outcome = await gated(call, device, "files.list", "path", {"path": args["path"]}, 30)
+        if isinstance(outcome, ToolResult):
+            return outcome
+        if not outcome.ok:
+            raise failed(outcome)
+        data = cast(dict[str, JsonValue], outcome.data)
+        entries = cast(list[dict[str, JsonValue]], data.get("entries", []))
+        lines = [f"{e['kind']}\t{e['size']}\t{e['name']}" for e in entries]
+        return ToolResult("\n".join(lines) or "(empty)", trust="untrusted")
+
+    async def read_file(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        device = await find(call, args["device"])
+        request: dict[str, JsonValue] = {
+            "path": args["path"],
+            "offset": args.get("offset", 0),
+            "length": MAX_TEXT,
+        }
+        outcome = await gated(call, device, "files.read", "path", request, 60)
+        if isinstance(outcome, ToolResult):
+            return outcome
+        if not outcome.ok:
+            raise failed(outcome)
+        data = cast(dict[str, JsonValue], outcome.data)
+        text = base64.b64decode(str(data.get("data", ""))).decode("utf-8", "replace")
+        more = (
+            ""
+            if data.get("eof")
+            else f"\n[more from offset {int(cast(int, data['offset'])) + MAX_TEXT}]"
+        )
+        return ToolResult(text + more, trust="untrusted")
+
+    async def write_file(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        device = await find(call, args["device"])
+        content = str(args["content"]).encode("utf-8")
+        request: dict[str, JsonValue] = {
+            "path": args["path"],
+            "data": base64.b64encode(content).decode("ascii"),
+            "mode": args.get("mode", "create"),
+        }
+        outcome = await gated(call, device, "files.write", "path", request, 60)
+        if isinstance(outcome, ToolResult):
+            return outcome
+        if not outcome.ok:
+            raise failed(outcome)
+        return ToolResult(f"Wrote {len(content)} bytes.")
+
+    async def run(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        device = await find(call, args["device"])
+        timeout = float(cast(float, args.get("timeout_s", 600)))
+        request: dict[str, JsonValue] = {
+            "command": args["command"],
+            "cwd": args["cwd"],
+            "timeout_s": timeout,
+        }
+        outcome = await gated(call, device, "shell.exec", "cwd", request, timeout + 30)
+        if isinstance(outcome, ToolResult):
+            return outcome
+        if not outcome.ok:
+            raise failed(outcome)
+        data = cast(dict[str, JsonValue], outcome.data)
+        summary = (
+            f"exit {data.get('exit_code')}"
+            + (" (timed out)" if data.get("timed_out") else "")
+            + f" after {data.get('duration_s')}s\n--- stdout (tail)\n{data.get('stdout_tail')}"
+            + f"\n--- stderr (tail)\n{data.get('stderr_tail')}"
+        )
+        return ToolResult(summary, ok=data.get("exit_code") == 0, trust="untrusted")
+
+    device_arg: dict[str, JsonValue] = {"type": "string", "minLength": 1, "maxLength": 100}
+    path_arg: dict[str, JsonValue] = {"type": "string", "minLength": 1, "maxLength": 1024}
+    return [
+        Tool(
+            "devices.list",
+            "List the owner's devices, whether they are online and what they can do.",
+            {"type": "object", "properties": {}, "additionalProperties": False},
+            "read",
+            list_devices,
+        ),
+        Tool(
+            "device.ls",
+            "List a folder on a device.",
+            {
+                "type": "object",
+                "properties": {"device": device_arg, "path": path_arg},
+                "required": ["device", "path"],
+                "additionalProperties": False,
+            },
+            "files.read",
+            list_files,
+        ),
+        Tool(
+            "device.read",
+            "Read a text file on a device (about 32,000 characters at a time).",
+            {
+                "type": "object",
+                "properties": {
+                    "device": device_arg,
+                    "path": path_arg,
+                    "offset": {"type": "integer", "minimum": 0},
+                },
+                "required": ["device", "path"],
+                "additionalProperties": False,
+            },
+            "files.read",
+            read_file,
+        ),
+        Tool(
+            "device.write",
+            "Write a text file on a device; mode create (default), overwrite or append.",
+            {
+                "type": "object",
+                "properties": {
+                    "device": device_arg,
+                    "path": path_arg,
+                    "content": {"type": "string", "maxLength": 400_000},
+                    "mode": {"type": "string", "enum": ["create", "overwrite", "append"]},
+                },
+                "required": ["device", "path", "content"],
+                "additionalProperties": False,
+            },
+            "files.write",
+            write_file,
+            timeout_s=90,
+        ),
+        Tool(
+            "device.run",
+            "Run a shell command in a folder on a device and get its exit code and output tail.",
+            {
+                "type": "object",
+                "properties": {
+                    "device": device_arg,
+                    "command": {"type": "string", "minLength": 1, "maxLength": 8000},
+                    "cwd": path_arg,
+                    "timeout_s": {"type": "number", "minimum": 1, "maximum": 86400},
+                },
+                "required": ["device", "command", "cwd"],
+                "additionalProperties": False,
+            },
+            "device.exec",
+            run,
+            timeout_s=86_430,
+        ),
+    ]

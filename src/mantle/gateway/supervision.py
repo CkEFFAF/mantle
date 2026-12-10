@@ -15,6 +15,7 @@ from mantle.core.tenancy import TenantContext
 from mantle.ops.jobs import Worker
 from mantle.runtime.agent import AgentRuntime
 from mantle.runtime.core_tools import build_core_tools
+from mantle.runtime.devices import build_device_tools
 from mantle.runtime.supervisor import Supervisor, conversation_history
 from mantle.runtime.tasks import TaskService
 from mantle.runtime.tools import ToolRegistry
@@ -22,6 +23,7 @@ from mantle.substrate.bots import PostgresBotStore, PostgresTemplateStore
 from mantle.substrate.bots_protocol import Bot, TemplateNotFound
 from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.database import CONNECTION_ERRORS, Database
+from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_protocol import StreamEvent
 from mantle.substrate.jobs import PostgresJobQueue
@@ -33,6 +35,7 @@ from mantle.substrate.tasks import PostgresSupervisionWork, PostgresTaskStore
 from mantle.substrate.tasks_protocol import Task, TaskFilter
 
 from .authentication import identity_database
+from .device_work import LinkBridge
 from .model_router import RouterCaller, process_router
 from .readiness import DatabaseProvider
 
@@ -61,15 +64,20 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
     service = TaskService(
         tasks, clock, ids, user_limit=app.state.task_user_limit, eager_start=not execute
     )
+    access = PostgresDeviceAccessStore(database)
+    devices = LinkBridge(lambda: getattr(app.state, "device_links", None), database, clock)
     registry = ToolRegistry(
-        build_core_tools(
-            memory=PostgresMemoryStore(database, events),
-            records=PostgresRecordStore(database, events),
-            refs=PostgresRefStore(database, events),
-            tasks=tasks,
-            clock=clock,
-            ids=ids,
-        )
+        [
+            *build_core_tools(
+                memory=PostgresMemoryStore(database, events),
+                records=PostgresRecordStore(database, events),
+                refs=PostgresRefStore(database, events),
+                tasks=tasks,
+                clock=clock,
+                ids=ids,
+            ),
+            *build_device_tools(bridge=devices, access=access, clock=clock, ids=ids),
+        ]
     )
 
     history = conversation_history(conversations, HISTORY)
@@ -116,6 +124,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         instructions=instructions,
         execute=execute,
         transaction=lambda ctx: database.unit_of_work(ctx, None),
+        access=access,
     )
     app.state.supervisor = found
     app.state.supervised_service = service
