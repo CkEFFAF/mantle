@@ -36,6 +36,8 @@ class GrantOperation(StrEnum):
     USAGE_READ = "usage.read"
     IMPORT_RUN = "import.run"
     GROUPS_READ = "groups.read"
+    BOTS_READ = "bots.read"
+    BOTS_WRITE = "bots.write"
 
 
 def grant_scope(pattern: str) -> str:

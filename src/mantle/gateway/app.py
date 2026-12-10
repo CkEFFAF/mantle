@@ -32,6 +32,7 @@ from .realtime import run_realtime
 from .routes import (
     account,
     admin,
+    bots,
     devices,
     groups,
     login,
@@ -238,6 +239,7 @@ def create_app(
             providers.install(app, clock=clock, ids=next_id)
             usage.install(app, clock=clock, ids=next_id)
             routing.install(app, clock=clock)
+            bots.install(app, clock=clock, ids=next_id)
             install_realtime(app, config)
         install_web(app, config.web_dir)
     return app

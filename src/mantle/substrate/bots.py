@@ -1,0 +1,229 @@
+"""PostgreSQL role templates (admin functions) and personal bots."""
+
+import json
+from datetime import datetime
+from typing import cast
+from uuid import UUID
+
+import asyncpg
+
+from mantle.core.protocol import JsonObject
+from mantle.core.tenancy import TenantContext
+
+from .bots_protocol import (
+    Bot,
+    BotChanges,
+    BotConflict,
+    BotDraft,
+    BotNotFound,
+    RoleTemplate,
+    TemplateNotFound,
+    apply_changes,
+    bot_event,
+    bot_scope,
+)
+from .database import Database
+from .events import PostgresEventLog
+from .protocol import UnitOfWork
+from .registry import tenant_query
+
+_TEMPLATES = "SELECT * FROM admin.list_role_templates()"
+_TEMPLATE = "SELECT * FROM admin.role_template($1, $2)"
+_ROOT = """
+    INSERT INTO public.scopes (id, owner_kind, owner_id, kind, created_at, updated_at)
+    VALUES ($1, 'user', $2, 'user', $3, $3)
+    ON CONFLICT (id) DO NOTHING
+"""
+_SCOPE = """
+    INSERT INTO public.scopes
+      (id, owner_kind, owner_id, kind, parent_id, title, created_at, updated_at)
+    VALUES ($1, 'user', $2, 'agent', $3, $4, $5, $5)
+    ON CONFLICT (id) DO NOTHING
+"""
+_COLUMNS = """id, slug, name, avatar_color, role, instructions, scope_id, projects, publishes,
+      sidebar, permission_mode, notify, model_profiles, tools, max_concurrent_runs,
+      night_policy, status, version, created_at, updated_at, home_device, allowed_devices"""
+_INSERT = f"""
+    INSERT INTO public.bots (
+      id, owner_kind, owner_id, slug, name, avatar_color, role, instructions, scope_id,
+      projects, publishes, sidebar, permission_mode, model_profiles, tools, created_at,
+      updated_at
+    ) VALUES ($1, 'user', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $15)
+    ON CONFLICT (owner_id, slug) DO NOTHING
+    RETURNING {_COLUMNS}
+"""
+_LIST = f"SELECT {_COLUMNS} FROM public.bots ORDER BY name, id"
+_GET = f"SELECT {_COLUMNS} FROM public.bots WHERE id = $1"
+_UPDATE = f"""
+    UPDATE public.bots SET
+      name = $3, avatar_color = $4, instructions = $5, projects = $6, model_profiles = $7,
+      permission_mode = $8, notify = $9, max_concurrent_runs = $10, night_policy = $11,
+      home_device = $12, allowed_devices = $13, status = $14,
+      version = version + 1, updated_at = $15
+    WHERE id = $1 AND version = $2
+    RETURNING {_COLUMNS}
+"""
+
+
+def _json(value: object) -> object:
+    return json.loads(value) if isinstance(value, str) else value
+
+
+def _template(row: asyncpg.Record) -> RoleTemplate:
+    return RoleTemplate(
+        id=row["id"],
+        version=row["version"],
+        name=row["name"],
+        instructions=row["instructions"],
+        sidebar=cast(list[str], _json(row["sidebar"])),
+        tools=list(row["tools"]),
+        publishes=list(row["publishes"]),
+        default_permission_mode=cast(JsonObject, _json(row["default_permission_mode"])),
+        default_capabilities=list(row["default_capabilities"]),
+        model_profiles=cast(JsonObject, _json(row["model_profiles"])),
+    )
+
+
+def _bot(row: asyncpg.Record) -> Bot:
+    return Bot(
+        id=row["id"],
+        slug=row["slug"],
+        name=row["name"],
+        avatar_color=row["avatar_color"],
+        role=row["role"],
+        instructions=row["instructions"],
+        scope_id=row["scope_id"],
+        projects=list(row["projects"]),
+        publishes=list(row["publishes"]),
+        sidebar=cast(list[str], _json(row["sidebar"])),
+        permission_mode=cast(JsonObject, _json(row["permission_mode"])),
+        notify=cast(JsonObject, _json(row["notify"])),
+        model_profiles=cast(JsonObject, _json(row["model_profiles"])),
+        tools=list(row["tools"]),
+        max_concurrent_runs=row["max_concurrent_runs"],
+        night_policy=row["night_policy"],
+        status=row["status"],
+        version=row["version"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        home_device=row["home_device"],
+        allowed_devices=list(row["allowed_devices"]),
+    )
+
+
+class PostgresTemplateStore:
+    def __init__(self, database: Database) -> None:
+        self._database = database
+
+    async def templates(self) -> list[RoleTemplate]:
+        async with self._database.unscoped_transaction() as conn:
+            return [_template(row) for row in await conn.fetch(_TEMPLATES)]
+
+    async def template(self, template_id: str, version: int | None = None) -> RoleTemplate:
+        if version is None:
+            for found in await self.templates():
+                if found.id == template_id:
+                    return found
+            raise TemplateNotFound
+        async with self._database.unscoped_transaction() as conn:
+            row = await conn.fetchrow(_TEMPLATE, template_id, version)
+        if row is None:
+            raise TemplateNotFound
+        return _template(row)
+
+
+class PostgresBotStore:
+    def __init__(self, database: Database, events: PostgresEventLog) -> None:
+        self._database = database
+        self._events = events
+
+    @tenant_query
+    async def create(
+        self, ctx: TenantContext, draft: BotDraft, now: datetime, *, work: UnitOfWork | None = None
+    ) -> Bot:
+        root = f"user:{ctx.user_id}"
+        scope = bot_scope(ctx.user_id, draft.slug)
+        template = draft.template
+        async with self._database.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            await conn.execute(_ROOT, root, ctx.user_id, now)
+            await conn.execute(_SCOPE, scope, ctx.user_id, root, draft.name, now)
+            row = await conn.fetchrow(
+                _INSERT,
+                draft.id,
+                ctx.user_id,
+                draft.slug,
+                draft.name,
+                draft.avatar_color,
+                template.role,
+                draft.instructions,
+                scope,
+                list(draft.projects),
+                template.publishes,
+                template.sidebar,
+                template.default_permission_mode,
+                draft.model_profiles or template.model_profiles,
+                template.tools,
+                now,
+            )
+            if row is None:
+                raise BotConflict(reason="slug")
+            await self._events.append(ctx, bot_event(ctx, draft.id, "bot.created"), uow=unit)
+            return _bot(row)
+
+    @tenant_query
+    async def list_bots(self, ctx: TenantContext) -> list[Bot]:
+        async with self._database.tenant_transaction(ctx) as conn:
+            return [_bot(row) for row in await conn.fetch(_LIST)]
+
+    @tenant_query
+    async def get(self, ctx: TenantContext, bot_id: UUID) -> Bot | None:
+        async with self._database.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(_GET, bot_id)
+        return None if row is None else _bot(row)
+
+    @tenant_query
+    async def update(
+        self,
+        ctx: TenantContext,
+        bot_id: UUID,
+        changes: BotChanges,
+        expected_version: int | None,
+        now: datetime,
+    ) -> Bot:
+        async with self._database.unit_of_work(ctx, None) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            current_row = await conn.fetchrow(_GET, bot_id)
+            if current_row is None:
+                raise BotNotFound
+            current = _bot(current_row)
+            merged = apply_changes(current, changes)
+            row = await conn.fetchrow(
+                _UPDATE,
+                bot_id,
+                current.version if expected_version is None else expected_version,
+                merged.name,
+                merged.avatar_color,
+                merged.instructions,
+                merged.projects,
+                merged.model_profiles,
+                merged.permission_mode,
+                merged.notify,
+                merged.max_concurrent_runs,
+                merged.night_policy,
+                merged.home_device,
+                merged.allowed_devices,
+                merged.status,
+                now,
+            )
+            if row is None:
+                raise BotConflict(current.version)
+            event = (
+                "bot.paused"
+                if changes.status == "paused" and current.status != "paused"
+                else "bot.resumed"
+                if changes.status == "active" and current.status != "active"
+                else "bot.updated"
+            )
+            await self._events.append(ctx, bot_event(ctx, bot_id, event), uow=unit)
+            return _bot(row)

@@ -1,0 +1,145 @@
+"""In-memory role templates and bots."""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from datetime import datetime
+from uuid import UUID
+
+from mantle.core.tenancy import TenantContext
+
+from .bots_protocol import (
+    Bot,
+    BotChanges,
+    BotConflict,
+    BotDraft,
+    BotNotFound,
+    RoleTemplate,
+    TemplateNotFound,
+    apply_changes,
+    bot_event,
+    bot_scope,
+)
+from .events_fakes import InMemoryEventLog, _MemoryUnitOfWork
+from .protocol import UnitOfWork
+
+
+def sample_template(template_id: str = "general", version: int = 1) -> RoleTemplate:
+    return RoleTemplate(
+        id=template_id,
+        version=version,
+        name=template_id.title(),
+        instructions="Help with everyday questions.",
+        sidebar=["notes", "tasks"],
+        tools=["memory.recall", "records.search"],
+        publishes=["note"],
+        default_permission_mode={"preset": "ask_for_risky", "rules": []},
+        default_capabilities=[],
+        model_profiles={},
+    )
+
+
+class InMemoryTemplateStore:
+    def __init__(self, templates: list[RoleTemplate] | None = None) -> None:
+        self._templates = list(templates or [sample_template()])
+
+    async def templates(self) -> list[RoleTemplate]:
+        newest: dict[str, RoleTemplate] = {}
+        for template in self._templates:
+            if template.id not in newest or newest[template.id].version < template.version:
+                newest[template.id] = template
+        return sorted(newest.values(), key=lambda t: t.id)
+
+    async def template(self, template_id: str, version: int | None = None) -> RoleTemplate:
+        for template in await self.templates() if version is None else self._templates:
+            if template.id == template_id and (version is None or template.version == version):
+                return template
+        raise TemplateNotFound
+
+
+class InMemoryBotStore:
+    def __init__(self, events: InMemoryEventLog) -> None:
+        self._events = events
+        self._bots: dict[UUID, tuple[UUID, Bot]] = {}
+
+    @asynccontextmanager
+    async def _work(
+        self, ctx: TenantContext, work: UnitOfWork | None
+    ) -> AsyncIterator[_MemoryUnitOfWork]:
+        if work is not None:
+            yield self._events._check_unit(ctx, work)
+        else:
+            async with self._events._unit_of_work(ctx) as unit:
+                yield unit
+
+    async def create(
+        self, ctx: TenantContext, draft: BotDraft, now: datetime, *, work: UnitOfWork | None = None
+    ) -> Bot:
+        if any(owner == ctx.user_id and b.slug == draft.slug for owner, b in self._bots.values()):
+            raise BotConflict(reason="slug")
+        template = draft.template
+        bot = Bot(
+            id=draft.id,
+            slug=draft.slug,
+            name=draft.name,
+            avatar_color=draft.avatar_color,
+            role=template.role,
+            instructions=draft.instructions,
+            scope_id=bot_scope(ctx.user_id, draft.slug),
+            projects=list(draft.projects),
+            publishes=list(template.publishes),
+            sidebar=list(template.sidebar),
+            permission_mode=dict(template.default_permission_mode),
+            notify={},
+            model_profiles=dict(draft.model_profiles or template.model_profiles),
+            tools=list(template.tools),
+            max_concurrent_runs=3,
+            night_policy="normal",
+            status="active",
+            version=1,
+            created_at=now,
+            updated_at=now,
+        )
+        async with self._work(ctx, work) as unit:
+            await self._events.append(ctx, bot_event(ctx, draft.id, "bot.created"), uow=unit)
+            self._bots[draft.id] = (ctx.user_id, bot)
+            unit.undo.append(lambda: self._undo(draft.id))
+        return bot
+
+    def _undo(self, bot_id: UUID) -> None:
+        self._bots.pop(bot_id, None)
+
+    async def list_bots(self, ctx: TenantContext) -> list[Bot]:
+        return sorted(
+            (bot for owner, bot in self._bots.values() if owner == ctx.user_id),
+            key=lambda bot: (bot.name, str(bot.id)),
+        )
+
+    async def get(self, ctx: TenantContext, bot_id: UUID) -> Bot | None:
+        found = self._bots.get(bot_id)
+        return None if found is None or found[0] != ctx.user_id else found[1]
+
+    async def update(
+        self,
+        ctx: TenantContext,
+        bot_id: UUID,
+        changes: BotChanges,
+        expected_version: int | None,
+        now: datetime,
+    ) -> Bot:
+        current = await self.get(ctx, bot_id)
+        if current is None:
+            raise BotNotFound
+        if expected_version is not None and expected_version != current.version:
+            raise BotConflict(current.version)
+        bot = replace(apply_changes(current, changes), version=current.version + 1, updated_at=now)
+        self._bots[bot_id] = (ctx.user_id, bot)
+        event = (
+            "bot.paused"
+            if changes.status == "paused" and current.status != "paused"
+            else "bot.resumed"
+            if changes.status == "active" and current.status != "active"
+            else "bot.updated"
+        )
+        await self._events.append(ctx, bot_event(ctx, bot_id, event))
+        return bot

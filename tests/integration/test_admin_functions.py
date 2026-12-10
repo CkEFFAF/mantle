@@ -36,6 +36,8 @@ APP_ADMIN_FUNCTIONS = {
     "set_instance_status",
     "list_models",
     "upsert_model",
+    "role_template",
+    "list_role_templates",
     "event_watermark",
     "enqueue",
     "fail_job",
