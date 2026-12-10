@@ -97,6 +97,46 @@ async def test_retry_and_old_lease_cannot_finalize_a_new_claim(queue: JobQueue) 
     assert await queue.health(retry_at) == JobHealth(dead_letters=1)
 
 
+async def test_claim_round_robins_only_the_first_thousand_due_jobs(queue: JobQueue) -> None:
+    early = NOW - timedelta(minutes=1)
+    for kind in ("conversation.route", "conversation.summarize"):
+        await queue.enqueue(JobDraft("background", kind, early, kind, priority=1000), NOW)
+    alice = await asyncio.gather(
+        *(
+            queue.enqueue(
+                JobDraft("background", "fixture", early, f"early-{index}", ALICE, priority=index),
+                NOW,
+            )
+            for index in range(999)
+        )
+    )
+    bob = await queue.enqueue(JobDraft("background", "fixture", early, "peer", BOB), NOW)
+    late = await queue.enqueue(
+        JobDraft("background", "fixture", NOW, "outside-window", ALICE, priority=1000), NOW
+    )
+
+    first = await queue.claim("background", 2, 30, NOW)
+    assert {job.id for job in first} == {alice[-1], bob}
+    next_batch = await queue.claim("background", 1, 30, NOW)
+    assert [job.id for job in next_batch] == [late]
+
+
+@pytest.mark.integration
+async def test_claim_locks_only_the_selected_job_during_a_concurrent_claim(
+    postgres: JobQueue, migrated_database: DatabaseUrls
+) -> None:
+    first = await postgres.enqueue(JobDraft("interactive", "fixture", NOW, "locked-first"), NOW)
+    second = await postgres.enqueue(JobDraft("interactive", "fixture", NOW, "locked-second"), NOW)
+
+    with psycopg.connect(psycopg_url(migrated_database.app)) as connection:
+        selected = connection.execute(
+            "SELECT id FROM admin.claim_jobs('interactive', 1, 30, %s)", (NOW,)
+        ).fetchall()
+        assert selected == [(first,)]
+        concurrent = await postgres.claim("interactive", 1, 30, NOW)
+        assert [job.id for job in concurrent] == [second]
+
+
 async def test_last_attempt_lease_expiry_is_visible_as_a_dead_letter(queue: JobQueue) -> None:
     await queue.enqueue(JobDraft("background", "fixture", NOW, "lease", max_attempts=1), NOW)
     (job,) = await queue.claim("background", 1, 1, NOW)
@@ -133,6 +173,23 @@ async def test_route_jobs_are_reserved_and_claimed_in_conversation_order(
             priority=10,
         ),
         NOW,
+    )
+    earlier_due = NOW - timedelta(seconds=1)
+    await asyncio.gather(
+        *(
+            postgres.enqueue(
+                JobDraft(
+                    "interactive",
+                    "conversation.route",
+                    earlier_due,
+                    f"blocked-route-{index}",
+                    ALICE,
+                    payload={"conversation_id": "chat-1"},
+                ),
+                NOW,
+            )
+            for index in range(1000)
+        )
     )
     separate = await postgres.enqueue(
         JobDraft(

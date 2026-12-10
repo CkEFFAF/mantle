@@ -140,7 +140,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 
 ### 4.1 迁移编号（确定）
 
-`0001` 至 `0034` 已合并且冻结。后续编号为计划，合并时写回实际编号，已合并的编号不得复用。
+`0001` 至 `0035` 已合并且冻结。后续编号为计划，合并时写回实际编号，已合并的编号不得复用。
 
 | 编号 | 内容 | 工作项 |
 | --- | --- | --- |
@@ -161,9 +161,10 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0032 | 记忆读取策略复用语句级租户上下文 | M2-20 |
 | 0033 | `device_folder_grants`、`approvals` | F-01 |
 | 0034 | `experiments`、`experiment_metrics` | F-03 |
+| 0035 | 限制作业领取候选范围并按主键加锁 | R5 |
 | 待分配 | `documents`、`document_updates` | M4-06 |
 | 待分配 | `comments` | M4-07 |
-| 0035 | `layouts` | M4-01 |
+| 待分配 | `layouts` | M4-01 |
 | 0036 | `action_log` | M4-11 |
 | 0037 | `templates` | M4-12 |
 | 0038 | 扩展 F-01 的 `approvals` | M5-01 |
