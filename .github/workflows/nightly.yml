@@ -63,3 +63,31 @@ jobs:
             bench-workspace-event-results.json
             bench-memory-recall-results.json
             clients/web/test-results/
+
+  cjk-search:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      MANTLE_REQUIRE_DATABASE_TESTS: "1"
+      MANTLE_TEST_POSTGRES_IMAGE: mantle-cjk-bench:pg16
+      MANTLE_TEST_CJK_REPORT: bench-cjk-results.json
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.10.9"
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Build disposable PostgreSQL with both search extensions
+        run: docker build -f bench/cjk-postgres.Dockerfile -t "$MANTLE_TEST_POSTGRES_IMAGE" bench
+      - name: Compare Chinese search and record results
+        run: uv run --locked pytest tests/integration/cjk_search_benchmark.py -q --tb=short
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mantle-cjk-evidence
+          path: bench-cjk-results.json
+          if-no-files-found: error
