@@ -111,7 +111,8 @@ async def test_routing_http_journey(
             assert (await stranger.get("/v1/routing")).json() == []
             foreign = await stranger.delete("/v1/routing/chat", headers=stranger_headers)
             assert foreign.status_code == 404
-            assert (await owner.delete("/v1/routing/chat", headers=headers)).status_code == 204
+            deleted = await owner.delete("/v1/routing/chat", headers=headers)
+            assert deleted.status_code == 204
             assert (await owner.get("/v1/routing")).json() == []
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
