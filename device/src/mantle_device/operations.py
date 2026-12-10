@@ -10,7 +10,6 @@ import base64
 import json
 import os
 import platform
-import shutil
 import socket
 import sys
 import time
@@ -19,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .acp import AgentError, available_agents, configured_agents, run_agent
 from .errors import DeviceError
 from .storage import _read, atomic_write
 
@@ -91,6 +91,7 @@ class Operations:
             "files.read": self.read_file,
             "files.write": self.write_file,
             "shell.exec": self.execute,
+            "agent.run": self.agent,
         }.get(op)
         if handler is None:
             raise OperationError("not_found", f"This device does not offer {op}")
@@ -108,9 +109,7 @@ class Operations:
             "python": sys.version.split()[0],
             "cpus": os.cpu_count(),
             "allowed": [str(root) for root in allowed_roots(self.directory)],
-            "agents": sorted(
-                name for name in ("claude", "codex", "gemini", "goose") if shutil.which(name)
-            ),
+            "agents": available_agents(self.directory),
         }
 
     async def list_files(self, args: dict[str, Any], emit: Emit) -> object:
@@ -168,6 +167,41 @@ class Operations:
         except FileExistsError:
             raise OperationError("already_exists", "The file already exists") from None
         return {"path": str(path), "written": len(data)}
+
+    async def agent(self, args: dict[str, Any], emit: Emit) -> object:
+        granted_root = args.get("allowed_root")
+        cwd = self._inside(args.get("cwd"), granted_root=granted_root)
+        if not cwd.is_dir():
+            raise OperationError("validation_failed", "The working folder does not exist")
+        name = str(args.get("agent", ""))
+        command = configured_agents(self.directory).get(name)
+        if command is None:
+            raise OperationError("not_found", f"No agent named {name} on this device")
+        prompt = args.get("prompt")
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise OperationError("validation_failed", "A prompt is required")
+        session = args.get("session_id")
+        fallback = args.get("fallback_prompt")
+        try:
+            return await run_agent(
+                command,
+                cwd,
+                prompt,
+                lambda raw: self._inside(raw, must_exist=False, granted_root=granted_root),
+                emit,
+                session_id=session if isinstance(session, str) else None,
+                fallback_prompt=fallback if isinstance(fallback, str) else None,
+                timeout=min(float(args.get("timeout_s", 3600)), MAX_TIMEOUT),
+            )
+        except AgentError as error:
+            raise OperationError(
+                "device_unavailable"
+                if error.code == "agent_exited"
+                else "not_found"
+                if error.code == "not_found"
+                else "service_unavailable",
+                str(error),
+            ) from None
 
     async def execute(self, args: dict[str, Any], emit: Emit) -> object:
         cwd = self._inside(args.get("cwd"), granted_root=args.get("allowed_root"))

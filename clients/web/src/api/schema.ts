@@ -2256,6 +2256,26 @@ export interface components {
         };
         /** @enum {string} */
         AccountStatus: "unchecked" | "ok" | "invalid" | "unreachable";
+        /**
+         * AcpRuntime
+         * @description Answer with a coding agent on one of your devices, through ACP.
+         */
+        AcpRuntime: {
+            /** Agent */
+            agent: string;
+            /** Cwd */
+            cwd: string;
+            /**
+             * Device Id
+             * Format: uuid
+             */
+            device_id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "acp";
+        };
         /** @enum {string} */
         Adapter: "openai_compat" | "openai" | "deepseek" | "opencode_go" | "anthropic";
         /** Allowed */
@@ -2428,6 +2448,10 @@ export interface components {
             publishes: string[];
             /** Role */
             role: string;
+            /** Runtime */
+            runtime?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
             /** Scope Id */
             scope_id: string;
             /** Sidebar */
@@ -3755,6 +3779,14 @@ export interface components {
             /** Requests */
             requests: number;
         };
+        /** NativeRuntime */
+        NativeRuntime: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "native";
+        };
         /** @enum {string} */
         NightPolicy: "quiet" | "normal" | "urgent_only";
         /** @enum {string} */
@@ -4597,6 +4629,8 @@ export interface components {
             } | null;
             /** Projects */
             projects?: string[] | null;
+            /** Runtime */
+            runtime?: (components["schemas"]["NativeRuntime"] | components["schemas"]["AcpRuntime"]) | null;
             /** Version */
             version: number;
         };

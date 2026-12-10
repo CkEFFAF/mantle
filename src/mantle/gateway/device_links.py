@@ -15,6 +15,7 @@ from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request as UpgradeRequest
 from websockets.http11 import Response as UpgradeResponse
 
+from mantle.auth.principal import background_principal
 from mantle.core.device_pki import DeviceAuthority
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.settings import Settings
@@ -151,6 +152,18 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
     ids: IdSource = app.state.device_ids
     links = DeviceLinks(authority, clock, ids, heartbeat_s=config.device_heartbeat_s)
     app.state.device_links = links
+
+    async def resume(owner: UUID, device_id: UUID) -> None:
+        if getattr(app.state, "supervision_clock", None) is None:
+            return
+        database = await app.state.databases.get()
+        if database is not None:
+            from .supervision import _supervisor
+
+            tenant = background_principal(owner).tenant()
+            await _supervisor(app, database).resume_waiting(tenant, "device", device_id)
+
+    links.on_online = resume
 
     async def native(socket: ServerConnection) -> None:
         tls = socket.transport.get_extra_info("ssl_object")

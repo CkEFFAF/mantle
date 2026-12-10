@@ -240,6 +240,26 @@ def build_device_tools(
         )
         return ToolResult(summary, ok=data.get("exit_code") == 0, trust="untrusted")
 
+    async def run_agent(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        device = await find(call, args["device"])
+        request: dict[str, JsonValue] = {
+            "agent": args["agent"],
+            "cwd": args["cwd"],
+            "prompt": args["prompt"],
+            "timeout_s": 3600,
+        }
+        outcome = await gated(call, device, "agent.run", "cwd", request, 3660)
+        if isinstance(outcome, ToolResult):
+            return outcome
+        if not outcome.ok:
+            raise failed(outcome)
+        data = cast(dict[str, JsonValue], outcome.data)
+        return ToolResult(
+            f"{data.get('text') or '(no reply)'}\n[stop: {data.get('stop_reason')}, "
+            f"tool calls: {data.get('tool_calls')}]",
+            trust="untrusted",
+        )
+
     device_arg: dict[str, JsonValue] = {"type": "string", "minLength": 1, "maxLength": 100}
     path_arg: dict[str, JsonValue] = {"type": "string", "minLength": 1, "maxLength": 1024}
     return [
@@ -313,5 +333,24 @@ def build_device_tools(
             "device.exec",
             run,
             timeout_s=86_430,
+        ),
+        Tool(
+            "device.agent",
+            "Ask a coding agent (for example claude or codex) on a device to do a job in a "
+            "folder and return its answer.",
+            {
+                "type": "object",
+                "properties": {
+                    "device": device_arg,
+                    "agent": {"type": "string", "minLength": 1, "maxLength": 32},
+                    "cwd": path_arg,
+                    "prompt": {"type": "string", "minLength": 1, "maxLength": 50_000},
+                },
+                "required": ["device", "agent", "cwd", "prompt"],
+                "additionalProperties": False,
+            },
+            "agent",
+            run_agent,
+            timeout_s=3_700,
         ),
     ]

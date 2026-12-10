@@ -48,6 +48,7 @@ from mantle.substrate.tasks_protocol import (
 )
 
 from .agent import AgentRuntime, RunEvent, RunHandle
+from .external import RuntimeSelector
 from .model import Message as ModelMessage
 from .model import ModelCall, ModelCaller
 from .tasks import TaskService
@@ -162,7 +163,7 @@ class Supervisor:
         service: TaskService,
         bots: BotStore,
         conversations: ConversationStore,
-        runtime: AgentRuntime,
+        runtime: "AgentRuntime | RuntimeSelector",
         model: ModelCaller,
         instructions: Instructions = _no_instructions,
         execute: bool = True,
@@ -459,6 +460,21 @@ class Supervisor:
         if approval and self._access is not None:
             await self._access.attach_message(ctx, UUID(str(approval)), posted.id)
 
+    async def resume_waiting(self, ctx: TenantContext, waiting_on: str, device_id: UUID) -> int:
+        """Run again the tasks waiting on something that is now available (a device)."""
+        resumed = 0
+        for task in await self._tasks.list_tasks(ctx, TaskFilter(status="waiting"), limit=200):
+            if task.waiting_on != waiting_on:
+                continue
+            bot = await self._bots.get(ctx, task.bot_id)
+            if bot is None or bot.runtime.get("device_id") != str(device_id):
+                continue
+            with suppress(TaskConflict, TaskNotFound, RunNotFound):
+                await self._service.move(ctx, task.id, Transition("running"), task.version)
+                await self.start_after_route(ctx, RouteDecision("answer", task.bot_id, task.id))
+                resumed += 1
+        return resumed
+
     async def decide_approval(
         self, ctx: TenantContext, approval_id: UUID, decision: str
     ) -> Approval | None:
@@ -527,6 +543,16 @@ class Supervisor:
                     ):
                         return
                 with suppress(TaskConflict, TaskNotFound, RunNotFound):
+                    if decision == DENY and decided.op == "agent.run":
+                        bot = await self._bots.get(ctx, decided.bot_id)
+                        if bot is not None and bot.runtime.get("kind") == "acp":
+                            await self._service.move(
+                                ctx,
+                                task.id,
+                                Transition("cancelled", summary="Permission denied"),
+                                task.version,
+                            )
+                            return
                     await self._service.move(ctx, task.id, Transition("running"), task.version)
                     await self.start_after_route(ctx, RouteDecision("answer", task.bot_id, task.id))
 

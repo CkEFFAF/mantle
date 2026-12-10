@@ -100,3 +100,38 @@ async def test_timeouts_and_cancellation_stop_the_process(ops: Operations, tmp_p
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+async def test_an_acp_agent_runs_in_an_allowed_folder(ops: Operations, tmp_path: Path) -> None:
+    from mantle_device.acp import set_agent
+
+    fake = Path(__file__).with_name("fake_acp_agent.py")
+    set_agent(ops.directory, "fake", [sys.executable, str(fake)])
+    events: list[str] = []
+
+    async def collect(level: str, message: str) -> None:
+        events.append(message)
+
+    work = tmp_path / "work"
+    target = work / "notes.md"
+    result = await ops.run(
+        "agent.run",
+        {"agent": "fake", "cwd": str(work), "prompt": f"write|{target}"},
+        collect,
+    )
+    assert result["text"] == "chose=no read=hi outside=True"  # type: ignore[index]
+    assert (result["session_id"], result["tool_calls"]) == ("s-1", 1)  # type: ignore[index]
+    assert target.read_text() == "hi\n"
+    assert any('"permission"' in e and "Edit notes.md" in e for e in events)
+    assert any('"text"' in e for e in events)
+
+    resumed = await ops.run(
+        "agent.run",
+        {"agent": "fake", "cwd": str(work), "prompt": f"again|{target}", "session_id": "s-1"},
+        collect,
+    )
+    assert resumed["session_id"] == "s-1"  # type: ignore[index]
+    assert "OLD HISTORY" not in resumed["text"]  # type: ignore[index]
+    with pytest.raises(OperationError) as missing:
+        await ops.run("agent.run", {"agent": "nope", "cwd": str(work), "prompt": "x"}, collect)
+    assert missing.value.code == "not_found"

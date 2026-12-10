@@ -90,6 +90,13 @@ class _Pending:
     listener: InvokeListener | None
 
 
+async def _quietly(work: Awaitable[None]) -> None:
+    try:
+        await work
+    except Exception:  # noqa: BLE001 - a hook must not break device sessions.
+        return
+
+
 class SocketClosed(Exception):
     """The peer closed the transport."""
 
@@ -129,11 +136,12 @@ class _Wire:
         async with self._sending:
             if self._closed:
                 raise SocketClosed
-            numbered = frame.model_copy(update={"id": self.next_id()})
+            number = self.next_id()
+            numbered = frame.model_copy(update={"id": number})
             if on_id is not None:
-                on_id(numbered.id)
+                on_id(number)
             await self.socket.send(encode_frame(numbered))
-            return numbered.id
+            return number
 
     async def close(self, code: CloseCode, *, revoked: bool = False) -> None:
         async with self._sending:
@@ -174,6 +182,9 @@ class DeviceLinks:
         self._active: dict[UUID, _Session] = {}
         self._attach_locks = tuple(asyncio.Lock() for _ in range(64))
         self._reconnects: OrderedDict[UUID, deque[float]] = OrderedDict()
+        self._hooks: set[asyncio.Task[None]] = set()
+        self.on_online: Callable[[UUID, UUID], Awaitable[None]] | None = None
+        """Called with (owner, device) when a device that offers invocation connects."""
 
     def _timestamp(self) -> int:
         return int(self._clock.now().timestamp() * 1000)
@@ -300,6 +311,10 @@ class DeviceLinks:
                     ),
                 )
             )
+            if self.on_online is not None and INVOKE_FEATURE in session.features:
+                task = asyncio.create_task(_quietly(self.on_online(identity.owner_id, device_id)))
+                self._hooks.add(task)
+                task.add_done_callback(self._hooks.discard)
             await self._connected(session)
         except ProtocolError as rejected:
             await wire.close(rejected.close_code)
