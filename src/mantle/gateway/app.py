@@ -50,6 +50,7 @@ from .routes import (
     sharing,
     slider,
     step_up,
+    tasks,
     tokens,
     usage,
 )
@@ -240,6 +241,7 @@ def create_app(
             usage.install(app, clock=clock, ids=next_id)
             routing.install(app, clock=clock)
             bots.install(app, clock=clock, ids=next_id)
+            tasks.install(app, clock=clock, ids=next_id)
             install_realtime(app, config)
         install_web(app, config.web_dir)
     return app

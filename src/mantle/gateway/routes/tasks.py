@@ -1,0 +1,313 @@
+"""Tasks and runs (M2-14, m22)."""
+
+from datetime import datetime
+from typing import Annotated, Literal, NoReturn
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
+
+from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
+from mantle.core.grants import GrantOperation
+from mantle.core.principal import Principal
+from mantle.core.protocol import Clock, IdSource
+from mantle.runtime.tasks import TaskService
+from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.protocol import UnitOfWork
+from mantle.substrate.tasks import PostgresTaskStore
+from mantle.substrate.tasks_protocol import (
+    Run,
+    RunNotFound,
+    RunStatus,
+    Task,
+    TaskChanges,
+    TaskConflict,
+    TaskDraft,
+    TaskFilter,
+    TaskNotFound,
+    TaskStatus,
+    WaitingOn,
+)
+
+from ..authentication import BrowserPrincipal, identity_database, require_grant
+from ..idempotency import IdempotentRequest, WriteResponse
+
+router = APIRouter(tags=["tasks"])
+_ERRORS: dict[int | str, dict[str, object]] = {
+    401: {"model": ErrorEnvelope, "description": "Authentication required"},
+    403: {"model": ErrorEnvelope, "description": "Permission or CSRF verification failed"},
+    404: {"model": ErrorEnvelope, "description": "Task or run unavailable"},
+    409: {"model": ErrorEnvelope, "description": "The task changed or cannot make that move"},
+    422: {"model": ErrorEnvelope, "description": "Invalid task"},
+    503: {"model": ErrorEnvelope, "description": "Task storage unavailable"},
+}
+_READ = {"x-mantle-idempotent": False}
+TaskReader = Annotated[Principal, Depends(require_grant(GrantOperation.TASKS_READ))]
+Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+Description = Annotated[str, StringConstraints(max_length=20000)]
+ScopeId = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
+
+
+class TaskReply(BaseModel):
+    id: UUID
+    bot_id: UUID
+    scope_id: str | None
+    conversation_id: UUID | None
+    title: str
+    description: str
+    status: TaskStatus
+    waiting_on: WaitingOn | None
+    waiting_reason: str | None
+    progress: dict[str, JsonValue]
+    priority: int
+    parent_id: UUID | None
+    version: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class RunReply(BaseModel):
+    id: UUID
+    task_id: UUID
+    bot_id: UUID
+    attempt: int
+    status: RunStatus
+    summary: str | None
+    error_code: str | None
+    started_at: datetime
+    ended_at: datetime | None
+
+
+class CreateTask(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bot_id: UUID
+    title: Title
+    description: Description = ""
+    scope_id: ScopeId | None = None
+    priority: int = Field(default=0, ge=-100, le=100)
+    parent_id: UUID | None = None
+
+
+class UpdateTask(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=1)
+    title: Title | None = None
+    description: Description | None = None
+    priority: int | None = Field(default=None, ge=-100, le=100)
+
+
+def _task(task: Task) -> TaskReply:
+    return TaskReply(
+        id=task.id,
+        bot_id=task.bot_id,
+        scope_id=task.scope_id,
+        conversation_id=task.conversation_id,
+        title=task.title,
+        description=task.description,
+        status=task.status,
+        waiting_on=task.waiting_on,
+        waiting_reason=task.waiting_reason,
+        progress=task.progress,
+        priority=task.priority,
+        parent_id=task.parent_id,
+        version=task.version,
+        created_at=task.created_at,
+        updated_at=task.updated_at,
+    )
+
+
+def _run(run: Run) -> RunReply:
+    return RunReply(
+        id=run.id,
+        task_id=run.task_id,
+        bot_id=run.bot_id,
+        attempt=run.attempt,
+        status=run.status,
+        summary=run.summary,
+        error_code=run.error_code,
+        started_at=run.started_at,
+        ended_at=run.ended_at,
+    )
+
+
+def _fail(error: Exception) -> NoReturn:
+    if isinstance(error, TaskConflict):
+        if error.reason == "transition":
+            raise MantleError(
+                ErrorCode.STATE_CONFLICT,
+                "The task cannot make that move from its current state",
+                status_code=409,
+                details={"reason": "invalid_transition"},
+            ) from None
+        raise MantleError(
+            ErrorCode.VERSION_CONFLICT,
+            "The task changed since it was read",
+            status_code=409,
+            details={"current_version": error.current},
+        ) from None
+    raise MantleError(ErrorCode.NOT_FOUND, "Task or run unavailable", status_code=404) from None
+
+
+class Services:
+    def __init__(self, store: PostgresTaskStore, service: TaskService, clock: Clock) -> None:
+        self.store = store
+        self.service = service
+        self.clock = clock
+
+
+async def services(request: Request) -> Services:
+    database = await identity_database(request)
+    clock: Clock = request.app.state.task_clock
+    ids: IdSource = request.app.state.task_ids
+    store = PostgresTaskStore(database, PostgresEventLog(database, clock))
+    limit: int = request.app.state.task_user_limit
+    return Services(store, TaskService(store, clock, ids, user_limit=limit), clock)
+
+
+Found = Annotated[Services, Depends(services)]
+
+
+@router.get("/v1/tasks", openapi_extra=_READ, responses=_ERRORS)
+async def list_tasks(
+    response: Response,
+    principal: TaskReader,
+    found: Found,
+    bot: UUID | None = None,
+    status: TaskStatus | None = None,
+    scope: Annotated[str | None, Query(max_length=1024)] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> list[TaskReply]:
+    response.headers["Cache-Control"] = "no-store"
+    filters = TaskFilter(bot_id=bot, status=status, scope_id=scope)
+    return [
+        _task(t) for t in await found.store.list_tasks(principal.tenant(), filters, limit=limit)
+    ]
+
+
+@router.post(
+    "/v1/tasks",
+    status_code=201,
+    response_model=TaskReply,
+    openapi_extra={"x-mantle-idempotent": True},
+    responses=_ERRORS,
+)
+async def create_task(
+    body: CreateTask,
+    request: Request,
+    principal: BrowserPrincipal,
+    found: Found,
+    idem: IdempotentRequest,
+) -> Response:
+    tenant = principal.tenant()
+    ids: IdSource = request.app.state.task_ids
+
+    async def create(work: UnitOfWork | None) -> WriteResponse:
+        draft = TaskDraft(
+            ids(),
+            body.bot_id,
+            body.title,
+            {"kind": "user", "id": str(tenant.user_id)},
+            body.description,
+            body.scope_id,
+            None,
+            body.priority,
+            body.parent_id,
+        )
+        try:
+            task = await found.store.create(tenant, draft, found.clock.now(), work=work)
+        except TaskNotFound:
+            raise MantleError(
+                ErrorCode.VALIDATION_FAILED,
+                "The bot, scope or parent task is not available",
+                status_code=422,
+            ) from None
+        return WriteResponse(201, _task(task).model_dump(mode="json"))
+
+    response = await idem.execute(tenant, body.model_dump(mode="json"), create)
+    if response.status_code == 201:
+        await found.service.fill(tenant, body.bot_id)
+    return response
+
+
+@router.get("/v1/tasks/{task_id}", openapi_extra=_READ, responses=_ERRORS)
+async def get_task(task_id: UUID, principal: TaskReader, found: Found) -> TaskReply:
+    task = await found.store.get(principal.tenant(), task_id)
+    if task is None:
+        _fail(TaskNotFound())
+    return _task(task)
+
+
+@router.patch("/v1/tasks/{task_id}", openapi_extra=_READ, responses=_ERRORS)
+async def update_task(
+    task_id: UUID, body: UpdateTask, principal: BrowserPrincipal, found: Found
+) -> TaskReply:
+    changes = TaskChanges(title=body.title, description=body.description, priority=body.priority)
+    try:
+        task = await found.store.update(
+            principal.tenant(), task_id, changes, body.version, found.clock.now()
+        )
+    except (TaskNotFound, TaskConflict) as error:
+        _fail(error)
+    return _task(task)
+
+
+async def _move(
+    found: Found, principal: Principal, task_id: UUID, action: Literal["pause", "resume", "cancel"]
+) -> TaskReply:
+    service = found.service
+    operation = {"pause": service.pause, "resume": service.resume, "cancel": service.cancel}
+    try:
+        task = await operation[action](principal.tenant(), task_id)
+    except (TaskNotFound, TaskConflict) as error:
+        _fail(error)
+    return _task(task)
+
+
+@router.post("/v1/tasks/{task_id}/pause", openapi_extra=_READ, responses=_ERRORS)
+async def pause_task(task_id: UUID, principal: BrowserPrincipal, found: Found) -> TaskReply:
+    return await _move(found, principal, task_id, "pause")
+
+
+@router.post("/v1/tasks/{task_id}/resume", openapi_extra=_READ, responses=_ERRORS)
+async def resume_task(task_id: UUID, principal: BrowserPrincipal, found: Found) -> TaskReply:
+    return await _move(found, principal, task_id, "resume")
+
+
+@router.post("/v1/tasks/{task_id}/cancel", openapi_extra=_READ, responses=_ERRORS)
+async def cancel_task(task_id: UUID, principal: BrowserPrincipal, found: Found) -> TaskReply:
+    return await _move(found, principal, task_id, "cancel")
+
+
+@router.get("/v1/tasks/{task_id}/runs", openapi_extra=_READ, responses=_ERRORS)
+async def task_runs(task_id: UUID, principal: TaskReader, found: Found) -> list[RunReply]:
+    tenant = principal.tenant()
+    if await found.store.get(tenant, task_id) is None:
+        _fail(TaskNotFound())
+    return [_run(run) for run in await found.store.runs(tenant, task_id)]
+
+
+@router.get("/v1/runs/{run_id}", openapi_extra=_READ, responses=_ERRORS)
+async def get_run(run_id: UUID, principal: TaskReader, found: Found) -> RunReply:
+    run = await found.store.get_run(principal.tenant(), run_id)
+    if run is None:
+        _fail(RunNotFound())
+    return _run(run)
+
+
+@router.post("/v1/runs/{run_id}/interrupt", status_code=202, openapi_extra=_READ, responses=_ERRORS)
+async def interrupt_run(run_id: UUID, principal: BrowserPrincipal, found: Found) -> Response:
+    """Ask the run to stop at its next safe point and wait for the user."""
+    try:
+        await found.service.interrupt(principal.tenant(), run_id)
+    except RunNotFound as error:
+        _fail(error)
+    return Response(status_code=202)
+
+
+def install(app: FastAPI, *, clock: Clock, ids: IdSource, user_limit: int = 10) -> None:
+    app.state.task_clock = clock
+    app.state.task_ids = ids
+    app.state.task_user_limit = user_limit
+    app.include_router(router)

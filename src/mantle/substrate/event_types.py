@@ -147,6 +147,19 @@ class _BotPayload(_UserPayload):
     bot_id: UUID
 
 
+class _TaskPayload(_UserPayload):
+    task_id: UUID
+    bot_id: UUID
+    status: Literal["queued", "running", "waiting", "paused", "done", "failed", "cancelled"]
+
+
+class _RunPayload(_UserPayload):
+    task_id: UUID
+    bot_id: UUID
+    run_id: UUID
+    status: Literal["running", "waiting", "paused", "done", "failed", "cancelled", "lost"]
+
+
 class _LimitPayload(_UserPayload):
     limit_id: UUID
 
@@ -220,6 +233,10 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "bot.updated": _BotPayload,
         "bot.paused": _BotPayload,
         "bot.resumed": _BotPayload,
+        "task.created": _TaskPayload,
+        "task.updated": _TaskPayload,
+        "run.started": _RunPayload,
+        "run.ended": _RunPayload,
     }
 )
 EVENT_SCHEMAS: Mapping[str, dict[str, JsonValue]] = MappingProxyType(
