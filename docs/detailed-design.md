@@ -140,7 +140,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 
 ### 4.1 迁移编号（确定）
 
-`0001`–`0017` 已合并且冻结。以下编号是确定分配；若某项实际合并顺序改变，合并时在本表写回，但不复用已分配的编号。
+`0001` 至 `0028` 已合并且冻结。后续编号为计划，合并时写回实际编号，已合并的编号不得复用。
 
 | 编号 | 内容 | 工作项 |
 | --- | --- | --- |
@@ -149,13 +149,13 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0020 | `memory_items`、`memory_embeddings` | M2-04 |
 | 0021 | `refs`、`pins` | M2-05 |
 | 0022 | 事件事务号水位：`events.xid`、新游标函数，删除咨询锁 | M2-06 |
-| 0023 | `user_data_keys`、`provider_accounts`、`admin.models`、`model_enablement` | M2-08 |
-| 0024 | `usage_records`（按月分区）、`usage_hourly`、`quota_windows`、`usage_limits` | M2-10 |
-| 0025 | `admin.role_templates`、`bots` | M2-13 |
-| 0026 | `tasks`、`runs`、`steering_messages` | M2-14 |
-| 0027 | `conversations`、`threads`、`messages`、`summaries` | M2-16 |
-| 0028 | 中文全文：文本搜索配置、`messages`/`records`/`memory_items` 的 `tsv` 生成列与 GIN 索引 | M2-07 |
-| 0029 | `notifications`、`notification_settings` | M2-17（应用内）、M4-10、M5-08 |
+| 0023 | 中日韩逐字索引函数、`records` 与 `memory_items` 的 `search` 生成列与 GIN 索引 | M2-07 |
+| 0024 | 个人与实例 `provider_accounts`、`admin.models`、`model_enablement` | M2-08 |
+| 0025 | `usage_records`（按月分区）、`usage_hourly`、`quota_windows`、`usage_limits` | M2-10 |
+| 0026 | `routing_profiles` | M2-11 |
+| 0027 | `admin.role_templates`、`bots` | M2-13 |
+| 0028 | `tasks`、`runs`、`steering_messages` | M2-14 |
+| 0029（预留） | `conversations`、`threads`、`messages`、`summaries` | M2-16 |
 | 0030 | `memory_candidates`、`memory_lineage`、`eval_cases`、`eval_runs` | M3-03、M3-05、M3-07 |
 | 0031 | `import_jobs` | M3-09 |
 | 0032 | `blobs`、`library_items`、`file_versions`、`upload_sessions` | M4-03 |
@@ -175,6 +175,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0046 | `plugin_installs`、`plugin_storage` | M7-01 |
 | 0047 | `admin.backup_destinations`、`admin.backup_runs`、`export_jobs` | M7-05 |
 | 0048 | `user_data_keys` 的口令包装模式与加密列标记 | M7-07 |
+| 待分配 | `notifications`、`notification_settings` | M2-17（应用内）、M4-10、M5-08 |
 
 ### 4.2 表定义
 
@@ -772,7 +773,7 @@ M3 依赖 M2 的记忆、会话、运行；M4 依赖 M2 的引用与会话、M1 
 
 | # | 问题 | 默认 | 决定时机 |
 | --- | --- | --- | --- |
-| Q1 | 中文分词 | `pg_bigm` 不在默认镜像中；默认使用 `zhparser`（构建自定义 PostgreSQL 镜像 `mantle-postgres`），不可用时回退 `pg_trgm` 二元组 | M2-07 基准 |
+| Q1 | 中文分词 | `mantle_search_text` 与 `mantle_search_query` 在默认 PostgreSQL 镜像上实现中日韩逐字短语检索。`zhparser` 与 `pg_bigm` 的比较基准待完成 | M2-07 基准 |
 | Q2 | 嵌入模型 | 默认 `bge-m3`（1024 维，可本地运行，也有托管供应商）；托管备选为供应商的通用嵌入 | M3-08 评估 |
 | Q3 | 办公编辑器 | Collabora Online（WOPI），作为可选 Compose profile | M4-08 |
 | Q4 | 插件运行时 | 首发只有 Python 宿主与 HTTP 插件；WASM 推迟到 1.0 之后 | M7-01 |
@@ -790,12 +791,12 @@ M3 依赖 M2 的记忆、会话、运行；M4 依赖 M2 的引用与会话、M1 
 | --- | --- |
 | m01 §2.2、§2.3 | 群组迁移 0018，记录 0019，记忆 0020；成员关系函数由 `mantle_maintenance` 持有，成员与群组只能经函数修改（§4.2） |
 | m06 | 分页参数统一 `cursor`（D-6）；新增授权操作见 §5 |
-| m13 §2 | 信任级别沿用三级枚举 + `provenance`（D-3）；`runs.tainted_by` 随 0026 建立，M3-01 不再需要单独迁移 |
+| m13 §2 | 信任级别沿用三级枚举和 `provenance`（D-3）。`runs.tainted_by` 随 0028 建立，M3-01 复用该列 |
 | m14 §2 | 候选、谱系、评估表为 0030；记忆与嵌入为 0020 |
-| m20 §2 | 会话相关表为 0027，中文全文为 0028；包名 `mantle.convo`（D-5） |
-| m22 §2 | 任务与运行为 0026 |
-| m25 §25.3、§25.4、§25.6 | 通知 0029，动作日志 0036，模板 0037；通知渠道 0041 |
-| m27 §2、§4.1 | 迁移 0023/0024；KEK 为 `data_key`（D-4）；每用户 DEK 存 `user_data_keys` |
+| m20 §2 | 会话相关表预留 0029，可复用 0023 的全文索引函数。包名为 `mantle.convo`（D-5） |
+| m22 §2 | 任务与运行为 0028 |
+| m25 §25.3、§25.4、§25.6 | 通知迁移号待分配。动作日志为 0036，模板为 0037，通知渠道为 0041 |
+| m27 §2、§4.1 | 供应商、用量和路由的实际迁移为 0024、0025、0026。当前供应商凭证使用实例 `data_key` 加密，并绑定账户 ID |
 | m28 §2 | 导入任务为 0031；包名 `mantle.importer` |
 | m29 §4 | 分发器使用事务号水位（D-2）；单实例消费者锁键见 §6.4 |
 | m05、m09–m12、m16、m19、m23、m24 | 迁移编号按 §4.1 |
