@@ -1,0 +1,184 @@
+"""In-memory usage records, totals, quota windows and limits."""
+
+from dataclasses import replace
+from datetime import UTC, datetime
+from decimal import Decimal
+from uuid import UUID
+
+from mantle.core.tenancy import TenantContext
+
+from .events_fakes import InMemoryEventLog
+from .usage_protocol import (
+    GroupBy,
+    LimitConflict,
+    LimitDraft,
+    LimitNotFound,
+    LimitUnit,
+    QuotaWindow,
+    UsageEntry,
+    UsageLimit,
+    UsageTotal,
+    limit_event,
+)
+
+
+def _hour(ts: datetime) -> datetime:
+    return ts.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+
+
+def _key(entry: UsageEntry, group_by: GroupBy | None) -> str | None:
+    if group_by == "bot":
+        return None if entry.bot_id is None else str(entry.bot_id)
+    if group_by == "project":
+        return entry.scope_id
+    if group_by == "model":
+        return entry.model
+    if group_by == "provider":
+        return str(entry.account_id)
+    return None
+
+
+def _matches(entry: UsageEntry, target: dict[str, str]) -> bool:
+    return all(
+        (key == "bot" and entry.bot_id == UUID(value))
+        or (key == "project" and entry.scope_id == value)
+        or (key == "account" and entry.account_id == UUID(value))
+        or (key == "model" and entry.model == value)
+        for key, value in target.items()
+    )
+
+
+class InMemoryUsageStore:
+    def __init__(self, events: InMemoryEventLog) -> None:
+        self._events = events
+        self._entries: list[tuple[UUID, UsageEntry]] = []
+        self._windows: dict[tuple[UUID, UUID, str, str], QuotaWindow] = {}
+        self._limits: dict[UUID, tuple[UUID, UsageLimit]] = {}
+
+    def _own(self, ctx: TenantContext, start: datetime, end: datetime) -> list[UsageEntry]:
+        return [
+            entry
+            for owner, entry in self._entries
+            if owner == ctx.user_id and start <= _hour(entry.ts) < end
+        ]
+
+    async def record(self, ctx: TenantContext, entry: UsageEntry) -> None:
+        self._entries.append((ctx.user_id, entry))
+
+    async def totals(
+        self, ctx: TenantContext, group_by: GroupBy | None, start: datetime, end: datetime
+    ) -> list[UsageTotal]:
+        merged: dict[str | None, UsageTotal] = {}
+        for entry in self._own(ctx, start, end):
+            key = _key(entry, group_by)
+            before = merged.get(key) or UsageTotal(key, 0, 0, 0, 0, 0, 0, {})
+            cost = dict(before.cost)
+            if entry.currency is not None and entry.cost is not None:
+                cost[entry.currency] = cost.get(entry.currency, Decimal(0)) + entry.cost
+            merged[key] = UsageTotal(
+                key,
+                before.input_tokens + entry.input_tokens,
+                before.cached_tokens + entry.cached_tokens,
+                before.output_tokens + entry.output_tokens,
+                before.reasoning_tokens + entry.reasoning_tokens,
+                before.requests + 1,
+                before.errors + (entry.outcome != "ok"),
+                cost,
+            )
+        return sorted(merged.values(), key=lambda total: total.key or "")
+
+    async def spent(
+        self,
+        ctx: TenantContext,
+        target: dict[str, str],
+        unit: LimitUnit,
+        start: datetime,
+        end: datetime,
+    ) -> Decimal:
+        total = Decimal(0)
+        for entry in self._own(ctx, start, end):
+            if not _matches(entry, target):
+                continue
+            if unit == "tokens":
+                total += entry.input_tokens + entry.output_tokens
+            elif unit == "requests":
+                total += 1
+            elif entry.currency == unit and entry.cost is not None:
+                total += entry.cost
+        return total
+
+    async def windows(self, ctx: TenantContext) -> list[QuotaWindow]:
+        return sorted(
+            (window for key, window in self._windows.items() if key[0] == ctx.user_id),
+            key=lambda w: (str(w.account_id), w.kind, w.source),
+        )
+
+    async def observe(self, ctx: TenantContext, windows: list[QuotaWindow]) -> None:
+        for window in windows:
+            key = (ctx.user_id, window.account_id, window.kind, window.source)
+            before = self._windows.get(key)
+            if before is None or before.observed_at <= window.observed_at:
+                self._windows[key] = window
+
+    async def limits(self, ctx: TenantContext) -> list[UsageLimit]:
+        return sorted(
+            (limit for owner, limit in self._limits.values() if owner == ctx.user_id),
+            key=lambda limit: (limit.label, str(limit.id)),
+        )
+
+    async def create_limit(
+        self, ctx: TenantContext, draft: LimitDraft, now: datetime
+    ) -> UsageLimit:
+        limit = UsageLimit(
+            draft.id,
+            draft.label,
+            dict(draft.target),
+            draft.period,
+            draft.amount,
+            draft.unit,
+            draft.action,
+            draft.switch_profile,
+            1,
+            now,
+        )
+        self._limits[draft.id] = (ctx.user_id, limit)
+        await self._events.append(ctx, limit_event(ctx, draft.id, "usage.limit_created"))
+        return limit
+
+    def _mine(self, ctx: TenantContext, limit_id: UUID) -> UsageLimit:
+        found = self._limits.get(limit_id)
+        if found is None or found[0] != ctx.user_id:
+            raise LimitNotFound
+        return found[1]
+
+    async def update_limit(
+        self,
+        ctx: TenantContext,
+        limit_id: UUID,
+        draft: LimitDraft,
+        expected_version: int,
+        now: datetime,
+    ) -> UsageLimit:
+        current = self._mine(ctx, limit_id)
+        if current.version != expected_version:
+            raise LimitConflict(current.version)
+        limit = replace(
+            current,
+            label=draft.label,
+            target=dict(draft.target),
+            period=draft.period,
+            amount=draft.amount,
+            unit=draft.unit,
+            action=draft.action,
+            switch_profile=draft.switch_profile,
+            version=current.version + 1,
+            updated_at=now,
+        )
+        self._limits[limit_id] = (ctx.user_id, limit)
+        await self._events.append(ctx, limit_event(ctx, limit_id, "usage.limit_updated"))
+        return limit
+
+    async def delete_limit(self, ctx: TenantContext, limit_id: UUID) -> None:
+        self._mine(ctx, limit_id)
+        del self._limits[limit_id]
+        await self._events.append(ctx, limit_event(ctx, limit_id, "usage.limit_deleted"))

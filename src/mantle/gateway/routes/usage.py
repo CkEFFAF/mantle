@@ -1,0 +1,375 @@
+"""Usage totals, quota windows and user usage limits (M2-10, m27 §4.4)."""
+
+from datetime import datetime, timedelta
+from decimal import Decimal
+from typing import Annotated, Literal, NoReturn
+from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
+
+from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
+from mantle.core.grants import GrantOperation
+from mantle.core.principal import Principal
+from mantle.core.protocol import Clock, IdSource
+from mantle.models.limits import period_bounds, state
+from mantle.models.protocol import ProviderError
+from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.providers import PostgresProviderStore
+from mantle.substrate.providers_protocol import AccountNotFound
+from mantle.substrate.usage import PostgresUsageStore
+from mantle.substrate.usage_protocol import (
+    GroupBy,
+    InvalidUsage,
+    LimitAction,
+    LimitConflict,
+    LimitDraft,
+    LimitNotFound,
+    LimitPeriod,
+    LimitUnit,
+    QuotaWindow,
+    UsageLimit,
+    UsageTotal,
+    WindowKind,
+    WindowSource,
+    WindowStatus,
+    WindowUnit,
+)
+
+from ..authentication import BrowserPrincipal, identity_database, require_grant
+from .providers import account_adapter
+
+router = APIRouter(prefix="/v1/usage", tags=["usage"])
+_ERRORS: dict[int | str, dict[str, object]] = {
+    401: {"model": ErrorEnvelope, "description": "Authentication required"},
+    403: {"model": ErrorEnvelope, "description": "Permission or CSRF verification failed"},
+    404: {"model": ErrorEnvelope, "description": "Usage limit unavailable"},
+    409: {"model": ErrorEnvelope, "description": "The limit changed since it was read"},
+    422: {"model": ErrorEnvelope, "description": "Invalid usage request"},
+    503: {"model": ErrorEnvelope, "description": "Usage storage unavailable"},
+}
+_READ = {"x-mantle-idempotent": False}
+_MAX_RANGE = timedelta(days=400)
+UsageReader = Annotated[Principal, Depends(require_grant(GrantOperation.USAGE_READ))]
+Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+TargetValue = Annotated[str, StringConstraints(min_length=1, max_length=256)]
+Amount = Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=6)]
+Profile = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
+
+
+class UsageRow(BaseModel):
+    key: str | None
+    input_tokens: int
+    cached_tokens: int
+    output_tokens: int
+    reasoning_tokens: int
+    requests: int
+    errors: int
+    cost: dict[str, str]
+    """Estimated cost per currency as decimal strings."""
+
+
+class UsageReply(BaseModel):
+    group_by: GroupBy | None
+    start: datetime
+    end: datetime
+    source: Literal["mantle"] = "mantle"
+    items: list[UsageRow]
+
+
+class WindowReply(BaseModel):
+    account_id: UUID
+    kind: WindowKind
+    source: WindowSource
+    limit_value: str | None
+    used_value: str | None
+    unit: WindowUnit
+    status: WindowStatus
+    resets_at: datetime | None
+    observed_at: datetime
+    details: dict[str, JsonValue]
+
+
+class Target(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bot: UUID | None = None
+    project: TargetValue | None = None
+    account: UUID | None = None
+    model: TargetValue | None = None
+
+    def as_dict(self) -> dict[str, str]:
+        return {key: str(value) for key, value in self.model_dump().items() if value is not None}
+
+
+class LimitBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: Label
+    target: Target = Field(default_factory=Target)
+    period: LimitPeriod
+    amount: Amount
+    unit: LimitUnit
+    action: LimitAction
+    switch_profile: Profile | None = None
+
+
+class LimitUpdate(LimitBody):
+    version: int = Field(ge=1)
+
+
+class LimitReply(BaseModel):
+    id: UUID
+    label: str
+    target: dict[str, str]
+    period: LimitPeriod
+    amount: str
+    unit: LimitUnit
+    action: LimitAction
+    switch_profile: str | None
+    version: int
+    updated_at: datetime
+    spent: str | None
+    state: Literal["ok", "near", "reached"] | None
+    period_start: datetime | None
+    period_end: datetime | None
+
+
+def _row(total: UsageTotal) -> UsageRow:
+    return UsageRow(
+        key=total.key,
+        input_tokens=total.input_tokens,
+        cached_tokens=total.cached_tokens,
+        output_tokens=total.output_tokens,
+        reasoning_tokens=total.reasoning_tokens,
+        requests=total.requests,
+        errors=total.errors,
+        cost={currency: str(amount) for currency, amount in sorted(total.cost.items())},
+    )
+
+
+def _window(window: QuotaWindow) -> WindowReply:
+    return WindowReply(
+        account_id=window.account_id,
+        kind=window.kind,
+        source=window.source,
+        limit_value=None if window.limit_value is None else str(window.limit_value),
+        used_value=None if window.used_value is None else str(window.used_value),
+        unit=window.unit,
+        status=window.status,
+        resets_at=window.resets_at,
+        observed_at=window.observed_at,
+        details=window.details,
+    )
+
+
+def _invalid(message: str) -> NoReturn:
+    raise MantleError(ErrorCode.VALIDATION_FAILED, message, status_code=422) from None
+
+
+def _fail(error: Exception) -> NoReturn:
+    if isinstance(error, LimitConflict):
+        raise MantleError(
+            ErrorCode.VERSION_CONFLICT,
+            "The limit changed since it was read",
+            status_code=409,
+            details={"current_version": error.current},
+        ) from None
+    if isinstance(error, InvalidUsage):
+        _invalid("Invalid usage limit")
+    raise MantleError(ErrorCode.NOT_FOUND, "Usage limit unavailable", status_code=404) from None
+
+
+def _zone(name: str) -> ZoneInfo:
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        _invalid("Unknown time zone")
+
+
+def _clock(request: Request) -> Clock:
+    clock: Clock = request.app.state.usage_clock
+    return clock
+
+
+async def usage_store(request: Request) -> PostgresUsageStore:
+    database = await identity_database(request)
+    return PostgresUsageStore(database, PostgresEventLog(database, _clock(request)))
+
+
+async def provider_store(request: Request) -> PostgresProviderStore:
+    database = await identity_database(request)
+    return PostgresProviderStore(database, PostgresEventLog(database, _clock(request)))
+
+
+Store = Annotated[PostgresUsageStore, Depends(usage_store)]
+Providers = Annotated[PostgresProviderStore, Depends(provider_store)]
+Zone = Annotated[str, Query(min_length=1, max_length=64)]
+
+
+@router.get("", openapi_extra=_READ, responses=_ERRORS)
+async def usage_totals(
+    request: Request,
+    response: Response,
+    principal: UsageReader,
+    store: Store,
+    group_by: GroupBy | None = None,
+    start: Annotated[datetime | None, Query(alias="from")] = None,
+    end: Annotated[datetime | None, Query(alias="to")] = None,
+) -> UsageReply:
+    response.headers["Cache-Control"] = "no-store"
+    end = end or _clock(request).now()
+    start = start or end - timedelta(days=30)
+    if (
+        start.utcoffset() is None
+        or end.utcoffset() is None
+        or not start < end
+        or end - start > _MAX_RANGE
+    ):
+        _invalid("Use a time range with a zone, at most 400 days long")
+    totals = await store.totals(principal.tenant(), group_by, start, end)
+    return UsageReply(group_by=group_by, start=start, end=end, items=[_row(t) for t in totals])
+
+
+@router.get("/windows", openapi_extra=_READ, responses=_ERRORS)
+async def quota_windows(
+    response: Response, principal: BrowserPrincipal, store: Store
+) -> list[WindowReply]:
+    response.headers["Cache-Control"] = "no-store"
+    return [_window(window) for window in await store.windows(principal.tenant())]
+
+
+@router.post("/windows/refresh", openapi_extra=_READ, responses=_ERRORS)
+async def refresh_windows(
+    request: Request, principal: BrowserPrincipal, store: Store, providers: Providers
+) -> list[WindowReply]:
+    """Ask every usable account's provider for its quota windows now."""
+    ctx = principal.tenant()
+    now = _clock(request).now()
+    observed: list[QuotaWindow] = []
+    for account in await providers.list_accounts(ctx):
+        if account.status == "invalid":
+            continue
+        try:
+            found, sealed = await providers.credential(ctx, account.id)
+            async with account_adapter(request, found, sealed) as adapter:
+                quotas = await adapter.quotas()
+        except (AccountNotFound, ProviderError):
+            continue
+        observed.extend(
+            QuotaWindow(
+                account.id,
+                quota.kind,
+                "provider",
+                None if quota.limit is None else Decimal(str(quota.limit)),
+                None if quota.used is None else Decimal(str(quota.used)),
+                quota.unit,
+                quota.status,
+                quota.resets_at,
+                now,
+                quota.details,
+            )
+            for quota in quotas
+        )
+    if observed:
+        await store.observe(ctx, observed)
+    return [_window(window) for window in await store.windows(ctx)]
+
+
+async def _limit_reply(
+    store: PostgresUsageStore, principal: Principal, limit: UsageLimit, now: datetime, zone: str
+) -> LimitReply:
+    bounds = period_bounds(limit.period, now, _zone(zone))
+    spent: Decimal | None = None
+    current: Literal["ok", "near", "reached"] | None = None
+    if bounds is not None:
+        spent = await store.spent(principal.tenant(), limit.target, limit.unit, *bounds)
+        current = state(spent, limit.amount).state
+    return LimitReply(
+        id=limit.id,
+        label=limit.label,
+        target=limit.target,
+        period=limit.period,
+        amount=str(limit.amount),
+        unit=limit.unit,
+        action=limit.action,
+        switch_profile=limit.switch_profile,
+        version=limit.version,
+        updated_at=limit.updated_at,
+        spent=None if spent is None else str(spent),
+        state=current,
+        period_start=None if bounds is None else bounds[0],
+        period_end=None if bounds is None else bounds[1],
+    )
+
+
+def _draft(limit_id: UUID, body: LimitBody) -> LimitDraft:
+    try:
+        return LimitDraft(
+            limit_id,
+            body.label,
+            body.target.as_dict(),
+            body.period,
+            body.amount,
+            body.unit,
+            body.action,
+            body.switch_profile,
+        )
+    except InvalidUsage as error:
+        _fail(error)
+
+
+@router.get("/limits", openapi_extra=_READ, responses=_ERRORS)
+async def list_limits(
+    request: Request,
+    response: Response,
+    principal: BrowserPrincipal,
+    store: Store,
+    tz: Zone = "UTC",
+) -> list[LimitReply]:
+    response.headers["Cache-Control"] = "no-store"
+    now = _clock(request).now()
+    return [
+        await _limit_reply(store, principal, limit, now, tz)
+        for limit in await store.limits(principal.tenant())
+    ]
+
+
+@router.post("/limits", status_code=201, openapi_extra=_READ, responses=_ERRORS)
+async def create_limit(
+    body: LimitBody, request: Request, principal: BrowserPrincipal, store: Store
+) -> LimitReply:
+    ids: IdSource = request.app.state.usage_ids
+    now = _clock(request).now()
+    limit = await store.create_limit(principal.tenant(), _draft(ids(), body), now)
+    return await _limit_reply(store, principal, limit, now, "UTC")
+
+
+@router.put("/limits/{limit_id}", openapi_extra=_READ, responses=_ERRORS)
+async def update_limit(
+    limit_id: UUID, body: LimitUpdate, request: Request, principal: BrowserPrincipal, store: Store
+) -> LimitReply:
+    now = _clock(request).now()
+    try:
+        limit = await store.update_limit(
+            principal.tenant(), limit_id, _draft(limit_id, body), body.version, now
+        )
+    except (LimitNotFound, LimitConflict) as error:
+        _fail(error)
+    return await _limit_reply(store, principal, limit, now, "UTC")
+
+
+@router.delete("/limits/{limit_id}", status_code=204, openapi_extra=_READ, responses=_ERRORS)
+async def delete_limit(limit_id: UUID, principal: BrowserPrincipal, store: Store) -> Response:
+    try:
+        await store.delete_limit(principal.tenant(), limit_id)
+    except LimitNotFound as error:
+        _fail(error)
+    return Response(status_code=204)
+
+
+def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
+    app.state.usage_clock = clock
+    app.state.usage_ids = ids
+    app.include_router(router)

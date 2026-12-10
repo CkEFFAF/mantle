@@ -1,5 +1,7 @@
 """Model provider accounts, the model list and per-user model choices (M2-08)."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Annotated, Literal, NoReturn
 from uuid import UUID
@@ -11,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, HttpUrl, JsonValue, SecretStr
 from mantle.auth.credential_cipher import CredentialCipher
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock, IdSource, JsonObject
+from mantle.models.adapters import Adapter as ProviderAdapter
 from mantle.models.adapters import adapter_for
 from mantle.models.protocol import ProviderAuthError, ProviderError
 from mantle.substrate.events import PostgresEventLog
@@ -295,16 +298,25 @@ async def delete_provider(account_id: UUID, principal: RecentPrincipal, found: S
 _CHECK_TIMEOUT = httpx2.Timeout(15.0, connect=5.0)
 
 
-async def _probe(request: Request, account: ProviderAccount, key: str) -> CheckReply:
-    """List the account's models; the answer decides the account status."""
+@asynccontextmanager
+async def account_adapter(
+    request: Request, account: ProviderAccount, sealed: SealedSecret
+) -> AsyncIterator[ProviderAdapter]:
+    """An adapter holding the decrypted credential only while the block runs."""
+    key = _cipher(request).decrypt(account.id, sealed.ciphertext, sealed.kid).decode()
     shared: httpx2.AsyncClient | None = getattr(request.app.state, "provider_http", None)
+    if shared is not None:
+        yield adapter_for(account.adapter, account.base_url, key, shared)
+        return
+    async with httpx2.AsyncClient(timeout=_CHECK_TIMEOUT) as client:
+        yield adapter_for(account.adapter, account.base_url, key, client)
+
+
+async def _probe(request: Request, account: ProviderAccount, sealed: SealedSecret) -> CheckReply:
+    """List the account's models; the answer decides the account status."""
     try:
-        if shared is not None:
-            names = await adapter_for(account.adapter, account.base_url, key, shared).list_models()
-        else:
-            async with httpx2.AsyncClient(timeout=_CHECK_TIMEOUT) as client:
-                adapter = adapter_for(account.adapter, account.base_url, key, client)
-                names = await adapter.list_models()
+        async with account_adapter(request, account, sealed) as adapter:
+            names = await adapter.list_models()
     except ProviderAuthError:
         return CheckReply(status="invalid", models=[])
     except ProviderError:
@@ -323,8 +335,7 @@ async def check_provider(
         _fail(error)
     if account.kind != "user":
         _fail(AccountNotFound(account_id))
-    key = _cipher(request).decrypt(account.id, sealed.ciphertext, sealed.kid).decode()
-    reply = await _probe(request, account, key)
+    reply = await _probe(request, account, sealed)
     await found[0].set_status(ctx, account.id, reply.status, _now(request))
     return reply
 

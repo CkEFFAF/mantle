@@ -41,6 +41,7 @@ from mantle.substrate.registry import TENANT_QUERIES, TENANT_QUERY_MARKER
 from mantle.substrate.repository import PostgresScopeRepository
 from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.shares import PostgresSharingStore
+from mantle.substrate.usage import PostgresUsageStore
 
 ALICE_CONTEXT = TenantContext(user_id=ALICE, group_ids=(TEAM,))
 BOB_CONTEXT = TenantContext(user_id=BOB, group_ids=())
@@ -141,6 +142,21 @@ TENANT_REF_QUERIES = {
     f"PostgresRefStore.{name}"
     for name in ("create", "get", "get_many", "backlinks", "pin", "unpin", "pins")
 }
+# The fake/PostgreSQL cases for these methods live in test_usage_store.py.
+TENANT_USAGE_QUERIES = {
+    f"PostgresUsageStore.{name}"
+    for name in (
+        "record",
+        "totals",
+        "spent",
+        "windows",
+        "observe",
+        "limits",
+        "create_limit",
+        "update_limit",
+        "delete_limit",
+    )
+}
 # The fake/PostgreSQL cases for these methods live in test_provider_store.py.
 TENANT_PROVIDER_QUERIES = {
     f"PostgresProviderStore.{name}"
@@ -203,6 +219,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresMemoryStore,
             PostgresRefStore,
             PostgresProviderStore,
+            PostgresUsageStore,
         }
         for name, method in vars(cls).items()
         if not name.startswith("_")
@@ -244,6 +261,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_MEMORY_QUERIES
         | TENANT_REF_QUERIES
         | TENANT_PROVIDER_QUERIES
+        | TENANT_USAGE_QUERIES
     )
     assert covered == set(TENANT_QUERIES), "Add a cross-tenant case per query"
 
