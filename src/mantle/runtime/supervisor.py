@@ -290,10 +290,13 @@ class Supervisor:
             yield work
 
     async def _stream(self, handle: RunHandle) -> None:
+        approval_id: UUID | None = None
         async with aclosing(self._runtime.execute(handle)) as events:
             if handle.task.conversation_id is None:
-                async for _ in events:
-                    pass
+                async for item in events:
+                    if item.kind == "question" and item.data.get("approval_id"):
+                        approval_id = UUID(str(item.data["approval_id"]))
+                await self._reconcile_approval(handle.tenant, approval_id)
                 return
             reply = _StreamingReply()
             loop = asyncio.get_running_loop()
@@ -327,11 +330,21 @@ class Supervisor:
                         await self._finish_reply(handle, reply, None, "failed")
                         reply = _StreamingReply()
                         await self._publish(handle, event)
+                        if event.kind == "question" and event.data.get("approval_id"):
+                            approval_id = UUID(str(event.data["approval_id"]))
                     pending = asyncio.create_task(advance())
             finally:
                 if not pending.done():
                     pending.cancel()
                 await asyncio.gather(pending, return_exceptions=True)
+        await self._reconcile_approval(handle.tenant, approval_id)
+
+    async def _reconcile_approval(self, ctx: TenantContext, approval_id: UUID | None) -> None:
+        if approval_id is None or self._access is None:
+            return
+        approval = await self._access.get(ctx, approval_id)
+        if approval is not None and approval.status != "pending":
+            await self._apply_approval(ctx, approval)
 
     async def _flush(self, handle: RunHandle, reply: _StreamingReply) -> None:
         if not reply.pending:
@@ -447,14 +460,17 @@ class Supervisor:
         if approval and self._access is not None:
             await self._access.attach_message(ctx, UUID(str(approval)), posted.id)
 
-    async def resume_waiting(self, ctx: TenantContext, waiting_on: str) -> int:
+    async def resume_waiting(self, ctx: TenantContext, waiting_on: str, device_id: UUID) -> int:
         """Run again the tasks waiting on something that is now available (a device)."""
         resumed = 0
-        for task in await self._tasks.list_tasks(ctx, TaskFilter(status="waiting"), limit=50):
+        for task in await self._tasks.list_tasks(ctx, TaskFilter(status="waiting"), limit=200):
             if task.waiting_on != waiting_on:
                 continue
+            bot = await self._bots.get(ctx, task.bot_id)
+            if bot is None or bot.runtime.get("device_id") != str(device_id):
+                continue
             with suppress(TaskConflict, TaskNotFound, RunNotFound):
-                await self._service.move(ctx, task.id, Transition("running"))
+                await self._service.move(ctx, task.id, Transition("running"), task.version)
                 await self.start_after_route(ctx, RouteDecision("answer", task.bot_id, task.id))
                 resumed += 1
         return resumed
@@ -476,8 +492,20 @@ class Supervisor:
             )
         except AccessNotFound:
             return None
-        if decided.message_id is not None:
-            await self._conversations.mark_answered(ctx, decided.message_id, decision)
+        await self._apply_approval(ctx, decided)
+        return decided
+
+    async def _apply_approval(self, ctx: TenantContext, decided: Approval) -> None:
+        decision = (
+            DENY
+            if decided.status == "denied"
+            else APPROVE_ALWAYS
+            if decided.remember
+            else APPROVE_ONCE
+        )
+        if decided.message_id is not None and await self._conversations.mark_answered(
+            ctx, decided.message_id, decision
+        ):
             choice = await self._conversations.get_message(ctx, decided.message_id)
             if choice is not None:
                 outcome = {
@@ -506,10 +534,27 @@ class Supervisor:
         if decided.task_id is not None:
             task = await self._tasks.get(ctx, decided.task_id)
             if task is not None and task.status == "waiting" and task.waiting_on == "approval":
+                if decided.run_id is not None:
+                    run = await self._tasks.get_run(ctx, decided.run_id)
+                    if (
+                        run is None
+                        or run.status != "waiting"
+                        or run.lease_epoch != decided.detail.get("lease_epoch")
+                    ):
+                        return
                 with suppress(TaskConflict, TaskNotFound, RunNotFound):
-                    await self._service.move(ctx, task.id, Transition("running"))
+                    if decision == DENY and decided.op == "agent.run":
+                        bot = await self._bots.get(ctx, decided.bot_id)
+                        if bot is not None and bot.runtime.get("kind") == "acp":
+                            await self._service.move(
+                                ctx,
+                                task.id,
+                                Transition("cancelled", summary="Permission denied"),
+                                task.version,
+                            )
+                            return
+                    await self._service.move(ctx, task.id, Transition("running"), task.version)
                     await self.start_after_route(ctx, RouteDecision("answer", task.bot_id, task.id))
-        return decided
 
     # Routing ---------------------------------------------------------------------------
 

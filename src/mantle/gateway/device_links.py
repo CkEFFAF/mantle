@@ -161,7 +161,7 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
             from .supervision import _supervisor
 
             tenant = background_principal(owner).tenant()
-            await _supervisor(app, database).resume_waiting(tenant, "device")
+            await _supervisor(app, database).resume_waiting(tenant, "device", device_id)
 
     links.on_online = resume
 

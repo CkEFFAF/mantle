@@ -220,13 +220,50 @@ async def test_without_a_grant_the_bot_asks_and_once_means_once() -> None:
     assert decided is not None and decided.status == "approved"
     await world.supervisor.wait_idle()
     assert world.bridge.calls == [
-        ("shell.exec", {"command": "pytest -q", "cwd": "/home/me/project", "timeout_s": 600.0})
+        (
+            "shell.exec",
+            {
+                "command": "pytest -q",
+                "cwd": "/home/me/project",
+                "timeout_s": 600.0,
+                "allowed_root": "/home/me/project",
+            },
+        )
     ]
     finished = await world.tasks.get(ALICE, task.id)
     assert finished is not None and finished.status == "done"
     assert (await world.bot_messages())[-1].text == "All 3 tests passed."
     assert await world.access.grants(ALICE, LAPTOP) == []  # The single use is spent.
     assert await world.supervisor.decide_approval(ALICE, pending.id, APPROVE_ONCE) is None
+
+
+async def test_an_approval_received_during_publication_still_resumes_the_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = await _world(
+        [
+            _call("device.run", RUN_TESTS),
+            _call("device.run", RUN_TESTS),
+            ModelReply("Done.", (), "sim-chat"),
+        ]
+    )
+    attach = world.access.attach_message
+
+    async def approve_while_running(
+        ctx: TenantContext, approval_id: UUID, message_id: UUID
+    ) -> None:
+        await attach(ctx, approval_id, message_id)
+        (task,) = await world.tasks.list_tasks(ctx, TaskFilter())
+        assert task.status == "running"
+        decided = await world.supervisor.decide_approval(ctx, approval_id, APPROVE_ONCE)
+        assert decided is not None
+
+    monkeypatch.setattr(world.access, "attach_message", approve_while_running)
+    await world.supervisor.handle(ALICE, world.conversation, await world.say("Run the tests"))
+    await world.supervisor.wait_idle()
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    assert task.status == "done"
+    assert [operation for operation, _ in world.bridge.calls] == ["shell.exec"]
 
 
 async def test_always_grants_the_folder_and_deny_stops_the_attempt() -> None:
