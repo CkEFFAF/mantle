@@ -1,6 +1,7 @@
 """Conversations and messages over HTTP."""
 
 import asyncio
+from datetime import timedelta
 from pathlib import Path
 from uuid import UUID
 
@@ -88,14 +89,76 @@ async def test_conversation_http_journey(
             assert chat["scope_id"] == f"user:{OWNER}" and chat["kind"] == "direct"
             bad = await owner.post("/v1/conversations", json={"kind": "project"}, headers=headers)
             assert bad.status_code == 422
+            invalid_title = await owner.post(
+                "/v1/conversations", json={"title": "bad\x00title"}, headers=headers
+            )
+            assert invalid_title.status_code == 422
             foreign = await owner.post(
                 "/v1/conversations", json={"bot_ids": [str(UUID(int=1))]}, headers=headers
             )
-            assert foreign.status_code == 422
+            assert foreign.status_code == 404
+
+            project = await owner.post(
+                "/v1/scopes",
+                json={"parent": f"user:{OWNER}", "kind": "project", "slug": "conversation"},
+                headers=headers,
+            )
+            assert project.status_code == 201, project.text
+            project_scope = project.json()["id"]
+            task_scope = await owner.post(
+                "/v1/scopes",
+                json={"parent": project_scope, "kind": "task", "slug": "child"},
+                headers=headers,
+            )
+            assert task_scope.status_code == 201, task_scope.text
+            bad_scope = await owner.post(
+                "/v1/conversations",
+                json={"kind": "project", "scope_id": task_scope.json()["id"]},
+                headers=headers,
+            )
+            assert bad_scope.status_code == 422
+            project_chat = await owner.post(
+                "/v1/conversations",
+                json={"kind": "project", "scope_id": project_scope, "title": "Project"},
+                headers=headers,
+            )
+            assert project_chat.status_code == 201, project_chat.text
+            project_id = project_chat.json()["id"]
+            project_path = f"/v1/conversations/{project_id}/messages"
+
+            async def token(scope: str) -> dict[str, str]:
+                grant = await owner.post(
+                    "/v1/tokens",
+                    json={
+                        "name": "Conversation fixture token",
+                        "expires_at": (SystemClock().now() + timedelta(minutes=10)).isoformat(),
+                        "grants": [
+                            {
+                                "scope_pattern": scope,
+                                "ops": ["conversations.read", "messages.write"],
+                            }
+                        ],
+                    },
+                    headers=headers,
+                )
+                assert grant.status_code == 201
+                return {"Authorization": "Bearer " + grant.json()["token"]}
+
+            root_token = await token(f"user:{OWNER}")
+            project_token = await token(project_scope)
+            root_list = await owner.get("/v1/conversations?limit=1", headers=root_token)
+            assert [row["id"] for row in root_list.json()] == [chat["id"]]
+            project_list = await owner.get("/v1/conversations?limit=1", headers=project_token)
+            assert [row["id"] for row in project_list.json()] == [project_id]
+            assert (await owner.get(project_path, headers=root_token)).status_code == 403
+            assert (await owner.get(project_path, headers=project_token)).status_code == 200
+            details = await owner.get(f"/v1/conversations/{project_id}", headers=project_token)
+            assert details.status_code == 401
 
             path = f"/v1/conversations/{chat['id']}/messages"
             body = {"content": [{"type": "text", "text": "Remember the 向量数据库 paper"}]}
-            assert (await owner.post(path, json=body)).status_code == 403
+            without_csrf = await owner.post(path, json=body)
+            assert without_csrf.status_code == 403
             no_key = await owner.post(path, json=body, headers=headers)
             assert no_key.status_code == 422
             keyed = {**headers, "Idempotency-Key": str(UUID(int=3701))}
@@ -105,6 +168,47 @@ async def test_conversation_http_journey(
             assert message["author_kind"] == "user" and message["status"] == "complete"
             replay = await owner.post(path, json=body, headers=keyed)
             assert replay.json()["id"] == message["id"]
+            linked = {
+                "content": [{"type": "text", "text": "Project reply"}],
+                "reply_to": message["id"],
+            }
+            bad_link = await owner.post(
+                project_path,
+                json=linked,
+                headers={**project_token, "Idempotency-Key": str(UUID(int=3710))},
+            )
+            assert bad_link.status_code == 404
+            unrelated_thread = await owner.post(
+                project_path,
+                json={"content": linked["content"], "thread_id": str(UUID(int=3799))},
+                headers={**project_token, "Idempotency-Key": str(UUID(int=3711))},
+            )
+            assert unrelated_thread.status_code == 404
+            denied = await owner.post(
+                project_path,
+                json={"content": linked["content"]},
+                headers={**root_token, "Idempotency-Key": str(UUID(int=3712))},
+            )
+            assert denied.status_code == 403
+            allowed = await owner.post(
+                project_path,
+                json={"content": linked["content"]},
+                headers={**project_token, "Idempotency-Key": str(UUID(int=3713))},
+            )
+            assert allowed.status_code == 201, allowed.text
+            assert allowed.json()["conversation_id"] == project_id
+            oversized = await owner.post(
+                project_path,
+                json={"content": [{"type": "text", "text": "字" * 90_000}]},
+                headers={**project_token, "Idempotency-Key": str(UUID(int=3714))},
+            )
+            assert oversized.status_code == 422
+            null_block = await owner.post(
+                project_path,
+                json={"content": [{"type": "code", "language": "x\x00y", "text": "print(1)"}]},
+                headers={**project_token, "Idempotency-Key": str(UUID(int=3715))},
+            )
+            assert null_block.status_code == 422
             notice = await owner.post(
                 path,
                 json={"content": [{"type": "notice", "level": "info", "text": "fake"}]},
@@ -130,15 +234,16 @@ async def test_conversation_http_journey(
                 edit_path, json={"content": [{"type": "text", "text": "Edited"}]}, headers=headers
             )
             assert edited.status_code == 200 and edited.json()["edited_at"] is not None
-            assert (
-                await stranger.patch(
-                    edit_path,
-                    json={"content": [{"type": "text", "text": "x"}]},
-                    headers=stranger_headers,
-                )
-            ).status_code == 404
-            assert (await stranger.delete(edit_path, headers=stranger_headers)).status_code == 404
-            assert (await owner.delete(edit_path, headers=headers)).status_code == 204
+            foreign_edit = await stranger.patch(
+                edit_path,
+                json={"content": [{"type": "text", "text": "x"}]},
+                headers=stranger_headers,
+            )
+            assert foreign_edit.status_code == 404
+            foreign_redaction = await stranger.delete(edit_path, headers=stranger_headers)
+            assert foreign_redaction.status_code == 404
+            redacted = await owner.delete(edit_path, headers=headers)
+            assert redacted.status_code == 204
             assert (await owner.get(path)).json()[0]["status"] == "redacted"
 
             archived = await owner.patch(
@@ -147,7 +252,9 @@ async def test_conversation_http_journey(
                 headers=headers,
             )
             assert archived.status_code == 200 and archived.json()["archived_at"]
-            assert (await owner.get("/v1/conversations")).json() == []
+            assert [row["id"] for row in (await owner.get("/v1/conversations")).json()] == [
+                project_id
+            ]
             late = await owner.post(
                 path, json=body, headers={**headers, "Idempotency-Key": str(UUID(int=3704))}
             )

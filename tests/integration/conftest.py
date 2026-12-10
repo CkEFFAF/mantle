@@ -148,11 +148,56 @@ def migrated_database(database_urls: DatabaseUrls) -> Iterator[DatabaseUrls]:
                     "'active', CURRENT_TIMESTAMP)",
                     (ALICE,),
                 )
+            command.upgrade(config, "0018")
+            old_project = f"{ALICE_ROOT}/project:before-records"
+            with psycopg.connect(psycopg_url(database_urls.admin)) as connection:
+                connection.execute(
+                    "INSERT INTO public.scopes (id, owner_kind, owner_id, kind, parent_id, title) "
+                    "VALUES (%s, 'user', %s, 'project', %s, 'Preexisting project')",
+                    (old_project, ALICE, ALICE_ROOT),
+                )
+            command.upgrade(config, "0028")
+            old_bot, old_task, old_conversation = (UUID(int=n) for n in (2901, 2902, 2903))
+            with psycopg.connect(psycopg_url(database_urls.admin)) as connection:
+                connection.execute(
+                    "INSERT INTO public.bots "
+                    "(id, owner_kind, owner_id, slug, name, avatar_color, role, scope_id, "
+                    "permission_mode, created_at, updated_at) "
+                    "VALUES (%s, 'user', %s, 'legacy', 'Legacy', '#123456', 'assistant@1', "
+                    "%s, '{}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+                    (old_bot, ALICE, ALICE_ROOT),
+                )
+                connection.execute(
+                    "INSERT INTO public.tasks "
+                    "(id, owner_kind, owner_id, bot_id, conversation_id, title, created_by, "
+                    "created_at, updated_at) VALUES (%s, 'user', %s, %s, %s, 'Legacy task', "
+                    "'{}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+                    (old_task, ALICE, old_bot, old_conversation),
+                )
             command.upgrade(config, "head")
             with psycopg.connect(psycopg_url(database_urls.admin)) as connection:
                 assert connection.execute(
                     "SELECT version_num FROM public.alembic_version"
                 ).fetchone() == (SCHEMA_HEAD,)
+                assert connection.execute(
+                    "SELECT conversation_id FROM public.tasks WHERE id = %s", (old_task,)
+                ).fetchone() == (old_conversation,)
+                with pytest.raises(psycopg.errors.ForeignKeyViolation), connection.transaction():
+                    connection.execute(
+                        "UPDATE public.tasks SET conversation_id = %s WHERE id = %s",
+                        (UUID(int=2904), old_task),
+                    )
+                connection.execute("DELETE FROM public.tasks WHERE id = %s", (old_task,))
+                connection.execute("DELETE FROM public.bots WHERE id = %s", (old_bot,))
+                backfill = connection.execute(
+                    "SELECT r.id, v.body FROM public.records AS r "
+                    "JOIN public.record_versions AS v ON v.record_id = r.id AND v.owner_id = r.owner_id "
+                    "WHERE r.scope_id = %s AND r.type = 'project' AND v.version = 1",
+                    (old_project,),
+                ).fetchone()
+                assert backfill is not None and backfill[0].version == 7
+                assert backfill[1] == {"title": "Preexisting project", "status": "active"}
+                connection.execute("DELETE FROM public.scopes WHERE id = %s", (old_project,))
                 rows = connection.execute("SELECT id, owner_kind, owner_id FROM public.scopes")
                 assert set(rows.fetchall()) == {
                     (scope.id, scope.owner.kind, scope.owner.id) for scope in SEED_SCOPES

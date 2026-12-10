@@ -26,6 +26,7 @@ from mantle.core.grants import GrantOperation
 from mantle.core.principal import Principal
 from mantle.core.protocol import Clock
 from mantle.core.settings import Settings
+from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.events import PostgresEventLog, PostgresOutbox
 from mantle.substrate.events_protocol import EventPosition, Outbox, StreamEvent
 from mantle.substrate.groups import PostgresGroupStore
@@ -66,6 +67,10 @@ def can_read(principal: Principal, owner: Owner) -> bool:
 def channel_matches(channel: str, event: StreamEvent) -> bool:
     if channel == "user":
         return True
+    if channel.startswith("conversation:"):
+        return event.event.type.startswith(("conversation.", "message.", "summary.")) and (
+            event.event.payload.get("conversation_id") == channel.removeprefix("conversation:")
+        )
     scope = channel.removeprefix("scope:")
     scope_id = event.event.scope_id
     return (
@@ -369,31 +374,45 @@ def install(app: FastAPI, config: Settings) -> None:
             return
         outbox = PostgresOutbox(database)
         clock: Clock = app.state.login_clock
+        events = PostgresEventLog(database, clock)
+        conversations = PostgresConversationStore(database, events)
 
         async def authenticate() -> Principal | None:
             return (await socket_principal(websocket))[0]
 
         async def refresh(principal: Principal) -> Principal:
             resolver: MembershipResolver = app.state.memberships
-            groups = PostgresGroupStore(database, PostgresEventLog(database, clock))
+            groups = PostgresGroupStore(database, events)
             return await resolver.attach(principal, groups.memberships)
 
         async def allowed(principal: Principal, channel: str) -> bool:
+            operation = GrantOperation.EVENTS_READ
             if channel == "user":
                 scope = f"user:{principal.user_id}"
             elif channel.startswith("scope:"):
                 scope = channel.removeprefix("scope:")
+            elif channel.startswith("conversation:"):
+                raw_id = channel.removeprefix("conversation:")
+                try:
+                    conversation_id = UUID(raw_id)
+                except ValueError:
+                    return False
+                if raw_id != str(conversation_id):
+                    return False
+                conversation = await conversations.get(principal.tenant(), conversation_id)
+                if conversation is None:
+                    return False
+                scope = conversation.scope_id
+                operation = GrantOperation.CONVERSATIONS_READ
             else:
                 return False
             try:
-                await (await token_service(websocket)).require_grant(
-                    principal, GrantOperation.EVENTS_READ, scope
-                )
+                await (await token_service(websocket)).require_grant(principal, operation, scope)
             except MantleError:
                 return False
-            if channel == "user":
+            if not channel.startswith("scope:"):
                 return True
-            scopes = PostgresScopeStore(database, PostgresEventLog(database, clock))
+            scopes = PostgresScopeStore(database, events)
             return await scopes.get(principal.tenant(), scope) is not None
 
         principal, subprotocol = await socket_principal(websocket)

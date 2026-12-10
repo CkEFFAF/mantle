@@ -44,6 +44,10 @@ def users(migrated_database: DatabaseUrls) -> Iterator[None]:
     finally:
         owners = list(USERS)
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+            conn.execute("DELETE FROM public.messages WHERE owner_id = ANY(%s::uuid[])", (owners,))
+            conn.execute(
+                "DELETE FROM public.conversations WHERE owner_id = ANY(%s::uuid[])", (owners,)
+            )
             conn.execute("DELETE FROM public.records WHERE owner_id = ANY(%s::uuid[])", (owners,))
             conn.execute(
                 "DELETE FROM public.scopes WHERE owner_id = ANY(%s::uuid[]) "
@@ -62,23 +66,28 @@ class Session:
         self.cookie = cookie
         self.csrf = csrf
 
-    async def post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
-        reply = await self.http.post(
-            self.base + path, json=body, headers={"Cookie": self.cookie, CSRF_HEADER: self.csrf}
-        )
+    async def post(
+        self, path: str, body: dict[str, Any], *, key: UUID | None = None
+    ) -> dict[str, Any]:
+        headers = {"Cookie": self.cookie, CSRF_HEADER: self.csrf}
+        if key is not None:
+            headers["Idempotency-Key"] = str(key)
+        reply = await self.http.post(self.base + path, json=body, headers=headers)
         assert reply.status_code in (200, 201), reply.text
         result: dict[str, Any] = reply.json()
         return result
 
     def socket(self, origin: str = ORIGIN) -> Any:
         url = self.base.replace("http://", "ws://") + "/v1/ws"
-        return connect(url, origin=origin, additional_headers={"Cookie": self.cookie})  # type: ignore[arg-type]
+        return connect(url, origin=origin, additional_headers={"Cookie": self.cookie}, proxy=None)  # type: ignore[arg-type]
 
 
-async def _next(ws: ClientConnection, kind: str) -> dict[str, Any]:
+async def _next(ws: ClientConnection, kind: str, *, record_id: str | None = None) -> dict[str, Any]:
     for _ in range(30):
         message: dict[str, Any] = json.loads(await asyncio.wait_for(ws.recv(), 10))
-        if kind in (message.get("type"), message.get("op")):
+        if kind not in (message.get("type"), message.get("op")):
+            continue
+        if record_id is None or message["data"]["payload"]["record_id"] == record_id:
             return message
     raise AssertionError(f"no {kind}")
 
@@ -115,30 +124,34 @@ async def server(
         await asyncio.wait_for(task, 10)
 
 
+async def _login_users(
+    migrated_database: DatabaseUrls, server: tuple[str, Any], http: AsyncClient
+) -> tuple[Session, Session]:
+    base, app = server
+    sessions = []
+    for user_id, name in USERS.items():
+        digest = await app.state.password_hasher.hash_new(
+            PASSWORD, username=name, email=f"{name}@example.test"
+        )
+        with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+            conn.execute(
+                "UPDATE auth.users SET password_hash = %s WHERE id = %s", (digest, user_id)
+            )
+        reply = await http.post(base + "/v1/auth/login", json={"login": name, "password": PASSWORD})
+        assert reply.status_code == 200
+        pairs = [value.split(";", 1)[0] for value in reply.headers.get_list("set-cookie")]
+        assert any(pair.startswith(SESSION_COOKIE + "=") for pair in pairs)
+        sessions.append(Session(http, base, "; ".join(pairs), reply.json()["csrf_token"]))
+    return sessions[0], sessions[1]
+
+
 @pytest.mark.integration
 async def test_events_reach_subscribed_sockets(
     migrated_database: DatabaseUrls, server: tuple[str, Any]
 ) -> None:
-    base, app = server
-    sessions: dict[UUID, Session] = {}
-    async with AsyncClient() as http:
-        for user_id, name in USERS.items():
-            digest = await app.state.password_hasher.hash_new(
-                PASSWORD, username=name, email=f"{name}@example.test"
-            )
-            with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
-                conn.execute(
-                    "UPDATE auth.users SET password_hash = %s WHERE id = %s", (digest, user_id)
-                )
-            reply = await http.post(
-                base + "/v1/auth/login", json={"login": name, "password": PASSWORD}
-            )
-            assert reply.status_code == 200
-            pairs = [value.split(";", 1)[0] for value in reply.headers.get_list("set-cookie")]
-            assert any(pair.startswith(SESSION_COOKIE + "=") for pair in pairs)
-            sessions[user_id] = Session(http, base, "; ".join(pairs), reply.json()["csrf_token"])
+    async with AsyncClient(trust_env=False) as http:
+        alice, bob = await _login_users(migrated_database, server, http)
         alice_id, bob_id = USERS
-        alice, bob = sessions[alice_id], sessions[bob_id]
         scope = await alice.post(
             "/v1/scopes", {"parent": f"user:{alice_id}", "kind": "project", "slug": "live"}
         )
@@ -155,7 +168,8 @@ async def test_events_reach_subscribed_sockets(
             created = await alice.post(
                 "/v1/records", {"scope": project, "type": "note", "body": {"text": "Live note"}}
             )
-            event = await _next(ws, "record.created")
+            # The dispatcher may still be delivering the linked project record.
+            event = await _next(ws, "record.created", record_id=created["id"])
             assert event["ch"] == channel
             assert event["data"]["payload"]["record_id"] == created["id"]
             first_seq = event["seq"]
@@ -183,10 +197,45 @@ async def test_events_reach_subscribed_sockets(
             await alice.post(
                 "/v1/records", {"scope": project, "type": "note", "body": {"text": "Private"}}
             )
-            await bob.post(
+            owned_project = await bob.post(
                 "/v1/scopes", {"parent": f"user:{bob_id}", "kind": "project", "slug": "own"}
             )
-            mine = json.loads(await asyncio.wait_for(ws.recv(), 10))
-            # Alice's private record is never delivered; Bob's own event is the first one.
-            assert mine["type"] == "scope.created"
-            assert mine["data"]["owner_id"] == str(bob_id)
+            # Creating Bob's project emits its linked record first. Alice's note must
+            # not appear before either of Bob's events.
+            for event_type in ("record.created", "scope.created"):
+                mine = json.loads(await asyncio.wait_for(ws.recv(), 10))
+                assert mine["type"] == event_type
+                assert mine["data"]["owner_id"] == str(bob_id)
+                assert mine["data"]["scope_id"] == owned_project["id"]
+
+
+@pytest.mark.integration
+async def test_conversation_subscription_is_private_and_replayable(
+    migrated_database: DatabaseUrls, server: tuple[str, Any]
+) -> None:
+    async with AsyncClient(trust_env=False) as http:
+        alice, bob = await _login_users(migrated_database, server, http)
+        target = await alice.post("/v1/conversations", {"title": "Updates"})
+        other = await alice.post("/v1/conversations", {"title": "Separate chat"})
+        channel = f"conversation:{target['id']}"
+        subscribe = {"op": "subscribe", "channels": [{"name": channel}]}
+        async with bob.socket() as ws:
+            await ws.send(json.dumps(subscribe))
+            assert await _next(ws, "error") == {"op": "error", "code": "not_found", "ch": channel}
+
+        async with alice.socket() as ws:
+            await ws.send(json.dumps(subscribe))
+            subscribed = await _next(ws, "subscribed")
+            body = {"content": [{"type": "text", "text": "Chat update"}]}
+            await alice.post(f"/v1/conversations/{other['id']}/messages", body, key=UUID(int=2491))
+            message = await alice.post(
+                f"/v1/conversations/{target['id']}/messages", body, key=UUID(int=2492)
+            )
+            delivered = await _next(ws, "message.created")
+            assert delivered["ch"] == channel
+            assert delivered["data"]["payload"]["message_id"] == message["id"]
+        async with alice.socket() as ws:
+            subscribe["channels"][0]["cursor"] = subscribed["seq"]
+            await ws.send(json.dumps(subscribe))
+            replay = await _next(ws, "message.created")
+            assert replay["seq"] == delivered["seq"]
