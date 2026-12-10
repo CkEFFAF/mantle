@@ -85,8 +85,12 @@ _WRITE = """
     INSERT INTO public.experiment_metrics
       (owner_kind, owner_id, experiment_id, key, step, value, at)
     SELECT 'user', $1, $2, point.key, point.step, point.value, point.at
-    FROM pg_catalog.unnest($3::text[], $4::bigint[], $5::float8[], $6::timestamptz[])
-      AS point (key, step, value, at)
+    FROM ROWS FROM (
+      pg_catalog.unnest($3::text[]),
+      pg_catalog.unnest($4::bigint[]),
+      pg_catalog.unnest($5::float8[]),
+      pg_catalog.unnest($6::timestamptz[])
+    ) AS point (key, step, value, at)
     ON CONFLICT (experiment_id, key, step) DO UPDATE
       SET value = EXCLUDED.value, at = EXCLUDED.at
 """
