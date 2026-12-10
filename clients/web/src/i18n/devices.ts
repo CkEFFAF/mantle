@@ -1,4 +1,20 @@
 export const devicesEn = {
+  work: {
+    files: 'Files', offline: 'Connect the device to browse files and run commands.',
+    noFolders: 'No folder is allowed on this device yet. Run `mantle device allow PATH` on it.',
+    allowed: 'Allowed folders', folder: 'Folder', open: 'Open', up: 'Up', upload: 'Upload', empty: 'Empty folder',
+    download: 'Download', copyTo: 'Copy to…', copy: 'Copy', targetDevice: 'Target device', targetPath: 'Target path',
+    overwrite: 'Replace an existing file', copying: 'Copying…', copied: 'Copied {{size}} to {{path}}.',
+    progress: '{{done}} of {{total}}', downloaded: 'Downloaded {{name}}.', uploaded: 'Uploaded {{name}}.',
+    truncated: 'Only the first entries are shown.',
+    command: 'Run a command', cwd: 'Working folder', commandLine: 'Command', run: 'Run', running: 'Running…',
+    exitCode: 'Exit code {{code}}',
+    access: 'Bot access', accessHint: 'Bots ask before working outside these folders. Approving “always” adds a grant here.',
+    noGrants: 'No folder grants. Bots will ask each time.', root: 'Folder', kind: 'Allows', bot: 'Bot',
+    allBots: 'All bots', addGrant: 'Add grant', revoke: 'Revoke', usesLeft: '{{count}} use left',
+    decide: { once: 'Allow once', always: 'Always allow', deny: 'Deny' },
+    class: { files_read: 'Read files', files_write: 'Write files', shell: 'Run commands', agent: 'Run coding agents' },
+  },
   title: 'Devices',
   owned: 'My devices',
   shared: 'Shared with me',
@@ -58,6 +74,22 @@ export const devicesEn = {
 }
 
 export const devicesZh = {
+  work: {
+    files: '文件', offline: '设备上线后可浏览文件和运行命令。',
+    noFolders: '此设备尚未允许任何文件夹。请在设备上运行 `mantle device allow 路径`。',
+    allowed: '允许的文件夹', folder: '文件夹', open: '打开', up: '上一级', upload: '上传', empty: '空文件夹',
+    download: '下载', copyTo: '复制到…', copy: '复制', targetDevice: '目标设备', targetPath: '目标路径',
+    overwrite: '覆盖已有文件', copying: '正在复制…', copied: '已复制 {{size}} 到 {{path}}。',
+    progress: '{{done}} / {{total}}', downloaded: '已下载 {{name}}。', uploaded: '已上传 {{name}}。',
+    truncated: '只显示前面的条目。',
+    command: '运行命令', cwd: '工作目录', commandLine: '命令', run: '运行', running: '运行中…',
+    exitCode: '退出码 {{code}}',
+    access: '机器人访问', accessHint: '机器人在这些文件夹之外工作前会先询问。选择“始终允许”会在这里添加授权。',
+    noGrants: '没有文件夹授权，机器人每次都会询问。', root: '文件夹', kind: '允许', bot: '机器人',
+    allBots: '所有机器人', addGrant: '添加授权', revoke: '撤销', usesLeft: '剩余 {{count}} 次',
+    decide: { once: '允许一次', always: '始终允许', deny: '拒绝' },
+    class: { files_read: '读取文件', files_write: '写入文件', shell: '运行命令', agent: '运行编程代理' },
+  },
   title: '设备',
   owned: '我的设备',
   shared: '共享给我的设备',

@@ -73,6 +73,21 @@ async def test_files_round_trip_in_chunks(ops: Operations, tmp_path: Path) -> No
     assert [e["name"] for e in listing["entries"]] == ["a.txt"]  # type: ignore[index]
 
 
+async def test_transfer_replaces_a_file_only_on_commit(ops: Operations, tmp_path: Path) -> None:
+    file = tmp_path / "work" / "receiver"
+    file.write_bytes(b"original")
+    request = {"path": str(file), "transfer_id": "f20ce764-fcae-44d7-a73f-278490b4e380"}
+    chunk = {**request, "mode": "stage", "offset": 0, "data": "bmV3", "overwrite": True}
+    await ops.run("files.write", chunk, _quiet)
+    assert file.read_bytes() == b"original"
+    await ops.run("files.write", {**request, "mode": "abort"}, _quiet)
+    assert list(file.parent.iterdir()) == [file]
+    await ops.run("files.write", chunk, _quiet)
+    await ops.run("files.write", {**request, "mode": "commit", "offset": 3}, _quiet)
+    assert file.read_bytes() == b"new"
+    assert list(file.parent.iterdir()) == [file]
+
+
 async def test_commands_stream_lines_and_report_exit_codes(ops: Operations, tmp_path: Path) -> None:
     lines: list[tuple[str, str]] = []
 

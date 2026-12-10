@@ -6932,6 +6932,64 @@
         "title": "TotpRequest",
         "type": "object"
       },
+      "TransferBody": {
+        "additionalProperties": false,
+        "properties": {
+          "from_device": {
+            "format": "uuid",
+            "title": "From Device",
+            "type": "string"
+          },
+          "from_path": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "From Path",
+            "type": "string"
+          },
+          "overwrite": {
+            "default": false,
+            "title": "Overwrite",
+            "type": "boolean"
+          },
+          "to_device": {
+            "format": "uuid",
+            "title": "To Device",
+            "type": "string"
+          },
+          "to_path": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "To Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from_device",
+          "from_path",
+          "to_device",
+          "to_path"
+        ],
+        "title": "TransferBody",
+        "type": "object"
+      },
+      "TransferReply": {
+        "properties": {
+          "bytes": {
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "bytes"
+        ],
+        "title": "TransferReply",
+        "type": "object"
+      },
       "UpdateAccount": {
         "additionalProperties": false,
         "properties": {
@@ -12794,6 +12852,99 @@
         "summary": "Request Summary",
         "tags": [
           "conversations"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/device-transfers": {
+      "post": {
+        "description": "Copy a file between two of your devices; the gateway relays it without keeping it.",
+        "operationId": "transfer_v1_device_transfers_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device, grant or approval unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The device refused or the approval is decided"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The device is offline"
+          }
+        },
+        "summary": "Transfer",
+        "tags": [
+          "device work"
         ],
         "x-mantle-idempotent": false
       }

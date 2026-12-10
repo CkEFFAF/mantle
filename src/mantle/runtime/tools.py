@@ -51,6 +51,7 @@ ALWAYS_AVAILABLE = frozenset(
         "device.write",
         "device.run",
         "device.agent",
+        "device.copy",
         "experiments.list",
         "experiments.get",
     }

@@ -13,6 +13,7 @@ from mantle.core.protocol import Clock, IdSource
 from mantle.core.tenancy import TenantContext
 from mantle.fabric.links import DeviceLinks, DeviceUnavailable, InvokeEvent
 from mantle.runtime.devices import DeviceOffline, DeviceView, InvokeOutcome, LogSink
+from mantle.runtime.transfer import TransferFailed, copy_file
 from mantle.substrate.database import Database
 from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.device_access_protocol import (
@@ -143,6 +144,24 @@ class DeviceInvokeReply(BaseModel):
     logs: list[str] = Field(default_factory=list)
 
 
+DevicePath = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
+
+
+class TransferBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    from_device: UUID
+    from_path: DevicePath
+    to_device: UUID
+    to_path: DevicePath
+    overwrite: bool = False
+
+
+class TransferReply(BaseModel):
+    path: str
+    bytes: int
+
+
 class FolderGrantBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -257,6 +276,42 @@ async def invoke(
         error=outcome.error,
         logs=logs,
     )
+
+
+@router.post("/v1/device-transfers", openapi_extra=_PLAIN, responses=_ERRORS)
+async def transfer(
+    body: TransferBody, request: Request, principal: BrowserPrincipal, found: Bridge
+) -> TransferReply:
+    """Copy a file between two of your devices; the gateway relays it without keeping it."""
+    ctx = principal.tenant()
+    source = await _own_device(found, ctx, body.from_device)
+    target = await _own_device(found, ctx, body.to_device)
+    if not (source.online and target.online):
+        raise MantleError(ErrorCode.DEVICE_UNAVAILABLE, "A device is offline", status_code=503)
+    ids: IdSource = request.app.state.work_ids
+    try:
+        copied = await copy_file(
+            found,
+            ctx,
+            source=source.id,
+            source_path=body.from_path,
+            target=target.id,
+            target_path=body.to_path,
+            run_id=ids(),
+            overwrite=body.overwrite,
+        )
+    except DeviceOffline:
+        raise MantleError(
+            ErrorCode.DEVICE_UNAVAILABLE, "A device went offline", status_code=503
+        ) from None
+    except TransferFailed as error:
+        raise MantleError(
+            ErrorCode.STATE_CONFLICT,
+            error.message,
+            status_code=409,
+            details={"reason": error.code},
+        ) from None
+    return TransferReply(path=copied.path, bytes=copied.bytes)
 
 
 @router.get("/v1/devices/{device_id}/folder-grants", openapi_extra=_PLAIN, responses=_ERRORS)

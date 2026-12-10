@@ -60,6 +60,8 @@ class InMemoryDeviceAccessStore:
         path: str,
         bot_id: UUID,
         approval: ApprovalUse | None = None,
+        *,
+        consume: bool = True,
     ) -> str | None:
         candidates = sorted(
             (
@@ -88,7 +90,7 @@ class InMemoryDeviceAccessStore:
                     or issued.detail.get("fingerprint") != approval.fingerprint
                 ):
                     continue
-            if found.uses_left is not None:
+            if consume and found.uses_left is not None:
                 if found.uses_left <= 1:
                     del self._grants[found.id]
                 else:

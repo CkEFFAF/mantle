@@ -152,6 +152,8 @@ class PostgresDeviceAccessStore:
         path: str,
         bot_id: UUID,
         approval: ApprovalUse | None = None,
+        *,
+        consume: bool = True,
     ) -> str | None:
         async with self._database.tenant_transaction(ctx) as conn:
             rows = await conn.fetch(
@@ -168,7 +170,7 @@ class PostgresDeviceAccessStore:
                 found = _grant(row)
                 if not covers(found.root, path):
                     continue
-                if found.uses_left is not None:
+                if consume and found.uses_left is not None:
                     await conn.execute(_SPEND, found.id)
                     await conn.execute(_SPENT, found.id)
                 return found.root

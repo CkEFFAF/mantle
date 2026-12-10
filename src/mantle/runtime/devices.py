@@ -1,15 +1,12 @@
 """Bot tools that work on the owner's devices, behind folder grants and approvals."""
 
 import base64
-from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
-from typing import Protocol, cast
-from uuid import UUID
+from collections.abc import Mapping
+from typing import cast
 
 from pydantic import JsonValue
 
 from mantle.core.protocol import Clock, IdSource
-from mantle.core.tenancy import TenantContext
 from mantle.substrate.device_access_protocol import (
     OP_CLASSES,
     AccessNotFound,
@@ -21,50 +18,15 @@ from mantle.substrate.device_access_protocol import (
     operation_fingerprint,
 )
 
+from .protocol import DeviceBridge as DeviceBridge
+from .protocol import DeviceOffline as DeviceOffline
+from .protocol import DeviceView as DeviceView
+from .protocol import InvokeOutcome as InvokeOutcome
+from .protocol import LogSink as LogSink
 from .tools import Tool, ToolContext, ToolError, ToolResult
+from .transfer import TransferFailed, copy_file
 
 MAX_TEXT = 32_000
-
-
-@dataclass(frozen=True, slots=True)
-class DeviceView:
-    id: UUID
-    name: str
-    online: bool
-    features: frozenset[str]
-
-
-@dataclass(frozen=True, slots=True)
-class InvokeOutcome:
-    ok: bool
-    data: JsonValue = None
-    error_code: str | None = None
-    error: str | None = None
-
-
-type LogSink = Callable[[str, str], Awaitable[None]]
-
-
-class DeviceBridge(Protocol):
-    async def devices(self, ctx: TenantContext) -> list[DeviceView]: ...
-
-    async def invoke(
-        self,
-        ctx: TenantContext,
-        device_id: UUID,
-        op: str,
-        args: dict[str, JsonValue],
-        *,
-        run_id: UUID,
-        timeout_s: float,
-        on_log: LogSink | None = None,
-    ) -> InvokeOutcome:
-        """Raises ``DeviceOffline`` when the device cannot be reached."""
-        ...
-
-
-class DeviceOffline(Exception):
-    pass
 
 
 def describe(op: str, args: Mapping[str, JsonValue]) -> str:
@@ -87,6 +49,53 @@ def build_device_tools(
                 return device
         raise ToolError("No such device; call devices.list")
 
+    async def ask(
+        call: ToolContext,
+        device: DeviceView,
+        op: str,
+        path: str,
+        args: dict[str, JsonValue],
+        context: str = "",
+    ) -> ToolResult:
+        description = f"{describe(op, args)} on {device.name}{context}"
+        if len(description) > 1000:
+            raise ToolError("Shorten the operation description before asking for approval")
+        try:
+            approval = await access.request(
+                call.tenant,
+                ApprovalDraft(
+                    ids(),
+                    device.id,
+                    call.bot.id,
+                    op,
+                    path,
+                    call.task.id,
+                    call.run.id,
+                    {
+                        "fingerprint": operation_fingerprint(args),
+                        "description": description,
+                        "device_name": device.name,
+                        "lease_epoch": call.run.lease_epoch,
+                    },
+                ),
+                clock.now(),
+            )
+        except AccessNotFound:
+            raise ToolError("No such device") from None
+        question = f"May {call.bot.name} {description}?"
+        return ToolResult(
+            "Waiting for the owner's approval. When it is given, call the tool again.",
+            question=question,
+            wait_on="approval",
+            approval_id=approval.id,
+        )
+
+    def checked(raw: JsonValue) -> str:
+        try:
+            return normal_path(str(raw or ""))
+        except InvalidPath as error:
+            raise ToolError(str(error)) from None
+
     async def gated(
         call: ToolContext,
         device: DeviceView,
@@ -96,10 +105,7 @@ def build_device_tools(
         timeout_s: float,
     ) -> ToolResult | InvokeOutcome:
         """Invoke when a grant covers the call; otherwise ask the owner to approve it."""
-        try:
-            path = normal_path(str(args.get(path_arg, "")))
-        except InvalidPath as error:
-            raise ToolError(str(error)) from None
+        path = checked(args.get(path_arg))
         args = {**args, path_arg: path}
         op_class = OP_CLASSES[op]
         if not device.online:
@@ -114,38 +120,7 @@ def build_device_tools(
             ApprovalUse(call.task.id, op, fingerprint),
         )
         if root is None:
-            description = describe(op, args)
-            if len(description) > 1000:
-                raise ToolError("Shorten the operation description before asking for approval")
-            try:
-                approval = await access.request(
-                    call.tenant,
-                    ApprovalDraft(
-                        ids(),
-                        device.id,
-                        call.bot.id,
-                        op,
-                        path,
-                        call.task.id,
-                        call.run.id,
-                        {
-                            "fingerprint": fingerprint,
-                            "description": description,
-                            "device_name": device.name,
-                            "lease_epoch": call.run.lease_epoch,
-                        },
-                    ),
-                    clock.now(),
-                )
-            except AccessNotFound:
-                raise ToolError("No such device") from None
-            question = f"May {call.bot.name} {description} on {device.name}?"
-            return ToolResult(
-                "Waiting for the owner's approval. When it is given, call the tool again.",
-                question=question,
-                wait_on="approval",
-                approval_id=approval.id,
-            )
+            return await ask(call, device, op, path, args)
         try:
             return await bridge.invoke(
                 call.tenant,
@@ -260,6 +235,65 @@ def build_device_tools(
             trust="untrusted",
         )
 
+    async def copy(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        source = await find(call, args["from_device"])
+        target = await find(call, args["to_device"])
+        source_path = checked(args["from_path"])
+        target_path = checked(args["to_path"])
+        overwrite = args.get("overwrite") is True
+        for device in (source, target):
+            if not device.online:
+                raise ToolError(f"{device.name} is offline")
+
+        operation: dict[str, JsonValue] = {
+            "from_device": str(source.id),
+            "from_path": source_path,
+            "to_device": str(target.id),
+            "to_path": target_path,
+            "overwrite": overwrite,
+        }
+        needs = (
+            (source, "files.read", source_path, f" to {target.name}:{target_path}"),
+            (target, "files.write", target_path, f" from {source.name}:{source_path}"),
+        )
+        # Check both grants before consuming either.
+        for device, op, path, context in needs:
+            arguments = {**operation, "path": path}
+            approval = ApprovalUse(call.task.id, op, operation_fingerprint(arguments))
+            if not await access.use(
+                call.tenant, device.id, OP_CLASSES[op], path, call.bot.id, approval, consume=False
+            ):
+                return await ask(call, device, op, path, arguments, context)
+        roots = []
+        for device, op, path, _ in needs:
+            approval = ApprovalUse(
+                call.task.id, op, operation_fingerprint({**operation, "path": path})
+            )
+            root = await access.use(
+                call.tenant, device.id, OP_CLASSES[op], path, call.bot.id, approval
+            )
+            if root is None:
+                raise ToolError("The folder grant changed; try again")
+            roots.append(root)
+        try:
+            copied = await copy_file(
+                bridge,
+                call.tenant,
+                source=source.id,
+                source_path=source_path,
+                target=target.id,
+                target_path=target_path,
+                run_id=call.run.id,
+                overwrite=overwrite,
+                source_root=roots[0],
+                target_root=roots[1],
+            )
+        except TransferFailed as error:
+            raise ToolError(f"The copy failed: {error.message}") from None
+        except DeviceOffline:
+            raise ToolError("A device went offline during the copy") from None
+        return ToolResult(f"Copied {copied.bytes} bytes to {target.name}:{copied.path}.")
+
     device_arg: dict[str, JsonValue] = {"type": "string", "minLength": 1, "maxLength": 100}
     path_arg: dict[str, JsonValue] = {"type": "string", "minLength": 1, "maxLength": 1024}
     return [
@@ -333,6 +367,25 @@ def build_device_tools(
             "device.exec",
             run,
             timeout_s=86_430,
+        ),
+        Tool(
+            "device.copy",
+            "Copy a file from one of the user's devices to another (or within one device).",
+            {
+                "type": "object",
+                "properties": {
+                    "from_device": device_arg,
+                    "from_path": path_arg,
+                    "to_device": device_arg,
+                    "to_path": path_arg,
+                    "overwrite": {"type": "boolean"},
+                },
+                "required": ["from_device", "from_path", "to_device", "to_path"],
+                "additionalProperties": False,
+            },
+            "files.write",
+            copy,
+            timeout_s=3_600,
         ),
         Tool(
             "device.agent",

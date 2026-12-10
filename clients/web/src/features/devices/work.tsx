@@ -1,0 +1,345 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
+import type { FormEvent } from 'react'
+import { useTranslation } from 'react-i18next'
+import { api } from '../../api/client'
+import { requireOk, responseData } from '../../api/result'
+import type { components } from '../../api/schema'
+import { useAction } from '../../ui/use-action'
+import { ActionError, Input, QueryStatus, Section, formatTime } from '../../ui/workspace'
+import styles from '../../ui/workspace.module.css'
+import { useViewer, viewerKey } from '../auth/viewer'
+import { botsQuery } from '../workbench/queries'
+
+type Invoked = components['schemas']['DeviceInvokeReply']
+type OpClass = components['schemas']['FolderGrantReply']['op_class']
+type Entry = { name: string; kind: string; size: number; mtime: number }
+const opClasses = ['files.read', 'files.write', 'shell', 'agent'] as const satisfies OpClass[]
+const CHUNK = 512 * 1024
+
+function record(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {}
+}
+
+function join(folder: string, name: string): string {
+  const separator = folder.includes('\\') && !folder.includes('/') ? '\\' : '/'
+  return folder.endsWith(separator) ? folder + name : folder + separator + name
+}
+
+function parent(folder: string): string {
+  const trimmed = folder.replace(/[\\/]+$/, '')
+  const cut = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+  return cut <= 0 ? trimmed.slice(0, cut + 1) || '/' : trimmed.slice(0, cut)
+}
+
+function size(bytes: number, locale: string): string {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let value = bytes
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1 }
+  return `${new Intl.NumberFormat(locale, { maximumFractionDigits: unit ? 1 : 0 }).format(value)} ${units[unit]}`
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let text = ''
+  for (let index = 0; index < bytes.length; index += 0x8000) {
+    text += String.fromCharCode(...bytes.subarray(index, index + 0x8000))
+  }
+  return btoa(text)
+}
+
+function fromBase64(text: string): Uint8Array<ArrayBuffer> {
+  const raw = atob(text)
+  const bytes = new Uint8Array(raw.length)
+  for (let index = 0; index < raw.length; index++) bytes[index] = raw.charCodeAt(index)
+  return bytes
+}
+
+async function invoke(deviceId: string, op: 'system.info' | 'files.list' | 'files.read' | 'files.write' | 'shell.exec',
+  args: Record<string, unknown>, timeout = 120): Promise<Invoked> {
+  const reply = responseData(await api.POST('/v1/devices/{device_id}/invoke', {
+    params: { path: { device_id: deviceId } },
+    body: { op, args: args as Record<string, components['schemas']['JsonValue']>, timeout_s: timeout },
+  }))
+  if (!reply.ok) throw new Error(reply.error ?? reply.error_code ?? 'The device refused')
+  return reply
+}
+
+/** Files, commands and bot access on one of your own devices. */
+export function DeviceWork({ deviceId, online }: { deviceId: string; online: boolean }) {
+  const { t } = useTranslation()
+  return <>
+    {online ? <>
+      <DeviceFiles deviceId={deviceId} />
+      <DeviceCommand deviceId={deviceId} />
+    </> : <Section title={t('devices.work.files')}><p className={styles.meta}>{t('devices.work.offline')}</p></Section>}
+    <BotAccess deviceId={deviceId} />
+  </>
+}
+
+function DeviceFiles({ deviceId }: { deviceId: string }) {
+  const { t, i18n } = useTranslation()
+  const { profile } = useViewer()
+  const action = useAction()
+  const [folder, setFolder] = useState<string | null>(null)
+  const [typed, setTyped] = useState('')
+  const [notice, setNotice] = useState<string | null>(null)
+  const [copying, setCopying] = useState<string | null>(null)
+  const info = useQuery({
+    queryKey: [...viewerKey(profile.user_id), 'devices', deviceId, 'info'],
+    queryFn: async () => record((await invoke(deviceId, 'system.info', {}, 30)).data),
+    retry: false,
+  })
+  const roots = info.data?.allowed
+  const allowed = Array.isArray(roots) ? roots.map(String) : []
+  const current = folder ?? allowed[0] ?? null
+  const listing = useQuery({
+    queryKey: [...viewerKey(profile.user_id), 'devices', deviceId, 'files', current],
+    queryFn: async () => {
+      const data = record((await invoke(deviceId, 'files.list', { path: current }, 30)).data)
+      return { path: String(data.path ?? current), entries: (Array.isArray(data.entries) ? data.entries : []) as Entry[],
+        truncated: data.truncated === true }
+    },
+    enabled: current !== null,
+    retry: false,
+  })
+  const devices = useQuery({
+    queryKey: [...viewerKey(profile.user_id), 'devices', 'owned-online'],
+    queryFn: async ({ signal }) => responseData(await api.GET('/v1/devices', { params: { query: { limit: 100 } }, signal }))
+      .items.filter((device) => !('shared_by' in device)),
+  })
+
+  function open(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (typed.trim()) setFolder(typed.trim())
+  }
+
+  function download(entry: Entry) {
+    if (!current) return
+    void action.action(async () => {
+      const parts: Uint8Array<ArrayBuffer>[] = []
+      let offset = 0
+      for (;;) {
+        const data = record((await invoke(deviceId, 'files.read', { path: join(current, entry.name), offset, length: CHUNK })).data)
+        const chunk = fromBase64(String(data.data ?? ''))
+        parts.push(chunk)
+        offset += chunk.length
+        setNotice(t('devices.work.progress', { done: size(offset, i18n.language), total: size(Number(data.size ?? 0), i18n.language) }))
+        if (data.eof === true || chunk.length === 0) break
+      }
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(new Blob(parts))
+      link.download = entry.name
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(link.href), 10_000)
+      setNotice(t('devices.work.downloaded', { name: entry.name }))
+    })
+  }
+
+  function upload(file: File) {
+    if (!current) return
+    void action.action(async () => {
+      const target = join(current, file.name)
+      const transfer_id = crypto.randomUUID()
+      let offset = 0
+      try {
+        do {
+          const chunk = new Uint8Array(await file.slice(offset, offset + CHUNK).arrayBuffer())
+          await invoke(deviceId, 'files.write', { path: target, data: toBase64(chunk), mode: 'stage', transfer_id, offset })
+          offset += chunk.length
+          setNotice(t('devices.work.progress', { done: size(offset, i18n.language), total: size(file.size, i18n.language) }))
+        } while (offset < file.size)
+        await invoke(deviceId, 'files.write', { path: target, mode: 'commit', transfer_id, offset })
+      } catch (error) {
+        await invoke(deviceId, 'files.write', { path: target, mode: 'abort', transfer_id }).catch(() => undefined)
+        throw error
+      }
+      setNotice(t('devices.work.uploaded', { name: file.name }))
+      await listing.refetch()
+    })
+  }
+
+  function copy(event: FormEvent<HTMLFormElement>, name: string) {
+    event.preventDefault()
+    if (!current) return
+    const fields = new FormData(event.currentTarget)
+    const to = String(fields.get('to_device') ?? '')
+    const path = String(fields.get('to_path') ?? '').trim()
+    void action.action(async () => {
+      setNotice(t('devices.work.copying'))
+      const copied = responseData(await api.POST('/v1/device-transfers', { body: {
+        from_device: deviceId, from_path: join(current, name), to_device: to, to_path: path,
+        overwrite: fields.get('overwrite') === 'on',
+      } }))
+      setCopying(null)
+      setNotice(t('devices.work.copied', { size: size(copied.bytes, i18n.language), path: copied.path }))
+    })
+  }
+
+  return <Section title={t('devices.work.files')}>
+    <QueryStatus {...info} />
+    {info.data && allowed.length === 0 && <p className={styles.meta}>{t('devices.work.noFolders')}</p>}
+    {allowed.length > 0 && <p className={styles.meta}>{t('devices.work.allowed')}: {allowed.map((root) => <button
+      key={root} type="button" className={styles.button} onClick={() => setFolder(root)}>{root}</button>)}</p>}
+    <form className={styles.row} onSubmit={open}>
+      <Input label={t('devices.work.folder')} value={typed} placeholder={current ?? '/'}
+        onChange={(event) => setTyped(event.target.value)} maxLength={1024} />
+      <button type="submit" className={styles.button}>{t('devices.work.open')}</button>
+    </form>
+    {current !== null && <>
+      <div className={styles.actions}>
+        <strong>{listing.data?.path ?? current}</strong>
+        <button type="button" className={styles.button} onClick={() => setFolder(parent(current))}>{t('devices.work.up')}</button>
+        <button type="button" className={styles.button} disabled={listing.isFetching} onClick={() => { void listing.refetch() }}>{t('m2.refresh')}</button>
+        <label className={styles.button}>{t('devices.work.upload')}
+          <input type="file" hidden disabled={action.busy} onChange={(event) => {
+            const file = event.target.files?.[0]
+            event.target.value = ''
+            if (file) upload(file)
+          }} /></label>
+      </div>
+      <QueryStatus {...listing} />
+      {listing.data && <ul className={styles.list}>
+        {listing.data.entries.length === 0 && <li className={styles.meta}>{t('devices.work.empty')}</li>}
+        {listing.data.entries.map((entry) => <li key={entry.name} className={styles.row}>
+          {entry.kind === 'dir'
+            ? <button type="button" className={styles.button} onClick={() => setFolder(join(current, entry.name))}>{entry.name}/</button>
+            : <span>{entry.name} <small className={styles.meta}>{size(entry.size, i18n.language)} · {formatTime(new Date(entry.mtime * 1000).toISOString(), i18n.language)}</small></span>}
+          {entry.kind === 'file' && <span className={styles.actions}>
+            <button type="button" className={styles.button} disabled={action.busy} onClick={() => download(entry)}>{t('devices.work.download')}</button>
+            <button type="button" className={styles.button} onClick={() => setCopying(copying === entry.name ? null : entry.name)}>{t('devices.work.copyTo')}</button>
+          </span>}
+          {copying === entry.name && <form className={styles.form} onSubmit={(event) => copy(event, entry.name)}>
+            <label>{t('devices.work.targetDevice')}<select name="to_device" defaultValue={deviceId}>
+              {devices.data?.map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}
+            </select></label>
+            <Input name="to_path" label={t('devices.work.targetPath')} required maxLength={1024}
+              defaultValue={join(current, entry.name)} />
+            <label><input type="checkbox" name="overwrite" /> {t('devices.work.overwrite')}</label>
+            <button type="submit" className={styles.primary} disabled={action.busy}>{t('devices.work.copy')}</button>
+          </form>}
+        </li>)}
+      </ul>}
+      {listing.data?.truncated && <p className={styles.meta}>{t('devices.work.truncated')}</p>}
+    </>}
+    {notice && <p className={styles.meta} role="status">{notice}</p>}
+    <ActionError error={action.error} />
+  </Section>
+}
+
+function DeviceCommand({ deviceId }: { deviceId: string }) {
+  const { t } = useTranslation()
+  const action = useAction()
+  const [result, setResult] = useState<{ code: unknown; out: string; err: string; logs: string[] } | null>(null)
+  return <Section title={t('devices.work.command')}>
+    <form className={styles.form} onSubmit={(event) => {
+      event.preventDefault()
+      const fields = new FormData(event.currentTarget)
+      void action.action(async () => {
+        const reply = await invoke(deviceId, 'shell.exec', {
+          command: String(fields.get('command')), cwd: String(fields.get('cwd')), timeout_s: 600,
+        }, 660)
+        const data = record(reply.data)
+        setResult({ code: data.exit_code, out: String(data.stdout_tail ?? ''), err: String(data.stderr_tail ?? ''), logs: reply.logs ?? [] })
+      })
+    }}>
+      <div className={styles.columns}>
+        <Input name="cwd" label={t('devices.work.cwd')} required maxLength={1024} />
+        <Input name="command" label={t('devices.work.commandLine')} required maxLength={4000} />
+      </div>
+      <button type="submit" className={styles.primary} disabled={action.busy}>{action.busy ? t('devices.work.running') : t('devices.work.run')}</button>
+    </form>
+    <ActionError error={action.error} />
+    {result && <div>
+      <p className={styles.meta}>{t('devices.work.exitCode', { code: String(result.code) })}</p>
+      <pre className={styles.data}>{result.out || result.logs.join('\n')}</pre>
+      {result.err && <pre className={styles.data}>{result.err}</pre>}
+    </div>}
+  </Section>
+}
+
+function BotAccess({ deviceId }: { deviceId: string }) {
+  const { t, i18n } = useTranslation()
+  const { profile } = useViewer()
+  const cache = useQueryClient()
+  const action = useAction()
+  const grantsKey = [...viewerKey(profile.user_id), 'devices', deviceId, 'grants']
+  const approvalsKey = [...viewerKey(profile.user_id), 'approvals']
+  const grants = useQuery({
+    queryKey: grantsKey,
+    queryFn: async ({ signal }) => responseData(await api.GET('/v1/devices/{device_id}/folder-grants', {
+      params: { path: { device_id: deviceId } }, signal,
+    })),
+  })
+  const approvals = useQuery({
+    queryKey: approvalsKey,
+    queryFn: async ({ signal }) => responseData(await api.GET('/v1/approvals', { signal })),
+    refetchInterval: 10_000,
+  })
+  const bots = useQuery(botsQuery(profile.user_id))
+  const botName = (id: string | null) => id === null ? t('devices.work.allBots') : bots.data?.find((bot) => bot.id === id)?.name ?? id
+  const pending = approvals.data?.filter((approval) => approval.device_id === deviceId) ?? []
+
+  function refresh() {
+    void cache.invalidateQueries({ queryKey: grantsKey })
+    void cache.invalidateQueries({ queryKey: approvalsKey })
+  }
+
+  return <Section title={t('devices.work.access')}>
+    <p className={styles.meta}>{t('devices.work.accessHint')}</p>
+    {pending.length > 0 && <ul className={styles.list}>{pending.map((approval) => <li key={approval.id} className={styles.row}>
+      <span><strong>{botName(approval.bot_id)}</strong> · {approval.op} · <code>{approval.path}</code>
+        {typeof approval.detail.description === 'string' && <span className={styles.meta}> · {approval.detail.description}</span>}
+        {typeof approval.detail.agent === 'string' && <span className={styles.meta}> · {approval.detail.agent}</span>}
+      </span>
+      <span className={styles.actions}>{(['once', 'always', 'deny'] as const).map((decision) => <button key={decision}
+        type="button" className={decision === 'deny' ? styles.danger : styles.button} disabled={action.busy}
+        onClick={() => { void action.action(async () => {
+          responseData(await api.POST('/v1/approvals/{approval_id}/decide', {
+            params: { path: { approval_id: approval.id } }, body: { decision },
+          }))
+          refresh()
+        }) }}>{t(`devices.work.decide.${decision}`)}</button>)}</span>
+    </li>)}</ul>}
+    <QueryStatus {...grants} />
+    {grants.data?.length === 0 && <p className={styles.meta}>{t('devices.work.noGrants')}</p>}
+    {grants.data && grants.data.length > 0 && <ul className={styles.list}>{grants.data.map((grant) => <li key={grant.id} className={styles.row}>
+      <span><code>{grant.root}</code> · {t(`devices.work.class.${grant.op_class.replace('.', '_')}`)} · {botName(grant.bot_id)}
+        {grant.uses_left !== null && ` · ${t('devices.work.usesLeft', { count: grant.uses_left })}`}
+        <small className={styles.meta}> · {formatTime(grant.created_at, i18n.language)}</small></span>
+      <button type="button" className={styles.danger} disabled={action.busy} onClick={() => { void action.action(async () => {
+        requireOk(await api.DELETE('/v1/devices/{device_id}/folder-grants/{grant_id}', {
+          params: { path: { device_id: deviceId, grant_id: grant.id } },
+        }))
+        refresh()
+      }) }}>{t('devices.work.revoke')}</button>
+    </li>)}</ul>}
+    <form className={styles.form} onSubmit={(event) => {
+      event.preventDefault()
+      const form = event.currentTarget
+      const fields = new FormData(form)
+      const bot = String(fields.get('bot_id') ?? '')
+      void action.action(async () => {
+        responseData(await api.POST('/v1/devices/{device_id}/folder-grants', {
+          params: { path: { device_id: deviceId } },
+          body: { root: String(fields.get('root')), op_class: String(fields.get('op_class')) as OpClass, bot_id: bot || null },
+        }))
+        form.reset()
+        refresh()
+      })
+    }}>
+      <div className={styles.columns}>
+        <Input name="root" label={t('devices.work.root')} required maxLength={1024} />
+        <label>{t('devices.work.kind')}<select name="op_class">
+          {opClasses.map((value) => <option key={value} value={value}>{t(`devices.work.class.${value.replace('.', '_')}`)}</option>)}
+        </select></label>
+        <label>{t('devices.work.bot')}<select name="bot_id" defaultValue="">
+          <option value="">{t('devices.work.allBots')}</option>
+          {bots.data?.map((bot) => <option key={bot.id} value={bot.id}>{bot.name}</option>)}
+        </select></label>
+      </div>
+      <button type="submit" className={styles.button} disabled={action.busy}>{t('devices.work.addGrant')}</button>
+    </form>
+    <ActionError error={action.error} />
+  </Section>
+}

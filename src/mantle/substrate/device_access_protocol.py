@@ -132,9 +132,11 @@ class DeviceAccessStore(Protocol):
         path: str,
         bot_id: UUID,
         approval: ApprovalUse | None = None,
+        *,
+        consume: bool = True,
     ) -> str | None:
-        """Return the authorized root and consume a counted grant that matches."""
-        ...
+        """Return the authorized root. With consume=False, leave the grant intact."""
+        raise NotImplementedError
 
     async def request(
         self, ctx: TenantContext, draft: ApprovalDraft, now: datetime
