@@ -84,6 +84,14 @@ def can_write(ctx: TenantContext, owner: Owner) -> bool:
     return owner.kind == "group" and owner.id in ctx.group_write_ids
 
 
+def can_read(ctx: TenantContext, owner: Owner) -> bool:
+    return (
+        owner.kind == "global"
+        or (owner.kind == "user" and owner.id == ctx.user_id)
+        or (owner.kind == "group" and owner.id in ctx.group_ids)
+    )
+
+
 def scope_event(ctx: TenantContext, scope: Scope, event_type: str) -> EventDraft:
     request_id = context.request_id.get()
     return EventDraft(

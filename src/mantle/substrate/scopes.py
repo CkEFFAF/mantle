@@ -6,12 +6,15 @@ from typing import cast
 
 import asyncpg
 
-from mantle.core.protocol import JsonObject
+from mantle.core.ids import UUID7Source
+from mantle.core.protocol import IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .database import Connection, Database
 from .events import PostgresEventLog
 from .protocol import Owner, OwnerKind, UnitOfWork, validate_scope_limit
+from .records import PostgresRecordStore
+from .records_protocol import PROJECT_TYPE, RecordDraft, project_body
 from .registry import tenant_query
 from .scopes_protocol import (
     MAX_SETTINGS_BYTES,
@@ -86,9 +89,13 @@ def _settings_size(settings: JsonObject) -> None:
 
 
 class PostgresScopeStore:
-    def __init__(self, database: Database, events: PostgresEventLog) -> None:
+    def __init__(
+        self, database: Database, events: PostgresEventLog, ids: IdSource | None = None
+    ) -> None:
         self._database = database
         self._events = events
+        self._ids = ids if ids is not None else UUID7Source()
+        self._records = PostgresRecordStore(database, events)
 
     @staticmethod
     async def _visible(conn: Connection, scope_id: str, *, lock: bool = False) -> Scope:
@@ -157,6 +164,18 @@ class PostgresScopeStore:
                 raise ScopeExists from None
             assert row is not None
             scope = _scope(row)
+            if scope.kind == "project":
+                await self._records.create(
+                    ctx,
+                    RecordDraft(
+                        self._ids(),
+                        scope.id,
+                        PROJECT_TYPE,
+                        project_body(scope.id, scope.title, scope.status),
+                    ),
+                    now,
+                    work=unit,
+                )
             await self._events.append(ctx, scope_event(ctx, scope, "scope.created"), uow=unit)
             return scope
 
@@ -189,5 +208,13 @@ class PostgresScopeStore:
             )
             assert row is not None
             scope = _scope(row)
+            if (
+                scope.kind == "project"
+                and scope.parent_id is not None
+                and (scope.title, scope.status) != (current.title, current.status)
+            ):
+                project = await self._records._project(ctx, scope.id, unit)
+                body = project_body(scope.id, scope.title, scope.status)
+                await self._records.update(ctx, project.id, body, project.version, now, work=unit)
             await self._events.append(ctx, scope_event(ctx, scope, "scope.updated"), uow=unit)
             return scope
