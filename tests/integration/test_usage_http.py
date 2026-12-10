@@ -218,9 +218,12 @@ async def test_usage_http_journey(
                 path, json={**limit, "version": 2}, headers=stranger_headers
             )
             assert foreign.status_code == 404
-            assert (await stranger.delete(path, headers=stranger_headers)).status_code == 404
-            assert (await owner.delete(path, headers=headers)).status_code == 204
-            assert (await owner.delete(path, headers=headers)).status_code == 404
+            foreign_delete = await stranger.delete(path, headers=stranger_headers)
+            assert foreign_delete.status_code == 404
+            deleted = await owner.delete(path, headers=headers)
+            assert deleted.status_code == 204
+            deleted_again = await owner.delete(path, headers=headers)
+            assert deleted_again.status_code == 404
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             for table in (

@@ -14,6 +14,7 @@ from .database import Connection, Database
 from .events import PostgresEventLog
 from .protocol import Owner, OwnerKind, UnitOfWork
 from .records_protocol import (
+    PROJECT_TYPE,
     REL,
     InvalidRecord,
     Record,
@@ -29,16 +30,25 @@ from .records_protocol import (
     jsonpath_filter,
     record_event,
     validate_body,
+    validate_registered_body,
 )
 from .registry import tenant_query
 from .scopes_protocol import can_write
 
-_SCOPE = "SELECT owner_kind, owner_id, status FROM public.scopes WHERE id = $1"
+_SCOPE = "SELECT owner_kind, owner_id, kind, status FROM public.scopes WHERE id = $1"
+_SCHEMA = "SELECT json_schema, scope_kinds FROM admin.record_schema($1, $2)"
+_SCHEMAS = """
+    SELECT DISTINCT ON (type) type, version, json_schema
+    FROM admin.list_record_schemas()
+    ORDER BY type, version DESC
+"""
+_PROJECT = "SELECT * FROM public.records WHERE scope_id = $1 AND type = 'project'"
 _INSERT = """
     INSERT INTO public.records (
       id, owner_kind, owner_id, scope_id, type, schema_version, title, body, trust,
       provenance, created_by, updated_by, created_at, updated_at
     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $12, $12)
+    ON CONFLICT DO NOTHING
     RETURNING *
 """
 _INSERT_VERSION = """
@@ -51,7 +61,9 @@ _GET_FOR_UPDATE = "SELECT * FROM public.records WHERE id = $1 FOR UPDATE"
 _UPDATE = """
     UPDATE public.records
     SET title = $2, body = $3, schema_version = $4, version = version + 1,
-        updated_by = $5, updated_at = $6
+        updated_by = $5, updated_at = $6,
+        trust = COALESCE($8::public.trust_level, trust),
+        provenance = COALESCE($9::jsonb, provenance)
     WHERE id = $1 AND version = $7
     RETURNING *
 """
@@ -118,10 +130,34 @@ def _record(row: asyncpg.Record) -> Record:
     )
 
 
+async def _validate_schema(
+    conn: Connection, record_type: str, version: int, scope_kind: str, body: JsonObject
+) -> None:
+    schema = await conn.fetchrow(_SCHEMA, record_type, version)
+    if schema is None or scope_kind not in schema["scope_kinds"]:
+        raise InvalidRecord
+    validate_registered_body(_json(schema["json_schema"]), body)
+
+
 class PostgresRecordStore:
     def __init__(self, database: Database, events: PostgresEventLog) -> None:
         self._database = database
         self._events = events
+
+    async def schemas(self) -> dict[str, JsonObject]:
+        async with self._database.unscoped_transaction() as conn:
+            rows = await conn.fetch(_SCHEMAS)
+        return {
+            row["type"]: {"version": row["version"], "schema": _json(row["json_schema"])}
+            for row in rows
+        }
+
+    async def _project(self, ctx: TenantContext, scope_id: str, work: UnitOfWork) -> Record:
+        async with self._database.unit_of_work(ctx, work) as unit:
+            row = await unit.connection_for(self._database, ctx).fetchrow(_PROJECT, scope_id)
+            if row is None:
+                raise RecordNotFound
+            return _record(row)
 
     @staticmethod
     async def _writable(conn: Connection, ctx: TenantContext, record_id: UUID) -> Record:
@@ -156,6 +192,7 @@ class PostgresRecordStore:
                 raise RecordForbidden
             if scope["status"] != "active":
                 raise InvalidRecord
+            await _validate_schema(conn, draft.type, version, scope["kind"], body)
             actor = actor_json(ctx)
             row = await conn.fetchrow(
                 _INSERT,
@@ -172,7 +209,8 @@ class PostgresRecordStore:
                 actor,
                 now,
             )
-            assert row is not None
+            if row is None:
+                raise InvalidRecord
             record = _record(row)
             await conn.execute(
                 _INSERT_VERSION, owner.kind, owner.id, record.id, 1, title, body, actor, now
@@ -220,6 +258,8 @@ class PostgresRecordStore:
         now: datetime,
         *,
         work: UnitOfWork | None = None,
+        trust: Trust | None = None,
+        provenance: JsonObject | None = None,
     ) -> Record:
         async with self._database.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._database, ctx)
@@ -227,9 +267,22 @@ class PostgresRecordStore:
             if current.version != expected_version:
                 raise RecordConflict(current.version)
             schema_version, title, normalized = validate_body(current.type, body)
+            scope = await conn.fetchrow(_SCOPE, current.scope_id)
+            if scope is None:
+                raise RecordNotFound
+            await _validate_schema(conn, current.type, schema_version, scope["kind"], normalized)
             actor = actor_json(ctx)
             row = await conn.fetchrow(
-                _UPDATE, record_id, title, normalized, schema_version, actor, now, expected_version
+                _UPDATE,
+                record_id,
+                title,
+                normalized,
+                schema_version,
+                actor,
+                now,
+                expected_version,
+                trust,
+                provenance,
             )
             assert row is not None
             record = _record(row)
@@ -254,6 +307,8 @@ class PostgresRecordStore:
         async with self._database.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._database, ctx)
             record = await self._writable(conn, ctx, record_id)
+            if record.type == PROJECT_TYPE:
+                raise RecordForbidden
             await conn.execute(_DELETE, record_id)
             await self._events.append(ctx, record_event(ctx, record, "record.deleted"), uow=unit)
 
