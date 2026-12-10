@@ -1,4 +1,4 @@
-import { keepPreviousData, queryOptions } from '@tanstack/react-query'
+import { infiniteQueryOptions, keepPreviousData, queryOptions } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import { responseData } from '../../api/result'
 import type { components } from '../../api/schema'
@@ -16,13 +16,18 @@ export const projectsQuery = (user: string) => queryOptions({
   queryFn: async ({ signal }) => responseData(await api.GET('/v1/experiment-projects', { signal })),
 })
 
-export const experimentListQuery = (user: string, project: string, status: ExperimentStatus | '') => queryOptions({
+export const experimentListQuery = (user: string, project: string, status: ExperimentStatus | '') => infiniteQueryOptions({
   queryKey: [...experimentsKey(user), 'list', project, status],
-  queryFn: async ({ signal }) => responseData(await api.GET('/v1/experiments', {
-    signal, params: { query: { project: project || undefined, status: status || undefined, limit: 200 } },
+  initialPageParam: '' as string,
+  queryFn: async ({ pageParam, signal }) => responseData(await api.GET('/v1/experiments', {
+    signal, params: { query: {
+      project: project || undefined, status: status || undefined, limit: 200, cursor: pageParam || undefined,
+    } },
   })),
-  placeholderData: keepPreviousData,
-  refetchInterval: (query) => query.state.data?.items.some((e) => e.status === 'running') ? LIVE_MS : false,
+  getNextPageParam: (last) => last.next_cursor ?? undefined,
+  refetchInterval: (query) => query.state.data?.pages.some(
+    (page) => page.items.some((item) => item.status === 'running'),
+  ) ? LIVE_MS : false,
 })
 
 export const experimentQuery = (user: string, id: string) => queryOptions({

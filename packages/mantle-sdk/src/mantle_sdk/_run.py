@@ -14,6 +14,7 @@ import urllib.request
 from collections import deque
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
+from functools import cache
 from types import TracebackType
 from typing import Any
 
@@ -114,7 +115,6 @@ class Run:
                 "notes": notes,
                 "host": socket.gethostname()[:255],
             },
-            attempts=3,
         )
         if status != 201:
             raise MantleError(f"Could not create the experiment ({status}): {_message(reply)}")
@@ -238,22 +238,23 @@ class Run:
             raise ValueError(f"status must be one of {_TERMINAL}")
         self._stop.set()
         self._wake.set()
-        if self._thread is not None:
-            self._thread.join(timeout=5)
         deadline = time.monotonic() + timeout_s
-        while not self.flush() and time.monotonic() < deadline:
+        if self._thread is not None:
+            self._thread.join(timeout=max(0, deadline - time.monotonic()))
+            if self._thread.is_alive():
+                raise MantleError("The background sender has not finished. Retry finish().")
+        while not self.flush():
+            if time.monotonic() >= deadline:
+                raise MantleError("Some metrics could not be sent. Retry finish().")
             time.sleep(1.0)
         body: dict[str, Any] = {"status": status}
         if self._dropped or self._skipped:
             body["summary"] = {
                 "_sdk": {"dropped_points": self._dropped, "skipped_non_finite": self._skipped}
             }
-        try:
-            code, reply = self._call("PATCH", self._path, body, attempts=3)
-            if code != 200:
-                _LOG.warning("Could not finish the run (%s): %s", code, _message(reply))
-        except MantleError as error:
-            _LOG.warning("%s", error)
+        code, reply = self._call("PATCH", self._path, body, attempts=3)
+        if code != 200:
+            raise MantleError(f"Could not finish the run ({code}): {_message(reply)}")
         self.status = status
 
     def __enter__(self) -> "Run":
@@ -265,7 +266,10 @@ class Run:
         error: BaseException | None,
         trace: TracebackType | None,
     ) -> None:
-        self.finish("finished" if kind is None else "failed")
+        if kind is None:
+            self.finish()
+        else:
+            _finish_on_exit(self, "failed")
 
 
 class _Disabled:
@@ -300,7 +304,6 @@ def _message(reply: Any) -> str:
 
 
 run: "Run | _Disabled | None" = None
-_hooked = False
 
 
 def init(
@@ -353,19 +356,28 @@ def finish(status: str = "finished") -> None:
         run.finish(status)
 
 
+@cache
 def _install_hooks() -> None:
-    global _hooked
-    if _hooked:
-        return
-    _hooked = True
     previous = sys.excepthook
 
     def on_error(
         kind: type[BaseException], error: BaseException, trace: TracebackType | None
     ) -> None:
         if run is not None and run.status == "running":
-            run.finish("failed")
+            _finish_on_exit(run, "failed")
         previous(kind, error, trace)
 
     sys.excepthook = on_error
-    atexit.register(lambda: run.finish() if run is not None and run.status == "running" else None)
+
+    def on_exit() -> None:
+        if run is not None and run.status == "running":
+            _finish_on_exit(run, "finished")
+
+    atexit.register(on_exit)
+
+
+def _finish_on_exit(current_run: Run | _Disabled, status: str) -> None:
+    try:
+        current_run.finish(status)
+    except MantleError as error:
+        _LOG.warning("Run status could not be saved: %s", error)

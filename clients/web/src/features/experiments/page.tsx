@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -51,8 +51,8 @@ export function ExperimentsPage() {
   const [status, setStatus] = useState<ExperimentStatus | ''>('')
   const [selected, setSelected] = useState<string[]>([])
   const projects = useQuery(projectsQuery(profile.user_id))
-  const list = useQuery(experimentListQuery(profile.user_id, project, status))
-  const items = list.data?.items ?? []
+  const list = useInfiniteQuery(experimentListQuery(profile.user_id, project, status))
+  const items = list.data?.pages.flatMap((page) => page.items) ?? []
   const columns = summaryColumns(items)
   const empty = projects.data?.length === 0
 
@@ -122,6 +122,8 @@ export function ExperimentsPage() {
             <td>{item.host ?? '—'}</td>
           </tr>)}</tbody>
         </table></div>}
+        {list.hasNextPage && <button type="button" className={shared.button} disabled={list.isFetching}
+          onClick={() => { void list.fetchNextPage() }}>{t('workspace.more')}</button>}
       </div>}
     </section>
   </div>

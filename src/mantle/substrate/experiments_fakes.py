@@ -20,7 +20,6 @@ from .experiments_protocol import (
     MetricPoint,
     ProjectSummary,
     check_points,
-    latest,
     thin,
 )
 
@@ -149,11 +148,12 @@ class InMemoryExperimentStore:
             raise InvalidMetrics(f"At most {MAX_KEYS} metric keys per experiment")
         for point in points:
             series.setdefault(point.key, {})[point.step] = point
+        latest = {key: series[key][max(series[key])].value for key in {p.key for p in points}}
         self._experiments[experiment_id] = (
             ctx.user_id,
             replace(
                 found,
-                summary={**found.summary, **latest(points)},
+                summary={**found.summary, **latest},
                 updated_at=now,
                 last_seen_at=now,
             ),

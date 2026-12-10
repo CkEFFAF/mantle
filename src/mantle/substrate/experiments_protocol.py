@@ -138,11 +138,11 @@ def thin(points: list[MetricPoint], max_points: int) -> list[MetricPoint]:
 
 
 class ExperimentStore(Protocol):
-    async def create(
-        self, ctx: TenantContext, draft: ExperimentDraft, now: datetime
-    ) -> Experiment: ...
+    async def create(self, ctx: TenantContext, draft: ExperimentDraft, now: datetime) -> Experiment:
+        raise NotImplementedError
 
-    async def get(self, ctx: TenantContext, experiment_id: UUID) -> Experiment | None: ...
+    async def get(self, ctx: TenantContext, experiment_id: UUID) -> Experiment | None:
+        raise NotImplementedError
 
     async def page(
         self,
@@ -152,32 +152,36 @@ class ExperimentStore(Protocol):
         status: ExperimentStatus | None = None,
         limit: int = 50,
         cursor: tuple[datetime, UUID] | None = None,
-    ) -> ExperimentPage: ...
+    ) -> ExperimentPage:
+        raise NotImplementedError
 
-    async def projects(self, ctx: TenantContext) -> list[ProjectSummary]: ...
+    async def projects(self, ctx: TenantContext) -> list[ProjectSummary]:
+        raise NotImplementedError
 
     async def update(
         self, ctx: TenantContext, experiment_id: UUID, changes: ExperimentChanges, now: datetime
     ) -> Experiment:
         """Leaving ``running`` sets ``finished_at``; going back to it clears it."""
-        ...
+        raise NotImplementedError
 
     async def log(
         self, ctx: TenantContext, experiment_id: UUID, points: list[MetricPoint], now: datetime
     ) -> int:
         """Store points (a repeated step overwrites), update the summary and last-seen time."""
-        ...
+        raise NotImplementedError
 
-    async def keys(self, ctx: TenantContext, experiment_id: UUID) -> list[MetricKey]: ...
+    async def keys(self, ctx: TenantContext, experiment_id: UUID) -> list[MetricKey]:
+        raise NotImplementedError
 
     async def series(
         self, ctx: TenantContext, experiment_id: UUID, keys: list[str], max_points: int
     ) -> dict[str, list[MetricPoint]]:
         """Each key's points by step, thinned to about ``max_points``."""
-        ...
+        raise NotImplementedError
 
-    async def delete(self, ctx: TenantContext, experiment_id: UUID) -> None: ...
+    async def delete(self, ctx: TenantContext, experiment_id: UUID) -> None:
+        raise NotImplementedError
 
     async def mark_stale(self, ctx: TenantContext, before: datetime, now: datetime) -> int:
         """Running experiments not seen since ``before`` become ``crashed``."""
-        ...
+        raise NotImplementedError

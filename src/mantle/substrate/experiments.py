@@ -23,7 +23,6 @@ from .experiments_protocol import (
     MetricPoint,
     ProjectSummary,
     check_points,
-    latest,
 )
 from .registry import tenant_query
 
@@ -98,6 +97,12 @@ _SEEN = """
     UPDATE public.experiments
     SET summary = summary || $2::jsonb, updated_at = $3, last_seen_at = $3
     WHERE id = $1
+"""
+_LATEST = """
+    SELECT DISTINCT ON (key) key, value
+    FROM public.experiment_metrics
+    WHERE experiment_id = $1 AND key = ANY($2::text[])
+    ORDER BY key, step DESC
 """
 _KEYS = """
     SELECT DISTINCT ON (key) key, pg_catalog.count(*) OVER (PARTITION BY key) AS points,
@@ -249,7 +254,8 @@ class PostgresExperimentStore:
                 [p.value for p in unique],
                 [p.at for p in unique],
             )
-            await conn.execute(_SEEN, experiment_id, latest(points), now)
+            latest = await conn.fetch(_LATEST, experiment_id, keys)
+            await conn.execute(_SEEN, experiment_id, {r["key"]: r["value"] for r in latest}, now)
         return len(points)
 
     @tenant_query

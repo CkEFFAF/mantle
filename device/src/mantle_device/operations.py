@@ -64,20 +64,24 @@ class Operations:
     directory: Path
     """The client's configuration directory, where ``allowed.json`` lives."""
 
-    def _inside(self, raw: object, *, must_exist: bool = True) -> Path:
+    def _inside(self, raw: object, *, must_exist: bool = True, granted_root: object = None) -> Path:
         if not isinstance(raw, str) or not raw or "\x00" in raw:
             raise OperationError("validation_failed", "A path is required")
-        roots = [root.resolve() for root in allowed_roots(self.directory)]
+        roots = allowed_roots(self.directory)
         if not roots:
             raise OperationError(
                 "forbidden", "No folder is allowed on this device (mantle device allow PATH)"
             )
         path = Path(raw).expanduser()
-        target = (
-            path.resolve(strict=must_exist) if must_exist else path.parent.resolve() / path.name
-        )
+        target = path.resolve(strict=must_exist)
         if not any(target == root or target.is_relative_to(root) for root in roots):
             raise OperationError("forbidden", "The path is outside the allowed folders")
+        if granted_root is not None:
+            if not isinstance(granted_root, str) or not granted_root:
+                raise OperationError("validation_failed", "Invalid granted folder")
+            boundary = Path(os.path.abspath(Path(granted_root).expanduser()))
+            if not target.is_relative_to(boundary):
+                raise OperationError("forbidden", "The path is outside the granted folder")
         return target
 
     async def run(self, op: str, args: dict[str, Any], emit: Emit) -> object:
@@ -109,7 +113,7 @@ class Operations:
         }
 
     async def list_files(self, args: dict[str, Any], emit: Emit) -> object:
-        folder = self._inside(args.get("path"))
+        folder = self._inside(args.get("path"), granted_root=args.get("allowed_root"))
         if not folder.is_dir():
             raise OperationError("validation_failed", "The path is not a folder")
         entries = []
@@ -125,7 +129,7 @@ class Operations:
         return {"path": str(folder), "entries": entries, "truncated": len(entries) >= MAX_LIST}
 
     async def read_file(self, args: dict[str, Any], emit: Emit) -> object:
-        path = self._inside(args.get("path"))
+        path = self._inside(args.get("path"), granted_root=args.get("allowed_root"))
         offset = int(args.get("offset", 0))
         length = min(int(args.get("length", MAX_READ)), MAX_READ)
         if offset < 0 or length < 0 or not path.is_file():
@@ -143,7 +147,9 @@ class Operations:
         }
 
     async def write_file(self, args: dict[str, Any], emit: Emit) -> object:
-        path = self._inside(args.get("path"), must_exist=False)
+        path = self._inside(
+            args.get("path"), must_exist=False, granted_root=args.get("allowed_root")
+        )
         try:
             data = base64.b64decode(str(args.get("data", "")), validate=True)
         except ValueError:
@@ -153,15 +159,18 @@ class Operations:
         mode = args.get("mode", "create")
         if mode not in ("create", "overwrite", "append"):
             raise OperationError("validation_failed", "Unknown write mode")
-        if path.exists() and mode == "create":
-            raise OperationError("already_exists", "The file already exists")
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("ab" if mode == "append" else "wb") as handle:
-            handle.write(data)
+        file_mode = {"create": "xb", "overwrite": "wb", "append": "ab"}[mode]
+        try:
+            with path.open(file_mode) as handle:
+                handle.write(data)
+        except FileExistsError:
+            raise OperationError("already_exists", "The file already exists") from None
         return {"path": str(path), "written": len(data)}
 
     async def agent(self, args: dict[str, Any], emit: Emit) -> object:
-        cwd = self._inside(args.get("cwd"))
+        granted_root = args.get("allowed_root")
+        cwd = self._inside(args.get("cwd"), granted_root=granted_root)
         if not cwd.is_dir():
             raise OperationError("validation_failed", "The working folder does not exist")
         name = str(args.get("agent", ""))
@@ -172,14 +181,16 @@ class Operations:
         if not isinstance(prompt, str) or not prompt.strip():
             raise OperationError("validation_failed", "A prompt is required")
         session = args.get("session_id")
+        fallback = args.get("fallback_prompt")
         try:
             return await run_agent(
                 command,
                 cwd,
                 prompt,
-                lambda raw: self._inside(raw, must_exist=False),
+                lambda raw: self._inside(raw, must_exist=False, granted_root=granted_root),
                 emit,
                 session_id=session if isinstance(session, str) else None,
+                fallback_prompt=fallback if isinstance(fallback, str) else None,
                 timeout=min(float(args.get("timeout_s", 3600)), MAX_TIMEOUT),
             )
         except AgentError as error:
@@ -193,7 +204,7 @@ class Operations:
             ) from None
 
     async def execute(self, args: dict[str, Any], emit: Emit) -> object:
-        cwd = self._inside(args.get("cwd"))
+        cwd = self._inside(args.get("cwd"), granted_root=args.get("allowed_root"))
         if not cwd.is_dir():
             raise OperationError("validation_failed", "The working folder does not exist")
         timeout = min(float(args.get("timeout_s", 600)), MAX_TIMEOUT)
@@ -235,11 +246,14 @@ async def stream_process(
             if text:
                 await emit("error" if name == "stderr" else "info", text)
 
-    readers = asyncio.gather(pump("stdout", process.stdout), pump("stderr", process.stderr))
     timed_out = False
     try:
-        await asyncio.wait_for(readers, timeout)
-        await process.wait()
+        await asyncio.wait_for(
+            asyncio.gather(
+                pump("stdout", process.stdout), pump("stderr", process.stderr), process.wait()
+            ),
+            timeout,
+        )
     except TimeoutError:
         timed_out = True
         _stop(process)
@@ -262,8 +276,8 @@ def _stop(process: asyncio.subprocess.Process) -> None:
         return
     try:
         if sys.platform != "win32":
-            os.killpg(process.pid, 15)
+            os.killpg(process.pid, 9)
         else:
-            process.terminate()
+            process.kill()
     except ProcessLookupError:
         pass

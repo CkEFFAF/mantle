@@ -43,6 +43,23 @@ async def test_paths_cannot_escape_the_allowed_folder(ops: Operations, tmp_path:
     assert allowed_roots(ops.directory) == [work.resolve()]
 
 
+async def test_writes_and_bot_reads_respect_resolved_roots(ops: Operations, tmp_path: Path) -> None:
+    work = tmp_path / "work"
+    other = tmp_path / "other"
+    other.mkdir()
+    original = other / "original.txt"
+    original.write_bytes(b"original")
+    alias = work / "alias"
+    alias.symlink_to(original)
+    for mode in ("overwrite", "append"):
+        with pytest.raises(OperationError, match="outside the allowed folders"):
+            await ops.run("files.write", {"path": str(alias), "mode": mode, "data": "eA=="}, _quiet)
+    set_allowed(ops.directory, [work, other])
+    with pytest.raises(OperationError, match="outside the granted folder"):
+        await ops.run("files.read", {"path": str(alias), "allowed_root": str(work)}, _quiet)
+    assert original.read_bytes() == b"original"
+
+
 async def test_files_round_trip_in_chunks(ops: Operations, tmp_path: Path) -> None:
     target = tmp_path / "work" / "notes" / "a.txt"
     data = base64.b64encode(b"hello world").decode()
@@ -102,7 +119,7 @@ async def test_an_acp_agent_runs_in_an_allowed_folder(ops: Operations, tmp_path:
         {"agent": "fake", "cwd": str(work), "prompt": f"write|{target}"},
         collect,
     )
-    assert result["text"] == "chose=yes read=hi outside=True"  # type: ignore[index]
+    assert result["text"] == "chose=no read=hi outside=True"  # type: ignore[index]
     assert (result["session_id"], result["tool_calls"]) == ("s-1", 1)  # type: ignore[index]
     assert target.read_text() == "hi\n"
     assert any('"permission"' in e and "Edit notes.md" in e for e in events)
