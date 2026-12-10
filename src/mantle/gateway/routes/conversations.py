@@ -8,13 +8,14 @@ from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
-from mantle.core.grants import GrantOperation
-from mantle.core.principal import Principal
+from mantle.core.grants import GrantOperation, covers
+from mantle.core.principal import PrincipalKind
 from mantle.core.protocol import Clock, IdSource
 from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.conversations_protocol import (
     USER_BLOCKS,
     Conversation,
+    ConversationArchived,
     ConversationChanges,
     ConversationConflict,
     ConversationDraft,
@@ -30,7 +31,7 @@ from mantle.substrate.conversations_protocol import (
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.protocol import UnitOfWork
 
-from ..authentication import BrowserPrincipal, identity_database, require_grant
+from ..authentication import BrowserPrincipal, CurrentPrincipal, authorize_scope, identity_database
 from ..idempotency import IdempotentRequest, WriteResponse
 
 router = APIRouter(tags=["conversations"])
@@ -43,9 +44,11 @@ _ERRORS: dict[int | str, dict[str, object]] = {
     503: {"model": ErrorEnvelope, "description": "Conversation storage unavailable"},
 }
 _READ = {"x-mantle-idempotent": False}
-Reader = Annotated[Principal, Depends(require_grant(GrantOperation.CONVERSATIONS_READ))]
-Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
-ScopeId = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
+Title = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=200, pattern=r"^[^\x00]+$"),
+]
+ScopeId = Annotated[str, StringConstraints(min_length=1, max_length=1024, pattern=r"^[^\x00]+$")]
 Blocks = Annotated[list[dict[str, JsonValue]], Field(min_length=1, max_length=50)]
 
 
@@ -177,15 +180,37 @@ Stores = Annotated[Found, Depends(found)]
 @router.get("/v1/conversations", openapi_extra=_READ, responses=_ERRORS)
 async def list_conversations(
     response: Response,
-    principal: Reader,
+    principal: CurrentPrincipal,
     stores: Stores,
     archived: bool = False,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> list[ConversationReply]:
     response.headers["Cache-Control"] = "no-store"
-    found_list = await stores.store.list_conversations(
-        principal.tenant(), archived=archived, limit=limit
-    )
+    tenant = principal.tenant()
+    if principal.kind is PrincipalKind.SESSION:
+        found_list = await stores.store.list_conversations(tenant, archived=archived, limit=limit)
+    else:
+        read_grants = [
+            grant
+            for grant in principal.grants
+            if covers(
+                grant,
+                grant.scope_pattern.removesuffix("/**"),
+                GrantOperation.CONVERSATIONS_READ,
+                None,
+            )
+        ]
+        allow = tuple(grant.scope_pattern for grant in read_grants if grant.confirm == "never")
+        blocked = tuple(grant.scope_pattern for grant in read_grants if grant.confirm != "never")
+        if not allow:
+            raise MantleError(
+                ErrorCode.SCOPE_FORBIDDEN,
+                "Access token does not grant conversation reads",
+                status_code=403,
+            )
+        found_list = await stores.store.list_conversations(
+            tenant, archived=archived, limit=limit, scope_patterns=allow, blocked_patterns=blocked
+        )
     return [conversation_reply(c) for c in found_list]
 
 
@@ -197,19 +222,19 @@ async def create_conversation(
     if (body.kind == "project") != (body.scope_id is not None):
         _invalid("Project channels name their project scope; direct chats do not")
     scope = body.scope_id or f"user:{tenant.user_id}"
-    if body.kind == "project" and "/project:" not in scope:
+    if body.kind == "project" and not scope.rsplit("/", 1)[-1].startswith("project:"):
         _invalid("A project channel needs a project scope")
     draft = ConversationDraft(stores.ids(), body.kind, scope, body.title, tuple(body.bot_ids))
     try:
         conversation = await stores.store.create(tenant, draft, stores.clock.now())
     except ConversationNotFound:
-        _invalid("The scope or one of the bots is not available")
+        _not_found()
     return conversation_reply(conversation)
 
 
 @router.get("/v1/conversations/{conversation_id}", openapi_extra=_READ, responses=_ERRORS)
 async def get_conversation(
-    conversation_id: UUID, principal: Reader, stores: Stores
+    conversation_id: UUID, principal: BrowserPrincipal, stores: Stores
 ) -> ConversationReply:
     conversation = await stores.store.get(principal.tenant(), conversation_id)
     if conversation is None:
@@ -239,23 +264,28 @@ async def update_conversation(
             details={"current_version": error.current},
         ) from None
     except ConversationNotFound:
-        _invalid("One of the bots is not available")
+        _not_found()
     return conversation_reply(conversation)
 
 
 @router.get("/v1/conversations/{conversation_id}/messages", openapi_extra=_READ, responses=_ERRORS)
 async def list_messages(
     conversation_id: UUID,
+    request: Request,
     response: Response,
-    principal: Reader,
+    principal: CurrentPrincipal,
     stores: Stores,
     before: UUID | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> list[MessageReply]:
     response.headers["Cache-Control"] = "no-store"
     tenant = principal.tenant()
-    if await stores.store.get(tenant, conversation_id) is None:
+    conversation = await stores.store.get(tenant, conversation_id)
+    if conversation is None:
         _not_found()
+    await authorize_scope(
+        request, principal, GrantOperation.CONVERSATIONS_READ, conversation.scope_id
+    )
     page = await stores.store.messages(tenant, conversation_id, before=before, limit=limit)
     return [message_reply(m) for m in page]
 
@@ -271,7 +301,7 @@ async def post_message(
     conversation_id: UUID,
     body: PostMessage,
     request: Request,
-    principal: BrowserPrincipal,
+    principal: CurrentPrincipal,
     stores: Stores,
     idem: IdempotentRequest,
 ) -> Response:
@@ -282,8 +312,10 @@ async def post_message(
         content, text = validate_content(list(body.content), allowed=USER_BLOCKS)
     except InvalidMessage as error:
         _invalid(str(error))
-    if await stores.store.get(tenant, conversation_id) is None:
+    conversation = await stores.store.get(tenant, conversation_id)
+    if conversation is None:
         _not_found()
+    await authorize_scope(request, principal, GrantOperation.MESSAGES_WRITE, conversation.scope_id)
 
     async def post(work: UnitOfWork | None) -> WriteResponse:
         draft = MessageDraft(
@@ -297,16 +329,23 @@ async def post_message(
             thread_id=body.thread_id,
             task_id=body.task_id,
             reply_to=body.reply_to,
+            via="pat" if principal.kind is PrincipalKind.PAT else "session",
         )
         try:
             message = await stores.store.post(tenant, draft, stores.clock.now(), work=work)
+        except ConversationArchived:
+            _invalid("The conversation is archived")
         except ConversationNotFound:
-            _invalid("The conversation is archived, or the task is not available")
+            _not_found()
         return WriteResponse(201, message_reply(message).model_dump(mode="json"))
 
     response = await idem.execute(tenant, body.model_dump(mode="json"), post)
     hook = getattr(request.app.state, "on_user_message", None)
-    if hook is not None and response.status_code == 201:
+    if (
+        hook is not None
+        and response.status_code == 201
+        and response.headers.get("Idempotent-Replayed") != "true"
+    ):
         await hook(request, tenant, conversation_id, response)
     return response
 

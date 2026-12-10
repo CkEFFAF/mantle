@@ -13,6 +13,7 @@ from mantle.core.tenancy import TenantContext
 
 from .conversations_protocol import (
     Conversation,
+    ConversationArchived,
     ConversationChanges,
     ConversationConflict,
     ConversationDraft,
@@ -41,12 +42,26 @@ _OWN_BOTS = "SELECT pg_catalog.count(*) FROM public.bots WHERE id = ANY($1::uuid
 _CREATE = f"""
     INSERT INTO public.conversations (
       id, owner_kind, owner_id, kind, scope_id, title, bot_ids, created_at, updated_at
-    ) VALUES ($1, 'user', $2, $3, $4, $5, $6, $7, $7)
+    ) SELECT $1, 'user'::public.owner_kind, $2, $3, id, $5, $6, $7, $7 FROM public.scopes
+      WHERE id = $4 AND owner_kind = 'user' AND owner_id = $2 AND status = 'active'
+        AND (($3 = 'direct' AND kind = 'user') OR ($3 = 'project' AND kind = 'project'))
     RETURNING {_CONVERSATION}
 """
 _LIST = f"""
+    WITH grants(pattern, allowed) AS (
+      SELECT pg_catalog.unnest($3::text[]), true
+      UNION ALL
+      SELECT pg_catalog.unnest($4::text[]), false
+    )
     SELECT {_CONVERSATION} FROM public.conversations
     WHERE (archived_at IS NOT NULL) = $1
+      AND ($3::text[] IS NULL OR (
+        SELECT COALESCE(pg_catalog.bool_and(allowed), false) FROM grants
+        WHERE (pg_catalog.right(pattern, 3) = '/**' AND (
+            scope_id = pg_catalog.left(pattern, -3)
+            OR pg_catalog.starts_with(scope_id, pg_catalog.left(pattern, -2))
+        )) OR scope_id = pattern
+      ))
     ORDER BY last_message_at DESC NULLS LAST, created_at DESC, id LIMIT $2
 """
 _GET = f"SELECT {_CONVERSATION} FROM public.conversations WHERE id = $1"
@@ -59,7 +74,7 @@ _UPDATE = f"""
     RETURNING {_CONVERSATION}
 """
 _ACTIVE = """
-    SELECT scope_id FROM public.conversations WHERE id = $1 AND archived_at IS NULL FOR UPDATE
+    SELECT scope_id, archived_at FROM public.conversations WHERE id = $1 FOR UPDATE
 """
 _POST = f"""
     INSERT INTO public.messages (
@@ -174,7 +189,8 @@ class PostgresConversationStore:
                     )
             except asyncpg.ForeignKeyViolationError:
                 raise ConversationNotFound from None
-            assert row is not None
+            if row is None:
+                raise ConversationNotFound
             conversation = _conversation(row)
             await self._events.append(
                 ctx, conversation_event(ctx, conversation, "conversation.created"), uow=unit
@@ -183,10 +199,18 @@ class PostgresConversationStore:
 
     @tenant_query
     async def list_conversations(
-        self, ctx: TenantContext, *, archived: bool = False, limit: int = 50
+        self,
+        ctx: TenantContext,
+        *,
+        archived: bool = False,
+        limit: int = 50,
+        scope_patterns: tuple[str, ...] | None = None,
+        blocked_patterns: tuple[str, ...] = (),
     ) -> list[Conversation]:
         async with self._database.tenant_transaction(ctx) as conn:
-            rows = await conn.fetch(_LIST, archived, max(1, min(limit, 200)))
+            rows = await conn.fetch(
+                _LIST, archived, max(1, min(limit, 200)), scope_patterns, blocked_patterns
+            )
         return [_conversation(row) for row in rows]
 
     @tenant_query
@@ -243,9 +267,11 @@ class PostgresConversationStore:
     ) -> Message:
         async with self._database.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._database, ctx)
-            scope_id = await conn.fetchval(_ACTIVE, draft.conversation_id)
-            if scope_id is None:
+            conversation = await conn.fetchrow(_ACTIVE, draft.conversation_id)
+            if conversation is None:
                 raise ConversationNotFound
+            if conversation["archived_at"] is not None:
+                raise ConversationArchived
             try:
                 async with conn.transaction():
                     row = await conn.fetchrow(
@@ -273,7 +299,11 @@ class PostgresConversationStore:
             await conn.execute(_TOUCH, draft.conversation_id, now)
             message = _message(row)
             await self._events.append(
-                ctx, message_event(ctx, scope_id, message, "message.created"), uow=unit
+                ctx,
+                message_event(
+                    ctx, conversation["scope_id"], message, "message.created", actor=draft.actor()
+                ),
+                uow=unit,
             )
             return message
 

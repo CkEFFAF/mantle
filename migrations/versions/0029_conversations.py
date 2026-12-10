@@ -40,6 +40,10 @@ def upgrade() -> None:
     )
     enable_tenant_rls("conversations")
     protect_owner("conversations")
+    op.execute(
+        "ALTER TABLE public.tasks ADD CONSTRAINT tasks_conversation_task_key "
+        "UNIQUE (owner_id, owner_kind, conversation_id, id)"
+    )
 
     op.execute(
         """
@@ -70,10 +74,17 @@ def upgrade() -> None:
               public.mantle_search_text(text))
           ) STORED,
           CONSTRAINT messages_owner_key UNIQUE (id, owner_kind, owner_id),
+          CONSTRAINT messages_conversation_message_key
+            UNIQUE (owner_id, owner_kind, conversation_id, id),
           CONSTRAINT messages_conversation_fkey FOREIGN KEY (conversation_id, owner_kind, owner_id)
             REFERENCES public.conversations (id, owner_kind, owner_id),
-          CONSTRAINT messages_task_fkey FOREIGN KEY (task_id, owner_kind, owner_id)
-            REFERENCES public.tasks (id, owner_kind, owner_id),
+          CONSTRAINT messages_task_fkey FOREIGN KEY (owner_id, owner_kind, conversation_id, task_id)
+            REFERENCES public.tasks (owner_id, owner_kind, conversation_id, id),
+          CONSTRAINT messages_run_fkey FOREIGN KEY (run_id, owner_kind, owner_id)
+            REFERENCES public.runs (id, owner_kind, owner_id),
+          CONSTRAINT messages_reply_fkey
+            FOREIGN KEY (owner_id, owner_kind, conversation_id, reply_to)
+            REFERENCES public.messages (owner_id, owner_kind, conversation_id, id),
           CONSTRAINT messages_author_check CHECK ((author_kind = 'system') = (author_id IS NULL))
         )
         """
@@ -97,10 +108,16 @@ def upgrade() -> None:
           task_id uuid,
           title text CHECK (pg_catalog.char_length(title) <= 200),
           created_at timestamptz NOT NULL,
+          CONSTRAINT threads_conversation_thread_key
+            UNIQUE (owner_id, owner_kind, conversation_id, id),
           CONSTRAINT threads_conversation_fkey FOREIGN KEY (conversation_id, owner_kind, owner_id)
             REFERENCES public.conversations (id, owner_kind, owner_id),
-          CONSTRAINT threads_root_fkey FOREIGN KEY (root_message_id, owner_kind, owner_id)
-            REFERENCES public.messages (id, owner_kind, owner_id)
+          CONSTRAINT threads_root_fkey
+            FOREIGN KEY (owner_id, owner_kind, conversation_id, root_message_id)
+            REFERENCES public.messages (owner_id, owner_kind, conversation_id, id),
+          CONSTRAINT threads_task_fkey
+            FOREIGN KEY (owner_id, owner_kind, conversation_id, task_id)
+            REFERENCES public.tasks (owner_id, owner_kind, conversation_id, id)
         )
         """
     )
@@ -109,6 +126,11 @@ def upgrade() -> None:
     )
     enable_tenant_rls("threads")
     protect_owner("threads")
+    op.execute(
+        "ALTER TABLE public.messages ADD CONSTRAINT messages_thread_fkey "
+        "FOREIGN KEY (owner_id, owner_kind, conversation_id, thread_id) "
+        "REFERENCES public.threads (owner_id, owner_kind, conversation_id, id)"
+    )
 
     op.execute(
         """
@@ -124,7 +146,13 @@ def upgrade() -> None:
           kind text NOT NULL CHECK (kind IN ('idle', 'manual', 'rolling')),
           created_at timestamptz NOT NULL,
           CONSTRAINT summaries_conversation_fkey FOREIGN KEY (conversation_id, owner_kind, owner_id)
-            REFERENCES public.conversations (id, owner_kind, owner_id)
+            REFERENCES public.conversations (id, owner_kind, owner_id),
+          CONSTRAINT summaries_thread_fkey
+            FOREIGN KEY (owner_id, owner_kind, conversation_id, thread_id)
+            REFERENCES public.threads (owner_id, owner_kind, conversation_id, id),
+          CONSTRAINT summaries_boundary_fkey
+            FOREIGN KEY (owner_id, owner_kind, conversation_id, upto_message_id)
+            REFERENCES public.messages (owner_id, owner_kind, conversation_id, id)
         )
         """
     )
@@ -139,16 +167,20 @@ def upgrade() -> None:
     op.execute("GRANT SELECT, INSERT, UPDATE ON public.messages TO mantle_app")
     op.execute("GRANT SELECT, INSERT ON public.threads TO mantle_app")
     op.execute("GRANT SELECT, INSERT ON public.summaries TO mantle_app")
+    # Migration 0028 allowed conversation identifiers before the table existed. Keep
+    # those tasks intact while enforcing the link for new writes.
     op.execute(
         "ALTER TABLE public.tasks ADD CONSTRAINT tasks_conversation_fkey "
         "FOREIGN KEY (conversation_id, owner_kind, owner_id) "
-        "REFERENCES public.conversations (id, owner_kind, owner_id)"
+        "REFERENCES public.conversations (id, owner_kind, owner_id) NOT VALID"
     )
 
 
 def downgrade() -> None:
     op.execute("ALTER TABLE public.tasks DROP CONSTRAINT tasks_conversation_fkey")
     op.execute("DROP TABLE public.summaries")
+    op.execute("ALTER TABLE public.messages DROP CONSTRAINT messages_thread_fkey")
     op.execute("DROP TABLE public.threads")
     op.execute("DROP TABLE public.messages")
+    op.execute("ALTER TABLE public.tasks DROP CONSTRAINT tasks_conversation_task_key")
     op.execute("DROP TABLE public.conversations")

@@ -7,11 +7,13 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
+from mantle.core.grants import scope_matches
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .conversations_protocol import (
     Conversation,
+    ConversationArchived,
     ConversationChanges,
     ConversationConflict,
     ConversationDraft,
@@ -58,8 +60,14 @@ class InMemoryConversationStore:
         self, ctx: TenantContext, draft: ConversationDraft, now: datetime
     ) -> Conversation:
         bots = list(dict.fromkeys(draft.bot_ids))
-        if not self._scope_exists(ctx, draft.scope_id) or not all(
-            self._owns_bot(ctx, bot) for bot in bots
+        root = f"user:{ctx.user_id}"
+        kind_matches = (draft.kind == "direct" and draft.scope_id == root) or (
+            draft.kind == "project" and draft.scope_id.rsplit("/", 1)[-1].startswith("project:")
+        )
+        if (
+            not kind_matches
+            or not self._scope_exists(ctx, draft.scope_id)
+            or not all(self._owns_bot(ctx, bot) for bot in bots)
         ):
             raise ConversationNotFound
         conversation = Conversation(
@@ -72,12 +80,26 @@ class InMemoryConversationStore:
         return conversation
 
     async def list_conversations(
-        self, ctx: TenantContext, *, archived: bool = False, limit: int = 50
+        self,
+        ctx: TenantContext,
+        *,
+        archived: bool = False,
+        limit: int = 50,
+        scope_patterns: tuple[str, ...] | None = None,
+        blocked_patterns: tuple[str, ...] = (),
     ) -> list[Conversation]:
         found = [
             c
             for owner, c in self._conversations.values()
-            if owner == ctx.user_id and (c.archived_at is not None) == archived
+            if owner == ctx.user_id
+            and (c.archived_at is not None) == archived
+            and (
+                scope_patterns is None
+                or (
+                    any(scope_matches(pattern, c.scope_id) for pattern in scope_patterns)
+                    and not any(scope_matches(pattern, c.scope_id) for pattern in blocked_patterns)
+                )
+            )
         ]
         found.sort(key=lambda c: str(c.id))
         found.sort(key=lambda c: c.created_at, reverse=True)
@@ -129,7 +151,15 @@ class InMemoryConversationStore:
         work: UnitOfWork | None = None,
     ) -> Message:
         conversation = self._mine(ctx, draft.conversation_id)
-        if conversation is None or conversation.archived_at is not None:
+        if conversation is None:
+            raise ConversationNotFound
+        if conversation.archived_at is not None:
+            raise ConversationArchived
+        if draft.reply_to is not None:
+            parent = await self.get_message(ctx, draft.reply_to)
+            if parent is None or parent.conversation_id != conversation.id:
+                raise ConversationNotFound
+        if draft.thread_id is not None:
             raise ConversationNotFound
         message = Message(
             id=draft.id,
@@ -151,7 +181,11 @@ class InMemoryConversationStore:
         )
         async with self._work(ctx, work) as unit:
             await self._events.append(
-                ctx, message_event(ctx, conversation.scope_id, message, "message.created"), uow=unit
+                ctx,
+                message_event(
+                    ctx, conversation.scope_id, message, "message.created", actor=draft.actor()
+                ),
+                uow=unit,
             )
             self._messages[message.id] = (ctx.user_id, message)
             last = conversation.last_message_at

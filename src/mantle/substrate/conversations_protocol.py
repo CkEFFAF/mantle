@@ -1,5 +1,6 @@
 """Conversations, messages with content blocks, and threads (m20 §2, detailed design §5.6)."""
 
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -12,7 +13,7 @@ from mantle.core import context
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
-from .events_protocol import EventActor, EventDraft
+from .events_protocol import ActorVia, EventActor, EventDraft
 from .protocol import Owner, UnitOfWork
 
 type ConversationKind = Literal["direct", "project", "group"]
@@ -22,9 +23,14 @@ type MessageStatus = Literal["streaming", "complete", "failed", "redacted"]
 type Trust = Literal["trusted", "internal", "untrusted"]
 MAX_BLOCKS = 50
 MAX_TEXT = 100_000
+MAX_CONTENT_BYTES = 262_144
 
 
 class ConversationNotFound(LookupError):
+    pass
+
+
+class ConversationArchived(ConversationNotFound):
     pass
 
 
@@ -137,8 +143,20 @@ def validate_content(
             texts.append(block.prompt)
         elif isinstance(block, RefBlock) and block.display:
             texts.append(block.display)
-    text = "\n".join(texts)[:MAX_TEXT]
-    return [block.model_dump(mode="json", exclude_none=True) for block in blocks], text
+    content: list[JsonObject] = [
+        block.model_dump(mode="json", exclude_none=True) for block in blocks
+    ]
+    text = "\n".join(texts)
+    try:
+        encoded = json.dumps(content, ensure_ascii=False)
+        size = len(encoded.encode("utf-8"))
+    except UnicodeError:
+        raise InvalidMessage("Message content must be valid UTF-8") from None
+    if r"\u0000" in encoded.replace("\\\\", ""):
+        raise InvalidMessage("Message content cannot contain a null character")
+    if len(text) > MAX_TEXT or size > MAX_CONTENT_BYTES:
+        raise InvalidMessage("Message content is too large")
+    return content, text
 
 
 def text_blocks(text: str) -> list[JsonObject]:
@@ -212,15 +230,30 @@ class MessageDraft:
     reply_to: UUID | None = None
     trust: Trust = "internal"
     provenance: JsonObject = field(default_factory=dict)
+    via: ActorVia | None = None
+
+    def actor(self) -> EventActor:
+        via = self.via or ("session" if self.author_kind == "user" else "internal")
+        return EventActor(self.author_kind, self.author_id, via)
 
 
 def message_event(
-    ctx: TenantContext, scope_id: str, message: Message, event_type: str
+    ctx: TenantContext,
+    scope_id: str,
+    message: Message,
+    event_type: str,
+    *,
+    actor: EventActor | None = None,
 ) -> EventDraft:
     request_id = context.request_id.get()
+    if actor is None:
+        if event_type == "message.completed":
+            actor = EventActor(message.author_kind, message.author_id, "internal")
+        else:
+            actor = EventActor("user", ctx.user_id, "session")
     return EventDraft(
         Owner.user(ctx.user_id),
-        EventActor("user", ctx.user_id, "session"),
+        actor,
         event_type,
         {
             "user_id": str(ctx.user_id),
@@ -230,6 +263,7 @@ def message_event(
         },
         scope_id=scope_id,
         request_id=UUID(request_id) if request_id else None,
+        trust=message.trust,
     )
 
 
@@ -255,7 +289,13 @@ class ConversationStore(Protocol):
         ...
 
     async def list_conversations(
-        self, ctx: TenantContext, *, archived: bool = False, limit: int = 50
+        self,
+        ctx: TenantContext,
+        *,
+        archived: bool = False,
+        limit: int = 50,
+        scope_patterns: tuple[str, ...] | None = None,
+        blocked_patterns: tuple[str, ...] = (),
     ) -> list[Conversation]:
         """Most recently active first."""
         ...
