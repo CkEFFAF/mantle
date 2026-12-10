@@ -48,6 +48,7 @@ class ModelCall:
     task_id: UUID | None = None
     run_id: UUID | None = None
     max_output_tokens: int | None = None
+    conversation_id: UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)

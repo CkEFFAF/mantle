@@ -281,6 +281,7 @@ class AgentRuntime:
                 scope_id=task.scope_id or bot.scope_id,
                 task_id=task.id,
                 run_id=run.id,
+                conversation_id=task.conversation_id,
             )
             reply: ModelReply | None = None
             try:

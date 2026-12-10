@@ -74,7 +74,7 @@ def test_hub_publishes_to_matching_channels_and_resyncs_on_overflow() -> None:
     hub.publish(_stream(1, Owner.user(ALICE), PROJECT))
     hub.publish(_stream(2, Owner.user(UUID(int=2)), PROJECT))
     frames = [subscriber.queue.get_nowait() for _ in range(subscriber.queue.qsize())]
-    assert sorted(frame["ch"] for frame in frames) == ["scope:" + PROJECT, "user"]
+    assert {frame["ch"] for frame in frames} == {"scope:" + PROJECT, "user"}
     assert {frame["seq"] for frame in frames} == {"7.1"}
     assert hub.position == EventPosition(7, 2)
 
@@ -89,7 +89,17 @@ def test_hub_publishes_to_matching_channels_and_resyncs_on_overflow() -> None:
 async def test_dispatch_follows_the_log_and_drops_cached_memberships() -> None:
     clock = FakeClock()
     log = InMemoryEventLog(clock)
-    outbox = InMemoryOutbox(log)
+
+    class CountedOutbox(InMemoryOutbox):
+        reads = 0
+
+        async def events_since(
+            self, position: EventPosition, limit: int = 200
+        ) -> list[StreamEvent]:
+            self.reads += 1
+            return await super().events_since(position, limit)
+
+    outbox = CountedOutbox(log)
     ctx = TenantContext(ALICE)
     draft = EventDraft(Owner.user(ALICE), EventActor("user", ALICE), "user.verified", {})
     await log.append(ctx, draft)
@@ -110,13 +120,15 @@ async def test_dispatch_follows_the_log_and_drops_cached_memberships() -> None:
     await asyncio.wait_for(hub.ready.wait(), 1)
     assert hub.position == EventPosition(1, 1)  # Older events are not replayed.
     second = await log.append(ctx, draft)
-    notices.put_nowait(("mantle_events", str(second.id)))
+    for _ in range(25):
+        notices.put_nowait(("mantle_events", str(second.id)))
     notices.put_nowait(("mantle_cache", f"membership:{ALICE}"))
     message = await asyncio.wait_for(subscriber.queue.get(), 1)
     assert message["seq"] == f"1.{second.id}"
     notices.put_nowait(None)
     await asyncio.wait_for(task, 1)
     assert resolver.dropped == [ALICE]
+    assert outbox.reads == 1  # The short batch already reached the visible watermark.
 
 
 async def test_backfill_stops_at_the_hub_position_and_honours_visibility() -> None:

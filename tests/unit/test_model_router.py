@@ -1,5 +1,6 @@
 """Route model calls through bindings against the provider simulator, with fake stores."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
@@ -153,6 +154,14 @@ async def test_failover_follows_the_profile_and_records_every_attempt(world: Wor
     assert total.cost["usd"] > 0
 
 
+async def test_explicit_profile_skips_a_model_disabled_after_save(world: World) -> None:
+    await _profile(world, "chat", (OPENAI, "sim-chat"), (DEEPSEEK, "sim-chat"))
+    world.catalog[0] = _entry(OPENAI, "sim-chat", enabled=False)
+    routed = await world.router.complete(ALICE, _route())
+    assert world.opened == [DEEPSEEK]
+    assert [attempt.outcome for attempt in routed.attempts] == ["disabled", "ok"]
+
+
 async def test_conditions_skip_bindings_with_a_reason(world: World) -> None:
     await _profile(world, "tools", (DEEPSEEK, "sim-chat"), (OPENAI, "sim-chat"))
     search = ToolSpec("search", "Search", {"type": "object"})
@@ -229,6 +238,40 @@ async def test_limits_pause_switch_or_warn(world: World) -> None:
     warn = replace(pause, id=UUID(int=3), action="warn")
     await world.usage.create_limit(ALICE, warn, now)
     assert (await world.router.complete(ALICE, _route())).warnings == (warn.id,)
+
+
+async def test_quota_holds_until_completed_call_usage_is_committed(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _profile(world, "chat", (OPENAI, "sim-chat"))
+    pause = LimitDraft(UUID(int=4), "One request", {}, "day", Decimal(1), "requests", "pause")
+    await world.usage.create_limit(ALICE, pause, world.clock.now())
+    original = world.usage.record
+    writing = asyncio.Event()
+    commit = asyncio.Event()
+
+    async def wait_to_record(ctx, entry):
+        writing.set()
+        await commit.wait()
+        await original(ctx, entry)
+
+    monkeypatch.setattr(world.usage, "record", wait_to_record)
+    first = asyncio.create_task(world.router.complete(ALICE, _route()))
+    second = None
+    try:
+        await asyncio.wait_for(writing.wait(), 2)
+        second = asyncio.create_task(world.router.complete(ALICE, _route()))
+        await asyncio.wait({second}, timeout=0.05)
+        assert world.opened == [OPENAI]
+    finally:
+        commit.set()
+        if second is None:
+            first.cancel()
+        await asyncio.gather(first, *([] if second is None else [second]), return_exceptions=True)
+    await first
+    assert second is not None
+    with pytest.raises(LimitReached):
+        await second
 
 
 async def test_sticky_keys_reuse_the_binding_that_worked(world: World) -> None:

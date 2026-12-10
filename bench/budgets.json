@@ -10,6 +10,12 @@
     "handshake_p95_ms": 200,
     "cpu_percent": 20
   },
+  "workspace_events": {
+    "connections": 1000,
+    "events_per_second": 500,
+    "delivery_p95_ms": 200
+  },
+  "memory_recall_p95_ms": 80,
   "supervision_p95_ms": {
     "explicit_route": 20,
     "classified_route": 1500

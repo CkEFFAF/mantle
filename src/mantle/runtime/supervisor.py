@@ -468,6 +468,7 @@ class Supervisor:
             bot_profiles=bot.model_profiles,
             bot_id=bot.id,
             max_output_tokens=200,
+            conversation_id=message.conversation_id,
         )
 
         async def ask_model() -> str:

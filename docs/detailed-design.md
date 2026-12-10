@@ -140,7 +140,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 
 ### 4.1 迁移编号（确定）
 
-`0001` 至 `0029` 已合并且冻结。后续编号为计划，合并时写回实际编号，已合并的编号不得复用。
+`0001` 至 `0032` 已合并且冻结。后续编号为计划，合并时写回实际编号，已合并的编号不得复用。
 
 | 编号 | 内容 | 工作项 |
 | --- | --- | --- |
@@ -158,7 +158,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0029 | `conversations`、`threads`、`messages`、`summaries` | M2-16 |
 | 0030 | `messages.routed_at`、路由作业领取过滤、运行回收查询 | M2-17 |
 | 0031 | 摘要覆盖索引、消息修改失效与空闲会话查询 | M2-18 |
-| 0032 | `blobs`、`library_items`、`file_versions`、`upload_sessions` | M4-03 |
+| 0032 | 记忆读取策略复用语句级租户上下文 | M2-20 |
 | 0033 | `documents`、`document_updates` | M4-06 |
 | 0034 | `comments` | M4-07 |
 | 0035 | `layouts` | M4-01 |
@@ -177,6 +177,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0048 | `user_data_keys` 的口令包装模式与加密列标记 | M7-07 |
 | 待分配 | `memory_candidates`、`memory_lineage`、`eval_cases`、`eval_runs` | M3-03、M3-05、M3-07 |
 | 待分配 | `import_jobs` | M3-09 |
+| 待分配 | `blobs`、`library_items`、`file_versions`、`upload_sessions` | M4-03 |
 | 待分配 | `notifications`、`notification_settings` | M4-10、M5-08 |
 
 ### 4.2 表定义
@@ -615,7 +616,7 @@ M2 未接入权限引擎时，原生机器人的工具集合只包含 `read`、`
 | 定价 | `mantle.models.pricing` | 价格与峰谷表为带生效日期的版本化数据（`src/mantle/models/data/prices/*.json`），按调用时间计价 |
 | 回放 | `mantle.models.replay`（已有骨架） | 规范化请求哈希 → 录制响应；CI 只用回放与 `sim/provider.py` |
 
-限额预扣：调用前按最大输出估算费用，在 `usage_limits` 对应窗口内以咨询锁（键为限额 id）检查并预扣；调用结束后以实际费用调整。
+限额预扣：调用前按最大输出估算费用。M2 网关在单进程内按用户串行检查 `usage_limits` 对应窗口和待结算预扣，再将已完成请求的实际费用写入数据库。多进程共享预扣须先实现数据库里的持久预留，并以咨询锁（键为限额 id）串行更新。
 
 ---
 

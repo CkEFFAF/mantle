@@ -9,7 +9,7 @@ from uuid import UUID
 import asyncpg
 
 from mantle.core.protocol import JsonObject
-from mantle.core.tenancy import TenantContext
+from mantle.core.tenancy import GLOBAL_OWNER_ID, TenantContext
 
 from .database import Connection, Database
 from .events import PostgresEventLog
@@ -86,6 +86,7 @@ _STORE_EMBEDDING = """
 _TEXT_CANDIDATES = """
     SELECT id FROM public.memory_items
     WHERE status = 'active' AND (valid_until IS NULL OR valid_until > $4)
+      AND owner_id = ANY($7::uuid[])
       AND (cardinality($3::text[]) = 0 OR kind = ANY($3::text[]))
       AND EXISTS (SELECT 1 FROM unnest($1::text[]) AS s(scope)
                   WHERE scope_id = s.scope OR ($5 AND starts_with(scope_id, s.scope || '/')))
@@ -360,9 +361,19 @@ class PostgresMemoryStore:
     ) -> list[ScoredMemory]:
         scopes = list(query.scopes)
         kinds = list(query.kinds)
+        roots = {f"user:{ctx.user_id}": ctx.user_id, f"global:{GLOBAL_OWNER_ID}": GLOBAL_OWNER_ID}
+        roots.update((f"group:{group}", group) for group in ctx.group_ids)
+        owners = {roots[root] for scope in scopes if (root := scope.partition("/")[0]) in roots}
         async with self._database.tenant_transaction(ctx) as conn:
             text_rows = await conn.fetch(
-                _TEXT_CANDIDATES, scopes, query.text, kinds, now, query.descendants, CANDIDATES
+                _TEXT_CANDIDATES,
+                scopes,
+                query.text,
+                kinds,
+                now,
+                query.descendants,
+                CANDIDATES,
+                list(owners),
             )
             vector_rows: list[asyncpg.Record] = []
             if query.embedding is not None:

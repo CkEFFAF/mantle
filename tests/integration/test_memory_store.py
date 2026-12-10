@@ -7,11 +7,11 @@ from uuid import UUID
 
 import psycopg
 import pytest
-from conftest import DatabaseUrls, psycopg_url
+from conftest import GLOBAL_ROOT, DatabaseUrls, psycopg_url
 
 from mantle.core.clock import SystemClock
 from mantle.core.fakes import FakeClock
-from mantle.core.tenancy import TenantContext
+from mantle.core.tenancy import GLOBAL_OWNER_ID, TenantContext
 from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_fakes import InMemoryEventLog
@@ -156,6 +156,47 @@ async def test_group_memory_follows_group_roles(stores: Stores) -> None:
         await stores.memory.feedback(READER, memory_id, "wrong", stores.clock.now())
     with pytest.raises(MemoryNotFound):
         await stores.memory.retract(OUTSIDER, memory_id, stores.clock.now())
+
+
+@pytest.mark.integration
+async def test_memory_read_policy_evaluates_the_current_tenant(
+    memory_db: Database, migrated_database: DatabaseUrls
+) -> None:
+    personal, shared, public = (UUID(int=number) for number in (2140, 2141, 2142))
+    items = (personal, shared, public)
+    owner_dsn = psycopg_url(migrated_database.admin)
+    with psycopg.connect(owner_dsn) as conn, conn.cursor() as cursor:
+        cursor.execute(
+            "INSERT INTO public.scopes (id, owner_kind, owner_id, kind) "
+            "VALUES (%s, 'user', %s, 'project')",
+            (ALICE_ROOT, ALICE),
+        )
+        cursor.executemany(
+            "INSERT INTO public.memory_items "
+            "(id, owner_kind, owner_id, scope_id, kind, content, created_at, updated_at) "
+            "VALUES (%s, %s, %s, %s, 'fact', 'Policy fixture', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+            (
+                (personal, "user", ALICE, ALICE_ROOT),
+                (shared, "group", LAB, LAB_ROOT),
+                (public, "global", GLOBAL_OWNER_ID, GLOBAL_ROOT),
+            ),
+        )
+    try:
+        sql = "SELECT id FROM public.memory_items WHERE id = ANY($1::uuid[])"
+        for tenant, expected in (
+            (WRITER, set(items)),
+            (READER, {shared, public}),
+            (OUTSIDER, {public}),
+        ):
+            async with memory_db.tenant_transaction(tenant) as conn:
+                await conn.execute("SET LOCAL plan_cache_mode = force_generic_plan")
+                assert {row["id"] for row in await conn.fetch(sql, items)} == expected
+        async with memory_db.unscoped_transaction() as conn:
+            await conn.execute("SET LOCAL plan_cache_mode = force_generic_plan")
+            assert await conn.fetch(sql, items) == []
+    finally:
+        with psycopg.connect(owner_dsn) as conn:
+            conn.execute("DELETE FROM public.memory_items WHERE id = %s", (public,))
 
 
 async def test_recall_ranks_by_text_vector_and_scope(stores: Stores) -> None:

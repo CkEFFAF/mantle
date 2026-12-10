@@ -10,9 +10,10 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from itertools import chain
 from typing import Annotated
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -44,6 +45,8 @@ MAX_CHANNELS = 200
 QUEUE_SIZE = 1000
 BACKFILL_LIMIT = 1000
 POLL_SECONDS = 2.0
+EVENT_BATCH_INTERVAL = 0.01
+EVENT_BATCH_SIZE = 200
 REAUTHENTICATE_SECONDS = 60.0
 MEMBERSHIP_SECONDS = 10.0
 CLOSE_UNAUTHENTICATED = 4401
@@ -55,6 +58,14 @@ type Frame = dict[str, object]
 type Authenticate = Callable[[], Awaitable[Principal | None]]
 type ChannelCheck = Callable[[Principal, str], Awaitable[bool]]
 type PrepareFrame = Callable[[Principal, Frame], Awaitable[Frame | None]]
+
+
+class _SharedFrame(dict[str, object]):
+    """One set of event metadata, encoded once for all subscribers of its channel."""
+
+    def __init__(self, message: Frame) -> None:
+        super().__init__(message)
+        self.encoded = json.dumps(message, separators=(",", ":"))
 
 
 def can_read(principal: Principal, owner: Owner) -> bool:
@@ -166,26 +177,42 @@ class EventHub:
         self.initialized = False
         self.ready = asyncio.Event()
         self._on_event = on_event
-        self._subscribers: set[Subscriber] = set()
+        self._users: dict[UUID, set[Subscriber]] = {}
 
     def connections(self, user_id: UUID) -> int:
-        return sum(1 for s in self._subscribers if s.principal.user_id == user_id)
+        return len(self._users.get(user_id, ()))
 
     def add(self, subscriber: Subscriber) -> None:
-        self._subscribers.add(subscriber)
+        self._users.setdefault(subscriber.principal.user_id, set()).add(subscriber)
 
     def remove(self, subscriber: Subscriber) -> None:
-        self._subscribers.discard(subscriber)
+        user = subscriber.principal.user_id
+        visible = self._users.get(user)
+        if visible is not None:
+            visible.discard(subscriber)
+            if not visible:
+                del self._users[user]
 
     def publish(self, stream: StreamEvent) -> None:
         if self._on_event is not None:
             self._on_event(stream)
-        for subscriber in list(self._subscribers):
-            if not can_read(subscriber.principal, stream.event.owner):
+        owner = stream.event.owner
+        subscribers: Iterable[Subscriber] = (
+            self._users.get(owner.id, ())
+            if owner.kind == "user"
+            else chain.from_iterable(self._users.values())
+        )
+        frames: dict[str, Frame] = {}
+        for subscriber in subscribers:
+            if not can_read(subscriber.principal, owner):
                 continue
             for channel in list(subscriber.channels):
                 if channel_matches(channel, stream):
-                    subscriber.live(channel, frame(channel, stream))
+                    message = frames.get(channel)
+                    if message is None:
+                        message = _SharedFrame(frame(channel, stream))
+                        frames[channel] = message
+                    subscriber.live(channel, message)
         self.position = stream.position
 
 
@@ -205,16 +232,34 @@ async def dispatch(
             notice = await asyncio.wait_for(notices.get(), POLL_SECONDS)
         except TimeoutError:
             notice = ("mantle_events", "")
+        else:
+            if notice is not None and notice[0] == "mantle_events":
+                await asyncio.sleep(EVENT_BATCH_INTERVAL)
+        should_scan = False
+        while notice is not None:
+            channel, payload = notice
+            if (
+                channel == "mantle_cache"
+                and resolver is not None
+                and payload.startswith("membership:")
+            ):
+                with contextlib.suppress(ValueError):
+                    resolver.invalidate(UUID(payload.removeprefix("membership:")))
+            else:
+                should_scan = True
+            try:
+                notice = notices.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+        if should_scan:
+            while True:
+                batch = await outbox.events_since(hub.position, EVENT_BATCH_SIZE)
+                for stream in batch:
+                    hub.publish(stream)
+                if len(batch) < EVENT_BATCH_SIZE:
+                    break
         if notice is None:
             return
-        channel, payload = notice
-        if channel == "mantle_cache" and resolver is not None and payload.startswith("membership:"):
-            with contextlib.suppress(ValueError):
-                resolver.invalidate(UUID(payload.removeprefix("membership:")))
-            continue
-        while batch := await outbox.events_since(hub.position, 200):
-            for stream in batch:
-                hub.publish(stream)
 
 
 @asynccontextmanager
@@ -324,9 +369,13 @@ async def serve_socket(
     if hub.connections(principal.user_id) >= MAX_CONNECTIONS_PER_USER:
         await websocket.close(CLOSE_TOO_MANY)
         return
-    await websocket.accept(subprotocol=subprotocol)
     subscriber = Subscriber(principal)
     hub.add(subscriber)
+    try:
+        await websocket.accept(subprotocol=subprotocol)
+    except BaseException:
+        hub.remove(subscriber)
+        raise
 
     async def send() -> None:
         while True:
@@ -336,7 +385,12 @@ async def serve_socket(
                 if prepared is None:
                     continue
                 message = prepared
-            await websocket.send_text(json.dumps(message, separators=(",", ":")))
+            text = (
+                message.encoded
+                if isinstance(message, _SharedFrame)
+                else json.dumps(message, separators=(",", ":"))
+            )
+            await websocket.send_text(text)
 
     async def watch() -> None:
         elapsed = 0.0
@@ -346,7 +400,7 @@ async def serve_socket(
             if elapsed >= REAUTHENTICATE_SECONDS:
                 elapsed = 0.0
                 current = await authenticate()
-                if current is None:
+                if current is None or current.user_id != subscriber.principal.user_id:
                     await websocket.close(CLOSE_UNAUTHENTICATED)
                     return
                 subscriber.principal = current

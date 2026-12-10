@@ -9,7 +9,7 @@ uv run uvicorn sim.device:app --host 127.0.0.1 --port 8012
 
 ## 模型供应商
 
-聊天接口接受 `model`、文本 `messages` 和可选的 `response_format`。响应包含用量和模拟限流响应头，也支持 `json_object`。历史用量、余额和配额窗口使用固定样本。OpenCode Go 窗口结构是 Mantle 的 M0 测试样本，真实适配器的字段映射在 M2 验收。
+聊天接口接受 `model`、文本 `messages` 和可选的 `response_format`。响应包含用量和模拟限流响应头，也支持 `json_object`。历史用量和余额使用固定样本。OpenCode Go 配额使用供应商文档公开的响应结构。[OpenCode Go 用量文档](https://opencode.ai/docs/console/go/#usage)
 
 | 方法和路径 | 样本内容 |
 | --- | --- |
@@ -17,7 +17,7 @@ uv run uvicorn sim.device:app --host 127.0.0.1 --port 8012
 | `GET /v1/organization/usage/completions` | 固定的组织用量分桶 |
 | `GET /user/balance` | DeepSeek 余额明细 |
 | `GET /inference/go/v1/usage` | OpenCode Go 五小时、每周和每月用量窗口 |
-| `POST /inference/go/v1/chat/completions` | OpenCode Go 路径下的合成聊天回复 |
+| `POST /inference/go/openai/v1/chat/completions` | OpenCode Go 路径下的合成聊天回复 |
 
 ## 设备连接
 

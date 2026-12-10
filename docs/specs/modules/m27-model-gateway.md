@@ -72,7 +72,7 @@ HTTP：`/v1/providers`（↑ 创建、修改、删除）、`POST /v1/providers/{
 
 - **OpenAI 兼容（通用）**：`/v1/chat/completions`（流式 SSE）、`/v1/models`；读取 `x-ratelimit-*` 头。
 - **DeepSeek**：同上；峰谷时段表作为带生效日期的版本化数据（工作日 UTC 01:00–04:00 与 06:00–10:00 为高峰，中国法定节假日除外；其余为低谷半价）；余额 `GET /user/balance`。
-- **OpenCode Go**：`/inference/go/v1/chat/completions`；用量 `GET /inference/go/v1/usage`（5 小时滚动、每周（周一 00:00 UTC 重置）、每月窗口，各自百分比、状态、重置时间）；响应中的单次费用；Mantle 另算每日窗口（对用户设置的每日预算）。**真实字段映射以录制的真实响应为准，模拟器样本在 M2-09 替换。**
+- **OpenCode Go** 使用 `/inference/go/openai/v1/chat/completions`，并发送 Mantle 的 User-Agent 和当前会话的稳定标识。配额从 `GET /inference/go/v1/usage` 的 `usage` 读取 5 小时滚动、每周、每月窗口，映射已用百分比、状态和重置时间。兼容原先提供 `windows` 字段的自定义网关。Extra Usage 缺失时显示未知。Mantle 单独按每日预算估算花费。[OpenCode Go 文档](https://opencode.ai/docs/console/go/#usage) · [请求地址](https://opencode.ai/docs/console/harnesses)
 - **Anthropic**：Messages API，提示缓存字段。
 
 ### 4.3 路由
@@ -91,6 +91,7 @@ HTTP：`/v1/providers`（↑ 创建、修改、删除）、`POST /v1/providers/{
 - 供应商用量轮询：有活动时每 5 分钟，否则每小时，出错退避；调用后从响应头和体立即更新。
 - 每个数字附来源与时效（“供应商，2 分钟前” / “Mantle 估算”）。
 - 用户限额：调用前检查（预估费用），达到时执行动作；`ask` 生成审批（M5 之前视为 `pause` 并通知）。
+- 当前网关进程对同一属主串行检查限额。请求结束后在同一把锁内持久化用量，再释放预扣。多进程共享预扣是分布式部署的后续门槛。显式路由也会跳过已禁用的模型。
 
 ### 4.5 用量卡片
 

@@ -45,6 +45,8 @@ M1 浏览器旅程使用一次性 PostgreSQL 测试库、回环网关、进程�
 
 M2 每个 PR 运行 `clients/web` 的 `npm run e2e:m2`，用 HTTP 和 WebSocket 夹具驱动真实工作区。在 Python 集成套件中，聊天与任务同时经过实际 PostgreSQL、网关、监督器和供应商模拟器。
 
+夜间运行 `uv run --locked pytest tests/integration/web_m2_journey.py -s`。旅程 7 使用构建后的工作区、回环网关、临时 PostgreSQL 和 OpenCode Go 模拟器。测试验证三个任务同时运行、歧义选择、超限排队、取消后的槽位接续和另一个机器人的独立回复。模拟器账本与 Mantle 持久化汇总使用同一批请求对账。
+
 ## 4. 端到端旅程
 
 每条旅程同时是原型中的演示路径，作为对应里程碑的退出门槛。
