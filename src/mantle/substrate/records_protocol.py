@@ -10,7 +10,11 @@ from types import MappingProxyType
 from typing import Annotated, Literal, Protocol
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, ValidationError
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
+from referencing import Registry
+from referencing.exceptions import Unresolvable
 
 from mantle.core import context
 from mantle.core.protocol import JsonObject
@@ -22,6 +26,7 @@ from .protocol import Owner, UnitOfWork
 type Trust = Literal["trusted", "internal", "untrusted"]
 MAX_BODY_BYTES = 64 * 1024
 MAX_TITLE = 200
+PROJECT_TYPE = "project"
 REL = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 
@@ -51,6 +56,11 @@ type Tag = Annotated[str, StringConstraints(min_length=1, max_length=64)]
 
 class _Body(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+
+class Project(_Body):
+    title: Annotated[str, StringConstraints(min_length=1, max_length=MAX_TITLE)]
+    status: Literal["active", "archived"]
 
 
 class Note(_Body):
@@ -100,6 +110,7 @@ class RecordType:
 
 RECORD_TYPES: Mapping[str, RecordType] = MappingProxyType(
     {
+        PROJECT_TYPE: RecordType(PROJECT_TYPE, 1, Project, lambda b: str(b["title"])),
         "note": RecordType("note", 1, Note, lambda b: _first_line(str(b["text"]))),
         "todo": RecordType("todo", 1, Todo, lambda b: _first_line(str(b["text"]))),
         "bookmark": RecordType(
@@ -123,11 +134,27 @@ def validate_body(record_type: str, body: Mapping[str, JsonValue]) -> tuple[int,
         normalized: JsonObject = kind.model.model_validate(dict(body)).model_dump(
             mode="json", exclude_none=True
         )
-    except ValidationError:
+        encoded = json.dumps(normalized, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        if len(encoded.encode("utf-8")) > MAX_BODY_BYTES or r"\u0000" in encoded.replace(
+            "\\\\", ""
+        ):
+            raise InvalidRecord
+    except (ValueError, RecursionError):
         raise InvalidRecord from None
-    if len(json.dumps(normalized, separators=(",", ":")).encode()) > MAX_BODY_BYTES:
-        raise InvalidRecord
     return kind.version, kind.title(normalized) or record_type, normalized
+
+
+def validate_registered_body(schema: JsonObject, body: JsonObject) -> None:
+    # An empty registry supports document-local references without fetching external resources.
+    try:
+        if not Draft202012Validator(schema, registry=Registry()).is_valid(body):
+            raise InvalidRecord
+    except (SchemaError, Unresolvable, RecursionError):
+        raise InvalidRecord from None
+
+
+def project_body(scope_id: str, title: str | None, status: str) -> JsonObject:
+    return {"title": title or scope_id.rsplit(":", 1)[-1], "status": status}
 
 
 type Operator = Literal["eq", "ne", "lt", "le", "gt", "ge", "in", "contains", "exists"]
@@ -265,11 +292,14 @@ class RecordStore(Protocol):
         now: datetime,
         *,
         work: UnitOfWork | None = None,
-    ) -> Record: ...
+    ) -> Record:
+        raise NotImplementedError
 
-    async def get(self, ctx: TenantContext, record_id: UUID) -> Record | None: ...
+    async def get(self, ctx: TenantContext, record_id: UUID) -> Record | None:
+        raise NotImplementedError
 
-    async def query(self, ctx: TenantContext, query: RecordQuery) -> list[Record]: ...
+    async def query(self, ctx: TenantContext, query: RecordQuery) -> list[Record]:
+        raise NotImplementedError
 
     async def update(
         self,
@@ -280,15 +310,20 @@ class RecordStore(Protocol):
         now: datetime,
         *,
         work: UnitOfWork | None = None,
-    ) -> Record: ...
+        trust: Trust | None = None,
+        provenance: JsonObject | None = None,
+    ) -> Record:
+        raise NotImplementedError
 
     async def delete(
         self, ctx: TenantContext, record_id: UUID, *, work: UnitOfWork | None = None
-    ) -> None: ...
+    ) -> None:
+        raise NotImplementedError
 
     async def history(
         self, ctx: TenantContext, record_id: UUID, *, limit: int = 50
-    ) -> list[RecordVersion]: ...
+    ) -> list[RecordVersion]:
+        raise NotImplementedError
 
     async def link(
         self,
@@ -299,7 +334,8 @@ class RecordStore(Protocol):
         now: datetime,
         *,
         work: UnitOfWork | None = None,
-    ) -> RecordLink: ...
+    ) -> RecordLink:
+        raise NotImplementedError
 
     async def unlink(
         self,
@@ -309,6 +345,8 @@ class RecordStore(Protocol):
         dst_id: UUID,
         *,
         work: UnitOfWork | None = None,
-    ) -> None: ...
+    ) -> None:
+        raise NotImplementedError
 
-    async def links(self, ctx: TenantContext, record_id: UUID) -> list[RecordLink]: ...
+    async def links(self, ctx: TenantContext, record_id: UUID) -> list[RecordLink]:
+        raise NotImplementedError
