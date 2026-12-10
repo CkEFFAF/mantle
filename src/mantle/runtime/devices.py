@@ -20,6 +20,7 @@ from mantle.substrate.device_access_protocol import (
 )
 
 from .tools import Tool, ToolContext, ToolError, ToolResult
+from .transfer import TransferFailed, copy_file
 
 MAX_TEXT = 32_000
 
@@ -85,6 +86,40 @@ def build_device_tools(
                 return device
         raise ToolError("No such device; call devices.list")
 
+    async def ask(
+        call: ToolContext, device: DeviceView, op: str, path: str, args: dict[str, JsonValue]
+    ) -> ToolResult:
+        try:
+            approval = await access.request(
+                call.tenant,
+                ApprovalDraft(
+                    ids(),
+                    device.id,
+                    call.bot.id,
+                    op,
+                    path,
+                    call.task.id,
+                    call.run.id,
+                    {"args": args, "device_name": device.name},
+                ),
+                clock.now(),
+            )
+        except AccessNotFound:
+            raise ToolError("No such device") from None
+        question = f"May {call.bot.name} {describe(op, args)} on {device.name}?"
+        return ToolResult(
+            "Waiting for the owner's approval. When it is given, call the tool again.",
+            question=question,
+            wait_on="approval",
+            approval_id=approval.id,
+        )
+
+    def checked(raw: JsonValue) -> str:
+        try:
+            return normal_path(str(raw or ""))
+        except InvalidPath as error:
+            raise ToolError(str(error)) from None
+
     async def gated(
         call: ToolContext,
         device: DeviceView,
@@ -94,37 +129,11 @@ def build_device_tools(
         timeout_s: float,
     ) -> ToolResult | InvokeOutcome:
         """Invoke when a grant covers the call; otherwise ask the owner to approve it."""
-        try:
-            path = normal_path(str(args.get(path_arg, "")))
-        except InvalidPath as error:
-            raise ToolError(str(error)) from None
+        path = checked(args.get(path_arg))
         args = {**args, path_arg: path}
         op_class = OP_CLASSES[op]
         if not await access.use(call.tenant, device.id, op_class, path, call.bot.id):
-            try:
-                approval = await access.request(
-                    call.tenant,
-                    ApprovalDraft(
-                        ids(),
-                        device.id,
-                        call.bot.id,
-                        op,
-                        path,
-                        call.task.id,
-                        call.run.id,
-                        {"args": args, "device_name": device.name},
-                    ),
-                    clock.now(),
-                )
-            except AccessNotFound:
-                raise ToolError("No such device") from None
-            question = f"May {call.bot.name} {describe(op, args)} on {device.name}?"
-            return ToolResult(
-                "Waiting for the owner's approval. When it is given, call the tool again.",
-                question=question,
-                wait_on="approval",
-                approval_id=approval.id,
-            )
+            return await ask(call, device, op, path, args)
         if not device.online:
             raise ToolError(f"{device.name} is offline")
         try:
@@ -236,6 +245,44 @@ def build_device_tools(
             trust="untrusted",
         )
 
+    async def copy(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        source = await find(call, args["from_device"])
+        target = await find(call, args["to_device"])
+        source_path = checked(args["from_path"])
+        target_path = checked(args["to_path"])
+        overwrite = args.get("overwrite") is True
+        bot = call.bot.id
+        needs = (
+            (source, "files.read", source_path),
+            (target, "files.write", target_path),
+        )
+        # Peek first so a one-use grant on one side is not spent while the other side asks.
+        for device, op, path in needs:
+            if not await access.allows(call.tenant, device.id, OP_CLASSES[op], path, bot):
+                return await ask(call, device, op, path, {"path": path})
+        for device, op, path in needs:
+            if not await access.use(call.tenant, device.id, OP_CLASSES[op], path, bot):
+                raise ToolError("The folder grant changed; try again")
+        for device in (source, target):
+            if not device.online:
+                raise ToolError(f"{device.name} is offline")
+        try:
+            copied = await copy_file(
+                bridge,
+                call.tenant,
+                source=source.id,
+                source_path=source_path,
+                target=target.id,
+                target_path=target_path,
+                run_id=call.run.id,
+                overwrite=overwrite,
+            )
+        except TransferFailed as error:
+            raise ToolError(f"The copy failed: {error.message}") from None
+        except DeviceOffline:
+            raise ToolError("A device went offline during the copy") from None
+        return ToolResult(f"Copied {copied.bytes} bytes to {target.name}:{copied.path}.")
+
     device_arg: dict[str, JsonValue] = {"type": "string", "minLength": 1, "maxLength": 100}
     path_arg: dict[str, JsonValue] = {"type": "string", "minLength": 1, "maxLength": 1024}
     return [
@@ -309,6 +356,25 @@ def build_device_tools(
             "device.exec",
             run,
             timeout_s=86_430,
+        ),
+        Tool(
+            "device.copy",
+            "Copy a file from one of the user's devices to another (or within one device).",
+            {
+                "type": "object",
+                "properties": {
+                    "from_device": device_arg,
+                    "from_path": path_arg,
+                    "to_device": device_arg,
+                    "to_path": path_arg,
+                    "overwrite": {"type": "boolean"},
+                },
+                "required": ["from_device", "from_path", "to_device", "to_path"],
+                "additionalProperties": False,
+            },
+            "files.write",
+            copy,
+            timeout_s=3_600,
         ),
         Tool(
             "device.agent",

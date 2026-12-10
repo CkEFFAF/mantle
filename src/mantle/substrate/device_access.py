@@ -39,6 +39,10 @@ _CANDIDATES = f"""
     ORDER BY uses_left IS NOT NULL, created_at
     FOR UPDATE
 """
+_PEEK = f"""
+    SELECT {_GRANT} FROM public.device_folder_grants
+    WHERE device_id = $1 AND op_class = $2 AND (bot_id IS NULL OR bot_id = $3)
+"""
 _SPEND = """
     UPDATE public.device_folder_grants SET uses_left = uses_left - 1
     WHERE id = $1 AND uses_left > 0
@@ -132,6 +136,14 @@ class PostgresDeviceAccessStore:
         async with self._database.tenant_transaction(ctx) as conn:
             if await conn.fetchval(_REVOKE, grant_id) is None:
                 raise AccessNotFound
+
+    @tenant_query
+    async def allows(
+        self, ctx: TenantContext, device_id: UUID, op_class: OpClass, path: str, bot_id: UUID
+    ) -> bool:
+        async with self._database.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(_PEEK, device_id, op_class, bot_id)
+        return any(covers(_grant(row).root, path) for row in rows)
 
     @tenant_query
     async def use(

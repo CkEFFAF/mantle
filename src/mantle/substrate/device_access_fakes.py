@@ -51,6 +51,18 @@ class InMemoryDeviceAccessStore:
             raise AccessNotFound
         del self._grants[grant_id]
 
+    async def allows(
+        self, ctx: TenantContext, device_id: UUID, op_class: OpClass, path: str, bot_id: UUID
+    ) -> bool:
+        return any(
+            owner == ctx.user_id
+            and g.device_id == device_id
+            and g.op_class == op_class
+            and g.bot_id in (None, bot_id)
+            and covers(g.root, path)
+            for owner, g in self._grants.values()
+        )
+
     async def use(
         self, ctx: TenantContext, device_id: UUID, op_class: OpClass, path: str, bot_id: UUID
     ) -> bool:

@@ -106,6 +106,9 @@ def _grant(grant_id: int, root: str, **changes: object) -> FolderGrant:
 async def test_grants_cover_folders_and_counted_grants_run_out(store: DeviceAccessStore) -> None:
     await store.grant(ALICE, _grant(1, "/work"))
     await store.grant(ALICE, _grant(2, "/tmp", uses_left=2, bot_id=BOT))
+    assert await store.allows(ALICE, LAPTOP, "shell", "/tmp/x", BOT)
+    assert not await store.allows(BOB, LAPTOP, "shell", "/tmp/x", BOT)
+    assert not await store.allows(ALICE, LAPTOP, "files.read", "/tmp/x", BOT)
     assert await store.use(ALICE, LAPTOP, "shell", "/work/project", BOT)
     assert not await store.use(ALICE, LAPTOP, "files.write", "/work/project", BOT)
     assert not await store.use(ALICE, LAPTOP, "shell", "/workshop", BOT)

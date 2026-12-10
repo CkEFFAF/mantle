@@ -106,6 +106,12 @@ class DeviceAccessStore(Protocol):
 
     async def revoke(self, ctx: TenantContext, grant_id: UUID) -> None: ...
 
+    async def allows(
+        self, ctx: TenantContext, device_id: UUID, op_class: OpClass, path: str, bot_id: UUID
+    ) -> bool:
+        """Whether a grant would allow this, without spending a use."""
+        ...
+
     async def use(
         self, ctx: TenantContext, device_id: UUID, op_class: OpClass, path: str, bot_id: UUID
     ) -> bool:

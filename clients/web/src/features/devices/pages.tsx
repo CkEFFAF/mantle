@@ -11,6 +11,7 @@ import { useStepUp } from '../auth/step-up'
 import { useViewer, viewerKey } from '../auth/viewer'
 import { EnrollDialog } from './enrollment'
 import { DeviceSharing } from './sharing'
+import { DeviceWork } from './work'
 
 type Device = components['schemas']['DeviceReply'] | components['schemas']['SharedDeviceReply']
 const route = getRouteApi('/workspace/devices/$deviceId')
@@ -103,6 +104,7 @@ function DeviceDetail({ deviceId }: { deviceId: string }) {
           </p>}
           {'shared_by' in row && <p className={styles.meta}>{t('devices.sharedAccess')} · {Object.keys(row.permissions).join(', ')}</p>}
           {manage && <DeviceSettings device={row} />}
+          {owns && !revoked && <DeviceWork deviceId={deviceId} online={row.status === 'online'} />}
           <DeviceInventory deviceId={deviceId} showInventory={owns || manage} />
           {owns && <DeviceEvents deviceId={deviceId} />}
           {owns && <DeviceSharing deviceId={deviceId} revoked={revoked} />}

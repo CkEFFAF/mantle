@@ -142,6 +142,23 @@ async def test_owner_invokes_a_connected_device_and_manages_grants(
                             assert (
                                 await owner.post(invoke, json={"op": "system.info"})
                             ).status_code == 403
+                            copy = {
+                                "from_device": str(DEVICE),
+                                "from_path": "/etc/passwd",
+                                "to_device": str(DEVICE),
+                                "to_path": "/w/passwd",
+                            }
+                            refused_copy = await owner.post(
+                                "/v1/device-transfers", json=copy, headers=headers
+                            )
+                            assert refused_copy.status_code == 409
+                            assert refused_copy.json()["error"]["details"] == {
+                                "reason": "forbidden"
+                            }
+                            foreign_copy = await other.post(
+                                "/v1/device-transfers", json=copy, headers=other_headers
+                            )
+                            assert foreign_copy.status_code == 404
                         finally:
                             await peer.close()
 
@@ -169,6 +186,17 @@ async def test_owner_invokes_a_connected_device_and_manages_grants(
                     assert removed.status_code == 204
                     assert (await owner.get(grants)).json() == []
 
+                    offline_copy = await owner.post(
+                        "/v1/device-transfers",
+                        json={
+                            "from_device": str(DEVICE),
+                            "from_path": "/a",
+                            "to_device": str(DEVICE),
+                            "to_path": "/b",
+                        },
+                        headers=headers,
+                    )
+                    assert offline_copy.status_code == 503
                     assert (await owner.get("/v1/approvals")).json() == []
                     unknown = await owner.post(
                         f"/v1/approvals/{UUID(int=7)}/decide",
