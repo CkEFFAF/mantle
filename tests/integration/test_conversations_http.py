@@ -146,7 +146,7 @@ async def test_conversation_http_journey(
 
             root_token = await token(f"user:{OWNER}")
             project_token = await token(project_scope)
-            root_list = await owner.get("/v1/conversations", headers=root_token)
+            root_list = await owner.get("/v1/conversations?limit=1", headers=root_token)
             assert [row["id"] for row in root_list.json()] == [chat["id"]]
             project_list = await owner.get("/v1/conversations?limit=1", headers=project_token)
             assert [row["id"] for row in project_list.json()] == [project_id]

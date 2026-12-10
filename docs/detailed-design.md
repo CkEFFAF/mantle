@@ -140,7 +140,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 
 ### 4.1 迁移编号（确定）
 
-`0001` 至 `0028` 已合并且冻结。后续编号为计划，合并时写回实际编号，已合并的编号不得复用。
+`0001` 至 `0029` 已合并且冻结。后续编号为计划，合并时写回实际编号，已合并的编号不得复用。
 
 | 编号 | 内容 | 工作项 |
 | --- | --- | --- |
@@ -155,7 +155,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0026 | `routing_profiles` | M2-11 |
 | 0027 | `admin.role_templates`、`bots` | M2-13 |
 | 0028 | `tasks`、`runs`、`steering_messages` | M2-14 |
-| 0029（预留） | `conversations`、`threads`、`messages`、`summaries` | M2-16 |
+| 0029 | `conversations`、`threads`、`messages`、`summaries` | M2-16 |
 | 0030 | `memory_candidates`、`memory_lineage`、`eval_cases`、`eval_runs` | M3-03、M3-05、M3-07 |
 | 0031 | `import_jobs` | M3-09 |
 | 0032 | `blobs`、`library_items`、`file_versions`、`upload_sessions` | M4-03 |
@@ -793,7 +793,7 @@ M3 依赖 M2 的记忆、会话、运行；M4 依赖 M2 的引用与会话、M1 
 | m06 | 分页参数统一 `cursor`（D-6）；新增授权操作见 §5 |
 | m13 §2 | 信任级别沿用三级枚举和 `provenance`（D-3）。`runs.tainted_by` 随 0028 建立，M3-01 复用该列 |
 | m14 §2 | 候选、谱系、评估表为 0030；记忆与嵌入为 0020 |
-| m20 §2 | 会话相关表预留 0029，可复用 0023 的全文索引函数。包名为 `mantle.convo`（D-5） |
+| m20 §2 | 会话相关表为 0029，使用 0023 的全文索引函数。会话存储位于 `mantle.substrate.conversations` |
 | m22 §2 | 任务与运行为 0028 |
 | m25 §25.3、§25.4、§25.6 | 通知迁移号待分配。动作日志为 0036，模板为 0037，通知渠道为 0041 |
 | m27 §2、§4.1 | 供应商、用量和路由的实际迁移为 0024、0025、0026。当前供应商凭证使用实例 `data_key` 加密，并绑定账户 ID |
