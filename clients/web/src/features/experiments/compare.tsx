@@ -25,11 +25,12 @@ function show(value: unknown): string {
 
 export function ComparePage() {
   const { t } = useTranslation()
-  const { ids: raw } = route.useParams()
+  const params: Record<string, unknown> = route.useParams()
+  const raw = typeof params.ids === 'string' ? params.ids : ''
   const { profile } = useViewer()
   const [view, setView] = useState(initialView)
   const [differences, setDifferences] = useState(true)
-  const ids = [...new Set(raw.split(',').filter((id) => /^[0-9a-f-]{36}$/i.test(id)))].slice(0, MAX_SERIES)
+  const ids: string[] = [...new Set(raw.split(',').filter((id: string) => /^[0-9a-f-]{36}$/i.test(id)))].slice(0, MAX_SERIES)
   const experiments = useQueries({ queries: ids.map((id) => experimentQuery(profile.user_id, id)) })
   const loaded = experiments.flatMap((result) => result.data ? [result.data] : [])
   const live = loaded.some((entry) => entry.status === 'running')
