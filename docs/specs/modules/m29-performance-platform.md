@@ -67,6 +67,7 @@ jobs (id bigint identity PK, lane text CHECK (lane IN ('interactive','background
 - 每个 PR：冒烟规模，硬预算（`bench/budgets.json`），结果作为 CI 产物上传。
 - 每晚：参考规模，在固定运行器上；与上一次成功运行比较，超过 10% 失败并开 issue。
 - M1 夜间基准由两个租户的 8 个并发写入者提交 1,000 个事件，记录每秒提交事件数和包含提交的追加 p95 时延。M2 验收时纳入每秒 500 个事件的持续负载目标。
+- M2 工作区负载使用网关的 Uvicorn 循环选择方式。1,000 条连接订阅期间连续施压 30 秒。证据记录实际循环、写入调度时延与交付结果。[复测记录](../../development/m2-exit.md#持续事件吞吐复测)
 - M2-07 的手动夜间基准比较逐字短语、`zhparser` 与 `pg_bigm`。记录标注结果、索引体积、构建耗时和个人租户查询的 p95。[结果与复现](../../development/m2-cjk-search.md)
 - CI 守护前 30 条查询的计划（`pg_stat_statements` 采样后 `EXPLAIN` 比较索引使用）。
 
