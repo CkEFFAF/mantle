@@ -2,9 +2,8 @@
 
 Mantle is the ACP client: it starts the agent's command, opens or resumes a session in an
 allowed folder, sends one prompt and streams the agent's updates back to the gateway. The
-agent may read and write text files only inside the allowed folders. Running the agent in a
-folder is what the owner approved, so the agent's own permission requests inside that run
-are answered with "allow once".
+agent may use Mantle's filesystem methods only inside the allowed folders. Permission
+requests for additional agent actions are declined until Mantle can ask the device owner.
 
 Configured agents live in ``agents.json``; ``mantle device agent add NAME -- COMMAND``
 adds one. Common ACP adapters are known by name.
@@ -16,10 +15,13 @@ import os
 import shutil
 import sys
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from itertools import count
 from pathlib import Path
 from typing import Any
+
+import psutil
 
 from .errors import DeviceError
 from .storage import _read, atomic_write
@@ -160,14 +162,13 @@ class _Client:
         if method == "session/request_permission":
             options = params.get("options") or []
             chosen = next(
-                (o for o in options if o.get("kind") == "allow_once"),
-                next((o for o in options if str(o.get("kind", "")).startswith("allow")), None),
+                (o for o in options if isinstance(o, dict) and o.get("kind") == "reject_once"),
+                None,
             )
-            title = (params.get("toolCall") or {}).get("title") or "a tool"
+            title = str((params.get("toolCall") or {}).get("title") or "a tool")[:300]
+            await self.emit("warning", json.dumps({"acp": "permission", "denied": title}))
             if chosen is None:
-                await self.emit("warning", json.dumps({"acp": "permission", "denied": title}))
                 return {"outcome": {"outcome": "cancelled"}}
-            await self.emit("info", json.dumps({"acp": "permission", "allowed": str(title)[:300]}))
             return {"outcome": {"outcome": "selected", "optionId": chosen.get("optionId")}}
         if method == "fs/read_text_file":
             path = self.inside(params.get("path"))
@@ -230,6 +231,7 @@ async def run_agent(
     emit: Emit,
     *,
     session_id: str | None = None,
+    fallback_prompt: str | None = None,
     timeout: float = 3600,
 ) -> dict[str, object]:
     """Run one prompt turn and return the stop reason, the reply text and the session id."""
@@ -275,28 +277,41 @@ async def run_agent(
                 session = None
             if session is None:
                 opened = await client.request("session/new", {"cwd": str(cwd), "mcpServers": []})
-                session = str((opened or {}).get("sessionId"))
+                session = (opened or {}).get("sessionId")
+                if not isinstance(session, str) or not session:
+                    raise AgentError("agent_error", "The agent did not return a session id")
+                if fallback_prompt is not None:
+                    prompt = fallback_prompt
             try:
                 finished = await client.request(
                     "session/prompt",
                     {"sessionId": session, "prompt": [{"type": "text", "text": prompt}]},
                 )
             except asyncio.CancelledError:
-                await client.notify("session/cancel", {"sessionId": session})
+                with suppress(TimeoutError, OSError, AgentError):
+                    await asyncio.wait_for(
+                        client.notify("session/cancel", {"sessionId": session}), 1
+                    )
                 raise
     except TimeoutError:
         raise AgentError("timeout", "The agent did not finish in time") from None
     finally:
-        if process.returncode is None:
-            try:
-                process.terminate()
-            except ProcessLookupError:
-                pass
-            try:
+        try:
+            if sys.platform != "win32":
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, 9)
+            elif process.returncode is None:
+                with suppress(psutil.NoSuchProcess, psutil.AccessDenied):
+                    for child in reversed(psutil.Process(process.pid).children(recursive=True)):
+                        with suppress(psutil.NoSuchProcess, psutil.AccessDenied):
+                            child.kill()
+                with suppress(ProcessLookupError):
+                    process.kill()
+            with suppress(TimeoutError):
                 await asyncio.wait_for(process.wait(), 5)
-            except TimeoutError:
-                process.kill()
-        reader.cancel()
+        finally:
+            reader.cancel()
+            await asyncio.gather(reader, return_exceptions=True)
     reply = "".join(client.text)
     return {
         "stop_reason": (finished or {}).get("stopReason", "end_turn"),

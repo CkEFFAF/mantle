@@ -16,26 +16,34 @@ from .device_access_protocol import (
     Approval,
     ApprovalDraft,
     ApprovalStatus,
+    ApprovalUse,
     FolderGrant,
     OpClass,
     covers,
 )
 from .registry import tenant_query
 
-_GRANT = "id, device_id, root, op_class, bot_id, uses_left, created_at"
+_GRANT = "id, device_id, root, op_class, bot_id, uses_left, created_at, approval_id"
 _APPROVAL = """id, device_id, bot_id, task_id, run_id, op, op_class, path, detail, status,
       remember, message_id, created_at, decided_at"""
 _GRANTS = f"SELECT {_GRANT} FROM public.device_folder_grants WHERE device_id = $1 ORDER BY root, id"
 _ADD = f"""
     INSERT INTO public.device_folder_grants
-      (id, owner_kind, owner_id, device_id, root, op_class, bot_id, uses_left, created_at)
-    VALUES ($1, 'user', $2, $3, $4, $5, $6, $7, $8)
+      (id, owner_kind, owner_id, device_id, root, op_class, bot_id, uses_left, created_at,
+       approval_id)
+    VALUES ($1, 'user', $2, $3, $4, $5, $6, $7, $8, $9)
     RETURNING {_GRANT}
 """
 _REVOKE = "DELETE FROM public.device_folder_grants WHERE id = $1 RETURNING id"
 _CANDIDATES = f"""
-    SELECT {_GRANT} FROM public.device_folder_grants
+    SELECT {_GRANT} FROM public.device_folder_grants AS g
     WHERE device_id = $1 AND op_class = $2 AND (bot_id IS NULL OR bot_id = $3)
+      AND (uses_left IS NULL OR uses_left > 0)
+      AND (approval_id IS NULL OR EXISTS (
+        SELECT 1 FROM public.approvals AS a
+        WHERE a.id = g.approval_id AND a.task_id = $4 AND a.op = $5 AND a.path = $6
+          AND a.detail->>'fingerprint' = $7 AND a.status = 'approved'
+      ))
     ORDER BY uses_left IS NOT NULL, created_at
     FOR UPDATE
 """
@@ -74,6 +82,7 @@ def _grant(row: asyncpg.Record) -> FolderGrant:
         row["bot_id"],
         row["uses_left"],
         row["created_at"],
+        row["approval_id"],
     )
 
 
@@ -121,6 +130,7 @@ class PostgresDeviceAccessStore:
                         grant.bot_id,
                         grant.uses_left,
                         grant.created_at,
+                        grant.approval_id,
                     )
             except asyncpg.ForeignKeyViolationError:
                 raise AccessNotFound from None
@@ -135,18 +145,34 @@ class PostgresDeviceAccessStore:
 
     @tenant_query
     async def use(
-        self, ctx: TenantContext, device_id: UUID, op_class: OpClass, path: str, bot_id: UUID
-    ) -> bool:
+        self,
+        ctx: TenantContext,
+        device_id: UUID,
+        op_class: OpClass,
+        path: str,
+        bot_id: UUID,
+        approval: ApprovalUse | None = None,
+    ) -> str | None:
         async with self._database.tenant_transaction(ctx) as conn:
-            for row in await conn.fetch(_CANDIDATES, device_id, op_class, bot_id):
+            rows = await conn.fetch(
+                _CANDIDATES,
+                device_id,
+                op_class,
+                bot_id,
+                approval.task_id if approval else None,
+                approval.op if approval else None,
+                path,
+                approval.fingerprint if approval else None,
+            )
+            for row in rows:
                 found = _grant(row)
                 if not covers(found.root, path):
                     continue
                 if found.uses_left is not None:
                     await conn.execute(_SPEND, found.id)
                     await conn.execute(_SPENT, found.id)
-                return True
-        return False
+                return found.root
+        return None
 
     @tenant_query
     async def request(self, ctx: TenantContext, draft: ApprovalDraft, now: datetime) -> Approval:
@@ -219,5 +245,6 @@ class PostgresDeviceAccessStore:
                     decided.bot_id,
                     None if remember else 1,
                     now,
+                    None if remember else decided.id,
                 )
         return decided

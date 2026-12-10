@@ -76,6 +76,7 @@ async def test_experiments_log_metrics_and_summarise_the_latest(store: Experimen
     )
     assert await store.log(ALICE, made.id, _points("loss", range(0, 300), -0.01), NOW) == 300
     await store.log(ALICE, made.id, _points("acc", range(0, 10), 0.1), NOW)
+    await store.log(ALICE, made.id, [MetricPoint("loss", 12, 100.0, NOW)], NOW)
     # Repeating a step overwrites it.
     await store.log(ALICE, made.id, [MetricPoint("acc", 9, 0.95, NOW)], NOW + timedelta(seconds=1))
     got = await store.get(ALICE, made.id)

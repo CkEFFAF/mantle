@@ -150,7 +150,11 @@ async def test_sdk_tokens_log_experiments_that_the_owner_reads(
             f"{path}/metrics", json={"points": []}, headers=stranger_headers
         )
         assert foreign.status_code == 404
-        assert (await stranger.delete(path, headers=stranger_headers)).status_code == 404
-        assert (await owner.delete(path)).status_code == 403
-        assert (await owner.delete(path, headers=headers)).status_code == 204
-        assert (await owner.get(path)).status_code == 404
+        foreign_delete = await stranger.delete(path, headers=stranger_headers)
+        assert foreign_delete.status_code == 404
+        unprotected_delete = await owner.delete(path)
+        assert unprotected_delete.status_code == 403
+        deleted = await owner.delete(path, headers=headers)
+        assert deleted.status_code == 204
+        missing = await owner.get(path)
+        assert missing.status_code == 404

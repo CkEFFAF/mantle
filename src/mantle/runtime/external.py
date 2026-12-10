@@ -20,9 +20,11 @@ from pydantic import JsonValue
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.substrate.device_access_protocol import (
     ApprovalDraft,
+    ApprovalUse,
     DeviceAccessStore,
     InvalidPath,
     normal_path,
+    operation_fingerprint,
 )
 from mantle.substrate.tasks_protocol import (
     RunNotFound,
@@ -131,7 +133,21 @@ class ExternalRuntime:
             yield RunEvent("error", "The bot's device is no longer enrolled", {"code": "device"})
             await self._end(handle, Transition("failed", error_code="device_missing"))
             return
-        if not await self._access.use(ctx, device_id, "agent", cwd, bot.id):
+        if not device.online:
+            reason = f"{device.name} is offline"
+            yield RunEvent("question", reason, {"wait_on": "device"})
+            await self._end(handle, Transition("waiting", "device", reason))
+            return
+        fingerprint = operation_fingerprint({"agent": agent, "cwd": cwd})
+        root = await self._access.use(
+            ctx,
+            device_id,
+            "agent",
+            cwd,
+            bot.id,
+            ApprovalUse(handle.task.id, "agent.run", fingerprint),
+        )
+        if root is None:
             approval = await self._access.request(
                 ctx,
                 ApprovalDraft(
@@ -142,7 +158,12 @@ class ExternalRuntime:
                     cwd,
                     handle.task.id,
                     handle.run.id,
-                    {"agent": agent, "device_name": device.name},
+                    {
+                        "agent": agent,
+                        "device_name": device.name,
+                        "fingerprint": fingerprint,
+                        "lease_epoch": handle.run.lease_epoch,
+                    },
                 ),
                 self._clock.now(),
             )
@@ -154,21 +175,18 @@ class ExternalRuntime:
             )
             await self._end(handle, Transition("waiting", "approval", question[:500]))
             return
-        if not device.online:
-            reason = f"{device.name} is offline"
-            yield RunEvent("question", reason, {"wait_on": "device"})
-            await self._end(handle, Transition("waiting", "device", reason))
-            return
         session = await self._session(handle)
         prompt = await self._prompt(handle, session is not None)
         args: dict[str, JsonValue] = {
             "agent": agent,
             "cwd": cwd,
+            "allowed_root": root,
             "prompt": prompt,
             "timeout_s": AGENT_TIMEOUT_S,
         }
         if session is not None:
             args["session_id"] = session
+            args["fallback_prompt"] = await self._prompt(handle, False)
         updates: asyncio.Queue[Any] = asyncio.Queue()
 
         async def relay(level: str, message: str) -> None:

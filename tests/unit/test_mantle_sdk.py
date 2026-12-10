@@ -79,13 +79,43 @@ def test_outages_keep_points_for_the_next_flush() -> None:
     assert [p["key"] for p in server.points] == ["a"]
 
 
+def test_finish_can_be_retried_after_metrics_or_final_status_fail() -> None:
+    server = FakeServer()
+    run = sdk.Run(server, project="p", name="r", background=False)
+    run.log({"loss": 1})
+    server.down = 3
+    with pytest.raises(sdk.MantleError, match="metrics could not be sent"):
+        run.finish(timeout_s=0)
+    assert run.status == "running" and server.points == []
+    assert not any(method == "PATCH" for method, _, _ in server.calls)
+
+    assert run.flush()
+    server.down = 3
+    with pytest.raises(sdk.MantleError, match="unreachable"):
+        run.finish()
+    assert run.status == "running"
+    run.finish()
+    assert run.status == "finished" and len(server.points) == 1
+
+
+def test_create_is_not_retried_when_the_response_is_lost() -> None:
+    server = FakeServer()
+    server.down = 1
+    with pytest.raises(sdk.MantleError, match="unreachable"):
+        sdk.Run(server, project="p", name="r", background=False)
+    assert len(server.calls) == 1
+
+
 def test_refusals_raise_and_context_managers_mark_failures() -> None:
+    def fail_job() -> None:
+        raise ValueError("boom")
+
     server = FakeServer()
     with pytest.raises(sdk.MantleError, match="experiments.write"):
         sdk.Run(server, project="forbidden", name="r", background=False)
     with pytest.raises(ValueError, match="boom"), sdk.Run(server, project="p", name="r") as run:
         run.log({"a": 1})
-        raise ValueError("boom")
+        fail_job()
     assert run.status == "failed"
     assert server.calls[-1][2] == {"status": "failed"}
     assert [p["key"] for p in server.points] == ["a"]
