@@ -1,7 +1,8 @@
 """PostgreSQL isolation tests use a disposable, initially empty database."""
 
+import asyncio
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from secrets import token_hex
@@ -12,6 +13,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy.engine import make_url
+from uvicorn import Config as ServerConfig
 
 from mantle.core.roles import SCHEMA_HEAD
 from mantle.core.tenancy import GLOBAL_OWNER_ID
@@ -54,6 +56,22 @@ class DatabaseUrls:
 
 def psycopg_url(dsn: str) -> str:
     return make_url(dsn).set(drivername="postgresql").render_as_string(hide_password=False)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_asyncio_loop_factories(
+    item: pytest.Item,
+) -> dict[str, Callable[[], asyncio.AbstractEventLoop]]:
+    if item.path.name != "event_delivery_load.py":
+        return {"asyncio": asyncio.new_event_loop}
+    mode = os.environ.get("MANTLE_TEST_WORKSPACE_EVENT_LOOP", "auto")
+    if mode == "asyncio":
+        return {"control": asyncio.new_event_loop}
+    if mode != "auto":
+        raise pytest.UsageError("MANTLE_TEST_WORKSPACE_EVENT_LOOP must be auto or asyncio")
+    factory = ServerConfig("mantle.gateway.app:create_app", log_config=None).get_loop_factory()
+    assert factory is not None
+    return {"gateway": factory}
 
 
 @pytest.fixture(scope="session")

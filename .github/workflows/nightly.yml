@@ -91,3 +91,48 @@ jobs:
           name: mantle-cjk-evidence
           path: bench-cjk-results.json
           if-no-files-found: error
+
+  workspace-loop-comparison:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      MANTLE_REQUIRE_DATABASE_TESTS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.10.9"
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Compare loops on the same runner
+        run: |
+          mkdir workspace-comparison
+          lscpu >workspace-comparison/cpu.txt
+          index=0
+          failed=0
+          for mode in asyncio auto auto asyncio asyncio auto; do
+            index=$((index + 1))
+            report="workspace-comparison/$index-$mode.json"
+            if MANTLE_TEST_WORKSPACE_EVENT_LOOP="$mode" MANTLE_TEST_WORKSPACE_EVENT_REPORT="$report" \
+                uv run --locked pytest tests/integration/event_delivery_load.py -s --tb=short; then
+              result=passed
+            else
+              result=failed
+            fi
+            test -s "$report"
+            echo "$index $mode $result" >>workspace-comparison/results.txt
+            if [ "$mode" = auto ] && [ "$result" = failed ]; then
+              failed=1
+            fi
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mantle-workspace-loop-comparison
+          path: workspace-comparison/
+          if-no-files-found: error

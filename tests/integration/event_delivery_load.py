@@ -5,7 +5,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from time import perf_counter, perf_counter_ns
+from time import perf_counter, perf_counter_ns, thread_time
 from typing import TypedDict
 from uuid import UUID
 
@@ -36,7 +36,7 @@ from mantle.substrate.protocol import Owner
 
 ROOT = Path(__file__).resolve().parents[2]
 WRITERS = 8
-SECONDS = 12
+SECONDS = 30
 MEMORY_ID_START = 70_000
 CLIENT_PROCESSES = 4
 PASSWORD = "synthetic garden breeze and twilight"
@@ -139,6 +139,8 @@ async def _measure(
     events = PostgresEventLog(database, clock)
     event_count = rate * SECONDS
     clients: list[asyncio.subprocess.Process] = []
+    schedule_lag: list[float] = []
+    append_times: list[float] = []
     start = 0.0
     accounts = [
         (index, str(owner), cookie)
@@ -170,12 +172,15 @@ async def _measure(
 
     async def write(offset: int) -> None:
         for index in range(offset, event_count, WRITERS):
-            wait = start + index / rate - perf_counter()
+            scheduled = start + index / rate
+            wait = scheduled - perf_counter()
             if wait > 0:
                 await asyncio.sleep(wait)
             owner = users[index % len(users)]
             ctx = TenantContext(owner)
-            marker = UUID(int=(perf_counter_ns() << 32) | (MEMORY_ID_START + index))
+            emitted = perf_counter_ns()
+            schedule_lag.append(max(0.0, (emitted / 1_000_000_000 - scheduled) * 1000))
+            marker = UUID(int=(emitted << 32) | (MEMORY_ID_START + index))
             draft = EventDraft(
                 Owner.user(owner),
                 EventActor("user", owner),
@@ -183,16 +188,19 @@ async def _measure(
                 {"memory_id": str(marker), "kind": "fact"},
             )
             await events.append(ctx, draft)
+            append_times.append((perf_counter_ns() - emitted) / 1_000_000)
 
     try:
         async with asyncio.timeout(60), asyncio.TaskGroup() as opening:
             shards = [opening.create_task(prepare(index)) for index in range(CLIENT_PROCESSES)]
         async with asyncio.timeout(SECONDS + 45), asyncio.TaskGroup() as activity:
             readers = [activity.create_task(shard.result().read()) for shard in shards]
+            cpu_start = thread_time()
             start = perf_counter()
             writers = [activity.create_task(write(index)) for index in range(WRITERS)]
             await asyncio.gather(*writers)
             elapsed = perf_counter() - start
+            cpu_elapsed = thread_time() - cpu_start
         for process in clients:
             status = await process.wait()
             assert status == 0
@@ -214,8 +222,12 @@ async def _measure(
         "writers": WRITERS,
         "committed_events": event_count,
         "delivered_frames": len(latencies),
+        "offered_events_per_second": rate,
         "seconds": round(elapsed, 2),
+        "gateway_cpu_seconds": round(cpu_elapsed, 2),
         "events_per_second": round(event_count / elapsed, 2),
+        "write_schedule_lag_p95_ms": round(p95(schedule_lag), 2),
+        "append_p95_ms": round(p95(append_times), 2),
         "delivery_p95_ms": round(p95(latencies), 2),
     }
 
@@ -280,7 +292,10 @@ async def test_workspace_event_delivery_load(
     finally:
         await database.close()
 
-    evidence = json.dumps(report, indent=2) + "\n"
+    evidence = (
+        json.dumps({"event_loop": type(asyncio.get_running_loop()).__module__, **report}, indent=2)
+        + "\n"
+    )
     print(evidence, end="")
     report_path = os.environ.get("MANTLE_TEST_WORKSPACE_EVENT_REPORT")
     if report_path:
