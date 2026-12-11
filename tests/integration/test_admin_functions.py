@@ -26,6 +26,8 @@ APP_ADMIN_FUNCTIONS = {
     "supervision_due_runs",
     "supervision_queued_bots",
     "due_conversation_summaries",
+    "due_conversation_episodes",
+    "defer_episode_job",
     "clear_finished_summary_job",
     "complete_job",
     "consume_invite",

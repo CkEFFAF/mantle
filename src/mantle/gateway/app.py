@@ -27,6 +27,7 @@ from mantle.substrate.events import PostgresOutbox
 from .conversation_summaries import run_summaries
 from .device_links import install_challenge, run_device_links
 from .device_work import install as install_device_work
+from .episode_jobs import run_episodes
 from .middleware import RequestContextMiddleware, error_json
 from .protocol import Readiness
 from .readiness import DatabaseProvider, DependencyReadiness
@@ -38,6 +39,7 @@ from .routes import (
     bots,
     conversations,
     devices,
+    episodes,
     experiments,
     groups,
     login,
@@ -146,6 +148,7 @@ def create_app(
                 run_realtime(app, config, outbox, on_event=lambda stream: on_event(app, stream)),
                 run_supervision(app, config),
                 run_summaries(app, config),
+                run_episodes(app, config),
             ):
                 yield
         finally:
@@ -279,6 +282,8 @@ def create_app(
             experiments.install(app, clock=clock, ids=next_id)
             tasks.install(app, clock=clock, ids=next_id)
             conversations.install(app, clock=clock, ids=next_id)
+            if "m3" in config.features:
+                episodes.install(app)
             install_supervision(app, clock=clock, ids=next_id)
             install_realtime(app, config)
         install_web(app, config.web_dir, workspace="m2" in config.features)

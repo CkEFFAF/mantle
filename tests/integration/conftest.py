@@ -193,11 +193,69 @@ def migrated_database(database_urls: DatabaseUrls) -> Iterator[DatabaseUrls]:
                     "'{}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
                     (old_task, ALICE, old_bot, old_conversation),
                 )
+            command.upgrade(config, "0036a")
+            legacy_chat, legacy_first, legacy_second, first_summary, second_summary = (
+                UUID(int=n) for n in (2911, 2912, 2913, 2914, 2915)
+            )
+            with psycopg.connect(psycopg_url(database_urls.admin)) as connection:
+                connection.execute(
+                    "INSERT INTO public.conversations (id, owner_kind, owner_id, kind, scope_id, "
+                    "created_at, updated_at, last_message_at) VALUES "
+                    "(%s, 'user', %s, 'direct', %s, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+                    (legacy_chat, ALICE, ALICE_ROOT),
+                )
+                for message_id, summary_id, content in (
+                    (legacy_first, first_summary, "迁移第一段"),
+                    (legacy_second, second_summary, "字" * 301),
+                ):
+                    connection.execute(
+                        "INSERT INTO public.messages (id, owner_kind, owner_id, conversation_id, author_kind, "
+                        "author_id, role, content, text, status, created_at) VALUES "
+                        "(%s, 'user', %s, %s, 'user', %s, 'user', '[]', %s, 'complete', CURRENT_TIMESTAMP)",
+                        (message_id, ALICE, legacy_chat, ALICE, content),
+                    )
+                    connection.execute(
+                        "INSERT INTO public.summaries (id, owner_kind, owner_id, conversation_id, upto_message_id, "
+                        "content, kind, created_at, trust) VALUES "
+                        "(%s, 'user', %s, %s, %s, %s, 'manual', CURRENT_TIMESTAMP, 'internal')",
+                        (summary_id, ALICE, legacy_chat, message_id, content),
+                    )
             command.upgrade(config, "head")
             with psycopg.connect(psycopg_url(database_urls.admin)) as connection:
                 assert connection.execute(
                     "SELECT version_num FROM public.alembic_version"
                 ).fetchone() == (SCHEMA_HEAD,)
+                assert connection.execute(
+                    "SELECT id, message_ids, summary FROM public.episodes "
+                    "WHERE source_id = %s AND legacy_summary ORDER BY through_message_id",
+                    (legacy_chat,),
+                ).fetchall() == [
+                    (first_summary, [legacy_first], "迁移第一段"),
+                    (second_summary, [legacy_first, legacy_second], "字" * 300),
+                ]
+                assert connection.execute(
+                    "SELECT payload->>'episode_id' FROM admin.jobs WHERE owner_id = %s "
+                    "AND kind = 'memory.embed' AND payload ? 'episode_id' ORDER BY idempotency_key",
+                    (ALICE,),
+                ).fetchall() == [(str(first_summary),), (str(second_summary),)]
+                assert connection.execute(
+                    "SELECT count(*) FROM public.summaries WHERE conversation_id = %s",
+                    (legacy_chat,),
+                ).fetchone() == (2,)
+                connection.execute(
+                    "DELETE FROM admin.jobs WHERE owner_id = %s AND kind = 'memory.embed' AND payload ? 'episode_id'",
+                    (ALICE,),
+                )
+                connection.execute(
+                    "DELETE FROM public.episodes WHERE source_id = %s", (legacy_chat,)
+                )
+                connection.execute(
+                    "DELETE FROM public.summaries WHERE conversation_id = %s", (legacy_chat,)
+                )
+                connection.execute(
+                    "DELETE FROM public.messages WHERE conversation_id = %s", (legacy_chat,)
+                )
+                connection.execute("DELETE FROM public.conversations WHERE id = %s", (legacy_chat,))
                 assert connection.execute(
                     "SELECT conversation_id FROM public.tasks WHERE id = %s", (old_task,)
                 ).fetchone() == (old_conversation,)

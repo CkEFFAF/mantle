@@ -133,6 +133,12 @@ class _MemoryPayload(_UserPayload):
     signal: Literal["useful", "wrong", "stale"] | None = None
 
 
+class _EpisodePayload(_UserPayload):
+    episode_id: UUID
+    source_kind: Literal["conversation", "run", "agent_session", "import"]
+    source_id: UUID
+
+
 class _RefPayload(_UserPayload):
     ref_id: UUID
     kind: Literal["record", "memory", "scope", "url"]
@@ -238,6 +244,7 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "record.linked": _RecordPayload,
         "record.unlinked": _RecordPayload,
         "memory.created": _MemoryPayload,
+        "episode.closed": _EpisodePayload,
         "memory.updated": _MemoryPayload,
         "memory.retracted": _MemoryPayload,
         "memory.feedback": _MemoryPayload,

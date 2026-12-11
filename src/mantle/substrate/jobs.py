@@ -124,6 +124,22 @@ class PostgresJobQueue:
                 )
             )
 
+    async def defer_episode_job(
+        self, ctx: TenantContext, job: Job, now: datetime, run_after: datetime
+    ) -> bool:
+        if job.owner_id != ctx.user_id:
+            raise InvalidUnitOfWork("An episode job must use its owner's transaction")
+        async with self._database.tenant_transaction(ctx) as conn:
+            return bool(
+                await conn.fetchval(
+                    "SELECT admin.defer_episode_job($1, $2, $3, $4)",
+                    job.id,
+                    job.attempts,
+                    now,
+                    run_after,
+                )
+            )
+
     async def health(self, now: datetime) -> JobHealth:
         async with self._database.unscoped_transaction() as connection:
             row = await connection.fetchrow("SELECT * FROM admin.job_health($1)", now)

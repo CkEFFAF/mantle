@@ -43,6 +43,7 @@ from .tasks import TaskService
 
 AGENT_TIMEOUT_S = 3600.0
 _SESSION = "acp_session"
+_PENDING_SESSION = "acp_pending_session"
 _DONE = object()
 
 
@@ -74,12 +75,18 @@ class ExternalRuntime:
         with suppress(RunNotFound, TaskConflict, TaskNotFound):
             await self._service.move(handle.tenant, handle.task.id, change, lease=handle.run)
 
-    async def _save_sources(self, handle: RunHandle, sources: set[RefId]) -> None:
+    async def _save_sources(
+        self, handle: RunHandle, sources: set[RefId], *, continuing_session: str | None = None
+    ) -> None:
         run = handle.run
+        checkpoint = dict(run.checkpoint)
+        checkpoint.pop(_PENDING_SESSION, None)
+        if continuing_session is not None:
+            checkpoint[_PENDING_SESSION] = continuing_session
         await self._tasks.checkpoint(
             handle.tenant,
             run.id,
-            run.checkpoint,
+            checkpoint,
             None,
             fence=(run, self._clock.now()),
             tainted_by=sources,
@@ -212,7 +219,7 @@ class ExternalRuntime:
             sources.update(additional)
         sources.add(device_ref)
         provenance = origin("agent", f"run:{handle.run.id}", bot_id=bot.id)
-        await self._save_sources(handle, sources)
+        await self._save_sources(handle, sources, continuing_session=session)
         updates: asyncio.Queue[Any] = asyncio.Queue()
 
         async def relay(level: str, message: str) -> None:
@@ -265,6 +272,7 @@ class ExternalRuntime:
         session_id = data.get("session_id")
         if isinstance(session_id, str):
             checkpoint: JsonObject = {**handle.run.checkpoint, _SESSION: session_id}
+            checkpoint.pop(_PENDING_SESSION, None)
             with suppress(RunNotFound):
                 await self._tasks.checkpoint(
                     ctx, handle.run.id, checkpoint, None, fence=(handle.run, self._clock.now())

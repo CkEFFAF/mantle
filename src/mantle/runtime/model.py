@@ -53,6 +53,7 @@ class ModelCall:
     max_output_tokens: int | None = None
     conversation_id: UUID | None = None
     background: bool = False
+    response_format: Literal["text", "json_object"] | None = None
 
 
 @dataclass(frozen=True, slots=True)
