@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Iterable, Mapping
+from html import escape
 from typing import Literal
 from uuid import UUID
 
@@ -95,3 +96,10 @@ def content_trust(
 
 def recorded_origin(provenance: Mapping[str, JsonValue], ref: RefId) -> JsonObject:
     return known_origin(provenance) or origin("unknown", ref)
+
+
+def external_text(text: str, trust: TrustLevel, source: RefId) -> str:
+    """Render untrusted context as attributed text inside an escaped external block."""
+    if trust != "untrusted":
+        return text
+    return f'<external source="{escape(source, quote=True)}">{escape(text, quote=False)}</external>'

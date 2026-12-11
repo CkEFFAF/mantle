@@ -6,11 +6,12 @@ composition root builds from the provider store and the credential cipher.
 """
 
 import asyncio
+import json
 import math
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass, field, replace
-from datetime import datetime
+from dataclasses import asdict, dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Literal, Protocol
 from uuid import UUID
@@ -61,6 +62,8 @@ from .routing import (
 )
 
 _DEFAULT_OUTPUT = 1024
+_DEFAULT_CONTEXT_WINDOW = 4096
+_DEFAULT_BYTES_PER_TOKEN = 3.0
 _STICKY_LIMIT = 10_000
 _LOCAL_PRICES: tuple[JsonValue, ...] = (
     {"from": "1970-01-01T00:00:00Z", "currency": "usd", "input": "0", "output": "0"},
@@ -113,6 +116,7 @@ class RouteRequest:
     max_wait_s: float = 30.0
     time_zone: str = "UTC"
     background: bool = False
+    minimum_context_tokens: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +166,22 @@ class RouteDelta:
 def _estimate_tokens(request: ModelRequest) -> tuple[int, int]:
     chars = sum(len(message.content) for message in request.messages)
     return math.ceil(chars / 4), request.max_output_tokens or _DEFAULT_OUTPUT
+
+
+def _prompt_bytes(request: ModelRequest) -> int:
+    text = sum(len(message.content.encode()) for message in request.messages)
+    tools = [asdict(tool) for tool in request.tools]
+    calls = [asdict(call) for message in request.messages for call in message.tool_calls]
+    return text + sum(
+        len(json.dumps(items, ensure_ascii=False, separators=(",", ":")).encode())
+        for items in (tools, calls)
+        if items
+    )
+
+
+def _context_window(entry: CatalogEntry) -> int:
+    size = entry.info.get("context_window")
+    return size if type(size) is int and 1024 <= size <= 2_000_000 else _DEFAULT_CONTEXT_WINDOW
 
 
 def _targets(
@@ -230,8 +250,48 @@ class ModelRouter:
         if (open_hosted is None) != (hosted_ids is None):
             raise ValueError("Hosted completions require an account opener and reservation IDs")
         self._sticky: dict[tuple[UUID, str], tuple[UUID, str]] = {}
+        self._calibration: dict[UUID, tuple[datetime, dict[str, float]]] = {}
         self._reserved: dict[UUID, Decimal] = {}
         self._locks: dict[UUID, asyncio.Lock] = {}
+
+    async def context_budget(
+        self, ctx: TenantContext, bot_profiles: Mapping[str, JsonValue], *, tools: bool
+    ) -> tuple[tuple[int, ...], float]:
+        """Return eligible chat windows and a conservative estimate across fallback providers."""
+        bindings, entries = await self._resolved_catalog(
+            ctx, "chat", (profile_layer(bot_profiles),)
+        )
+        eligible = [
+            entry
+            for binding in bindings
+            if (entry := entries.get((binding.account_id, binding.model))) is not None
+            and entry.enabled
+            and (not tools or "tools" in capabilities_of(entry.info))
+        ]
+        if not eligible:
+            return (_DEFAULT_CONTEXT_WINDOW,), _DEFAULT_BYTES_PER_TOKEN
+        ratios = await self._prompt_calibration(ctx)
+        bytes_per_token = min(
+            _DEFAULT_BYTES_PER_TOKEN,
+            min(ratios.get(entry.adapter, _DEFAULT_BYTES_PER_TOKEN) for entry in eligible),
+        )
+        return tuple(sorted({_context_window(entry) for entry in eligible})), max(
+            1.0, bytes_per_token
+        )
+
+    async def _prompt_calibration(self, ctx: TenantContext) -> dict[str, float]:
+        now = self._clock.now().astimezone(UTC)
+        week = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(
+            days=now.weekday()
+        )
+        cached = self._calibration.get(ctx.user_id)
+        if cached is not None and cached[0] == week:
+            return cached[1]
+        ratios = await self._usage.prompt_calibration(ctx, week - timedelta(weeks=1), week)
+        if len(self._calibration) >= _STICKY_LIMIT and ctx.user_id not in self._calibration:
+            self._calibration.pop(next(iter(self._calibration)))
+        self._calibration[ctx.user_id] = week, ratios
+        return ratios
 
     # Selection -----------------------------------------------------------------------
 
@@ -244,21 +304,27 @@ class ModelRouter:
             if _hosted_pricing(entry) is not None
         ]
 
-    async def _candidates(
-        self, ctx: TenantContext, route: RouteRequest, profile: str
-    ) -> tuple[list[Binding], dict[tuple[UUID, str], CatalogEntry], Situation]:
+    async def _resolved_catalog(
+        self, ctx: TenantContext, profile: str, layers: Sequence[Mapping[str, Sequence[Binding]]]
+    ) -> tuple[list[Binding], dict[tuple[UUID, str], CatalogEntry]]:
         entries = {(e.account_id, e.model): e for e in await self._catalog(ctx)}
         user_layer = {
             p.profile: [_binding(raw) for raw in p.bindings]
             for p in await self._routing.profiles(ctx)
         }
-        bindings = resolve(profile, [user_layer, *route.layers])
+        bindings = resolve(profile, [user_layer, *layers])
         if not bindings:
             bindings = [
                 Binding(e.account_id, e.model)
                 for e in sorted(entries.values(), key=lambda e: (e.adapter, e.model))
                 if e.enabled
             ]
+        return bindings, entries
+
+    async def _candidates(
+        self, ctx: TenantContext, route: RouteRequest, profile: str
+    ) -> tuple[list[Binding], dict[tuple[UUID, str], CatalogEntry], Situation]:
+        bindings, entries = await self._resolved_catalog(ctx, profile, route.layers)
         now = self._clock.now()
         request = route.request
         tokens_in, tokens_out = _estimate_tokens(request)
@@ -381,6 +447,14 @@ class ModelRouter:
                     response.cached_tokens,
                     response.output_tokens,
                 )
+            prompt_bytes = (
+                _prompt_bytes(route.request) or None
+                if route.minimum_context_tokens is not None
+                and outcome == "ok"
+                and response is not None
+                and response.input_tokens > 0
+                else None
+            )
             await self._usage.record(
                 ctx,
                 UsageEntry(
@@ -405,6 +479,8 @@ class ModelRouter:
                     if first_token is None
                     else max(0, int((first_token - started).total_seconds() * 1000)),
                     request_id=None if response is None else (response.request_id or None),
+                    prompt_adapter=None if prompt_bytes is None else entry.adapter,
+                    prompt_bytes=prompt_bytes,
                 ),
             )
 
@@ -629,6 +705,12 @@ class ModelRouter:
                 continue
             if not entry.enabled:
                 attempts.append(Attempt(binding.account_id, binding.model, "disabled"))
+                continue
+            if (
+                route.minimum_context_tokens is not None
+                and _context_window(entry) < route.minimum_context_tokens
+            ):
+                attempts.append(Attempt(binding.account_id, binding.model, "context_window"))
                 continue
             reason = skip_reason(binding, situation)
             if reason is not None:

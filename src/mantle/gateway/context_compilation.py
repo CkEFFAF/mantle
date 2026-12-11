@@ -1,0 +1,251 @@
+"""Assemble a context request using only the selected bot's tenant-visible data."""
+
+import json
+from dataclasses import asdict
+from datetime import datetime
+from urllib.parse import urlsplit
+from uuid import UUID
+
+from mantle.context.protocol import CompileRequest, KnowledgeBoundary
+from mantle.context.service import TokenEstimator
+from mantle.core.protocol import Clock
+from mantle.core.tenancy import TenantContext
+from mantle.core.trust import RefId, TrustLevel, content_trust
+from mantle.runtime.model import ToolDef
+from mantle.substrate.bots_protocol import Bot
+from mantle.substrate.context_protocol import ContextPiece, ContextSearch, ContextSource, Tier
+from mantle.substrate.conversations_protocol import Conversation, ConversationStore
+from mantle.substrate.memory_protocol import Embedding, MemoryItem, MemoryNotFound, MemoryStore
+from mantle.substrate.records_protocol import RecordStore
+from mantle.substrate.refs_protocol import Ref, RefNotFound, RefStore
+from mantle.substrate.scopes_protocol import ScopeStore
+
+_RECENT_MESSAGES = 32
+CONTEXT_OUTPUT_TOKENS = 1024
+_TIERS: dict[TrustLevel, Tier] = {
+    "trusted": "confirmed",
+    "internal": "observed",
+    "untrusted": "tentative",
+}
+
+
+def bot_instructions(bot: Bot, role_instructions: str) -> str:
+    rules = (
+        "Use tools to read and write the user's records and memory. Ask the user with "
+        "ask_user when you need a decision."
+    )
+    return "\n\n".join(
+        part
+        for part in (
+            f"You are {bot.name}, a bot in Mantle.",
+            role_instructions,
+            bot.instructions,
+            rules,
+        )
+        if part
+    )
+
+
+def tool_token_cost(estimator: TokenEstimator, tools: tuple[ToolDef, ...]) -> int:
+    if not tools:
+        return 0
+    return estimator.count(json.dumps([asdict(tool) for tool in tools], ensure_ascii=False))
+
+
+def _memory_piece(item: MemoryItem, ctx: TenantContext) -> ContextPiece:
+    trust = content_trust(item.trust, item.provenance, reader=ctx.user_id)
+    return ContextPiece(
+        item.id,
+        item.scope_id,
+        item.kind,
+        item.content,
+        f"memory:{item.id}",
+        trust,
+        item.updated_at,
+        tier=_TIERS[trust],
+        valid_until=item.valid_until,
+    )
+
+
+class ContextCompilation:
+    def __init__(
+        self,
+        *,
+        source: ContextSource,
+        conversations: ConversationStore,
+        memory: MemoryStore,
+        refs: RefStore,
+        records: RecordStore,
+        scopes: ScopeStore,
+        clock: Clock,
+    ) -> None:
+        self._source = source
+        self._conversations = conversations
+        self._memory = memory
+        self._refs = refs
+        self._records = records
+        self._scopes = scopes
+        self._clock = clock
+
+    async def prepare(
+        self,
+        ctx: TenantContext,
+        bot: Bot,
+        *,
+        query: str,
+        instructions: str,
+        window_tokens: int,
+        output_tokens: int,
+        tool_tokens: int = 0,
+        conversation: Conversation | None = None,
+        scope_id: str | None = None,
+        task_scope: str | None = None,
+        task_id: UUID | None = None,
+        before_message: UUID | None = None,
+        before_at: datetime | None = None,
+        query_trust: TrustLevel = "trusted",
+        query_source: RefId = "message:current",
+        embedding: Embedding | None = None,
+    ) -> CompileRequest:
+        now = self._clock.now()
+        personal = f"user:{ctx.user_id}"
+        boundary = KnowledgeBoundary(ctx.user_id, bot.scope_id, tuple(bot.projects), task_scope)
+        scope = (scope_id or bot.scope_id) if conversation is None else conversation.scope_id
+        profiles: tuple[ContextPiece, ...] = ()
+        try:
+            profile_items = await self._memory.list_items(
+                ctx, personal, kinds=("profile", "preference"), limit=30
+            )
+            profiles = tuple(_memory_piece(item, ctx) for item in profile_items)
+        except MemoryNotFound:
+            pass
+        pinned_scopes = dict.fromkeys((bot.scope_id, scope, personal))
+        if task_scope is not None:
+            pinned_scopes[task_scope] = None
+        pins = await self._pins(ctx, boundary, tuple(pinned_scopes))
+        earlier: tuple[ContextPiece, ...] = ()
+        recent: tuple[ContextPiece, ...] = ()
+        if conversation is not None and boundary.proximity(conversation.scope_id):
+            earlier, recent = await self._history(
+                ctx, conversation, before_at or now, task_id, before_message
+            )
+        candidates = await self._source.candidates(
+            ctx, ContextSearch(boundary.roots(), query[:2000], now, embedding)
+        )
+        return CompileRequest(
+            boundary=boundary,
+            now=now,
+            instructions=instructions,
+            query=query,
+            window_tokens=window_tokens,
+            output_tokens=output_tokens,
+            tool_tokens=tool_tokens,
+            query_trust=query_trust,
+            query_source=query_source,
+            profile=profiles,
+            pins=pins,
+            candidates=candidates,
+            earlier=earlier,
+            recent=recent,
+        )
+
+    async def _pins(
+        self, ctx: TenantContext, boundary: KnowledgeBoundary, scopes: tuple[str, ...]
+    ) -> tuple[ContextPiece, ...]:
+        pins = []
+        for scope in scopes:
+            if not boundary.proximity(scope):
+                continue
+            try:
+                entries = await self._refs.pins(ctx, scope)
+            except RefNotFound:
+                continue
+            for pin in entries:
+                ref = pin.ref
+                if not boundary.proximity(ref.scope_id):
+                    continue
+                piece = await self._pin_target(ctx, ref)
+                if piece is not None and boundary.proximity(piece.scope_id):
+                    pins.append(piece)
+        return tuple(pins)
+
+    async def _pin_target(self, ctx: TenantContext, ref: Ref) -> ContextPiece | None:
+        source = f"ref:{ref.id}"
+        if ref.kind == "scope":
+            scope = await self._scopes.get(ctx, ref.target_id)
+            if scope is None or scope.status != "active":
+                return None
+            return ContextPiece(
+                ref.id,
+                scope.id,
+                "pin",
+                scope.title or scope.id,
+                source,
+                "untrusted",
+                scope.updated_at,
+            )
+        if ref.kind == "url":
+            try:
+                parsed = urlsplit(ref.target_id)
+            except ValueError:
+                return None
+            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                return None
+            return ContextPiece(
+                ref.id, ref.scope_id, "pin", ref.target_id, source, "untrusted", ref.created_at
+            )
+        try:
+            target_id = UUID(ref.target_id)
+        except ValueError:
+            return None
+        if ref.kind == "memory":
+            item = await self._memory.get(ctx, target_id)
+            if item is None or item.status != "active":
+                return None
+            scope = await self._scopes.get(ctx, item.scope_id)
+            return None if scope is None or scope.status != "active" else _memory_piece(item, ctx)
+        record = await self._records.get(ctx, target_id)
+        if record is None:
+            return None
+        scope = await self._scopes.get(ctx, record.scope_id)
+        if scope is None or scope.status != "active":
+            return None
+        body = json.dumps(record.body, ensure_ascii=False, sort_keys=True)
+        trust = content_trust(record.trust, record.provenance, reader=ctx.user_id)
+        return ContextPiece(
+            record.id,
+            record.scope_id,
+            "pin",
+            f"{record.title}\n{body}",
+            f"record:{record.id}",
+            trust,
+            record.updated_at,
+        )
+
+    async def _history(
+        self,
+        ctx: TenantContext,
+        conversation: Conversation,
+        cutoff: datetime,
+        task_id: UUID | None,
+        before_message: UUID | None,
+    ) -> tuple[tuple[ContextPiece, ...], tuple[ContextPiece, ...]]:
+        messages = await self._conversations.messages(
+            ctx, conversation.id, limit=_RECENT_MESSAGES, task_id=task_id, before=before_message
+        )
+        recent = tuple(
+            ContextPiece(
+                msg.id,
+                conversation.scope_id,
+                "message",
+                msg.text,
+                f"message:{msg.id}",
+                msg.trust_for(ctx.user_id),
+                msg.created_at,
+                role="user" if msg.author_kind == "user" else "assistant",
+            )
+            for msg in messages
+            if msg.status == "complete" and msg.text and msg.author_kind != "system"
+        )
+        earlier = await self._source.earlier(ctx, conversation.id, cutoff, task_id=task_id)
+        return earlier, recent

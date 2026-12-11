@@ -25,6 +25,8 @@ from mantle.core.clock import SystemClock
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.auth import PostgresTokenStore
 from mantle.substrate.bots import PostgresBotStore
+from mantle.substrate.context_source import PostgresContextSource
+from mantle.substrate.context_traces import PostgresContextTraceStore
 from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.database import Database, WrongDatabaseRole, check_database
 from mantle.substrate.device_access import PostgresDeviceAccessStore
@@ -148,6 +150,14 @@ TENANT_EPISODE_QUERIES = {
     f"PostgresEpisodeStore.{name}"
     for name in ("batch", "save_batch", "get", "page", "evidence", "store_embedding")
 }
+TENANT_CONTEXT_QUERIES = {
+    "PostgresContextSource.candidates",
+    "PostgresContextSource.earlier",
+    "PostgresContextSource.visible_pieces",
+    "PostgresContextTraceStore.get",
+    "PostgresContextTraceStore.save",
+    "PostgresContextTraceStore.mark_used",
+}
 # The fake/PostgreSQL cases for these methods live in test_ref_store.py.
 TENANT_REF_QUERIES = {
     f"PostgresRefStore.{name}"
@@ -240,6 +250,7 @@ TENANT_USAGE_QUERIES = {
     f"PostgresUsageStore.{name}"
     for name in (
         "record",
+        "prompt_calibration",
         "totals",
         "spent",
         "windows",
@@ -316,6 +327,8 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresRecordStore,
             PostgresMemoryStore,
             PostgresEpisodeStore,
+            PostgresContextSource,
+            PostgresContextTraceStore,
             PostgresRefStore,
             PostgresProviderStore,
             PostgresUsageStore,
@@ -365,6 +378,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_RECORD_QUERIES
         | TENANT_MEMORY_QUERIES
         | TENANT_EPISODE_QUERIES
+        | TENANT_CONTEXT_QUERIES
         | TENANT_REF_QUERIES
         | TENANT_PROVIDER_QUERIES
         | TENANT_USAGE_QUERIES

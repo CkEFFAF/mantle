@@ -37,6 +37,7 @@ from .routes import (
     account,
     admin,
     bots,
+    context,
     conversations,
     devices,
     episodes,
@@ -284,6 +285,7 @@ def create_app(
             conversations.install(app, clock=clock, ids=next_id)
             if "m3" in config.features:
                 episodes.install(app)
+                context.install(app)
             install_supervision(app, clock=clock, ids=next_id)
             install_realtime(app, config)
         install_web(app, config.web_dir, workspace="m2" in config.features)

@@ -11,6 +11,7 @@ from pydantic import JsonValue
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId, TrustLevel
 from mantle.substrate.bots_protocol import Bot
+from mantle.substrate.context_protocol import RecallSelection
 from mantle.substrate.tasks_protocol import Run, Task
 
 from .model import ToolDef
@@ -80,6 +81,7 @@ class ToolResult:
     wait_on: Literal["user", "approval"] = "user"
     approval_id: UUID | None = None
     references: tuple[RefId, ...] = ()
+    recall: RecallSelection | None = None
 
 
 @dataclass(frozen=True, slots=True)

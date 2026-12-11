@@ -887,6 +887,19 @@
       "CatalogCapabilities": {
         "additionalProperties": false,
         "properties": {
+          "context_window": {
+            "anyOf": [
+              {
+                "maximum": 2000000.0,
+                "minimum": 1024.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Window"
+          },
           "hosted_fallback": {
             "anyOf": [
               {
@@ -1005,6 +1018,65 @@
         "title": "ChooseMessage",
         "type": "object"
       },
+      "CompiledContext": {
+        "properties": {
+          "included": {
+            "items": {
+              "$ref": "#/components/schemas/ContextTraceItem"
+            },
+            "title": "Included",
+            "type": "array"
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/CompiledMessage"
+            },
+            "title": "Messages",
+            "type": "array"
+          },
+          "prefix_hash": {
+            "title": "Prefix Hash",
+            "type": "string"
+          },
+          "tainted_by": {
+            "items": {
+              "$ref": "#/components/schemas/RefId"
+            },
+            "title": "Tainted By",
+            "type": "array"
+          },
+          "tokens": {
+            "title": "Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "messages",
+          "included",
+          "prefix_hash",
+          "tokens",
+          "tainted_by"
+        ],
+        "title": "CompiledContext",
+        "type": "object"
+      },
+      "CompiledMessage": {
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "text"
+        ],
+        "title": "CompiledMessage",
+        "type": "object"
+      },
       "ConfirmReset": {
         "additionalProperties": false,
         "properties": {
@@ -1067,6 +1139,106 @@
           "approve"
         ],
         "title": "Confirmation",
+        "type": "object"
+      },
+      "ContextBlock": {
+        "enum": [
+          "stable",
+          "recalled",
+          "conversation"
+        ],
+        "type": "string"
+      },
+      "ContextKind": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/MemoryKind"
+          },
+          {
+            "enum": [
+              "episode",
+              "pin",
+              "plugin",
+              "message"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "ContextTrace": {
+        "properties": {
+          "blocks": {
+            "items": {
+              "$ref": "#/components/schemas/ContextTraceItem"
+            },
+            "title": "Blocks",
+            "type": "array"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "prefix_hash": {
+            "title": "Prefix Hash",
+            "type": "string"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "tokens": {
+            "title": "Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id",
+          "blocks",
+          "prefix_hash",
+          "tokens",
+          "created_at"
+        ],
+        "title": "ContextTrace",
+        "type": "object"
+      },
+      "ContextTraceItem": {
+        "properties": {
+          "block": {
+            "$ref": "#/components/schemas/ContextBlock"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ContextKind"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "tokens": {
+            "title": "Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "block",
+          "tokens"
+        ],
+        "title": "ContextTraceItem",
         "type": "object"
       },
       "ConversationKind": {
@@ -5629,6 +5801,40 @@
         ],
         "type": "string"
       },
+      "PreviewContext": {
+        "additionalProperties": false,
+        "properties": {
+          "bot_id": {
+            "format": "uuid",
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "conversation_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Id"
+          },
+          "query": {
+            "maxLength": 100000,
+            "minLength": 1,
+            "title": "Query",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bot_id",
+          "query"
+        ],
+        "title": "PreviewContext",
+        "type": "object"
+      },
       "ProfileBody": {
         "additionalProperties": false,
         "properties": {
@@ -6028,6 +6234,9 @@
         ],
         "title": "RedeemInvitation",
         "type": "object"
+      },
+      "RefId": {
+        "type": "string"
       },
       "RefKind": {
         "enum": [
@@ -6432,6 +6641,14 @@
         },
         "title": "Restrictions",
         "type": "object"
+      },
+      "Role": {
+        "enum": [
+          "system",
+          "user",
+          "assistant"
+        ],
+        "type": "string"
       },
       "RunReply": {
         "properties": {
@@ -12552,6 +12769,88 @@
         "summary": "Resume Bot",
         "tags": [
           "bots"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/context/preview": {
+      "post": {
+        "operationId": "preview_context_v1_context_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewContext"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompiledContext"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A browser session is required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Session or CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bot or conversation unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid context or budget exceeded"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Context storage unavailable"
+          }
+        },
+        "summary": "Preview Context",
+        "tags": [
+          "context"
         ],
         "x-mantle-idempotent": false
       }
@@ -22150,6 +22449,90 @@
         "summary": "Get Run",
         "tags": [
           "tasks"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/runs/{run_id}/context": {
+      "get": {
+        "operationId": "run_context_v1_runs__run_id__context_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContextTrace"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "A browser session is required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Session or CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bot or conversation unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid context or budget exceeded"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Context storage unavailable"
+          }
+        },
+        "summary": "Run Context",
+        "tags": [
+          "context"
         ],
         "x-mantle-idempotent": false
       }

@@ -1,5 +1,85 @@
-from typing import Protocol
+"""Inputs and outputs of Mantle's three-block context compiler."""
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Literal, Protocol
+from uuid import UUID
+
+from mantle.core.trust import RefId, TrustLevel
+from mantle.substrate.context_protocol import ContextBlock as ContextBlock
+from mantle.substrate.context_protocol import ContextKind as ContextKind
+from mantle.substrate.context_protocol import ContextPiece as ContextPiece
+from mantle.substrate.context_protocol import ContextTraceItem
+from mantle.substrate.context_protocol import Tier as Tier
+
+type Role = Literal["system", "user", "assistant"]
+IncludedItem = ContextTraceItem
+
+
+class ContextBudgetExceeded(ValueError):
+    """The stable instructions and final user message exceed the model budget."""
+
+
+@dataclass(frozen=True, slots=True)
+class KnowledgeBoundary:
+    user_id: UUID
+    bot_scope: str
+    projects: tuple[str, ...]
+    task_scope: str | None = None
+
+    def proximity(self, scope: str) -> float:
+        if scope == f"user:{self.user_id}":
+            return 0.7
+        if scope == self.bot_scope or scope.startswith(self.bot_scope + "/"):
+            proximity = 0.8
+        elif any(scope == project or scope.startswith(project + "/") for project in self.projects):
+            proximity = 0.9
+        else:
+            return 0.0
+        if self.task_scope is not None and (
+            scope == self.task_scope or scope.startswith(self.task_scope + "/")
+        ):
+            return 1.0
+        return proximity
+
+    def roots(self) -> tuple[str, ...]:
+        return (self.bot_scope, *self.projects)
+
+
+@dataclass(frozen=True, slots=True)
+class CompileRequest:
+    boundary: KnowledgeBoundary
+    now: datetime
+    instructions: str
+    query: str
+    window_tokens: int
+    output_tokens: int
+    query_trust: TrustLevel = "trusted"
+    query_source: RefId = "message:current"
+    tool_tokens: int = 0
+    blocks: frozenset[ContextBlock] = frozenset(("stable", "recalled", "conversation"))
+    exclude_ids: frozenset[UUID] = frozenset()
+    profile: tuple[ContextPiece, ...] = ()
+    pins: tuple[ContextPiece, ...] = ()
+    candidates: tuple[ContextPiece, ...] = ()
+    earlier: tuple[ContextPiece, ...] = ()
+    recent: tuple[ContextPiece, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class CompiledMessage:
+    role: Role
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class CompiledContext:
+    messages: tuple[CompiledMessage, ...]
+    included: tuple[IncludedItem, ...]
+    prefix_hash: str
+    tokens: int
+    tainted_by: tuple[RefId, ...]
 
 
 class ContextPort(Protocol):
-    """Boundary for the context package."""
+    def compile(self, request: CompileRequest) -> CompiledContext: ...

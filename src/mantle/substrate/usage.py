@@ -38,9 +38,20 @@ _RECORD = """
     INSERT INTO public.usage_records (
       ts, owner_kind, owner_id, account_id, account_kind, model, bot_id, scope_id, task_id,
       run_id, input_tokens, cached_tokens, output_tokens, reasoning_tokens, cost_estimate,
-      currency, rate_period, latency_ms, first_token_ms, outcome, request_id
+      currency, rate_period, latency_ms, first_token_ms, outcome, request_id,
+      prompt_adapter, prompt_bytes
     ) VALUES ($1, 'user', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-      $17, $18, $19, $20)
+      $17, $18, $19, $20, $21, $22)
+"""
+_PROMPT_CALIBRATION = """
+    SELECT prompt_adapter, pg_catalog.percentile_disc(0.2) WITHIN GROUP (
+      ORDER BY prompt_bytes::double precision / input_tokens
+    ) AS ratio
+    FROM public.usage_records
+    WHERE owner_kind = 'user' AND owner_id = $1 AND ts >= $2 AND ts < $3
+      AND prompt_adapter IS NOT NULL AND prompt_bytes IS NOT NULL
+      AND outcome = 'ok' AND input_tokens > 0
+    GROUP BY prompt_adapter HAVING pg_catalog.count(*) >= 12
 """
 _BUCKET = """
     INSERT INTO public.usage_hourly AS h (
@@ -303,6 +314,8 @@ class PostgresUsageStore:
                 entry.first_token_ms,
                 entry.outcome,
                 entry.request_id,
+                entry.prompt_adapter,
+                entry.prompt_bytes,
             )
             await conn.execute(
                 _BUCKET,
@@ -320,6 +333,14 @@ class PostgresUsageStore:
                 entry.cost,
                 0 if entry.outcome == "ok" else 1,
             )
+
+    @tenant_query
+    async def prompt_calibration(
+        self, ctx: TenantContext, start: datetime, end: datetime
+    ) -> dict[str, float]:
+        async with self._database.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(_PROMPT_CALIBRATION, ctx.user_id, start, end)
+        return {row["prompt_adapter"]: row["ratio"] for row in rows}
 
     @tenant_query
     async def totals(

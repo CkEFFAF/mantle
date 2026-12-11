@@ -166,8 +166,8 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0036 | 事件、记录版本与会话摘要的来源和信任字段 | M3-01 |
 | 0036a | `hosted_model_preferences`、`hosted_model_reservations` | M3-02 |
 | 0037 | `episodes`、`episode_embeddings` | M3-03 |
-| 0038 | `memory_items.tier`、`expired` 状态、`episode_id`；`memory_lineage`、`memory_questions` | M3-05 |
-| 0039 | `context_traces` | M3-04 |
+| 0038 | `context_traces`、`memory_search_terms`、记忆 HNSW 索引、`usage_records` 提示采样列 | M3-04 |
+| 0039 | `memory_items.tier`、`expired` 状态、`episode_id`；`memory_lineage`、`memory_questions` | M3-05 |
 | 0040 | `eval_cases`、`eval_runs` | M3-10 |
 | 0041 | `import_jobs`；`conversations.provenance`；会话、消息、情节、记录、记忆上 `provenance->>'import_job_id'` 的部分索引 | M3-08 |
 | 待分配 | `documents`、`document_updates` | M4-06 |
@@ -246,10 +246,12 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | --- | --- |
 | `episodes` | `id`、`scope_id`、`source_kind` ∈ `conversation|run|agent_session|import`、`source_id`、`started_at`、`ended_at`、`title`、`summary`、`message_ids uuid[]`、`trust`、`provenance`、`status` ∈ `active|archived`、`last_used_at`、全文列、时间戳 |
 | `episode_embeddings` | 结构同 `memory_embeddings`：`episode_id`（复合外键）、`model`、`dim`、`embedding` |
-| `memory_items`（0038 增列） | `tier` ∈ `confirmed|observed|tentative`、`status` 增加 `expired`、`episode_id` |
+| `memory_items`（0039 增列） | `tier` ∈ `confirmed|observed|tentative`、`status` 增加 `expired`、`episode_id` |
+| `memory_search_terms` | `memory_id`（复合外键）、`term`；主键 `(owner_id, owner_kind, term, memory_id)`。由记忆更新事务同步，用于缩小全文检索的候选范围 |
 | `memory_lineage` | `id`、`memory_id`、`op` ∈ `add|reinforce|update|supersede|expire|promote|demote|archive|edit|forget|undo`、`before jsonb`、`after jsonb`、`actor jsonb`、`episode_id`、`evidence jsonb`、`undone_by`、`created_at` |
 | `memory_questions` | `id`、`new_memory_id`、`existing_memory_id`、`reason`、`status` ∈ `open|answered|expired`、`answer` ∈ `use_new|keep_old|keep_both`、`message_id`、`created_at`、`answered_at` |
-| `context_traces` | `run_id`、`blocks jsonb`、`prefix_hash`、`created_at`（30 天后清除） |
+| `context_traces` | `run_id`、`blocks jsonb`、`prefix_hash`、`tokens`、`created_at`（30 天后清除） |
+| `usage_records`（0038 增列） | `prompt_adapter`、`prompt_bytes`。按租户与供应商校准每周 token 估算 |
 | `eval_cases` | `id`、`suite`、`input jsonb`、`expected jsonb`、`created_from` ∈ `user|feedback|repeat|fixture` |
 | `eval_runs` | `id`、`suite`、`config jsonb`、`metrics jsonb`、`started_at`、`ended_at`（属主为用户；全局基准结果属主为全局） |
 | `import_jobs` | `id`、`recipe` ∈ `chatgpt|claude|octopus|mantle`、`status` ∈ `uploaded|parsing|preview|sampling|importing|summarizing|writing|done|failed|cancelled|undoing|undone`、`source_path`、`source_sha256`、`options jsonb`、`stats jsonb`、`progress jsonb`、`error_code`、`version`、时间戳 |

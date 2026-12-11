@@ -14,9 +14,10 @@ from mantle.core.protocol import Clock
 from mantle.core.settings import Settings
 from mantle.models.embedding import EmbeddingGateway, EmbeddingUnavailable, LocalEmbedder
 from mantle.ops.jobs import JobRescheduled, Worker
-from mantle.ops.timers import MAINTAIN_EVENTS, PURGE_AUTH, Timers
+from mantle.ops.timers import MAINTAIN_EVENTS, PURGE_AUTH, PURGE_CONTEXT, Timers
 from mantle.ops.worker import run_worker, wait_for_work
 from mantle.substrate.auth import PostgresAuthStore
+from mantle.substrate.context_traces import PostgresContextRetention
 from mantle.substrate.database import CONNECTION_ERRORS, Database
 from mantle.substrate.episodes import PostgresEpisodeStore
 from mantle.substrate.events import PostgresEventLog
@@ -103,12 +104,13 @@ async def _run(config: Settings) -> None:
             delay = min(30, delay * 2)
             continue
         try:
-            kinds = (
-                (PURGE_AUTH, MAINTAIN_EVENTS)
-                if encoder is None
-                else (PURGE_AUTH, MAINTAIN_EVENTS, EMBED_MEMORY)
-            )
-            queue = PostgresJobQueue(database, kinds=kinds)
+            context_enabled = "m3" in config.features
+            kinds = [PURGE_AUTH, MAINTAIN_EVENTS]
+            if encoder is not None:
+                kinds.append(EMBED_MEMORY)
+            if context_enabled:
+                kinds.append(PURGE_CONTEXT)
+            queue = PostgresJobQueue(database, kinds=tuple(kinds))
             auth = PostgresAuthStore(database)
             worker = Worker(queue, clock)
             if encoder is not None:
@@ -127,8 +129,17 @@ async def _run(config: Settings) -> None:
                 await queue.maintain_event_partitions(now)
                 await queue.purge_completed(now)
 
+            if context_enabled:
+                retention = PostgresContextRetention(database)
+
+                @worker.job_handler(PURGE_CONTEXT)
+                async def purge_context(_job: Job) -> None:
+                    await retention.purge(clock.now())
+
             try:
-                await run_worker(worker, Timers(queue, clock), stop)
+                await run_worker(
+                    worker, Timers(queue, clock, context_enabled=context_enabled), stop
+                )
             except* CONNECTION_ERRORS:
                 _LOGGER.warning("Job worker lost the PostgreSQL connection")
         finally:

@@ -128,6 +128,26 @@ class InMemoryUsageStore:
     async def record(self, ctx: TenantContext, entry: UsageEntry) -> None:
         self._entries.append((ctx.user_id, entry))
 
+    async def prompt_calibration(
+        self, ctx: TenantContext, start: datetime, end: datetime
+    ) -> dict[str, float]:
+        ratios: dict[str, list[float]] = {}
+        for owner, entry in self._entries:
+            if (
+                owner == ctx.user_id
+                and start <= entry.ts < end
+                and entry.prompt_adapter is not None
+                and entry.prompt_bytes is not None
+            ):
+                ratios.setdefault(entry.prompt_adapter, []).append(
+                    entry.prompt_bytes / entry.input_tokens
+                )
+        return {
+            adapter: sorted(samples)[(len(samples) - 1) // 5]
+            for adapter, samples in ratios.items()
+            if len(samples) >= 12
+        }
+
     async def totals(
         self,
         ctx: TenantContext,

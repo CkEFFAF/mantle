@@ -156,6 +156,7 @@ class CatalogCapabilities(BaseModel):
     json_output: bool = Field(default=False, alias="json")
     vision: bool = False
     reasoning: bool = False
+    context_window: int | None = Field(default=None, ge=1024, le=2_000_000, strict=True)
     hosted_fallback: HostedPricing | None = None
 
 
@@ -428,7 +429,7 @@ async def save_catalog_model(
         ),
         None,
     )
-    exclude = set() if "hosted_fallback" in body.model_fields_set else {"hosted_fallback"}
+    exclude = {"hosted_fallback", "context_window"} - body.model_fields_set
     changes = body.model_dump(mode="json", by_alias=True, exclude=exclude)
     info: JsonObject = {**(existing.info if existing else {}), **changes}
     await catalog.upsert_model(
