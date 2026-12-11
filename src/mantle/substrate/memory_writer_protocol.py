@@ -124,8 +124,8 @@ def memory_write_job(episode: Episode, now: datetime) -> JobDraft:
 class MemoryWriterStore(Protocol):
     async def finish(self, ctx: TenantContext, batch: WriterCommit, now: datetime) -> bool:
         """Complete the job and commit eligible effects in the same transaction."""
-        ...
 
     async def postpone(
         self, ctx: TenantContext, job: Job, episode_id: UUID, now: datetime, run_after: datetime
-    ) -> bool: ...
+    ) -> bool:
+        """Replace the held lease with an equivalent job scheduled for later."""

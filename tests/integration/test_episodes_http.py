@@ -289,15 +289,14 @@ async def test_episode_api_from_idle_queue_with_session_and_pat(
                 await owner.post(question_path, json={"answer": "invalid"}, headers=headers)
             ).status_code == 422
             message_path = f"/v1/messages/{message_id}"
-            assert (await owner.delete(message_path, headers=headers)).status_code == 204
-            assert (
-                await owner.post(
-                    f"{message_path}/choose", json={"option_id": "use_new"}, headers=headers
-                )
-            ).status_code == 409
-            assert (
-                await owner.post(question_path, json=decision, headers=headers)
-            ).status_code == 204
+            redacted = await owner.delete(message_path, headers=headers)
+            assert redacted.status_code == 204
+            withdrawn = await owner.post(
+                f"{message_path}/choose", json={"option_id": "use_new"}, headers=headers
+            )
+            assert withdrawn.status_code == 409
+            accepted = await owner.post(question_path, json=decision, headers=headers)
+            assert accepted.status_code == 204
             assert (await owner.get(memory_path)).json()["status"] == "superseded"
 
             forgotten = await owner.delete(memory_path, headers=headers)

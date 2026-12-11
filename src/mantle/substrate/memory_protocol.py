@@ -296,7 +296,8 @@ class MemoryStore(Protocol):
 
     async def get(
         self, ctx: TenantContext, memory_id: UUID, *, include_deleted: bool = False
-    ) -> MemoryItem | None: ...
+    ) -> MemoryItem | None:
+        """Read a visible memory, with optional access to its tombstone."""
 
     async def list_items(
         self,
