@@ -501,7 +501,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `models.refresh_catalog` | background | 每日、手动 | M2 |
 | `conversation.summarize` | background | 空闲 30 分钟、手动 | M2 |
 | `notification.deliver` | interactive | 通知（渠道投递，M5） | M2/M5 |
-| `episode.close` | background | 会话空闲 30 分钟、运行结束、本地代理会话结束 | M3 |
+| `episode.close` | background | 会话空闲 30 分钟、原生运行结束、ACP 会话结束或空闲 30 分钟、导入批次完成 | M3 |
 | `memory.write` | background | 情节关闭（每情节一次） | M3 |
 | `memory.nightly` | background | 每用户每晚（用户时区 03:00） | M3 |
 | `memory.expire_questions` / `context.purge_traces` | background | 每日 | M3 |

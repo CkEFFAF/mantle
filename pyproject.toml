@@ -102,7 +102,7 @@ source_modules = ["mantle.core", "mantle.substrate"]
 forbidden_modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
     "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention",
-    "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.gateway", "mantle.bench",
+    "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.gateway", "mantle.bench",
 ]
 
 [[tool.importlinter.contracts]]
@@ -117,7 +117,7 @@ type = "independence"
 modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
     "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention",
-    "mantle.plugins", "mantle.importer", "mantle.ops",
+    "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory",
 ]
 
 [[tool.importlinter.contracts]]
@@ -126,7 +126,7 @@ type = "forbidden"
 source_modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
     "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention",
-    "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.bench",
+    "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.bench",
 ]
 forbidden_modules = ["mantle.substrate"]
 ignore_imports = [
@@ -142,6 +142,7 @@ ignore_imports = [
     "mantle.** -> mantle.substrate.scopes_protocol",
     "mantle.** -> mantle.substrate.records_protocol",
     "mantle.** -> mantle.substrate.memory_protocol",
+    "mantle.** -> mantle.substrate.episodes_protocol",
     "mantle.** -> mantle.substrate.refs_protocol",
     "mantle.** -> mantle.substrate.providers_protocol",
     "mantle.** -> mantle.substrate.usage_protocol",
@@ -160,7 +161,7 @@ type = "forbidden"
 source_modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
     "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention",
-    "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.bench",
+    "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.bench",
 ]
 forbidden_modules = ["mantle.gateway"]
 

@@ -230,7 +230,8 @@ class RouterCaller:
                 )
                 for m in call.messages
             ),
-            response_format="json_object" if call.profile in ("classify", "distill") else "text",
+            response_format=call.response_format
+            or ("json_object" if call.profile in ("classify", "distill") else "text"),
             tools=tuple(ToolSpec(t.name, t.description, t.parameters) for t in call.tools),
             max_output_tokens=call.max_output_tokens,
             session_id=None

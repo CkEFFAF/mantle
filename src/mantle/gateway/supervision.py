@@ -62,7 +62,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
     clock: Clock = app.state.supervision_clock
     ids: IdSource = app.state.supervision_ids
     events = PostgresEventLog(database, clock)
-    tasks = PostgresTaskStore(database, events)
+    tasks = PostgresTaskStore(database, events, close_episodes=app.state.local_background_models)
     conversations = PostgresConversationStore(database, events)
     templates = PostgresTemplateStore(database)
     execute = getattr(app.state, "run_bots", True)

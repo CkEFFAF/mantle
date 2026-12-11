@@ -5,24 +5,27 @@ import logging
 import signal
 import sys
 from contextlib import suppress
+from datetime import timedelta
 from uuid import UUID
 
 from mantle.auth.principal import background_principal, with_memberships
 from mantle.core.clock import SystemClock
 from mantle.core.protocol import Clock
 from mantle.core.settings import Settings
-from mantle.models.embedding import EmbeddingGateway, LocalEmbedder
-from mantle.ops.jobs import Worker
+from mantle.models.embedding import EmbeddingGateway, EmbeddingUnavailable, LocalEmbedder
+from mantle.ops.jobs import JobRescheduled, Worker
 from mantle.ops.timers import MAINTAIN_EVENTS, PURGE_AUTH, Timers
 from mantle.ops.worker import run_worker, wait_for_work
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.database import CONNECTION_ERRORS, Database
+from mantle.substrate.episodes import PostgresEpisodeStore
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.groups import PostgresGroupStore
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_protocol import EMBED_MEMORY, MemoryForbidden, MemoryNotFound
+from mantle.substrate.protocol import Owner
 from mantle.substrate.scopes_protocol import can_write
 from mantle.substrate.usage import PostgresUsageStore
 
@@ -35,6 +38,8 @@ def register_memory_embeddings(
     events = PostgresEventLog(database, clock)
     groups = PostgresGroupStore(database, events)
     memory = PostgresMemoryStore(database, events)
+    episodes = PostgresEpisodeStore(database, events)
+    queue = PostgresJobQueue(database)
 
     @worker.job_handler(EMBED_MEMORY)
     async def embed_memory(job: Job) -> None:
@@ -42,6 +47,22 @@ def register_memory_embeddings(
             raise ValueError("Embedding jobs require a tenant")
         owner = background_principal(job.owner_id)
         ctx = with_memberships(owner, await groups.memberships(job.owner_id)).tenant()
+        if raw_id := job.payload.get("episode_id"):
+            episode_id = UUID(raw_id)
+            episode = await episodes.get(ctx, episode_id)
+            if episode is None or episode.owner != Owner.user(job.owner_id):
+                return
+            try:
+                (vector,) = await embedding.embed(
+                    ctx, [f"{episode.title}\n{episode.summary}"], scope_id=episode.scope_id
+                )
+            except EmbeddingUnavailable:
+                now = clock.now()
+                if await queue.defer_episode_job(ctx, job, now, now + timedelta(minutes=1)):
+                    raise JobRescheduled from None
+                return
+            await episodes.store_embedding(ctx, episode_id, vector, clock.now())
+            return
         memory_id = UUID(job.payload["memory_id"])
         item = await memory.get(ctx, memory_id)
         if item is None or item.status != "active" or not can_write(ctx, item.owner):

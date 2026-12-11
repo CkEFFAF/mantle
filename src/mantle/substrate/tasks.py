@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Collection
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import cast
 from uuid import UUID
@@ -14,7 +15,9 @@ from mantle.core.trust import RefId
 
 from .conversations import PostgresConversationStore
 from .database import Connection, Database
+from .episodes_protocol import EPISODE_IDLE_SECONDS, EpisodeKind, EpisodeTarget, close_episode_job
 from .events import PostgresEventLog
+from .jobs import PostgresJobQueue
 from .protocol import UnitOfWork
 from .registry import tenant_query
 from .tasks_protocol import (
@@ -108,8 +111,8 @@ _LAST_RUN = f"""
 _START = f"""
     INSERT INTO public.runs (
       id, owner_kind, owner_id, task_id, bot_id, attempt, status, lease_epoch, checkpoint,
-      started_at, tainted_by
-    ) VALUES ($1, 'user', $2, $3, $4, $5, 'running', $6, $7, $8, $9)
+      started_at, tainted_by, episode_request
+    ) VALUES ($1, 'user', $2, $3, $4, $5, 'running', $6, $7, $8, $9, $10)
     RETURNING {_RUN}
 """
 _RUNNING = f"""
@@ -221,9 +224,12 @@ class PostgresSupervisionWork:
 
 
 class PostgresTaskStore:
-    def __init__(self, database: Database, events: PostgresEventLog) -> None:
+    def __init__(
+        self, database: Database, events: PostgresEventLog, *, close_episodes: bool = False
+    ) -> None:
         self._database = database
         self._events = events
+        self._episode_jobs = PostgresJobQueue(database) if close_episodes else None
 
     @tenant_query
     async def create(
@@ -361,6 +367,16 @@ class PostgresTaskStore:
                             self._database, self._events
                         )._fail_run_streams(ctx, run.id, unit)
                     await self._events.append(ctx, run_event(ctx, run, "run.ended"), uow=unit)
+                    if self._episode_jobs is not None:
+                        kind: EpisodeKind = (
+                            "agent_session" if run.checkpoint.get("acp_session") else "run"
+                        )
+                        draft = close_episode_job(ctx.user_id, EpisodeTarget(kind, run.id), now)
+                        if kind == "agent_session":
+                            draft = replace(
+                                draft, run_after=now + timedelta(seconds=EPISODE_IDLE_SECONDS)
+                            )
+                        await self._episode_jobs.enqueue(draft, now, work=unit)
             return task
 
     @tenant_query
@@ -386,6 +402,9 @@ class PostgresTaskStore:
             epoch = 0 if last is None else last["lease_epoch"] + 1
             checkpoint = {} if last is None else _json(last["checkpoint"])
             tainted_by = [] if last is None else last["tainted_by"]
+            episode_request = None
+            if self._episode_jobs is not None and task.conversation_id is None:
+                episode_request = f"{task.title}\n\n{task.description}".rstrip()
             started = await conn.fetchrow(
                 _START,
                 run_id,
@@ -397,6 +416,7 @@ class PostgresTaskStore:
                 checkpoint,
                 now,
                 tainted_by,
+                episode_request,
             )
             assert started is not None
             running = await conn.fetchrow(_RUNNING, task.id, now)

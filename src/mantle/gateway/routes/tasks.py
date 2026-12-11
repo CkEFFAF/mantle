@@ -163,7 +163,11 @@ class Services:
 async def services(request: Request) -> Services:
     database = await identity_database(request)
     clock: Clock = request.app.state.task_clock
-    store = PostgresTaskStore(database, PostgresEventLog(database, clock))
+    store = PostgresTaskStore(
+        database,
+        PostgresEventLog(database, clock),
+        close_episodes=request.app.state.local_background_models,
+    )
     await supervisor(request)  # Started runs go to the process's supervisor.
     service: TaskService = request.app.state.supervised_service
     return Services(store, service, clock)

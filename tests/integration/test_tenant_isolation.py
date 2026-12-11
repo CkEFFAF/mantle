@@ -29,6 +29,7 @@ from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.database import Database, WrongDatabaseRole, check_database
 from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.devices import PostgresDeviceRegistry
+from mantle.substrate.episodes import PostgresEpisodeStore
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_protocol import EventActor, EventDraft, ForbiddenEventOwner
 from mantle.substrate.experiments import PostgresExperimentStore
@@ -142,6 +143,10 @@ TENANT_MEMORY_QUERIES = {
         "recall",
         "search",
     )
+}
+TENANT_EPISODE_QUERIES = {
+    f"PostgresEpisodeStore.{name}"
+    for name in ("batch", "save_batch", "get", "page", "evidence", "store_embedding")
 }
 # The fake/PostgreSQL cases for these methods live in test_ref_store.py.
 TENANT_REF_QUERIES = {
@@ -310,6 +315,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresScopeStore,
             PostgresRecordStore,
             PostgresMemoryStore,
+            PostgresEpisodeStore,
             PostgresRefStore,
             PostgresProviderStore,
             PostgresUsageStore,
@@ -358,6 +364,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_SCOPE_QUERIES
         | TENANT_RECORD_QUERIES
         | TENANT_MEMORY_QUERIES
+        | TENANT_EPISODE_QUERIES
         | TENANT_REF_QUERIES
         | TENANT_PROVIDER_QUERIES
         | TENANT_USAGE_QUERIES
