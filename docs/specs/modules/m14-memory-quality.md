@@ -89,6 +89,8 @@ HTTP：`GET /v1/memory?scope=&kind=&tier=&q=`、`GET /v1/memory/{id}`（证据�
 
 CI 中模型回复用录制回放。`mantle-eval run <suite> [--config]`，结果写 `eval_runs`。
 
+写入器套件的首批标注是 60 条中英合成情节。离线评分读取独立记录的提交和询问结果，输出汇总指标。使用方法见[写入器用例](../../development/m3-writer-evaluation.md)。
+
 **对 Octopus 的 token 目标**：用 Octopus-public 仓库自身的提示词构造代码，在 50 个已导入的 Octopus 会话上重建其提示；Mantle 对同样的轮次编译；两边用同一个本地分词器计数。Mantle 中位数至少低 30%。质量：抽 50 轮，两边回答无标签并排比较，Mantle 胜或平的次数不少于负。
 
 ## 5. 权限与安全
