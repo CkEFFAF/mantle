@@ -32,6 +32,7 @@ from .events_protocol import EventActor, EventDraft
 from .jobs import PostgresJobQueue
 from .jobs_protocol import JobDraft
 from .memory_protocol import EMBED_MEMORY, Embedding
+from .memory_writer_protocol import eligible_for_writing, memory_write_job
 from .protocol import Owner
 from .registry import tenant_query
 
@@ -78,7 +79,8 @@ _CONVERSATION_MESSAGES = """
 _RUN_SOURCE = """
     SELECT r.owner_kind, r.owner_id, r.id, r.bot_id, r.task_id, r.started_at, r.ended_at,
       r.checkpoint->>'acp_session' AS session_id, r.summary, r.episode_request,
-      COALESCE(t.scope_id, c.scope_id, b.scope_id) AS scope_id, t.conversation_id
+      COALESCE(NULLIF(t.scope_id, 'user:' || t.owner_id::text),
+        CASE WHEN c.kind = 'project' THEN c.scope_id END, b.scope_id) AS scope_id, t.conversation_id
     FROM public.runs AS r
     JOIN public.tasks AS t ON (t.owner_id, t.owner_kind, t.id) = (r.owner_id, r.owner_kind, r.task_id)
     JOIN public.bots AS b ON (b.owner_id, b.owner_kind, b.id) = (r.owner_id, r.owner_kind, r.bot_id)
@@ -132,6 +134,13 @@ _EVIDENCE = """
       ON (m.owner_id, m.owner_kind) = (e.owner_id, e.owner_kind) AND m.id = ANY(e.message_ids)
     WHERE e.id = $1 AND e.status = 'active' AND m.status = 'complete'
     ORDER BY m.id
+"""
+_WRITER_CONVERSATION_TURNS = """
+    SELECT pg_catalog.count(*) = 3 FROM (
+      SELECT 1 FROM public.messages WHERE owner_kind = 'user' AND owner_id = $1
+        AND conversation_id = $2 AND created_at <= $3 AND role = 'user'
+        AND status = 'complete' AND text <> '' LIMIT 3
+    ) AS turns
 """
 _INSERT = """
     INSERT INTO public.episodes (id, owner_kind, owner_id, scope_id, source_kind, source_id,
@@ -370,10 +379,20 @@ class PostgresEpisodeStore:
         idle_before: datetime,
     ) -> tuple[Episode, ...]:
         built = materialize_episodes(batch, drafts, now)
+        writes_eligible = eligible_for_writing(batch.evidence)
         async with self._database.unit_of_work(ctx) as unit:
             conn = unit.connection_for(self._database, ctx)
             if await self._batch(conn, ctx, batch.target, idle_before, locked=True) != batch:
                 return ()
+            if not writes_eligible and batch.conversation_id is not None:
+                writes_eligible = bool(
+                    await conn.fetchval(
+                        _WRITER_CONVERSATION_TURNS,
+                        ctx.user_id,
+                        batch.conversation_id,
+                        batch.evidence[-1].at,
+                    )
+                )
             for episode in built:
                 await conn.execute(
                     _INSERT,
@@ -406,6 +425,8 @@ class PostgresEpisodeStore:
                     now,
                     work=unit,
                 )
+                if writes_eligible and episode.message_ids:
+                    await self._jobs.enqueue(memory_write_job(episode, now), now, work=unit)
                 await self._events.append(
                     ctx,
                     EventDraft(

@@ -19,6 +19,10 @@ class JobRescheduled(Exception):
     """The handler replaced this job through a lease-fenced transaction."""
 
 
+class JobHandled(Exception):
+    """The handler attempted to finish the job within its data transaction."""
+
+
 class Worker:
     def __init__(
         self,
@@ -63,7 +67,7 @@ class Worker:
             try:
                 async with asyncio.timeout(self._execution_seconds):
                     await handler(job)
-            except JobRescheduled:
+            except (JobRescheduled, JobHandled):
                 return
             except TimeoutError:
                 code = "handler_timeout"

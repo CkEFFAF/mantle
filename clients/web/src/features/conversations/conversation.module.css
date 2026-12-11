@@ -42,6 +42,10 @@
 .reply:hover { text-decoration: underline; }
 .streaming { display: block; margin-block-start: var(--space-1); color: var(--muted); }
 .choice { display: grid; gap: var(--space-1); margin-block: var(--space-1); }
+.memoryChange { margin: 0; padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-control); }
+.memoryChange dt { color: var(--muted); font-size: 0.85em; }
+.memoryChange dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.memoryChange dd + dt { margin-block-start: var(--space-2); }
 .choice button {
   display: flex;
   align-items: center;

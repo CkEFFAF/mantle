@@ -21,6 +21,10 @@ export const m2En = {
     summaryQueued: 'Summary queued', summaryReady: 'Summary is up to date',
     options: 'Suggestions', at: 'Mention a bot', taskTag: 'Reference a task',
     newest: 'Jump to latest', emptySummary: 'No summary yet',
+    memoryQuestion: 'Review this change to a confirmed memory.',
+    memoryQuestionClosed: 'This memory question is closed.',
+    memoryExisting: 'Current memory', memoryProposed: 'Proposed change', memoryExpire: 'Expire this memory',
+    memoryUseNew: 'Use the new version', memoryKeepOld: 'Keep the current version', memoryKeepBoth: 'Keep both',
   },
   task: {
     all: 'All tasks', background: 'Background tasks', noTasks: 'No tasks yet', selectedBot: 'By bot',
@@ -108,6 +112,10 @@ export const m2Zh: typeof m2En = {
     summaryQueued: '摘要已排队', summaryReady: '摘要已是最新',
     options: '补全选项', at: '提及机器人', taskTag: '引用任务',
     newest: '跳到最新消息', emptySummary: '暂无摘要',
+    memoryQuestion: '请确认是否修改这条记忆。',
+    memoryQuestionClosed: '这条记忆确认已关闭。',
+    memoryExisting: '当前记忆', memoryProposed: '建议修改', memoryExpire: '将这条记忆设为过期',
+    memoryUseNew: '使用新版本', memoryKeepOld: '保留当前版本', memoryKeepBoth: '都保留',
   },
   task: {
     all: '全部任务', background: '后台任务', noTasks: '暂无任务', selectedBot: '机器人任务',

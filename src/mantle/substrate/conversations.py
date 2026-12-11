@@ -149,6 +149,11 @@ _PAGE = f"""
     ORDER BY id DESC LIMIT $3
 """
 _GET_MESSAGE = f"SELECT {_MESSAGE} FROM public.messages WHERE id = $1"
+_LOCK_MESSAGE_CONVERSATION = """
+    SELECT id FROM public.conversations WHERE id = (
+        SELECT conversation_id FROM public.messages WHERE id = $1
+    ) FOR NO KEY UPDATE
+"""
 _CLAIM_ROUTE = """
     UPDATE public.messages SET routed_at = $2 WHERE id = $1
     AND routed_at IS NULL AND status = 'complete'
@@ -189,7 +194,9 @@ _REDACT = f"""
 _ANSWER = f"""
     UPDATE public.messages
     SET content = pg_catalog.jsonb_set(content, ARRAY['0', 'answered'], pg_catalog.to_jsonb($2::text))
-    WHERE id = $1 AND author_kind = 'bot' AND content -> 0 ->> 'type' = 'choice'
+    WHERE id = $1 AND status = 'complete'
+      AND (author_kind = 'bot' OR (author_kind = 'system' AND provenance ? 'memory_question'))
+      AND content -> 0 ->> 'type' = 'choice'
       AND content -> 0 ->> 'answered' IS NULL
       AND content -> 0 -> 'options' @> pg_catalog.jsonb_build_array(
           pg_catalog.jsonb_build_object('id', $2::text)
@@ -592,13 +599,17 @@ class PostgresConversationStore:
         ctx: TenantContext,
         statement: str,
         event_type: str,
+        message_id: UUID,
         *args: object,
         work: UnitOfWork | None = None,
         activity_at: datetime | None = None,
     ) -> Message:
         async with self._database.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._database, ctx)
-            row = await conn.fetchrow(statement, *args)
+            # Editing a completed message also updates its conversation through triggers.
+            if await conn.fetchval(_LOCK_MESSAGE_CONVERSATION, message_id) is None:
+                raise MessageNotFound
+            row = await conn.fetchrow(statement, message_id, *args)
             if row is None:
                 raise MessageNotFound
             message = _message(row)

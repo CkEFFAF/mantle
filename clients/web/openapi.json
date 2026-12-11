@@ -313,6 +313,19 @@
         "title": "Allowed",
         "type": "object"
       },
+      "AnswerMemoryQuestion": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "$ref": "#/components/schemas/MemoryAnswer"
+          }
+        },
+        "required": [
+          "answer"
+        ],
+        "title": "AnswerMemoryQuestion",
+        "type": "object"
+      },
       "ApprovalDecision": {
         "additionalProperties": false,
         "properties": {
@@ -4503,6 +4516,107 @@
         "title": "LimitUpdate",
         "type": "object"
       },
+      "LineageEntry": {
+        "properties": {
+          "actor": {
+            "$ref": "#/components/schemas/JsonObject-Output"
+          },
+          "after": {
+            "$ref": "#/components/schemas/JsonObject-Output"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonObject-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "episode_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Episode Id"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/JsonObject-Output"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "memory_id": {
+            "format": "uuid",
+            "title": "Memory Id",
+            "type": "string"
+          },
+          "operation": {
+            "$ref": "#/components/schemas/LineageOperation"
+          },
+          "undone_by": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Undone By"
+          }
+        },
+        "required": [
+          "id",
+          "memory_id",
+          "operation",
+          "before",
+          "after",
+          "actor",
+          "episode_id",
+          "evidence",
+          "undone_by",
+          "created_at"
+        ],
+        "title": "LineageEntry",
+        "type": "object"
+      },
+      "LineageOperation": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/WriteAction"
+          },
+          {
+            "enum": [
+              "promote",
+              "demote",
+              "archive",
+              "edit",
+              "forget",
+              "undo"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "LinkReply": {
         "properties": {
           "created_at": {
@@ -4817,6 +4931,180 @@
         "title": "MemberReply",
         "type": "object"
       },
+      "MemoryAnswer": {
+        "enum": [
+          "use_new",
+          "keep_old",
+          "keep_both"
+        ],
+        "type": "string"
+      },
+      "MemoryDetail": {
+        "properties": {
+          "confidence": {
+            "title": "Confidence",
+            "type": "number"
+          },
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "episode_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Episode Id"
+          },
+          "feedback": {
+            "title": "Feedback",
+            "type": "integer"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "importance": {
+            "title": "Importance",
+            "type": "number"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/MemoryKind"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "lineage": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/LineageEntry"
+            },
+            "title": "Lineage",
+            "type": "array"
+          },
+          "owner_id": {
+            "format": "uuid",
+            "title": "Owner Id",
+            "type": "string"
+          },
+          "owner_kind": {
+            "enum": [
+              "user",
+              "group",
+              "global"
+            ],
+            "title": "Owner Kind",
+            "type": "string"
+          },
+          "provenance": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Provenance",
+            "type": "object"
+          },
+          "scope_id": {
+            "title": "Scope Id",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/MemoryStatus"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "tier": {
+            "$ref": "#/components/schemas/MemoryTier"
+          },
+          "trust": {
+            "enum": [
+              "trusted",
+              "internal",
+              "untrusted"
+            ],
+            "title": "Trust",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "use_count": {
+            "title": "Use Count",
+            "type": "integer"
+          },
+          "valid_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid Until"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "owner_kind",
+          "owner_id",
+          "scope_id",
+          "kind",
+          "content",
+          "summary",
+          "importance",
+          "confidence",
+          "trust",
+          "provenance",
+          "status",
+          "tier",
+          "episode_id",
+          "valid_until",
+          "last_used_at",
+          "use_count",
+          "feedback",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "MemoryDetail",
+        "type": "object"
+      },
       "MemoryKind": {
         "enum": [
           "fact",
@@ -4856,6 +5144,84 @@
         "title": "MemoryPage",
         "type": "object"
       },
+      "MemoryQuestion": {
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/WriteAction"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "episode_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Episode Id"
+          },
+          "existing_memory_id": {
+            "format": "uuid",
+            "title": "Existing Memory Id",
+            "type": "string"
+          },
+          "existing_text": {
+            "title": "Existing Text",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "message_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message Id"
+          },
+          "proposed_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposed Text"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "existing_memory_id",
+          "episode_id",
+          "reason",
+          "existing_text",
+          "proposed_text",
+          "action",
+          "message_id",
+          "created_at"
+        ],
+        "title": "MemoryQuestion",
+        "type": "object"
+      },
       "MemoryReply": {
         "properties": {
           "confidence": {
@@ -4870,6 +5236,18 @@
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "episode_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Episode Id"
           },
           "feedback": {
             "title": "Feedback",
@@ -4938,6 +5316,9 @@
             ],
             "title": "Summary"
           },
+          "tier": {
+            "$ref": "#/components/schemas/MemoryTier"
+          },
           "trust": {
             "enum": [
               "trusted",
@@ -4986,6 +5367,8 @@
           "trust",
           "provenance",
           "status",
+          "tier",
+          "episode_id",
           "valid_until",
           "last_used_at",
           "use_count",
@@ -5001,8 +5384,17 @@
         "enum": [
           "active",
           "superseded",
+          "expired",
           "archived",
           "deleted"
+        ],
+        "type": "string"
+      },
+      "MemoryTier": {
+        "enum": [
+          "confirmed",
+          "observed",
+          "tentative"
         ],
         "type": "string"
       },
@@ -8773,6 +9165,16 @@
           "tokens",
           "requests",
           "percent"
+        ],
+        "type": "string"
+      },
+      "WriteAction": {
+        "enum": [
+          "add",
+          "reinforce",
+          "update",
+          "supersede",
+          "expire"
         ],
         "type": "string"
       },
@@ -18769,6 +19171,305 @@
         "x-mantle-idempotent": true
       }
     },
+    "/v1/memory/lineage/{lineage_id}/undo": {
+      "post": {
+        "operationId": "undo_memory_change_v1_memory_lineage__lineage_id__undo_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "lineage_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Lineage Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "target",
+            "required": false,
+            "schema": {
+              "default": "change",
+              "enum": [
+                "change",
+                "episode",
+                "import"
+              ],
+              "title": "Target",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not allowed to change this memory"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Memory or scope unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The memory changed since it was read"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid memory or recall request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Memory storage unavailable"
+          }
+        },
+        "summary": "Undo Memory Change",
+        "tags": [
+          "memory"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/memory/questions": {
+      "get": {
+        "operationId": "list_memory_questions_v1_memory_questions_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "maximum": 50,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/MemoryQuestion"
+                  },
+                  "title": "Response List Memory Questions V1 Memory Questions Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not allowed to change this memory"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Memory or scope unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The memory changed since it was read"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid memory or recall request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Memory storage unavailable"
+          }
+        },
+        "summary": "List Memory Questions",
+        "tags": [
+          "memory"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/memory/questions/{question_id}": {
+      "post": {
+        "operationId": "answer_memory_question_v1_memory_questions__question_id__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "question_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Question Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnswerMemoryQuestion"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not allowed to change this memory"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Memory or scope unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The memory changed since it was read"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid memory or recall request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Memory storage unavailable"
+          }
+        },
+        "summary": "Answer Memory Question",
+        "tags": [
+          "memory"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
     "/v1/memory/recall": {
       "post": {
         "operationId": "recall_v1_memory_recall_post",
@@ -18866,8 +19567,8 @@
       }
     },
     "/v1/memory/{memory_id}": {
-      "get": {
-        "operationId": "get_memory_v1_memory__memory_id__get",
+      "delete": {
+        "operationId": "retract_memory_v1_memory__memory_id__delete",
         "parameters": [
           {
             "in": "path",
@@ -18886,6 +19587,108 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MemoryReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not allowed to change this memory"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Memory or scope unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The memory changed since it was read"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid memory or recall request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Memory storage unavailable"
+          }
+        },
+        "summary": "Retract Memory",
+        "tags": [
+          "memory"
+        ],
+        "x-mantle-idempotent": false
+      },
+      "get": {
+        "operationId": "get_memory_v1_memory__memory_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "memory_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Memory Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_deleted",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Deleted",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryDetail"
                 }
               }
             },

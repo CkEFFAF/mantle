@@ -11,7 +11,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, Str
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.grants import GrantOperation
-from mantle.core.principal import Principal
+from mantle.core.principal import Principal, PrincipalKind
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.trust import content_trust, recorded_origin
 from mantle.substrate.events import PostgresEventLog
@@ -26,13 +26,21 @@ from mantle.substrate.memory_protocol import (
     MemoryKind,
     MemoryNotFound,
     MemoryStatus,
+    MemoryTier,
     RecallQuery,
     Signal,
 )
+from mantle.substrate.memory_writer_protocol import (
+    LineageEntry,
+    MemoryAnswer,
+    MemoryQuestion,
+    UndoTarget,
+)
 from mantle.substrate.protocol import UnitOfWork
 
-from ..authentication import CurrentPrincipal, authorize_scope, identity_database
+from ..authentication import BrowserPrincipal, CurrentPrincipal, authorize_scope, identity_database
 from ..idempotency import IdempotentRequest, WriteResponse
+from ..memory_writes import memory_writer_store
 from ..model_router import model_router, query_embedding
 
 router = APIRouter(prefix="/v1/memory", tags=["memory"])
@@ -73,6 +81,12 @@ class UpdateBody(BaseModel):
     valid_until: AwareDatetime | None = None
 
 
+class AnswerMemoryQuestion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    answer: MemoryAnswer
+
+
 class RecallBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -102,6 +116,8 @@ class MemoryReply(BaseModel):
     trust: Literal["trusted", "internal", "untrusted"]
     provenance: dict[str, JsonValue]
     status: MemoryStatus
+    tier: MemoryTier
+    episode_id: UUID | None
     valid_until: datetime | None
     last_used_at: datetime | None
     use_count: int
@@ -109,6 +125,10 @@ class MemoryReply(BaseModel):
     version: int
     created_at: datetime
     updated_at: datetime
+
+
+class MemoryDetail(MemoryReply):
+    lineage: tuple[LineageEntry, ...] = ()
 
 
 class MemoryPage(BaseModel):
@@ -123,6 +143,7 @@ class RecallHit(BaseModel):
 
 
 def _reply(item: MemoryItem, reader: UUID) -> MemoryReply:
+    trust = content_trust(item.trust, item.provenance, reader=reader)
     return MemoryReply(
         id=item.id,
         owner_kind=item.owner.kind,
@@ -133,9 +154,11 @@ def _reply(item: MemoryItem, reader: UUID) -> MemoryReply:
         summary=item.summary,
         importance=item.importance,
         confidence=item.confidence,
-        trust=content_trust(item.trust, item.provenance, reader=reader),
+        trust=trust,
         provenance=recorded_origin(item.provenance, f"memory:{item.id}"),
         status=item.status,
+        tier="tentative" if trust == "untrusted" else item.tier,
+        episode_id=item.episode_id,
         valid_until=item.valid_until,
         last_used_at=item.last_used_at,
         use_count=item.use_count,
@@ -311,6 +334,60 @@ async def list_memory(
     )
 
 
+@router.get("/questions", openapi_extra=_READ, responses=_ERRORS)
+async def list_memory_questions(
+    request: Request,
+    response: Response,
+    principal: BrowserPrincipal,
+    limit: Annotated[int, Query(ge=1, le=50)] = 30,
+) -> tuple[MemoryQuestion, ...]:
+    if not request.app.state.local_background_models:
+        _fail(MemoryNotFound())
+    store = memory_writer_store(request.app, await identity_database(request))
+    response.headers["Cache-Control"] = "no-store"
+    return await store.questions(principal.tenant(), _now(request), limit)
+
+
+@router.post("/questions/{question_id}", status_code=204, openapi_extra=_WRITE, responses=_ERRORS)
+async def answer_memory_question(
+    question_id: UUID,
+    body: AnswerMemoryQuestion,
+    request: Request,
+    principal: BrowserPrincipal,
+) -> Response:
+    if not request.app.state.local_background_models:
+        _fail(MemoryNotFound())
+    store = memory_writer_store(request.app, await identity_database(request))
+    answered = await store.answer(principal.tenant(), question_id, body.answer, _now(request))
+    if answered == "not_found":
+        _fail(MemoryNotFound())
+    if answered == "conflict":
+        raise MantleError(
+            ErrorCode.STATE_CONFLICT, "This memory question is no longer open", status_code=409
+        )
+    return Response(status_code=204)
+
+
+@router.post("/lineage/{lineage_id}/undo", status_code=204, openapi_extra=_WRITE, responses=_ERRORS)
+async def undo_memory_change(
+    lineage_id: UUID,
+    request: Request,
+    principal: BrowserPrincipal,
+    target: UndoTarget = "change",
+) -> Response:
+    if not request.app.state.local_background_models:
+        _fail(MemoryNotFound())
+    store = memory_writer_store(request.app, await identity_database(request))
+    result = await store.undo(principal.tenant(), lineage_id, _now(request), target=target)
+    if result == "not_found":
+        _fail(MemoryNotFound())
+    if result == "conflict":
+        raise MantleError(
+            ErrorCode.STATE_CONFLICT, "The memory has changed since this revision", status_code=409
+        )
+    return Response(status_code=204)
+
+
 @router.get("/{memory_id}", openapi_extra=_READ, responses=_ERRORS)
 async def get_memory(
     memory_id: UUID,
@@ -318,13 +395,23 @@ async def get_memory(
     response: Response,
     principal: CurrentPrincipal,
     store: StoreDependency,
-) -> MemoryReply:
+    include_deleted: bool = False,
+) -> MemoryDetail:
     response.headers["Cache-Control"] = "no-store"
-    item = await store.get(principal.tenant(), memory_id)
+    show_lineage = (
+        principal.kind is PrincipalKind.SESSION and request.app.state.local_background_models
+    )
+    item = await store.get(
+        principal.tenant(), memory_id, include_deleted=include_deleted and show_lineage
+    )
     if item is None:
         _fail(MemoryNotFound())
     await authorize_scope(request, principal, GrantOperation.MEMORY_RECALL, item.scope_id)
-    return _reply(item, principal.user_id)
+    trail: tuple[LineageEntry, ...] = ()
+    if show_lineage:
+        writer = memory_writer_store(request.app, await identity_database(request))
+        trail = await writer.lineage(principal.tenant(), item.id)
+    return MemoryDetail(**_reply(item, principal.user_id).model_dump(), lineage=trail)
 
 
 @router.patch("/{memory_id}", openapi_extra=_WRITE, responses=_ERRORS)
@@ -354,6 +441,7 @@ async def update_memory(
 
 
 @router.post("/{memory_id}/retract", openapi_extra=_WRITE, responses=_ERRORS)
+@router.delete("/{memory_id}", openapi_extra=_WRITE, responses=_ERRORS)
 async def retract_memory(
     memory_id: UUID, request: Request, principal: CurrentPrincipal, store: StoreDependency
 ) -> MemoryReply:

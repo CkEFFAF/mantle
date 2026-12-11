@@ -8,10 +8,10 @@ from uuid import UUID
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId, TrustLevel
 
-from .memory_protocol import Embedding, MemoryKind
+from .memory_protocol import Embedding, MemoryKind, MemoryTier
 
 type ContextKind = MemoryKind | Literal["episode", "pin", "plugin", "message"]
-type Tier = Literal["confirmed", "observed", "tentative"]
+type Tier = MemoryTier
 type ContextBlock = Literal["stable", "recalled", "conversation"]
 
 

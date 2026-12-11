@@ -67,6 +67,11 @@ function Choice({ message, block, archived }: { message: ChatMessage; block: Blo
       && typeof option.id === 'string' && typeof option.label === 'string'
       ? [{ id: option.id, label: option.label }] : []) : []
   const answered = textValue(block.answered)
+  const memoryQuestion = block.memory_question === 'open' || block.memory_question === 'closed'
+  const closed = block.memory_question === 'closed' && !answered
+  const memoryLabels: Record<string, string> = {
+    use_new: t('m2.chat.memoryUseNew'), keep_old: t('m2.chat.memoryKeepOld'), keep_both: t('m2.chat.memoryKeepBoth'),
+  }
   async function select(option: string) {
     try {
       requireOk(await api.POST('/v1/messages/{message_id}/choose', {
@@ -77,10 +82,18 @@ function Choice({ message, block, archived }: { message: ChatMessage; block: Blo
     }
   }
   return <div className={styles.choice}>
-    {textValue(block.prompt) && <p>{textValue(block.prompt)}</p>}
-    {choices.map((option) => <button type="button" key={option.id} disabled={state.busy || Boolean(answered) || archived}
+    {memoryQuestion
+      ? <p>{t(closed ? 'm2.chat.memoryQuestionClosed' : 'm2.chat.memoryQuestion')}</p>
+      : textValue(block.prompt) && <p>{textValue(block.prompt)}</p>}
+    {block.memory_question === 'open' && <dl className={styles.memoryChange}>
+      <dt>{t('m2.chat.memoryExisting')}</dt>
+      <dd>{textValue(block.existing_text)}</dd>
+      <dt>{t('m2.chat.memoryProposed')}</dt>
+      <dd>{textValue(block.proposed_text) || t('m2.chat.memoryExpire')}</dd>
+    </dl>}
+    {choices.map((option) => <button type="button" key={option.id} disabled={state.busy || Boolean(answered) || archived || closed}
       data-selected={answered === option.id || undefined} onClick={() => { void state.action(() => select(option.id)) }}>
-      {option.label}{answered === option.id && <small>{t('m2.selected')}</small>}
+      {(memoryQuestion ? memoryLabels[option.id] : undefined) ?? option.label}{answered === option.id && <small>{t('m2.selected')}</small>}
     </button>)}
     <ActionError error={state.error} />
   </div>

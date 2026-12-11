@@ -13,7 +13,7 @@ from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId, TrustLevel, content_trust
 from mantle.runtime.model import ToolDef
 from mantle.substrate.bots_protocol import Bot
-from mantle.substrate.context_protocol import ContextPiece, ContextSearch, ContextSource, Tier
+from mantle.substrate.context_protocol import ContextPiece, ContextSearch, ContextSource
 from mantle.substrate.conversations_protocol import Conversation, ConversationStore
 from mantle.substrate.memory_protocol import Embedding, MemoryItem, MemoryNotFound, MemoryStore
 from mantle.substrate.records_protocol import RecordStore
@@ -22,11 +22,6 @@ from mantle.substrate.scopes_protocol import ScopeStore
 
 _RECENT_MESSAGES = 32
 CONTEXT_OUTPUT_TOKENS = 1024
-_TIERS: dict[TrustLevel, Tier] = {
-    "trusted": "confirmed",
-    "internal": "observed",
-    "untrusted": "tentative",
-}
 
 
 def bot_instructions(bot: Bot, role_instructions: str) -> str:
@@ -62,7 +57,7 @@ def _memory_piece(item: MemoryItem, ctx: TenantContext) -> ContextPiece:
         f"memory:{item.id}",
         trust,
         item.updated_at,
-        tier=_TIERS[trust],
+        tier="tentative" if trust == "untrusted" else item.tier,
         valid_until=item.valid_until,
     )
 

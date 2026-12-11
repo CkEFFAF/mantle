@@ -10,7 +10,7 @@
 
 - **0020**（M2-04，已合并）`memory_items`、`memory_embeddings`：种类 `fact|preference|decision|procedure|result|todo|profile`，`trust`、`provenance`、`status`、`superseded_by`、`valid_until`、`last_used_at`、`use_count`、`feedback`、`version`。
 - **0039**（M3-05）：
-  - `memory_items` 增加 `tier` ∈ `confirmed|observed|tentative`（存量：`trust = 'trusted'` → `confirmed`，其余 → `observed`）、`status` 增加 `expired`、`episode_id`（复合外键到 `episodes`）。
+  - `memory_items` 增加 `tier` ∈ `confirmed|observed|tentative`、`statement_at`（陈述或确认时间）、`episode_id`（复合外键到 `episodes`），并为 `status` 增加 `expired`。存量按有效信任和来源回填，可信的属主陈述为 `confirmed`，未知来源和不可信材料为 `tentative`，其余为 `observed`。
   - `memory_lineage`：`id`、`owner_*`、`memory_id`、`op` ∈ `add|reinforce|update|supersede|expire|promote|demote|archive|edit|forget|undo`、`before jsonb`、`after jsonb`、`actor jsonb`（写入器、机器人、用户、导入、维护作业）、`episode_id`、`evidence jsonb`、`undone_by`、`created_at`。
   - `memory_questions`：`id`、`owner_*`、`new_memory_id`、`existing_memory_id`、`reason`、`status` ∈ `open|answered|expired`、`answer` ∈ `use_new|keep_old|keep_both`、`message_id`、`created_at`、`answered_at`。
 - **0040**（M3-10）：`eval_cases`（`id`、`owner_*`、`suite`、`input jsonb`、`expected jsonb`、`created_from` ∈ `user|feedback|repeat|fixture`）、`eval_runs`（`id`、`owner_*`、`suite`、`config jsonb`、`metrics jsonb`、`started_at`、`ended_at`；全局基准结果属主为全局）。
@@ -44,11 +44,15 @@ HTTP：`GET /v1/memory?scope=&kind=&tier=&q=`、`GET /v1/memory/{id}`（证据�
 
 晋级：被召回并在 3 次运行中使用且未被纠正，或从 2 个独立情节中抽取到同一陈述 → 升一级（至多 `observed`；`confirmed` 只来自用户）。降级与归档见 §4.3。
 
+写入器用证据中的用户原句校验 `confirmed`。比对时统一标点、空白和常见的「请记住」措辞。来自用户的可信证据若只支持模型推断，仍以 `observed` 保存。用户手动替换正文或确认提案后，以用户的来源标记为 `trusted` 和 `confirmed`，原证据保存在谱系中。读取时对当前用户判定为不可信的条目以 `tentative` 处理。新增的不可信条目以 `tentative` 的 `result` 保存，正文注明所引消息。
+
 **断言**：其他助手或外部页面的说法不是事实，存为 `tentative` 的 `result`，文本注明来源（“ChatGPT 建议……”“论文报告……”），`trust = untrusted`。
 
 ### 4.2 状态
 
 `active` → `superseded`（链接到取代者）或 `expired`（`valid_until` 已过）→ `archived`。`deleted` 立即删除内容与嵌入，墓碑与谱系 30 天后清除。归档条目只经 `recall` 工具显式检索，不自动进入提示。
+
+降级迁移 0039 时将 `expired` 记忆转为归档，保留正文及显式召回能力。
 
 ### 4.3 夜间维护
 
@@ -68,6 +72,8 @@ HTTP：`GET /v1/memory?scope=&kind=&tier=&q=`、`GET /v1/memory/{id}`（证据�
 
 - 编辑 → `confirmed`；“错误” → 归档并生成评估用例（`created_from = feedback`）；“过时” → `valid_until = now`。
 - 每次改动都有谱系行，可撤销一次改动、一个情节的全部改动或一个导入任务的全部改动；撤销本身也是谱系行。
+- 撤销要求当前版本仍与谱系中的结果相符。按情节或导入任务撤销时先核对整组版本，再在同一事务内逆序恢复。撤销取代操作时同时恢复原记忆并撤回替代项。读取或回答问题时，已满 14 天的待答问题转为已过期。
+- 谱系由浏览器会话在记忆详情中读取。浏览器可用 `GET /v1/memory/{id}?include_deleted=true` 读取属主可见的墓碑及撤销所需的谱系。按导入任务撤销只选取写入时标记为该导入任务的操作。
 - 每周摘要消息（默认开启，可关闭）列出新学到的条目，每行带“撤销”“错误”。
 - 用户重复记忆中已有的内容（“我说过……”）自动记为评估用例（`created_from = repeat`），保存在属主作用域，可在记忆面板浏览、删除，随导出一起导出。
 

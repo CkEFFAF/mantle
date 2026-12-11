@@ -29,6 +29,7 @@ from .memory_protocol import (
     memory_event,
     score,
     tokens,
+    tombstone,
     validate_draft,
 )
 from .protocol import UnitOfWork
@@ -59,9 +60,15 @@ class InMemoryMemoryStore:
             async with self._events._unit_of_work(ctx) as unit:
                 yield unit
 
-    def _visible(self, ctx: TenantContext, memory_id: UUID) -> MemoryItem:
+    def _visible(
+        self, ctx: TenantContext, memory_id: UUID, *, include_deleted: bool = False
+    ) -> MemoryItem:
         item = self._items.get(memory_id)
-        if item is None or item.status == "deleted" or not readable(ctx, item.owner):
+        if (
+            item is None
+            or (item.status == "deleted" and not include_deleted)
+            or not readable(ctx, item.owner)
+        ):
             raise MemoryNotFound
         return item
 
@@ -127,6 +134,9 @@ class InMemoryMemoryStore:
                 1,
                 now,
                 now,
+                tier=draft.tier_for(ctx.user_id),
+                episode_id=draft.episode_id,
+                statement_at=draft.statement_at or now,
             )
             self._events._append(unit, memory_event(ctx, item, "memory.created"))
             self._items[item.id] = item
@@ -137,9 +147,11 @@ class InMemoryMemoryStore:
             unit.undo.append(undo)
             return item
 
-    async def get(self, ctx: TenantContext, memory_id: UUID) -> MemoryItem | None:
+    async def get(
+        self, ctx: TenantContext, memory_id: UUID, *, include_deleted: bool = False
+    ) -> MemoryItem | None:
         try:
-            return self._visible(ctx, memory_id)
+            return self._visible(ctx, memory_id, include_deleted=include_deleted)
         except MemoryNotFound:
             return None
 
@@ -188,8 +200,10 @@ class InMemoryMemoryStore:
                 current,
                 trust=trust,
                 provenance=provenance,
+                tier=changes.tier_for(current, ctx.user_id),
+                statement_at=current.statement_at if changes.content is None else now,
                 content=current.content if changes.content is None else changes.content,
-                summary=current.summary if changes.summary is None else changes.summary,
+                summary=changes.summary_for(current, ctx.user_id),
                 kind=current.kind if changes.kind is None else changes.kind,
                 importance=current.importance if changes.importance is None else changes.importance,
                 valid_until=current.valid_until
@@ -215,7 +229,7 @@ class InMemoryMemoryStore:
     ) -> MemoryItem:
         async with self._work(ctx, work) as unit:
             current = self._writable(ctx, memory_id)
-            item = self._replace(unit, current, replace(current, status="deleted"), now)
+            item = self._replace(unit, current, tombstone(current), now)
             self._events._append(unit, memory_event(ctx, item, "memory.retracted"))
             return item
 
