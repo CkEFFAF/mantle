@@ -2,7 +2,7 @@
 
 from dataclasses import asdict
 from datetime import datetime, timedelta
-from typing import Annotated, cast
+from typing import Annotated, Literal, cast
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Query, Request, Response
@@ -134,6 +134,8 @@ class DeviceEventReply(BaseModel):
     id: int
     ts: datetime
     type: str
+    trust: Literal["trusted", "internal", "untrusted"] = "untrusted"
+    provenance: JsonObject = Field(default_factory=dict)
 
 
 class DeviceEventPage(BaseModel):
@@ -332,7 +334,16 @@ async def device_events(
     )
     response.headers["Cache-Control"] = "no-store"
     return DeviceEventPage(
-        items=[DeviceEventReply(id=row.id, ts=row.ts, type=row.type) for row in rows[:limit]],
+        items=[
+            DeviceEventReply(
+                id=row.id,
+                ts=row.ts,
+                type=row.type,
+                trust=row.trust,
+                provenance=dict(row.provenance),
+            )
+            for row in rows[:limit]
+        ],
         next_cursor=rows[limit - 1].id if len(rows) > limit else None,
     )
 

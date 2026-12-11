@@ -4,7 +4,7 @@ import json
 import math
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
 from typing import Annotated, Literal, Protocol
@@ -19,11 +19,12 @@ from referencing.exceptions import Unresolvable
 from mantle.core import context
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import TrustLevel, content_trust, recorded_origin
 
 from .events_protocol import EventActor, EventDraft
 from .protocol import Owner, UnitOfWork
 
-type Trust = Literal["trusted", "internal", "untrusted"]
+type Trust = TrustLevel
 MAX_BODY_BYTES = 64 * 1024
 MAX_TITLE = 200
 PROJECT_TYPE = "project"
@@ -248,6 +249,8 @@ class RecordVersion:
     body: JsonObject
     actor: JsonObject
     created_at: datetime
+    trust: Trust = "untrusted"
+    provenance: JsonObject = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -282,6 +285,8 @@ def record_event(ctx: TenantContext, record: Record, event_type: str, **fields: 
         {"user_id": str(ctx.user_id), "record_id": str(record.id), "type": record.type, **fields},
         scope_id=record.scope_id,
         request_id=UUID(request_id) if request_id else None,
+        trust=content_trust(record.trust, record.provenance, reader=ctx.user_id),
+        provenance=recorded_origin(record.provenance, f"record:{record.id}"),
     )
 
 

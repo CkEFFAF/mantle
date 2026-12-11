@@ -8,6 +8,7 @@ from uuid import UUID
 from mantle.core import context
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import ContentSource
 
 from .events_protocol import EventActor, EventDraft
 from .protocol import Owner, UnitOfWork
@@ -58,21 +59,35 @@ class Pin:
     created_at: datetime
 
 
-def ref_event(ctx: TenantContext, ref: Ref, event_type: str) -> EventDraft:
+def ref_event(
+    ctx: TenantContext, ref: Ref, event_type: str, source: ContentSource | None = None
+) -> EventDraft:
     request_id = context.request_id.get()
+    actor = EventActor(
+        "user", ctx.user_id, "pat" if source and source[1].get("kind") == "agent" else "session"
+    )
+    trust, provenance = source or actor.source()
     return EventDraft(
         ref.owner,
-        EventActor("user", ctx.user_id, "session"),
+        actor,
         event_type,
         {"user_id": str(ctx.user_id), "ref_id": str(ref.id), "kind": ref.kind},
         scope_id=ref.scope_id,
         request_id=UUID(request_id) if request_id else None,
+        trust=trust,
+        provenance=provenance,
     )
 
 
 class RefStore(Protocol):
     async def create(
-        self, ctx: TenantContext, draft: RefDraft, now: datetime, *, work: UnitOfWork | None = None
+        self,
+        ctx: TenantContext,
+        draft: RefDraft,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+        source: ContentSource | None = None,
     ) -> Ref: ...
 
     async def get(self, ctx: TenantContext, ref_id: UUID) -> Ref | None: ...
@@ -92,10 +107,17 @@ class RefStore(Protocol):
         now: datetime,
         *,
         work: UnitOfWork | None = None,
+        source: ContentSource | None = None,
     ) -> Pin: ...
 
     async def unpin(
-        self, ctx: TenantContext, scope_id: str, ref_id: UUID, *, work: UnitOfWork | None = None
+        self,
+        ctx: TenantContext,
+        scope_id: str,
+        ref_id: UUID,
+        *,
+        work: UnitOfWork | None = None,
+        source: ContentSource | None = None,
     ) -> None: ...
 
     async def pins(self, ctx: TenantContext, scope_id: str) -> list[Pin]: ...

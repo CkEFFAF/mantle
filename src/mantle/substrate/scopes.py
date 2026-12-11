@@ -9,6 +9,7 @@ import asyncpg
 from mantle.core.ids import UUID7Source
 from mantle.core.protocol import IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import ContentSource, origin
 
 from .database import Connection, Database
 from .events import PostgresEventLog
@@ -138,6 +139,7 @@ class PostgresScopeStore:
         now: datetime,
         *,
         work: UnitOfWork | None = None,
+        source: ContentSource | None = None,
     ) -> Scope:
         async with self._database.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._database, ctx)
@@ -165,6 +167,7 @@ class PostgresScopeStore:
             assert row is not None
             scope = _scope(row)
             if scope.kind == "project":
+                trust, provenance = source or ("trusted", origin("user", f"user:{ctx.user_id}"))
                 await self._records.create(
                     ctx,
                     RecordDraft(
@@ -172,11 +175,15 @@ class PostgresScopeStore:
                         scope.id,
                         PROJECT_TYPE,
                         project_body(scope.id, scope.title, scope.status),
+                        trust=trust,
+                        provenance=provenance,
                     ),
                     now,
                     work=unit,
                 )
-            await self._events.append(ctx, scope_event(ctx, scope, "scope.created"), uow=unit)
+            await self._events.append(
+                ctx, scope_event(ctx, scope, "scope.created", source), uow=unit
+            )
             return scope
 
     @tenant_query
@@ -188,6 +195,7 @@ class PostgresScopeStore:
         now: datetime,
         *,
         work: UnitOfWork | None = None,
+        source: ContentSource | None = None,
     ) -> Scope:
         async with self._database.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._database, ctx)
@@ -215,6 +223,18 @@ class PostgresScopeStore:
             ):
                 project = await self._records._project(ctx, scope.id, unit)
                 body = project_body(scope.id, scope.title, scope.status)
-                await self._records.update(ctx, project.id, body, project.version, now, work=unit)
-            await self._events.append(ctx, scope_event(ctx, scope, "scope.updated"), uow=unit)
+                trust, provenance = source or ("trusted", origin("user", f"user:{ctx.user_id}"))
+                await self._records.update(
+                    ctx,
+                    project.id,
+                    body,
+                    project.version,
+                    now,
+                    work=unit,
+                    trust=trust,
+                    provenance=provenance,
+                )
+            await self._events.append(
+                ctx, scope_event(ctx, scope, "scope.updated", source), uow=unit
+            )
             return scope

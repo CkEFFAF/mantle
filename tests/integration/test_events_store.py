@@ -19,6 +19,7 @@ from mantle.substrate.events_protocol import (
     EventActor,
     EventDraft,
     EventLog,
+    EventPosition,
     ForbiddenEventOwner,
     Outbox,
 )
@@ -92,6 +93,50 @@ async def test_log_filters_pages_and_preserves_tenant_event_metadata(
     assert [entry.id for entry in await log.list(BOB_CONTEXT)] == [bob.id]
     assert await log.list(BOB_CONTEXT, types={"user.registered"}) == [bob]
     assert await log.list(BOB_CONTEXT, types={"user.verified"}) == []
+
+
+async def test_provenance_survives_replay_and_stays_metadata_only(
+    stores: tuple[EventLog, Outbox],
+) -> None:
+    log, outbox = stores
+    source = {"kind": "agent", "ref": f"user:{ALICE}"}
+    draft = EventDraft(
+        Owner.user(ALICE),
+        EventActor("user", ALICE, "pat"),
+        "user.registered",
+        {},
+        provenance={**source, "extra": "fixture content"},
+    )
+    event = await log.append(ALICE_CONTEXT, draft)
+    (listed,) = await log.list(ALICE_CONTEXT)
+    (replayed,) = await outbox.events_since(EventPosition(0, 0))
+    assert (event.trust, event.provenance) == ("untrusted", source)
+    assert listed == replayed.event == event
+    assert not await log.list(BOB_CONTEXT)
+
+
+@pytest.mark.integration
+async def test_legacy_events_do_not_claim_a_missing_source(
+    event_database: Database,
+    event_clock: FakeClock,
+) -> None:
+    async with event_database.tenant_transaction(ALICE_CONTEXT) as connection:
+        event_id = await connection.fetchval(
+            """
+            INSERT INTO public.events (ts, owner_kind, owner_id, actor, type, payload)
+            VALUES ($1, 'user', $2, $3, 'memory.updated', '{}') RETURNING id
+            """,
+            event_clock.now(),
+            ALICE,
+            {"kind": "user", "id": str(ALICE), "via": "session"},
+        )
+    (event,) = await PostgresEventLog(event_database, event_clock).list(ALICE_CONTEXT)
+    (replayed,) = await PostgresOutbox(event_database).events_since(EventPosition(0, 0))
+    assert replayed.event == event
+    assert (event.trust, event.provenance) == (
+        "untrusted",
+        {"kind": "unknown", "ref": f"event:{event_id}"},
+    )
 
 
 async def test_personal_and_group_event_writes_require_the_owner_permissions(

@@ -13,6 +13,7 @@ from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.grants import GrantOperation, covers
 from mantle.core.principal import PrincipalKind
 from mantle.core.protocol import Clock, IdSource
+from mantle.core.trust import content_trust, recorded_origin
 from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.conversations_protocol import (
     USER_BLOCKS,
@@ -86,6 +87,7 @@ class MessageReply(BaseModel):
     reply_to: UUID | None
     status: MessageStatus
     trust: Literal["trusted", "internal", "untrusted"]
+    provenance: dict[str, JsonValue] = Field(default_factory=dict)
     edited_at: datetime | None
     created_at: datetime
 
@@ -98,6 +100,8 @@ class SummaryReply(BaseModel):
     model: str | None
     kind: SummaryKind
     created_at: datetime
+    trust: Literal["trusted", "internal", "untrusted"] = "untrusted"
+    provenance: dict[str, JsonValue] = Field(default_factory=dict)
 
 
 class SummaryRequestReply(BaseModel):
@@ -173,7 +177,8 @@ def message_reply(message: Message) -> MessageReply:
         run_id=message.run_id,
         reply_to=message.reply_to,
         status=message.status,
-        trust=message.trust,
+        trust=content_trust(message.trust, message.provenance),
+        provenance=recorded_origin(message.provenance, f"message:{message.id}"),
         edited_at=message.edited_at,
         created_at=message.created_at,
     )
@@ -349,6 +354,7 @@ async def post_message(
     await authorize_scope(request, principal, GrantOperation.MESSAGES_WRITE, conversation.scope_id)
 
     async def post(work: UnitOfWork | None) -> WriteResponse:
+        trust, provenance = principal.content_source()
         draft = MessageDraft(
             stores.ids(),
             conversation_id,
@@ -360,6 +366,8 @@ async def post_message(
             thread_id=body.thread_id,
             task_id=body.task_id,
             reply_to=body.reply_to,
+            trust=trust,
+            provenance=provenance,
             via="pat" if principal.kind is PrincipalKind.PAT else "session",
         )
         now = stores.clock.now()
@@ -406,7 +414,12 @@ async def list_summaries(
         _not_found()
     response.headers["Cache-Control"] = "no-store"
     return [
-        SummaryReply.model_validate(summary, from_attributes=True)
+        SummaryReply.model_validate(summary, from_attributes=True).model_copy(
+            update={
+                "trust": content_trust(summary.trust, summary.provenance),
+                "provenance": recorded_origin(summary.provenance, f"summary:{summary.id}"),
+            }
+        )
         for summary in await stores.store.summaries(tenant, conversation_id, limit=limit)
     ]
 

@@ -38,7 +38,8 @@ _CONVERSATION = """id, kind, scope_id, title, bot_ids, pinned, archived_at, last
       version, created_at, updated_at"""
 _MESSAGE = """id, conversation_id, thread_id, author_kind, author_id, role, content, text,
       task_id, run_id, reply_to, status, trust, edited_at, created_at, provenance"""
-_SUMMARY = """id, conversation_id, upto_message_id, content, model, kind, created_at"""
+_SUMMARY = """id, conversation_id, upto_message_id, content, model, kind, created_at,
+      trust, provenance"""
 _SUMMARIES = f"""
     SELECT {_SUMMARY} FROM public.summaries AS s
     WHERE s.conversation_id = $1 AND s.thread_id IS NULL
@@ -73,9 +74,10 @@ _SUMMARY_BATCH = f"""
 """
 _SAVE_SUMMARY = """
     INSERT INTO public.summaries
-      (id, owner_kind, owner_id, conversation_id, upto_message_id, content, model, kind, created_at)
+      (id, owner_kind, owner_id, conversation_id, upto_message_id, content, model, kind,
+       created_at, trust, provenance)
     SELECT $1::uuid, 'user'::public.owner_kind, $2::uuid, $3::uuid, $4::uuid,
-           $5::text, $6::text, $7::text, $8::timestamptz
+           $5::text, $6::text, $7::text, $8::timestamptz, $9::public.trust_level, $10::jsonb
     FROM public.messages
     WHERE id = $4 AND conversation_id = $3 AND owner_id = $2 AND status = 'complete' AND text <> ''
     RETURNING id
@@ -375,6 +377,7 @@ class PostgresConversationStore:
         *,
         work: UnitOfWork | None = None,
     ) -> Message:
+        trust, provenance = draft.source()
         async with self._database.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._database, ctx)
             conversation = await conn.fetchrow(_ACTIVE, draft.conversation_id)
@@ -399,8 +402,8 @@ class PostgresConversationStore:
                         draft.run_id,
                         draft.reply_to,
                         draft.status,
-                        draft.trust,
-                        draft.provenance,
+                        trust,
+                        provenance,
                         now,
                     )
             except asyncpg.ForeignKeyViolationError:
@@ -538,6 +541,8 @@ class PostgresConversationStore:
                 summary.model,
                 summary.kind,
                 summary.created_at,
+                summary.trust,
+                summary.provenance,
             )
             if stored is None:
                 return False

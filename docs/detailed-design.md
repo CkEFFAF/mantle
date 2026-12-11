@@ -114,8 +114,9 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 ### 3.3 信任与来源（D-3）
 
 - `trust_level`：`trusted`（系统、用户本人输入、用户批准的记忆）、`internal`（用户自己机器人在只读可信输入时的输出）、`untrusted`（其余）。
-- `provenance jsonb`：`{"kind": "user|bot|tool|provider|web|email|file|import|peer|device|agent", "ref": "<RefId>", "bot_id"?, "tool"?}`。
-- 派生：输出的信任级别为全部输入中最低者（`mantle.trust.derive`）。用户批准后的内容提升为 `trusted`。
+- `provenance jsonb`：`{"kind": "system|user|bot|tool|provider|web|email|file|import|peer|device|agent|unknown", "ref": "<RefId>", "bot_id"?, "tool"?}`。事件回放携带写入时的信任级别和结构化来源，保留元数据。缺少来源的历史事件以 `unknown`、`untrusted` 回放。读取共享内容时按当前读者重新判定信任级别。
+- 派生输出沿用输入中的最低信任级别，机器人与摘要的上限为 `internal`（`mantle.core.trust.derive`）。浏览器本人输入为 `trusted`，令牌提交、设备输出和历史来源不明的内容以 `untrusted` 进入模型上下文。编辑保留原内容与新内容中的较低级别，显式批准后的内容可提升为 `trusted`。
+- 运行在租约保护下将收到的低信任来源写入 `runs.tainted_by`，在恢复与重试时沿用。记录版本和会话摘要保留各自的信任级别与来源。迁移 0036 的旧摘要和旧记录版本默认为 `untrusted`。
 
 ### 3.4 共享值类型（`mantle.core`）
 
@@ -162,10 +163,11 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0033 | `device_folder_grants`、`approvals` | F-01 |
 | 0034 | `experiments`、`experiment_metrics` | F-03 |
 | 0035 | 限制作业领取候选范围并按主键加锁 | R5 |
+| 0036 | 事件、记录版本与会话摘要的来源和信任字段 | M3-01 |
 | 待分配 | `documents`、`document_updates` | M4-06 |
 | 待分配 | `comments` | M4-07 |
 | 待分配 | `layouts` | M4-01 |
-| 0036 | `action_log` | M4-11 |
+| 待分配 | `action_log` | M4-11 |
 | 0037 | `templates` | M4-12 |
 | 0038 | 扩展 F-01 的 `approvals` | M5-01 |
 | 0039 | `triggers`、`trigger_fires` | M5-03 |
@@ -802,7 +804,7 @@ M3 依赖 M2 的记忆、会话、运行；M4 依赖 M2 的引用与会话、M1 
 | m14 §2 | 候选、谱系、评估表编号待分配，记忆与嵌入为 0020 |
 | m20 §2 | 会话相关表为 0029，使用 0023 的全文索引函数。会话存储位于 `mantle.substrate.conversations` |
 | m22 §2 | 任务与运行为 0028，路由作业过滤与运行回收为 0030 |
-| m25 §25.3、§25.4、§25.6 | 通知迁移号待分配。动作日志为 0036，模板为 0037，通知渠道为 0041 |
+| m25 §25.3、§25.4、§25.6 | 通知与动作日志迁移号待分配。模板为 0037，通知渠道为 0041 |
 | m27 §2、§4.1 | 供应商、用量和路由的实际迁移为 0024、0025、0026。当前供应商凭证使用实例 `data_key` 加密，并绑定账户 ID |
 | m28 §2 | 导入任务的迁移编号待分配，包名为 `mantle.importer` |
 | m29 §4 | 分发器使用事务号水位（D-2）；单实例消费者锁键见 §6.4 |

@@ -18,7 +18,8 @@ from mantle.runtime.core_tools import build_core_tools
 from mantle.runtime.devices import build_device_tools
 from mantle.runtime.experiment_tools import build_experiment_tools
 from mantle.runtime.external import ExternalRuntime, RuntimeSelector
-from mantle.runtime.supervisor import Supervisor, conversation_history
+from mantle.runtime.model import Message
+from mantle.runtime.supervisor import Supervisor, conversation_history, model_message
 from mantle.runtime.tasks import TaskService
 from mantle.runtime.tools import ToolRegistry
 from mantle.substrate.bots import PostgresBotStore, PostgresTemplateStore
@@ -86,14 +87,22 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
 
     history = conversation_history(conversations, HISTORY)
 
-    async def steering_text(ctx: TenantContext, message_id: UUID) -> str | None:
+    async def steering_message(ctx: TenantContext, message_id: UUID) -> Message | None:
         message = await conversations.get_message(ctx, message_id)
-        return None if message is None or message.status == "redacted" else message.text
+        return (
+            None if message is None or message.status == "redacted" else model_message(ctx, message)
+        )
 
-    async def siblings(ctx: TenantContext, task: Task) -> list[str]:
+    async def siblings(ctx: TenantContext, task: Task) -> list[Message]:
         others = await tasks.list_tasks(ctx, TaskFilter(bot_id=task.bot_id), limit=20)
         return [
-            f"{other.title} ({other.status}; {other.progress.get('stage', 'no stage')})"
+            Message(
+                "assistant",
+                f"{other.title} ({other.status}; {other.progress.get('stage', 'no stage')})",
+                # Mutable progress and titles do not have a source label.
+                trust="untrusted",
+                references=(f"task:{other.id}",),
+            )
             for other in others
             if other.id != task.id and other.status in ("running", "waiting")
         ]
@@ -113,7 +122,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         registry=registry,
         clock=clock,
         history=history,
-        steering_text=steering_text,
+        steering_message=steering_message,
         siblings=siblings,
     )
     external = ExternalRuntime(

@@ -18,6 +18,7 @@ from uuid import UUID
 from pydantic import JsonValue
 
 from mantle.core.protocol import Clock, IdSource, JsonObject
+from mantle.core.trust import RefId, origin
 from mantle.substrate.device_access_protocol import (
     ApprovalDraft,
     ApprovalUse,
@@ -35,8 +36,9 @@ from mantle.substrate.tasks_protocol import (
     Transition,
 )
 
-from .agent import AgentRuntime, History, RunEvent, RunHandle
+from .agent import AgentRuntime, History, RunEvent, RunHandle, tainted_sources
 from .devices import DeviceBridge, DeviceOffline, InvokeOutcome
+from .model import Message
 from .tasks import TaskService
 
 AGENT_TIMEOUT_S = 3600.0
@@ -72,6 +74,17 @@ class ExternalRuntime:
         with suppress(RunNotFound, TaskConflict, TaskNotFound):
             await self._service.move(handle.tenant, handle.task.id, change, lease=handle.run)
 
+    async def _save_sources(self, handle: RunHandle, sources: set[RefId]) -> None:
+        run = handle.run
+        await self._tasks.checkpoint(
+            handle.tenant,
+            run.id,
+            run.checkpoint,
+            None,
+            fence=(run, self._clock.now()),
+            tainted_by=sources,
+        )
+
     async def _session(self, handle: RunHandle) -> str | None:
         """The ACP session to continue: this task's, else the latest one of this bot in the
         same conversation, so a chat with a local agent keeps one agent session."""
@@ -94,28 +107,31 @@ class ExternalRuntime:
                     return earlier
         return None
 
-    async def _prompt(self, handle: RunHandle, continuing: bool) -> str:
+    async def _prompt(self, handle: RunHandle, continuing: bool) -> tuple[str, set[RefId]]:
         task = handle.task
         turns = await self._history(handle.tenant, task)
         if continuing:
             # The agent remembers its session: send what the user said after its last reply.
-            fresh: list[str] = []
+            fresh: list[Message] = []
             for turn in reversed(turns):
                 if turn.role == "assistant":
                     break
                 if turn.role == "user":
-                    fresh.append(turn.content)
+                    fresh.append(turn)
             if fresh:
-                return "\n\n".join(reversed(fresh))
-        context = "\n".join(
-            f"{'User' if t.role == 'user' else 'You'}: {t.content}"
-            for t in turns[-12:]
-            if t.role in ("user", "assistant")
-        )
+                return "\n\n".join(turn.content for turn in reversed(fresh)), tainted_sources(
+                    fresh, f"run:{handle.run.id}"
+                )
+        recent = [t for t in turns[-12:] if t.role in ("user", "assistant")]
+        sources = tainted_sources(recent, f"run:{handle.run.id}")
+        source_message = task.created_by.get("message_id")
+        if isinstance(source_message, str) and task.created_by.get("trust") != "trusted":
+            sources.add(f"message:{source_message}")
+        context = "\n".join(f"{'User' if t.role == 'user' else 'You'}: {t.content}" for t in recent)
         request = task.title if not task.description else f"{task.title}\n\n{task.description}"
         if context:
-            return f"{request}\n\nRecent conversation:\n{context}"
-        return request
+            return f"{request}\n\nRecent conversation:\n{context}", sources
+        return request, sources
 
     async def execute(self, handle: RunHandle) -> AsyncGenerator[RunEvent, None]:
         ctx, bot = handle.tenant, handle.bot
@@ -133,9 +149,12 @@ class ExternalRuntime:
             yield RunEvent("error", "The bot's device is no longer enrolled", {"code": "device"})
             await self._end(handle, Transition("failed", error_code="device_missing"))
             return
+        device_ref = f"device:{device_id}"
+        device_source = origin("device", device_ref)
         if not device.online:
             reason = f"{device.name} is offline"
-            yield RunEvent("question", reason, {"wait_on": "device"})
+            await self._save_sources(handle, {device_ref})
+            yield RunEvent("question", reason, {"wait_on": "device"}, "untrusted", device_source)
             await self._end(handle, Transition("waiting", "device", reason))
             return
         fingerprint = operation_fingerprint({"agent": agent, "cwd": cwd})
@@ -168,15 +187,18 @@ class ExternalRuntime:
                 self._clock.now(),
             )
             question = f"May {bot.name} run the {agent} agent in {cwd} on {device.name}?"
+            await self._save_sources(handle, {device_ref})
             yield RunEvent(
                 "question",
                 question,
                 {"approval_id": str(approval.id), "wait_on": "approval"},
+                "untrusted",
+                device_source,
             )
             await self._end(handle, Transition("waiting", "approval", question[:500]))
             return
         session = await self._session(handle)
-        prompt = await self._prompt(handle, session is not None)
+        prompt, sources = await self._prompt(handle, session is not None)
         args: dict[str, JsonValue] = {
             "agent": agent,
             "cwd": cwd,
@@ -186,7 +208,11 @@ class ExternalRuntime:
         }
         if session is not None:
             args["session_id"] = session
-            args["fallback_prompt"] = await self._prompt(handle, False)
+            args["fallback_prompt"], additional = await self._prompt(handle, False)
+            sources.update(additional)
+        sources.add(device_ref)
+        provenance = origin("agent", f"run:{handle.run.id}", bot_id=bot.id)
+        await self._save_sources(handle, sources)
         updates: asyncio.Queue[Any] = asyncio.Queue()
 
         async def relay(level: str, message: str) -> None:
@@ -209,11 +235,11 @@ class ExternalRuntime:
         job = asyncio.create_task(call())
         try:
             async for event in _events(updates):
-                yield event
+                yield RunEvent(event.kind, event.text, event.data, "untrusted", provenance)
             outcome = await job
         except DeviceOffline:
             reason = f"{device.name} went offline"
-            yield RunEvent("question", reason, {"wait_on": "device"})
+            yield RunEvent("question", reason, {"wait_on": "device"}, "untrusted", device_source)
             await self._end(handle, Transition("waiting", "device", reason))
             return
         finally:
@@ -223,7 +249,13 @@ class ExternalRuntime:
                     await job
         if not outcome.ok:
             message = outcome.error or "The agent failed"
-            yield RunEvent("error", message, {"code": outcome.error_code or "agent_failed"})
+            yield RunEvent(
+                "error",
+                message,
+                {"code": outcome.error_code or "agent_failed"},
+                "untrusted",
+                provenance,
+            )
             await self._end(
                 handle, Transition("failed", error_code="agent_failed", summary=message[:4000])
             )
@@ -237,7 +269,7 @@ class ExternalRuntime:
                 await self._tasks.checkpoint(
                     ctx, handle.run.id, checkpoint, None, fence=(handle.run, self._clock.now())
                 )
-        yield RunEvent("message", text, {"model": f"acp:{agent}"})
+        yield RunEvent("message", text, {"model": f"acp:{agent}"}, "untrusted", provenance)
         await self._end(handle, Transition("done", summary=text[:4000]))
         yield RunEvent("done", data={"status": "done"})
 

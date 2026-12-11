@@ -9,6 +9,7 @@ from uuid import UUID
 from mantle.core import context
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import ContentSource
 
 from .events_protocol import EventActor, EventDraft
 from .protocol import Owner, UnitOfWork
@@ -92,15 +93,21 @@ def can_read(ctx: TenantContext, owner: Owner) -> bool:
     )
 
 
-def scope_event(ctx: TenantContext, scope: Scope, event_type: str) -> EventDraft:
+def scope_event(
+    ctx: TenantContext, scope: Scope, event_type: str, source: ContentSource | None = None
+) -> EventDraft:
     request_id = context.request_id.get()
+    actor = EventActor("user", ctx.user_id, "session")
+    trust, provenance = source or actor.source()
     return EventDraft(
         scope.owner,
-        EventActor("user", ctx.user_id, "session"),
+        actor,
         event_type,
         {"user_id": str(ctx.user_id), "kind": scope.kind},
         scope_id=scope.id,
         request_id=UUID(request_id) if request_id else None,
+        trust=trust,
+        provenance=provenance,
     )
 
 
@@ -125,6 +132,7 @@ class ScopeStore(Protocol):
         now: datetime,
         *,
         work: UnitOfWork | None = None,
+        source: ContentSource | None = None,
     ) -> Scope: ...
 
     async def update(
@@ -135,4 +143,5 @@ class ScopeStore(Protocol):
         now: datetime,
         *,
         work: UnitOfWork | None = None,
+        source: ContentSource | None = None,
     ) -> Scope: ...

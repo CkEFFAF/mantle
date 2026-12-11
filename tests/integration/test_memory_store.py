@@ -12,6 +12,7 @@ from conftest import GLOBAL_ROOT, DatabaseUrls, psycopg_url
 from mantle.core.clock import SystemClock
 from mantle.core.fakes import FakeClock
 from mantle.core.tenancy import GLOBAL_OWNER_ID, TenantContext
+from mantle.core.trust import origin
 from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_fakes import InMemoryEventLog
@@ -145,8 +146,37 @@ async def test_remember_update_and_retract(stores: Stores) -> None:
     ]
 
 
+async def test_an_agent_edit_cannot_keep_the_previous_trusted_label(stores: Stores) -> None:
+    project = await stores.project()
+    now = stores.clock.now()
+    human = origin("user", f"user:{ALICE}")
+    agent = origin("agent", f"token:{UUID(int=2115)}")
+    memory_id = await stores.remember(
+        2116, project, "Initial fact", trust="trusted", provenance=human
+    )
+    changed = await stores.memory.update(
+        WRITER,
+        memory_id,
+        MemoryChanges(summary="Imported summary", source=("untrusted", agent)),
+        1,
+        now,
+    )
+    assert (changed.trust, changed.provenance) == ("untrusted", agent)
+    feedback = await stores.memory.feedback(WRITER, memory_id, "useful", now)
+    assert (feedback.trust, feedback.provenance) == ("untrusted", agent)
+    (event,) = await stores.events.list(WRITER, types={"memory.updated"})
+    assert (event.trust, event.provenance) == ("untrusted", agent)
+    assert await stores.memory.get(OUTSIDER, memory_id) is None
+
+
 async def test_group_memory_follows_group_roles(stores: Stores) -> None:
-    memory_id = await stores.remember(2120, LAB_ROOT, "The lab GPU budget is 400 hours")
+    memory_id = await stores.remember(
+        2120,
+        LAB_ROOT,
+        "The lab GPU budget is 400 hours",
+        trust="trusted",
+        provenance=origin("user", f"user:{ALICE}"),
+    )
     assert await stores.memory.get(READER, memory_id) is not None
     with pytest.raises(MemoryForbidden):
         await stores.memory.update(
@@ -156,6 +186,17 @@ async def test_group_memory_follows_group_roles(stores: Stores) -> None:
         await stores.memory.feedback(READER, memory_id, "wrong", stores.clock.now())
     with pytest.raises(MemoryNotFound):
         await stores.memory.retract(OUTSIDER, memory_id, stores.clock.now())
+    editor = TenantContext(BOB, (LAB,), (LAB,))
+    source = origin("user", f"user:{BOB}")
+    updated = await stores.memory.update(
+        editor,
+        memory_id,
+        MemoryChanges(summary="Lab budget", source=("trusted", source)),
+        1,
+        stores.clock.now(),
+    )
+    assert (updated.trust, updated.provenance) == ("untrusted", source)
+    assert updated.content == "The lab GPU budget is 400 hours"
 
 
 @pytest.mark.integration

@@ -43,6 +43,7 @@ def _event(row: asyncpg.Record) -> Event:
         scope_id=row["scope_id"],
         request_id=row["request_id"],
         trust=row["trust"],
+        provenance=row["provenance"],
     )
 
 
@@ -99,6 +100,7 @@ class PostgresEventLog:
 
     async def _insert(self, connection: Connection, event: EventDraft) -> Event:
         payload = validate_event_payload(event.type, event.payload)
+        trust, provenance = event.source()
         actor = {
             "kind": event.actor.kind,
             "id": str(event.actor.id) if event.actor.id is not None else None,
@@ -107,10 +109,11 @@ class PostgresEventLog:
         row = await connection.fetchrow(
             """
             INSERT INTO public.events
-                (ts, owner_kind, owner_id, scope_id, actor, type, payload, trust, request_id)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                (ts, owner_kind, owner_id, scope_id, actor, type, payload, trust, request_id,
+                 provenance)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
             RETURNING id, ts, owner_kind, owner_id, scope_id, actor, type, payload,
-                      trust, request_id
+                      trust, request_id, provenance
             """,
             self._clock.now().astimezone(UTC),
             event.owner.kind,
@@ -119,8 +122,9 @@ class PostgresEventLog:
             actor,
             event.type,
             payload,
-            event.trust,
+            trust,
             event.request_id,
+            provenance,
         )
         if row is None:
             raise RuntimeError("Event insertion returned no row")
@@ -143,7 +147,7 @@ class PostgresEventLog:
             rows = await connection.fetch(
                 """
                 SELECT id, ts, owner_kind, owner_id, scope_id, actor, type, payload,
-                       trust, request_id
+                       trust, request_id, provenance
                 FROM public.events
                 WHERE ($1::text IS NULL OR scope_id = $1)
                   AND ($2::text[] IS NULL OR type = ANY($2))
@@ -203,6 +207,6 @@ class PostgresOutbox:
 _WATERMARK = "SELECT admin.event_watermark()::text"
 _SINCE = """
     SELECT xid::text AS xid, id, ts, owner_kind, owner_id, scope_id, type, actor, payload,
-           trust, request_id
+           trust, request_id, provenance
     FROM admin.events_since($1::text::xid8, $2, $3)
 """

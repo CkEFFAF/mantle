@@ -7,6 +7,7 @@ from typing import Literal
 
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import TrustLevel, content_trust, derive, origin
 from mantle.substrate.conversations_protocol import MAX_TEXT, Summary, SummaryBatch, SummaryTarget
 from mantle.substrate.jobs_protocol import JobDraft
 
@@ -54,12 +55,16 @@ async def summarize_batch(
     ids: IdSource,
 ) -> Summary | None:
     turns: list[JsonObject] = []
+    levels: list[TrustLevel] = ["internal"]
+    if batch.previous is not None:
+        levels.append(content_trust(batch.previous.trust, batch.previous.provenance))
     through = None
     remaining = MAX_MESSAGE_CHARS
     for message in batch.messages:
         if turns and len(message.text) > remaining:
             break
         turns.append({"role": message.role, "text": message.text})
+        levels.append(message.trust_for(ctx.user_id))
         remaining -= len(message.text)
         through = message.id
     if through is None:
@@ -74,4 +79,15 @@ async def summarize_batch(
     )
     if not content:
         raise ValueError("The summarizer returned no text")
-    return Summary(ids(), target.conversation_id, through, content, model[:128], kind, clock.now())
+    summary_id = ids()
+    return Summary(
+        summary_id,
+        target.conversation_id,
+        through,
+        content,
+        model[:128],
+        kind,
+        clock.now(),
+        derive(levels),
+        origin("provider", f"summary:{summary_id}"),
+    )

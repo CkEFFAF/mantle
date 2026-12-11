@@ -2991,6 +2991,13 @@ export interface components {
         DeviceEventReply: {
             /** Id */
             id: number;
+            provenance?: components["schemas"]["JsonObject-Output"];
+            /**
+             * Trust
+             * @default untrusted
+             * @enum {string}
+             */
+            trust: "trusted" | "internal" | "untrusted";
             /**
              * Ts
              * Format: date-time
@@ -3913,6 +3920,10 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /** Provenance */
+            provenance?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
             /** Reply To */
             reply_to: string | null;
             /**
@@ -4512,6 +4523,11 @@ export interface components {
             /** Summary */
             summary: string | null;
             /**
+             * Tainted By
+             * @default []
+             */
+            tainted_by: string[];
+            /**
              * Task Id
              * Format: uuid
              */
@@ -4684,6 +4700,16 @@ export interface components {
             kind: components["schemas"]["SummaryKind"];
             /** Model */
             model: string | null;
+            /** Provenance */
+            provenance?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+            /**
+             * Trust
+             * @default untrusted
+             * @enum {string}
+             */
+            trust: "trusted" | "internal" | "untrusted";
             /**
              * Upto Message Id
              * Format: uuid
@@ -5069,8 +5095,15 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            provenance?: components["schemas"]["JsonObject-Output"];
             /** Title */
             title: string;
+            /**
+             * Trust
+             * @default untrusted
+             * @enum {string}
+             */
+            trust: "trusted" | "internal" | "untrusted";
             /** Version */
             version: number;
         };

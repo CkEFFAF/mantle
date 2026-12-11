@@ -1,6 +1,7 @@
 """PostgreSQL tasks, runs and steering messages."""
 
 import json
+from collections.abc import Collection
 from datetime import datetime, timedelta
 from typing import cast
 from uuid import UUID
@@ -9,6 +10,7 @@ import asyncpg
 
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import RefId
 
 from .conversations import PostgresConversationStore
 from .database import Connection, Database
@@ -40,7 +42,7 @@ _TASK = """id, bot_id, scope_id, conversation_id, title, description, status, wa
       waiting_reason, progress, priority, parent_id, created_by, version, created_at,
       updated_at"""
 _RUN = """id, task_id, bot_id, attempt, status, lease_epoch, checkpoint, summary, error_code,
-      started_at, ended_at, lease_expires_at"""
+      started_at, ended_at, lease_expires_at, tainted_by"""
 _INSERT = f"""
     INSERT INTO public.tasks (
       id, owner_kind, owner_id, bot_id, scope_id, conversation_id, title, description,
@@ -106,8 +108,8 @@ _LAST_RUN = f"""
 _START = f"""
     INSERT INTO public.runs (
       id, owner_kind, owner_id, task_id, bot_id, attempt, status, lease_epoch, checkpoint,
-      started_at
-    ) VALUES ($1, 'user', $2, $3, $4, $5, 'running', $6, $7, $8)
+      started_at, tainted_by
+    ) VALUES ($1, 'user', $2, $3, $4, $5, 'running', $6, $7, $8, $9)
     RETURNING {_RUN}
 """
 _RUNNING = f"""
@@ -117,7 +119,7 @@ _RUNNING = f"""
     RETURNING {_TASK}
 """
 _CHECKPOINT = """
-    UPDATE public.runs SET checkpoint = $2
+    UPDATE public.runs SET checkpoint = $2, tainted_by = $3
     WHERE id = $1 AND status IN ('running', 'waiting')
     RETURNING task_id
 """
@@ -191,6 +193,7 @@ def _run(row: asyncpg.Record) -> Run:
         started_at=row["started_at"],
         ended_at=row["ended_at"],
         lease_expires_at=row["lease_expires_at"],
+        tainted_by=tuple(row["tainted_by"]),
     )
 
 
@@ -382,8 +385,18 @@ class PostgresTaskStore:
             attempt = 1 if last is None else last["attempt"] + 1
             epoch = 0 if last is None else last["lease_epoch"] + 1
             checkpoint = {} if last is None else _json(last["checkpoint"])
+            tainted_by = [] if last is None else last["tainted_by"]
             started = await conn.fetchrow(
-                _START, run_id, ctx.user_id, task.id, bot_id, attempt, epoch, checkpoint, now
+                _START,
+                run_id,
+                ctx.user_id,
+                task.id,
+                bot_id,
+                attempt,
+                epoch,
+                checkpoint,
+                now,
+                tainted_by,
             )
             assert started is not None
             running = await conn.fetchrow(_RUNNING, task.id, now)
@@ -404,13 +417,15 @@ class PostgresTaskStore:
         progress: JsonObject | None,
         *,
         fence: tuple[Run, datetime] | None = None,
+        tainted_by: Collection[RefId] = (),
     ) -> None:
         async with self._database.unit_of_work(ctx, None) as unit:
             conn = unit.connection_for(self._database, ctx)
             run = await self._locked_run(conn, run_id)
             if run is None or (fence is not None and not owns_run_lease(run, *fence)):
                 raise RunNotFound
-            task_id = await conn.fetchval(_CHECKPOINT, run_id, checkpoint)
+            sources = sorted(set(run.tainted_by).union(tainted_by))
+            task_id = await conn.fetchval(_CHECKPOINT, run_id, checkpoint, sources)
             if task_id is None:
                 raise RunNotFound
             if progress is not None:

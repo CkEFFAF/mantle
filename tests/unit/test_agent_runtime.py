@@ -11,6 +11,7 @@ from pydantic import JsonValue
 
 from mantle.core.fakes import FakeClock
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import origin
 from mantle.runtime.agent import AgentRuntime, Limits, RunEvent, RunHandle
 from mantle.runtime.core_tools import build_core_tools
 from mantle.runtime.fakes import ScriptedModel
@@ -21,8 +22,10 @@ from mantle.substrate.bots_fakes import InMemoryBotStore, sample_template
 from mantle.substrate.bots_protocol import BotDraft
 from mantle.substrate.events_fakes import InMemoryEventLog
 from mantle.substrate.memory_fakes import InMemoryMemoryStore
+from mantle.substrate.memory_protocol import MemoryDraft
 from mantle.substrate.protocol import Owner
 from mantle.substrate.records_fakes import InMemoryRecordStore
+from mantle.substrate.records_protocol import RecordDraft
 from mantle.substrate.refs_fakes import InMemoryRefStore
 from mantle.substrate.scopes_fakes import InMemoryScopeStore
 from mantle.substrate.scopes_protocol import Scope
@@ -161,6 +164,57 @@ async def test_tool_loop_writes_a_record_then_answers() -> None:
     assert "shell.exec" not in names and {"ask_user", "tasks.update"} <= names
     third = world.model.calls[2].messages
     assert [m.role for m in third[-3:]] == ["assistant", "tool", "tool"]
+
+
+async def test_mixed_read_results_label_later_replies_and_bot_writes() -> None:
+    world = await _world(
+        [
+            _reply(
+                "",
+                ("memory.recall", {"query": "orchid"}),
+                ("records.query", {"text": "orchid"}),
+                ("records.put", {"type": "note", "body": {"text": "Independent note"}}),
+            ),
+            _reply(
+                "I found the project notes.",
+                ("records.put", {"type": "note", "body": {"text": "Orchid draft"}}),
+                ("memory.remember", {"kind": "fact", "content": "Orchid notes found"}),
+            ),
+            _reply("The draft is saved."),
+        ]
+    )
+    scope = world.handle.bot.scope_id
+    memory_id, record_id = UUID(int=3498), UUID(int=3499)
+    source = origin("import", "import:sample")
+    await world.memory.remember(
+        ALICE,
+        MemoryDraft(memory_id, scope, "fact", "Orchid data", trust="untrusted", provenance=source),
+        START,
+    )
+    await world.records.create(
+        ALICE,
+        RecordDraft(record_id, scope, "note", {"text": "Orchid source"}, "untrusted", source),
+        START,
+    )
+    events = await _run(world)
+    results = [event for event in events if event.kind == "tool_result"]
+    assert [event.trust for event in results[:3]] == ["untrusted", "untrusted", "internal"]
+    before, after = [event.text.split()[1] for event in results if event.text.startswith("Saved ")]
+    first = await world.records.get(ALICE, UUID(before))
+    derived = await world.records.get(ALICE, UUID(after))
+    items = await world.memory.list_items(ALICE, scope)
+    (remembered,) = [item for item in items if item.id != memory_id]
+    (run,) = await world.tasks.runs(ALICE, world.handle.task.id)
+    bot_source = origin("bot", f"run:{run.id}", bot_id=run.bot_id)
+    assert first is not None and first.trust == "internal"
+    assert derived is not None and (derived.trust, derived.provenance) == ("untrusted", bot_source)
+    assert (remembered.trust, remembered.provenance) == ("untrusted", bot_source)
+    assert set(run.tainted_by) == {f"memory:{memory_id}", f"record:{record_id}"}
+    assert all(
+        (event.trust, event.provenance) == ("untrusted", bot_source)
+        for event in events
+        if event.kind == "token" or (event.kind == "message" and event.text)
+    )
 
 
 async def test_bad_arguments_and_unknown_tools_go_back_to_the_model() -> None:

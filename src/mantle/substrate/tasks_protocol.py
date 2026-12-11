@@ -1,5 +1,6 @@
 """Tasks, runs and steering messages with the task state machine (m22 §2, §4.1)."""
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, Protocol
@@ -8,6 +9,7 @@ from uuid import UUID
 from mantle.core import context
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import RefId, origin
 
 from .events_protocol import EventActor, EventDraft
 from .protocol import Owner, UnitOfWork
@@ -104,6 +106,7 @@ class Run:
     started_at: datetime
     ended_at: datetime | None
     lease_expires_at: datetime | None = None
+    tainted_by: tuple[RefId, ...] = ()
 
 
 def owns_run_lease(
@@ -202,7 +205,7 @@ def run_event(ctx: TenantContext, run: Run, event_type: str) -> EventDraft:
     request_id = context.request_id.get()
     return EventDraft(
         Owner.user(ctx.user_id),
-        EventActor("user", ctx.user_id, "session"),
+        EventActor("system", None, "internal"),
         event_type,
         {
             "user_id": str(ctx.user_id),
@@ -212,6 +215,7 @@ def run_event(ctx: TenantContext, run: Run, event_type: str) -> EventDraft:
             "status": run.status,
         },
         request_id=UUID(request_id) if request_id else None,
+        provenance=origin("system", f"run:{run.id}", bot_id=run.bot_id),
     )
 
 
@@ -274,6 +278,7 @@ class TaskStore(Protocol):
         progress: JsonObject | None,
         *,
         fence: tuple[Run, datetime] | None = None,
+        tainted_by: Collection[RefId] = (),
     ) -> None:
         """Save an active run's checkpoint (and the task's progress); else ``RunNotFound``."""
         ...

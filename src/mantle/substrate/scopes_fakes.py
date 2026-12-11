@@ -9,6 +9,7 @@ from datetime import datetime
 from mantle.core.ids import UUID7Source
 from mantle.core.protocol import IdSource
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import ContentSource, origin
 
 from .events_fakes import InMemoryEventLog, _MemoryUnitOfWork
 from .protocol import Owner, UnitOfWork, validate_scope_limit
@@ -102,6 +103,7 @@ class InMemoryScopeStore:
         now: datetime,
         *,
         work: UnitOfWork | None = None,
+        source: ContentSource | None = None,
     ) -> Scope:
         async with self._work(ctx, work) as unit:
             if parent_id == user_root(ctx.user_id):
@@ -120,6 +122,7 @@ class InMemoryScopeStore:
 
             unit.undo.append(undo)
             if scope.kind == "project":
+                trust, provenance = source or ("trusted", origin("user", f"user:{ctx.user_id}"))
                 await self.records.create(
                     ctx,
                     RecordDraft(
@@ -127,11 +130,13 @@ class InMemoryScopeStore:
                         scope.id,
                         PROJECT_TYPE,
                         project_body(scope.id, scope.title, scope.status),
+                        trust=trust,
+                        provenance=provenance,
                     ),
                     now,
                     work=unit,
                 )
-            self._events._append(unit, scope_event(ctx, scope, "scope.created"))
+            self._events._append(unit, scope_event(ctx, scope, "scope.created", source))
             return scope
 
     async def update(
@@ -142,6 +147,7 @@ class InMemoryScopeStore:
         now: datetime,
         *,
         work: UnitOfWork | None = None,
+        source: ContentSource | None = None,
     ) -> Scope:
         async with self._work(ctx, work) as unit:
             current = self._visible(ctx, scope_id)
@@ -172,6 +178,16 @@ class InMemoryScopeStore:
             ):
                 project = self.records._project(ctx, scope.id)
                 body = project_body(scope.id, scope.title, scope.status)
-                await self.records.update(ctx, project.id, body, project.version, now, work=unit)
-            self._events._append(unit, scope_event(ctx, scope, "scope.updated"))
+                trust, provenance = source or ("trusted", origin("user", f"user:{ctx.user_id}"))
+                await self.records.update(
+                    ctx,
+                    project.id,
+                    body,
+                    project.version,
+                    now,
+                    work=unit,
+                    trust=trust,
+                    provenance=provenance,
+                )
+            self._events._append(unit, scope_event(ctx, scope, "scope.updated", source))
             return scope

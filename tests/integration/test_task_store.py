@@ -198,13 +198,15 @@ async def test_state_machine_moves_task_and_run_together(world: World) -> None:
     with pytest.raises(TaskNotFound):
         await world.tasks.transition(BOB, task_id, Transition("cancelled"), None, now)
 
-    types = [
-        event.type
-        for event in await world.events.list(
-            ALICE, types={"task.created", "task.updated", "run.started", "run.ended"}
-        )
-    ]
+    events = await world.events.list(
+        ALICE, types={"task.created", "task.updated", "run.started", "run.ended"}
+    )
+    types = [event.type for event in events]
     assert types.count("run.started") == 2 and types.count("run.ended") == 2
+    for event in events:
+        if event.type.startswith("run."):
+            assert event.actor.kind == "system" and event.trust == "trusted"
+            assert event.provenance["ref"] == f"run:{event.payload['run_id']}"
 
 
 async def test_steering_reaches_only_active_runs_once(world: World) -> None:
@@ -253,6 +255,10 @@ async def test_run_lease_has_one_owner_and_fences_an_expired_attempt(world: Worl
     crossing_renewal = await world.tasks.renew_run(BOB, lease, world.clock.now())
     renewed = await world.tasks.renew_run(ALICE, lease, world.clock.now())
     assert not crossing_renewal and renewed
+    source = f"message:{world.id()}"
+    await world.tasks.checkpoint(
+        ALICE, run.id, {"turn": 1}, None, fence=(lease, world.clock.now()), tainted_by=(source,)
+    )
     await world.tasks.checkpoint(ALICE, run.id, {"turn": 2}, None, fence=(lease, world.clock.now()))
     world.clock.advance(timedelta(seconds=31))
     with pytest.raises(RunNotFound):
@@ -264,7 +270,13 @@ async def test_run_lease_has_one_owner_and_fences_an_expired_attempt(world: Worl
     assert (first.status, second.attempt, second.status) == ("lost", 2, "running")
     assert second.lease_epoch == first.lease_epoch + 1
     assert second.checkpoint == {"turn": 2}
+    assert first.tainted_by == second.tainted_by == (source,)
     with pytest.raises(RunNotFound):
         await world.tasks.checkpoint(
-            ALICE, run.id, {"stale": True}, None, fence=(lease, world.clock.now())
+            ALICE,
+            run.id,
+            {"stale": True},
+            None,
+            fence=(lease, world.clock.now()),
+            tainted_by=(f"message:{world.id()}",),
         )

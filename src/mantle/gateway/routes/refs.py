@@ -219,7 +219,9 @@ async def create_ref(
             if snapshot is None:
                 raise RefNotFound
             draft = RefDraft(ids(), body.scope, body.kind, body.target, snapshot)
-            ref = await services.store.create(tenant, draft, now, work=work)
+            ref = await services.store.create(
+                tenant, draft, now, work=work, source=principal.content_source()
+            )
         except (RefNotFound, RefForbidden, InvalidRef) as error:
             _fail(error)
         return WriteResponse(201, _reply(ref).model_dump(mode="json"))
@@ -305,7 +307,12 @@ async def pin_ref(
     await authorize_scope(request, principal, GrantOperation.SCOPES_WRITE, body.scope)
     try:
         pin = await services.store.pin(
-            principal.tenant(), body.scope, body.ref_id, body.position, _now(request)
+            principal.tenant(),
+            body.scope,
+            body.ref_id,
+            body.position,
+            _now(request),
+            source=principal.content_source(),
         )
     except (RefNotFound, RefForbidden, InvalidRef) as error:
         _fail(error)
@@ -322,7 +329,9 @@ async def unpin_ref(
 ) -> Response:
     await authorize_scope(request, principal, GrantOperation.SCOPES_WRITE, scope)
     try:
-        await services.store.unpin(principal.tenant(), scope, ref_id)
+        await services.store.unpin(
+            principal.tenant(), scope, ref_id, source=principal.content_source()
+        )
     except (RefNotFound, RefForbidden) as error:
         _fail(error)
     return Response(status_code=204)

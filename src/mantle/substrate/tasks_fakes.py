@@ -1,6 +1,6 @@
 """In-memory tasks, runs and steering messages."""
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Collection
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -8,6 +8,7 @@ from uuid import UUID
 
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import RefId
 
 from .events_fakes import InMemoryEventLog, _MemoryUnitOfWork
 from .protocol import UnitOfWork
@@ -252,6 +253,7 @@ class InMemoryTaskStore:
             error_code=None,
             started_at=now,
             ended_at=None,
+            tainted_by=() if last is None else last.tainted_by,
         )
         self._runs[run_id] = (ctx.user_id, run)
         running = replace(
@@ -275,6 +277,7 @@ class InMemoryTaskStore:
         progress: JsonObject | None,
         *,
         fence: tuple[Run, datetime] | None = None,
+        tainted_by: Collection[RefId] = (),
     ) -> None:
         run = await self.get_run(ctx, run_id)
         if (
@@ -283,7 +286,9 @@ class InMemoryTaskStore:
             or (fence and not owns_run_lease(run, *fence))
         ):
             raise RunNotFound
-        self._runs[run_id] = (ctx.user_id, replace(run, checkpoint=dict(checkpoint)))
+        sources = tuple(sorted(set(run.tainted_by).union(tainted_by)))
+        saved = replace(run, checkpoint=dict(checkpoint), tainted_by=sources)
+        self._runs[run_id] = (ctx.user_id, saved)
         task = self._mine(ctx, run.task_id)
         if task is not None and progress is not None:
             self._tasks[task.id] = (ctx.user_id, replace(task, progress=dict(progress)))

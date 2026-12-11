@@ -8,6 +8,7 @@ from uuid import UUID
 
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import content_trust, derive
 
 from .events_fakes import InMemoryEventLog, _MemoryUnitOfWork
 from .memory_protocol import tokens
@@ -205,7 +206,9 @@ class InMemoryRecordStore:
             )
             self._events._append(unit, record_event(ctx, record, "record.created"))
             self._records[record.id] = record
-            self._versions[record.id] = [RecordVersion(1, title, body, actor, now)]
+            self._versions[record.id] = [
+                RecordVersion(1, title, body, actor, now, record.trust, record.provenance)
+            ]
 
             def undo() -> None:
                 self._records.pop(record.id, None)
@@ -265,7 +268,11 @@ class InMemoryRecordStore:
                 schema_version=schema_version,
                 title=title,
                 body=normalized,
-                trust=current.trust if trust is None else trust,
+                trust=current.trust
+                if trust is None
+                else derive(
+                    (trust, content_trust(current.trust, current.provenance, reader=ctx.user_id))
+                ),
                 provenance=current.provenance if provenance is None else provenance,
                 version=current.version + 1,
                 updated_by=actor,
@@ -274,7 +281,11 @@ class InMemoryRecordStore:
             self._events._append(unit, record_event(ctx, record, "record.updated"))
             self._records[record_id] = record
             versions = self._versions[record_id]
-            versions.append(RecordVersion(record.version, title, normalized, actor, now))
+            versions.append(
+                RecordVersion(
+                    record.version, title, normalized, actor, now, record.trust, record.provenance
+                )
+            )
 
             def undo() -> None:
                 self._records[record_id] = current

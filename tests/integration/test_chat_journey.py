@@ -149,6 +149,8 @@ async def test_a_message_becomes_a_task_a_bot_answers(
             keyed = {**headers, "Idempotency-Key": str(UUID(int=3903))}
             sent = await owner.post(path, json=payload, headers=keyed)
             assert sent.status_code == 201, sent.text
+            assert sent.json()["trust"] == "trusted"
+            assert sent.json()["provenance"] == {"kind": "user", "ref": f"user:{OWNER}"}
             await interrupted.wait()
             replay = await owner.post(path, json=payload, headers=keyed)
             assert replay.status_code == 201 and replay.headers["Idempotent-Replayed"] == "true"
@@ -181,6 +183,12 @@ async def test_a_message_becomes_a_task_a_bot_answers(
                 assert [row["id"] for row in matching.json()] == expected
             (run,) = (await owner.get(f"/v1/tasks/{task['id']}/runs")).json()
             assert run["status"] == "done" and run["summary"].startswith("simulated-")
+            assert run["tainted_by"] == [] and reply["trust"] == "internal"
+            assert reply["provenance"] == {
+                "kind": "bot",
+                "ref": f"run:{run['id']}",
+                "bot_id": run["bot_id"],
+            }
             usage = (await owner.get("/v1/usage", params={"group_by": "model"})).json()
             # The simulator first calls the first offered tool, then answers.
             assert [(row["key"], row["requests"]) for row in usage["items"]] == [("sim-chat", 2)]

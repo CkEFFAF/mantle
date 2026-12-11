@@ -349,7 +349,8 @@ class PostgresDeviceRegistry:
         async with self._database.tenant_transaction(tenant) as conn:
             rows = await conn.fetch(
                 """
-                SELECT id, ts, owner_kind, owner_id, scope_id, actor, type, payload, trust, request_id
+                SELECT id, ts, owner_kind, owner_id, scope_id, actor, type, payload,
+                       trust, request_id, provenance
                 FROM public.events
                 WHERE owner_kind = 'user' AND owner_id = $1
                   AND type LIKE 'device.%' AND payload->>'device_id' = $2

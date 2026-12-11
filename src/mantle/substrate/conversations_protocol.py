@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, Valid
 from mantle.core import context
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import TrustLevel, content_trust, known_origin, recorded_origin
 
 from .events_protocol import ActorVia, EventActor, EventDraft
 from .protocol import Owner, UnitOfWork
@@ -20,7 +21,7 @@ type ConversationKind = Literal["direct", "project", "group"]
 type AuthorKind = Literal["user", "bot", "system"]
 type MessageRole = Literal["user", "assistant", "tool", "system"]
 type MessageStatus = Literal["streaming", "complete", "failed", "redacted"]
-type Trust = Literal["trusted", "internal", "untrusted"]
+type Trust = TrustLevel
 MAX_BLOCKS = 50
 MAX_TEXT = 100_000
 MAX_CONTENT_BYTES = 262_144
@@ -213,6 +214,11 @@ class Message:
     created_at: datetime
     provenance: JsonObject = field(default_factory=dict)
 
+    def trust_for(self, reader: UUID) -> TrustLevel:
+        if self.author_kind == "user" and self.author_id != reader:
+            return "untrusted"
+        return content_trust(self.trust, self.provenance, reader=reader)
+
 
 @dataclass(frozen=True, slots=True)
 class MessageDraft:
@@ -228,13 +234,20 @@ class MessageDraft:
     task_id: UUID | None = None
     run_id: UUID | None = None
     reply_to: UUID | None = None
-    trust: Trust = "internal"
+    trust: Trust | None = None
     provenance: JsonObject = field(default_factory=dict)
     via: ActorVia | None = None
 
     def actor(self) -> EventActor:
         via = self.via or ("session" if self.author_kind == "user" else "internal")
         return EventActor(self.author_kind, self.author_id, via)
+
+    def source(self) -> tuple[TrustLevel, JsonObject]:
+        trust, fallback = self.actor().source()
+        return self.trust or trust, {
+            **self.provenance,
+            **(known_origin(self.provenance) or fallback),
+        }
 
 
 type SummaryKind = Literal["idle", "manual", "rolling"]
@@ -250,6 +263,8 @@ class Summary:
     model: str | None
     kind: SummaryKind
     created_at: datetime
+    trust: TrustLevel = "untrusted"
+    provenance: JsonObject = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -285,6 +300,8 @@ def summary_event(ctx: TenantContext, scope_id: str, summary: Summary) -> EventD
             "kind": summary.kind,
         },
         scope_id=scope_id,
+        trust=summary.trust,
+        provenance=recorded_origin(summary.provenance, f"summary:{summary.id}"),
     )
 
 
@@ -318,7 +335,8 @@ def message_event(
         payload,
         scope_id=scope_id,
         request_id=UUID(request_id) if request_id else None,
-        trust=message.trust,
+        trust=message.trust_for(ctx.user_id),
+        provenance=recorded_origin(message.provenance, f"message:{message.id}"),
     )
 
 

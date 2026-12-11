@@ -12,6 +12,7 @@ from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.grants import GrantOperation
 from mantle.core.principal import Principal
 from mantle.core.protocol import Clock, IdSource
+from mantle.core.trust import content_trust, recorded_origin
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_protocol import (
@@ -119,7 +120,7 @@ class RecallHit(BaseModel):
     parts: dict[str, float]
 
 
-def _reply(item: MemoryItem) -> MemoryReply:
+def _reply(item: MemoryItem, reader: UUID) -> MemoryReply:
     return MemoryReply(
         id=item.id,
         owner_kind=item.owner.kind,
@@ -130,8 +131,8 @@ def _reply(item: MemoryItem) -> MemoryReply:
         summary=item.summary,
         importance=item.importance,
         confidence=item.confidence,
-        trust=item.trust,
-        provenance=item.provenance,
+        trust=content_trust(item.trust, item.provenance, reader=reader),
+        provenance=recorded_origin(item.provenance, f"memory:{item.id}"),
         status=item.status,
         valid_until=item.valid_until,
         last_used_at=item.last_used_at,
@@ -223,6 +224,7 @@ async def remember(
     now = _now(request)
 
     async def create(work: UnitOfWork | None) -> WriteResponse:
+        trust, provenance = principal.content_source()
         draft = MemoryDraft(
             ids(),
             body.scope,
@@ -230,15 +232,15 @@ async def remember(
             body.content,
             body.summary or None,
             body.importance,
-            trust="trusted",
-            provenance={"kind": "user"},
+            trust=trust,
+            provenance=provenance,
             valid_until=body.valid_until,
         )
         try:
             item = await store.remember(tenant, draft, now, work=work)
         except (MemoryNotFound, MemoryForbidden, InvalidMemory) as error:
             _fail(error)
-        return WriteResponse(201, _reply(item).model_dump(mode="json"))
+        return WriteResponse(201, _reply(item, principal.user_id).model_dump(mode="json"))
 
     return await idem.execute(tenant, body.model_dump(mode="json"), create)
 
@@ -262,7 +264,10 @@ async def recall(
         limit=body.limit,
     )
     hits = await store.recall(principal.tenant(), query, _now(request))
-    return [RecallHit(memory=_reply(h.item), score=h.score, parts=h.parts) for h in hits]
+    return [
+        RecallHit(memory=_reply(h.item, principal.user_id), score=h.score, parts=h.parts)
+        for h in hits
+    ]
 
 
 @router.get("", openapi_extra=_READ, responses=_ERRORS)
@@ -291,7 +296,7 @@ async def list_memory(
     except (MemoryNotFound, InvalidMemory) as error:
         _fail(error)
     return MemoryPage(
-        items=[_reply(item) for item in rows[:limit]],
+        items=[_reply(item, principal.user_id) for item in rows[:limit]],
         next_cursor=_cursor(rows[limit - 1]) if len(rows) > limit else None,
     )
 
@@ -309,7 +314,7 @@ async def get_memory(
     if item is None:
         _fail(MemoryNotFound())
     await authorize_scope(request, principal, GrantOperation.MEMORY_RECALL, item.scope_id)
-    return _reply(item)
+    return _reply(item, principal.user_id)
 
 
 @router.patch("/{memory_id}", openapi_extra=_WRITE, responses=_ERRORS)
@@ -322,7 +327,12 @@ async def update_memory(
 ) -> MemoryReply:
     await _changeable(request, principal, store, memory_id)
     changes = MemoryChanges(
-        body.content, body.summary, body.kind, body.importance, body.valid_until
+        body.content,
+        body.summary,
+        body.kind,
+        body.importance,
+        body.valid_until,
+        principal.content_source(),
     )
     try:
         item = await store.update(
@@ -330,7 +340,7 @@ async def update_memory(
         )
     except (MemoryNotFound, MemoryForbidden, MemoryConflict, InvalidMemory) as error:
         _fail(error)
-    return _reply(item)
+    return _reply(item, principal.user_id)
 
 
 @router.post("/{memory_id}/retract", openapi_extra=_WRITE, responses=_ERRORS)
@@ -339,9 +349,10 @@ async def retract_memory(
 ) -> MemoryReply:
     await _changeable(request, principal, store, memory_id)
     try:
-        return _reply(await store.retract(principal.tenant(), memory_id, _now(request)))
+        item = await store.retract(principal.tenant(), memory_id, _now(request))
     except (MemoryNotFound, MemoryForbidden) as error:
         _fail(error)
+    return _reply(item, principal.user_id)
 
 
 @router.post("/{memory_id}/feedback", openapi_extra=_WRITE, responses=_ERRORS)
@@ -357,7 +368,7 @@ async def memory_feedback(
         item = await store.feedback(principal.tenant(), memory_id, body.signal, _now(request))
     except (MemoryNotFound, MemoryForbidden) as error:
         _fail(error)
-    return _reply(item)
+    return _reply(item, principal.user_id)
 
 
 def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:

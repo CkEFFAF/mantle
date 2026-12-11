@@ -1936,6 +1936,19 @@
             "title": "Id",
             "type": "integer"
           },
+          "provenance": {
+            "$ref": "#/components/schemas/JsonObject-Output"
+          },
+          "trust": {
+            "default": "untrusted",
+            "enum": [
+              "trusted",
+              "internal",
+              "untrusted"
+            ],
+            "title": "Trust",
+            "type": "string"
+          },
           "ts": {
             "format": "date-time",
             "title": "Ts",
@@ -4420,6 +4433,13 @@
             "title": "Id",
             "type": "string"
           },
+          "provenance": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Provenance",
+            "type": "object"
+          },
           "reply_to": {
             "anyOf": [
               {
@@ -6010,6 +6030,14 @@
             ],
             "title": "Summary"
           },
+          "tainted_by": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Tainted By",
+            "type": "array"
+          },
           "task_id": {
             "format": "uuid",
             "title": "Task Id",
@@ -6458,6 +6486,23 @@
               }
             ],
             "title": "Model"
+          },
+          "provenance": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Provenance",
+            "type": "object"
+          },
+          "trust": {
+            "default": "untrusted",
+            "enum": [
+              "trusted",
+              "internal",
+              "untrusted"
+            ],
+            "title": "Trust",
+            "type": "string"
           },
           "upto_message_id": {
             "format": "uuid",
@@ -7795,8 +7840,21 @@
             "title": "Created At",
             "type": "string"
           },
+          "provenance": {
+            "$ref": "#/components/schemas/JsonObject-Output"
+          },
           "title": {
             "title": "Title",
+            "type": "string"
+          },
+          "trust": {
+            "default": "untrusted",
+            "enum": [
+              "trusted",
+              "internal",
+              "untrusted"
+            ],
+            "title": "Trust",
             "type": "string"
           },
           "version": {

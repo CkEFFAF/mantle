@@ -171,6 +171,7 @@ async def test_a_local_agent_bot_asks_once_then_streams_and_keeps_its_session() 
     assert world.device.prompts == []
     (question,) = await world.bot_messages()
     assert "claude agent in /home/me/project on Laptop" in question.text
+    assert (question.trust, question.provenance["ref"]) == ("untrusted", f"device:{LAPTOP}")
 
     (pending,) = await world.access.approvals(ALICE)
     assert (pending.op, pending.op_class, pending.path) == (
@@ -189,6 +190,9 @@ async def test_a_local_agent_bot_asks_once_then_streams_and_keeps_its_session() 
     assert done is not None and done.status == "done"
     (run,) = await world.tasks.runs(ALICE, task.id)
     assert run.checkpoint.get("acp_session") == "sess-1"
+    assert reply.trust == "untrusted"
+    assert reply.provenance == {"kind": "agent", "ref": f"run:{run.id}", "bot_id": str(run.bot_id)}
+    assert run.tainted_by == (f"device:{pending.device_id}", f"message:{question.id}")
 
     await world.say("Now add a test for the edge case")
     second = world.device.prompts[-1]
@@ -223,4 +227,6 @@ async def test_an_offline_device_makes_the_task_wait() -> None:
     (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
     assert (task.status, task.waiting_on) == ("waiting", "device")
     assert world.device.prompts == []
-    assert "Laptop is offline" in (await world.bot_messages())[-1].text
+    notice = (await world.bot_messages())[-1]
+    assert "Laptop is offline" in notice.text
+    assert (notice.trust, notice.provenance["ref"]) == ("untrusted", f"device:{LAPTOP}")
