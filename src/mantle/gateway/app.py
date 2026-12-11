@@ -21,6 +21,7 @@ from mantle.core.ids import UUID7Source
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.secrets import load_secrets
 from mantle.core.settings import Settings
+from mantle.models.embedding import LocalEmbedder
 from mantle.substrate.events import PostgresOutbox
 
 from .conversation_summaries import run_summaries
@@ -160,6 +161,15 @@ def create_app(
         docs_url="/v1/docs",
         redoc_url=None,
         lifespan=lifespan,
+    )
+    app.state.embedding_model = config.embedding_model if "m3" in config.features else None
+    app.state.local_background_models = "m3" in config.features
+    app.state.local_model_url = config.local_model_url
+    app.state.local_model = config.local_model
+    app.state.embedder = (
+        LocalEmbedder(config.embedding_socket, config.embedding_model)
+        if "m3" in config.features and config.embedding_socket is not None
+        else None
     )
     app.add_middleware(
         RequestContextMiddleware, ids=next_id, trusted_proxies=config.trusted_proxies

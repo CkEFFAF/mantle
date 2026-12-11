@@ -21,8 +21,17 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+import httpx
+from mantle_protocol.model_completion import (
+    MODEL_COMPLETE,
+    LocalCompletionRequest,
+    model_id_feature,
+)
+from pydantic import ValidationError
+
 from .acp import AgentError, available_agents, configured_agents, run_agent
 from .errors import DeviceError
+from .local_model import LocalModel
 from .storage import _read, atomic_write
 
 MAX_READ = 512 * 1024
@@ -75,7 +84,19 @@ class Operations:
     directory: Path
     """The client's configuration directory, where ``allowed.json`` lives."""
 
+    local_model: LocalModel | None = field(default_factory=LocalModel.from_environment)
     _staged: dict[UUID, _StagedFile] = field(default_factory=dict, init=False)
+
+    def features(self) -> tuple[str, ...]:
+        return (
+            FEATURES
+            if self.local_model is None
+            else (
+                *FEATURES,
+                MODEL_COMPLETE,
+                model_id_feature(self.local_model.model),
+            )
+        )
 
     def close_transfers(self) -> None:
         for upload in self._staged.values():
@@ -111,6 +132,7 @@ class Operations:
             "files.write": self.write_file,
             "shell.exec": self.execute,
             "agent.run": self.agent,
+            MODEL_COMPLETE: self.complete_model,
         }.get(op)
         if handler is None:
             raise OperationError("not_found", f"This device does not offer {op}")
@@ -120,6 +142,23 @@ class Operations:
             raise OperationError("not_found", "No such file or folder") from None
         except PermissionError:
             raise OperationError("forbidden", "The device user cannot access that path") from None
+
+    async def complete_model(self, args: dict[str, Any], emit: Emit) -> object:
+        if self.local_model is None:
+            raise OperationError("not_found", "This device has no local model configured")
+        try:
+            request = LocalCompletionRequest.model_validate(args)
+        except ValidationError:
+            raise OperationError("validation_failed", "Invalid local model request") from None
+        if request.model_id != model_id_feature(self.local_model.model):
+            raise OperationError("provider_unavailable", "The configured device model changed")
+        try:
+            response = await self.local_model.complete(request)
+        except (httpx.HTTPError, ValueError):
+            raise OperationError(
+                "provider_unavailable", "The device model is unavailable"
+            ) from None
+        return response.model_dump(mode="json")
 
     async def info(self, args: dict[str, Any], emit: Emit) -> object:
         return {

@@ -58,7 +58,7 @@ from . import VERSION
 from .enrollment import _url, make_csr, tls_context, verify_certificate
 from .errors import DeviceError
 from .inventory import JsonObject, collect_inventory
-from .operations import FEATURES, OperationError, Operations
+from .operations import OperationError, Operations
 from .storage import Configuration, Enrollment, PreviousCredential, _read, atomic_write
 
 _REFRESH_SECONDS = 86400
@@ -129,12 +129,14 @@ def connected_recently(directory: Path) -> bool:
         return False
 
 
-async def _welcome(wire: _Wire, enrolled: Enrollment, key: Ed25519PrivateKey) -> int:
+async def _welcome(
+    wire: _Wire, enrolled: Enrollment, key: Ed25519PrivateKey, features: tuple[str, ...]
+) -> int:
     hello = HelloFrame(
         id=0,
         p=HelloPayload(
             versions=[DEVICE_PROTOCOL],
-            features=list(FEATURES),
+            features=list(features),
             client_version=VERSION,
             device_id=str(enrolled.device_id),
         ),
@@ -204,8 +206,8 @@ async def _session(
     enrolled: Enrollment,
     heartbeat_s: int,
     collect: Callable[[tuple[str, ...]], JsonObject],
+    operations: Operations,
 ) -> None:
-    operations = Operations(config.directory)
     running: dict[int, asyncio.Task[None]] = {}
     await _inventory(wire, enrolled, collect)
     try:
@@ -340,12 +342,13 @@ async def run_device(
                         close_timeout=2,
                     ) as socket:
                         wire = _Wire(socket)
-                        heartbeat = await _welcome(wire, enrolled, key)
+                        operations = Operations(config.directory)
+                        heartbeat = await _welcome(wire, enrolled, key, operations.features())
                         accepted = True
                         enrolled = _activate_saved(config, enrolled)
                         delay = 1
                         _status(config, online=True, heartbeat_s=heartbeat)
-                        await _session(wire, config, enrolled, heartbeat, collect)
+                        await _session(wire, config, enrolled, heartbeat, collect, operations)
                 except _Reconnect:
                     continue
                 except ConnectionClosed as closed:

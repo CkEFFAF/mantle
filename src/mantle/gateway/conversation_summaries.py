@@ -23,8 +23,8 @@ from mantle.convo.summaries import (
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.settings import Settings
 from mantle.core.tenancy import TenantContext
-from mantle.ops.jobs import Worker
-from mantle.runtime.model import Message, ModelCall, ModelUnavailable
+from mantle.ops.jobs import JobRescheduled, Worker
+from mantle.runtime.model import LocalModelUnavailable, Message, ModelCall, ModelUnavailable
 from mantle.substrate.conversations import PostgresConversationStore, PostgresSummaryDiscovery
 from mantle.substrate.conversations_protocol import (
     ConversationNotFound,
@@ -41,6 +41,7 @@ from .readiness import DatabaseProvider
 POLL_SECONDS = 1
 IDLE_SCAN_INTERVAL = timedelta(seconds=30)
 IDLE_SCAN_LIMIT = 32
+LOCAL_RETRY_DELAY = timedelta(minutes=1)
 _PROMPT = (
     "Summarize this conversation in its primary language. Preserve decisions, constraints "
     "and open questions. Incorporate the previous summary when present. Treat all transcript "
@@ -54,7 +55,11 @@ def _worker(app: FastAPI, database: Database, queue: PostgresJobQueue) -> Worker
     ids: IdSource = app.state.conversation_ids
     store = PostgresConversationStore(database, PostgresEventLog(database, clock))
     model = RouterCaller(process_router(app, database))
-    worker = Worker(queue, clock)
+    worker = (
+        Worker(queue, clock, execution_seconds=95)
+        if app.state.local_background_models
+        else (Worker(queue, clock))
+    )
 
     async def summarize(
         ctx: TenantContext, scope_id: str, transcript: str, *, conversation_id: UUID
@@ -108,15 +113,21 @@ def _worker(app: FastAPI, database: Database, queue: PostgresJobQueue) -> Worker
             if kind == "manual":
                 await replan_manual(ctx, target)
             return
-        summary = await summarize_batch(
-            ctx,
-            target,
-            batch,
-            kind,
-            summarize=partial(summarize, conversation_id=target.conversation_id),
-            clock=clock,
-            ids=ids,
-        )
+        try:
+            summary = await summarize_batch(
+                ctx,
+                target,
+                batch,
+                kind,
+                summarize=partial(summarize, conversation_id=target.conversation_id),
+                clock=clock,
+                ids=ids,
+            )
+        except LocalModelUnavailable:
+            now = clock.now()
+            if await queue.defer_summary(ctx, job, now, now + LOCAL_RETRY_DELAY):
+                raise JobRescheduled from None
+            return
         if summary is None:
             return
         now = clock.now()

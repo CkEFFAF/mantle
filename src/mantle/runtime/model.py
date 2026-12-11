@@ -73,6 +73,10 @@ class ModelUnavailable(RuntimeError):
     """No binding could answer."""
 
 
+class LocalModelUnavailable(ModelUnavailable):
+    """A background call is waiting for a local model to come online."""
+
+
 class UsageLimitHit(RuntimeError):
     """A usage limit stops the call until it resets or the user raises it."""
 

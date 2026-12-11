@@ -15,13 +15,24 @@ _EXECUTION_SECONDS = 20
 _LOGGER = logging.getLogger(__name__)
 
 
+class JobRescheduled(Exception):
+    """The handler replaced this job through a lease-fenced transaction."""
+
+
 class Worker:
     def __init__(
-        self, queue: JobQueue, clock: Clock, *, jitter: Callable[[int], int] = secrets.randbelow
+        self,
+        queue: JobQueue,
+        clock: Clock,
+        *,
+        jitter: Callable[[int], int] = secrets.randbelow,
+        execution_seconds: int = _EXECUTION_SECONDS,
     ) -> None:
         self._queue = queue
         self._clock = clock
         self._jitter = jitter
+        self._execution_seconds = execution_seconds
+        self._lease_seconds = max(_LEASE_SECONDS, execution_seconds + 10)
         self._handlers: dict[str, JobHandler] = {}
 
     def job_handler(self, kind: str) -> Callable[[JobHandler], JobHandler]:
@@ -34,8 +45,12 @@ class Worker:
         return register
 
     async def run_once(self) -> int:
-        interactive = await self._queue.claim("interactive", 4, _LEASE_SECONDS, self._clock.now())
-        background = await self._queue.claim("background", 2, _LEASE_SECONDS, self._clock.now())
+        interactive = await self._queue.claim(
+            "interactive", 4, self._lease_seconds, self._clock.now()
+        )
+        background = await self._queue.claim(
+            "background", 2, self._lease_seconds, self._clock.now()
+        )
         async with asyncio.TaskGroup() as batch:
             for job in [*interactive, *background]:
                 batch.create_task(self._execute(job))
@@ -46,8 +61,10 @@ class Worker:
         code: str | None = "unknown_job" if handler is None else None
         if handler is not None:
             try:
-                async with asyncio.timeout(_EXECUTION_SECONDS):
+                async with asyncio.timeout(self._execution_seconds):
                     await handler(job)
+            except JobRescheduled:
+                return
             except TimeoutError:
                 code = "handler_timeout"
             except Exception:

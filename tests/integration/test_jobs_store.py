@@ -97,6 +97,36 @@ async def test_retry_and_old_lease_cannot_finalize_a_new_claim(queue: JobQueue) 
     assert await queue.health(retry_at) == JobHealth(dead_letters=1)
 
 
+@pytest.mark.integration
+async def test_summary_can_keep_waiting_after_its_final_claim(postgres: JobQueue) -> None:
+    from mantle.substrate.protocol import InvalidUnitOfWork
+
+    assert isinstance(postgres, PostgresJobQueue)
+    queue = PostgresJobQueue(postgres._database, kinds=("conversation.summarize",))
+    ctx = TenantContext(ALICE)
+    draft = JobDraft(
+        "background",
+        "conversation.summarize",
+        NOW,
+        "fixture:summary",
+        ALICE,
+        {"kind": "idle"},
+        max_attempts=1,
+    )
+    await queue.enqueue_summary(ctx, draft, NOW)
+    (first,) = await queue.claim("background", 1, 30, NOW)
+    later = NOW + timedelta(minutes=1)
+    with pytest.raises(InvalidUnitOfWork):
+        await queue.defer_summary(TenantContext(BOB), first, NOW, later)
+    assert await queue.defer_summary(ctx, first, NOW, later)
+    assert not await queue.defer_summary(ctx, first, NOW, later)
+    assert not await queue.claim("background", 1, 30, NOW)
+    (next_job,) = await queue.claim("background", 1, 30, later)
+    assert next_job.id != first.id and next_job.idempotency_key == first.idempotency_key
+    assert next_job.attempts == next_job.max_attempts == 1
+    assert await queue.complete(next_job, later)
+
+
 async def test_claim_round_robins_only_the_first_thousand_due_jobs(queue: JobQueue) -> None:
     early = NOW - timedelta(minutes=1)
     for kind in ("conversation.route", "conversation.summarize"):

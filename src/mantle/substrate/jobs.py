@@ -86,6 +86,30 @@ class PostgresJobQueue:
                 )
             )
 
+    async def defer_summary(
+        self, ctx: TenantContext, job: Job, now: datetime, run_after: datetime
+    ) -> bool:
+        if job.owner_id != ctx.user_id or job.kind != "conversation.summarize":
+            raise InvalidUnitOfWork("A summary job must use its owner's transaction")
+        async with self._database.unit_of_work(ctx, None) as unit:
+            connection = unit.connection_for(self._database, ctx)
+            if not await connection.fetchval(
+                "SELECT admin.complete_job($1, $2, $3)", job.id, job.attempts, now
+            ):
+                return False
+            draft = JobDraft(
+                job.lane,
+                job.kind,
+                run_after,
+                job.idempotency_key,
+                ctx.user_id,
+                job.payload,
+                priority=job.priority,
+                max_attempts=job.max_attempts - job.attempts + 1,
+            )
+            await self.enqueue_summary(ctx, draft, now, work=unit)
+            return True
+
     async def fail(self, job: Job, code: str, retry_at: datetime, now: datetime) -> bool:
         validate_error(code)
         async with self._database.unscoped_transaction() as connection:

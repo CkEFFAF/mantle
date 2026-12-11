@@ -35,6 +35,7 @@ MEMORY_KINDS: tuple[MemoryKind, ...] = (
 MAX_CONTENT = 4000
 MAX_SUMMARY = 200
 CANDIDATES = 50
+EMBED_MEMORY = "memory.embed"
 RECENCY_HALF_LIFE_DAYS = 30.0
 RRF_K = 60
 WEIGHTS = {"relevance": 0.45, "recency": 0.20, "importance": 0.15, "scope": 0.10, "feedback": 0.10}
@@ -274,7 +275,13 @@ class MemoryStore(Protocol):
     ) -> MemoryItem: ...
 
     async def store_embedding(
-        self, ctx: TenantContext, memory_id: UUID, embedding: Embedding, now: datetime
+        self,
+        ctx: TenantContext,
+        memory_id: UUID,
+        embedding: Embedding,
+        now: datetime,
+        *,
+        expected_content: str | None = None,
     ) -> None: ...
 
     async def recall(

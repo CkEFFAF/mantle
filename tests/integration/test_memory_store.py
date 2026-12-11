@@ -13,13 +13,17 @@ from mantle.core.clock import SystemClock
 from mantle.core.fakes import FakeClock
 from mantle.core.tenancy import GLOBAL_OWNER_ID, TenantContext
 from mantle.core.trust import origin
+from mantle.models.embedding import DIMENSIONS, QWEN, EmbeddingGateway, EmbedResult
+from mantle.ops.jobs import Worker
 from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_fakes import InMemoryEventLog
 from mantle.substrate.events_protocol import EventLog
+from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_fakes import InMemoryMemoryStore
 from mantle.substrate.memory_protocol import (
+    EMBED_MEMORY,
     Embedding,
     InvalidMemory,
     MemoryChanges,
@@ -35,6 +39,8 @@ from mantle.substrate.protocol import Owner
 from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.scopes_fakes import InMemoryScopeStore
 from mantle.substrate.scopes_protocol import Scope, ScopeStore
+from mantle.substrate.usage import PostgresUsageStore
+from mantle.worker import register_memory_embeddings
 
 ALICE = UUID(int=2101)
 BOB = UUID(int=2102)
@@ -286,6 +292,65 @@ async def test_recall_ranks_by_text_vector_and_scope(stores: Stores) -> None:
     assert after == []
     wrong = await stores.memory.feedback(WRITER, cpu, "wrong", now)
     assert wrong.status == "archived" and wrong.feedback == -1
+
+
+@pytest.mark.integration
+async def test_memory_writes_queue_local_embeddings_in_the_same_transaction(
+    memory_db: Database, migrated_database: DatabaseUrls
+) -> None:
+    clock = FakeClock(SystemClock().now())
+    events = PostgresEventLog(memory_db, clock)
+    memory = PostgresMemoryStore(memory_db, events, embedding_model=QWEN)
+    queue = PostgresJobQueue(memory_db, kinds=(EMBED_MEMORY,))
+    usage = PostgresUsageStore(memory_db, events)
+    worker = Worker(queue, clock)
+    vectors = (1.0,) + (0.0,) * (DIMENSIONS - 1)
+    sent = []
+
+    class Encoder:
+        model = QWEN
+
+        async def embed(self, texts, *, purpose="document"):
+            sent.extend(texts)
+            return EmbedResult(model=QWEN, vectors=[vectors], input_tokens=3)
+
+    register_memory_embeddings(worker, memory_db, EmbeddingGateway(Encoder(), usage, clock), clock)
+    scope = await PostgresScopeStore(memory_db, events).create(
+        WRITER, ALICE_ROOT, "project", "embeddings", None, clock.now()
+    )
+    draft = MemoryDraft(UUID(int=2161), scope.id, "fact", "Mixed language model fixture")
+    try:
+        with pytest.raises(RuntimeError, match="rollback"):
+            async with memory_db.unit_of_work(WRITER) as unit:
+                await memory.remember(WRITER, draft, clock.now(), work=unit)
+                raise RuntimeError("rollback")
+        assert await worker.run_once() == 0
+        await memory.remember(WRITER, draft, clock.now())
+        query = RecallQuery((scope.id,), "unrelated", embedding=Embedding(QWEN, vectors))
+        assert not await memory.recall(WRITER, query, clock.now())
+        assert await worker.run_once() == 1
+        assert sent == [draft.content]
+        (found,) = await memory.recall(WRITER, query, clock.now())
+        assert found.item.id == draft.id
+        assert not await memory.recall(OUTSIDER, query, clock.now())
+
+        await memory.update(
+            WRITER, draft.id, MemoryChanges(content="Revised fixture"), 1, clock.now()
+        )
+        await memory.store_embedding(
+            WRITER, draft.id, Embedding(QWEN, vectors), clock.now(), expected_content=draft.content
+        )
+        assert not await memory.recall(WRITER, query, clock.now())
+        assert await worker.run_once() == 1
+        assert sent[-1] == "Revised fixture"
+        assert await worker.run_once() == 0
+    finally:
+        with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+            conn.execute(
+                "DELETE FROM admin.jobs WHERE owner_id = %s AND kind = %s", (ALICE, EMBED_MEMORY)
+            )
+            conn.execute("DELETE FROM public.usage_hourly WHERE owner_id = %s", (ALICE,))
+            conn.execute("DELETE FROM public.usage_records WHERE owner_id = %s", (ALICE,))
 
 
 def test_recall_and_embedding_limits() -> None:

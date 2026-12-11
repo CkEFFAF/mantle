@@ -1,0 +1,38 @@
+services:
+  mantle-embed:
+    build:
+      context: .
+      target: embedding
+    image: mantle-embedding-dev
+    network_mode: none
+    volumes:
+      - embedding_socket:/run/mantle-embed
+      - type: bind
+        source: ${MANTLE_EMBEDDING_WEIGHTS_DIR:-./data/embedding}
+        target: /weights
+        read_only: true
+    command:
+      - --model
+      - ${MANTLE_EMBEDDING_MODEL:-Qwen/Qwen3-Embedding-0.6B}
+      - --weights
+      - /weights/model.onnx
+      - --tokenizer
+      - /weights/tokenizer.json
+      - --socket
+      - /run/mantle-embed/mantle.sock
+
+  mantle-server:
+    environment: &embedding_environment
+      MANTLE_FEATURES: ${MANTLE_FEATURES:-m1,m2,m3}
+      MANTLE_EMBEDDING_MODEL: ${MANTLE_EMBEDDING_MODEL:-Qwen/Qwen3-Embedding-0.6B}
+      MANTLE_EMBEDDING_SOCKET: /run/mantle-embed/mantle.sock
+    volumes:
+      - embedding_socket:/run/mantle-embed
+
+  mantle-worker:
+    environment: *embedding_environment
+    volumes:
+      - embedding_socket:/run/mantle-embed
+
+volumes:
+  embedding_socket:

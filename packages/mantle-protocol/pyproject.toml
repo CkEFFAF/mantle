@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mantle-protocol"
-version = "0.1.0"
+version = "0.1.1"
 description = "Typed MessagePack frames for the Mantle device protocol"
 requires-python = ">=3.12"
 dependencies = ["msgpack>=1.1,<2", "pydantic>=2.7,<3"]

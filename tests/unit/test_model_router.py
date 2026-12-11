@@ -9,7 +9,8 @@ from decimal import Decimal
 from uuid import UUID
 
 import pytest
-from httpx2 import ASGITransport, AsyncClient
+from httpx2 import ASGITransport, AsyncClient, MockTransport, Response
+from mantle_protocol.model_completion import LocalCompletionResult, model_id_feature
 
 from mantle.core.fakes import FakeClock
 from mantle.core.tenancy import TenantContext
@@ -19,16 +20,18 @@ from mantle.models.gateway import (
     Attribution,
     CatalogEntry,
     LimitReached,
+    LocalBackgroundUnavailable,
     ModelRouter,
     NoRouteAvailable,
     RouteRequest,
 )
 from mantle.models.health import HealthBoard
-from mantle.models.protocol import ModelMessage, ModelRequest, ToolSpec
+from mantle.models.local_completion import LOCAL_CPU_ACCOUNT, LocalCandidate, LocalCompletion
+from mantle.models.protocol import ModelMessage, ModelRequest, ProviderUnavailable, ToolSpec
 from mantle.substrate.events_fakes import InMemoryEventLog
 from mantle.substrate.routing_fakes import InMemoryRoutingStore
 from mantle.substrate.usage_fakes import InMemoryUsageStore
-from mantle.substrate.usage_protocol import LimitDraft, QuotaWindow
+from mantle.substrate.usage_protocol import LimitDraft, QuotaWindow, UsageEntry
 from sim.provider import app as provider_app
 
 ALICE = TenantContext(UUID(int=2801))
@@ -134,6 +137,127 @@ async def test_without_a_profile_every_enabled_model_is_a_binding(world: World) 
     with pytest.raises(NoRouteAvailable) as none:
         await world.router.complete(ALICE, _route())
     assert none.value.attempts == ()
+
+
+async def test_background_models_prefer_devices_and_fall_back_to_cpu(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    device_id = UUID(int=2812)
+    ready = True
+    attempts: list[str] = []
+
+    async def complete(request):
+        attempts.append("device")
+        if ready:
+            return LocalCompletionResult(model="qwen3:4b", content="Device")
+        raise ProviderUnavailable
+
+    async def devices(ctx, run_id):
+        assert ctx == ALICE
+        return [LocalCandidate(device_id, "device-local", complete, model_id_feature("qwen3:4b"))]
+
+    async def cpu(request):
+        attempts.append("cpu")
+        assert request.url.host == "127.0.0.1" and request.url.path == "/v1/chat/completions"
+        return Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "CPU"}}],
+                "usage": {"prompt_tokens": 4, "completion_tokens": 1},
+            },
+        )
+
+    monkeypatch.setattr(
+        world.router,
+        "_local_completion",
+        LocalCompletion(
+            devices,
+            cpu_url="http://127.0.0.1:8080",
+            cpu_model="qwen3:1.7b",
+            transport=MockTransport(cpu),
+        ),
+    )
+    reply = await world.router.complete(ALICE, _route("summarize"))
+    assert (reply.account_id, reply.response.content) == (device_id, "Device")
+    assert attempts == ["device"]
+    ready = False
+    pieces = [piece async for piece in world.router.stream(ALICE, _route("distill"))]
+    assert len(pieces) == 1 and pieces[0].routed is not None
+    assert pieces[0].routed.account_id == LOCAL_CPU_ACCOUNT
+    assert attempts == ["device", "device", "cpu"]
+    window = (MONDAY_NOON, MONDAY_NOON + timedelta(hours=1))
+    (total,) = await world.usage.totals(ALICE, None, *window, account_id=LOCAL_CPU_ACCOUNT)
+    assert total.input_tokens == 4 and total.cost == {"usd": Decimal(0)}
+
+    monkeypatch.setattr(
+        world.router, "_local_completion", LocalCompletion(devices, cpu_url=None, cpu_model=None)
+    )
+    with pytest.raises(LocalBackgroundUnavailable):
+        await world.router.complete(ALICE, _route("distill"))
+    assert world.opened == []
+
+
+@pytest.mark.parametrize("target", ({}, {"model": "qwen3:4b"}))
+async def test_existing_limits_stop_local_inference_before_contacting_a_device(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    target: dict[str, str],
+) -> None:
+    model = "qwen3:4b"
+    account = UUID(int=2812)
+
+    async def complete(request):
+        raise AssertionError("The device must not be contacted after the limit is reached")
+
+    async def devices(ctx, run_id):
+        return [LocalCandidate(account, "device-local", complete, model_id_feature(model))]
+
+    monkeypatch.setattr(
+        world.router, "_local_completion", LocalCompletion(devices, cpu_url=None, cpu_model=None)
+    )
+    now = world.clock.now()
+    await world.usage.record(ALICE, UsageEntry(now, account, "instance", model, "ok"))
+    await world.usage.create_limit(
+        ALICE,
+        LimitDraft(UUID(int=81), "One request", target, "day", Decimal(1), "requests", "pause"),
+        now,
+    )
+    with pytest.raises(LimitReached):
+        await world.router.complete(ALICE, _route("distill"))
+    assert world.opened == []
+
+
+async def test_switching_to_a_local_profile_cannot_open_a_hosted_account(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def devices(ctx, run_id):
+        return []
+
+    monkeypatch.setattr(
+        world.router, "_local_completion", LocalCompletion(devices, cpu_url=None, cpu_model=None)
+    )
+    await _profile(world, "chat", (OPENAI, "sim-chat"))
+    await _profile(world, "summarize", (DEEPSEEK, "sim-chat"))
+    await world.usage.create_limit(
+        ALICE,
+        LimitDraft(
+            UUID(int=82),
+            "Switch after one call",
+            {"account": str(OPENAI)},
+            "day",
+            Decimal(1),
+            "requests",
+            "switch",
+            "summarize",
+        ),
+        world.clock.now(),
+    )
+    await world.router.complete(ALICE, _route())
+    with pytest.raises(LocalBackgroundUnavailable):
+        await world.router.complete(ALICE, _route())
+    assert world.opened == [OPENAI]
 
 
 async def test_failover_follows_the_profile_and_records_every_attempt(world: World) -> None:

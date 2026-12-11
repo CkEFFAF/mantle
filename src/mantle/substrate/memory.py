@@ -11,10 +11,13 @@ import asyncpg
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import GLOBAL_OWNER_ID, TenantContext
 
-from .database import Connection, Database
+from .database import Connection, Database, DatabaseUnitOfWork
 from .events import PostgresEventLog
+from .jobs import PostgresJobQueue
+from .jobs_protocol import JobDraft
 from .memory_protocol import (
     CANDIDATES,
+    EMBED_MEMORY,
     Embedding,
     InvalidMemory,
     MemoryChanges,
@@ -158,9 +161,31 @@ def _item(row: asyncpg.Record) -> MemoryItem:
 
 
 class PostgresMemoryStore:
-    def __init__(self, database: Database, events: PostgresEventLog) -> None:
+    def __init__(
+        self, database: Database, events: PostgresEventLog, *, embedding_model: str | None = None
+    ) -> None:
         self._database = database
         self._events = events
+        self._embedding_model = embedding_model
+        self._jobs = PostgresJobQueue(database)
+
+    async def _embed_after_write(
+        self, ctx: TenantContext, item: MemoryItem, now: datetime, work: DatabaseUnitOfWork
+    ) -> None:
+        if self._embedding_model is None:
+            return
+        await self._jobs.enqueue(
+            JobDraft(
+                "background",
+                EMBED_MEMORY,
+                now,
+                f"{EMBED_MEMORY}:{item.id}:{item.version}:{self._embedding_model}",
+                ctx.user_id,
+                {"memory_id": str(item.id)},
+            ),
+            now,
+            work=work,
+        )
 
     @staticmethod
     async def _writable(conn: Connection, ctx: TenantContext, memory_id: UUID) -> MemoryItem:
@@ -238,6 +263,7 @@ class PostgresMemoryStore:
             assert row is not None
             item = _item(row)
             await self._events.append(ctx, memory_event(ctx, item, "memory.created"), uow=unit)
+            await self._embed_after_write(ctx, item, now, unit)
             return item
 
     @tenant_query
@@ -311,6 +337,8 @@ class PostgresMemoryStore:
                 await conn.execute(_DROP_EMBEDDINGS, memory_id)
             item = await self._save(conn, current, changed, now)
             await self._events.append(ctx, memory_event(ctx, item, "memory.updated"), uow=unit)
+            if item.content != current.content:
+                await self._embed_after_write(ctx, item, now, unit)
             return item
 
     @tenant_query
@@ -346,10 +374,20 @@ class PostgresMemoryStore:
 
     @tenant_query
     async def store_embedding(
-        self, ctx: TenantContext, memory_id: UUID, embedding: Embedding, now: datetime
+        self,
+        ctx: TenantContext,
+        memory_id: UUID,
+        embedding: Embedding,
+        now: datetime,
+        *,
+        expected_content: str | None = None,
     ) -> None:
         async with self._database.tenant_transaction(ctx) as conn:
             current = await self._writable(conn, ctx, memory_id)
+            if expected_content is not None and (
+                current.status != "active" or current.content != expected_content
+            ):
+                return
             await conn.execute(
                 _STORE_EMBEDDING,
                 current.owner.kind,
