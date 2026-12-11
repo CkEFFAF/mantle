@@ -1,7 +1,7 @@
 """Usage records, hourly totals, quota windows and user usage limits (m27 §2, §4.4)."""
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal, Protocol
 from uuid import UUID
@@ -9,6 +9,7 @@ from uuid import UUID
 from pydantic import JsonValue
 
 from mantle.core import context
+from mantle.core.protocol import Clock
 from mantle.core.tenancy import TenantContext
 
 from .events_protocol import EventActor, EventDraft
@@ -27,6 +28,7 @@ type LimitUnit = Literal["usd", "cny", "tokens", "requests"]
 type LimitAction = Literal["warn", "ask", "pause", "switch"]
 type TargetKind = Literal["bot", "project", "account", "model"]
 TARGET_KINDS: tuple[TargetKind, ...] = ("bot", "project", "account", "model")
+HOSTED_DAILY_MICROUSD = 500_000
 
 
 class LimitNotFound(LookupError):
@@ -41,6 +43,35 @@ class LimitConflict(ValueError):
 
 class InvalidUsage(ValueError):
     """A usage record or limit breaks a documented constraint."""
+
+
+class HostedPreferenceConflict(ValueError):
+    def __init__(self, current: int) -> None:
+        super().__init__("Hosted fallback preference version conflict")
+        self.current = current
+
+
+class HostedTargetUnavailable(LookupError):
+    """The provider account is no longer available to this user."""
+
+
+@dataclass(frozen=True, slots=True)
+class HostedTarget:
+    account_id: UUID
+    model: str
+
+
+@dataclass(frozen=True, slots=True)
+class HostedPreference:
+    target: HostedTarget | None = None
+    version: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class HostedQuote:
+    maximum_microusd: int
+    account_version: int
+    catalog_price: JsonValue
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,3 +249,28 @@ class UsageStore(Protocol):
     ) -> UsageLimit: ...
 
     async def delete_limit(self, ctx: TenantContext, limit_id: UUID) -> None: ...
+
+    async def hosted_preference(self, ctx: TenantContext) -> HostedPreference: ...
+
+    async def set_hosted_preference(
+        self, ctx: TenantContext, target: HostedTarget | None, version: int, now: datetime
+    ) -> HostedPreference: ...
+
+    async def hosted_spent(self, ctx: TenantContext, day: date) -> int:
+        """Settled charges plus outstanding or ambiguous reservations in UTC for this user."""
+        ...
+
+    async def reserve_hosted(
+        self,
+        ctx: TenantContext,
+        preference: HostedPreference,
+        call_id: UUID,
+        quote: HostedQuote,
+        clock: Clock,
+    ) -> datetime | None:
+        """Return the locked admission time when consent and its UTC day's budget allow the call."""
+        ...
+
+    async def settle_hosted(self, ctx: TenantContext, call_id: UUID, micros: int) -> bool:
+        """Once per attempt, replace the reservation with a verified charge no larger than it."""
+        ...

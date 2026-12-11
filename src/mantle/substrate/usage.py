@@ -1,7 +1,7 @@
 """PostgreSQL usage records, hourly totals, quota windows and usage limits."""
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import cast
 from uuid import UUID
@@ -9,13 +9,20 @@ from uuid import UUID
 import asyncpg
 from pydantic import JsonValue
 
+from mantle.core.protocol import Clock
 from mantle.core.tenancy import TenantContext
 
 from .database import Database
 from .events import PostgresEventLog
 from .registry import tenant_query
 from .usage_protocol import (
+    HOSTED_DAILY_MICROUSD,
     GroupBy,
+    HostedPreference,
+    HostedPreferenceConflict,
+    HostedQuote,
+    HostedTarget,
+    HostedTargetUnavailable,
     LimitConflict,
     LimitDraft,
     LimitNotFound,
@@ -117,6 +124,49 @@ _LIMIT_UPDATE = f"""
 _LIMIT_VERSION = "SELECT version FROM public.usage_limits WHERE id = $1"
 _LIMIT_DELETE = "DELETE FROM public.usage_limits WHERE id = $1 RETURNING id"
 
+_HOSTED_PREFERENCE = """
+    SELECT account_id, model, version FROM public.hosted_model_preferences WHERE owner_id = $1
+"""
+_HOSTED_LOCK = """
+    SELECT account_id, model, version FROM public.hosted_model_preferences
+    WHERE owner_id = $1 FOR UPDATE
+"""
+_HOSTED_CREATE = """
+    INSERT INTO public.hosted_model_preferences (owner_kind, owner_id, account_id, model, updated_at)
+    VALUES ('user', $1, $2, $3, $4) ON CONFLICT (owner_id) DO NOTHING
+    RETURNING version
+"""
+_HOSTED_UPDATE = """
+    UPDATE public.hosted_model_preferences SET account_id = $2, model = $3,
+      updated_at = $4
+    WHERE owner_id = $1 AND version = $5 RETURNING version
+"""
+_HOSTED_SPENT = """
+    SELECT COALESCE(pg_catalog.sum(COALESCE(settled_microusd, reserved_microusd)), 0)
+    FROM public.hosted_model_reservations WHERE owner_id = $1 AND day = $2
+"""
+_HOSTED_RESERVE = """
+    INSERT INTO public.hosted_model_reservations (owner_kind, owner_id, id, day, reserved_microusd)
+    SELECT 'user'::public.owner_kind, $1, $2, $3, $4 FROM public.provider_accounts AS account
+    WHERE account.owner_id = $1 AND account.id = $5 AND account.version = $6
+      AND account.adapter = 'openai' AND account.status <> 'invalid'
+      AND NOT EXISTS (
+        SELECT FROM public.model_enablement
+        WHERE owner_id = $1 AND account_id = $5 AND model = $7 AND NOT enabled
+      )
+      AND EXISTS (
+        SELECT FROM admin.list_models() AS catalog
+        WHERE catalog.adapter = account.adapter AND catalog.model = $7
+          AND catalog.info->'json' = 'true'::jsonb AND catalog.info->'hosted_fallback' = $8::jsonb
+      )
+    ON CONFLICT (owner_id, id) DO NOTHING RETURNING id
+"""
+_HOSTED_SETTLE = """
+    UPDATE public.hosted_model_reservations SET settled_microusd = $3
+    WHERE owner_id = $1 AND id = $2 AND settled_microusd IS NULL
+      AND $3 BETWEEN 0 AND reserved_microusd RETURNING id
+"""
+
 
 def _json(value: object) -> object:
     return json.loads(value) if isinstance(value, str) else value
@@ -141,10 +191,92 @@ def _uuid(value: str | None) -> UUID | None:
     return None if value is None else UUID(value)
 
 
+def _hosted_preference(row: asyncpg.Record | None) -> HostedPreference:
+    if row is None:
+        return HostedPreference()
+    target = None if row["account_id"] is None else HostedTarget(row["account_id"], row["model"])
+    return HostedPreference(target, row["version"])
+
+
 class PostgresUsageStore:
     def __init__(self, database: Database, events: PostgresEventLog) -> None:
         self._database = database
         self._events = events
+
+    @tenant_query
+    async def hosted_preference(self, ctx: TenantContext) -> HostedPreference:
+        async with self._database.tenant_transaction(ctx) as conn:
+            return _hosted_preference(await conn.fetchrow(_HOSTED_PREFERENCE, ctx.user_id))
+
+    @tenant_query
+    async def set_hosted_preference(
+        self, ctx: TenantContext, target: HostedTarget | None, version: int, now: datetime
+    ) -> HostedPreference:
+        account_id, model = (None, None) if target is None else (target.account_id, target.model)
+        try:
+            async with self._database.tenant_transaction(ctx) as conn:
+                if version == 0:
+                    changed = await conn.fetchval(
+                        _HOSTED_CREATE, ctx.user_id, account_id, model, now
+                    )
+                else:
+                    changed = await conn.fetchval(
+                        _HOSTED_UPDATE, ctx.user_id, account_id, model, now, version
+                    )
+                if changed is None:
+                    current = await conn.fetchrow(_HOSTED_PREFERENCE, ctx.user_id)
+                    raise HostedPreferenceConflict(_hosted_preference(current).version)
+                return HostedPreference(target, changed)
+        except asyncpg.ForeignKeyViolationError:
+            raise HostedTargetUnavailable from None
+
+    @tenant_query
+    async def hosted_spent(self, ctx: TenantContext, day: date) -> int:
+        async with self._database.tenant_transaction(ctx) as conn:
+            return int(await conn.fetchval(_HOSTED_SPENT, ctx.user_id, day))
+
+    @tenant_query
+    async def reserve_hosted(
+        self,
+        ctx: TenantContext,
+        preference: HostedPreference,
+        call_id: UUID,
+        quote: HostedQuote,
+        clock: Clock,
+    ) -> datetime | None:
+        target = preference.target
+        if target is None or not 1 <= quote.maximum_microusd <= HOSTED_DAILY_MICROUSD:
+            return None
+        async with self._database.tenant_transaction(ctx) as conn:
+            # Lock this user's preference through commit. Every process must see the same
+            # reservations, and disabling or changing the target uses this row's lock too.
+            row = await conn.fetchrow(_HOSTED_LOCK, ctx.user_id)
+            if _hosted_preference(row) != preference:
+                return None
+            admitted_at = clock.now()
+            day = admitted_at.astimezone(UTC).date()
+            spent = await conn.fetchval(_HOSTED_SPENT, ctx.user_id, day)
+            if spent + quote.maximum_microusd > HOSTED_DAILY_MICROUSD:
+                return None
+            saved = await conn.fetchval(
+                _HOSTED_RESERVE,
+                ctx.user_id,
+                call_id,
+                day,
+                quote.maximum_microusd,
+                target.account_id,
+                quote.account_version,
+                target.model,
+                quote.catalog_price,
+            )
+            return admitted_at if saved is not None else None
+
+    @tenant_query
+    async def settle_hosted(self, ctx: TenantContext, call_id: UUID, micros: int) -> bool:
+        if not 0 <= micros <= HOSTED_DAILY_MICROUSD:
+            return False
+        async with self._database.tenant_transaction(ctx) as conn:
+            return await conn.fetchval(_HOSTED_SETTLE, ctx.user_id, call_id, micros) is not None
 
     @tenant_query
     async def record(self, ctx: TenantContext, entry: UsageEntry) -> None:

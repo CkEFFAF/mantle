@@ -19,14 +19,24 @@ from zoneinfo import ZoneInfo
 from mantle_protocol.model_completion import model_id_feature
 from pydantic import JsonValue
 
-from mantle.core.protocol import Clock
+from mantle.core.protocol import Clock, IdSource
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import TrustLevel
 from mantle.substrate.memory_protocol import Embedding
 from mantle.substrate.routing_protocol import RoutingStore
-from mantle.substrate.usage_protocol import UsageEntry, UsageLimit, UsageStore
+from mantle.substrate.usage_protocol import (
+    HOSTED_DAILY_MICROUSD,
+    HostedQuote,
+    HostedTarget,
+    Outcome,
+    UsageEntry,
+    UsageLimit,
+    UsageStore,
+)
 
 from .embedding import EmbeddingGateway, EmbeddingUnavailable, EmbedPurpose
 from .health import HealthBoard, RateLimitWait
+from .hosted_completion import HOSTED_TIMEOUT_S, HostedPricing, is_hosted_snapshot
 from .limits import blocks, period_bounds
 from .local_completion import LOCAL_BACKGROUND_PROFILES, LocalCompletion
 from .pricing import Price, cost, parse_prices, price_at, rate_period
@@ -76,6 +86,7 @@ class CatalogEntry:
     info: Mapping[str, JsonValue]
     prices: Sequence[JsonValue]
     enabled: bool
+    hosted_account_version: int | None = None
 
 
 type Catalog = Callable[[TenantContext], Awaitable[list[CatalogEntry]]]
@@ -101,6 +112,7 @@ class RouteRequest:
     """Project, bot and task layers, least specific first, applied over the user's."""
     max_wait_s: float = 30.0
     time_zone: str = "UTC"
+    background: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +130,7 @@ class RoutedResponse:
     attempts: tuple[Attempt, ...]
     warnings: tuple[UUID, ...] = ()
     """Limits with action ``warn`` that this call reached."""
+    trust: TrustLevel = "internal"
 
 
 class NoRouteAvailable(RuntimeError):
@@ -173,6 +186,22 @@ def _targets(
     return True
 
 
+def _hosted_pricing(entry: CatalogEntry) -> HostedPricing | None:
+    if not (
+        entry.enabled
+        and entry.hosted_account_version is not None
+        and entry.adapter == "openai"
+        and entry.account_kind == "user"
+        and entry.info.get("json") is True
+        and is_hosted_snapshot(entry.model)
+    ):
+        return None
+    pricing = HostedPricing.in_catalog(entry.info)
+    if pricing is None or pricing.reserve_micros(1) > HOSTED_DAILY_MICROUSD:
+        return None
+    return pricing
+
+
 class ModelRouter:
     def __init__(
         self,
@@ -185,6 +214,8 @@ class ModelRouter:
         health: HealthBoard | None = None,
         embedding: EmbeddingGateway | None = None,
         local_completion: LocalCompletion | None = None,
+        open_hosted: AccountOpener | None = None,
+        hosted_ids: IdSource | None = None,
     ) -> None:
         self._clock = clock
         self._routing = routing
@@ -194,11 +225,24 @@ class ModelRouter:
         self._health = health or HealthBoard(clock)
         self._embedding = embedding
         self._local_completion = local_completion
+        self._open_hosted = open_hosted
+        self._hosted_ids = hosted_ids
+        if (open_hosted is None) != (hosted_ids is None):
+            raise ValueError("Hosted completions require an account opener and reservation IDs")
         self._sticky: dict[tuple[UUID, str], tuple[UUID, str]] = {}
         self._reserved: dict[UUID, Decimal] = {}
         self._locks: dict[UUID, asyncio.Lock] = {}
 
     # Selection -----------------------------------------------------------------------
+
+    async def hosted_targets(self, ctx: TenantContext) -> list[HostedTarget]:
+        if self._open_hosted is None:
+            return []
+        return [
+            HostedTarget(entry.account_id, entry.model)
+            for entry in await self._catalog(ctx)
+            if _hosted_pricing(entry) is not None
+        ]
 
     async def _candidates(
         self, ctx: TenantContext, route: RouteRequest, profile: str
@@ -406,7 +450,17 @@ class ModelRouter:
         while True:
             try:
                 if self._local_completion is not None and profile in LOCAL_BACKGROUND_PROFILES:
-                    yield RouteDelta("done", routed=await self._complete_locally(ctx, route))
+                    try:
+                        response = await self._complete_locally(ctx, route)
+                    except LocalBackgroundUnavailable as local:
+                        if (
+                            not route.background
+                            or profile != route.profile
+                            or self._open_hosted is None
+                        ):
+                            raise
+                        response = await self._complete_hosted(ctx, route, local.attempts)
+                    yield RouteDelta("done", routed=response)
                     return
                 async for delta in self._try_profile(ctx, route, profile, attempts, streaming):
                     yield delta
@@ -468,6 +522,94 @@ class ModelRouter:
                 response, candidate.account_id, result.model, tuple(attempts), tuple(warnings)
             )
         raise LocalBackgroundUnavailable(attempts)
+
+    async def _complete_hosted(
+        self, ctx: TenantContext, route: RouteRequest, attempts: Sequence[Attempt]
+    ) -> RoutedResponse:
+        assert self._open_hosted is not None and self._hosted_ids is not None
+        preference = await self._usage.hosted_preference(ctx)
+        target = preference.target
+        if target is None:
+            raise LocalBackgroundUnavailable(attempts)
+        match = next(
+            (
+                entry
+                for entry in await self._catalog(ctx)
+                if (entry.account_id, entry.model) == (target.account_id, target.model)
+            ),
+            None,
+        )
+        pricing = None if match is None else _hosted_pricing(match)
+        if match is None or pricing is None:
+            raise LocalBackgroundUnavailable(attempts)
+        assert match.hosted_account_version is not None
+        output_tokens = route.request.max_output_tokens or _DEFAULT_OUTPUT
+        maximum = pricing.reserve_micros(output_tokens)
+        if maximum > HOSTED_DAILY_MICROUSD:
+            raise LocalBackgroundUnavailable(attempts)
+        quote = HostedQuote(maximum, match.hosted_account_version, match.info["hosted_fallback"])
+
+        request = replace(
+            route.request, model=target.model, max_output_tokens=output_tokens, hosted_fallback=True
+        )
+        effective = replace(route, request=request)
+        entry = replace(match, prices=pricing.usage_prices())
+        binding = Binding(target.account_id, target.model)
+        try:
+            held, warnings = await self._reserve(
+                ctx, effective, binding, entry, Decimal(maximum).scaleb(-6)
+            )
+        except (LimitReached, _Switch):
+            raise LocalBackgroundUnavailable(attempts) from None
+
+        call_id = self._hosted_ids()
+        started: datetime | None = None
+        outcome: Outcome = "error"
+        response: ModelResponse | None = None
+        try:
+            async with self._open_hosted(ctx, target.account_id) as adapter:
+                started = await self._usage.reserve_hosted(
+                    ctx, preference, call_id, quote, self._clock
+                )
+                if started is None:
+                    raise LocalBackgroundUnavailable(attempts)
+                async with asyncio.timeout(HOSTED_TIMEOUT_S):
+                    result = await adapter.complete(request)
+            charge = pricing.measured_micros(result, output_tokens)
+            if charge is None or result.model != target.model:
+                raise ProviderUnavailable("Hosted fallback metering is unavailable")
+            if not await self._usage.settle_hosted(ctx, call_id, charge):
+                raise ProviderUnavailable("Hosted fallback metering could not be settled")
+            response = result
+            if (
+                not isinstance(result.content, str)
+                or not result.content.strip()
+                or result.tool_calls
+                or result.finish_reason != "stop"
+            ):
+                raise ProviderUnavailable("Hosted fallback response is incomplete")
+            outcome = "ok"
+        except (ProviderError, TimeoutError):
+            raise LocalBackgroundUnavailable(
+                [*attempts, Attempt(target.account_id, target.model, "unavailable")]
+            ) from None
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
+        finally:
+            if started is not None:
+                await self._record(ctx, effective, entry, started, outcome, response, held=held)
+            else:
+                self._release(held)
+        assert response is not None
+        return RoutedResponse(
+            response,
+            target.account_id,
+            target.model,
+            (*attempts, Attempt(target.account_id, target.model, "ok")),
+            tuple(warnings),
+            trust="untrusted",
+        )
 
     async def _try_profile(
         self,

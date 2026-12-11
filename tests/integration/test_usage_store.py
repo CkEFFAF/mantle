@@ -1,5 +1,6 @@
 """Run the usage store contract against the fake and PostgreSQL stores."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -12,14 +13,28 @@ from conftest import DatabaseUrls, psycopg_url
 
 from mantle.core.clock import SystemClock
 from mantle.core.fakes import FakeClock
+from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_fakes import InMemoryEventLog
 from mantle.substrate.events_protocol import EventLog
+from mantle.substrate.providers import PostgresInstanceProviderStore, PostgresProviderStore
+from mantle.substrate.providers_protocol import (
+    AccountChanges,
+    AccountDraft,
+    CatalogModel,
+    SealedSecret,
+)
 from mantle.substrate.usage import PostgresUsageStore
 from mantle.substrate.usage_fakes import InMemoryUsageStore
 from mantle.substrate.usage_protocol import (
+    HOSTED_DAILY_MICROUSD,
+    HostedPreference,
+    HostedPreferenceConflict,
+    HostedQuote,
+    HostedTarget,
+    HostedTargetUnavailable,
     InvalidUsage,
     LimitConflict,
     LimitDraft,
@@ -37,6 +52,9 @@ ACCOUNT = UUID(int=2610)
 OTHER_ACCOUNT = UUID(int=2611)
 BOT = UUID(int=2620)
 HOUR = datetime(2026, 11, 2, 9, tzinfo=UTC)
+HOSTED_MODEL = "spend-fixture-2026-11-02"
+OTHER_MODEL = "spend-other-fixture-2026-11-02"
+HOSTED_RATES: JsonObject = {"context_tokens": 4096, "input_usd": "1", "output_usd": "2"}
 
 
 @dataclass(slots=True)
@@ -55,12 +73,24 @@ async def usage_db(migrated_database: DatabaseUrls) -> AsyncIterator[Database]:
         await db.close()
         owners = [ALICE, BOB]
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
-            for table in ("usage_records", "usage_hourly", "quota_windows", "usage_limits"):
+            for table in (
+                "hosted_model_reservations",
+                "hosted_model_preferences",
+                "provider_accounts",
+                "usage_records",
+                "usage_hourly",
+                "quota_windows",
+                "usage_limits",
+            ):
                 conn.execute(
                     f"DELETE FROM public.{table} WHERE owner_id = ANY(%s::uuid[])",  # noqa: S608
                     (owners,),
                 )
             conn.execute("DELETE FROM public.events WHERE owner_id = ANY(%s::uuid[])", (owners,))
+            conn.execute(
+                "DELETE FROM admin.models WHERE adapter = 'openai' AND model = ANY(%s::text[])",
+                ([HOSTED_MODEL, OTHER_MODEL],),
+            )
 
 
 @pytest.fixture(params=("fake", pytest.param("postgres", marks=pytest.mark.integration)))
@@ -72,6 +102,170 @@ def stores(request: pytest.FixtureRequest) -> Stores:
         return Stores(PostgresUsageStore(db, events), events, clock)
     memory = InMemoryEventLog(clock)
     return Stores(InMemoryUsageStore(memory), memory, clock)
+
+
+@pytest.fixture
+async def hosted_usage(stores: Stores, request: pytest.FixtureRequest) -> UsageStore:
+    if isinstance(stores.usage, PostgresUsageStore):
+        db = request.getfixturevalue("usage_db")
+        await _certify_models(db)
+        for tenant, account in ((ALICE_CTX, ACCOUNT), (BOB_CTX, OTHER_ACCOUNT)):
+            await _add_provider(db, tenant, account)
+    return stores.usage
+
+
+async def _certify_models(db: Database) -> None:
+    catalog = PostgresInstanceProviderStore(db)
+    for model in (HOSTED_MODEL, OTHER_MODEL):
+        await catalog.upsert_model(
+            CatalogModel("openai", model, {"json": True, "hosted_fallback": HOSTED_RATES}, [], HOUR)
+        )
+
+
+async def _add_provider(db: Database, ctx: TenantContext, account: UUID) -> PostgresProviderStore:
+    providers = PostgresProviderStore(db, PostgresEventLog(db, SystemClock()))
+    await providers.create(
+        ctx,
+        AccountDraft(account, "openai", "Test", None, SealedSecret(b"fixture", "test"), "…"),
+        HOUR,
+    )
+    return providers
+
+
+def _quote(maximum: int, account_version: int = 1) -> HostedQuote:
+    return HostedQuote(maximum, account_version, HOSTED_RATES)
+
+
+async def test_hosted_reservations_serialize_per_tenant_and_utc_day(
+    hosted_usage: UsageStore,
+) -> None:
+    alice = await hosted_usage.set_hosted_preference(
+        ALICE_CTX, HostedTarget(ACCOUNT, HOSTED_MODEL), 0, HOUR
+    )
+    bob = await hosted_usage.set_hosted_preference(
+        BOB_CTX, HostedTarget(OTHER_ACCOUNT, HOSTED_MODEL), 0, HOUR
+    )
+    day = HOUR.date()
+    clock = FakeClock(HOUR)
+    held = await asyncio.gather(
+        *(
+            hosted_usage.reserve_hosted(ALICE_CTX, alice, UUID(int=i), _quote(250_000), clock)
+            for i in range(1, 7)
+        )
+    )
+    assert sum(entry is not None for entry in held) == 2
+    assert await hosted_usage.hosted_spent(ALICE_CTX, day) == HOSTED_DAILY_MICROUSD
+    assert await hosted_usage.hosted_spent(BOB_CTX, day) == 0
+    assert not await hosted_usage.reserve_hosted(BOB_CTX, alice, UUID(int=7), _quote(1), clock)
+    assert await hosted_usage.reserve_hosted(BOB_CTX, bob, UUID(int=1), _quote(240_000), clock)
+    tomorrow = day + timedelta(days=1)
+    clock.advance(timedelta(days=1))
+    assert await hosted_usage.reserve_hosted(ALICE_CTX, alice, UUID(int=8), _quote(500_000), clock)
+    assert await hosted_usage.hosted_spent(ALICE_CTX, tomorrow) == HOSTED_DAILY_MICROUSD
+
+
+async def test_hosted_consent_revocation_keeps_holds_and_settlement_is_fenced(
+    hosted_usage: UsageStore,
+) -> None:
+    day, first, next_call = HOUR.date(), UUID(int=1), UUID(int=2)
+    clock = FakeClock(HOUR)
+    assert await hosted_usage.hosted_preference(ALICE_CTX) == HostedPreference()
+    assert not await hosted_usage.reserve_hosted(
+        ALICE_CTX, HostedPreference(), first, _quote(1), clock
+    )
+    target = HostedTarget(ACCOUNT, HOSTED_MODEL)
+    enabled = await hosted_usage.set_hosted_preference(ALICE_CTX, target, 0, HOUR)
+    assert await hosted_usage.reserve_hosted(ALICE_CTX, enabled, first, _quote(400_000), clock)
+    assert not await hosted_usage.reserve_hosted(ALICE_CTX, enabled, first, _quote(1), clock)
+    disabled = await hosted_usage.set_hosted_preference(ALICE_CTX, None, enabled.version, HOUR)
+    assert not await hosted_usage.reserve_hosted(ALICE_CTX, enabled, next_call, _quote(1), clock)
+    with pytest.raises(HostedPreferenceConflict) as stale:
+        await hosted_usage.set_hosted_preference(ALICE_CTX, target, enabled.version, HOUR)
+    assert stale.value.current == disabled.version
+    changed = await hosted_usage.set_hosted_preference(
+        ALICE_CTX, HostedTarget(ACCOUNT, OTHER_MODEL), disabled.version, HOUR
+    )
+    assert not await hosted_usage.reserve_hosted(
+        ALICE_CTX, changed, next_call, _quote(100_001), clock
+    )
+    assert not await hosted_usage.settle_hosted(BOB_CTX, first, 0)
+    assert not await hosted_usage.settle_hosted(ALICE_CTX, first, 400_001)
+    assert await hosted_usage.settle_hosted(ALICE_CTX, first, 120_000)
+    assert not await hosted_usage.settle_hosted(ALICE_CTX, first, 0)
+    assert await hosted_usage.reserve_hosted(ALICE_CTX, changed, next_call, _quote(380_000), clock)
+    assert await hosted_usage.hosted_spent(ALICE_CTX, day) == HOSTED_DAILY_MICROUSD
+
+
+@pytest.mark.integration
+async def test_hosted_preference_foreign_key_is_tenant_scoped(usage_db: Database) -> None:
+    clock = SystemClock()
+    events = PostgresEventLog(usage_db, clock)
+    provider = PostgresProviderStore(usage_db, events)
+    usage = PostgresUsageStore(usage_db, events)
+    await provider.create(
+        ALICE_CTX,
+        AccountDraft(ACCOUNT, "openai", "Test", None, SealedSecret(b"fixture", "test"), "…"),
+        HOUR,
+    )
+    with pytest.raises(HostedTargetUnavailable):
+        await usage.set_hosted_preference(BOB_CTX, HostedTarget(ACCOUNT, "text"), 0, HOUR)
+    target = HostedTarget(ACCOUNT, "text")
+    enabled = await usage.set_hosted_preference(ALICE_CTX, target, 0, HOUR)
+    assert await usage.hosted_preference(BOB_CTX) == HostedPreference()
+    await provider.delete(ALICE_CTX, ACCOUNT)
+    assert await usage.hosted_preference(ALICE_CTX) == HostedPreference(None, enabled.version + 1)
+    with pytest.raises(HostedPreferenceConflict):
+        await usage.set_hosted_preference(ALICE_CTX, None, enabled.version, HOUR)
+    with pytest.raises(HostedPreferenceConflict):
+        await usage.set_hosted_preference(ALICE_CTX, None, 0, HOUR)
+
+
+@pytest.mark.integration
+async def test_hosted_budget_samples_the_day_after_the_tenant_row_lock(usage_db: Database) -> None:
+    clock = FakeClock(HOUR.replace(hour=23, minute=59))
+    events = PostgresEventLog(usage_db, SystemClock())
+    usage = PostgresUsageStore(usage_db, events)
+    await _certify_models(usage_db)
+    await _add_provider(usage_db, ALICE_CTX, ACCOUNT)
+    preference = await usage.set_hosted_preference(
+        ALICE_CTX, HostedTarget(ACCOUNT, HOSTED_MODEL), 0, clock.now()
+    )
+    assert await usage.reserve_hosted(ALICE_CTX, preference, UUID(int=401), _quote(500_000), clock)
+    async with usage_db.tenant_transaction(ALICE_CTX) as conn:
+        await conn.fetchval("SELECT version FROM public.hosted_model_preferences FOR UPDATE")
+        pending = asyncio.create_task(
+            usage.reserve_hosted(ALICE_CTX, preference, UUID(int=402), _quote(500_000), clock)
+        )
+        async with asyncio.timeout(2):
+            while usage_db.pool_sizes() != (2, 0):
+                await asyncio.sleep(0.005)
+        clock.advance(timedelta(minutes=1))
+    assert await pending == clock.now()
+    assert await usage.hosted_spent(ALICE_CTX, HOUR.date()) == 500_000
+    assert await usage.hosted_spent(ALICE_CTX, clock.now().date()) == 500_000
+
+
+@pytest.mark.integration
+async def test_hosted_reservation_rechecks_model_and_account_snapshot(usage_db: Database) -> None:
+    clock = FakeClock(HOUR)
+    usage = PostgresUsageStore(usage_db, PostgresEventLog(usage_db, SystemClock()))
+    await _certify_models(usage_db)
+    providers = await _add_provider(usage_db, ALICE_CTX, ACCOUNT)
+    preference = await usage.set_hosted_preference(
+        ALICE_CTX, HostedTarget(ACCOUNT, HOSTED_MODEL), 0, HOUR
+    )
+    attempt = UUID(int=505)
+    await providers.set_enabled(ALICE_CTX, ACCOUNT, HOSTED_MODEL, False, HOUR)
+    assert not await usage.reserve_hosted(ALICE_CTX, preference, attempt, _quote(1), clock)
+    await providers.set_enabled(ALICE_CTX, ACCOUNT, HOSTED_MODEL, True, HOUR)
+    account = await providers.update(ALICE_CTX, ACCOUNT, AccountChanges(label="Changed"), 1, HOUR)
+    assert not await usage.reserve_hosted(ALICE_CTX, preference, attempt, _quote(1), clock)
+    catalog = PostgresInstanceProviderStore(usage_db)
+    await catalog.upsert_model(CatalogModel("openai", HOSTED_MODEL, {"json": True}, [], HOUR))
+    assert not await usage.reserve_hosted(
+        ALICE_CTX, preference, attempt, _quote(1, account.version), clock
+    )
+    assert await usage.hosted_spent(ALICE_CTX, HOUR.date()) == 0
 
 
 def _call(minutes: int = 0, **changes: object) -> UsageEntry:

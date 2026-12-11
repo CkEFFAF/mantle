@@ -42,6 +42,7 @@ class ModelRequest:
     max_output_tokens: int | None = None
     temperature: float | None = None
     session_id: str | None = None
+    hosted_fallback: bool = False
 
 
 @dataclass(frozen=True, slots=True)

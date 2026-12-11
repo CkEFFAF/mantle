@@ -15,6 +15,7 @@ from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.models.adapters import Adapter as ProviderAdapter
 from mantle.models.adapters import adapter_for
+from mantle.models.hosted_completion import HostedPricing, is_hosted_snapshot
 from mantle.models.protocol import ProviderAuthError, ProviderError
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.protocol import UnitOfWork
@@ -155,6 +156,7 @@ class CatalogCapabilities(BaseModel):
     json_output: bool = Field(default=False, alias="json")
     vision: bool = False
     reasoning: bool = False
+    hosted_fallback: HostedPricing | None = None
 
 
 def _reply(account: ProviderAccount) -> AccountReply:
@@ -310,7 +312,7 @@ _CHECK_TIMEOUT = httpx2.Timeout(15.0, connect=5.0)
 
 @asynccontextmanager
 async def account_adapter(
-    app: FastAPI, account: ProviderAccount, sealed: SealedSecret
+    app: FastAPI, account: ProviderAccount, sealed: SealedSecret, *, hosted: bool = False
 ) -> AsyncIterator[ProviderAdapter]:
     """An adapter holding the decrypted credential only while the block runs."""
     cipher: CredentialCipher = app.state.credential_cipher
@@ -319,7 +321,7 @@ async def account_adapter(
     if shared is not None:
         yield adapter_for(account.adapter, account.base_url, key, shared)
         return
-    async with httpx2.AsyncClient(timeout=_CHECK_TIMEOUT) as client:
+    async with httpx2.AsyncClient(timeout=_CHECK_TIMEOUT, trust_env=not hosted) as client:
         yield adapter_for(account.adapter, account.base_url, key, client)
 
 
@@ -409,6 +411,14 @@ async def save_catalog_model(
     found: Stores,
 ) -> Response:
     del principal
+    if body.hosted_fallback is not None and (
+        adapter != "openai" or not body.json_output or not is_hosted_snapshot(model)
+    ):
+        raise MantleError(
+            ErrorCode.VALIDATION_FAILED,
+            "Hosted fallback requires a dated OpenAI model snapshot with JSON support",
+            status_code=422,
+        )
     catalog = found[1]
     existing = next(
         (
@@ -418,7 +428,9 @@ async def save_catalog_model(
         ),
         None,
     )
-    info: JsonObject = {**(existing.info if existing else {}), **body.model_dump(by_alias=True)}
+    exclude = set() if "hosted_fallback" in body.model_fields_set else {"hosted_fallback"}
+    changes = body.model_dump(mode="json", by_alias=True, exclude=exclude)
+    info: JsonObject = {**(existing.info if existing else {}), **changes}
     await catalog.upsert_model(
         CatalogModel(adapter, model, info, existing.prices if existing else [], _now(request))
     )

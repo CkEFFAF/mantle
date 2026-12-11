@@ -11,8 +11,9 @@ import shared from '../../ui/workspace.module.css'
 import { useStepUp } from '../auth/step-up'
 import { useViewer } from '../auth/viewer'
 import work from '../workbench/workbench.module.css'
+import { HostedFallback } from './hosted-fallback'
 import { ProviderNavigation } from './navigation'
-import { adapters, modelsQuery, providerNames, providerQuery, routingQuery } from './queries'
+import { adapters, hostedFallbackQuery, modelsQuery, providerNames, providerQuery, routingQuery } from './queries'
 import type { Adapter, Model, Provider } from './queries'
 import styles from './providers.module.css'
 
@@ -29,26 +30,34 @@ function CatalogForm({ close }: { close: () => void }) {
   const query = useQueryClient()
   const confirm = useStepUp()
   const save = useAction()
+  const [adapter, setAdapter] = useState<Adapter>(adapters[0])
+  const [hosted, setHosted] = useState(false)
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const form = new FormData(event.currentTarget)
-    const adapter = form.get('adapter') as Adapter
     const model = String(form.get('model')).trim()
     const body = {
       tools: form.has('tools'), json: form.has('json'), vision: form.has('vision'), reasoning: form.has('reasoning'),
+      ...(adapter === 'openai' ? { hosted_fallback: hosted ? {
+        context_tokens: Number(form.get('context_tokens')),
+        input_usd: String(form.get('input_usd')),
+        output_usd: String(form.get('output_usd')),
+      } : null } : {}),
     }
     void save.action(async () => {
       await confirm(async (headers) => requireOk(await api.PUT('/admin/v1/models/{adapter}/{model}', {
         params: { path: { adapter, model } }, headers, body,
       })))
       await query.invalidateQueries({ queryKey: modelsQuery(profile.user_id).queryKey })
+      await query.invalidateQueries({ queryKey: hostedFallbackQuery(profile.user_id).queryKey })
       close()
     })
   }
 
   return <form className={shared.form} onSubmit={submit}>
-    <label className={shared.field}>{t('m2.provider.adapter')}<select name="adapter" required>
+    <label className={shared.field}>{t('m2.provider.adapter')}<select name="adapter" value={adapter}
+      onChange={(event) => setAdapter(event.target.value as Adapter)} required>
       {adapters.map((adapter) => <option key={adapter} value={adapter}>{providerNames[adapter]}</option>)}
     </select></label>
     <Input label={t('m2.provider.modelId')} name="model" maxLength={128} required pattern="[A-Za-z0-9_.:@\/\-]+" />
@@ -58,6 +67,22 @@ function CatalogForm({ close }: { close: () => void }) {
         <input type="checkbox" name={capability} />{capability}
       </label>)}</div>
     </fieldset>
+    {adapter === 'openai' && <fieldset className={styles.binding}>
+      <legend>{t('m2.provider.hostedPricing')}</legend>
+      <label className={shared.checkbox}>
+        <input type="checkbox" checked={hosted} onChange={(event) => setHosted(event.target.checked)} />
+        {t('m2.provider.hostedCertified')}
+      </label>
+      {!hosted && <p className={shared.meta}>{t('m2.provider.hostedUncertifyHint')}</p>}
+      {hosted && <>
+        <p className={shared.meta}>{t('m2.provider.hostedPricingHint')}</p>
+        <div className={work.buttonRow}>
+          <Input name="context_tokens" label={t('m2.provider.hostedContext')} type="number" min={1} max={2_000_000} required />
+          <Input name="input_usd" label={t('m2.provider.hostedInput')} type="number" min={0.000001} max={1000} step={0.000001} required />
+          <Input name="output_usd" label={t('m2.provider.hostedOutput')} type="number" min={0.000001} max={1000} step={0.000001} required />
+        </div>
+      </>}
+    </fieldset>}
     <ActionError error={save.error} />
     <div className={work.buttonRow}>
       <button className={shared.primary} disabled={save.busy}>{t('m2.save')}</button>
@@ -77,6 +102,7 @@ function ModelRow({ model, account }: { model: Model; account?: Provider }) {
         params: { path: { account_id: model.account_id, model: model.model } }, body: { enabled: !model.enabled },
       }))
       await query.invalidateQueries({ queryKey: modelsQuery(profile.user_id).queryKey })
+      await query.invalidateQueries({ queryKey: hostedFallbackQuery(profile.user_id).queryKey })
     })
   }
   return <tr>
@@ -251,5 +277,6 @@ export function ModelsPage() {
       </table></div>}
     </Section>
     {models.data && <RoutingProfiles models={models.data} accounts={accounts.data ?? []} />}
+    <HostedFallback accounts={accounts.data ?? []} />
   </div>
 }

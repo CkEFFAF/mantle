@@ -52,6 +52,7 @@ class ModelCall:
     run_id: UUID | None = None
     max_output_tokens: int | None = None
     conversation_id: UUID | None = None
+    background: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +61,7 @@ class ModelReply:
     tool_calls: tuple[CallRef, ...]
     model: str
     reasoning: str = ""
+    trust: TrustLevel = "internal"
 
 
 @dataclass(frozen=True, slots=True)

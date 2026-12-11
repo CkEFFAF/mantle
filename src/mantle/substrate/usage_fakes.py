@@ -1,15 +1,21 @@
 """In-memory usage records, totals, quota windows and limits."""
 
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from uuid import UUID
 
+from mantle.core.protocol import Clock
 from mantle.core.tenancy import TenantContext
 
 from .events_fakes import InMemoryEventLog
 from .usage_protocol import (
+    HOSTED_DAILY_MICROUSD,
     GroupBy,
+    HostedPreference,
+    HostedPreferenceConflict,
+    HostedQuote,
+    HostedTarget,
     LimitConflict,
     LimitDraft,
     LimitNotFound,
@@ -54,6 +60,63 @@ class InMemoryUsageStore:
         self._entries: list[tuple[UUID, UsageEntry]] = []
         self._windows: dict[tuple[UUID, UUID, str, str], QuotaWindow] = {}
         self._limits: dict[UUID, tuple[UUID, UsageLimit]] = {}
+        self._hosted_settings: dict[UUID, HostedPreference] = {}
+        self._hosted_holds: dict[tuple[UUID, UUID], tuple[date, int, int | None]] = {}
+
+    async def hosted_preference(self, ctx: TenantContext) -> HostedPreference:
+        return self._hosted_settings.get(ctx.user_id, HostedPreference())
+
+    async def set_hosted_preference(
+        self, ctx: TenantContext, target: HostedTarget | None, version: int, now: datetime
+    ) -> HostedPreference:
+        current = await self.hosted_preference(ctx)
+        if current.version != version:
+            raise HostedPreferenceConflict(current.version)
+        result = HostedPreference(target, version + 1)
+        self._hosted_settings[ctx.user_id] = result
+        return result
+
+    async def hosted_spent(self, ctx: TenantContext, day: date) -> int:
+        return sum(
+            maximum if settled is None else settled
+            for (owner, _), (started, maximum, settled) in self._hosted_holds.items()
+            if owner == ctx.user_id and started == day
+        )
+
+    async def reserve_hosted(
+        self,
+        ctx: TenantContext,
+        preference: HostedPreference,
+        call_id: UUID,
+        quote: HostedQuote,
+        clock: Clock,
+    ) -> datetime | None:
+        key = ctx.user_id, call_id
+        maximum = quote.maximum_microusd
+        if (
+            preference.target is None
+            or preference != await self.hosted_preference(ctx)
+            or not 1 <= maximum <= HOSTED_DAILY_MICROUSD
+            or key in self._hosted_holds
+        ):
+            return None
+        admitted_at = clock.now()
+        day = admitted_at.astimezone(UTC).date()
+        if await self.hosted_spent(ctx, day) + maximum > HOSTED_DAILY_MICROUSD:
+            return None
+        self._hosted_holds[key] = day, maximum, None
+        return admitted_at
+
+    async def settle_hosted(self, ctx: TenantContext, call_id: UUID, micros: int) -> bool:
+        key = ctx.user_id, call_id
+        pending = self._hosted_holds.get(key)
+        if pending is None:
+            return False
+        day, maximum, settled = pending
+        if settled is not None or not 0 <= micros <= maximum:
+            return False
+        self._hosted_holds[key] = day, maximum, micros
+        return True
 
     def _own(self, ctx: TenantContext, start: datetime, end: datetime) -> list[UsageEntry]:
         return [

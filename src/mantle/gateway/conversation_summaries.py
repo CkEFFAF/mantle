@@ -23,6 +23,7 @@ from mantle.convo.summaries import (
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.settings import Settings
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import TrustLevel
 from mantle.ops.jobs import JobRescheduled, Worker
 from mantle.runtime.model import LocalModelUnavailable, Message, ModelCall, ModelUnavailable
 from mantle.substrate.conversations import PostgresConversationStore, PostgresSummaryDiscovery
@@ -56,20 +57,21 @@ def _worker(app: FastAPI, database: Database, queue: PostgresJobQueue) -> Worker
     store = PostgresConversationStore(database, PostgresEventLog(database, clock))
     model = RouterCaller(process_router(app, database))
     worker = (
-        Worker(queue, clock, execution_seconds=95)
+        Worker(queue, clock, execution_seconds=135)
         if app.state.local_background_models
         else (Worker(queue, clock))
     )
 
     async def summarize(
         ctx: TenantContext, scope_id: str, transcript: str, *, conversation_id: UUID
-    ) -> tuple[str, str]:
+    ) -> tuple[str, str, TrustLevel]:
         call = ModelCall(
             profile="summarize",
             messages=(Message("system", _PROMPT), Message("user", transcript)),
             scope_id=scope_id,
             max_output_tokens=1600,
             conversation_id=conversation_id,
+            background=True,
         )
         reply = None
         async for piece in model.stream(ctx, call):
@@ -77,7 +79,7 @@ def _worker(app: FastAPI, database: Database, queue: PostgresJobQueue) -> Worker
                 reply = piece.reply
         if reply is None:
             raise ModelUnavailable
-        return reply.content, reply.model
+        return reply.content, reply.model, reply.trust
 
     async def replan_manual(ctx: TenantContext, original: SummaryTarget) -> None:
         with suppress(ConversationNotFound):

@@ -887,6 +887,16 @@
       "CatalogCapabilities": {
         "additionalProperties": false,
         "properties": {
+          "hosted_fallback": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HostedPricing"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "json": {
             "default": false,
             "title": "Json",
@@ -3263,6 +3273,146 @@
           "status"
         ],
         "title": "HealthResponse",
+        "type": "object"
+      },
+      "HostedBinding": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "format": "uuid",
+            "title": "Account Id",
+            "type": "string"
+          },
+          "model": {
+            "pattern": "^[A-Za-z0-9_.:/@-]{1,128}$",
+            "title": "Model",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "model"
+        ],
+        "title": "HostedBinding",
+        "type": "object"
+      },
+      "HostedPricing": {
+        "additionalProperties": false,
+        "description": "Administrator-verified context and standard-tier USD rates per million tokens.",
+        "properties": {
+          "context_tokens": {
+            "maximum": 2000000.0,
+            "minimum": 1.0,
+            "title": "Context Tokens",
+            "type": "integer"
+          },
+          "input_usd": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1000.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Input Usd"
+          },
+          "output_usd": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1000.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Output Usd"
+          }
+        },
+        "required": [
+          "context_tokens",
+          "input_usd",
+          "output_usd"
+        ],
+        "title": "HostedPricing",
+        "type": "object"
+      },
+      "HostedSettingsBody": {
+        "additionalProperties": false,
+        "properties": {
+          "selection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HostedBinding"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "maximum": 2147483646.0,
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "selection",
+          "version"
+        ],
+        "title": "HostedSettingsBody",
+        "type": "object"
+      },
+      "HostedSettingsReply": {
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/HostedBinding"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "daily_limit_microusd": {
+            "title": "Daily Limit Microusd",
+            "type": "integer"
+          },
+          "selection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HostedBinding"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "used_or_reserved_microusd": {
+            "title": "Used Or Reserved Microusd",
+            "type": "integer"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "available",
+          "selection",
+          "version",
+          "candidates",
+          "daily_limit_microusd",
+          "used_or_reserved_microusd"
+        ],
+        "title": "HostedSettingsReply",
         "type": "object"
       },
       "InvitationReply": {
@@ -21001,6 +21151,178 @@
           }
         },
         "summary": "List Profiles",
+        "tags": [
+          "routing"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/routing/background/hosted-fallback": {
+      "get": {
+        "operationId": "get_hosted_fallback_v1_routing_background_hosted_fallback_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedSettingsReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Routing profile unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The profile changed since it was read"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid routing profile"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Routing storage unavailable"
+          }
+        },
+        "summary": "Get Hosted Fallback",
+        "tags": [
+          "routing"
+        ],
+        "x-mantle-idempotent": false
+      },
+      "put": {
+        "operationId": "set_hosted_fallback_v1_routing_background_hosted_fallback_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostedSettingsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedSettingsReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Routing profile unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The profile changed since it was read"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid routing profile"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Routing storage unavailable"
+          }
+        },
+        "summary": "Set Hosted Fallback",
         "tags": [
           "routing"
         ],

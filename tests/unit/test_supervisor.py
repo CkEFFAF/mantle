@@ -8,9 +8,12 @@ from statistics import quantiles
 from time import perf_counter
 from uuid import UUID
 
+import pytest
+
 from mantle.convo.summaries import summarize_batch
 from mantle.core.fakes import FakeClock
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import TrustLevel
 from mantle.runtime.agent import AgentRuntime
 from mantle.runtime.core_tools import build_core_tools
 from mantle.runtime.fakes import ScriptedModel
@@ -365,7 +368,10 @@ async def test_history_replaces_covered_turns_only_for_the_task_that_owns_them()
     assert [turn.content for turn in second_history] == ["Check the March invoice"]
 
 
-async def test_summary_coverage_advances_only_over_turns_sent_to_the_model() -> None:
+@pytest.mark.parametrize("model_trust", ("internal", "untrusted"))
+async def test_summary_coverage_advances_only_over_turns_sent_to_the_model(
+    model_trust: TrustLevel,
+) -> None:
     world = await _world([], [], execute=False)
     first = await world.say("a" * 60_000)
     second = await world.say("b" * 50_000, via="pat")
@@ -375,9 +381,9 @@ async def test_summary_coverage_advances_only_over_turns_sent_to_the_model() -> 
     assert batch is not None
     sent: list[str] = []
 
-    async def model(ctx: TenantContext, scope: str, transcript: str) -> tuple[str, str]:
+    async def model(ctx: TenantContext, scope: str, transcript: str) -> tuple[str, str, TrustLevel]:
         sent.extend(turn["text"] for turn in json.loads(transcript)["messages"])
-        return "First part", "scripted"
+        return "First part", "scripted", model_trust
 
     summary = await summarize_batch(
         ALICE,
@@ -390,7 +396,7 @@ async def test_summary_coverage_advances_only_over_turns_sent_to_the_model() -> 
     )
     assert summary is not None and summary.upto_message_id == first.id
     assert sent == [first.text]
-    assert summary.trust == "internal"
+    assert summary.trust == model_trust
     assert await world.conversations.save_summary(ALICE, target, summary)
 
     next_target = await world.conversations.summary_target(ALICE, world.conversation.id)

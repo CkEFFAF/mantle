@@ -27,3 +27,9 @@ export const routingQuery = (user: string) => queryOptions({
   queryKey: [...m2Key(user), 'routing'],
   queryFn: async ({ signal }) => responseData(await api.GET('/v1/routing', { signal })),
 })
+
+export const hostedFallbackQuery = (user: string) => queryOptions({
+  queryKey: [...m2Key(user), 'routing', 'hosted-fallback'],
+  queryFn: async ({ signal }) => responseData(await api.GET('/v1/routing/background/hosted-fallback', { signal })),
+  refetchInterval: (query) => query.state.data?.available ? 60_000 : false,
+})
