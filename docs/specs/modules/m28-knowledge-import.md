@@ -1,60 +1,80 @@
 # m28 知识导入
 
-里程碑：M3 · 包：`mantle.imports` · 依赖：m01、m02（蒸馏）、m14（审阅）、m13（信任）、m29（作业队列）、m24（上传 blob，M4 前用临时上传目录） · 技术设计：[模块 28](../../mantle/design/technical-design.md#module-28-knowledge-import)
+里程碑：M3 · 包：`mantle.importer` · 依赖：m01、m02（情节、写入器）、m13（信任）、m14（层级、撤销）、m29（作业队列）、m24（上传 blob，M4 前用临时上传目录） · 技术设计：[模块 28](../../mantle/design/technical-design.md#module-28-knowledge-import-skill)，M3 部分以设计文档“M3 redesign: memory and import”页签（2026-12-10）为准
 
 ## 1. 范围
 
-从其他助手与旧系统导入历史，转换为会话、记录与记忆候选。导入数据全部为 `untrusted`，记忆走审阅。
+把其他助手与旧系统的历史整段导入，成为会话与可检索的情节。只有用户本人说过的话会变成记忆，而且只是 `tentative`，因此大规模导入不需要审阅。适用于 ChatGPT、Claude 与 Octopus；其他格式的代理技能（模块 28 的 Knowledge Import Skill）在 M3 之后。
 
-## 2. 数据模型（迁移 0022 的一部分）
+## 2. 数据模型
 
-`import_jobs`：`id`、`owner_*`、`recipe`（`chatgpt|claude|octopus|markdown|jsonl`）、`status`（`uploaded|parsing|preview|importing|distilling|review|done|failed|cancelled`）、`source_blob`（上传引用与哈希）、`options jsonb`（目标作用域、时间范围、包含会话、是否蒸馏）、`stats jsonb`（会话数、消息数、附件、候选数、跳过数及原因）、`error_code`、时间戳。导入的对象带 `source = {import_job_id, original_id}`，用于幂等与撤销。
+迁移 0041：`import_jobs`（`id`、`owner_*`、`recipe` ∈ `chatgpt|claude|octopus|mantle`、`status` ∈ `uploaded|parsing|preview|sampling|importing|summarizing|writing|done|failed|cancelled|undoing|undone`、`source_path`（M4 前为临时上传路径）、`source_sha256`、`options jsonb`（作用域映射、排除的会话与时间段）、`stats jsonb`（会话、消息、情节、记忆条数，跳过数及原因）、`progress jsonb`（按会话的检查点）、`error_code`、`version`、时间戳）。
+
+导入产生的会话、消息、情节、记录与记忆在 `provenance` 中带 `{import_job_id, original_id}`；同一迁移为 `conversations` 增加 `provenance` 列（其余表已有），并在这些表的 `provenance->>'import_job_id'` 上建部分索引，用于幂等与撤销。
 
 ## 3. 接口
 
-HTTP：`POST /v1/imports`（上传，multipart 或分块，上限 2 GB）、`GET /v1/imports/{id}`（状态、统计、预览样本）、`POST /v1/imports/{id}/confirm`（带选项）、`POST /v1/imports/{id}/cancel`、`DELETE /v1/imports/{id}/data`（撤销导入：删除该任务产生的全部对象）。
+HTTP：`POST /v1/imports`（multipart 上传，≤ 2 GB）、`GET /v1/imports/{id}`（状态、统计、20 条样本、时间估计）、`POST /v1/imports/{id}/sample`（先导入 20 个会话）、`POST /v1/imports/{id}/confirm`（带映射与排除）、`POST /v1/imports/{id}/cancel`、`DELETE /v1/imports/{id}/data`（撤销）。
+
+命令：`mantle-admin import octopus --dsn <旧库>`（输出导入包）。
 
 ```python
 class Recipe(Protocol):
     name: str
-    def sniff(self, path) -> bool
-    def parse(self, path) -> Iterator[ImportItem]     # 流式，不整体载入内存
+    def sniff(self, path: Path) -> bool
+    def parse(self, path: Path) -> Iterator[BundleEntity]     # 流式，不整体载入内存
 ```
 
-`ImportItem`：`conversation`（标题、时间、消息列表、附件引用）、`note`、`record`、`memory_hint`（源系统已有的记忆，如 ChatGPT “记忆”）。
+导入包 `mantle-import/v1`：JSON Lines 加清单；实体 `source`、`conversation`（标题、时间、消息：角色、作者、文本、时间戳、附件引用、分支父消息）、`memory`（平台记忆与自定义指令）、`document`；每个实体保留原 id。
 
 ## 4. 行为
 
-1. 上传 → 计算哈希（同一用户同一哈希重复上传提示已导入）→ `sniff` 识别配方。
-2. 解析预览：抽样 20 条与统计，用户选择范围与目标作用域后确认。
-3. 导入：批量写会话与消息（`trust=untrusted`、保留原时间戳、作者映射：用户 → 本人，助手 → 标注来源的系统机器人“导入的 ChatGPT”）；附件存 blob。
-4. 蒸馏（可选，默认开）：逐会话入后台车道，可延后至低谷；`memory_hint` 直接成为候选；全部候选进入审阅队列（按导入任务分组，支持批量批准）。
-5. 幂等：以 `(import_job_id 来源, original_id)` 去重，重跑不产生重复。
+1. **上传**：计算 SHA-256；同一用户的重复上传提示已导入。`sniff` 识别配方。
+2. **解析与预览**：统计、时间范围、20 个样本会话、按本地模型估计的耗时。解析时按常见密钥模式（API 密钥、令牌、口令字段）脱敏。
+3. **映射**：来源中的项目映射为 Mantle 项目作用域，其余进入个人作用域；可排除会话或时间段。
+4. **样本运行**：先导入 20 个会话并走完情节与写入器，用户检查质量与速度后再确认全量。
+5. **写会话**：每批 500 条消息一个事务，保留原时间戳；用户消息作者为本人，助手消息作者为只读的导入机器人（如“ChatGPT（导入）”）。按 `(import_job_id, original_id)` 幂等。
+6. **情节**：本地模型切分与摘要（m02 §4.1），后台车道，按会话记录检查点，中断后继续。
+7. **写入器（导入模式）**：
+
+| 导入内容 | 结果 |
+| --- | --- |
+| 用户关于自己、工作与选择的陈述 | `tentative` 记忆，之后按使用晋级 |
+| 对方助手说的话 | 只进入情节，可经 `recall` 检索，从不成为记忆 |
+| 平台保存的记忆与自定义指令 | `tentative` 的 `preference`、`profile` |
+| 90 天前的 `todo` 或有时效的事实 | 以已过期状态导入 |
+| 文档 | `untrusted` 记录，除非用户标为本人所写 |
+
+导入的陈述永不取代较新的记忆；两个平台中的同一偏好合并为一个条目、两个来源。导入不产生询问。
+8. **报告**：新增的会话、情节、记忆，跳过的内容及原因。
+9. **撤销**：`DELETE /v1/imports/{id}/data` 在后台分批删除该任务产生的会话、消息、情节、记录、记忆与谱系。
 
 配方要点：
 
-- **ChatGPT**：导出 zip 中 `conversations.json`（树形 `mapping`，取当前分支 `current_node` 回溯；跳过系统与隐藏消息）。
-- **Claude**：导出 zip 中 `conversations.json`（`chat_messages` 线性列表）、`projects`（项目文档作为记录）。
-- **Octopus**：从旧实例导出包（M3-11 先定义导出格式与导出脚本）：会话、机器人定义（映射为角色模板最接近者并保留原指令）、记忆（作为候选，信任按原系统来源）、设备列表（只作为提示，需重新登记）。
+- **ChatGPT**：导出 zip 中 `conversations.json`（树形 `mapping`，取 `current_node` 回溯的当前分支；跳过系统与隐藏消息）。
+- **Claude**：导出 zip 中 `conversations.json`（`chat_messages` 线性列表）与项目文档（作为记录）。
+- **Octopus**：`mantle-admin import octopus` 读取旧库生成导入包：会话；机器人（保留原指令，映射到最接近的角色模板）；记忆（用户在 Octopus 中手写的为 `confirmed`，其余 `tentative`）；设备只作为提示，需重新登记。
 - 未知字段忽略并计入 `stats.skipped`，不失败。
 
 ## 5. 权限与安全
 
-- 上传文件当作不可信：zip 解压检查路径穿越与解压炸弹（总解压上限 10 GB、单文件 2 GB、文件数 100 万）；JSON 流式解析深度限制。
-- 导入只写入导入者自己的作用域。
+- 上传文件不可信：zip 检查路径穿越与解压炸弹（总解压 ≤ 10 GB、单文件 ≤ 2 GB、文件数 ≤ 100 万）；JSON 流式解析限制嵌套深度。
+- 导入只写入导入者自己的作用域；导入机器人只读，不能被路由或执行。
+- 解析器在网关之外的作业进程中运行，不执行导入内容中的任何代码。
 
 ## 6. 性能
 
-10 万条消息的导入（不含蒸馏）< 10 分钟；内存峰值 < 500 MB。
+1 万个会话（约 20 万条消息）的解析与写入 < 10 分钟，内存峰值 < 500 MB。情节与写入器随后在本地模型上后台运行，进度显示在导入页面。
 
 ## 7. 测试与验收
 
-- 每个配方的夹具（合成的小导出文件，格式以真实导出结构为准；真实样本不入库）；分支选择、附件、未知字段。
+- 每个配方的合成夹具（结构以真实导出为准，真实样本不入库）：分支选择、附件、未知字段、密钥脱敏。
 - 安全：路径穿越、zip 炸弹、深度嵌套 JSON。
-- 幂等重跑；撤销导入删除全部派生对象（含记忆与候选）。
-- 旅程 5（m30）：导入 ChatGPT 导出 → 审阅 → 检索使用了新记忆。
+- 幂等重跑；样本运行后全量不重复；撤销删除全部派生对象。
+- 导入模式写入器：对方助手内容不产生记忆；旧陈述不取代新记忆；跨平台合并。
+- 旅程 5（m30）：导入 ChatGPT 导出 → 机器人用导入的历史回答。
 - Octopus 迁移演练报告 `docs/development/m3-octopus-migration.md`。
 
 ## 8. 工作项
 
-M3-09、M3-10、M3-11。
+M3-08（导入与配方）、M3-11（Octopus 迁移）。

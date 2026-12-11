@@ -1,79 +1,110 @@
-# m14 记忆质量、生命周期与评估
+# m14 记忆模型、生命周期与评估
 
-里程碑：M2（记忆存储与检索基础）、M3（审阅、生命周期、评估、嵌入选型） · 包：`mantle.memory`、`mantle.evals` · 依赖：m01、m02、m27 · 技术设计：[模块 14](../../mantle/design/technical-design.md#module-14-memory-quality-and-evaluation)
+里程碑：M2（记忆存储与检索基础）、M3（层级、谱系、询问、生命周期、嵌入、评估） · 包：`mantle.memory`、`mantle.evals`、`mantle.models.embedding` · 依赖：m01、m02、m13、m27 · 技术设计：[模块 14](../../mantle/design/technical-design.md#module-14-memory-quality-and-evaluation)，M3 部分以设计文档“M3 redesign: memory and import”页签（2026-12-10）为准
 
 ## 1. 范围
 
-记忆是用户信任的核心：错误记忆比没有记忆更糟。本模块定义记忆的结构、审阅、衰减与整理，以及让质量可度量的评估框架。
+错误记忆比没有记忆更糟，但逐条审阅无法持续。本模块定义记忆的层级与状态、谱系与撤销、对冲突的询问、衰减与夜间维护、本地嵌入，以及让每次改动可度量的评估。
 
 ## 2. 数据模型
 
-- **0014**（M2-04）`memory_items`：`id`、`owner_*`、`scope_id`、`kind`（`fact|preference|decision|procedure|result|todo|profile`）、`content`、`summary`（≤ 200 字符）、`importance`（0–1）、`confidence`、`trust`、`status`（`active|superseded|archived|deleted`）、`superseded_by`、`source jsonb`（证据引用）、`authority_bot_id`、`last_used_at`、`use_count`、`feedback int`、`valid_until`、`version`、时间戳；全文列。`memory_embeddings`：`memory_id`（复合外键）、`owner_id`、`model`、`dim`、`embedding vector`（HNSW 索引，按模型分表达式索引）。
-- **0022**（M3）：`memory_candidates`（见 m02 §2）、`memory_lineage`（`memory_id`、`parent_kind`（`candidate|memory|import`）、`parent_id`、`op`（`create|merge|update|supersede`））、`eval_cases`（`id`、`owner_*`、`suite`、`input jsonb`、`expected jsonb`、`created_from`）、`eval_runs`（`id`、`suite`、`config jsonb`、`metrics jsonb`、`started_at`）。
+- **0020**（M2-04，已合并）`memory_items`、`memory_embeddings`：种类 `fact|preference|decision|procedure|result|todo|profile`，`trust`、`provenance`、`status`、`superseded_by`、`valid_until`、`last_used_at`、`use_count`、`feedback`、`version`。
+- **0038**（M3-05）：
+  - `memory_items` 增加 `tier` ∈ `confirmed|observed|tentative`（存量：`trust = 'trusted'` → `confirmed`，其余 → `observed`）、`status` 增加 `expired`、`episode_id`（复合外键到 `episodes`）。
+  - `memory_lineage`：`id`、`owner_*`、`memory_id`、`op` ∈ `add|reinforce|update|supersede|expire|promote|demote|archive|edit|forget|undo`、`before jsonb`、`after jsonb`、`actor jsonb`（写入器、机器人、用户、导入、维护作业）、`episode_id`、`evidence jsonb`、`undone_by`、`created_at`。
+  - `memory_questions`：`id`、`owner_*`、`new_memory_id`、`existing_memory_id`、`reason`、`status` ∈ `open|answered|expired`、`answer` ∈ `use_new|keep_old|keep_both`、`message_id`、`created_at`、`answered_at`。
+- **0040**（M3-10）：`eval_cases`（`id`、`owner_*`、`suite`、`input jsonb`、`expected jsonb`、`created_from` ∈ `user|feedback|repeat|fixture`）、`eval_runs`（`id`、`owner_*`、`suite`、`config jsonb`、`metrics jsonb`、`started_at`、`ended_at`；全局基准结果属主为全局）。
 
 ## 3. 接口
 
 ```python
-class Memory(Protocol):                              # m01 已定义的契约扩展
+class Memory(Protocol):                              # m01 契约扩展
     async def remember(self, ctx, item: NewMemory) -> MemoryItem
-    async def recall(self, ctx, query: RecallQuery) -> list[ScoredMemory]
-    async def update(self, ctx, id, patch, expected_version) -> MemoryItem
-    async def supersede(self, ctx, old_id, new: NewMemory) -> MemoryItem
-    async def forget(self, ctx, id) -> None          # 删除内容，保留墓碑与谱系
+    async def recall(self, ctx, query: RecallQuery) -> list[ScoredMemory]      # 含情节与归档（可选）
+    async def apply(self, ctx, ops: Sequence[MemoryOp], actor) -> list[LineageEntry]
+    async def undo(self, ctx, target: LineageTarget) -> list[LineageEntry]     # 一次改动、一个情节或一个导入任务
+    async def forget(self, ctx, id) -> None          # 删除内容与嵌入，保留墓碑与谱系 30 天
+
+class Embedder(Protocol):                            # 本地嵌入工作进程
+    model: str; dim: int
+    async def embed(self, texts: Sequence[str]) -> list[list[float]]
 ```
 
-HTTP：`/v1/memory`（列表、搜索、详情含谱系与证据、编辑、删除）、`/v1/memory/review`（候选列表、批准、编辑后批准、拒绝、合并）、`POST /v1/memory/{id}/feedback`（有用 / 错误 / 过时）、`/v1/evals`（管理员与属主：运行、结果）。
+HTTP：`GET /v1/memory?scope=&kind=&tier=&q=`、`GET /v1/memory/{id}`（证据与谱系）、`PATCH /v1/memory/{id}`（编辑后为 `confirmed`）、`DELETE /v1/memory/{id}`、`POST /v1/memory/{id}/feedback`（`wrong|outdated`）、`POST /v1/memory/lineage/{id}/undo`、`GET /v1/memory/questions`、`POST /v1/memory/questions/{id}`、`POST /v1/evals/runs`、`GET /v1/evals/runs`。
 
 ## 4. 行为
 
-### 4.1 写入
+### 4.1 层级
 
-- 嵌入异步：写入后入作业队列（`interactive` 车道，失败重试）；检索时缺嵌入的条目只参与全文。
-- 每条记忆必须有证据来源（消息、记录、导入、用户手写）；用户手写的 `trust=user`、`confidence=1`。
+| 层级 | 含义 | 来源 | 召回权重 |
+| --- | --- | --- | --- |
+| `confirmed` | 用户说过、写过或接受过 | 用户直接陈述；手动编辑；回答询问 | 1.0 |
+| `observed` | 机器人从可信材料推断 | 写入器，证据仅含 `trusted` 或 `internal` | 0.8 |
+| `tentative` | 有依据但较弱 | 不可信证据、导入、单次提及、其他助手的平台记忆 | 0.5 |
 
-### 4.2 审阅队列
+晋级：被召回并在 3 次运行中使用且未被纠正，或从 2 个独立情节中抽取到同一陈述 → 升一级（至多 `observed`；`confirmed` 只来自用户）。降级与归档见 §4.3。
 
-- 候选按作用域与机器人分组；显示内容、证据片段、冲突的现有记忆与差异。
-- 操作：批准、编辑后批准、拒绝（可选“不再提取此类”生成负例）、合并到现有。
-- 未处理的候选 14 天后过期（保留在谱系中标记 `expired`）。
+**断言**：其他助手或外部页面的说法不是事实，存为 `tentative` 的 `result`，文本注明来源（“ChatGPT 建议……”“论文报告……”），`trust = untrusted`。
 
-### 4.3 生命周期与夜间整理
+### 4.2 状态
 
-- 衰减：有效重要度 = `importance × 0.5^(距上次使用天数 / 半衰期)`，半衰期按种类（`fact` 180 天、`todo` 14 天、`result` 365 天、`preference` 与 `profile` 不衰减）。
-- 夜间作业（每用户，后台车道，可延后到低谷）：合并近重复、标记矛盾送审、归档低于阈值且 90 天未用的条目、过期 `valid_until`、重新嵌入（模型更换时）。
-- 用户反馈“错误”立即降为 `archived` 并生成负例评估用例；“过时”设 `valid_until=now`。
-- 删除：内容与嵌入立即删除；谱系与墓碑保留 30 天后清除。
+`active` → `superseded`（链接到取代者）或 `expired`（`valid_until` 已过）→ `archived`。`deleted` 立即删除内容与嵌入，墓碑与谱系 30 天后清除。归档条目只经 `recall` 工具显式检索，不自动进入提示。
 
-### 4.4 嵌入选型（M3-08）
+### 4.3 夜间维护
 
-在中英混合个人数据集与公开基准上比较 2–3 个候选（含一个可本地运行的模型）；指标：召回@10、nDCG@10、费用、延迟；结论写入 `docs/development/m3-embedding-selection.md`，档案 `embed` 默认绑定据此设置。更换模型走重新嵌入作业，期间新旧并存、按模型过滤检索。
+每用户一个作业，后台车道，低谷时段；除重新嵌入外不调用模型：
 
-### 4.5 评估框架（M3-07）
+| 步骤 | 规则 |
+| --- | --- |
+| 过期 | `valid_until` 已过；`todo` 30 天未使用 |
+| 合并 | 同作用域内相似度 > 0.92 的 `observed` / `tentative` 条目合并证据 |
+| 晋级 | 见 §4.1 |
+| 降级 | 被召回 5 次从未使用：重要度减半 |
+| 归档 | `observed` / `tentative` 180 天未使用；情节一年未使用。`confirmed` 从不自动归档 |
+| 重新嵌入 | 嵌入模型不是当前模型的条目与情节 |
+| 清除 | 30 天前删除条目的墓碑 |
 
-| 套件 | 内容 | 门槛（发布 M3） |
-| --- | --- | --- |
-| 公开基准 | LongMemEval 子集、LoCoMo 子集（只用许可允许的部分，数据不入库，下载脚本） | 不低于基线配置 |
-| 个人金标准 | 用户（开发者自用实例）标注的 ≥ 100 条查询 → 期望记忆 | 召回@5 ≥ 0.8 |
-| 场景测试 | 跨项目泄露、过时事实被新事实取代、偏好变化、矛盾处理 | 泄露 0，其余全部通过 |
-| 回放对比 | 录制的真实会话在新旧配置下的编译结果差异，人工抽查 | 无回归标记 |
-| 蒸馏 | 标注对话 → 期望候选 | 精确率 ≥ 0.85，召回 ≥ 0.6 |
+### 4.4 用户纠正、撤销与摘要
 
-`mantle-eval run <suite> [--config]` 命令；结果写 `eval_runs`，CI 每晚运行场景测试与蒸馏套件（模型录制回放），配置变更 PR 必须附报告。
+- 编辑 → `confirmed`；“错误” → 归档并生成评估用例（`created_from = feedback`）；“过时” → `valid_until = now`。
+- 每次改动都有谱系行，可撤销一次改动、一个情节的全部改动或一个导入任务的全部改动；撤销本身也是谱系行。
+- 每周摘要消息（默认开启，可关闭）列出新学到的条目，每行带“撤销”“错误”。
+- 用户重复记忆中已有的内容（“我说过……”）自动记为评估用例（`created_from = repeat`），保存在属主作用域，可在记忆面板浏览、删除，随导出一起导出。
+
+### 4.5 嵌入（M3-02）
+
+- 默认模型：Qwen3-Embedding-0.6B（1,024 维），在服务器 CPU 上经 ONNX Runtime 运行，独立工作进程（`mantle-embed`），网关 `embed()` 调用它；不使用托管嵌入服务。
+- 对照：bge-m3。在中英混合个人集上比较召回@10、nDCG@10、延迟与内存，只有 bge-m3 更高时才替换。结论、内存占用与吞吐写入 `docs/development/m3-embedding-selection.md`。
+- 嵌入异步：写入后入后台车道作业；缺嵌入的条目只参与全文检索。更换模型走重新嵌入，期间新旧并存、按模型过滤检索。
+
+### 4.6 评估（M3-10）
+
+| 套件 | 内容 | 门槛 | 何时运行 |
+| --- | --- | --- | --- |
+| 场景 | 跨项目与机器人泄露、新事实取代旧事实、偏好变化、矛盾、记忆投毒 | 泄露 0；全部通过 | 每个触及 `mantle.memory`、`mantle.context`、`mantle.importer` 的 PR |
+| 写入器集 | 60 个标注情节（中英），期望操作 | `add` 与 `supersede` 精确率 ≥ 0.85；错误取代 `confirmed`：0 | 同上 |
+| 个人集 | 用户一次写好的 100 条查询，加自动收集的用例 | 召回@5 ≥ 0.8 | 每晚，在用户实例上 |
+| 公开基线 | LongMemEval 子集，脚本下载，不入库 | 比上个版本下降不超过 2 分 | 每周 |
+| 在线信号 | 每次使用的“错误”比例、每天询问数、每轮上下文 token | “错误” < 3%；询问中位数 ≤ 3/天 | 记忆面板展示 |
+
+CI 中模型回复用录制回放。`mantle-eval run <suite> [--config]`，结果写 `eval_runs`。
+
+**对 Octopus 的 token 目标**：用 Octopus-public 仓库自身的提示词构造代码，在 50 个已导入的 Octopus 会话上重建其提示；Mantle 对同样的轮次编译；两边用同一个本地分词器计数。Mantle 中位数至少低 30%。质量：抽 50 轮，两边回答无标签并排比较，Mantle 胜或平的次数不少于负。
 
 ## 5. 权限与安全
 
-- 记忆读取受 RLS 与机器人知识边界双重约束。
+- 读取受 RLS 与机器人知识边界双重约束。
 - 公开基准数据不提交到仓库。
-- 评估用例来自用户数据时属于该用户（租户表），不进入共享报告，报告只含指标。
+- 来自用户数据的评估用例属于该用户，报告只含指标。
 
 ## 6. 性能
 
-检索 p95 < 80 ms（每用户 10 万条）；夜间整理每 1 万条 < 2 分钟（不含模型调用）。
+召回 p95 < 80 ms（每用户 10 万条）；夜间维护每 1 万条 < 2 分钟（不含重新嵌入）。嵌入工作进程的吞吐在 M3-02 测量并写入选型说明。
 
 ## 7. 测试与验收
 
-契约测试（fake 与 PostgreSQL）；衰减与整理的时钟测试；审阅操作的端到端；评估门槛作为 M3 退出条件。
+契约测试（fake 与 PostgreSQL）覆盖层级、状态、谱系与撤销；夜间维护的时钟测试；询问的端到端（选择块回答后写入）；评估门槛作为 M3 退出条件（路线图 §2）。
 
 ## 8. 工作项
 
-M2-04、M3-04、M3-05、M3-07、M3-08。
+M2-04（已完成）、M3-02、M3-05（层级、谱系、询问）、M3-06（记忆面板）、M3-09（夜间维护）、M3-10。
