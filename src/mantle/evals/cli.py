@@ -27,7 +27,7 @@ def main(argv: list[str] | None = None) -> int:
         replay = read_records(args.replay, WriterReplay)
         report = score_writer(cases, replay)
     except EvaluationInputError as error:
-        parser.error(str(error))
+        return parser.error(str(error))
     print(
         json.dumps(
             {

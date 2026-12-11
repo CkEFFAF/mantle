@@ -81,3 +81,17 @@ def test_replaying_no_operations_fails_and_outputs_only_metrics(
     assert report["cases"] == 60 and report["meets_operation_thresholds"] is False
     assert report["add_precision"] == report["supersede_precision"] == 0
     assert not {"input", "operations", "text"} & report.keys()
+
+
+def test_invalid_replay_exits_without_echoing_its_content(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    replay = tmp_path / "invalid.jsonl"
+    replay.write_text("private fixture excerpt\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as error:
+        main(["run", "writer", "--cases", str(CASES), "--replay", str(replay)])
+    assert error.value.code == 2
+    output = capsys.readouterr()
+    assert not output.out
+    assert "Invalid record on line 1" in output.err
+    assert "private fixture excerpt" not in output.err
