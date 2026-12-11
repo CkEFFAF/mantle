@@ -76,6 +76,7 @@ async def group_db(migrated_database: DatabaseUrls) -> AsyncIterator[Database]:
                 ).fetchall()
             ]
             owners = users + groups
+            conn.execute("DELETE FROM public.refs WHERE owner_id = ANY(%s::uuid[])", (owners,))
             conn.execute("DELETE FROM public.records WHERE owner_id = ANY(%s::uuid[])", (owners,))
             conn.execute(
                 "DELETE FROM public.scopes WHERE owner_id = ANY(%s::uuid[]) "

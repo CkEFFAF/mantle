@@ -11,6 +11,7 @@ from uuid import UUID
 from pydantic import JsonValue
 
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import RefId, TrustLevel
 
 type Role = Literal["system", "user", "assistant", "tool"]
 
@@ -28,6 +29,8 @@ class Message:
     content: str
     tool_calls: tuple[CallRef, ...] = ()
     tool_call_id: str | None = None
+    trust: TrustLevel = "trusted"
+    references: tuple[RefId, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

@@ -175,6 +175,7 @@ class InMemoryConversationStore:
                 raise ConversationNotFound
         if draft.thread_id is not None:
             raise ConversationNotFound
+        trust, provenance = draft.source()
         message = Message(
             id=draft.id,
             conversation_id=draft.conversation_id,
@@ -188,10 +189,10 @@ class InMemoryConversationStore:
             run_id=draft.run_id,
             reply_to=draft.reply_to,
             status=draft.status,
-            trust=draft.trust,
+            trust=trust,
             edited_at=None,
             created_at=now,
-            provenance=dict(draft.provenance),
+            provenance=provenance,
         )
         async with self._work(ctx, work) as unit:
             await self._events.append(

@@ -18,9 +18,11 @@ from mantle.core.device_pki import init_device_ca
 from mantle.core.fakes import FakeClock
 from mantle.core.secrets import init_secrets
 from mantle.core.settings import PasswordKdfSettings, Settings
+from mantle.core.tenancy import TenantContext
 from mantle.gateway.app import create_app
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.database import Database
+from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.records_protocol import RECORD_SCHEMAS
 
 PASSWORD = "synthetic cherry sky and sandy fields"
@@ -140,6 +142,7 @@ async def test_group_http_journey(
         assert project_rows.status_code == 200
         (project_record,) = project_rows.json()["items"]
         assert project_record["body"] == {"title": "survey", "status": "active"}
+        assert project_record["trust"] == "untrusted"
         project_path = "/v1/scopes/" + project.json()["id"]
         assert (await owner.get(project_path)).status_code == 200
         assert (await stranger.get(project_path)).status_code == 404
@@ -174,19 +177,52 @@ async def test_group_http_journey(
             json={
                 "name": "Project task writer",
                 "expires_at": (SystemClock().now() + timedelta(minutes=10)).isoformat(),
-                "grants": [{"scope_pattern": project.json()["id"], "ops": ["records.write:todo"]}],
+                "grants": [
+                    {
+                        "scope_pattern": project.json()["id"],
+                        "ops": ["records.write:todo", "scopes.write"],
+                    }
+                ],
             },
             headers=owner_headers,
         )
         assert granted.status_code == 201
+        token_headers = {"Authorization": "Bearer " + granted.json()["token"]}
         written_by_token = await owner.patch(
             record_path,
             json={"body": {"text": "Order 2 GPUs"}, "version": 1},
-            headers={"Authorization": "Bearer " + granted.json()["token"]},
+            headers=token_headers,
         )
         assert written_by_token.status_code == 200
         assert written_by_token.json()["trust"] == "untrusted"
-        assert written_by_token.json()["provenance"] == {"kind": "agent"}
+        assert written_by_token.json()["provenance"] == {
+            "kind": "agent",
+            "ref": f"token:{granted.json()['id']}",
+        }
+        reference = await owner.post(
+            "/v1/refs",
+            json={"scope": project.json()["id"], "kind": "url", "target": "https://example.test/"},
+            headers={**token_headers, "Idempotency-Key": str(UUID(int=1894))},
+        )
+        assert reference.status_code == 201
+        (event,) = await PostgresEventLog(db, SystemClock()).list(
+            TenantContext(OWNER, (UUID(group["id"]),)),
+            scope_id=project.json()["id"],
+            types={"ref.created"},
+        )
+        assert event.actor.via == "pat"
+        assert (event.trust, event.provenance) == (
+            "untrusted",
+            written_by_token.json()["provenance"],
+        )
+        peer_edit = await owner.patch(
+            project_path, json={"title": "Survey outline"}, headers=owner_headers
+        )
+        assert peer_edit.status_code == 200
+        project_history = await editor.get(f"/v1/records/{project_record['id']}/history")
+        assert project_history.status_code == 200
+        latest, original = project_history.json()
+        assert (latest["trust"], original["trust"]) == ("untrusted", "trusted")
         assert (await stranger.get(record_path)).status_code == 404
         bad = await editor.post(
             "/v1/records",

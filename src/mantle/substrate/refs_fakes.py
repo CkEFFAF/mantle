@@ -6,6 +6,7 @@ from datetime import datetime
 from uuid import UUID
 
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import ContentSource
 
 from .events_fakes import InMemoryEventLog, _MemoryUnitOfWork
 from .protocol import Owner, UnitOfWork
@@ -50,7 +51,13 @@ class InMemoryRefStore:
         return scope.owner
 
     async def create(
-        self, ctx: TenantContext, draft: RefDraft, now: datetime, *, work: UnitOfWork | None = None
+        self,
+        ctx: TenantContext,
+        draft: RefDraft,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+        source: ContentSource | None = None,
     ) -> Ref:
         async with self._work(ctx, work) as unit:
             owner = await self._writable_scope(ctx, draft.scope_id)
@@ -64,7 +71,7 @@ class InMemoryRefStore:
                 ctx.user_id,
                 now,
             )
-            self._events._append(unit, ref_event(ctx, ref, "ref.created"))
+            self._events._append(unit, ref_event(ctx, ref, "ref.created", source))
             self._refs[ref.id] = ref
 
             def undo() -> None:
@@ -105,6 +112,7 @@ class InMemoryRefStore:
         now: datetime,
         *,
         work: UnitOfWork | None = None,
+        source: ContentSource | None = None,
     ) -> Pin:
         if not 0 <= position <= 999:
             raise InvalidRef
@@ -118,7 +126,7 @@ class InMemoryRefStore:
             if previous is None:
                 if sum(1 for scope, _ in self._pins if scope == scope_id) >= MAX_PINS:
                     raise InvalidRef
-                self._events._append(unit, ref_event(ctx, ref, "ref.pinned"))
+                self._events._append(unit, ref_event(ctx, ref, "ref.pinned", source))
                 entry = (position, ctx.user_id, now)
             else:
                 entry = (position, previous[1], previous[2])
@@ -134,14 +142,20 @@ class InMemoryRefStore:
             return Pin(ref, *entry)
 
     async def unpin(
-        self, ctx: TenantContext, scope_id: str, ref_id: UUID, *, work: UnitOfWork | None = None
+        self,
+        ctx: TenantContext,
+        scope_id: str,
+        ref_id: UUID,
+        *,
+        work: UnitOfWork | None = None,
+        source: ContentSource | None = None,
     ) -> None:
         async with self._work(ctx, work) as unit:
             await self._writable_scope(ctx, scope_id)
             key = (scope_id, ref_id)
             if key not in self._pins:
                 raise RefNotFound
-            self._events._append(unit, ref_event(ctx, self._refs[ref_id], "ref.unpinned"))
+            self._events._append(unit, ref_event(ctx, self._refs[ref_id], "ref.unpinned", source))
             previous = self._pins.pop(key)
 
             def undo() -> None:

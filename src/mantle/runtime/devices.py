@@ -88,6 +88,13 @@ def build_device_tools(
             question=question,
             wait_on="approval",
             approval_id=approval.id,
+            trust="untrusted",
+            references=(f"device:{device.id}",),
+        )
+
+    def offline(device: DeviceView) -> ToolError:
+        return ToolError(
+            f"{device.name} is offline", trust="untrusted", references=(f"device:{device.id}",)
         )
 
     def checked(raw: JsonValue) -> str:
@@ -109,7 +116,7 @@ def build_device_tools(
         args = {**args, path_arg: path}
         op_class = OP_CLASSES[op]
         if not device.online:
-            raise ToolError(f"{device.name} is offline")
+            raise offline(device)
         fingerprint = operation_fingerprint(args)
         root = await access.use(
             call.tenant,
@@ -131,10 +138,12 @@ def build_device_tools(
                 timeout_s=timeout_s,
             )
         except DeviceOffline:
-            raise ToolError(f"{device.name} is offline") from None
+            raise offline(device) from None
 
     def failed(outcome: InvokeOutcome) -> ToolError:
-        return ToolError(f"The device refused: {outcome.error or outcome.error_code}")
+        return ToolError(
+            f"The device refused: {outcome.error or outcome.error_code}", trust="untrusted"
+        )
 
     async def list_devices(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         found = await bridge.devices(call.tenant)
@@ -143,7 +152,11 @@ def build_device_tools(
             + (f"; can: {', '.join(sorted(d.features))}" if d.features else "")
             for d in found
         ]
-        return ToolResult("\n".join(lines) or "No devices are enrolled.")
+        return ToolResult(
+            "\n".join(lines) or "No devices are enrolled.",
+            trust="untrusted" if found else "internal",
+            references=tuple(f"device:{device.id}" for device in found),
+        )
 
     async def list_files(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         device = await find(call, args["device"])
@@ -155,7 +168,9 @@ def build_device_tools(
         data = cast(dict[str, JsonValue], outcome.data)
         entries = cast(list[dict[str, JsonValue]], data.get("entries", []))
         lines = [f"{e['kind']}\t{e['size']}\t{e['name']}" for e in entries]
-        return ToolResult("\n".join(lines) or "(empty)", trust="untrusted")
+        return ToolResult(
+            "\n".join(lines) or "(empty)", trust="untrusted", references=(f"device:{device.id}",)
+        )
 
     async def read_file(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         device = await find(call, args["device"])
@@ -176,7 +191,7 @@ def build_device_tools(
             if data.get("eof")
             else f"\n[more from offset {int(cast(int, data['offset'])) + MAX_TEXT}]"
         )
-        return ToolResult(text + more, trust="untrusted")
+        return ToolResult(text + more, trust="untrusted", references=(f"device:{device.id}",))
 
     async def write_file(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         device = await find(call, args["device"])
@@ -213,7 +228,12 @@ def build_device_tools(
             + f" after {data.get('duration_s')}s\n--- stdout (tail)\n{data.get('stdout_tail')}"
             + f"\n--- stderr (tail)\n{data.get('stderr_tail')}"
         )
-        return ToolResult(summary, ok=data.get("exit_code") == 0, trust="untrusted")
+        return ToolResult(
+            summary,
+            ok=data.get("exit_code") == 0,
+            trust="untrusted",
+            references=(f"device:{device.id}",),
+        )
 
     async def run_agent(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         device = await find(call, args["device"])
@@ -233,6 +253,7 @@ def build_device_tools(
             f"{data.get('text') or '(no reply)'}\n[stop: {data.get('stop_reason')}, "
             f"tool calls: {data.get('tool_calls')}]",
             trust="untrusted",
+            references=(f"device:{device.id}",),
         )
 
     async def copy(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
@@ -243,7 +264,7 @@ def build_device_tools(
         overwrite = args.get("overwrite") is True
         for device in (source, target):
             if not device.online:
-                raise ToolError(f"{device.name} is offline")
+                raise offline(device)
 
         operation: dict[str, JsonValue] = {
             "from_device": str(source.id),
@@ -289,10 +310,14 @@ def build_device_tools(
                 target_root=roots[1],
             )
         except TransferFailed as error:
-            raise ToolError(f"The copy failed: {error.message}") from None
+            raise ToolError(f"The copy failed: {error.message}", trust="untrusted") from None
         except DeviceOffline:
             raise ToolError("A device went offline during the copy") from None
-        return ToolResult(f"Copied {copied.bytes} bytes to {target.name}:{copied.path}.")
+        return ToolResult(
+            f"Copied {copied.bytes} bytes to {target.name}:{copied.path}.",
+            trust="untrusted",
+            references=(f"device:{target.id}",),
+        )
 
     device_arg: dict[str, JsonValue] = {"type": "string", "minLength": 1, "maxLength": 100}
     path_arg: dict[str, JsonValue] = {"type": "string", "minLength": 1, "maxLength": 1024}

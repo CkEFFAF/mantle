@@ -30,6 +30,7 @@ from mantle.substrate.conversations_protocol import (
     validate_content,
 )
 from mantle.substrate.events_fakes import InMemoryEventLog
+from mantle.substrate.events_protocol import ActorVia
 from mantle.substrate.memory_fakes import InMemoryMemoryStore
 from mantle.substrate.protocol import Owner
 from mantle.substrate.records_fakes import InMemoryRecordStore
@@ -60,7 +61,9 @@ class World:
         self.counter += 1
         return UUID(int=self.counter)
 
-    async def say(self, text: str, *, reply_to: UUID | None = None) -> Message:
+    async def say(
+        self, text: str, *, reply_to: UUID | None = None, via: ActorVia | None = None
+    ) -> Message:
         self.clock.advance(timedelta(seconds=1))
         content, plain = validate_content([{"type": "text", "text": text}])
         draft = MessageDraft(
@@ -72,6 +75,7 @@ class World:
             content,
             plain,
             reply_to=reply_to,
+            via=via,
         )
         return await self.conversations.post(ALICE, draft, self.clock.now())
 
@@ -178,6 +182,19 @@ async def test_a_first_message_starts_a_task_and_the_bot_replies() -> None:
     (reply,) = await world.bot_messages()
     assert reply.text == "Here is your plan." and reply.task_id == task.id
     assert world.classifier.calls == []
+
+
+async def test_token_message_labels_the_streamed_reply_and_run() -> None:
+    world = await _world([_reply("The draft is ready.")], [])
+    message = await world.say("Summarize the meeting", via="pat")
+    await world.supervisor.handle(ALICE, world.conversation, message)
+    await world.supervisor.wait_idle()
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    (run,) = await world.tasks.runs(ALICE, task.id)
+    (reply,) = await world.bot_messages()
+    assert message.trust == reply.trust == "untrusted"
+    assert (reply.status, reply.provenance["ref"]) == ("complete", f"run:{run.id}")
+    assert run.tainted_by == (f"message:{message.id}",)
 
 
 async def test_answering_a_question_resumes_the_waiting_task() -> None:
@@ -351,7 +368,7 @@ async def test_history_replaces_covered_turns_only_for_the_task_that_owns_them()
 async def test_summary_coverage_advances_only_over_turns_sent_to_the_model() -> None:
     world = await _world([], [], execute=False)
     first = await world.say("a" * 60_000)
-    await world.say("b" * 50_000)
+    second = await world.say("b" * 50_000, via="pat")
     target = await world.conversations.summary_target(ALICE, world.conversation.id)
     assert target is not None
     batch = await world.conversations.summary_batch(ALICE, target)
@@ -373,6 +390,20 @@ async def test_summary_coverage_advances_only_over_turns_sent_to_the_model() -> 
     )
     assert summary is not None and summary.upto_message_id == first.id
     assert sent == [first.text]
+    assert summary.trust == "internal"
+    assert await world.conversations.save_summary(ALICE, target, summary)
+
+    next_target = await world.conversations.summary_target(ALICE, world.conversation.id)
+    assert next_target is not None
+    next_batch = await world.conversations.summary_batch(ALICE, next_target)
+    assert next_batch is not None
+    updated = await summarize_batch(
+        ALICE, next_target, next_batch, "manual", summarize=model, clock=world.clock, ids=world.id
+    )
+    assert updated is not None and updated.upto_message_id == second.id
+    assert updated.trust == "untrusted"
+    assert updated.provenance == {"kind": "provider", "ref": f"summary:{updated.id}"}
+    assert sent == [first.text, second.text]
 
 
 async def test_labeled_routing_corpus() -> None:

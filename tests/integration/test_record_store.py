@@ -15,6 +15,7 @@ from mantle.core.clock import SystemClock
 from mantle.core.fakes import FakeClock
 from mantle.core.ids import UUID7Source
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import origin
 from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_fakes import InMemoryEventLog
@@ -146,6 +147,34 @@ async def test_create_validates_and_versions_records(stores: Stores) -> None:
     ]
     assert [e.type for e in events] == ["record.created", "record.updated"]
     assert events[0].scope_id == project and events[0].payload["record_id"] == str(note.id)
+
+
+async def test_record_versions_and_events_keep_their_own_source(stores: Stores) -> None:
+    project = await stores.project()
+    now = stores.clock.now()
+    human = origin("user", f"user:{ALICE}")
+    agent = origin("agent", f"token:{UUID(int=2015)}")
+    note = await stores.records.create(
+        WRITER,
+        RecordDraft(UUID(int=2016), project, "note", {"text": "Draft"}, "trusted", human),
+        now,
+    )
+    updated = await stores.records.update(
+        WRITER, note.id, {"text": "Imported draft"}, 1, now, trust="untrusted", provenance=agent
+    )
+    edited = await stores.records.update(
+        WRITER, note.id, {"text": "Edited draft"}, 2, now, trust="trusted", provenance=human
+    )
+    history = await stores.records.history(WRITER, note.id)
+    expected = [("trusted", human), ("untrusted", agent), ("untrusted", human)]
+    assert [(row.trust, row.provenance) for row in reversed(history)] == expected
+    events = [
+        event
+        for event in await stores.events.list(WRITER, scope_id=project)
+        if event.payload.get("record_id") == str(note.id)
+    ]
+    assert [(event.trust, event.provenance) for event in events] == expected
+    assert updated.trust == edited.trust == "untrusted"
 
 
 async def test_group_records_follow_group_roles(stores: Stores) -> None:

@@ -9,6 +9,7 @@ import asyncpg
 
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import content_trust, derive
 
 from .database import Connection, Database
 from .events import PostgresEventLog
@@ -53,8 +54,8 @@ _INSERT = """
 """
 _INSERT_VERSION = """
     INSERT INTO public.record_versions
-      (owner_kind, owner_id, record_id, version, title, body, actor, created_at)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      (owner_kind, owner_id, record_id, version, title, body, actor, created_at, trust, provenance)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 """
 _GET = "SELECT * FROM public.records WHERE id = $1"
 _GET_FOR_UPDATE = "SELECT * FROM public.records WHERE id = $1 FOR UPDATE"
@@ -86,7 +87,7 @@ _SEARCH = """
     LIMIT $2
 """
 _HISTORY = """
-    SELECT version, title, body, actor, created_at FROM public.record_versions
+    SELECT version, title, body, actor, created_at, trust, provenance FROM public.record_versions
     WHERE record_id = $1 ORDER BY version DESC LIMIT $2
 """
 _LINK = """
@@ -213,7 +214,17 @@ class PostgresRecordStore:
                 raise InvalidRecord
             record = _record(row)
             await conn.execute(
-                _INSERT_VERSION, owner.kind, owner.id, record.id, 1, title, body, actor, now
+                _INSERT_VERSION,
+                owner.kind,
+                owner.id,
+                record.id,
+                1,
+                title,
+                body,
+                actor,
+                now,
+                record.trust,
+                record.provenance,
             )
             await self._events.append(ctx, record_event(ctx, record, "record.created"), uow=unit)
             return record
@@ -272,6 +283,10 @@ class PostgresRecordStore:
                 raise RecordNotFound
             await _validate_schema(conn, current.type, schema_version, scope["kind"], normalized)
             actor = actor_json(ctx)
+            if trust is not None:
+                trust = derive(
+                    (trust, content_trust(current.trust, current.provenance, reader=ctx.user_id))
+                )
             row = await conn.fetchrow(
                 _UPDATE,
                 record_id,
@@ -296,6 +311,8 @@ class PostgresRecordStore:
                 normalized,
                 actor,
                 now,
+                record.trust,
+                record.provenance,
             )
             await self._events.append(ctx, record_event(ctx, record, "record.updated"), uow=unit)
             return record
@@ -329,6 +346,8 @@ class PostgresRecordStore:
                 _json(row["body"]),
                 _json(row["actor"]),
                 row["created_at"],
+                row["trust"],
+                _json(row["provenance"]),
             )
             for row in rows
         ]

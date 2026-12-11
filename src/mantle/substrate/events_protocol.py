@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import Mapping, Set
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
 from typing import Literal, Protocol
@@ -11,13 +11,14 @@ from uuid import UUID
 from pydantic import JsonValue
 
 from mantle.core import context
+from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import TrustLevel, known_origin, origin
 
 from .protocol import Owner, UnitOfWork
 
 type ActorKind = Literal["user", "bot", "device", "system", "plugin", "app"]
 type ActorVia = Literal["session", "pat", "device", "agent", "internal"]
-type EventTrust = Literal["trusted", "internal", "untrusted"]
 type AccountEventType = Literal[
     "user.registered",
     "user.verified",
@@ -59,6 +60,17 @@ class EventActor:
         if self.via not in (None, "session", "pat", "device", "agent", "internal"):
             raise ValueError("Unknown event authentication channel")
 
+    def source(self) -> tuple[TrustLevel, JsonObject]:
+        if self.via in ("pat", "agent") or self.kind in ("plugin", "app"):
+            return "untrusted", origin("agent", f"{self.kind}:{self.id}")
+        if self.via == "device" or self.kind == "device":
+            return "untrusted", origin("device", f"{self.kind}:{self.id}")
+        if self.kind == "system":
+            return "trusted", origin("system", f"system:{self.id or 'mantle'}")
+        if self.kind == "bot":
+            return "internal", origin("bot", f"bot:{self.id}", bot_id=self.id)
+        return "trusted", origin("user", f"user:{self.id}")
+
 
 @dataclass(frozen=True, slots=True)
 class EventDraft:
@@ -68,7 +80,8 @@ class EventDraft:
     payload: Mapping[str, JsonValue]
     scope_id: str | None = None
     request_id: UUID | None = None
-    trust: EventTrust = "internal"
+    trust: TrustLevel | None = None
+    provenance: Mapping[str, JsonValue] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.scope_id is not None:
@@ -78,8 +91,12 @@ class EventDraft:
                 or _SCOPE_SUFFIX.fullmatch(self.scope_id, len(prefix)) is None
             ):
                 raise ValueError("Event scope must be a valid path for the event owner")
-        if self.trust not in ("trusted", "internal", "untrusted"):
+        if self.trust not in (None, "trusted", "internal", "untrusted"):
             raise ValueError("Unknown event trust level")
+
+    def source(self) -> tuple[TrustLevel, JsonObject]:
+        trust, provenance = self.actor.source()
+        return self.trust or trust, known_origin(self.provenance) or provenance
 
 
 def account_event(
@@ -136,10 +153,17 @@ class Event:
     payload: Mapping[str, JsonValue]
     scope_id: str | None
     request_id: UUID | None
-    trust: EventTrust
+    trust: TrustLevel
+    provenance: Mapping[str, JsonValue] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "payload", MappingProxyType(dict(self.payload)))
+        provenance = known_origin(self.provenance)
+        if not provenance:
+            # Older writers did not always record the authentication channel on the actor.
+            provenance = origin("unknown", f"event:{self.id}")
+            object.__setattr__(self, "trust", "untrusted")
+        object.__setattr__(self, "provenance", MappingProxyType(provenance))
 
 
 @dataclass(frozen=True, slots=True)

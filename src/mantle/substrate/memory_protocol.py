@@ -11,6 +11,7 @@ from uuid import UUID
 from mantle.core import context
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import ContentSource, TrustLevel, content_trust, derive, recorded_origin
 
 from .events_protocol import EventActor, EventDraft
 from .protocol import Owner, UnitOfWork
@@ -19,7 +20,7 @@ type MemoryKind = Literal[
     "fact", "preference", "decision", "procedure", "result", "todo", "profile"
 ]
 type MemoryStatus = Literal["active", "superseded", "archived", "deleted"]
-type Trust = Literal["trusted", "internal", "untrusted"]
+type Trust = TrustLevel
 type Signal = Literal["useful", "wrong", "stale"]
 
 MEMORY_KINDS: tuple[MemoryKind, ...] = (
@@ -104,6 +105,14 @@ class MemoryChanges:
     kind: MemoryKind | None = None
     importance: float | None = None
     valid_until: datetime | None = None
+    source: ContentSource | None = None
+
+    def content_source(self, item: MemoryItem, reader: UUID) -> ContentSource:
+        if self.source is None or (self.content is None and self.summary is None):
+            return item.trust, item.provenance
+        trust, provenance = self.source
+        current = content_trust(item.trust, item.provenance, reader=reader)
+        return derive((trust, current)), provenance
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,6 +226,8 @@ def memory_event(
         {"user_id": str(ctx.user_id), "memory_id": str(item.id), "kind": item.kind, **fields},
         scope_id=item.scope_id,
         request_id=UUID(request_id) if request_id else None,
+        trust=content_trust(item.trust, item.provenance, reader=ctx.user_id),
+        provenance=recorded_origin(item.provenance, f"memory:{item.id}"),
     )
 
 

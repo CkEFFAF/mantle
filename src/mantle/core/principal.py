@@ -7,6 +7,7 @@ from typing import Literal
 from uuid import UUID
 
 from .tenancy import TenantContext
+from .trust import ContentSource, origin
 
 _PRINCIPAL_ISSUER = object()
 type GrantConfirmation = Literal["never", "first", "always"]
@@ -50,3 +51,11 @@ class Principal:
         return TenantContext(
             user_id=self.user_id, group_ids=self.group_ids, group_write_ids=self.group_write_ids
         )
+
+    def content_source(self) -> ContentSource:
+        if self.kind is PrincipalKind.SESSION:
+            return "trusted", origin("user", f"user:{self.user_id}")
+        if self.kind is PrincipalKind.DEVICE:
+            return "untrusted", origin("device", f"device:{self.device_id or self.user_id}")
+        ref = f"token:{self.token_id}" if self.token_id else f"user:{self.user_id}"
+        return "untrusted", origin("agent", ref)

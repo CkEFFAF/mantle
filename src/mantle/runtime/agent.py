@@ -9,9 +9,9 @@ saves a checkpoint.
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
 from contextlib import aclosing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal
 from uuid import UUID
 
@@ -19,6 +19,7 @@ from pydantic import JsonValue
 
 from mantle.core.protocol import Clock, JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import RefId, TrustLevel, derive, known_origin, origin
 from mantle.substrate.bots_protocol import Bot
 from mantle.substrate.tasks_protocol import (
     Run,
@@ -55,8 +56,7 @@ type EventKind = Literal[
     "error",
 ]
 type History = Callable[[TenantContext, Task], Awaitable[list[Message]]]
-type SteeringText = Callable[[TenantContext, UUID], Awaitable[str | None]]
-type Siblings = Callable[[TenantContext, Task], Awaitable[list[str]]]
+type SteeringMessage = Callable[[TenantContext, UUID], Awaitable[Message | None]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +73,8 @@ class RunEvent:
     kind: EventKind
     text: str = ""
     data: dict[str, JsonValue] = field(default_factory=dict)
+    trust: TrustLevel = "internal"
+    provenance: JsonObject = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,22 +97,27 @@ async def _no_history(ctx: TenantContext, task: Task) -> list[Message]:
     return []
 
 
-async def _no_text(ctx: TenantContext, message_id: UUID) -> str | None:
+async def _no_steering(ctx: TenantContext, message_id: UUID) -> Message | None:
     return None
 
 
-async def _no_siblings(ctx: TenantContext, task: Task) -> list[str]:
-    return []
+def tainted_sources(messages: Iterable[Message], fallback: RefId) -> set[RefId]:
+    return {
+        ref
+        for message in messages
+        if message.trust == "untrusted"
+        for ref in message.references or (fallback,)
+    }
 
 
-def _system_prompt(handle: RunHandle, siblings: list[str]) -> str:
+def _system_prompt(handle: RunHandle, siblings: list[Message]) -> str:
     bot, task = handle.bot, handle.task
     work = f"Current task: {task.title}"
     if task.description:
         work += f"\n{task.description}"
     others = (
         "Other work of yours in progress (do not redo it):\n"
-        + "\n".join(f"- {s}" for s in siblings)
+        + "\n".join(f"- {s.content}" for s in siblings)
         if siblings
         else ""
     )
@@ -137,8 +144,8 @@ class AgentRuntime:
         registry: ToolRegistry,
         clock: Clock,
         history: History = _no_history,
-        steering_text: SteeringText = _no_text,
-        siblings: Siblings = _no_siblings,
+        steering_message: SteeringMessage = _no_steering,
+        siblings: History = _no_history,
         limits: Limits | None = None,
     ) -> None:
         self._model = model
@@ -147,7 +154,7 @@ class AgentRuntime:
         self._registry = registry
         self._clock = clock
         self._history = history
-        self._steering_text = steering_text
+        self._steering_message = steering_message
         self._siblings = siblings
         self._limits = limits or Limits()
         self._cancelled: set[UUID] = set()
@@ -171,6 +178,7 @@ class AgentRuntime:
         handle: RunHandle,
         messages: list[Message],
         checkpoint: JsonObject,
+        tainted: set[RefId],
         progress: JsonObject | None = None,
     ) -> None:
         """Honour cancellation and interrupts, add steering, save a checkpoint."""
@@ -187,9 +195,14 @@ class AgentRuntime:
             raise _Stopped(RunEvent("done", data={"status": "stopped"})) from None
         for steering in pending:
             if steering.message_id is not None:
-                text = await self._steering_text(ctx, steering.message_id)
-                if text:
-                    messages.append(Message("user", f"(Added while you were working) {text}"))
+                message = await self._steering_message(ctx, steering.message_id)
+                if message is not None and message.content:
+                    messages.append(
+                        replace(
+                            message, content=f"(Added while you were working) {message.content}"
+                        )
+                    )
+        tainted.update(tainted_sources(messages, f"run:{run.id}"))
         try:
             await self._tasks.checkpoint(
                 ctx,
@@ -197,6 +210,7 @@ class AgentRuntime:
                 checkpoint,
                 progress,
                 fence=(run, self._clock.now()),
+                tainted_by=tainted,
             )
         except RunNotFound:
             raise _Stopped(RunEvent("done", data={"status": "stopped"})) from None
@@ -208,7 +222,7 @@ class AgentRuntime:
             )
 
     async def _call_tool(
-        self, handle: RunHandle, tools: dict[str, Tool], call: CallRef
+        self, handle: RunHandle, tools: dict[str, Tool], call: CallRef, trust: TrustLevel
     ) -> ToolResult:
         tool = tools.get(call.name)
         if tool is None:
@@ -221,13 +235,13 @@ class AgentRuntime:
             return ToolResult("The arguments must be a JSON object.", ok=False)
         if problem := check_arguments(tool.parameters, args):
             return ToolResult(f"Invalid arguments: {problem}.", ok=False)
-        context = ToolContext(handle.tenant, handle.bot, handle.task, handle.run)
+        context = ToolContext(handle.tenant, handle.bot, handle.task, handle.run, trust)
         try:
             return await asyncio.wait_for(tool.handler(context, args), tool.timeout_s)
         except TimeoutError:
             return ToolResult(f"{call.name} timed out.", ok=False)
         except ToolError as error:
-            return ToolResult(str(error), ok=False)
+            return ToolResult(str(error), ok=False, trust=error.trust, references=error.references)
         except Exception as error:  # noqa: BLE001 - only the type reaches the model.
             return ToolResult(f"{call.name} failed ({type(error).__name__}).", ok=False)
 
@@ -248,7 +262,16 @@ class AgentRuntime:
         definitions = tuple(tool.definition() for tool in tools.values())
         request = task.title if not task.description else f"{task.title}\n\n{task.description}"
         history = await self._history(ctx, task)
-        messages = [Message("system", _system_prompt(handle, await self._siblings(ctx, task)))]
+        siblings = await self._siblings(ctx, task)
+        messages = [Message("system", _system_prompt(handle, siblings))]
+        run_ref = f"run:{run.id}"
+        provenance = origin("bot", run_ref, bot_id=bot.id)
+        tainted = set(run.tainted_by)
+        tainted.update(tainted_sources(siblings, run_ref))
+        # Routing copies the first user turn into the task, which outlives the chat page.
+        source_message = task.created_by.get("message_id")
+        if isinstance(source_message, str) and task.created_by.get("trust") != "trusted":
+            tainted.add(f"message:{source_message}")
         saved = run.checkpoint.get("completed_tools")
         completed = (
             [item for item in saved if isinstance(item, str)] if isinstance(saved, list) else []
@@ -262,8 +285,10 @@ class AgentRuntime:
             )
         if prior:
             messages.append(Message("assistant", "Previous tool results:\n" + "\n".join(prior)))
+            if run.checkpoint.get("tool_results_classified") is not True:
+                tainted.add(run_ref)
         messages.extend(history or [Message("user", request)])
-        checkpoint: JsonObject = {"completed_tools": [*completed]}
+        checkpoint: JsonObject = {"completed_tools": [*completed], "tool_results_classified": True}
         failures: dict[str, int] = {}
         for turn in range(limits.max_turns):
             checkpoint["turn"] = turn
@@ -271,7 +296,9 @@ class AgentRuntime:
             current = await self._tasks.get(ctx, task.id)
             progress = {} if current is None else dict(current.progress)
             progress.update({"stage": "generating", "turn": turn})
-            await self._safe_point(handle, messages, checkpoint, progress)
+            await self._safe_point(handle, messages, checkpoint, tainted, progress)
+            turn_refs = tuple(sorted(tainted))
+            trust: TrustLevel = "untrusted" if turn_refs else "internal"
             call = ModelCall(
                 profile="chat",
                 messages=tuple(messages),
@@ -289,7 +316,7 @@ class AgentRuntime:
                     if piece.kind == "done":
                         reply = piece.reply
                     else:
-                        yield RunEvent(piece.kind, piece.text)
+                        yield RunEvent(piece.kind, piece.text, trust=trust, provenance=provenance)
             except ModelUnavailable:
                 yield RunEvent("error", "No model could answer", {"code": "model_unavailable"})
                 await self._end(
@@ -311,11 +338,15 @@ class AgentRuntime:
                 return
             calls = reply.tool_calls
             steering: list[Message] = []
-            await self._safe_point(handle, steering, checkpoint)
-            messages.append(Message("assistant", reply.content, calls))
-            yield RunEvent("message", reply.content, {"model": reply.model, "turn": turn})
+            await self._safe_point(handle, steering, checkpoint, tainted)
+            messages.append(
+                Message("assistant", reply.content, calls, trust=trust, references=turn_refs)
+            )
+            yield RunEvent(
+                "message", reply.content, {"model": reply.model, "turn": turn}, trust, provenance
+            )
             if not calls:
-                await self._safe_point(handle, steering, checkpoint)
+                await self._safe_point(handle, steering, checkpoint, tainted)
                 if steering:
                     messages.extend(steering)
                     continue
@@ -324,33 +355,56 @@ class AgentRuntime:
                 return
             for index, ref in enumerate(calls):
                 checkpoint["in_flight_tool"] = ref.name[:200]
-                await self._safe_point(handle, steering, checkpoint)
-                yield RunEvent("tool_call", ref.name, {"id": ref.id, "arguments": ref.arguments})
+                await self._safe_point(handle, steering, checkpoint, tainted)
+                yield RunEvent(
+                    "tool_call",
+                    ref.name,
+                    {"id": ref.id, "arguments": ref.arguments},
+                    trust,
+                    provenance,
+                )
                 if index >= limits.max_tool_calls:
                     result = ToolResult("Too many tool calls in one turn; skipped.", ok=False)
                 else:
-                    result = await self._call_tool(handle, tools, ref)
+                    result = await self._call_tool(handle, tools, ref, trust)
                 content = result.content[: limits.result_chars]
                 clean = content[:2000].replace("\x00", "\ufffd").encode("utf-8", "replace").decode()
                 completed = [*completed[-7:], f"{ref.name[:200]}: {clean}"]
                 checkpoint["completed_tools"] = [*completed]
                 checkpoint.pop("in_flight_tool", None)
-                await self._safe_point(handle, steering, checkpoint)
-                messages.append(Message("tool", content, tool_call_id=ref.id))
+                candidate = known_origin(
+                    {"kind": "tool", "ref": f"{run_ref}#{ref.name}", "tool": ref.name}
+                )
+                tool_source = candidate or origin("tool", run_ref)
+                refs = result.references or (str(tool_source["ref"]),)
+                observation = Message(
+                    "tool", content, tool_call_id=ref.id, trust=result.trust, references=refs
+                )
+                tainted.update(tainted_sources((observation,), run_ref))
+                await self._safe_point(handle, steering, checkpoint, tainted)
+                messages.append(observation)
+                result_trust = derive((trust, result.trust))
                 yield RunEvent(
                     "tool_result",
                     content,
-                    {"id": ref.id, "ok": result.ok, "trust": result.trust},
+                    {"id": ref.id, "ok": result.ok, "trust": result_trust},
+                    result_trust,
+                    tool_source,
                 )
                 failures[ref.name] = 0 if result.ok else failures.get(ref.name, 0) + 1
                 if failures[ref.name] >= limits.same_tool_failures:
-                    yield RunEvent("error", f"{ref.name} kept failing", {"code": "tool_failures"})
+                    reason = (
+                        f"{ref.name} kept failing" if ref.name in tools else "A tool kept failing"
+                    )
+                    yield RunEvent(
+                        "error", reason, {"code": "tool_failures"}, result_trust, provenance
+                    )
                     await self._end(
                         handle,
                         Transition(
                             "failed",
                             error_code="tool_failures",
-                            summary=f"{ref.name} kept failing",
+                            summary=reason,
                         ),
                     )
                     return
@@ -358,7 +412,13 @@ class AgentRuntime:
                     data: dict[str, JsonValue] = {"wait_on": result.wait_on}
                     if result.approval_id is not None:
                         data["approval_id"] = str(result.approval_id)
-                    yield RunEvent("question", result.question, data)
+                    yield RunEvent(
+                        "question",
+                        result.question,
+                        data,
+                        derive((trust, result.trust)),
+                        provenance,
+                    )
                     await self._end(
                         handle, Transition("waiting", result.wait_on, result.question[:500])
                     )

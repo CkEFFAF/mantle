@@ -9,6 +9,7 @@ from uuid import UUID
 from pydantic import JsonValue
 
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import RefId, TrustLevel
 from mantle.substrate.bots_protocol import Bot
 from mantle.substrate.tasks_protocol import Run, Task
 
@@ -61,16 +62,24 @@ ALWAYS_AVAILABLE = frozenset(
 class ToolError(Exception):
     """A failure whose message is safe to show the model."""
 
+    def __init__(
+        self, message: str, *, trust: TrustLevel = "internal", references: tuple[RefId, ...] = ()
+    ) -> None:
+        super().__init__(message)
+        self.trust = trust
+        self.references = references
+
 
 @dataclass(frozen=True, slots=True)
 class ToolResult:
     content: str
     ok: bool = True
-    trust: Literal["internal", "untrusted"] = "internal"
+    trust: TrustLevel = "internal"
     question: str | None = None
     """Set by ``ask_user`` and approvals: the run waits for an answer."""
     wait_on: Literal["user", "approval"] = "user"
     approval_id: UUID | None = None
+    references: tuple[RefId, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +88,7 @@ class ToolContext:
     bot: Bot
     task: Task
     run: Run
+    trust: TrustLevel = "internal"
 
     def readable(self, scope_id: str) -> bool:
         """The bot's knowledge boundary: its own scope, its projects and the user root."""

@@ -84,6 +84,7 @@ class InMemoryEventLog:
 
     def _append(self, unit: _MemoryUnitOfWork, event: EventDraft) -> Event:
         payload = validate_event_payload(event.type, event.payload)
+        trust, provenance = event.source()
         record = Event(
             self._next_id,
             self._clock.now().astimezone(UTC),
@@ -93,7 +94,8 @@ class InMemoryEventLog:
             payload,
             event.scope_id,
             event.request_id,
-            event.trust,
+            trust,
+            provenance,
         )
         self._next_id += 1
         unit.events.append(record)

@@ -68,7 +68,8 @@ _LIST = """
 _UPDATE = """
     UPDATE public.memory_items
     SET content = $2, summary = $3, kind = $4, importance = $5, valid_until = $6,
-        status = $7, feedback = $8, version = version + 1, updated_at = $9
+        status = $7, feedback = $8, version = version + 1, updated_at = $9,
+        trust = $10, provenance = $11
     WHERE id = $1
     RETURNING id, owner_kind, owner_id, scope_id, kind, content, summary, importance,
       confidence, trust, provenance, status, superseded_by, authority_bot_id, valid_until,
@@ -191,6 +192,8 @@ class PostgresMemoryStore:
             changed.status,
             changed.feedback,
             now,
+            changed.trust,
+            changed.provenance,
         )
         assert row is not None
         return _item(row)
@@ -281,8 +284,11 @@ class PostgresMemoryStore:
             current = await self._writable(conn, ctx, memory_id)
             if current.version != expected_version:
                 raise MemoryConflict(current.version)
+            trust, provenance = changes.content_source(current, ctx.user_id)
             changed = replace(
                 current,
+                trust=trust,
+                provenance=provenance,
                 content=current.content if changes.content is None else changes.content,
                 summary=current.summary if changes.summary is None else changes.summary,
                 kind=current.kind if changes.kind is None else changes.kind,

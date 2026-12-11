@@ -17,12 +17,13 @@ import logging
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, aclosing, asynccontextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal
 from uuid import UUID
 
-from mantle.core.protocol import Clock, IdSource
+from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import TrustLevel, content_trust, origin
 from mantle.substrate.bots_protocol import Bot, BotStore
 from mantle.substrate.conversations_protocol import (
     Conversation,
@@ -83,13 +84,18 @@ class _StreamingReply:
     length: int = 0
     deadline: float | None = None
     text: str = ""
+    trust: TrustLevel = "internal"
+    provenance: JsonObject = field(default_factory=dict)
 
-    def add(self, text: str, now: float) -> None:
+    def add(self, event: RunEvent, now: float) -> None:
         remaining = MAX_REPLY_CHARS - self.length
         if remaining == 0:
             return
-        piece = _safe_reply(text[:remaining])
+        piece = _safe_reply(event.text[:remaining])
         if piece:
+            if not self.length:
+                self.trust = event.trust
+                self.provenance = event.provenance
             if not self.pending:
                 self.deadline = now + DELTA_INTERVAL
             self.pending.append(piece)
@@ -98,6 +104,15 @@ class _StreamingReply:
 
 def _safe_reply(text: str) -> str:
     return text[:MAX_REPLY_CHARS].replace("\x00", "\ufffd").encode("utf-8", "replace").decode()
+
+
+def model_message(ctx: TenantContext, message: Message) -> ModelMessage:
+    return ModelMessage(
+        "user" if message.author_kind == "user" else "assistant",
+        message.text,
+        trust=message.trust_for(ctx.user_id),
+        references=(f"message:{message.id}",),
+    )
 
 
 def conversation_history(
@@ -118,13 +133,19 @@ def conversation_history(
             after=None if summary is None else summary.upto_message_id,
         )
         messages = [
-            ModelMessage("user" if m.author_kind == "user" else "assistant", m.text)
+            model_message(ctx, m)
             for m in page
             if m.status == "complete" and m.text and m.author_kind != "system"
         ]
         if summary is not None:
             messages.insert(
-                0, ModelMessage("assistant", f"Earlier conversation summary:\n{summary.content}")
+                0,
+                ModelMessage(
+                    "assistant",
+                    f"Earlier conversation summary:\n{summary.content}",
+                    trust=content_trust(summary.trust, summary.provenance),
+                    references=(f"summary:{summary.id}",),
+                ),
             )
         return messages
 
@@ -318,13 +339,15 @@ class Supervisor:
                     if event is None:
                         break
                     if event.kind == "token":
-                        reply.add(event.text, loop.time())
+                        reply.add(event, loop.time())
                         if len(reply.pending) >= DELTA_PIECES or (
                             reply.deadline is not None and loop.time() >= reply.deadline
                         ):
                             await self._flush(handle, reply)
                     elif event.kind == "message":
-                        await self._finish_reply(handle, reply, _safe_reply(event.text), "complete")
+                        await self._finish_reply(
+                            handle, reply, replace(event, text=_safe_reply(event.text)), "complete"
+                        )
                         reply = _StreamingReply()
                     elif event.kind in ("question", "error"):
                         await self._finish_reply(handle, reply, None, "failed")
@@ -367,6 +390,8 @@ class Supervisor:
                         status="streaming",
                         task_id=task.id,
                         run_id=run.id,
+                        trust=reply.trust,
+                        provenance=reply.provenance,
                     ),
                     self._clock.now(),
                     work=work,
@@ -383,17 +408,17 @@ class Supervisor:
         self,
         handle: RunHandle,
         reply: _StreamingReply,
-        final: str | None,
+        final: RunEvent | None,
         status: Literal["complete", "failed"],
     ) -> None:
         await self._flush(handle, reply)
         if reply.message_id is None:
-            if final:
-                await self._publish(handle, RunEvent("message", final))
+            if final is not None and final.text:
+                await self._publish(handle, final)
             return
         ctx = handle.tenant
         async with self._publication(handle) as work:
-            text = final if final is not None else reply.text
+            text = final.text if final is not None else reply.text
             await self._conversations.finish(
                 ctx, reply.message_id, text_blocks(text), text, status, self._clock.now(), work=work
             )
@@ -439,6 +464,9 @@ class Supervisor:
             return
         content, text = validate_content(blocks)
         approval = event.data.get("approval_id") if event.kind == "question" else None
+        provenance = dict(event.provenance or origin("bot", f"run:{run.id}", bot_id=bot.id))
+        if approval:
+            provenance["approval"] = str(approval)
         async with self._publication(handle) as work:
             posted = await self._conversations.post(
                 ctx,
@@ -452,7 +480,8 @@ class Supervisor:
                     text,
                     task_id=task.id,
                     run_id=run.id,
-                    provenance={"approval": str(approval)} if approval else {},
+                    trust=event.trust,
+                    provenance=provenance,
                 ),
                 self._clock.now(),
                 work=work,
@@ -676,7 +705,12 @@ class Supervisor:
                 self._ids(),
                 decision.bot_id,
                 title,
-                {"kind": "user", "id": str(ctx.user_id), "message_id": str(message.id)},
+                {
+                    "kind": "user",
+                    "id": str(ctx.user_id),
+                    "message_id": str(message.id),
+                    "trust": message.trust_for(ctx.user_id),
+                },
                 message.text[:20000],
                 scope_id=conversation.scope_id if conversation.kind == "project" else None,
                 conversation_id=conversation.id,

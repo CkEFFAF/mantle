@@ -174,7 +174,14 @@ async def create_scope(
     async def create(work: UnitOfWork | None) -> WriteResponse:
         try:
             scope = await store.create(
-                tenant, body.parent, body.kind, body.slug, body.title, now, work=work
+                tenant,
+                body.parent,
+                body.kind,
+                body.slug,
+                body.title,
+                now,
+                work=work,
+                source=principal.content_source(),
             )
         except (ScopeNotFound, ScopeForbidden, ScopeExists, InvalidScope) as error:
             _fail(error)
@@ -210,7 +217,9 @@ async def update_scope(
     await authorize_scope(request, principal, GrantOperation.SCOPES_WRITE, scope_id)
     changes = ScopeChanges(body.title, body.status, body.settings)
     try:
-        scope = await store.update(principal.tenant(), scope_id, changes, _now(request))
+        scope = await store.update(
+            principal.tenant(), scope_id, changes, _now(request), source=principal.content_source()
+        )
     except (ScopeNotFound, ScopeForbidden, InvalidScope) as error:
         _fail(error)
     return _reply(scope)

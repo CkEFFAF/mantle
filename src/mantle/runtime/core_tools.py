@@ -8,6 +8,7 @@ from uuid import UUID
 from pydantic import JsonValue
 
 from mantle.core.protocol import Clock, IdSource, JsonObject
+from mantle.core.trust import content_trust, origin
 from mantle.substrate.memory_protocol import (
     MEMORY_KINDS,
     InvalidMemory,
@@ -66,12 +67,18 @@ def build_core_tools(
             )
         except InvalidMemory:
             raise ToolError("The query is empty or too long") from None
-        lines = [
-            f"- [{entry.item.kind}] {entry.item.content} (id {entry.item.id})"
-            for entry in found
-            if call.readable(entry.item.scope_id)
-        ]
-        return ToolResult("\n".join(lines) or "Nothing relevant is remembered.")
+        visible = [entry.item for entry in found if call.readable(entry.item.scope_id)]
+        lines = [f"- [{item.kind}] {item.content} (id {item.id})" for item in visible]
+        sources = tuple(
+            f"memory:{item.id}"
+            for item in visible
+            if content_trust(item.trust, item.provenance, reader=call.tenant.user_id) == "untrusted"
+        )
+        return ToolResult(
+            "\n".join(lines) or "Nothing relevant is remembered.",
+            trust="untrusted" if sources else "internal",
+            references=sources,
+        )
 
     async def remember(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         scope = str(args.get("project") or call.bot.scope_id)
@@ -82,7 +89,8 @@ def build_core_tools(
             scope,
             cast(MemoryKind, args["kind"]),
             str(args["content"]),
-            provenance={"bot_id": str(call.bot.id), "run_id": str(call.run.id)},
+            trust=call.trust,
+            provenance=origin("bot", f"run:{call.run.id}", bot_id=call.bot.id),
             authority_bot_id=call.bot.id,
         )
         try:
@@ -117,11 +125,22 @@ def build_core_tools(
             except (InvalidRecord, RecordNotFound):
                 continue
         found.sort(key=lambda record: record.updated_at, reverse=True)
+        visible = found[:limit]
         lines = [
             f"- {r.id} [{r.type}] {r.title} (version {r.version}, scope {r.scope_id})"
-            for r in found[:limit]
+            for r in visible
         ]
-        return ToolResult("\n".join(lines) or "No records match.")
+        sources = tuple(
+            f"record:{record.id}"
+            for record in visible
+            if content_trust(record.trust, record.provenance, reader=call.tenant.user_id)
+            == "untrusted"
+        )
+        return ToolResult(
+            "\n".join(lines) or "No records match.",
+            trust="untrusted" if sources else "internal",
+            references=sources,
+        )
 
     async def get(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         record = await records.get(call.tenant, _uuid(args["id"]))
@@ -138,11 +157,13 @@ def build_core_tools(
                     "body": record.body,
                 }
             ),
-            trust="untrusted" if record.trust == "untrusted" else "internal",
+            trust=content_trust(record.trust, record.provenance, reader=call.tenant.user_id),
+            references=(f"record:{record.id}",),
         )
 
     async def put(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         body = cast(JsonObject, args["body"])
+        provenance = origin("bot", f"run:{call.run.id}", bot_id=call.bot.id)
         try:
             if args.get("id") is not None:
                 record_id = _uuid(args["id"])
@@ -150,7 +171,15 @@ def build_core_tools(
                 if current is None or not call.writable(current.scope_id):
                     raise ToolError("No such record")
                 version = int(cast(int, args.get("version", current.version)))
-                saved = await records.update(call.tenant, record_id, body, version, clock.now())
+                saved = await records.update(
+                    call.tenant,
+                    record_id,
+                    body,
+                    version,
+                    clock.now(),
+                    trust=call.trust,
+                    provenance=provenance,
+                )
             else:
                 scope = str(args.get("project") or call.bot.scope_id)
                 if not call.writable(scope):
@@ -160,7 +189,8 @@ def build_core_tools(
                     scope,
                     str(args["type"]),
                     body,
-                    provenance={"bot_id": str(call.bot.id), "run_id": str(call.run.id)},
+                    trust=call.trust,
+                    provenance=provenance,
                 )
                 saved = await records.create(call.tenant, draft, clock.now())
         except InvalidRecord:
@@ -176,7 +206,9 @@ def build_core_tools(
         if ref is None or not call.readable(ref.scope_id):
             raise ToolError("No such reference")
         return ToolResult(
-            _text({"id": str(ref.id), "kind": ref.kind, "target": ref.target_id, **ref.snapshot})
+            _text({"id": str(ref.id), "kind": ref.kind, "target": ref.target_id, **ref.snapshot}),
+            trust="untrusted",
+            references=(f"ref:{ref.id}",),
         )
 
     async def update_task(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:

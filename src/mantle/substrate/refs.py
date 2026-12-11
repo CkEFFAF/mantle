@@ -9,6 +9,7 @@ import asyncpg
 
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import ContentSource
 
 from .database import Connection, Database
 from .events import PostgresEventLog
@@ -97,7 +98,13 @@ class PostgresRefStore:
 
     @tenant_query
     async def create(
-        self, ctx: TenantContext, draft: RefDraft, now: datetime, *, work: UnitOfWork | None = None
+        self,
+        ctx: TenantContext,
+        draft: RefDraft,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+        source: ContentSource | None = None,
     ) -> Ref:
         async with self._database.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._database, ctx)
@@ -116,7 +123,7 @@ class PostgresRefStore:
             )
             assert row is not None
             ref = _ref(row)
-            await self._events.append(ctx, ref_event(ctx, ref, "ref.created"), uow=unit)
+            await self._events.append(ctx, ref_event(ctx, ref, "ref.created", source), uow=unit)
             return ref
 
     @tenant_query
@@ -153,6 +160,7 @@ class PostgresRefStore:
         now: datetime,
         *,
         work: UnitOfWork | None = None,
+        source: ContentSource | None = None,
     ) -> Pin:
         if not 0 <= position <= 999:
             raise InvalidRef
@@ -171,12 +179,18 @@ class PostgresRefStore:
             )
             assert pinned is not None
             if ref_id not in existing:
-                await self._events.append(ctx, ref_event(ctx, ref, "ref.pinned"), uow=unit)
+                await self._events.append(ctx, ref_event(ctx, ref, "ref.pinned", source), uow=unit)
             return Pin(ref, pinned["position"], pinned["pinned_by"], pinned["created_at"])
 
     @tenant_query
     async def unpin(
-        self, ctx: TenantContext, scope_id: str, ref_id: UUID, *, work: UnitOfWork | None = None
+        self,
+        ctx: TenantContext,
+        scope_id: str,
+        ref_id: UUID,
+        *,
+        work: UnitOfWork | None = None,
+        source: ContentSource | None = None,
     ) -> None:
         async with self._database.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._database, ctx)
@@ -184,7 +198,9 @@ class PostgresRefStore:
             row = await conn.fetchrow(_GET, ref_id)
             if row is None or await conn.execute(_UNPIN, scope_id, ref_id) == "DELETE 0":
                 raise RefNotFound
-            await self._events.append(ctx, ref_event(ctx, _ref(row), "ref.unpinned"), uow=unit)
+            await self._events.append(
+                ctx, ref_event(ctx, _ref(row), "ref.unpinned", source), uow=unit
+            )
 
     @staticmethod
     async def _pins(conn: Connection, scope_id: str) -> list[Pin]:

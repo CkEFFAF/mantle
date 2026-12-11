@@ -118,6 +118,7 @@ def frame(channel: str, stream: StreamEvent) -> Frame:
             },
             "payload": dict(event.payload),
             "trust": event.trust,
+            "provenance": dict(event.provenance),
         },
     }
 

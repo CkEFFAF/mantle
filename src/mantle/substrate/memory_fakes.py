@@ -183,8 +183,11 @@ class InMemoryMemoryStore:
             current = self._writable(ctx, memory_id)
             if current.version != expected_version:
                 raise MemoryConflict(current.version)
+            trust, provenance = changes.content_source(current, ctx.user_id)
             changed = replace(
                 current,
+                trust=trust,
+                provenance=provenance,
                 content=current.content if changes.content is None else changes.content,
                 summary=current.summary if changes.summary is None else changes.summary,
                 kind=current.kind if changes.kind is None else changes.kind,
