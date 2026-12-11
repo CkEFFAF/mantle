@@ -1,6 +1,6 @@
 """Personal routing profiles: profile name → ordered bindings with conditions (M2-11)."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated, Literal, NoReturn
 from uuid import UUID
@@ -10,10 +10,21 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock
+from mantle.core.tenancy import TenantContext
+from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.routing import PostgresRoutingStore
 from mantle.substrate.routing_protocol import ProfileConflict, ProfileNotFound, RoutingProfile
+from mantle.substrate.usage import PostgresUsageStore
+from mantle.substrate.usage_protocol import (
+    HOSTED_DAILY_MICROUSD,
+    HostedPreference,
+    HostedPreferenceConflict,
+    HostedTarget,
+    HostedTargetUnavailable,
+)
 
 from ..authentication import BrowserPrincipal, identity_database
+from ..model_router import model_router
 
 router = APIRouter(prefix="/v1/routing", tags=["routing"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -67,6 +78,29 @@ class ProfileReply(BaseModel):
     updated_at: datetime
 
 
+class HostedBinding(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    account_id: UUID
+    model: ModelName
+
+
+class HostedSettingsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    selection: HostedBinding | None
+    version: int = Field(ge=0, le=2_147_483_646, strict=True)
+
+
+class HostedSettingsReply(BaseModel):
+    available: bool
+    selection: HostedBinding | None
+    version: int
+    candidates: list[HostedBinding]
+    daily_limit_microusd: int
+    used_or_reserved_microusd: int
+
+
 def _reply(profile: RoutingProfile) -> ProfileReply:
     return ProfileReply(
         profile=profile.profile,
@@ -92,6 +126,87 @@ async def routing_store(request: Request) -> PostgresRoutingStore:
 
 
 Store = Annotated[PostgresRoutingStore, Depends(routing_store)]
+
+
+async def hosted_store(request: Request) -> PostgresUsageStore:
+    database = await identity_database(request)
+    return PostgresUsageStore(database, PostgresEventLog(database, request.app.state.routing_clock))
+
+
+HostedStore = Annotated[PostgresUsageStore, Depends(hosted_store)]
+
+
+def _hosted_reply(
+    preference: HostedPreference, candidates: list[HostedTarget], spent: int, *, available: bool
+) -> HostedSettingsReply:
+    return HostedSettingsReply(
+        available=available,
+        selection=None
+        if preference.target is None
+        else HostedBinding.model_validate(preference.target),
+        version=preference.version,
+        candidates=[HostedBinding.model_validate(target) for target in candidates],
+        daily_limit_microusd=HOSTED_DAILY_MICROUSD,
+        used_or_reserved_microusd=spent,
+    )
+
+
+@router.get("/background/hosted-fallback", openapi_extra=_WRITE, responses=_ERRORS)
+async def get_hosted_fallback(
+    request: Request, response: Response, principal: BrowserPrincipal, store: HostedStore
+) -> HostedSettingsReply:
+    response.headers["Cache-Control"] = "no-store"
+    if not request.app.state.local_background_models:
+        return _hosted_reply(HostedPreference(), [], 0, available=False)
+    ctx = principal.tenant()
+    clock: Clock = request.app.state.routing_clock
+    candidates = await (await model_router(request)).hosted_targets(ctx)
+    return _hosted_reply(
+        await store.hosted_preference(ctx),
+        candidates,
+        await store.hosted_spent(ctx, clock.now().astimezone(UTC).date()),
+        available=True,
+    )
+
+
+@router.put("/background/hosted-fallback", openapi_extra=_WRITE, responses=_ERRORS)
+async def set_hosted_fallback(
+    body: HostedSettingsBody,
+    request: Request,
+    response: Response,
+    principal: BrowserPrincipal,
+    store: HostedStore,
+) -> HostedSettingsReply:
+    if not request.app.state.local_background_models:
+        raise MantleError(ErrorCode.NOT_FOUND, "Hosted fallback unavailable", status_code=404)
+    ctx: TenantContext = principal.tenant()
+    clock: Clock = request.app.state.routing_clock
+    binding = body.selection
+    target = None if binding is None else HostedTarget(binding.account_id, binding.model)
+    candidates = await (await model_router(request)).hosted_targets(ctx)
+    now = clock.now()
+    try:
+        if target is not None and target not in candidates:
+            raise HostedTargetUnavailable
+        preference = await store.set_hosted_preference(ctx, target, body.version, now)
+    except HostedTargetUnavailable:
+        raise MantleError(
+            ErrorCode.NOT_FOUND, "Hosted fallback model unavailable", status_code=404
+        ) from None
+    except HostedPreferenceConflict as error:
+        raise MantleError(
+            ErrorCode.VERSION_CONFLICT,
+            "The hosted fallback setting changed since it was read",
+            status_code=409,
+            details={"current_version": error.current},
+        ) from None
+    response.headers["Cache-Control"] = "no-store"
+    return _hosted_reply(
+        preference,
+        candidates,
+        await store.hosted_spent(ctx, now.astimezone(UTC).date()),
+        available=True,
+    )
 
 
 @router.get("", openapi_extra={"x-mantle-idempotent": False}, responses=_ERRORS)

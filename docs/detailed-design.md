@@ -164,6 +164,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0034 | `experiments`、`experiment_metrics` | F-03 |
 | 0035 | 限制作业领取候选范围并按主键加锁 | R5 |
 | 0036 | 事件、记录版本与会话摘要的来源和信任字段 | M3-01 |
+| 0036a | `hosted_model_preferences`、`hosted_model_reservations` | M3-02 |
 | 0037 | `episodes`、`episode_embeddings` | M3-03 |
 | 0038 | `memory_items.tier`、`expired` 状态、`episode_id`；`memory_lineage`、`memory_questions` | M3-05 |
 | 0039 | `context_traces` | M3-04 |

@@ -25,9 +25,15 @@ uv run --locked --extra embed mantle-embed \
 
 服务器优先调用同一用户已登记、在线且声明 `model.complete` 的设备。设备侧配置 `MANTLE_DEVICE_LOCAL_MODEL_URL` 与 `MANTLE_DEVICE_LOCAL_MODEL` 后重新连接。接口使用 Ollama 或 llama.cpp 的 OpenAI 兼容路径。URL 只接受数字回环地址和端口，例如 `http://127.0.0.1:11434`。模型名称由设备配置决定。
 
-服务器 CPU 模型用 `MANTLE_LOCAL_MODEL_URL` 与 `MANTLE_LOCAL_MODEL` 配置，选择与网关同一网络命名空间内的回环地址。它在设备模型不可用时处理 `summarize` 和 `distill`。没有本地模型在线时，摘要作业每分钟重试一次，并保留失败重试额度。用户可开启的托管回退及其每日费用上限是 M3-02 的后续工作。
+服务器 CPU 模型用 `MANTLE_LOCAL_MODEL_URL` 与 `MANTLE_LOCAL_MODEL` 配置，选择与网关同一网络命名空间内的回环地址。它在设备模型不可用时处理 `summarize` 和 `distill`。没有可用模型时，摘要作业每分钟重试一次，并保留失败重试额度。
 
 Ollama 守护进程应以 `OLLAMA_NO_CLOUD=1` 启动。Mantle 会拒绝显式选择 Ollama 云模型的名称。回环地址内的代理和模型别名由设备或服务器操作者管理。[Ollama 本地模式](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features)
+
+## 托管回退
+
+将数据库升级到 `0036a`，并启用 M3。管理员在模型目录登记 OpenAI 带日期的模型快照，勾选 JSON，填写官方上下文上限和每百万词元的标准档美元价格。选用遵守 `max_completion_tokens` 的文本模型。预算在输入侧统一按登记的未缓存费率计算，应用侧金额会随供应商费率、折扣和账单政策变化而与发票不同。模型目录中的价格需要随官方费率更新。[OpenAI 模型目录](https://developers.openai.com/api/docs/models) · [Chat Completions 请求参数](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
+
+用户添加直连官方接口的个人 OpenAI 账户，在「设置 → 模型 → 托管模型回退」选一个模型并保存。该选项默认关闭，开启后仅在本地模型不可用时为摘要与记忆蒸馏发送文本。页面显示当日已使用或预留金额。到达 0.50 USD 上限时，后台作业继续等待本地模型或下一个 UTC 日。重新选择「关闭」并保存即可停止新的托管请求。
 
 ## 模型评估
 

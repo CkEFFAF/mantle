@@ -130,6 +130,10 @@ async function installWorkspace(page: Page) {
     if (path.endsWith('/runs')) return reply([])
     if (path === '/v1/providers') return reply(accounts)
     if (path === '/v1/routing') return reply([])
+    if (path === '/v1/routing/background/hosted-fallback') return reply({
+      available: false, selection: null, version: 0, candidates: [],
+      daily_limit_microusd: 500_000, used_or_reserved_microusd: 0,
+    })
     if (path === '/v1/models') return reply([{ account_id: accountId, adapter: 'deepseek', model, info: { tools: true }, enabled: modelEnabled }])
     if (path.startsWith('/v1/models/') && method === 'PATCH') {
       toggles.push(decodeURIComponent(path))
@@ -248,6 +252,46 @@ test('displays provider quotas and updates models and usage limits', async ({ pa
   await page.getByRole('combobox', { name: 'Account', exact: true }).selectOption(accountId)
   await page.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(page.getByText('Daily model budget', { exact: true })).toBeVisible()
+})
+
+test('requires an explicit save to turn hosted fallback on and off', async ({ page }) => {
+  await installWorkspace(page)
+  const target = { account_id: id(91), model: 'fixture-openai-snapshot' }
+  const settings: Schemas['HostedSettingsReply'] = {
+    available: true, selection: null, version: 0, candidates: [target],
+    daily_limit_microusd: 500_000, used_or_reserved_microusd: 125_000,
+  }
+  const writes: Schemas['HostedSettingsBody'][] = []
+  await page.route('**/v1/routing/background/hosted-fallback', async (route) => {
+    if (route.request().method() === 'PUT') {
+      const body = route.request().postDataJSON() as Schemas['HostedSettingsBody']
+      expect(route.request().headers()['x-csrf-token']).toBe('fixture-csrf')
+      expect(body.version).toBe(settings.version)
+      writes.push(body)
+      settings.selection = body.selection
+      settings.version += 1
+    }
+    await route.fulfill({ json: settings })
+  })
+
+  await page.goto('/settings/models')
+  const section = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Hosted fallback' }) })
+  const picker = section.getByRole('combobox', { name: 'Fallback model' })
+  const save = section.getByRole('button', { name: 'Save', exact: true })
+  await expect(picker).toHaveValue('')
+  await expect(section.getByText(/\$0\.125 of \$0\.50/)).toBeVisible()
+  await picker.selectOption(`${target.account_id}|${target.model}`)
+  expect(writes).toEqual([])
+  await save.click()
+  await expect(save).toHaveCount(0)
+  await page.reload()
+  await expect(picker).toHaveValue(`${target.account_id}|${target.model}`)
+  await picker.selectOption('')
+  await save.click()
+  await expect(save).toHaveCount(0)
+  await page.reload()
+  await expect(picker).toHaveValue('')
+  expect(writes).toEqual([{ version: 0, selection: target }, { version: 1, selection: null }])
 })
 
 test('mobile conversation fits the viewport and passes serious accessibility checks', async ({ page }, testInfo) => {

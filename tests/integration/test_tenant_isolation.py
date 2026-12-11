@@ -243,6 +243,11 @@ TENANT_USAGE_QUERIES = {
         "create_limit",
         "update_limit",
         "delete_limit",
+        "hosted_preference",
+        "set_hosted_preference",
+        "hosted_spent",
+        "reserve_hosted",
+        "settle_hosted",
     )
 }
 # The fake/PostgreSQL cases for these methods live in test_provider_store.py.

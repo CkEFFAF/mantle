@@ -12,6 +12,7 @@ from typing import Any, Literal, cast
 
 import httpx2
 
+from .hosted_completion import OPENAI_BASE_URL, parse_hosted_result
 from .protocol import (
     ModelMessage,
     ModelRequest,
@@ -30,7 +31,7 @@ from .protocol import (
 type AdapterName = Literal["openai_compat", "openai", "deepseek", "opencode_go", "anthropic"]
 _GO_ROOT = "https://opencode.ai/inference/go"
 DEFAULT_BASE_URLS: dict[str, str | None] = {
-    "openai": "https://api.openai.com/v1",
+    "openai": OPENAI_BASE_URL,
     "deepseek": "https://api.deepseek.com",
     "anthropic": "https://api.anthropic.com",
     "openai_compat": None,
@@ -152,7 +153,19 @@ class OpenAICompatibleAdapter:
                 }
                 for tool in request.tools
             ]
-        if request.max_output_tokens is not None:
+        if request.hosted_fallback:
+            if (
+                stream
+                or self._base != OPENAI_BASE_URL
+                or request.max_output_tokens is None
+                or request.max_output_tokens < 1
+                or request.tools
+            ):
+                raise ProviderRequestError("Hosted fallback requires a bounded OpenAI text request")
+            payload["max_completion_tokens"] = request.max_output_tokens
+            payload["service_tier"] = "default"
+            payload["store"] = False
+        elif request.max_output_tokens is not None:
             payload["max_tokens"] = request.max_output_tokens
         if request.temperature is not None:
             payload["temperature"] = request.temperature
@@ -183,12 +196,21 @@ class OpenAICompatibleAdapter:
                 f"{self._base}/chat/completions",
                 headers=self._chat_headers(request),
                 json=self._payload(request, stream=False),
+                follow_redirects=False if request.hosted_fallback else httpx2.USE_CLIENT_DEFAULT,
             )
         except httpx2.HTTPError:
             raise ProviderUnavailable("Provider could not be reached") from None
         self.last_limits = rate_limits(response.headers)
         _raise_for(response)
-        body = response.json()
+        try:
+            body = response.json()
+        except ValueError:
+            raise ProviderUnavailable("Provider returned an unreadable completion") from None
+        if request.hosted_fallback:
+            return parse_hosted_result(body)
+        if not isinstance(body, dict):
+            raise ProviderUnavailable("Provider returned an invalid completion")
+        usage = body.get("usage")
         choice = (body.get("choices") or [{}])[0]
         message = choice.get("message") or {}
         calls = tuple(
@@ -199,7 +221,7 @@ class OpenAICompatibleAdapter:
             )
             for call in message.get("tool_calls") or []
         )
-        prompt, completion, cached, reasoning = self._usage(body.get("usage"))
+        prompt, completion, cached, reasoning = self._usage(usage)
         return ModelResponse(
             content=message.get("content") or "",
             input_tokens=prompt,

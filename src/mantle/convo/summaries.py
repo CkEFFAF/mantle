@@ -17,7 +17,7 @@ MAX_MESSAGE_CHARS = MAX_TEXT
 MAX_SUMMARY_CHARS = 8_000
 START = "start"
 type SummaryRequest = Literal["idle", "manual"]
-type Summarize = Callable[[TenantContext, str, str], Awaitable[tuple[str, str]]]
+type Summarize = Callable[[TenantContext, str, str], Awaitable[tuple[str, str, TrustLevel]]]
 
 
 def summary_job(
@@ -73,7 +73,8 @@ async def summarize_batch(
         {"previous": None if batch.previous is None else batch.previous.content, "messages": turns},
         ensure_ascii=False,
     )
-    raw, model = await summarize(ctx, batch.scope_id, transcript)
+    raw, model, trust = await summarize(ctx, batch.scope_id, transcript)
+    levels.append(trust)
     content = (
         raw.replace("\x00", "").encode("utf-8", "replace").decode().strip()[:MAX_SUMMARY_CHARS]
     )

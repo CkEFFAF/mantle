@@ -1913,6 +1913,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/routing/background/hosted-fallback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Hosted Fallback */
+        get: operations["get_hosted_fallback_v1_routing_background_hosted_fallback_get"];
+        /** Set Hosted Fallback */
+        put: operations["set_hosted_fallback_v1_routing_background_hosted_fallback_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/routing/{profile}": {
         parameters: {
             query?: never;
@@ -2619,6 +2637,7 @@ export interface components {
         CapabilityHealth: "ok" | "degraded" | "unavailable";
         /** CatalogCapabilities */
         CatalogCapabilities: {
+            hosted_fallback?: components["schemas"]["HostedPricing"] | null;
             /**
              * Json
              * @default false
@@ -3473,6 +3492,48 @@ export interface components {
         HealthResponse: {
             /** Status */
             status: string;
+        };
+        /** HostedBinding */
+        HostedBinding: {
+            /**
+             * Account Id
+             * Format: uuid
+             */
+            account_id: string;
+            /** Model */
+            model: string;
+        };
+        /**
+         * HostedPricing
+         * @description Administrator-verified context and standard-tier USD rates per million tokens.
+         */
+        HostedPricing: {
+            /** Context Tokens */
+            context_tokens: number;
+            /** Input Usd */
+            input_usd: number | string;
+            /** Output Usd */
+            output_usd: number | string;
+        };
+        /** HostedSettingsBody */
+        HostedSettingsBody: {
+            selection: components["schemas"]["HostedBinding"] | null;
+            /** Version */
+            version: number;
+        };
+        /** HostedSettingsReply */
+        HostedSettingsReply: {
+            /** Available */
+            available: boolean;
+            /** Candidates */
+            candidates: components["schemas"]["HostedBinding"][];
+            /** Daily Limit Microusd */
+            daily_limit_microusd: number;
+            selection: components["schemas"]["HostedBinding"] | null;
+            /** Used Or Reserved Microusd */
+            used_or_reserved_microusd: number;
+            /** Version */
+            version: number;
         };
         /** InvitationReply */
         InvitationReply: {
@@ -15220,6 +15281,158 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProfileReply"][];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Routing profile unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The profile changed since it was read */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid routing profile */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Routing storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_hosted_fallback_v1_routing_background_hosted_fallback_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostedSettingsReply"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Routing profile unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The profile changed since it was read */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid routing profile */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Routing storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    set_hosted_fallback_v1_routing_background_hosted_fallback_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HostedSettingsBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostedSettingsReply"];
                 };
             };
             /** @description Authentication required */

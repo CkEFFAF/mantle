@@ -33,6 +33,7 @@ from mantle.models.gateway import (
     profile_layer,
 )
 from mantle.models.health import HealthBoard
+from mantle.models.hosted_completion import OPENAI_BASE_URL
 from mantle.models.local_completion import LocalCandidate, LocalCompletion
 from mantle.models.protocol import (
     ModelMessage,
@@ -55,12 +56,24 @@ from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.memory_protocol import Embedding
 from mantle.substrate.providers import PostgresInstanceProviderStore, PostgresProviderStore
+from mantle.substrate.providers_protocol import AccountNotFound, ProviderAccount
 from mantle.substrate.routing import PostgresRoutingStore
 from mantle.substrate.usage import PostgresUsageStore
 
 from .authentication import identity_database
 from .device_work import LinkBridge
 from .routes.providers import account_adapter
+
+
+def _can_host_background(account: ProviderAccount) -> bool:
+    return (
+        account.kind == "user"
+        and account.adapter == "openai"
+        and account.base_url in (None, OPENAI_BASE_URL)
+        and account.status != "invalid"
+        and not account.allowed.get("bots")
+        and not account.allowed.get("projects")
+    )
 
 
 def build_router(app: FastAPI, database: Database, clock: Clock) -> ModelRouter:
@@ -83,6 +96,7 @@ def build_router(app: FastAPI, database: Database, clock: Clock) -> ModelRouter:
                 model.info,
                 model.prices,
                 choices.get((account.id, model.model), True),
+                hosted_account_version=account.version if _can_host_background(account) else None,
             )
             for account in accounts
             if account.status != "invalid"
@@ -96,6 +110,18 @@ def build_router(app: FastAPI, database: Database, clock: Clock) -> ModelRouter:
         async with account_adapter(app, account, sealed) as adapter:
             yield adapter
 
+    @asynccontextmanager
+    async def open_hosted(ctx: TenantContext, account_id: UUID) -> AsyncIterator[Adapter]:
+        try:
+            account, sealed = await providers.credential(ctx, account_id)
+        except AccountNotFound:
+            raise ProviderUnavailable("The hosted fallback account is unavailable") from None
+        if not _can_host_background(account):
+            raise ProviderUnavailable("The hosted fallback account is unavailable")
+        async with account_adapter(app, account, sealed, hosted=True) as adapter:
+            yield adapter
+
+    local_enabled: bool = app.state.local_background_models
     return ModelRouter(
         clock=clock,
         routing=PostgresRoutingStore(database),
@@ -104,9 +130,9 @@ def build_router(app: FastAPI, database: Database, clock: Clock) -> ModelRouter:
         open_account=open_account,
         health=HealthBoard(clock),
         embedding=None if encoder is None else EmbeddingGateway(encoder, usage, clock),
-        local_completion=_local_completion(app, database, clock)
-        if app.state.local_background_models
-        else None,
+        local_completion=_local_completion(app, database, clock) if local_enabled else None,
+        open_hosted=open_hosted if local_enabled else None,
+        hosted_ids=app.state.provider_ids if local_enabled else None,
     )
 
 
@@ -217,6 +243,7 @@ class RouterCaller:
             Attribution(call.bot_id, call.scope_id, call.task_id, call.run_id),
             sticky_key=None if call.run_id is None else str(call.run_id),
             layers=(profile_layer(call.bot_profiles),),
+            background=call.background,
         )
         try:
             async for delta in self._router.stream(ctx, route):
@@ -232,6 +259,7 @@ class RouterCaller:
                         tuple(CallRef(c.id, c.name, c.arguments) for c in response.tool_calls),
                         delta.routed.model,
                         response.reasoning,
+                        trust=delta.routed.trust,
                     ),
                 )
         except LocalBackgroundUnavailable:
