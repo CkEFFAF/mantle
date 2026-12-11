@@ -141,7 +141,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 
 ### 4.1 迁移编号（确定）
 
-`0001` 至 `0035` 已合并且冻结。后续编号为计划，合并时写回实际编号，已合并的编号不得复用。
+`0001` 至 `0036` 已合并且冻结。后续编号为计划，合并时写回实际编号，已合并的编号不得复用。
 
 | 编号 | 内容 | 工作项 |
 | --- | --- | --- |
@@ -164,24 +164,27 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0034 | `experiments`、`experiment_metrics` | F-03 |
 | 0035 | 限制作业领取候选范围并按主键加锁 | R5 |
 | 0036 | 事件、记录版本与会话摘要的来源和信任字段 | M3-01 |
+| 0037 | `episodes`、`episode_embeddings` | M3-03 |
+| 0038 | `memory_items.tier`、`expired` 状态、`episode_id`；`memory_lineage`、`memory_questions` | M3-05 |
+| 0039 | `context_traces` | M3-04 |
+| 0040 | `eval_cases`、`eval_runs` | M3-10 |
+| 0041 | `import_jobs`；`conversations.provenance`；会话、消息、情节、记录、记忆上 `provenance->>'import_job_id'` 的部分索引 | M3-08 |
 | 待分配 | `documents`、`document_updates` | M4-06 |
 | 待分配 | `comments` | M4-07 |
 | 待分配 | `layouts` | M4-01 |
 | 待分配 | `action_log` | M4-11 |
-| 0037 | `templates` | M4-12 |
-| 0038 | 扩展 F-01 的 `approvals` | M5-01 |
-| 0039 | `triggers`、`trigger_fires` | M5-03 |
-| 0040 | `workflows`、`workflow_runs`、`workflow_steps` | M5-04 |
-| 0041 | `notification_channels` | M5-08 |
-| 0042 | `device_links` | M6-03 |
-| 0043 | `agent_installs`、`agent_sessions` | M6-01 |
-| 0044 | `transfers`、`transfer_chunks` | M6-05 |
-| 0045 | `sync_epochs`、`device_outbox_receipts` | M6-04 |
-| 0046 | `plugin_installs`、`plugin_storage` | M7-01 |
-| 0047 | `admin.backup_destinations`、`admin.backup_runs`、`export_jobs` | M7-05 |
-| 0048 | `user_data_keys` 的口令包装模式与加密列标记 | M7-07 |
-| 待分配 | `memory_candidates`、`memory_lineage`、`eval_cases`、`eval_runs` | M3-03、M3-05、M3-07 |
-| 待分配 | `import_jobs` | M3-09 |
+| 0042 | `templates` | M4-12 |
+| 0043 | 扩展 F-01 的 `approvals` | M5-01 |
+| 0044 | `triggers`、`trigger_fires` | M5-03 |
+| 0045 | `workflows`、`workflow_runs`、`workflow_steps` | M5-04 |
+| 0046 | `notification_channels` | M5-08 |
+| 0047 | `device_links` | M6-03 |
+| 0048 | `agent_installs`、`agent_sessions` | M6-01 |
+| 0049 | `transfers`、`transfer_chunks` | M6-05 |
+| 0050 | `sync_epochs`、`device_outbox_receipts` | M6-04 |
+| 0051 | `plugin_installs`、`plugin_storage` | M7-01 |
+| 0052 | `admin.backup_destinations`、`admin.backup_runs`、`export_jobs` | M7-05 |
+| 0053 | `user_data_keys` 的口令包装模式与加密列标记 | M7-07 |
 | 待分配 | `blobs`、`library_items`、`file_versions`、`upload_sessions` | M4-03 |
 | 待分配 | `notifications`、`notification_settings` | M4-10、M5-08 |
 
@@ -236,15 +239,21 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 
 群组会话（M4）中他人的消息存放在会话属主（群组）之下：`kind = group` 的会话属主为群组，成员按群组角色读写，消息的 `author_id` 标明作者。
 
-#### M3 记忆质量与导入
+#### M3 记忆与导入
 
 | 表 | 关键列 |
 | --- | --- |
-| `memory_candidates` | `id`、`scope_id`、`kind`、`content`、`evidence jsonb`（RefId 列表与片段）、`confidence`、`trust`、`provenance`、`decision` ∈ `pending|auto|approved|rejected|expired|merged`、`reason`、`similar_to uuid[]`、`import_job_id`、`decided_by`、`created_at`、`decided_at` |
-| `memory_lineage` | `memory_id`、`parent_kind` ∈ `candidate|memory|import|user`、`parent_id`、`op` ∈ `create|merge|update|supersede|retract`、`created_at` |
-| `eval_cases` | `id`、`suite`、`input jsonb`、`expected jsonb`、`created_from` ∈ `user|feedback|fixture` |
+| `episodes` | `id`、`scope_id`、`source_kind` ∈ `conversation|run|agent_session|import`、`source_id`、`started_at`、`ended_at`、`title`、`summary`、`message_ids uuid[]`、`trust`、`provenance`、`status` ∈ `active|archived`、`last_used_at`、全文列、时间戳 |
+| `episode_embeddings` | 结构同 `memory_embeddings`：`episode_id`（复合外键）、`model`、`dim`、`embedding` |
+| `memory_items`（0038 增列） | `tier` ∈ `confirmed|observed|tentative`、`status` 增加 `expired`、`episode_id` |
+| `memory_lineage` | `id`、`memory_id`、`op` ∈ `add|reinforce|update|supersede|expire|promote|demote|archive|edit|forget|undo`、`before jsonb`、`after jsonb`、`actor jsonb`、`episode_id`、`evidence jsonb`、`undone_by`、`created_at` |
+| `memory_questions` | `id`、`new_memory_id`、`existing_memory_id`、`reason`、`status` ∈ `open|answered|expired`、`answer` ∈ `use_new|keep_old|keep_both`、`message_id`、`created_at`、`answered_at` |
+| `context_traces` | `run_id`、`blocks jsonb`、`prefix_hash`、`created_at`（30 天后清除） |
+| `eval_cases` | `id`、`suite`、`input jsonb`、`expected jsonb`、`created_from` ∈ `user|feedback|repeat|fixture` |
 | `eval_runs` | `id`、`suite`、`config jsonb`、`metrics jsonb`、`started_at`、`ended_at`（属主为用户；全局基准结果属主为全局） |
-| `import_jobs` | `id`、`recipe` ∈ `chatgpt|claude|octopus|mantle|markdown|jsonl`、`status` ∈ `uploaded|parsing|preview|importing|distilling|review|done|failed|cancelled`、`source_blob`（M4 前为临时上传路径与哈希）、`source_sha256`、`options jsonb`、`stats jsonb`、`error_code`、`version`、时间戳 |
+| `import_jobs` | `id`、`recipe` ∈ `chatgpt|claude|octopus|mantle`、`status` ∈ `uploaded|parsing|preview|sampling|importing|summarizing|writing|done|failed|cancelled|undoing|undone`、`source_path`、`source_sha256`、`options jsonb`、`stats jsonb`、`progress jsonb`、`error_code`、`version`、时间戳 |
+
+所有表为租户表（`owner_*`、强制 RLS、属主开头的索引、复合外键）。导入产生的对象在 `provenance` 中带 `import_job_id` 与 `original_id`，不另加引用列；`conversations` 原本没有 `provenance`，由 0041 增加。
 
 #### M4 工作区
 
@@ -395,13 +404,19 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 
 | 方法与路径 | 认证 | 说明 |
 | --- | --- | --- |
-| `GET /v1/memory/review?scope=&bot=&import=` | S | 候选（分组） |
-| `POST /v1/memory/review/{id}` | S | `{decision: approve|reject|merge, edited_content?, merge_into?, suppress?}` |
-| `POST /v1/memory/review/bulk` | S | 批量批准或拒绝（≤ 200） |
-| `POST /v1/context/preview` | S | 不调用模型的编译预览 |
-| `POST /v1/imports` | S↑ | 分块上传初始化（M4 前用 `multipart`，≤ 2 GB） |
-| `GET /v1/imports/{id}` / `POST /v1/imports/{id}/confirm|cancel` / `DELETE /v1/imports/{id}/data` | S | |
-| `POST /v1/evals/run` / `GET /v1/evals/runs` | S | 个人金标准与场景套件 |
+| `GET /v1/memory?scope=&kind=&tier=&q=&cursor=` | S, T:memory.recall | 浏览与搜索 |
+| `GET /v1/memory/{id}` | S, T:memory.recall | 条目、证据与谱系 |
+| `PATCH /v1/memory/{id}` / `DELETE /v1/memory/{id}` | S | 编辑后为 `confirmed`；删除内容与嵌入 |
+| `POST /v1/memory/{id}/feedback` | S | `{signal: wrong|outdated}` |
+| `POST /v1/memory/lineage/{id}/undo` | S | `{scope: change|episode|import}` |
+| `GET /v1/memory/questions` / `POST /v1/memory/questions/{id}` | S | `{answer: use_new|keep_old|keep_both}` |
+| `GET /v1/episodes?scope=&q=&cursor=` / `GET /v1/episodes/{id}` | S, T:memory.recall | 情节与其消息 |
+| `POST /v1/context/preview` | S | `{bot_id, query, conversation_id?}`，不调用模型 |
+| `POST /v1/imports` | S↑ | multipart 上传（M4 前 ≤ 2 GB） |
+| `GET /v1/imports/{id}` / `POST /v1/imports/{id}/sample|confirm|cancel` / `DELETE /v1/imports/{id}/data` | S | 预览、样本运行、全量、停止、撤销 |
+| `POST /v1/evals/runs` / `GET /v1/evals/runs` | S | 个人集与场景套件 |
+
+本地代理的记忆工具不走 HTTP：设备客户端经已认证的设备连接发送 `call` 帧（`run_id`、工具名、参数），网关只在该设备上对应 invoke 活跃时执行（m02 §4.7）。
 
 ### 5.5 M4–M7
 
@@ -465,7 +480,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | --- | --- |
 | 群组 | `group.created`、`group.renamed`、`group.member_added`、`group.member_role_changed`、`group.member_removed` |
 | 作用域与记录 | `scope.created`、`scope.updated`、`record.created`、`record.updated`、`record.deleted`、`record.linked`、`record.unlinked` |
-| 记忆 | `memory.created`、`memory.updated`、`memory.retracted`、`memory.feedback`、`memory.distilled`、`memory.candidate_decided`、`memory.consolidated` |
+| 记忆 | `memory.created`、`memory.updated`、`memory.retracted`、`memory.feedback`（M2 已有）；`memory.written`、`memory.undone`、`memory.question_opened`、`memory.question_answered`、`memory.maintained`、`episode.closed`（M3） |
 | 模型 | `provider.created`、`provider.updated`、`provider.deleted`、`provider.status_changed`、`usage.limit_reached`、`usage.window_near` |
 | 机器人与任务 | `bot.created`、`bot.updated`、`bot.paused`、`task.created`、`task.updated`、`task.status_changed`、`run.started`、`run.checkpoint`、`run.ended`、`run.lost`、`permission.decided` |
 | 会话 | `conversation.created`、`message.created`、`message.edited`、`message.redacted`、`summary.created` |
@@ -479,17 +494,18 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 
 | 种类 | 车道 | 触发 | 里程碑 |
 | --- | --- | --- | --- |
-| `memory.embed` | interactive | 记忆写入 | M2 |
+| `memory.embed` | interactive | 记忆或情节写入（M3 起由本地嵌入工作进程执行） | M2 |
 | `usage.rollup` | background | 每小时 :05 | M2 |
 | `usage.poll_provider` | background | 有活动每 5 分钟，否则每小时 | M2 |
 | `models.refresh_catalog` | background | 每日、手动 | M2 |
 | `conversation.summarize` | background | 空闲 30 分钟、手动 | M2 |
 | `notification.deliver` | interactive | 通知（渠道投递，M5） | M2/M5 |
-| `distill.run` | background（可延后） | 运行结束、摘要后 | M3 |
-| `memory.consolidate` | background | 每用户每晚（用户时区 03:00） | M3 |
-| `memory.expire_candidates` | background | 每日 | M3 |
-| `import.parse` / `import.apply` / `import.distill` | background | 导入流程 | M3 |
-| `eval.run` | background | 手动、每晚（场景与蒸馏套件） | M3 |
+| `episode.close` | background | 会话空闲 30 分钟、运行结束、本地代理会话结束 | M3 |
+| `memory.write` | background | 情节关闭（每情节一次） | M3 |
+| `memory.nightly` | background | 每用户每晚（用户时区 03:00） | M3 |
+| `memory.expire_questions` / `context.purge_traces` | background | 每日 | M3 |
+| `import.parse` / `import.write` / `import.undo` | background | 导入流程 | M3 |
+| `eval.run` | background | 手动、每晚（个人集）、每周（公开基线） | M3 |
 | `library.extract_text` / `library.preview` | background | 上传 | M4 |
 | `library.gc_blobs` / `library.purge_trash` | background | 每日 | M4 |
 | `document.compact` | background | 每 200 条更新或 5 分钟 | M4 |
@@ -570,9 +586,14 @@ sequenceDiagram
 
 M2 未接入权限引擎时，原生机器人的工具集合只包含 `read`、`record.write`、`memory.write` 类工具，其余工具不注册。
 
-### 7.4 上下文编译（M3）与蒸馏
+### 7.4 情节、写入与上下文编译（M3）
 
-见 m02。实现要点：编译器只通过 `substrate` 契约读取，所有读取都在运行主体的租户事务中；稳定前缀哈希写入 `runs.checkpoint.prefix_hash`，供监控缓存命中率。蒸馏作业以运行主体（机器人属主）的租户上下文执行，写入候选与记忆在同一事务，并追加 `memory.distilled`。
+见 m02。实现要点：
+
+1. 会话空闲、运行结束或本地代理会话结束 → `episode.close` 以属主租户上下文切分与摘要（档案 `summarize`，本地模型），写 `episodes`，入嵌入队列，追加 `episode.closed`。
+2. `memory.write` 对每个情节做一次档案 `distill` 调用，得到对记忆的操作；按 m02 §4.2 的规则在同一事务中提交或生成询问，写 `memory_lineage` 与 `memory.written`。询问以选择块发到原会话（每天至多 3 条），回答经 `POST /v1/messages/{id}/choose` 进入 `memory_questions`。
+3. 编译器只通过 `substrate` 契约读取，所有读取都在运行主体的租户事务中；生成稳定、召回、会话三块，`prefix_hash` 与条目写入 `context_traces`。
+4. 本地代理会话（F-02 运行时）只取稳定块与召回块；同一 ACP 会话后续提示只发增量，已发 id 存于 `runs.checkpoint`。
 
 ### 7.5 触发器到任务（M5）
 
@@ -598,7 +619,7 @@ M2 未接入权限引擎时，原生机器人的工具集合只包含 `read`、`
 
 ### 7.9 导入（M3）
 
-上传 → `import.parse`（流式解析、统计、20 条预览）→ 用户确认 → `import.apply`（分批 500 条写会话与消息，每批一个事务，按 `(import_job_id, original_id)` 幂等）→ `import.distill`（逐会话，后台可延后）→ 候选进入审阅。撤销导入：按 `provenance.import_job_id` 删除全部派生对象（作业分批）。
+见 m28。上传 → `import.parse`（流式解析、密钥脱敏、统计、20 个样本、耗时估计）→ 可选样本运行（20 个会话走完全流程）→ 用户确认映射 → `import.write`（每批 500 条消息一个事务，按 `(import_job_id, original_id)` 幂等）→ 逐会话 `episode.close` 与导入模式的 `memory.write`（只有用户本人的陈述成为 `tentative` 记忆，不产生询问）→ 报告。撤销：`import.undo` 按 `provenance->>'import_job_id'` 分批删除全部派生对象。
 
 ### 7.10 备份、恢复、升级（M7）
 
@@ -619,6 +640,8 @@ M2 未接入权限引擎时，原生机器人的工具集合只包含 `read`、`
 | 熔断与令牌桶 | `mantle.models.health` | 进程内状态；多进程各自维护（不共享） |
 | 用量 | `mantle.models.usage` | 每次调用写 `usage_records`（批量、异步，失败重试，最多丢失进程崩溃前 1 秒内的记录并在指标中计数） |
 | 定价 | `mantle.models.pricing` | 价格与峰谷表为带生效日期的版本化数据（`src/mantle/models/data/prices/*.json`），按调用时间计价 |
+| 本地嵌入（M3） | `mantle.models.embedding` + 工作进程 `mantle-embed` | Qwen3-Embedding-0.6B（ONNX Runtime，CPU）；`embed()` 经本地管道调用，用量按零费用记录 |
+| 设备供应商（M3） | `mantle.models.adapters.device` | 把档案 `summarize`、`distill` 的 `complete` 发到 GPU 设备的 `model.complete` 操作（设备端 Ollama 或 llama.cpp）；不可达时作业等待 |
 | 回放 | `mantle.models.replay`（已有骨架） | 规范化请求哈希 → 录制响应；CI 只用回放与 `sim/provider.py` |
 
 限额预扣：调用前按最大输出估算费用。M2 网关在单进程内按用户串行检查 `usage_limits` 对应窗口和待结算预扣，再将已完成请求的实际费用写入数据库。多进程共享预扣须先实现数据库里的持久预留，并以咨询锁（键为限额 id）串行更新。
@@ -783,7 +806,7 @@ M3 依赖 M2 的记忆、会话、运行；M4 依赖 M2 的引用与会话、M1 
 | # | 问题 | 默认 | 决定时机 |
 | --- | --- | --- | --- |
 | Q1 | 中文分词 | 默认镜像使用 `mantle_search_text` 与 `mantle_search_query` 实现中日韩逐字短语检索。个人租户查询的标注召回与延迟支持这一选择。[三方基准](development/m2-cjk-search.md) | M2-07 已定 |
-| Q2 | 嵌入模型 | 默认 `bge-m3`（1024 维，可本地运行，也有托管供应商）；托管备选为供应商的通用嵌入 | M3-08 评估 |
+| Q2 | 嵌入模型 | Qwen3-Embedding-0.6B（1,024 维），服务器 CPU 本地运行；bge-m3 为对照，只在个人集上更高时替换；不使用托管嵌入 | M3-02 评估 |
 | Q3 | 办公编辑器 | Collabora Online（WOPI），作为可选 Compose profile | M4-08 |
 | Q4 | 插件运行时 | 首发只有 Python 宿主与 HTTP 插件；WASM 推迟到 1.0 之后 | M7-01 |
 | Q5 | 群组会话中机器人的可见性 | 每个机器人只读取群组作用域与其属主授权给群组的项目 | M4 |
@@ -801,12 +824,11 @@ M3 依赖 M2 的记忆、会话、运行；M4 依赖 M2 的引用与会话、M1 
 | m01 §2.2、§2.3 | 群组迁移 0018，记录 0019，记忆 0020；成员关系函数由 `mantle_maintenance` 持有，成员与群组只能经函数修改（§4.2） |
 | m06 | 分页参数统一 `cursor`（D-6）；新增授权操作见 §5 |
 | m13 §2 | 信任级别沿用三级枚举和 `provenance`（D-3）。`runs.tainted_by` 随 0028 建立，M3-01 复用该列 |
-| m14 §2 | 候选、谱系、评估表编号待分配，记忆与嵌入为 0020 |
+| m02、m13、m14、m28 | 已按 M3 重新设计更新（2026-12-10）；迁移 0037–0041 见 §4.1 |
 | m20 §2 | 会话相关表为 0029，使用 0023 的全文索引函数。会话存储位于 `mantle.substrate.conversations` |
 | m22 §2 | 任务与运行为 0028，路由作业过滤与运行回收为 0030 |
-| m25 §25.3、§25.4、§25.6 | 通知与动作日志迁移号待分配。模板为 0037，通知渠道为 0041 |
+| m25 §25.3、§25.4、§25.6 | 通知与动作日志迁移号待分配。模板为 0042，通知渠道为 0046 |
 | m27 §2、§4.1 | 供应商、用量和路由的实际迁移为 0024、0025、0026。当前供应商凭证使用实例 `data_key` 加密，并绑定账户 ID |
-| m28 §2 | 导入任务的迁移编号待分配，包名为 `mantle.importer` |
 | m29 §4 | 分发器使用事务号水位（D-2）；单实例消费者锁键见 §6.4 |
 | m05、m09–m12、m16、m19、m23、m24 | 迁移编号按 §4.1 |
 | 路线图 §6 | 由 §4.1 取代 |
