@@ -16,21 +16,26 @@ from typing import Literal, Protocol
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from mantle_protocol.model_completion import model_id_feature
 from pydantic import JsonValue
 
 from mantle.core.protocol import Clock
 from mantle.core.tenancy import TenantContext
+from mantle.substrate.memory_protocol import Embedding
 from mantle.substrate.routing_protocol import RoutingStore
 from mantle.substrate.usage_protocol import UsageEntry, UsageLimit, UsageStore
 
+from .embedding import EmbeddingGateway, EmbeddingUnavailable, EmbedPurpose
 from .health import HealthBoard, RateLimitWait
 from .limits import blocks, period_bounds
+from .local_completion import LOCAL_BACKGROUND_PROFILES, LocalCompletion
 from .pricing import Price, cost, parse_prices, price_at, rate_period
 from .protocol import (
     ModelRequest,
     ModelResponse,
     ProviderError,
     ProviderRateLimited,
+    ProviderUnavailable,
     RateLimits,
     StreamDelta,
 )
@@ -47,6 +52,9 @@ from .routing import (
 
 _DEFAULT_OUTPUT = 1024
 _STICKY_LIMIT = 10_000
+_LOCAL_PRICES: tuple[JsonValue, ...] = (
+    {"from": "1970-01-01T00:00:00Z", "currency": "usd", "input": "0", "output": "0"},
+)
 
 
 class Adapter(Protocol):
@@ -118,6 +126,10 @@ class NoRouteAvailable(RuntimeError):
         self.attempts = tuple(attempts)
 
 
+class LocalBackgroundUnavailable(NoRouteAvailable):
+    """The background profile is waiting for a configured local model."""
+
+
 class LimitReached(RuntimeError):
     def __init__(self, limit: UsageLimit) -> None:
         super().__init__("A usage limit stops this call")
@@ -139,7 +151,9 @@ def _estimate_tokens(request: ModelRequest) -> tuple[int, int]:
     return math.ceil(chars / 4), request.max_output_tokens or _DEFAULT_OUTPUT
 
 
-def _targets(limit: UsageLimit, binding: Binding, attribution: Attribution) -> bool:
+def _targets(
+    limit: UsageLimit, binding: Binding, attribution: Attribution, *, model_id: str | None = None
+) -> bool:
     values = {
         "bot": None if attribution.bot_id is None else str(attribution.bot_id),
         "project": attribution.scope_id,
@@ -150,6 +164,9 @@ def _targets(limit: UsageLimit, binding: Binding, attribution: Attribution) -> b
         found = values.get(key)
         if key == "project":
             if found is None or not (found == wanted or found.startswith(wanted + "/")):
+                return False
+        elif key == "model" and model_id is not None:
+            if model_id_feature(wanted) != model_id:
                 return False
         elif found != wanted:
             return False
@@ -166,6 +183,8 @@ class ModelRouter:
         catalog: Catalog,
         open_account: AccountOpener,
         health: HealthBoard | None = None,
+        embedding: EmbeddingGateway | None = None,
+        local_completion: LocalCompletion | None = None,
     ) -> None:
         self._clock = clock
         self._routing = routing
@@ -173,6 +192,8 @@ class ModelRouter:
         self._catalog = catalog
         self._open = open_account
         self._health = health or HealthBoard(clock)
+        self._embedding = embedding
+        self._local_completion = local_completion
         self._sticky: dict[tuple[UUID, str], tuple[UUID, str]] = {}
         self._reserved: dict[UUID, Decimal] = {}
         self._locks: dict[UUID, asyncio.Lock] = {}
@@ -240,6 +261,8 @@ class ModelRouter:
         binding: Binding,
         entry: CatalogEntry,
         estimate: Decimal | None,
+        *,
+        model_id: str | None = None,
     ) -> tuple[list[tuple[UUID, Decimal]], list[UUID]]:
         """Check every matching limit and hold the estimate against each until the call ends."""
         now = self._clock.now()
@@ -251,7 +274,9 @@ class ModelRouter:
         async with lock:
             for limit in await self._usage.limits(ctx):
                 bounds = period_bounds(limit.period, now, zone)
-                if bounds is None or not _targets(limit, binding, route.attribution):
+                if bounds is None or not _targets(
+                    limit, binding, route.attribution, model_id=model_id
+                ):
                     continue
                 if limit.unit == "tokens":
                     amount = Decimal(tokens_in + tokens_out)
@@ -354,6 +379,13 @@ class ModelRouter:
 
     # Calls -----------------------------------------------------------------------------
 
+    async def embed(
+        self, ctx: TenantContext, texts: Sequence[str], *, purpose: EmbedPurpose = "document"
+    ) -> list[Embedding]:
+        if self._embedding is None:
+            raise EmbeddingUnavailable("Local embeddings are not configured")
+        return await self._embedding.embed(ctx, texts, purpose=purpose)
+
     async def complete(self, ctx: TenantContext, route: RouteRequest) -> RoutedResponse:
         final: RoutedResponse | None = None
         async for delta in self._run(ctx, route, streaming=False):
@@ -373,6 +405,9 @@ class ModelRouter:
         switched = False
         while True:
             try:
+                if self._local_completion is not None and profile in LOCAL_BACKGROUND_PROFILES:
+                    yield RouteDelta("done", routed=await self._complete_locally(ctx, route))
+                    return
                 async for delta in self._try_profile(ctx, route, profile, attempts, streaming):
                     yield delta
                 return
@@ -380,6 +415,59 @@ class ModelRouter:
                 if switched or switch.profile is None:
                     raise LimitReached(switch.limit) from None
                 switched, profile = True, switch.profile
+
+    async def _complete_locally(self, ctx: TenantContext, route: RouteRequest) -> RoutedResponse:
+        assert self._local_completion is not None
+        attempts: list[Attempt] = []
+        try:
+            request = self._local_completion.prepare(route.request)
+        except ProviderError:
+            raise NoRouteAvailable(()) from None
+        candidates = await self._local_completion.candidates(ctx, route.attribution.run_id)
+        effective = replace(
+            route, request=replace(route.request, max_output_tokens=request.max_output_tokens)
+        )
+        for candidate in candidates:
+            binding = Binding(candidate.account_id, candidate.model)
+            entry = CatalogEntry(
+                candidate.account_id, "instance", "local", candidate.model, {}, _LOCAL_PRICES, True
+            )
+            try:
+                held, warnings = await self._reserve(
+                    ctx, effective, binding, entry, None, model_id=candidate.model_id
+                )
+            except _Switch as switch:
+                raise LimitReached(switch.limit) from None
+            started = self._clock.now()
+            try:
+                result = await candidate.invoke(request)
+            except ProviderUnavailable:
+                await self._record(ctx, effective, entry, started, "error", None, held=held)
+                attempts.append(Attempt(candidate.account_id, candidate.model, "unavailable"))
+                continue
+            except asyncio.CancelledError:
+                await self._record(ctx, effective, entry, started, "cancelled", None, held=held)
+                raise
+            except BaseException:
+                self._release(held)
+                raise
+            response = ModelResponse(
+                result.content, result.input_tokens, result.output_tokens, model=result.model
+            )
+            await self._record(
+                ctx,
+                effective,
+                replace(entry, model=result.model),
+                started,
+                "ok",
+                response,
+                held=held,
+            )
+            attempts.append(Attempt(candidate.account_id, result.model, "ok"))
+            return RoutedResponse(
+                response, candidate.account_id, result.model, tuple(attempts), tuple(warnings)
+            )
+        raise LocalBackgroundUnavailable(attempts)
 
     async def _try_profile(
         self,

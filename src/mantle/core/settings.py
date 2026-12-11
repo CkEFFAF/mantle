@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
+from mantle_protocol.model_completion import ModelName, loopback_base_url
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -55,6 +56,12 @@ class Settings(BaseSettings):
     device_heartbeat_s: int = Field(default=25, ge=1, le=3600)
     trusted_proxies: TrustedProxies = ()
     features: Annotated[frozenset[str], NoDecode] = frozenset()
+    embedding_socket: Path | None = None
+    embedding_model: Literal["Qwen/Qwen3-Embedding-0.6B", "BAAI/bge-m3"] = (
+        "Qwen/Qwen3-Embedding-0.6B"
+    )
+    local_model_url: str | None = None
+    local_model: ModelName | None = None
     database_pool_min_size: int = Field(default=1, ge=0, le=100)
     database_pool_max_size: int = Field(default=10, ge=1, le=200)
     database_command_timeout: float = Field(default=5, gt=0, le=3600)
@@ -156,6 +163,16 @@ class Settings(BaseSettings):
     def validate_pool_bounds(self) -> "Settings":
         if self.database_pool_min_size > self.database_pool_max_size:
             raise ValueError("The database pool minimum size exceeds its maximum size")
+        return self
+
+    @model_validator(mode="after")
+    def validate_local_models(self) -> "Settings":
+        if self.embedding_socket is not None and not self.embedding_socket.is_absolute():
+            raise ValueError("MANTLE_EMBEDDING_SOCKET must be an absolute path")
+        if (self.local_model_url is None) != (self.local_model is None):
+            raise ValueError("Configure both MANTLE_LOCAL_MODEL_URL and MANTLE_LOCAL_MODEL")
+        if self.local_model_url is not None:
+            loopback_base_url(self.local_model_url)
         return self
 
     @model_validator(mode="after")

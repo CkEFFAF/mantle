@@ -235,9 +235,19 @@ class InMemoryMemoryStore:
             return item
 
     async def store_embedding(
-        self, ctx: TenantContext, memory_id: UUID, embedding: Embedding, now: datetime
+        self,
+        ctx: TenantContext,
+        memory_id: UUID,
+        embedding: Embedding,
+        now: datetime,
+        *,
+        expected_content: str | None = None,
     ) -> None:
-        self._writable(ctx, memory_id)
+        current = self._writable(ctx, memory_id)
+        if expected_content is not None and (
+            current.status != "active" or current.content != expected_content
+        ):
+            return
         self._embeddings[(memory_id, embedding.model)] = embedding
 
     async def recall(

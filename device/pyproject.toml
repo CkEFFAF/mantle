@@ -11,7 +11,7 @@ dependencies = [
     "cryptography>=44,<52",
     "httpx>=0.28,<1",
     "keyring>=25,<27",
-    "mantle-protocol>=0.1,<0.2",
+    "mantle-protocol>=0.1.1,<0.2",
     "psutil>=6,<8",
     "pywin32>=308,<400; sys_platform == 'win32'",
     "websockets>=14,<17",

@@ -6,7 +6,14 @@ import sys
 from pathlib import Path
 
 import pytest
+from mantle_device.local_model import LocalModel
 from mantle_device.operations import OperationError, Operations, allowed_roots, set_allowed
+from mantle_protocol.model_completion import (
+    MODEL_COMPLETE,
+    LocalCompletionResult,
+    loopback_base_url,
+    model_id_feature,
+)
 
 
 @pytest.fixture
@@ -30,6 +37,39 @@ async def test_nothing_is_allowed_until_the_owner_allows_a_folder(tmp_path: Path
     assert refused.value.code == "forbidden"
     info = await blank.run("system.info", {}, _quiet)
     assert info["allowed"] == []  # type: ignore[index]
+
+
+async def test_device_model_is_opt_in_and_uses_only_configured_models(tmp_path, monkeypatch):
+    monkeypatch.delenv("MANTLE_DEVICE_LOCAL_MODEL", raising=False)
+    monkeypatch.delenv("MANTLE_DEVICE_LOCAL_MODEL_URL", raising=False)
+    args = {"messages": [{"role": "user", "content": "Summarize these sample notes"}]}
+    absent = Operations(tmp_path)
+    assert MODEL_COMPLETE not in absent.features()
+    with pytest.raises(OperationError, match="no local model"):
+        await absent.run(MODEL_COMPLETE, args, _quiet)
+    with pytest.raises(ValueError):
+        loopback_base_url("http://example.test:8080/v1")
+
+    async def answer(self, request):
+        assert self.base_url == "http://127.0.0.1:11434/v1"
+        assert self.model == "qwen3:4b"
+        assert request.messages[0].content == args["messages"][0]["content"]
+        return LocalCompletionResult(model=self.model, content="Fixture summary")
+
+    monkeypatch.setenv("MANTLE_DEVICE_LOCAL_MODEL_URL", "http://127.0.0.1:11434")
+    monkeypatch.setenv("MANTLE_DEVICE_LOCAL_MODEL", "fixture:cloud")
+    assert MODEL_COMPLETE not in Operations(tmp_path).features()
+    monkeypatch.setenv("MANTLE_DEVICE_LOCAL_MODEL", "qwen3:4b")
+    monkeypatch.setattr(LocalModel, "complete", answer)
+    configured = Operations(tmp_path)
+    assert MODEL_COMPLETE in configured.features()
+    with pytest.raises(OperationError, match="configured device model changed"):
+        await configured.run(MODEL_COMPLETE, args, _quiet)
+    args["model_id"] = model_id_feature("qwen3:4b")
+    reply = await configured.run(MODEL_COMPLETE, args, _quiet)
+    assert reply["content"] == "Fixture summary"
+    with pytest.raises(OperationError, match="Invalid local model request"):
+        await configured.run(MODEL_COMPLETE, {**args, "model": "not-configured"}, _quiet)
 
 
 async def test_paths_cannot_escape_the_allowed_folder(ops: Operations, tmp_path: Path) -> None:

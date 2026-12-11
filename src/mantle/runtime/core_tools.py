@@ -1,16 +1,19 @@
 """The M2 core tools: memory, records, references, task progress and asking the user."""
 
 import json
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import replace
 from typing import cast
 from uuid import UUID
 
 from pydantic import JsonValue
 
 from mantle.core.protocol import Clock, IdSource, JsonObject
+from mantle.core.tenancy import TenantContext
 from mantle.core.trust import content_trust, origin
 from mantle.substrate.memory_protocol import (
     MEMORY_KINDS,
+    Embedding,
     InvalidMemory,
     MemoryDraft,
     MemoryKind,
@@ -55,16 +58,16 @@ def build_core_tools(
     tasks: TaskStore,
     clock: Clock,
     ids: IdSource,
+    embed_query: Callable[[TenantContext, str], Awaitable[Embedding | None]] | None = None,
 ) -> list[Tool]:
     async def recall(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         scopes = (call.bot.scope_id, *call.bot.projects, f"user:{call.tenant.user_id}")
         limit = int(cast(int, args.get("limit", 5)))
         try:
-            found = await memory.recall(
-                call.tenant,
-                RecallQuery(scopes[:16], str(args["query"]), limit=limit),
-                clock.now(),
-            )
+            lookup = RecallQuery(scopes[:16], str(args["query"]), limit=limit)
+            if embed_query is not None:
+                lookup = replace(lookup, embedding=await embed_query(call.tenant, lookup.text))
+            found = await memory.recall(call.tenant, lookup, clock.now())
         except InvalidMemory:
             raise ToolError("The query is empty or too long") from None
         visible = [entry.item for entry in found if call.readable(entry.item.scope_id)]

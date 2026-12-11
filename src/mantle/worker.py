@@ -5,18 +5,53 @@ import logging
 import signal
 import sys
 from contextlib import suppress
+from uuid import UUID
 
+from mantle.auth.principal import background_principal, with_memberships
 from mantle.core.clock import SystemClock
+from mantle.core.protocol import Clock
 from mantle.core.settings import Settings
+from mantle.models.embedding import EmbeddingGateway, LocalEmbedder
 from mantle.ops.jobs import Worker
 from mantle.ops.timers import MAINTAIN_EVENTS, PURGE_AUTH, Timers
 from mantle.ops.worker import run_worker, wait_for_work
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.database import CONNECTION_ERRORS, Database
+from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.groups import PostgresGroupStore
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job
+from mantle.substrate.memory import PostgresMemoryStore
+from mantle.substrate.memory_protocol import EMBED_MEMORY, MemoryForbidden, MemoryNotFound
+from mantle.substrate.scopes_protocol import can_write
+from mantle.substrate.usage import PostgresUsageStore
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def register_memory_embeddings(
+    worker: Worker, database: Database, embedding: EmbeddingGateway, clock: Clock
+) -> None:
+    events = PostgresEventLog(database, clock)
+    groups = PostgresGroupStore(database, events)
+    memory = PostgresMemoryStore(database, events)
+
+    @worker.job_handler(EMBED_MEMORY)
+    async def embed_memory(job: Job) -> None:
+        if job.owner_id is None:
+            raise ValueError("Embedding jobs require a tenant")
+        owner = background_principal(job.owner_id)
+        ctx = with_memberships(owner, await groups.memberships(job.owner_id)).tenant()
+        memory_id = UUID(job.payload["memory_id"])
+        item = await memory.get(ctx, memory_id)
+        if item is None or item.status != "active" or not can_write(ctx, item.owner):
+            return
+        (vector,) = await embedding.embed(ctx, [item.content], scope_id=item.scope_id)
+        ctx = with_memberships(owner, await groups.memberships(job.owner_id)).tenant()
+        with suppress(MemoryNotFound, MemoryForbidden):
+            await memory.store_embedding(
+                ctx, memory_id, vector, clock.now(), expected_content=item.content
+            )
 
 
 async def _run(config: Settings) -> None:
@@ -27,6 +62,11 @@ async def _run(config: Settings) -> None:
     if sys.platform != "win32":
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
     clock = SystemClock()
+    encoder = (
+        LocalEmbedder(config.embedding_socket, config.embedding_model)
+        if "m3" in config.features and config.embedding_socket is not None
+        else None
+    )
     delay = 1
     while not stop.is_set():
         try:
@@ -42,9 +82,19 @@ async def _run(config: Settings) -> None:
             delay = min(30, delay * 2)
             continue
         try:
-            queue = PostgresJobQueue(database, kinds=(PURGE_AUTH, MAINTAIN_EVENTS))
+            kinds = (
+                (PURGE_AUTH, MAINTAIN_EVENTS)
+                if encoder is None
+                else (PURGE_AUTH, MAINTAIN_EVENTS, EMBED_MEMORY)
+            )
+            queue = PostgresJobQueue(database, kinds=kinds)
             auth = PostgresAuthStore(database)
             worker = Worker(queue, clock)
+            if encoder is not None:
+                usage = PostgresUsageStore(database, PostgresEventLog(database, clock))
+                register_memory_embeddings(
+                    worker, database, EmbeddingGateway(encoder, usage, clock), clock
+                )
 
             @worker.job_handler(PURGE_AUTH)
             async def purge_auth(_job: Job) -> None:

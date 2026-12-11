@@ -1,6 +1,7 @@
 """User-written memory, recall and feedback (M2-04)."""
 
 import base64
+from dataclasses import replace
 from datetime import datetime
 from typing import Annotated, Literal, NoReturn
 from uuid import UUID
@@ -32,6 +33,7 @@ from mantle.substrate.protocol import UnitOfWork
 
 from ..authentication import CurrentPrincipal, authorize_scope, identity_database
 from ..idempotency import IdempotentRequest, WriteResponse
+from ..model_router import model_router, query_embedding
 
 router = APIRouter(prefix="/v1/memory", tags=["memory"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -183,7 +185,11 @@ def _before(cursor: str) -> tuple[datetime, UUID]:
 async def memory_store(request: Request) -> PostgresMemoryStore:
     database = await identity_database(request)
     clock: Clock = request.app.state.memory_clock
-    return PostgresMemoryStore(database, PostgresEventLog(database, clock))
+    return PostgresMemoryStore(
+        database,
+        PostgresEventLog(database, clock),
+        embedding_model=request.app.state.embedding_model,
+    )
 
 
 StoreDependency = Annotated[PostgresMemoryStore, Depends(memory_store)]
@@ -263,7 +269,11 @@ async def recall(
         descendants=body.descendants,
         limit=body.limit,
     )
-    hits = await store.recall(principal.tenant(), query, _now(request))
+    tenant = principal.tenant()
+    if request.app.state.embedder is not None:
+        vector = await query_embedding(await model_router(request), tenant, query.text)
+        query = replace(query, embedding=vector)
+    hits = await store.recall(tenant, query, _now(request))
     return [
         RecallHit(memory=_reply(h.item, principal.user_id), score=h.score, parts=h.parts)
         for h in hits

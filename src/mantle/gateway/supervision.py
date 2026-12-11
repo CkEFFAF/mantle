@@ -33,6 +33,7 @@ from mantle.substrate.experiments import PostgresExperimentStore
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job
 from mantle.substrate.memory import PostgresMemoryStore
+from mantle.substrate.memory_protocol import Embedding
 from mantle.substrate.records import PostgresRecordStore
 from mantle.substrate.refs import PostgresRefStore
 from mantle.substrate.tasks import PostgresSupervisionWork, PostgresTaskStore
@@ -40,7 +41,7 @@ from mantle.substrate.tasks_protocol import Task, TaskFilter
 
 from .authentication import identity_database
 from .device_work import LinkBridge
-from .model_router import RouterCaller, process_router
+from .model_router import RouterCaller, process_router, query_embedding
 from .readiness import DatabaseProvider
 
 HISTORY = 20
@@ -70,15 +71,23 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
     )
     access = PostgresDeviceAccessStore(database)
     devices = LinkBridge(lambda: getattr(app.state, "device_links", None), database, clock)
+    router = process_router(app, database)
+
+    async def embed_query(ctx: TenantContext, text: str) -> Embedding | None:
+        return await query_embedding(router, ctx, text)
+
     registry = ToolRegistry(
         [
             *build_core_tools(
-                memory=PostgresMemoryStore(database, events),
+                memory=PostgresMemoryStore(
+                    database, events, embedding_model=app.state.embedding_model
+                ),
                 records=PostgresRecordStore(database, events),
                 refs=PostgresRefStore(database, events),
                 tasks=tasks,
                 clock=clock,
                 ids=ids,
+                embed_query=None if app.state.embedder is None else embed_query,
             ),
             *build_device_tools(bridge=devices, access=access, clock=clock, ids=ids),
             *build_experiment_tools(PostgresExperimentStore(database)),
@@ -114,7 +123,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         except (TemplateNotFound, ValueError):
             return ""
 
-    caller = RouterCaller(process_router(app, database))
+    caller = RouterCaller(router)
     runtime = AgentRuntime(
         model=caller,
         tasks=tasks,

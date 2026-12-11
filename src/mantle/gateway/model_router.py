@@ -1,28 +1,50 @@
 """Build the process-wide model router from the stores and the credential cipher."""
 
+import asyncio
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
+from functools import partial
 from hashlib import sha256
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from fastapi import FastAPI, Request
+from mantle_protocol.model_completion import (
+    MODEL_COMPLETE,
+    MODEL_ID_PREFIX,
+    MODEL_TIMEOUT_S,
+    LocalCompletionRequest,
+    LocalCompletionResult,
+    model_id_feature,
+)
+from pydantic import ValidationError
 
 from mantle.core.protocol import Clock
 from mantle.core.tenancy import TenantContext
+from mantle.models.embedding import Embedder, EmbeddingGateway, EmbeddingUnavailable
 from mantle.models.gateway import (
     Adapter,
     Attribution,
     CatalogEntry,
     LimitReached,
+    LocalBackgroundUnavailable,
     ModelRouter,
     NoRouteAvailable,
     RouteRequest,
     profile_layer,
 )
 from mantle.models.health import HealthBoard
-from mantle.models.protocol import ModelMessage, ModelRequest, ToolCall, ToolSpec
+from mantle.models.local_completion import LocalCandidate, LocalCompletion
+from mantle.models.protocol import (
+    ModelMessage,
+    ModelRequest,
+    ProviderUnavailable,
+    ToolCall,
+    ToolSpec,
+)
+from mantle.runtime.devices import DeviceOffline
 from mantle.runtime.model import (
     CallRef,
+    LocalModelUnavailable,
     ModelCall,
     ModelPiece,
     ModelReply,
@@ -31,16 +53,21 @@ from mantle.runtime.model import (
 )
 from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.memory_protocol import Embedding
 from mantle.substrate.providers import PostgresInstanceProviderStore, PostgresProviderStore
 from mantle.substrate.routing import PostgresRoutingStore
 from mantle.substrate.usage import PostgresUsageStore
 
 from .authentication import identity_database
+from .device_work import LinkBridge
 from .routes.providers import account_adapter
 
 
 def build_router(app: FastAPI, database: Database, clock: Clock) -> ModelRouter:
-    providers = PostgresProviderStore(database, PostgresEventLog(database, clock))
+    events = PostgresEventLog(database, clock)
+    usage = PostgresUsageStore(database, events)
+    encoder: Embedder | None = app.state.embedder
+    providers = PostgresProviderStore(database, events)
     instance = PostgresInstanceProviderStore(database)
 
     async def catalog(ctx: TenantContext) -> list[CatalogEntry]:
@@ -72,10 +99,67 @@ def build_router(app: FastAPI, database: Database, clock: Clock) -> ModelRouter:
     return ModelRouter(
         clock=clock,
         routing=PostgresRoutingStore(database),
-        usage=PostgresUsageStore(database, PostgresEventLog(database, clock)),
+        usage=usage,
         catalog=catalog,
         open_account=open_account,
         health=HealthBoard(clock),
+        embedding=None if encoder is None else EmbeddingGateway(encoder, usage, clock),
+        local_completion=_local_completion(app, database, clock)
+        if app.state.local_background_models
+        else None,
+    )
+
+
+def _local_completion(app: FastAPI, database: Database, clock: Clock) -> LocalCompletion:
+    devices = LinkBridge(lambda: getattr(app.state, "device_links", None), database, clock)
+
+    async def candidates(ctx: TenantContext, run_id: UUID | None) -> list[LocalCandidate]:
+        invocation = run_id or app.state.work_ids()
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + MODEL_TIMEOUT_S
+
+        async def complete(
+            device_id: UUID, model_id: str, request: LocalCompletionRequest
+        ) -> LocalCompletionResult:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise ProviderUnavailable("The deadline for device inference has passed")
+            try:
+                output = await devices.invoke(
+                    ctx,
+                    device_id,
+                    MODEL_COMPLETE,
+                    request.model_copy(update={"model_id": model_id}).model_dump(mode="json"),
+                    run_id=invocation,
+                    timeout_s=remaining,
+                )
+                if output.ok:
+                    result = LocalCompletionResult.model_validate(output.data)
+                    if model_id_feature(result.model) == model_id:
+                        return result
+            except (DeviceOffline, ValidationError):
+                pass
+            raise ProviderUnavailable("The device's local model is unavailable")
+
+        found = []
+        for device in await devices.devices(ctx):
+            if not device.online or MODEL_COMPLETE not in device.features:
+                continue
+            models = [item for item in device.features if item.startswith(MODEL_ID_PREFIX)]
+            if len(models) == 1:
+                (model_id,) = models
+                found.append(
+                    LocalCandidate(
+                        uuid5(device.id, MODEL_COMPLETE),
+                        "device-local",
+                        partial(complete, device.id, model_id),
+                        model_id,
+                    )
+                )
+        return found
+
+    return LocalCompletion(
+        candidates, cpu_url=app.state.local_model_url, cpu_model=app.state.local_model
     )
 
 
@@ -91,6 +175,14 @@ def process_router(app: FastAPI, database: Database) -> ModelRouter:
         found = build_router(app, database, clock)
         app.state.model_router = found
     return found
+
+
+async def query_embedding(router: ModelRouter, ctx: TenantContext, text: str) -> Embedding | None:
+    """Use text recall when the local model is unavailable."""
+    with suppress(EmbeddingUnavailable):
+        (vector,) = await router.embed(ctx, [text], purpose="query")
+        return vector
+    return None
 
 
 class RouterCaller:
@@ -112,7 +204,7 @@ class RouterCaller:
                 )
                 for m in call.messages
             ),
-            response_format="json_object" if call.profile == "classify" else "text",
+            response_format="json_object" if call.profile in ("classify", "distill") else "text",
             tools=tuple(ToolSpec(t.name, t.description, t.parameters) for t in call.tools),
             max_output_tokens=call.max_output_tokens,
             session_id=None
@@ -142,6 +234,8 @@ class RouterCaller:
                         response.reasoning,
                     ),
                 )
+        except LocalBackgroundUnavailable:
+            raise LocalModelUnavailable from None
         except NoRouteAvailable:
             raise ModelUnavailable from None
         except LimitReached:
