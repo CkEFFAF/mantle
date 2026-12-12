@@ -1,4 +1,5 @@
 export const viewerZh = {
+  officeVersion: '预览「{{name}}」在 {{time}} 的版本',
   office: '办公文件', officeEdit: '在线编辑', officeEditHint: '在 Collabora 中编辑并保存到资料库，保存后再关闭。',
   officeEditor: 'Collabora 编辑器', officeConverting: '正在生成只读 PDF，可关闭窗口稍后查看。',
   officeFailed: '无法生成 PDF。请检查文件是否损坏或加密，再重试。',
@@ -20,6 +21,7 @@ export const viewerZh = {
 }
 
 export const viewerEn = {
+  officeVersion: 'Preview version of “{{name}}” from {{time}}',
   office: 'Office file', officeEdit: 'Edit online', officeEditHint: 'Edit in Collabora and save to the library before closing.',
   officeEditor: 'Collabora editor', officeConverting: 'Creating a read-only PDF. You can close this window and come back later.',
   officeFailed: 'Could not create a PDF. Check the file for damage or password protection and retry.',

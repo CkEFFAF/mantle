@@ -1570,8 +1570,18 @@ test('office opens immutable previews and posts the editor credential only to it
   await expect(page.locator('form input[name="access_token"]')).toHaveCount(0)
   page.once('dialog', (question) => void question.accept())
   await close()
+  let release = () => {}
+  const hold = new Promise<void>((resolve) => { release = resolve })
+  await page.route('**/v1/library/**/versions**', async (route) => {
+    await hold
+    await route.fallback()
+  })
+  const history = page.getByRole('button', { name: /^Preview version of “report\.docx” from / })
   await page.getByRole('button', { name: /Manage.*report.docx/ }).click()
-  await page.getByRole('button', { name: 'Preview “report.docx”' }).last().click()
+  await expect(page.getByRole('button', { name: 'Preview “report.docx”', exact: true })).toHaveCount(1)
+  await expect(history).toHaveCount(0)
+  release()
+  await history.click()
   await expect(dialog.getByRole('img', { name: 'PDF page 1' })).toBeVisible({ timeout: 15000 })
   await expect(dialog.getByRole('button', { name: 'Edit online' })).toHaveCount(0)
   expect(versions).toEqual([id(700), id(812)])
