@@ -36,7 +36,7 @@ docker compose down
 
 ### 历史导入
 
-启用 M3 后从记忆面板进入 `/imports`，先预览并试导入少量会话。支持 ChatGPT、Claude 和 Mantle 导入包。Octopus 旧库可按账号只读导出。配置方式、格式、撤销规则和验证范围见[知识导入说明](docs/development/m3-knowledge-import.md)。
+启用 M3 后从记忆面板进入 `/imports`，先预览并试导入少量会话。支持 ChatGPT、Claude 和 Mantle 导入包。Octopus 旧库可按账号只读导出，在已完成的任务页[核对旧库记忆](docs/development/m3-octopus-migration.md)。配置方式、格式、撤销规则和验证范围见[知识导入说明](docs/development/m3-knowledge-import.md)。
 
 ### 本地邮件
 

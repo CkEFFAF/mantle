@@ -1,8 +1,10 @@
 """Read one Octop 1.x owner's portable history. No connection to the target instance."""
 
+import hashlib
 import json
 import os
 from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from itertools import chain, groupby
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -12,6 +14,7 @@ from psycopg.rows import dict_row
 
 from mantle.substrate.imports_protocol import MAX_FILE, ImportErrorCode
 
+from .octopus_memory import Snapshot, memories, namespaces, verify_links
 from .recipes import _key, _str, _text, redact
 from .streams import MAX_ENTITY, MAX_TOKEN, Raw
 
@@ -80,11 +83,12 @@ def _messages(rows: Iterator[dict[str, Any]]) -> list[Raw]:
     return messages
 
 
-def _export(conn: psycopg.Connection[dict[str, Any]], owner: int, out: BinaryIO) -> None:
+def _export(
+    conn: psycopg.Connection[dict[str, Any]], owner: int, out: BinaryIO, stats: Snapshot
+) -> None:
     if conn.execute(_OWNER, (owner,)).fetchone() is None:
         raise ImportErrorCode("missing_owner")
     _write(out, {"format": "mantle-import/v1", "recipe": "octopus"})
-    manifest = out.tell()
     with conn.cursor(name="mantle_history") as stream:
         stream.itersize = 16
         stream.execute(_HISTORY, (owner,))
@@ -92,6 +96,8 @@ def _export(conn: psycopg.Connection[dict[str, Any]], owner: int, out: BinaryIO)
             first = next(rows)
             messages = _messages(chain((first,), rows))
             if messages:
+                stats.conversations += 1
+                stats.messages += len(messages)
                 _write(
                     out,
                     {
@@ -107,6 +113,7 @@ def _export(conn: psycopg.Connection[dict[str, Any]], owner: int, out: BinaryIO)
         agents.itersize = 16
         agents.execute(_AGENTS, (owner,))
         for agent in agents:
+            stats.documents += 1
             title = redact(_str(agent["name"]))[:150]
             template = _template(agent["template_name"], title)
             instructions = redact(_str(agent["system_prompt"]))
@@ -127,6 +134,7 @@ def _export(conn: psycopg.Connection[dict[str, Any]], owner: int, out: BinaryIO)
         devices.itersize = 32
         devices.execute(_DEVICES, (owner,))
         for device in devices:
+            stats.documents += 1
             title = redact(_str(device["name"]))[:150]
             platform = redact(_str(device["platform"]))[:80]
             _write(
@@ -139,27 +147,81 @@ def _export(conn: psycopg.Connection[dict[str, Any]], owner: int, out: BinaryIO)
                     "text": f"Octopus · {title} ({platform}) · Re-enroll this device in Mantle.",
                 },
             )
-    if out.tell() == manifest:
-        raise ImportErrorCode("empty_archive")
 
 
-def export_octopus(dsn: str, owner: int, output: Path) -> None:
+@contextmanager
+def _private(path: Path) -> Iterator[BinaryIO]:
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR | getattr(os, "O_BINARY", 0), 0o600)
+    try:
+        with os.fdopen(fd, "w+b") as output:
+            yield output
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
+def _snapshot(stack: ExitStack, dsn: str) -> psycopg.Connection[dict[str, Any]]:
+    conn = stack.enter_context(
+        psycopg.connect(
+            dsn,
+            row_factory=dict_row,
+            connect_timeout=8,
+            options="-c default_transaction_read_only=on -c search_path=pg_catalog",
+        )
+    )
+    conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+    conn.execute("SET LOCAL statement_timeout = '120s'")
+    return conn
+
+
+def export_octopus(
+    dsn: str,
+    owner: int,
+    output: Path,
+    *,
+    memory_source: str | None = None,
+    memory_dsn: str | None = None,
+    agents: tuple[str, ...] = (),
+    report: Path | None = None,
+) -> None:
     if not dsn or owner <= 0:
         raise ImportErrorCode("missing_owner")
-    with psycopg.connect(
-        dsn,
-        row_factory=dict_row,
-        connect_timeout=8,
-        options="-c default_transaction_read_only=on -c search_path=pg_catalog",
-    ) as conn:
-        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        conn.execute("SET LOCAL statement_timeout = '120s'")
-        descriptor = os.open(
-            output, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600
-        )
-        try:
-            with os.fdopen(descriptor, "wb") as out:
-                _export(conn, owner, out)
-        except BaseException:
-            output.unlink(missing_ok=True)
-            raise
+    if (
+        memory_source not in (None, "shared", "separate")
+        or (memory_source and report is None)
+        or (not memory_source and agents)
+        or (memory_source == "separate" and (not memory_dsn or not agents))
+        or (memory_source != "separate" and memory_dsn is not None)
+    ):
+        raise ImportErrorCode("invalid_memory_source")
+    stats = Snapshot()
+    with ExitStack() as files:
+        out = files.enter_context(_private(output))
+        review = files.enter_context(_private(report)) if report else None
+        with ExitStack() as databases:
+            conn = _snapshot(databases, dsn)
+            _export(conn, owner, out, stats)
+            if memory_source:
+                names = namespaces(conn, owner, agents, stats, memory_source)
+                source = _snapshot(databases, memory_dsn) if memory_dsn else conn
+                if memory_dsn:
+                    verify_links(conn, source, owner, names)
+                for item in memories(source, list(names), stats):
+                    _write(out, item)
+        total = stats.conversations + stats.documents + stats.memories
+        if not total:
+            raise ImportErrorCode("empty_archive")
+        if total > 250000:
+            raise ImportErrorCode("archive_limit")
+        out.flush()
+        if review:
+            out.seek(0)
+            hasher = hashlib.sha256()
+            while block := out.read(1024**2):
+                hasher.update(block)
+            digest = hasher.hexdigest()
+            review.write(
+                json.dumps(stats.report(digest, memory_source), separators=(",", ":")).encode()
+                + b"\n"
+            )
+            review.flush()

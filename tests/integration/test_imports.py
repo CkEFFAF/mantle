@@ -1,6 +1,7 @@
 """Tenant isolation, sample/confirm, retries, read-only attribution and reversible imports."""
 
 import asyncio
+import hashlib
 import io
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -16,6 +17,7 @@ from httpx2 import ASGITransport, AsyncClient
 from pydantic import SecretStr
 from test_group_store import OWNER, STRANGER
 from test_group_store import group_db as group_db
+from test_octopus_export import legacy_source as legacy_source
 
 from mantle.auth.sessions import CSRF_HEADER
 from mantle.core.clock import SystemClock
@@ -26,6 +28,7 @@ from mantle.core.settings import PasswordKdfSettings, Settings
 from mantle.core.tenancy import TenantContext
 from mantle.gateway.app import create_app
 from mantle.gateway.model_router import RouterCaller
+from mantle.importer.octopus import export_octopus
 from mantle.runtime.model import LocalModelUnavailable, ModelCall, ModelPiece, ModelReply
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.bots import PostgresBotStore
@@ -36,13 +39,18 @@ from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.imports import PostgresImportStore
 from mantle.substrate.imports_fakes import InMemoryImportStore
 from mantle.substrate.imports_protocol import (
+    Entity,
+    Fact,
     ImportJob,
     ImportNotFound,
     ImportStats,
     ImportStore,
     InvalidTransition,
     MappingOptions,
+    Prepared,
     Preview,
+    ReviewKey,
+    ReviewRequest,
 )
 from mantle.substrate.jobs_fakes import InMemoryJobQueue
 from mantle.substrate.memory_writer import PostgresMemoryWriterStore
@@ -627,3 +635,228 @@ async def test_chatgpt_history_reaches_native_task(
                 assert any(value.startswith("memory:") for value in run["tainted_by"])
                 break
             await asyncio.sleep(0.05)
+
+
+async def test_review_is_scoped_to_completed_import(store: ImportStore) -> None:
+    now = CLOCK.now()
+    digest = "a" * 64
+    original = "atom-" + "b" * 64
+    text = "A new note"
+    req = ReviewRequest(
+        source_sha256=digest,
+        candidates=[
+            ReviewKey(
+                original_id=original, content_sha256=hashlib.sha256(text.encode()).hexdigest()
+            )
+        ],
+    )
+    job = await store.create(ME, JOB, digest, now)
+    with pytest.raises(ImportNotFound):
+        await store.review(OTHER, job.id, req, now)
+    with pytest.raises(InvalidTransition):
+        await store.review(ME, job.id, req, now)
+    preview = Preview(
+        recipe="octopus",
+        totals=ImportStats(memories=1),
+        projects=[],
+        sample=[],
+        first=now,
+        last=now,
+        estimated_seconds=1,
+    )
+    await store.parsed(ME, job.id, job.version, preview, now)
+    full = await store.change(ME, job.id, 2, "confirm", None, now)
+    item = Entity(
+        kind="memory", original_id=original, title="test", text=text, at=now, fact_kind="fact"
+    )
+    await store.apply(
+        ME,
+        job.id,
+        full.version,
+        [Prepared(item, facts=(Fact("fact", text, now, original),))],
+        1,
+        True,
+        now,
+    )
+    (row,) = await store.review(ME, job.id, req, now)
+    assert row.content == text and row.original_id == original and row.version >= 1
+    assert await store.review(ME, job.id, req, now) == [row]
+    with pytest.raises(ImportNotFound):
+        await store.review(OTHER, job.id, req, now)
+    with pytest.raises(InvalidTransition):
+        await store.review(ME, job.id, req.model_copy(update={"source_sha256": "b" * 64}), now)
+    with pytest.raises(InvalidTransition):
+        await store.review(
+            ME, job.id, req.model_copy(update={"candidates": req.candidates * 2}), now
+        )
+    assert not await store.review(
+        ME,
+        job.id,
+        ReviewRequest(
+            source_sha256=digest,
+            candidates=[ReviewKey(original_id=original, content_sha256="c" * 64)],
+        ),
+        now,
+    )
+    await store.change(ME, job.id, 4, "undo", None, now)
+    with pytest.raises(InvalidTransition):
+        await store.review(ME, job.id, req, now)
+
+
+@pytest.mark.integration
+async def test_octopus_migration_rehearsal(
+    import_database: Database,
+    import_browser: ImportBrowser,
+    legacy_source: list[str],
+    tmp_path: Path,
+) -> None:
+    """Exercise the real exporter, preview, sample, full write, review, and undo."""
+    output, report = tmp_path / "from-old.jsonl", tmp_path / "review.json"
+    export_octopus("primary", 7, output, memory_source="shared", report=report)
+    assert legacy_source == ["primary"]
+    source = json.loads(report.read_bytes())
+    lookup = {
+        "source_sha256": source["source_sha256"],
+        "candidates": [
+            {"original_id": x["original_id"], "content_sha256": x["content_sha256"]}
+            for x in source["manual"]
+        ],
+    }
+    client, other = import_browser.client, import_browser.other
+    drain = import_browser.drain
+    root = "/v1/imports"
+    route = "/octopus-review"
+    assert (await client.post(f"{root}/{JOB}{route}", json=lookup)).status_code == 401
+    headers = await import_browser.login(client, OWNER)
+    stranger = await import_browser.login(other, STRANGER)
+    step = await client.post(
+        "/v1/auth/step-up", json={"password": import_browser.password}, headers=headers
+    )
+    assert step.status_code == 204
+    headers = {CSRF_HEADER: step.headers[CSRF_HEADER]}
+    files = {"file": ("old.jsonl", output.read_bytes(), "application/x-ndjson")}
+    started = await client.post(root, files=files, headers=headers)
+    assert started.status_code == 201
+    url = f"{root}/{started.json()['job']['id']}"
+    await drain()
+    preview = (await client.get(url)).json()
+    totals = preview["preview"]["totals"]
+    assert all(
+        totals[k] == source[k] for k in ("messages", "conversations", "documents", "memories")
+    )
+    assert not totals["skipped"]
+    assert (await client.post(url + route, json=lookup, headers=headers)).status_code == 409
+    sample = await client.post(
+        url + "/sample", json={"version": preview["version"]}, headers=headers
+    )
+    assert sample.status_code == 202
+    await drain()
+    paused = (await client.get(url)).json()
+    assert paused["status"] == "preview" and paused["stats"]["conversations"] == 1
+    assert paused["stats"]["documents"] == 0
+    assert (
+        await client.post(url + "/confirm", json={"version": paused["version"]}, headers=headers)
+    ).status_code == 202
+    await drain()
+    done = (await client.get(url)).json()
+    assert done["status"] == "done" and done["stats"]["messages"] == 2
+    assert done["stats"]["documents"] == 4 and done["stats"]["episodes"] == 1
+    assert (await client.post(root, files=files, headers=headers)).json()["duplicate"]
+    assert (await client.post(url + route, json=lookup)).status_code == 403
+    assert (await other.post(url + route, json=lookup, headers=stranger)).status_code == 404
+    bad = {**lookup, "source_sha256": "0" * 64}
+    assert (await client.post(url + route, json=bad, headers=headers)).status_code == 409
+    too_many = {**lookup, "candidates": lookup["candidates"] * 11}
+    assert (await client.post(url + route, json=too_many, headers=headers)).status_code == 422
+    forged = {**lookup, "confirmed": True}
+    assert (await client.post(url + route, json=forged, headers=headers)).status_code == 422
+    response = await client.post(url + route, json=lookup, headers=headers)
+    assert response.status_code == 200, response.text
+    matches = response.json()
+    assert {row["content"] for row in matches} == {"I prefer weekly notes.", "Use metric units."}
+    async with import_database.tenant_transaction(ME) as conn:
+        assert (
+            await conn.fetchval(
+                "SELECT count(*) FROM public.import_memory_sources WHERE owner_id=$1 AND episode_id IS NULL",
+                OWNER,
+            )
+            == 8
+        )
+        assert (
+            await conn.fetchval(
+                "SELECT count(*) FROM public.memory_items WHERE owner_id=$1 AND (tier<>'tentative' OR trust<>'untrusted')",
+                OWNER,
+            )
+            == 0
+        )
+    first = matches[0]
+    path = f"/v1/memory/{first['memory_id']}"
+    choice = {"content": first["content"], "version": first["version"]}
+    assert (await other.patch(path, json=choice, headers=stranger)).status_code == 404
+    verified = await client.patch(path, json=choice, headers=headers)
+    assert verified.status_code == 200, verified.text
+    assert verified.json()["tier"] == "confirmed" and verified.json()["trust"] == "trusted"
+    assert (await client.patch(path, json=choice, headers=headers)).status_code == 409
+    assert (await client.post(url + route, json=lookup, headers=headers)).json() == matches[1:]
+    # A new category preserves import provenance but invalidates the original review.
+    second = matches[1]
+    changed = await client.patch(
+        f"/v1/memory/{second['memory_id']}",
+        json={"kind": "procedure", "version": second["version"]},
+        headers=headers,
+    )
+    assert changed.status_code == 200 and changed.json()["tier"] == "tentative"
+    assert (await client.post(url + route, json=lookup, headers=headers)).json() == []
+    undo = await client.delete(url + "/data", params={"version": done["version"]}, headers=headers)
+    assert undo.status_code == 202
+    await drain()
+    assert (await client.get(url)).json()["status"] == "undone"
+    assert (await client.post(url + route, json=lookup, headers=headers)).status_code == 409
+    async with import_database.tenant_transaction(ME) as conn:
+        rows = await conn.fetch("SELECT id,tier FROM public.memory_items WHERE owner_id=$1", OWNER)
+        assert [(str(row["id"]), row["tier"]) for row in rows] == [
+            (first["memory_id"], "confirmed")
+        ]
+        for statement in (
+            "SELECT count(*) FROM public.import_memory_sources WHERE owner_id=$1",
+            "SELECT count(*) FROM public.conversations WHERE owner_id=$1",
+            "SELECT count(*) FROM public.messages WHERE owner_id=$1",
+            "SELECT count(*) FROM public.episodes WHERE owner_id=$1",
+            "SELECT count(*) FROM public.records WHERE owner_id=$1",
+        ):
+            assert (await conn.fetchval(statement, OWNER)) == 0
+
+
+async def test_octopus_review_excludes_merged_preferences(store: ImportStore) -> None:
+    now = CLOCK.now()
+    text = "Use consistent units."
+    key = "atom-" + "e" * 64
+    item = Entity(kind="memory", original_id=key, title="Test", text=text, at=now)
+    data = [Prepared(item, facts=(Fact("preference", text, now, key),))]
+    preview = Preview(
+        recipe="octopus",
+        totals=ImportStats(memories=1),
+        projects=[],
+        sample=[],
+        first=now,
+        last=now,
+        estimated_seconds=1,
+    )
+    for i in (1, 2):
+        digest = str(i) * 64
+        job = await store.create(ME, UUID(int=90000 + i), digest, now)
+        await store.parsed(ME, job.id, 1, preview, now)
+        await store.change(ME, job.id, 2, "confirm", None, now)
+        await store.apply(ME, job.id, 3, data, 1, True, now)
+        req = ReviewRequest(
+            source_sha256=digest,
+            candidates=[
+                ReviewKey(original_id=key, content_sha256=hashlib.sha256(text.encode()).hexdigest())
+            ],
+        )
+        assert len(await store.review(ME, job.id, req, now)) == (1 if i == 1 else 0)
+    await store.change(ME, job.id, 4, "undo", None, now)
+    while (await store.get(ME, job.id)).job.status == "undoing":
+        await store.undo_batch(ME, job.id, (await store.get(ME, job.id)).job.version, now)
+    with pytest.raises(InvalidTransition):
+        await store.review(ME, job.id, req, now)

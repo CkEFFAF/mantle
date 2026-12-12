@@ -22,6 +22,8 @@ from .imports_protocol import (
     MappingOptions,
     Prepared,
     Preview,
+    ReviewMemory,
+    ReviewRequest,
     applied_job,
     next_step,
     parsed_job,
@@ -43,6 +45,22 @@ _EXISTING = """
 """
 _GET = "SELECT * FROM public.import_jobs WHERE owner_kind='user' AND owner_id=$1 AND id=$2"
 _LOCK = _GET + " FOR UPDATE"
+_REVIEW_LOCK = _GET + " FOR SHARE"
+_REVIEW = """
+    SELECT s.original_id,m.id AS memory_id,m.content,m.version
+    FROM public.import_memory_sources s
+    JOIN public.memory_items m ON m.owner_id=s.owner_id AND m.owner_kind=s.owner_kind
+        AND m.id=s.memory_id
+    WHERE s.owner_id=$1 AND s.owner_kind='user' AND s.job_id=$2 AND s.episode_id IS NULL
+        AND s.message_id IS NULL AND s.original_id=ANY($3::text[])
+        AND m.status='active' AND m.tier='tentative' AND m.trust='untrusted'
+        AND m.provenance->>'kind'='import' AND m.provenance ? 'import_job_id'
+        AND m.provenance->>'import_job_id'=s.job_id::text
+        AND m.provenance->>'original_id'=s.original_id AND m.version=1
+        AND m.scope_id='user:' || s.owner_id::text
+        AND (m.valid_until IS NULL OR m.valid_until>$4)
+    ORDER BY s.original_id LIMIT 21
+"""
 _SAVE = """
     UPDATE public.import_jobs SET status=$3, version=$4, updated_at=$5, progress=$6, stats=$7,
         options=$8,preview=$9,recipe=coalesce($10,recipe),error_code=$11
@@ -151,6 +169,21 @@ class PostgresImportStore:
     async def get(self, ctx: TenantContext, job_id: UUID) -> Checkpoint:
         async with self._db.tenant_transaction(ctx) as conn:
             return _checkpoint(await conn.fetchrow(_GET, ctx.user_id, job_id))
+
+    @tenant_query
+    async def review(
+        self, ctx: TenantContext, job_id: UUID, request: ReviewRequest, now: datetime
+    ) -> list[ReviewMemory]:
+        async with self._db.tenant_transaction(ctx) as conn:
+            current = _checkpoint(await conn.fetchrow(_REVIEW_LOCK, ctx.user_id, job_id))
+            keys = request.for_job(current)
+            if not keys:
+                return []
+            rows = await conn.fetch(_REVIEW, ctx.user_id, job_id, list(keys), now)
+            if len({row["original_id"] for row in rows}) != len(rows):
+                raise InvalidTransition
+            items = (ReviewMemory(**dict(row)) for row in rows)
+            return [item for item in items if item.matches(keys)]
 
     @tenant_query
     async def recent(self, ctx: TenantContext) -> list[ImportJob]:

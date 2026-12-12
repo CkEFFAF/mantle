@@ -28,7 +28,7 @@ uv run --locked mantle-admin import octopus --user-id 7 --output example.jsonl
 ```
 
 - 支持 Octop 1.x 的 PostgreSQL 表 `users`、`threads`、`thread_messages`、`agents`、`devices`。按单一属主在同一只读快照中读取。会话按消息序号排列，机器人指令与建议模板写成不可执行的笔记，未注销设备只生成重新登记提示。不会迁移认证数据、授权、工具或工作目录。
-- 旧库这五张表不含独立记忆服务的数据。已单独导出的记忆可按示例转成 `memory` 行。普通文件无法证明是谁手写了内容，统一保持 `tentative`。核验旧记忆服务来源、真人确认、真实库迁移和演练报告归入 M3-11。此次验证没有访问真实旧库。
+- 上述五张表不含独立记忆。使用 `--memory-source` 和 `--report` 可以从 PostgreSQL 记忆服务取出有效条目并生成私有核对报告。也可将已有导出转成 `memory` 行。导入时均为 `tentative`。详见 [Octopus 迁移演练、核对与限制](m3-octopus-migration.md)。
 - 输出包仍含个人历史。正则脱敏覆盖常见口令字段、密钥与令牌，无法保证所有私密文本都被识别。上传前请审阅，验证完毕后按本机的数据保留要求处置。
 
 ## 后台处理与故障恢复

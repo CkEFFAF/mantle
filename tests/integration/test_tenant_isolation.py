@@ -162,7 +162,17 @@ TENANT_MEMORY_WRITER_QUERIES = {
 # See test_personal_evaluations.py for the owner and stranger contract.
 TENANT_IMPORT_QUERIES = {
     f"PostgresImportStore.{name}"
-    for name in ("create", "recent", "get", "change", "parsed", "apply", "fail", "undo_batch")
+    for name in (
+        "create",
+        "recent",
+        "get",
+        "review",
+        "change",
+        "parsed",
+        "apply",
+        "fail",
+        "undo_batch",
+    )
 }
 TENANT_EVALUATION_QUERIES = {
     f"PostgresEvaluationStore.{name}"

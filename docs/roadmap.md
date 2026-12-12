@@ -16,7 +16,7 @@
 | M1 阶段 B 设备 | 🔶 代码已合并（PR #15、#16），B-10 待真机验收 |
 | M1 阶段 C Web 与收尾 | ✅ 完成（PR #15、#16） |
 | M2 | 🔶 旅程 7 与模拟供应商对账已验证，[退出验收](development/m2-exit.md)跟踪性能、真实对账与评审 |
-| M3 | 🔶 已落地来源与信任、后台模型链路、情节、编译器与写入器。本地代理已接入共享记忆，Web 记忆面板已接通。[历史导入](development/m3-knowledge-import.md)和只读旧库导出已接通。[夜间维护](development/m3-nightly-maintenance.md)已通过单用户 1 万条压测。仍需完整评估与真实迁移 |
+| M3 | 🔶 已落地来源与信任、后台模型链路、情节、编译器与写入器。本地代理已接入共享记忆，Web 记忆面板已接通。[历史导入](development/m3-knowledge-import.md)和只读旧库导出已接通。[夜间维护](development/m3-nightly-maintenance.md)已通过单用户 1 万条压测。[Octopus 合成迁移演练](development/m3-octopus-migration.md)通过。真实迁移与个人评估仍待验收 |
 | M4–M7 | ⬜ 未开始 |
 
 后续工作从 `main` 开分支，数据库迁移头为 `0041b`。M1 的退出门槛见 §2。
@@ -167,10 +167,10 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | M3-05 | 写入器：对记忆的操作、层级、谱系与撤销、询问（迁移 0039）、不可信证据规则 | m02 §4.2、m14 §4.1–§4.4 | ✅ PR #56，迁移 0039 |
 | M3-06 | 记忆面板（Web）：浏览、搜索、证据与谱系、“为何使用”、询问、每周摘要、撤销 | m14 §4.4、m07 | ✅ [记忆面板](specs/modules/m07-workspace-ui.md#33-m3)已接入。摘要通过站内提醒展示，偏好按浏览器保存。个人评估和在线指标见 M3-10 |
 | M3-07 | 本地代理共享记忆：会话简报与增量、设备 MCP 服务器与 `call` 帧、代理会话转情节 | m02 §4.7 | ✅ PR #57、#58。M3-03 已接入代理会话转情节。跨设备实机验证另行记录 |
-| M3-08 | 导入：导入包、ChatGPT/Claude/Octopus 配方、样本运行、导入模式写入器、撤销（迁移 0041） | [m28](specs/modules/m28-knowledge-import.md) | 🔶 [文件导入、单账号只读导出、试导入与撤销](development/m3-knowledge-import.md)已接通，迁移 0041。[复核](development/review-m3-08-knowledge-import.md)中的问题已修复。合成旅程 5 和 20 万消息压测通过。独立记忆服务与手写来源核验随 M3-11 演练 |
+| M3-08 | 导入：导入包、ChatGPT/Claude/Octopus 配方、样本运行、导入模式写入器、撤销（迁移 0041） | [m28](specs/modules/m28-knowledge-import.md) | 🔶 [文件导入、单账号只读导出、试导入与撤销](development/m3-knowledge-import.md)已接通，迁移 0041。[复核](development/review-m3-08-knowledge-import.md)中的问题已修复。合成旅程 5 和 20 万消息压测通过。M3-11 已接通 PostgreSQL 独立记忆与逐条核对，仍待真实来源验收 |
 | M3-09 | 夜间维护：过期、合并、晋级与降级、归档、重新嵌入、清除 | [m14 §4.3](specs/modules/m14-memory-quality.md#43-夜间维护) | ✅ [按用户本地时间调度、断点续跑与撤销](development/m3-nightly-maintenance.md)，迁移 0041a。[合并前复核](development/review-m3-09-nightly.md)中的候选过滤问题已修复。合成 1 万条维护耗时 64.50 秒 |
 | M3-10 | 评估：场景、写入器集、个人集（自动收集）、LongMemEval 基线、对 Octopus 的 token 重放（迁移 0040、0041b） | m14 §4.6 | 🔶 [写入器与场景评估](development/m3-writer-evaluation.md)已接入实际模型录制及数据库回放。[个人用例、定时评估与在线指标](development/m3-personal-evaluations.md)已接入（0040）。[合并前复核](development/review-m3-10-personal-evaluations.md)发现的重试耗尽后无法重新运行问题已修复。[公开检索基线与本地盲评工具](development/m3-evaluation-baselines.md)已接通，迁移 0041b。[复核记录](development/review-m3-10-baselines.md)。LongMemEval 子集 Recall@5 为 68.46%。**待验收**，100 条真实手写查询、50 个已导入 Octopus 会话的原生提示回放及 50 轮人工盲评 |
-| M3-11 | Octopus 数据迁移演练与正式迁移 | m28 | ⬜ |
+| M3-11 | Octopus 数据迁移演练与正式迁移 | m28 | 🔶 [单账号导出、记忆来源核对及合成演练](development/m3-octopus-migration.md)通过。[复核记录](development/review-m3-11-octopus-migration.md)。**待验收**，真实快照演练、本人核对及正式迁移 |
 
 ### M4 工作区与文档
 

@@ -632,3 +632,58 @@ test('import history requires verification and keeps the sample selection throug
   await dialog.getByRole('button', { name: 'Confirm' }).click()
   await expect(page.getByText('Data removed', { exact: true })).toBeVisible()
 })
+
+test('Octopus source check binds a completed import and requires a personal confirmation', async ({ page }, testInfo) => {
+  await installMemory(page)
+  const jobId = id(89)
+  const stats = { conversations: 1, messages: 2, episodes: 1, documents: 3, memories: 2, extractive: 0 }
+  const job: Schemas['ImportJob'] = {
+    id: jobId, status: 'done', version: 6, created_at: now, updated_at: now, stats,
+    preview: { recipe: 'octopus', projects: [], first: now, last: now, estimated_seconds: 30, totals: stats, sample: [] },
+  }
+  const content = 'I prefer concise weekly reports.'
+  const row = { original_id: 'atom-' + 'b'.repeat(64), content_sha256: 'a'.repeat(64) }
+  const report = { format: 'mantle-octopus-review/v1', ...stats, namespaces: 1, shared_skipped: 1, other_store: 0,
+    invalid: 0, redacted: 1, source_sha256: 'c'.repeat(64), manual: [{ ...row, action: 'user_edit' }] }
+  let confirmed = false
+  let checks = 0
+  await page.route('**/v1/imports/' + jobId, (route) => route.fulfill({ json: job }))
+  await page.route('**/v1/imports/' + jobId + '/octopus-review', (route) => {
+    const request = route.request()
+    expect(request.method()).toBe('POST')
+    expect(request.headers()['x-csrf-token']).toBe('fixture-csrf')
+    expect(request.postDataJSON()).toEqual({ source_sha256: report.source_sha256, candidates: [row] })
+    checks++
+    return route.fulfill({ json: confirmed ? [] : [{ original_id: row.original_id, memory_id: id(82), content, version: 3 }] })
+  })
+  await page.route('**/v1/memory/' + id(82), (route) => {
+    expect(route.request().method()).toBe('PATCH')
+    expect(route.request().postDataJSON()).toEqual({ content, version: 3 })
+    confirmed = true
+    return route.fulfill({ json: { tier: 'confirmed' } })
+  })
+  await page.goto('/imports/' + jobId)
+  const input = page.getByLabel('Choose review file')
+  const choose = (value: unknown) => input.setInputFiles({
+    name: 'review.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(value)),
+  })
+  await choose({ ...report, manual: [...report.manual, ...report.manual] })
+  await expect(page.getByRole('alert')).toContainText('valid Octopus review report')
+  expect(checks).toBe(0)
+  await choose(report)
+  await expect(page.getByText(content, { exact: true })).toBeVisible()
+  await expect(page.getByText(/fingerprint and preview counts match/)).toBeVisible()
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.screenshot({ path: testInfo.outputPath('octopus-mobile.png'), fullPage: true })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
+  const scan = await new AxeBuilder({ page }).analyze()
+  expect(scan.violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([])
+  await page.getByRole('button', { name: 'Confirm as my own' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText(content)
+  expect(confirmed).toBe(false)
+  await dialog.getByRole('button', { name: 'Confirm', exact: true }).click()
+  await expect(page.getByText('Memory confirmed.')).toBeVisible()
+  await expect(page.getByText(/No matching tentative memory/)).toBeVisible()
+  expect(confirmed).toBe(true)
+})
