@@ -101,7 +101,9 @@ async def test_owner_invokes_a_connected_device_and_manages_grants(
 
                     endpoint = f"ws://127.0.0.1:{port}/device/v4"
                     async with connect(endpoint, proxy=None) as socket:
-                        peer = SimulatedPeer(socket, features=("invoke.v1",), on_invoke=_answer)
+                        peer = SimulatedPeer(
+                            socket, features=("invoke.v1", "call.v1"), on_invoke=_answer
+                        )
                         await peer.start(DEVICE, device_key)
                         try:
                             info = await owner.post(
@@ -131,6 +133,36 @@ async def test_owner_invokes_a_connected_device_and_manages_grants(
                                 "shell.exec",
                                 "files.read",
                             ]
+                            # A tool call needs a running invocation of an agent bot.
+                            stray = await peer.call(10_000, "memory.recall", {"query": "x"})
+                            assert (stray.ok, stray.error) == (
+                                False,
+                                "No running operation can take tool calls",
+                            )
+                            held = asyncio.Event()
+
+                            async def slow(call: InvokePayload) -> tuple[list[str], ResultPayload]:
+                                await held.wait()
+                                return [], ResultPayload(ok=True, data={})
+
+                            peer._on_invoke = slow  # noqa: SLF001 - swap the answer for one call
+                            running = asyncio.create_task(
+                                owner.post(invoke, json={"op": "system.info"}, headers=headers)
+                            )
+                            async with asyncio.timeout(10):
+                                while len(peer.invoke_ids) < 4:
+                                    await asyncio.sleep(0.01)
+                            # Not an agent bot's run: the gateway refuses after looking it up.
+                            during = await peer.call(
+                                peer.invoke_ids[-1], "memory.recall", {"query": "x"}
+                            )
+                            assert (during.ok, during.error) == (
+                                False,
+                                "The operation is no longer running",
+                            )
+                            held.set()
+                            assert (await running).status_code == 200
+                            peer._on_invoke = _answer  # noqa: SLF001
                             bad_op = await owner.post(
                                 invoke, json={"op": "agent.run"}, headers=headers
                             )

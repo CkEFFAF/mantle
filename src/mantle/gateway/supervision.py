@@ -14,6 +14,7 @@ from mantle.core.settings import Settings
 from mantle.core.tenancy import TenantContext
 from mantle.ops.jobs import Worker
 from mantle.runtime.agent import AgentRuntime
+from mantle.runtime.agent_tools import AgentToolCalls
 from mantle.runtime.core_tools import build_core_tools
 from mantle.runtime.devices import build_device_tools
 from mantle.runtime.experiment_tools import build_experiment_tools
@@ -94,6 +95,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         ]
     )
 
+    app.state.agent_tool_calls = AgentToolCalls(registry, tasks, PostgresBotStore(database, events))
     history = conversation_history(conversations, HISTORY)
 
     async def steering_message(ctx: TenantContext, message_id: UUID) -> Message | None:

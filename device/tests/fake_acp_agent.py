@@ -1,10 +1,45 @@
 """A minimal ACP agent for tests: it asks permission, writes and reads a file, then answers."""
 
 import json
+import os
+import subprocess
 import sys
 from itertools import count
 
 ids = count(100)
+servers: list[dict[str, object]] = []
+
+
+def use_mantle_tools() -> str:
+    """Start the MCP server Mantle handed us and call one tool, as a real agent would."""
+    if not servers:
+        return "no-mcp"
+    spec = servers[0]
+    env = {**os.environ, **{e["name"]: e["value"] for e in spec["env"]}}  # type: ignore[index, union-attr]
+    process = subprocess.Popen(
+        [spec["command"], *spec["args"]],  # type: ignore[list-item, misc]
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        env=env,
+    )
+    assert process.stdin is not None and process.stdout is not None
+
+    def ask(message_id: int, method: str, params: dict[str, object]) -> dict[str, object]:
+        message = {"jsonrpc": "2.0", "id": message_id, "method": method, "params": params}
+        process.stdin.write(json.dumps(message).encode() + b"\n")  # type: ignore[union-attr]
+        process.stdin.flush()  # type: ignore[union-attr]
+        return json.loads(process.stdout.readline())  # type: ignore[union-attr]
+
+    ask(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})
+    tools = ask(2, "tools/list", {})["result"]["tools"]  # type: ignore[index]
+    called = ask(3, "tools/call", {"name": "memory.recall", "arguments": {"query": "split"}})
+    process.stdin.close()
+    process.wait(5)
+    result = called["result"]
+    return (
+        f"tools={','.join(t['name'] for t in tools)} "  # type: ignore[index, union-attr]
+        f"recall={result['content'][0]['text']} error={result['isError']}"  # type: ignore[index]
+    )
 
 
 def send(message: dict[str, object]) -> None:
@@ -56,10 +91,19 @@ for line in sys.stdin:
         )
         send({"jsonrpc": "2.0", "id": message["id"], "result": None})
     elif method == "session/new":
+        servers[:] = params.get("mcpServers") or []
         send({"jsonrpc": "2.0", "id": message["id"], "result": {"sessionId": "s-1"}})
     elif method == "session/prompt":
         session = params["sessionId"]
         prompt = params["prompt"][0]["text"]
+        if prompt.startswith("mcp|"):
+            text = use_mantle_tools()
+            update(
+                session,
+                {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}},
+            )
+            send({"jsonrpc": "2.0", "id": message["id"], "result": {"stopReason": "end_turn"}})
+            continue
         update(
             session,
             {

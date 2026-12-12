@@ -190,3 +190,52 @@ async def test_an_acp_agent_runs_in_an_allowed_folder(ops: Operations, tmp_path:
     with pytest.raises(OperationError) as missing:
         await ops.run("agent.run", {"agent": "nope", "cwd": str(work), "prompt": "x"}, collect)
     assert missing.value.code == "not_found"
+
+
+async def test_agents_reach_mantle_tools_through_the_session_mcp_server(
+    ops: Operations, tmp_path: Path
+) -> None:
+    from mantle_device.acp import set_agent
+
+    fake = Path(__file__).with_name("fake_acp_agent.py")
+    set_agent(ops.directory, "fake", [sys.executable, str(fake)])
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    async def gateway(tool: str, args: dict[str, object]) -> tuple[bool, str]:
+        calls.append((tool, args))
+        if tool == "mantle.tools":
+            return True, '[{"name": "memory.recall", "description": "Recall", "inputSchema": {}}]'
+        return True, "Use the VG150 split"
+
+    async def quiet(level: str, message: str) -> None:
+        return None
+
+    work = tmp_path / "work"
+    result = await ops.run(
+        "agent.run", {"agent": "fake", "cwd": str(work), "prompt": "mcp|x"}, quiet, gateway
+    )
+    assert result["text"] == "tools=memory.recall recall=Use the VG150 split error=False"  # type: ignore[index]
+    assert calls == [("mantle.tools", {}), ("memory.recall", {"query": "split"})]
+
+    # Without a gateway that takes tool calls, the agent gets no MCP server.
+    plain = await ops.run(
+        "agent.run", {"agent": "fake", "cwd": str(work), "prompt": "mcp|x"}, quiet
+    )
+    assert plain["text"] == "no-mcp"  # type: ignore[index]
+
+
+async def test_the_relay_refuses_a_wrong_token() -> None:
+    import asyncio
+    import json
+
+    from mantle_device.mcp import ToolRelay
+
+    async def never(tool: str, args: dict[str, object]) -> tuple[bool, str]:
+        raise AssertionError("must not be called")
+
+    async with ToolRelay(never) as relay:
+        reader, writer = await asyncio.open_connection("127.0.0.1", relay.port)
+        writer.write(json.dumps({"token": "guess", "tool": "memory.recall"}).encode() + b"\n")
+        await writer.drain()
+        assert await reader.readline() == b""
+        writer.close()

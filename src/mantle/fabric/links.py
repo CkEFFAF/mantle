@@ -14,6 +14,9 @@ from cryptography import x509
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from mantle_protocol import (
+    CallFrame,
+    CallResultFrame,
+    CallResultPayload,
     ChallengeFrame,
     ChallengePayload,
     CloseCode,
@@ -66,7 +69,15 @@ _RECONNECT_WINDOW = 60
 _RECONNECT_TRACKED = 4096
 _TOUCH_EVERY = 10.0
 INVOKE_FEATURE = "invoke.v1"
+CALL_FEATURE = "call.v1"
 CANCEL_OP = "invoke.cancel"
+MAX_CALLS = 8
+"""Tool calls a device may have in flight at once."""
+
+type CallHandler = Callable[
+    [UUID, UUID, UUID, str, dict[str, JsonValue]], Awaitable[CallResultPayload]
+]
+"""(owner, device, run, tool, arguments) → result, for calls made during a running invoke."""
 
 
 class DeviceUnavailable(Exception):
@@ -88,6 +99,7 @@ type InvokeListener = Callable[[InvokeEvent], Awaitable[None]]
 class _Pending:
     result: "asyncio.Future[ResultPayload]"
     listener: InvokeListener | None
+    run_id: UUID | None = None
 
 
 async def _quietly(work: Awaitable[None]) -> None:
@@ -169,6 +181,7 @@ class _Session:
     features: frozenset[str] = frozenset()
     pending: dict[int, _Pending] = field(default_factory=dict)
     touched: float = 0.0
+    calls: set["asyncio.Task[None]"] = field(default_factory=set)
 
 
 class DeviceLinks:
@@ -184,6 +197,8 @@ class DeviceLinks:
         self._reconnects: OrderedDict[UUID, deque[float]] = OrderedDict()
         self._hooks: set[asyncio.Task[None]] = set()
         self.on_online: Callable[[UUID, UUID], Awaitable[None]] | None = None
+        self.on_call: CallHandler | None = None
+        """Serves tool calls a device makes for the operation it is running."""
         """Called with (owner, device) when a device that offers invocation connects."""
 
     def _timestamp(self) -> int:
@@ -305,7 +320,11 @@ class DeviceLinks:
                     re=hello.id,
                     p=WelcomePayload(
                         version=version,
-                        features=[INVOKE_FEATURE] if INVOKE_FEATURE in hello.p.features else [],
+                        features=[
+                            feature
+                            for feature in (INVOKE_FEATURE, CALL_FEATURE)
+                            if feature in hello.p.features
+                        ],
                         heartbeat_s=self._heartbeat_s,
                         server_time=self._timestamp(),
                     ),
@@ -330,6 +349,8 @@ class DeviceLinks:
                     if not pending.result.done():
                         pending.result.set_exception(DeviceUnavailable("The device disconnected"))
                 session.pending.clear()
+                for call in session.calls:
+                    call.cancel()
                 device_id = session.link.device_id
                 if self._active.get(device_id) is session:
                     del self._active[device_id]
@@ -362,7 +383,7 @@ class DeviceLinks:
             or INVOKE_FEATURE not in session.features
         ):
             raise DeviceUnavailable("The device is not online")
-        pending = _Pending(asyncio.get_running_loop().create_future(), listener)
+        pending = _Pending(asyncio.get_running_loop().create_future(), listener, run_id)
         frame_id = -1
 
         def track(number: int) -> None:
@@ -420,6 +441,47 @@ class DeviceLinks:
         except Exception:  # noqa: BLE001 - a listener must not break the device session.
             pass
 
+    async def _call(self, session: _Session, frame: CallFrame) -> None:
+        """Serve a tool call in the background; refusals answer at once."""
+        pending = session.pending.get(frame.re)
+        handler = self.on_call
+        if (
+            pending is None
+            or pending.run_id is None
+            or pending.result.done()
+            or handler is None
+            or CALL_FEATURE not in session.features
+        ):
+            await self._answer(session, frame.id, "No running operation can take tool calls")
+            return
+        if len(session.calls) >= MAX_CALLS:
+            await self._answer(session, frame.id, "Too many tool calls at once")
+            return
+        owner = session.identity.owner_id
+        device = session.link.device_id
+        run_id = pending.run_id
+
+        async def serve() -> None:
+            try:
+                result = await handler(owner, device, run_id, frame.p.tool, dict(frame.p.args))
+            except Exception:  # noqa: BLE001 - one failed call must not end the session.
+                result = CallResultPayload(ok=False, error="The tool failed")
+            try:
+                await session.wire.send(CallResultFrame(id=0, re=frame.id, p=result))
+            except SocketClosed:
+                pass
+
+        task = asyncio.create_task(serve())
+        session.calls.add(task)
+        task.add_done_callback(session.calls.discard)
+
+    async def _answer(self, session: _Session, call_id: int, error: str) -> None:
+        payload = CallResultPayload(ok=False, error=error)
+        try:
+            await session.wire.send(CallResultFrame(id=0, re=call_id, p=payload))
+        except SocketClosed:
+            pass
+
     async def refresh(self, device_id: UUID) -> None:
         session = self._active.get(device_id)
         if session is not None and not await session.store.current_link(session.link):
@@ -472,11 +534,15 @@ class DeviceLinks:
                 await self._reply(session, frame)
                 if monotonic() - session.touched < _TOUCH_EVERY:
                     continue
+            if isinstance(frame, CallFrame):
+                await self._call(session, frame)
+                if monotonic() - session.touched < _TOUCH_EVERY:
+                    continue
             if not await session.store.change_link(session.link, "touch", self._clock.now()):
                 await self._close_stale(session)
                 return
             session.touched = monotonic()
-            if isinstance(frame, (ResultFrame, ProgressFrame, LogFrame)):
+            if isinstance(frame, (ResultFrame, ProgressFrame, LogFrame, CallFrame)):
                 continue
             if isinstance(frame, PingFrame):
                 await wire.send(PongFrame(id=0, re=frame.id, p=frame.p))

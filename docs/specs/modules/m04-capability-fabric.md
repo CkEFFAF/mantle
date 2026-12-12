@@ -37,6 +37,8 @@ M1 表见 m26 §2.2（`devices`、`device_enrollment_tokens`、`capability_ads`�
 | D→S | `result`（M5） | 对应 `invoke` 的 `re`，负载为 `ok`、成功时的可选 `data` 或失败时的 `error` |
 | D→S | `progress`（M5） | 对应 `invoke` 的 `re`，负载为 `percent`（0–100）与可选 `message` |
 | D→S | `log`（M5） | 对应 `invoke` 的 `re`，负载为 `ts`、`level`（`debug`、`info`、`warning`、`error`）与 `message` |
+| D→S | `call`（M3，特性 `call.v1`） | 对应正在运行的 `invoke` 的 `re`，负载为 `tool`（如 `memory.recall`）与 `args`；只在该运行仍在执行时由网关受理，每个连接最多 8 个并发 |
+| S→D | `call_result`（M3，特性 `call.v1`） | 对应 `call` 的 `re`，负载为 `ok`、成功时的 `content`（≤ 64 KiB 文本）或失败时的 `error` |
 
 关闭码：4400 帧格式错误；4401 身份无效或已撤销；4406 版本不兼容；4408 心跳超时；4409 被同一设备的新连接替换；4429 重连过频。
 

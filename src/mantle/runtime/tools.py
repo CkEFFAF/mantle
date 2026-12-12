@@ -199,6 +199,9 @@ class ToolRegistry:
             raise ValueError("A tool with this name is already registered")
         self._tools[tool.name] = tool
 
+    def get(self, name: str) -> Tool | None:
+        return self._tools.get(name)
+
     def for_bot(self, bot: Bot) -> list[Tool]:
         """The bot's tools that its permission class allows, in a stable order."""
         wanted = set(bot.tools) | ALWAYS_AVAILABLE

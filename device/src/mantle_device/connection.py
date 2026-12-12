@@ -16,6 +16,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 from mantle_protocol import (
     MAX_FRAME_BYTES,
+    CallFrame,
+    CallPayload,
+    CallResultFrame,
+    CallResultPayload,
     ChallengeFrame,
     CloseCode,
     ErrorCode,
@@ -63,6 +67,7 @@ from .storage import Configuration, Enrollment, PreviousCredential, _read, atomi
 
 _REFRESH_SECONDS = 86400
 CANCEL_OP = "invoke.cancel"
+CALL_FEATURE = "call.v1"
 
 
 class _Reconnect(Exception):
@@ -85,6 +90,28 @@ class _Wire:
         self.next_id = count(1).__next__
         self._last = -1
         self._sending = asyncio.Lock()
+        self.calls_allowed = False
+        self.calls: dict[int, asyncio.Future[CallResultPayload]] = {}
+
+    async def call(self, invoke_id: int, tool: str, args: dict[str, object]) -> tuple[bool, str]:
+        """Ask the gateway to run a Mantle tool for the operation ``invoke_id``."""
+        if not self.calls_allowed:
+            return False, "This gateway does not take tool calls"
+        answer: asyncio.Future[CallResultPayload] = asyncio.get_running_loop().create_future()
+        async with self._sending:
+            number = self.next_id()
+            self.calls[number] = answer
+            frame = CallFrame(id=number, re=invoke_id, p=CallPayload(tool=tool, args=args))  # type: ignore[arg-type]
+            try:
+                await self._socket.send(encode_frame(frame))
+            except Exception:
+                self.calls.pop(number, None)
+                raise
+        try:
+            result = await asyncio.wait_for(answer, 600)
+        finally:
+            self.calls.pop(number, None)
+        return (True, result.content) if result.ok else (False, result.error or "Failed")
 
     async def receive(self, seconds: int) -> Frame:
         async with asyncio.timeout(seconds):
@@ -131,7 +158,7 @@ def connected_recently(directory: Path) -> bool:
 
 async def _welcome(
     wire: _Wire, enrolled: Enrollment, key: Ed25519PrivateKey, features: tuple[str, ...]
-) -> int:
+) -> tuple[int, frozenset[str]]:
     hello = HelloFrame(
         id=0,
         p=HelloPayload(
@@ -151,7 +178,7 @@ async def _welcome(
         first = await wire.receive(10)
     if not isinstance(first, WelcomeFrame) or first.re != hello_id:
         raise DeviceError("The gateway did not accept the device protocol session")
-    return first.p.heartbeat_s
+    return first.p.heartbeat_s, frozenset(first.p.features)
 
 
 async def _inventory(
@@ -276,6 +303,10 @@ async def _loop(
             job = asyncio.create_task(_invoke(wire, operations, frame))
             running[frame.id] = job
             job.add_done_callback(lambda _, key=frame.id: running.pop(key, None))
+        elif isinstance(frame, CallResultFrame):
+            waiting = wire.calls.get(frame.re)
+            if waiting is not None and not waiting.done():
+                waiting.set_result(frame.p)
         elif isinstance(frame, ErrorFrame):
             print(f"Mantle device update rejected ({frame.p.code.value})", file=sys.stderr)
         elif not isinstance(frame, PongFrame):
@@ -294,8 +325,16 @@ async def _invoke(wire: _Wire, operations: Operations, frame: InvokeFrame) -> No
             )
         )
 
+    async def call(tool: str, args: dict[str, object]) -> tuple[bool, str]:
+        return await wire.call(frame.id, tool, args)
+
     try:
-        data = await operations.run(frame.p.op, dict(frame.p.args), emit)
+        data = await operations.run(
+            frame.p.op,
+            dict(frame.p.args),
+            emit,
+            call if frame.p.op == "agent.run" and wire.calls_allowed else None,
+        )
         result = ResultPayload(ok=True, data=data)  # type: ignore[arg-type]
     except asyncio.CancelledError:
         result = _failure("state_conflict", "The operation was cancelled")
@@ -343,7 +382,10 @@ async def run_device(
                     ) as socket:
                         wire = _Wire(socket)
                         operations = Operations(config.directory)
-                        heartbeat = await _welcome(wire, enrolled, key, operations.features())
+                        heartbeat, granted = await _welcome(
+                            wire, enrolled, key, operations.features()
+                        )
+                        wire.calls_allowed = CALL_FEATURE in granted
                         accepted = True
                         enrolled = _activate_saved(config, enrolled)
                         delay = 1

@@ -97,6 +97,19 @@ def test_every_frame_round_trips_as_messagepack(
             re=UINT_BOUNDARY,
             p=protocol.LogPayload(ts=timestamp, level="info", message="A result is ready"),
         ),
+        protocol.CallFrame(
+            id=frame_id,
+            re=UINT_BOUNDARY,
+            p=protocol.CallPayload(tool="memory.recall", args={"query": data}),
+        ),
+        protocol.CallResultFrame(
+            id=frame_id, re=UINT_BOUNDARY, p=protocol.CallResultPayload(ok=True, content="found")
+        ),
+        protocol.CallResultFrame(
+            id=frame_id,
+            re=UINT_BOUNDARY,
+            p=protocol.CallResultPayload(ok=False, error="The tool is not available"),
+        ),
     ]
     for frame in frames:
         message = protocol.encode_frame(frame)

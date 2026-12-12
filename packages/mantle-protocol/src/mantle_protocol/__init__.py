@@ -3,6 +3,10 @@
 from ._codec import MAX_FRAME_BYTES, decode_frame, encode_frame, negotiate_version
 from ._errors import VERSION, CloseCode, ErrorCode, ProtocolError
 from ._frames import (
+    CallFrame,
+    CallPayload,
+    CallResultFrame,
+    CallResultPayload,
     ChallengeFrame,
     ChallengePayload,
     EmptyPayload,
@@ -39,6 +43,10 @@ from ._inventory import INVENTORY_CATEGORIES, inventory_digest
 from ._proof import proof_message
 
 __all__ = [
+    "CallFrame",
+    "CallPayload",
+    "CallResultFrame",
+    "CallResultPayload",
     "MAX_FRAME_BYTES",
     "VERSION",
     "ChallengeFrame",
