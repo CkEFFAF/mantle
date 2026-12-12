@@ -5,6 +5,10 @@ export type EventFrame = {
   type: string
   payload: Record<string, unknown>
   delta?: string
+  ownerKind?: string
+  ownerId?: string
+  scopeId?: string
+  trust?: string
 }
 
 const object = (value: unknown): value is Record<string, unknown> =>
@@ -77,6 +81,10 @@ export function connectEvents(callbacks: {
         || !object(frame.data.payload) || cursors.get(channel) === frame.seq) return
       callbacks.event({
         channel, cursor: frame.seq, type: frame.type, payload: frame.data.payload,
+        ownerKind: typeof frame.data.owner_kind === 'string' ? frame.data.owner_kind : undefined,
+        ownerId: typeof frame.data.owner_id === 'string' ? frame.data.owner_id : undefined,
+        scopeId: typeof frame.data.scope_id === 'string' ? frame.data.scope_id : undefined,
+        trust: typeof frame.data.trust === 'string' ? frame.data.trust : undefined,
         delta: typeof frame.data.delta === 'string' ? frame.data.delta : undefined,
       })
       cursors.set(channel, frame.seq)

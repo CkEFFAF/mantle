@@ -1,0 +1,32 @@
+export const panelsZh = {
+  files: '文件', documents: '文档', records: '记录表格', manage: '管理设备',
+  roots: '选择自己的在线设备，浏览已授权目录。', noDevices: '还没有可浏览的设备。', online: '在线', offline: '离线',
+  title: '标题', kind: '类型', allKinds: '全部类型', updated: '更新时间', version: '版本 {{version}}',
+  more: '加载更多', search: '搜索记录', noMatch: '没有匹配的记录。', noRecords: '当前工作区还没有记录。',
+  noDocuments: '当前工作区还没有笔记。', create: '新建笔记', edit: '编辑笔记', text: '笔记正文',
+  firstLine: '第一行将作为标题', plain: '纯文本', save: '保存笔记', asDoc: '打开文档',
+  conflict: '已有更新的版本。请先复制要保留的文字，再载入最新版本。', reload: '载入最新版本',
+  discard: '放弃当前修改？', discardHelp: '未保存的文字会丢失。', untrusted: '不可信来源',
+  pin: '固定到上下文', unpin: '取消固定', confirm: '确认',
+  pinHelp: '这条内容将固定到「{{scope}}」，在此范围内的后续会话中可供机器人读取。',
+  unpinHelp: '移除「{{scope}}」中的固定项。原记录会保留。',
+  ask: '发起会话', prompt: '请帮我梳理已固定的记录 {{id}}，总结要点。', draft: '首条消息草稿（创建会话后手动发送）',
+  failed: '面板加载失败，请刷新后重试。',
+}
+
+export const panelsEn = {
+  files: 'Files', documents: 'Documents', records: 'Records', manage: 'Manage devices',
+  roots: 'Choose one of your online devices to browse its authorized folders.', noDevices: 'No devices available.',
+  online: 'Online', offline: 'Offline', title: 'Title', kind: 'Type', allKinds: 'All types', updated: 'Updated',
+  version: 'Version {{version}}', more: 'Load more', search: 'Search records', noMatch: 'No matching records.',
+  noRecords: 'No records in this workspace yet.', noDocuments: 'No notes in this workspace yet.',
+  create: 'New note', edit: 'Edit note', text: 'Note text', firstLine: 'The first line becomes the title',
+  plain: 'Plain text', save: 'Save note', asDoc: 'Open document',
+  conflict: 'A newer version exists. Copy any text you want to keep before loading the latest version.',
+  reload: 'Load latest version', discard: 'Discard changes?', discardHelp: 'You will lose the unsaved text.',
+  untrusted: 'Untrusted source', pin: 'Pin to context', unpin: 'Unpin', confirm: 'Confirm',
+  pinHelp: 'This item will be pinned in {{scope}}. Bots in future conversations in this scope may read it.',
+  unpinHelp: 'Remove the pin in {{scope}} and keep the original record.',
+  ask: 'Start conversation', prompt: 'Please summarize the key points of pinned record {{id}}.',
+  draft: 'First message draft (send manually after creation)', failed: 'Panel failed to load. Refresh to try again.',
+} satisfies Record<keyof typeof panelsZh, string>

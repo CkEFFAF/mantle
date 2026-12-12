@@ -14,6 +14,7 @@ from .layouts_protocol import (
     LayoutDraft,
     LayoutExists,
     LayoutUnavailable,
+    PanelTargets,
     validate_layout,
 )
 from .protocol import UnitOfWork
@@ -39,6 +40,16 @@ _CHATS = """
         SELECT 1 FROM public.bots b WHERE b.owner_id=$1 AND b.scope_id=$3
           AND b.id=ANY(c.bot_ids)
       )) FOR SHARE
+"""
+_RECORDS = """
+    SELECT id, type FROM public.records
+    WHERE owner_kind='user' AND owner_id=$1 AND scope_id=$2 AND id=ANY($3::uuid[])
+    FOR SHARE
+"""
+_DEVICES = """
+    SELECT id FROM public.devices
+    WHERE owner_kind='user' AND owner_id=$1 AND revoked_at IS NULL AND id=ANY($2::uuid[])
+    FOR SHARE
 """
 _LOCK = "SELECT pg_advisory_xact_lock(hashtextextended('layouts:' || $1::text, 0))"
 _CLEAR = """
@@ -68,6 +79,24 @@ async def _get(conn: Connection, user: UUID, key: UUID) -> Layout:
 async def _check_scope(conn: Connection, user: UUID, scope: str | None) -> None:
     if scope is not None and await conn.fetchval(_SCOPE, user, scope) is None:
         raise LayoutUnavailable
+
+
+async def _check_targets(
+    conn: Connection, user: UUID, scope_id: str | None, targets: PanelTargets
+) -> None:
+    if targets.chats and len(await conn.fetch(_CHATS, user, targets.chats, scope_id)) != len(
+        targets.chats
+    ):
+        raise LayoutUnavailable
+    if targets.devices and len(await conn.fetch(_DEVICES, user, targets.devices)) != len(
+        targets.devices
+    ):
+        raise LayoutUnavailable
+    if targets.records:
+        rows = await conn.fetch(_RECORDS, user, scope_id or f"user:{user}", list(targets.records))
+        notes = {row["id"] for row in rows if row["type"] == "note"}
+        if len(rows) != len(targets.records) or not targets.documents <= notes:
+            raise LayoutUnavailable
 
 
 class PostgresLayoutStore:
@@ -104,7 +133,7 @@ class PostgresLayoutStore:
         expected: int | None = None,
         work: UnitOfWork | None = None,
     ) -> Layout:
-        chats = validate_layout(draft)
+        targets = validate_layout(draft)
         user = ctx.user_id
         async with self._db.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._db, ctx)
@@ -114,8 +143,7 @@ class PostgresLayoutStore:
                 if old.version != expected or old.scope_id != draft.scope_id:
                     raise LayoutConflict
             await _check_scope(conn, user, draft.scope_id)
-            if chats and len(await conn.fetch(_CHATS, user, chats, draft.scope_id)) != len(chats):
-                raise LayoutUnavailable
+            await _check_targets(conn, user, draft.scope_id, targets)
             try:
                 async with conn.transaction():
                     if draft.is_default:

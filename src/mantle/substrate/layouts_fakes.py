@@ -22,6 +22,8 @@ class InMemoryLayoutStore:
     def __init__(self) -> None:
         self.scopes: set[tuple[UUID, str]] = set()
         self.chats: set[tuple[UUID, str | None, UUID]] = set()
+        self.devices: set[tuple[UUID, UUID]] = set()
+        self.records: dict[tuple[UUID, str, UUID], str] = {}
         self._rows: dict[tuple[UUID, UUID], Layout] = {}
 
     def _scope(self, owner: UUID, scope_id: str | None) -> None:
@@ -62,15 +64,21 @@ class InMemoryLayoutStore:
     ) -> Layout:
         if work is not None:
             raise InvalidUnitOfWork
-        chats = validate_layout(draft)
+        targets = validate_layout(draft)
         user = ctx.user_id
         if expected is not None:
             old = await self.get(ctx, layout_id)
             if old.version != expected or old.scope_id != draft.scope_id:
                 raise LayoutConflict
         self._scope(user, draft.scope_id)
-        if any((user, draft.scope_id, chat) not in self.chats for chat in chats):
+        if any((user, draft.scope_id, chat) not in self.chats for chat in targets.chats):
             raise LayoutUnavailable
+        if any((user, device) not in self.devices for device in targets.devices):
+            raise LayoutUnavailable
+        for record in targets.records:
+            kind = self.records.get((user, draft.scope_id or f"user:{user}", record))
+            if kind is None or (record in targets.documents and kind != "note"):
+                raise LayoutUnavailable
         siblings = [
             row
             for (owner, key), row in self._rows.items()

@@ -77,7 +77,7 @@ export function DeviceWork({ deviceId, online }: { deviceId: string; online: boo
   </>
 }
 
-function DeviceFiles({ deviceId }: { deviceId: string }) {
+export function DeviceFiles({ deviceId }: { deviceId: string }) {
   const { t, i18n } = useTranslation()
   const { profile } = useViewer()
   const action = useAction()

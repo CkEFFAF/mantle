@@ -40,7 +40,9 @@ events = ["run.ended"]                          # 可订阅事件
 
 ### 3.3 面板
 
-插件面板为静态资源包，在 `sandbox="allow-scripts"` 的跨源 iframe 中运行，经 `postMessage` 桥接面板 SDK（m17），只能调用清单声明的接口。
+M4-02 以[首方面板 SDK](../../development/m4-panel-sdk.md)统一宿主契约。当前只允许构建时注册的内置组件，不接受清单中的脚本或远程入口。能力检查约束 SDK 调用，数据权限仍由后端逐次校验。
+
+M7 的插件面板为静态资源包，在 `sandbox="allow-scripts"` 的跨源 iframe 中运行，经 `postMessage` 桥接面板 SDK（m17），只能调用清单声明的接口。
 
 ## 4. 行为
 

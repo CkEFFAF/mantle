@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from uuid import UUID
 
@@ -40,6 +41,8 @@ from mantle.substrate.layouts_protocol import (
     LayoutUnavailable,
     validate_layout,
 )
+from mantle.substrate.records import PostgresRecordStore
+from mantle.substrate.records_protocol import RecordDraft
 from mantle.substrate.scopes import PostgresScopeStore
 
 ME = TenantContext(OWNER)
@@ -47,6 +50,7 @@ OTHER = TenantContext(STRANGER)
 ROOT = f"user:{OWNER}"
 PROJECT = f"{ROOT}/project:vision"
 ONE, TWO, THREE, CHAT = (UUID(int=i) for i in range(9101, 9105))
+NOTE, ITEM, DEVICE = (UUID(int=i) for i in range(9105, 9108))
 CLOCK = FakeClock(SystemClock().now())
 TREE: JsonObject = {"type": "group", "tabs": ["tasks", "devices"], "active": "tasks"}
 HOME = LayoutDraft(None, "Focus", TREE, True)
@@ -68,10 +72,33 @@ async def layout_db(group_db: Database, migrated_database: DatabaseUrls) -> Asyn
         await PostgresConversationStore(group_db, events).create(
             ME, ConversationDraft(CHAT, "project", PROJECT), CLOCK.now()
         )
+        records = PostgresRecordStore(group_db, events)
+        await records.create(
+            ME, RecordDraft(NOTE, PROJECT, "note", {"text": "Private note"}), CLOCK.now()
+        )
+        await records.create(ME, RecordDraft(ITEM, PROJECT, "item", {"title": "Run"}), CLOCK.now())
+        async with group_db.tenant_transaction(ME) as conn:
+            await conn.execute(
+                """
+                INSERT INTO public.devices (
+                    id,owner_kind,owner_id,name,labels,projects,inventory,inventory_hash,
+                    excluded,public_key,cert_serial,cert_expires_at,enrolled_at,
+                    last_inventory_at,protocol_version,client_version
+                ) VALUES ($1,'user',$2,'Laptop','{}','{}','{}',$3,'{}',$4,$5,$6,$7,$7,4,'0.1.0')
+                """,
+                DEVICE,
+                OWNER,
+                b"h" * 32,
+                b"k" * 32,
+                "d402",
+                CLOCK.now() + timedelta(days=30),
+                CLOCK.now(),
+            )
         yield group_db
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             for sql in (
+                "DELETE FROM public.devices WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.layouts WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.idempotency_keys WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.conversations WHERE owner_id=ANY(%s::uuid[])",
@@ -85,6 +112,9 @@ def layouts(request: pytest.FixtureRequest) -> LayoutStore:
         return PostgresLayoutStore(request.getfixturevalue("layout_db"))
     store = InMemoryLayoutStore()
     store.scopes.add((OWNER, PROJECT))
+    store.records[OWNER, PROJECT, NOTE] = "note"
+    store.records[OWNER, PROJECT, ITEM] = "item"
+    store.devices.add((OWNER, DEVICE))
     store.chats.update(((OWNER, PROJECT, CHAT), (OWNER, None, CHAT)))
     return store
 
@@ -113,6 +143,58 @@ async def test_private_snapshots_and_references(layouts: LayoutStore) -> None:
     with pytest.raises(InvalidLayout):
         await layouts.save(ME, TWO, replace(HOME, tree={}), now)
     assert await layouts.get(ME, ONE) == saved
+
+
+def panel_draft(*keys: str, scope: str | None = PROJECT) -> LayoutDraft:
+    return replace(
+        HOME, scope_id=scope, tree={"type": "group", "active": "tasks", "tabs": ["tasks", *keys]}
+    )
+
+
+async def test_panel_targets_require_own_context_including_inactive_tabs(
+    layouts: LayoutStore,
+) -> None:
+    now = CLOCK.now()
+    draft = panel_draft(
+        "files",
+        "documents",
+        "records",
+        f"documents:{NOTE}",
+        f"records:{NOTE}",
+        f"records:{ITEM}",
+        f"files:{DEVICE}",
+    )
+    saved = await layouts.save(ME, ONE, draft, now)
+    assert (await layouts.get(ME, ONE)).tree == draft.tree
+    for denied in (f"documents:{ITEM}", f"records:{CHAT}", f"files:{CHAT}"):
+        with pytest.raises(LayoutUnavailable):
+            await layouts.save(ME, ONE, panel_draft(denied), now, expected=1)
+    for wrong_scope in (f"documents:{NOTE}", f"records:{ITEM}"):
+        with pytest.raises(LayoutUnavailable):
+            await layouts.save(ME, TWO, panel_draft(wrong_scope, scope=None), now)
+    for foreign in (f"documents:{NOTE}", f"records:{ITEM}", f"files:{DEVICE}"):
+        with pytest.raises(LayoutUnavailable):
+            await layouts.save(OTHER, TWO, panel_draft(foreign, scope=None), now)
+    assert await layouts.get(ME, ONE) == saved
+
+
+@pytest.mark.parametrize(
+    "panel",
+    [
+        "files:/etc",
+        "files:",
+        "records:123",
+        "documents:../",
+        "records:https://example.test",
+        f"tasks:{NOTE}",
+        f"records:{NOTE}:extra",
+        "plugin:demo",
+        f"files:{DEVICE.hex}",
+    ],
+)
+def test_rejects_unknown_panel_parameters(panel: str) -> None:
+    with pytest.raises(InvalidLayout):
+        validate_layout(panel_draft(panel))
 
 
 async def test_versioned_default_and_cursor(layouts: LayoutStore) -> None:

@@ -84,7 +84,7 @@ export function messageRefresher(query: QueryClient, user: string) {
   }
 }
 
-export function useWorkbenchEvents(user: string, watched: string[], discardDraft: (id: string) => void) {
+export function useWorkbenchEvents(user: string, watched: string[], discardDraft: (id: string) => void, publish: (event: EventFrame) => void) {
   const query = useQueryClient()
   const navigate = useNavigate()
   const [connection, setConnection] = useState<Connection>('connecting')
@@ -113,7 +113,7 @@ export function useWorkbenchEvents(user: string, watched: string[], discardDraft
       },
       refresh(channel) {
         if (channel === 'user') {
-          for (const name of ['conversations', 'bots', 'tasks', 'runs', 'providers', 'models', 'memory', ...usage]) invalidate(name)
+          for (const name of ['conversations', 'bots', 'tasks', 'runs', 'providers', 'models', 'memory', 'panel-data', ...usage]) invalidate(name)
         } else if (channel.startsWith('conversation:')) {
           const id = channel.slice('conversation:'.length)
           void history.request(id)
@@ -123,6 +123,7 @@ export function useWorkbenchEvents(user: string, watched: string[], discardDraft
       },
       event(frame) {
         if (frame.channel === 'user') {
+          publish(frame)
           if (frame.type.startsWith('task.') || frame.type.startsWith('run.')) {
             invalidate('tasks')
             invalidate('runs')
@@ -156,7 +157,7 @@ export function useWorkbenchEvents(user: string, watched: string[], discardDraft
       history.close()
       client.close()
     }
-  }, [discardDraft, navigate, query, user])
+  }, [discardDraft, navigate, publish, query, user])
 
   useEffect(() => {
     events.current?.setChannels(['user', ...new Set(watched.map((id) => `conversation:${id}` as const))])

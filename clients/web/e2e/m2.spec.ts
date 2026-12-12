@@ -900,3 +900,273 @@ test.describe('Chinese layouts', () => {
     await expect(page.locator('[data-panel]')).toHaveCount(4)
   })
 })
+
+async function installPanels(page: Page) {
+  const live = await installLayouts(page)
+  const scope = 'user:' + user
+  const note: Schemas['RecordReply'] = {
+    ...base, id: id(200), type: 'note', title: 'Field notes', owner_kind: 'user', owner_id: user, scope_id: scope,
+    schema_version: 1, body: { text: 'Field notes\n<img src="private.jpg">', tags: ['field'] },
+    trust: 'untrusted', provenance: {}, created_by: {}, updated_by: {},
+  }
+  const todo: Schemas['RecordReply'] = {
+    ...note, type: 'todo', title: 'Check calibration', id: id(201), body: { text: 'Check calibration', done: false }, trust: 'trusted',
+  }
+  const records = [note, todo]
+  const reads: string[] = []
+  const queries: { scope: string; descendants: boolean; text?: string; types: string[]; cursor?: string }[] = []
+  const writes: string[] = []
+  let rejectNext = false
+  let failNext = false
+  await page.route('**/v1/record-schemas', (route) => route.fulfill({ json: { note: {}, todo: {} } }))
+  await page.route('**/v1/records**', (route) => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (path === '/v1/records/query') {
+      const query = request.postDataJSON() as typeof queries[number]
+      queries.push(query)
+      const matches = records.filter((row) => query.scope === row.scope_id && (!query.types.length || query.types.includes(row.type))
+        && (!query.text || row.title.includes(query.text)))
+      const offset = query.cursor ? 1 : 0
+      return route.fulfill({ json: { items: matches.slice(offset, offset + 1), next_cursor: !offset && matches.length > 1 ? 'more' : null } })
+    }
+    const row = records.find((row) => path.endsWith(row.id))
+    if (request.method() === 'GET') {
+      reads.push(path)
+      if (path.endsWith(id(204))) return route.fulfill({ json: { ...note, id: id(204), owner_id: otherId, title: 'Hidden record' } })
+      if (path.endsWith(id(205))) return route.fulfill({ json: { ...note, id: id(205), scope_id: labScope, title: 'Hidden record' } })
+      return row ? route.fulfill({ json: row }) : route.fulfill({ status: 404, json: { error: { code: 'not_found' } } })
+    }
+    const key = request.headers()['idempotency-key']
+    if (!key || request.headers()['x-csrf-token'] !== 'fixture-csrf') return route.abort()
+    writes.push(key)
+    if (failNext) {
+      failNext = false
+      return route.fulfill({ status: 503, json: { error: { code: 'service_unavailable' } } })
+    }
+    const input = request.postDataJSON() as { version?: number; body: { text: string; tags?: string[] }; scope?: string; type?: string }
+    const title = input.body.text.split('\n')[0] ?? ''
+    if (row) {
+      if (rejectNext || input.version !== row.version) {
+        rejectNext = false
+        Object.assign(row, { version: row.version + 1, body: { text: 'Other revision' }, title: 'Other revision' })
+        return route.fulfill({ status: 409, json: { error: { code: 'version_conflict' } } })
+      }
+      Object.assign(row, { title, body: input.body, version: row.version + 1 })
+      return route.fulfill({ json: row })
+    }
+    expect(input).toMatchObject({ scope, type: 'note' })
+    const created = { ...note, title, id: id(202), body: input.body }
+    records.push(created)
+    return route.fulfill({ status: 201, json: { ...created, body: {} } })
+  })
+  const pins: string[] = []
+  const ref = { id: id(210), scope, kind: 'record', target: note.id }
+  await page.route('**/v1/refs', (route) => {
+    expect(route.request().postDataJSON()).toEqual({ scope, kind: ref.kind, target: note.id })
+    pins.push('ref')
+    return route.fulfill({ json: ref })
+  })
+  await page.route('**/v1/pins**', (route) => {
+    const request = route.request()
+    if (request.method() === 'PUT') {
+      expect(request.postDataJSON()).toMatchObject({ scope, ref_id: ref.id })
+      pins.push('pin')
+      return route.fulfill({ json: { ref } })
+    }
+    const url = new URL(request.url())
+    expect(url.searchParams.get('scope')).toBe(scope)
+    if (request.method() === 'DELETE') {
+      expect(url.searchParams.get('ref_id')).toBe(ref.id)
+      pins.push('unpin')
+      return route.fulfill({ status: 204 })
+    }
+    return route.fulfill({ json: pins.at(-1) === 'pin' ? [{ ref }] : [] })
+  })
+  return { ...live, records, note, todo, pins, queries, writes, reads, scope,
+    conflict: () => { rejectNext = true }, fail: () => { failNext = true } }
+}
+
+test('panel SDK filters, pages and opens records, confirms pins and only prepares a chat draft', async ({ page }) => {
+  const { sends, pins, queries, note, scope } = await installPanels(page)
+  await page.route('**/v1/conversations', (route) => route.request().method() === 'POST'
+    ? route.fulfill({ json: chats[0] }) : route.fallback())
+  await page.goto('/workspace')
+  const strip = page.getByRole('group', { name: 'Quick panels' })
+  await strip.getByRole('button', { name: 'Records' }).click()
+  const table = page.getByRole('table')
+  await expect(table.getByText('Untrusted source')).toBeVisible()
+  await page.getByRole('button', { name: 'Load more' }).click()
+  await expect(table.getByText('Check calibration')).toBeVisible()
+  expect(queries.at(-1)).toMatchObject({ scope, cursor: 'more', descendants: false })
+  await page.getByRole('combobox', { name: 'Type', exact: true }).selectOption('note')
+  const input = page.getByRole('searchbox', { name: 'Search records' })
+  await input.fill('Field')
+  await input.press('Enter')
+  await table.getByRole('button', { name: 'Field notes' }).click()
+  expect(queries.at(-1)).toMatchObject({ scope, text: 'Field', types: ['note'] })
+  const detail = page.locator('[data-panel="records:' + note.id + '"]')
+  await expect(detail.getByText(/<img src=/)).toBeVisible()
+  await expect(detail.locator('img')).toHaveCount(0)
+  const dialog = page.getByRole('dialog')
+  const confirm = dialog.getByRole('button', { name: 'Confirm', exact: true })
+  await detail.getByRole('button', { name: 'Pin to context' }).click()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  expect(pins).toEqual([])
+  await detail.getByRole('button', { name: 'Pin to context' }).click()
+  await confirm.click()
+  await detail.getByRole('button', { name: 'Unpin' }).click()
+  await confirm.click()
+  await expect(detail.getByRole('button', { name: 'Pin to context' })).toBeEnabled()
+  expect(pins).toEqual(['ref', 'pin', 'unpin'])
+  await detail.getByRole('button', { name: 'Start conversation' }).click()
+  await confirm.click()
+  const draft = dialog.getByLabel(/First message draft/)
+  await expect(draft).toHaveValue(new RegExp(note.id))
+  await draft.fill('Draft only')
+  await dialog.getByLabel('Researcher').check()
+  await dialog.getByRole('button', { name: 'Create', exact: true }).click()
+  await expect(page.getByRole('textbox', { name: 'Message your bot or start a task' })).toHaveValue('Draft only')
+  expect(sends).toEqual([])
+})
+
+test('panel SDK preserves notes across tabs, retries creation and handles edit conflicts', async ({ page }) => {
+  const { note, fail, conflict, writes } = await installPanels(page)
+  await page.goto('/workspace')
+  const strip = page.getByRole('group', { name: 'Quick panels' })
+  await strip.getByRole('button', { name: 'Documents' }).click()
+  await page.getByRole('button', { name: 'New note' }).click()
+  const text = page.getByRole('textbox', { name: 'Note text' })
+  await text.fill('Calibration\nPrivate draft')
+  await strip.getByRole('button', { name: 'Records' }).click()
+  await expect(text).toBeHidden()
+  await strip.getByRole('button', { name: 'Documents' }).click()
+  await expect(text).toHaveValue('Calibration\nPrivate draft')
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain('Private draft')
+  const save = page.getByRole('button', { name: 'Save note' })
+  fail()
+  await save.click()
+  await expect(page.locator('[data-panel=documents] [role=alert]')).toBeVisible()
+  await save.click()
+  await expect(page.locator('[data-panel="documents:' + id(202) + '"] article')).toContainText('Private draft')
+  expect(writes).toHaveLength(2)
+  expect(writes[1]).toBe(writes[0])
+  await page.goto('/p/documents:' + note.id)
+  await page.getByRole('button', { name: 'Edit note' }).click()
+  await text.fill('Updated field notes')
+  await save.click()
+  await expect(page.getByRole('article')).toContainText('Updated field notes')
+  expect(note.body.tags).toEqual(['field'])
+  await page.getByRole('button', { name: 'Edit note' }).click()
+  await text.fill('Keep this locally')
+  conflict()
+  await save.click()
+  await expect(page.getByText(/newer version exists/)).toBeVisible()
+  await expect(text).toHaveValue('Keep this locally')
+  await expect(save).toBeDisabled()
+  await page.getByRole('button', { name: 'Load latest version' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Confirm', exact: true }).click()
+  await expect(page.getByRole('article')).toHaveText('Other revision')
+})
+
+test('panel SDK rejects mismatched links and validates scope and trust before following focus events', async ({ page }) => {
+  const { reads, scope, note, todo, sockets } = await installPanels(page)
+  for (const key of ['documents:' + todo.id, 'records:' + id(204), 'documents:' + id(205), 'records:' + id(206)]) {
+    await page.goto('/p/' + key)
+    await expect(page.getByText(/panel is unavailable/)).toBeVisible()
+    await expect(page.locator('[data-panel]')).toHaveCount(0)
+    await expect(page.getByText('Hidden record')).toHaveCount(0)
+  }
+  await page.goto('/workspace')
+  await expect(page.locator('[data-panel=overview]')).toBeVisible()
+  await expect.poll(() => sockets.at(-1)?.subscribed.some(({ name }) => name === 'user')).toBe(true)
+  const socket = sockets.at(-1)
+  if (!socket) throw new Error('Missing workbench socket')
+  reads.length = 0
+  const send = (seq: string, record: string, scope_id = scope, trust = 'internal') =>
+    socket.route.send(JSON.stringify({ seq, ch: 'user', type: 'ui.focus',
+      data: { owner_kind: 'user', owner_id: user, scope_id, trust, payload: { record_id: record } },
+    }))
+  send('f1', todo.id, labScope)
+  send('f2', todo.id, scope, 'untrusted')
+  send('f3', id(204))
+  send('f4', note.id)
+  await expect(page.locator('[data-panel="documents:' + note.id + '"] article')).toContainText('Field notes')
+  expect(reads).toContain('/v1/records/' + id(204))
+  expect(reads).not.toContain('/v1/records/' + todo.id)
+  await expect(page.getByText('Hidden record')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Save layout' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('Layout name').fill('Read notes')
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await page.evaluate(() => localStorage.clear())
+  await page.reload()
+  await expect(page.locator('[data-panel="documents:' + note.id + '"] article')).toContainText('Field notes')
+})
+
+test('panel SDK mobile file browser invokes only owned, online devices', async ({ page }, testInfo) => {
+  await installLayouts(page)
+  const owned = { id: id(301), name: 'Studio', status: 'online', revoked_at: null }
+  const devices = [owned, { ...owned, id: id(302), name: 'Offline device', status: 'offline' },
+    { id: id(303), name: 'Shared device', status: 'online' }, { ...owned, id: id(304), name: 'Revoked', revoked_at: now }]
+  const operations: string[] = []
+  await page.route('**/v1/devices**', (route) => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (path.endsWith('/invoke')) {
+      expect(path).toBe('/v1/devices/' + owned.id + '/invoke')
+      const { op, args } = request.postDataJSON() as { op: string; args: { path?: string } }
+      operations.push(op)
+      if (op === 'system.info') return route.fulfill({ json: { ok: true, data: { allowed: ['/work'] } } })
+      expect(args.path).toBe('/work')
+      return route.fulfill({ json: { ok: true, data: { path: '/work',
+        entries: [{ name: 'schedule.txt', kind: 'file', size: 1024, mtime: 1700000000 }] } } })
+    }
+    return route.fulfill({ json: devices.find((item) => path.endsWith(item.id)) ?? { items: devices, next_cursor: null } })
+  })
+  await page.setViewportSize({ width: 375, height: 812 })
+  for (const key of [id(303), id(304)]) {
+    await page.goto('/p/files:' + key)
+    await expect(page.getByText(/panel is unavailable/)).toBeVisible()
+  }
+  await page.goto('/p/files')
+  await expect(page.getByRole('button', { name: /Offline device/ })).toBeVisible()
+  await expect(page.getByText(/Shared device|Revoked/)).toHaveCount(0)
+  await page.getByRole('button', { name: /Offline device/ }).click()
+  await expect(page.locator('[data-panel="files:' + id(302) + '"]')).toContainText(/offline/i)
+  expect(operations).toEqual([])
+  await page.getByRole('button', { name: 'Files', exact: true }).click()
+  await page.getByRole('button', { name: /Studio/ }).click()
+  await expect(page.getByText('schedule.txt', { exact: false })).toBeVisible()
+  expect(operations).toEqual(['system.info', 'files.list'])
+  await page.screenshot({ path: testInfo.outputPath('panels-files.png') })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
+})
+
+test.describe('Chinese panel SDK', () => {
+  test.use({ locale: 'zh-CN' })
+  test('documents and record table resize and retain accessible actions', async ({ page }, testInfo) => {
+    const { note, todo } = await installPanels(page)
+    note.title = '田野调查笔记'
+    note.body.text = '田野调查笔记\n记录样本采集时间，核对测量数据。'
+    todo.title = '检查仪器校准记录'
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto('/workspace')
+    await page.getByRole('button', { name: '面板', exact: true }).click()
+    await page.getByRole('dialog').getByRole('button', { name: '记录表格' }).click()
+    await page.getByRole('button', { name: '加载更多' }).click()
+    await expect(page.getByRole('table')).toContainText(todo.title)
+    await page.screenshot({ path: testInfo.outputPath('panels-zh.png') })
+    await page.getByRole('button', { name: note.title, exact: true }).click()
+    await page.getByRole('button', { name: '打开文档' }).click()
+    await expect(page.locator('[data-panel="documents:' + note.id + '"] article')).toContainText('样本')
+    await page.setViewportSize({ width: 375, height: 812 })
+    await page.goto('/p/documents:' + note.id)
+    await expect(page.getByRole('article')).toContainText('样本')
+    await page.screenshot({ path: testInfo.outputPath('panels-doc-zh.png') })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
+    const scan = await new AxeBuilder({ page }).analyze()
+    expect(scan.violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([])
+  })
+})

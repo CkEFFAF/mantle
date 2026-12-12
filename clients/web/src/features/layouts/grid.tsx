@@ -61,6 +61,10 @@ function Pane({ node, ctx, store, mobile, locked = false }: Props & { node: Grou
   const [edge, hint] = useState<Edge | null>(null)
   const { open, drop, toggle, remove, maximized, tree } = useStore(store)
   const target = node.active
+  const activeTab = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    activeTab.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [target])
   const canDrag = !mobile && !maximized && !locked
   const siblings = groups(tree).filter((item) => !item.tabs.includes(target))
   const splittable = (containing(tree, target)?.tabs.length ?? 0) > 1 && groups(tree).length < 6
@@ -88,7 +92,7 @@ function Pane({ node, ctx, store, mobile, locked = false }: Props & { node: Grou
     onDrop={(event) => place(event, target, edgeAt(event))}>
     <div className={styles.tabs}>
       <div className={styles.tabList} role="group" aria-label={t('layouts.tabs')}>
-        {node.tabs.map((id) => <div key={id} className={styles.tab} data-active={target === id} data-tab={id}
+        {node.tabs.map((id) => <div key={id} ref={target === id ? activeTab : undefined} className={styles.tab} data-active={target === id} data-tab={id}
           draggable={canDrag} onDragStart={(event) => start(event, id)} onDragEnd={() => hint(null)}
           onDragOver={(event) => { if (accept(event)) { event.stopPropagation(); event.preventDefault(); hint('center') } }}
           onDrop={(event) => place(event, id, 'center')}>
