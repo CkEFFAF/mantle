@@ -14,29 +14,34 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from itertools import chain
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError
 
 from mantle.auth.memberships import MembershipResolver
 from mantle.core.errors import MantleError
 from mantle.core.grants import GrantOperation
-from mantle.core.principal import Principal
+from mantle.core.principal import Principal, PrincipalKind
 from mantle.core.protocol import Clock
 from mantle.core.settings import Settings
+from mantle.files.documents import Documents
+from mantle.files.service import Library
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.events import PostgresEventLog, PostgresOutbox
 from mantle.substrate.events_protocol import EventPosition, Outbox, StreamEvent
 from mantle.substrate.groups import PostgresGroupStore
+from mantle.substrate.library import PostgresLibraryStore
+from mantle.substrate.library_protocol import LibraryError, Missing, QuotaExceeded
 from mantle.substrate.notifications import Notice, listen
 from mantle.substrate.protocol import Owner
 from mantle.substrate.scopes import PostgresScopeStore
 
 from .authentication import socket_principal, token_service
+from .document_channel import MAX_WIRE, DocumentChannel, DocumentMessage
 from .readiness import DatabaseProvider
 
 _LOGGER = logging.getLogger(__name__)
@@ -194,6 +199,14 @@ class EventHub:
             if not visible:
                 del self._users[user]
 
+    def document(self, sender: Subscriber, channel: str, message: Frame) -> None:
+        for peer in self._users.get(sender.principal.user_id, ()):
+            if peer is not sender and channel in peer.channels:
+                if peer.queue.qsize() >= 8:
+                    peer.resync(channel)
+                else:
+                    peer.offer(message)
+
     def publish(self, stream: StreamEvent) -> None:
         if self._on_event is not None:
             self._on_event(stream)
@@ -320,8 +333,11 @@ class ChannelRequest(BaseModel):
 class ClientMessage(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    op: str = Field(pattern=r"^(subscribe|unsubscribe|ping)$")
+    op: Literal["subscribe", "unsubscribe", "ping"]
     channels: list[ChannelRequest] = Field(default_factory=list, max_length=MAX_CHANNELS)
+
+
+_INCOMING = TypeAdapter(Annotated[ClientMessage | DocumentMessage, Field(discriminator="op")])
 
 
 async def _backfill(
@@ -366,6 +382,7 @@ async def serve_socket(
     refresh: Callable[[Principal], Awaitable[Principal]],
     allowed: ChannelCheck,
     prepare: PrepareFrame | None = None,
+    documents: DocumentChannel | None = None,
 ) -> None:
     if hub.connections(principal.user_id) >= MAX_CONNECTIONS_PER_USER:
         await websocket.close(CLOSE_TOO_MANY)
@@ -378,9 +395,31 @@ async def serve_socket(
         hub.remove(subscriber)
         raise
 
+    dirty: set[str] = set()
+
+    async def close_document(channel: str) -> None:
+        if documents and channel in dirty:
+            try:
+                await documents.close(channel)
+                dirty.discard(channel)
+            except Missing:
+                # The item was trashed or purged before the last editor left.
+                dirty.discard(channel)
+
     async def send() -> None:
         while True:
             message = await subscriber.next_frame()
+            ch = message.get("ch")
+            if (
+                isinstance(ch, str)
+                and ch.startswith("document:")
+                and message.get("type") == "document.sync"
+            ):
+                if ch not in subscriber.channels:
+                    continue
+                if not await allowed(subscriber.principal, ch):
+                    subscriber.channels.discard(ch)
+                    message = {"op": "revoked", "ch": ch}
             if prepare is not None:
                 prepared = await prepare(subscriber.principal, message)
                 if prepared is None:
@@ -415,11 +454,44 @@ async def serve_socket(
         while True:
             raw = await websocket.receive_text()
             try:
-                if len(raw) > 64 * 1024:
+                if len(raw) > MAX_WIRE + 256:
                     raise ValueError
-                message = ClientMessage.model_validate_json(raw)
+                message = _INCOMING.validate_json(raw)
+                if not isinstance(message, DocumentMessage) and len(raw) > 64 * 1024:
+                    raise ValueError
             except (ValidationError, ValueError):
                 subscriber.offer({"op": "error", "code": "validation_failed"})
+                continue
+            if isinstance(message, DocumentMessage):
+                ch = message.ch
+                if documents is None or ch not in subscriber.channels:
+                    subscriber.offer({"op": "error", "ch": ch, "code": "not_found"})
+                    continue
+                if not await allowed(subscriber.principal, ch):
+                    subscriber.channels.discard(ch)
+                    subscriber.offer({"op": "revoked", "ch": ch})
+                    continue
+                if subscriber.queue.qsize() >= 8:
+                    subscriber.resync(ch)
+                    continue
+                try:
+                    result = await documents.receive(message)
+                except Missing:
+                    subscriber.channels.discard(ch)
+                    subscriber.offer({"op": "revoked", "ch": ch})
+                    continue
+                except LibraryError as exc:
+                    code = (
+                        "quota_exceeded" if isinstance(exc, QuotaExceeded) else "validation_failed"
+                    )
+                    subscriber.offer({"op": "error", "code": code, "ch": ch})
+                    continue
+                if result.dirty:
+                    dirty.add(ch)
+                if result.peers:
+                    hub.document(subscriber, ch, result.peers)
+                if result.reply:
+                    subscriber.offer(result.reply)
                 continue
             if message.op == "ping":
                 subscriber.offer({"op": "pong"})
@@ -427,6 +499,7 @@ async def serve_socket(
             for request in message.channels:
                 if message.op == "unsubscribe":
                     subscriber.channels.discard(request.name)
+                    await close_document(request.name)
                     continue
                 if request.name in subscriber._resync:
                     continue
@@ -444,6 +517,21 @@ async def serve_socket(
                     continue
                 if not await allowed(subscriber.principal, request.name):
                     subscriber.offer({"op": "error", "code": "not_found", "ch": request.name})
+                    continue
+                if request.name.startswith("document:"):
+                    if documents is None or subscriber.queue.qsize() >= 8:
+                        subscriber.offer(
+                            {"op": "error", "code": "rate_limited", "ch": request.name}
+                        )
+                        continue
+                    try:
+                        hello = await documents.hello(request.name)
+                    except LibraryError:
+                        subscriber.offer({"op": "error", "code": "not_found", "ch": request.name})
+                        continue
+                    subscriber.channels.add(request.name)
+                    subscriber.offer({"op": "subscribed", "ch": request.name})
+                    subscriber.offer(hello)
                     continue
                 until = hub.position
                 subscriber.channels.add(request.name)
@@ -470,6 +558,8 @@ async def serve_socket(
         for task in tasks:
             with contextlib.suppress(asyncio.CancelledError, WebSocketDisconnect, Exception):
                 await task
+        for dirty_channel in list(dirty):
+            await close_document(dirty_channel)
 
 
 def _origin(url: str | None) -> str | None:
@@ -486,9 +576,11 @@ def install(app: FastAPI, config: Settings) -> None:
     async def events_socket(websocket: WebSocket) -> None:
         hub: EventHub = app.state.event_hub
         provider: DatabaseProvider = app.state.databases
-        database = await provider.get()
         try:
             await asyncio.wait_for(hub.ready.wait(), 5)
+            # During a restart the dispatcher may still be opening the pool.
+            # Read it after readiness so the first reconnect sees the live pool.
+            database = await provider.get()
         except TimeoutError:
             database = None
         if database is None:
@@ -508,7 +600,19 @@ def install(app: FastAPI, config: Settings) -> None:
             groups = PostgresGroupStore(database, events)
             return await resolver.attach(principal, groups.memberships)
 
+        documents: DocumentChannel | None = None
+
         async def allowed(principal: Principal, channel: str) -> bool:
+            if channel.startswith("document:"):
+                if documents is None:
+                    return False
+                current = await authenticate()
+                return (
+                    current is not None
+                    and current.kind is PrincipalKind.SESSION
+                    and current.user_id == principal.user_id
+                    and await documents.allowed(channel)
+                )
             operation = GrantOperation.EVENTS_READ
             if channel == "user":
                 scope = f"user:{principal.user_id}"
@@ -575,6 +679,31 @@ def install(app: FastAPI, config: Settings) -> None:
         if principal is None:
             await websocket.close(CLOSE_UNAUTHENTICATED)
             return
+        if "m4" in config.features and principal.kind is PrincipalKind.SESSION:
+            state = app.state
+            documents = DocumentChannel(
+                Documents(
+                    Library(
+                        PostgresLibraryStore(database, clock),
+                        state.library_objects,
+                        state.library_staging,
+                        principal.tenant(),
+                        clock,
+                        state.library_ids,
+                        state.library_quota,
+                    )
+                ),
+                state.library_slots,
+            )
         await serve_socket(
-            websocket, hub, outbox, principal, subprotocol, authenticate, refresh, allowed, prepare
+            websocket,
+            hub,
+            outbox,
+            principal,
+            subprotocol,
+            authenticate,
+            refresh,
+            allowed,
+            prepare,
+            documents,
         )

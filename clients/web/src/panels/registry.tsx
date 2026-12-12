@@ -53,7 +53,7 @@ const definitions: PanelDefinition[] = [
   },
   {
     id: 'documents', title: 'panels.documents', icon: FileText, params: 'optional-uuid', sizes: standard,
-    capabilities: ['records.read', 'notes.write', 'events', 'session', 'pin', 'open'], quick: true,
+    capabilities: ['records.read', 'notes.write', 'library.read', 'library.write', 'events', 'session', 'pin', 'open'], quick: true,
     component: lazy(() => import('./documents')),
   },
   {

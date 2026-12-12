@@ -59,6 +59,7 @@ async def library_db(
                 "DELETE FROM public.library_items WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.blobs WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.idempotency_keys WHERE owner_id=ANY(%s::uuid[])",
+                "DELETE FROM admin.jobs WHERE owner_id=ANY(%s::uuid[]) AND kind IN ('document.compact', 'document.snapshot')",
                 "DELETE FROM admin.jobs WHERE owner_id=ANY(%s::uuid[]) AND kind LIKE 'library.%%'",
             ):
                 conn.execute(sql, ([OWNER, STRANGER],))

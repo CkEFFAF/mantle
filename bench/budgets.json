@@ -49,5 +49,9 @@
     "list_1000_ms": 300,
     "transfer_cpu_percent_at_100_MBps": 5
   },
+  "documents": {
+    "first_page_lan_ms": 1000,
+    "update_round_trip_same_region_ms": 100
+  },
   "max_regression_percent": 10
 }

@@ -18,6 +18,8 @@ from .jobs_protocol import JobDraft
 from .library_protocol import (
     Blob,
     Conflict,
+    Document,
+    DocumentFormat,
     Duplicate,
     FileVersion,
     Item,
@@ -146,6 +148,120 @@ class PostgresLibraryUnit:
         self.work = unit
         self.ctx = ctx
         self.user = ctx.user_id
+
+    @tenant_query
+    async def document(self, key: UUID, *, include_trashed: bool = False) -> Document:
+        row = await self.conn.fetchrow(
+            """
+            SELECT d.id,d.format,d.ydoc_state,d.state_vector,d.seq,d.compacted,d.snapshot_seq,
+              d.snapshot_version_id,d.updated_at,
+              ARRAY(SELECT u."update" FROM public.document_updates u
+                    WHERE u.owner_id=d.owner_id AND u.document_id=d.id
+                        AND u.seq>d.compacted ORDER BY u.seq) AS pending
+            FROM public.documents d JOIN public.library_items i
+              ON (i.owner_id,i.id)=(d.owner_id,d.library_item_id)
+            WHERE d.owner_id=$1 AND d.id=$2 AND ($3::boolean OR i.deleted_at IS NULL)
+        """,
+            self.user,
+            key,
+            include_trashed,
+        )
+        if row is None:
+            raise Missing
+        data = dict(row)
+        data["pending"] = tuple(data["pending"])
+        return Document(**data)
+
+    @tenant_query
+    async def documents(
+        self, scope: str, after: UUID | None, limit: int
+    ) -> list[tuple[Item, DocumentFormat]]:
+        rows = await self.conn.fetch(
+            """
+            SELECT i.*,d.format FROM public.library_items i JOIN public.documents d
+              ON (d.owner_id,d.library_item_id)=(i.owner_id,i.id)
+            WHERE i.owner_id=$1 AND i.scope_id=$2 AND i.deleted_at IS NULL
+              AND ($3::uuid IS NULL OR i.id>$3) ORDER BY i.id LIMIT $4
+        """,
+            self.user,
+            scope,
+            after,
+            limit,
+        )
+        result: list[tuple[Item, DocumentFormat]] = []
+        for row in rows:
+            values = dict(row)
+            kind = values.pop("format")
+            del values["owner_id"], values["owner_kind"]
+            values["tags"] = tuple(values["tags"])
+            result.append((Item(**values), kind))
+        return result
+
+    @tenant_query
+    async def save_document(
+        self, row: Document, delta: bytes | None, event: EventDraft | None
+    ) -> None:
+        # The same owner lock guards the journal, snapshots, and the library version.
+        if row.seq == 0:
+            await self.conn.execute(
+                """
+                INSERT INTO public.documents (owner_kind,owner_id,id,library_item_id,format,ydoc_state,
+                  state_vector,seq,compacted,snapshot_seq,snapshot_version_id,updated_at)
+                VALUES ('user',$1,$2,$2,$3,$4,$5,0,0,0,$6,$7)
+            """,
+                self.user,
+                row.id,
+                row.format,
+                row.ydoc_state,
+                row.state_vector,
+                row.snapshot_version_id,
+                row.updated_at,
+            )
+        else:
+            changed = await self.conn.fetchval(
+                """
+                UPDATE public.documents SET seq=$3,compacted=$4,snapshot_seq=$5,snapshot_version_id=$6,
+                    updated_at=$7,ydoc_state=$8,state_vector=$9
+                WHERE owner_id=$1 AND id=$2 AND seq=$10 AND compacted<=$4 AND snapshot_seq<=$5
+                RETURNING id
+            """,
+                self.user,
+                row.id,
+                row.seq,
+                row.compacted,
+                row.snapshot_seq,
+                row.snapshot_version_id,
+                row.updated_at,
+                row.ydoc_state,
+                row.state_vector,
+                row.seq - int(delta is not None),
+            )
+            if changed is None:
+                raise Conflict
+        if delta is not None:
+            await self.conn.execute(
+                """
+                INSERT INTO public.document_updates(owner_kind,owner_id,document_id,seq,"update",author,created_at)
+                VALUES ('user',$1,$2,$3,$4,$5,$6)
+            """,
+                self.user,
+                row.id,
+                row.seq,
+                delta,
+                {"kind": "user", "id": str(self.user)},
+                row.updated_at,
+            )
+        if row.seq and row.seq == row.compacted:
+            await self.conn.execute(
+                """
+                DELETE FROM public.document_updates WHERE owner_id=$1 AND document_id=$2 AND seq<=$3
+            """,
+                self.user,
+                row.id,
+                row.compacted,
+            )
+        if event:
+            await self.store.events.append(self.ctx, event, uow=self.work)
 
     @tenant_query
     async def scope(self, scope: str) -> None:

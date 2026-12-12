@@ -15,6 +15,8 @@ from .jobs_protocol import JobDraft
 from .library_protocol import (
     Blob,
     Conflict,
+    Document,
+    DocumentFormat,
     Duplicate,
     FileVersion,
     Item,
@@ -35,6 +37,45 @@ class FakeLibraryUnit:
     text: dict[str, str] = field(default_factory=dict)
     jobs: dict[str, JobDraft] = field(default_factory=dict)
     events: list[EventDraft] = field(default_factory=list)
+
+    docs: dict[UUID, Document] = field(default_factory=dict)
+
+    async def document(self, key: UUID, *, include_trashed: bool = False) -> Document:
+        if key not in self.docs or ((await self.item(key)).deleted_at and not include_trashed):
+            raise Missing
+        return self.docs[key]
+
+    async def documents(
+        self, scope: str, after: UUID | None, limit: int
+    ) -> list[tuple[Item, DocumentFormat]]:
+        return [
+            (row, self.docs[row.id].format)
+            for row in sorted(self.rows.values(), key=lambda row: row.id)
+            if row.id in self.docs
+            and not row.deleted_at
+            and row.scope_id == scope
+            and (after is None or row.id > after)
+        ][:limit]
+
+    async def save_document(
+        self, row: Document, delta: bytes | None, event: EventDraft | None
+    ) -> None:
+        old = self.docs.get(row.id)
+        if not row.seq and old:
+            raise Duplicate
+        if (row.id, row.snapshot_version_id) not in self.history or (
+            row.seq
+            and (
+                not old
+                or old.seq != row.seq - int(delta is not None)
+                or old.compacted > row.compacted
+                or old.snapshot_seq > row.snapshot_seq
+            )
+        ):
+            raise Conflict
+        self.docs[row.id] = row
+        if event:
+            self.events.append(event)
 
     async def scope(self, scope: str) -> None:
         if scope not in self.scopes:
@@ -176,6 +217,7 @@ class FakeLibraryUnit:
                     blob, refcount=blob.refcount - 1, zero_since=now if blob.refcount == 1 else None
                 )
         for item in doomed:
+            self.docs.pop(item, None)
             del self.rows[item]
         return len(doomed)
 

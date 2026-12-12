@@ -23,6 +23,7 @@ dependencies = [
     "pillow>=11,<14",
     "prometheus-client>=0.22,<1",
     "psycopg[binary]>=3.2,<4",
+    "pycrdt>=0.14.13,<0.15",
     "pydantic-settings>=2.7,<3",
     "python-multipart>=0.0.22,<1",
     "referencing>=0.35,<1",

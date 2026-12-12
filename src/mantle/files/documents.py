@@ -1,0 +1,369 @@
+"""Owner-scoped Yjs journal and immutable snapshots in the existing library."""
+
+import asyncio
+import hashlib
+import json
+import os
+from dataclasses import dataclass, replace
+from datetime import timedelta
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from uuid import UUID
+
+from pycrdt import Doc, Text, XmlElement, XmlFragment, XmlText, get_update, merge_updates
+
+from mantle.core.trust import origin
+from mantle.substrate.events_protocol import EventActor, EventDraft
+from mantle.substrate.jobs_protocol import JobDraft
+from mantle.substrate.library_protocol import (
+    COMPACT,
+    GC,
+    SNAPSHOT,
+    Blob,
+    Conflict,
+    Document,
+    DocumentFormat,
+    Invalid,
+    Item,
+    LibraryUnit,
+    QuotaExceeded,
+    StorageUnavailable,
+)
+from mantle.substrate.protocol import Owner, UnitOfWork
+
+from .objects import Prepared, object_key, sniff
+from .service import DAY, Library, _live, filename
+
+MAX_STATE = 384 * 1024
+MAX_JOURNAL = 2 * 1024 * 1024
+EMPTY = b"\x00\x00"
+
+
+@dataclass(frozen=True, slots=True)
+class Snapshot:
+    item: Item
+    document: Document | None
+    kind: DocumentFormat
+    digest: str | None
+
+
+def _load(state: bytes) -> Doc[Text | XmlFragment]:
+    doc: Doc[Text | XmlFragment] = Doc()
+    doc.apply_update(state)
+    if set(doc.keys()) - {"body"}:
+        raise Invalid
+    return doc
+
+
+def merged(row: Document) -> bytes:
+    # Serializing only what Doc can display loses causally pending inserts on restart.
+    return merge_updates(row.ydoc_state, *row.pending) if row.pending else row.ydoc_state
+
+
+def _merge(row: Document, delta: bytes) -> tuple[bytes, bytes] | None:
+    if not 2 <= len(delta) <= MAX_STATE:
+        raise Invalid
+    try:
+        before = merged(row)
+        after = merge_updates(before, delta)
+        if after == before:
+            return None
+        if len(after) > MAX_STATE:
+            raise QuotaExceeded
+        # A deletion can change the update even when the vector stays identical.
+        doc = _load(after)
+        if row.format == "richtext":
+            _visible_tree(doc.get("body", type=XmlFragment))
+        vector = doc.get_state()
+        if len(vector) > MAX_STATE:
+            raise QuotaExceeded
+        return after, vector
+    except QuotaExceeded:
+        raise
+    except Exception:
+        raise Invalid from None
+
+
+def difference(row: Document, state: bytes) -> bytes:
+    if not state or len(state) > MAX_STATE:
+        raise Invalid
+    try:
+        return get_update(merged(row), state)
+    except Exception:
+        raise Invalid from None
+
+
+def _visible_tree(node: Text | XmlFragment | XmlElement, depth: int = 0) -> dict[str, object]:
+    """Project the current Y.XmlFragment onto the editor's ProseMirror schema."""
+    if isinstance(node, Text) or depth > 64:
+        raise Invalid
+    content: list[dict[str, object]] = []
+    tag = node.tag if isinstance(node, XmlElement) else "doc"
+    result: dict[str, object] = {"type": tag, "content": content}
+    if isinstance(node, XmlElement) and tag == "heading":
+        level = node.attributes.get("level")
+        if level is None:
+            level = 1
+        if isinstance(level, bool) or level not in (1, 2, 3, 4, 5, 6):
+            raise Invalid
+        result["attrs"] = {"level": int(level)}
+    # y-prosemirror drops invalid children or a whole marked text run. Never
+    # expose those hidden bytes by flattening or sanitizing an invalid subtree.
+    blocks = {"paragraph", "heading", "blockquote", "code_block", "horizontal_rule"}
+    allowed = (
+        blocks
+        if tag in {"doc", "blockquote"}
+        else ({"hard_break"} if tag in {"heading", "paragraph"} else set())
+    )
+    for child in node.children:
+        if isinstance(child, XmlElement):
+            if child.tag not in allowed:
+                raise Invalid
+            content.append(_visible_tree(child, depth + 1))
+        elif isinstance(child, XmlText) and tag in {"heading", "paragraph", "code_block"}:
+            for text, attrs in child.diff():
+                if not isinstance(text, str) or not text or (attrs and tag == "code_block"):
+                    raise Invalid
+                if set(attrs or {}) - {"em", "strong", "code"}:
+                    raise Invalid
+                part: dict[str, object] = {"type": "text", "text": text}
+                marks = [
+                    {"type": mark} for mark in ("em", "strong", "code") if mark in (attrs or {})
+                ]
+                if marks:
+                    part["marks"] = marks
+                content.append(part)
+        else:
+            raise Invalid
+    if tag == "blockquote" and not content:
+        raise Invalid
+    return result
+
+
+def _export(state: bytes, kind: DocumentFormat) -> bytes:
+    doc = _load(state)
+    if kind == "markdown":
+        return str(doc.get("body", type=Text)).encode()
+    # Never publish CRDT structs. They can contain deleted text and unrendered edits.
+    body = _visible_tree(doc.get("body", type=XmlFragment))
+    return json.dumps(
+        {"format": "mantle.richtext.v1", "body": body},
+        ensure_ascii=False,
+    ).encode()
+
+
+def _write(root: Path, data: bytes) -> Path:
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=root, delete=False) as output:
+        path = Path(output.name)
+        try:
+            output.write(data)
+            output.flush()
+            os.fsync(output.fileno())
+            return path
+        except BaseException:
+            output.close()
+            path.unlink(missing_ok=True)
+            raise
+
+
+class Documents:
+    def __init__(self, lib: Library) -> None:
+        self.lib = lib
+
+    async def list(
+        self, scope: str, after: UUID | None, limit: int
+    ) -> list[tuple[Item, DocumentFormat]]:
+        if not 1 <= limit <= 1001:
+            raise Invalid
+        async with self.lib.store.transaction(self.lib.ctx) as tx:
+            await tx.scope(scope)
+            return await tx.documents(scope, after, limit)
+
+    async def get(self, key: UUID) -> tuple[Item, Document]:
+        async with self.lib.store.transaction(self.lib.ctx) as tx:
+            return await _live(tx, key), await tx.document(key)
+
+    async def update(self, key: UUID, delta: bytes) -> tuple[Document, bool]:
+        lib = self.lib
+        async with lib.store.transaction(lib.ctx, write=True) as tx:
+            await _live(tx, key)
+            old = await tx.document(key)
+            change = await asyncio.to_thread(_merge, old, delta)
+            if not change:
+                return old, False
+            data, vector = change
+            now = lib.clock.now()
+            seq = old.seq + 1
+            row = replace(
+                old, seq=seq, updated_at=now, pending=(*old.pending, delta), state_vector=vector
+            )
+            if not old.pending:
+                await tx.enqueue(
+                    JobDraft(
+                        "background",
+                        COMPACT,
+                        now + timedelta(minutes=5),
+                        f"{COMPACT}:{lib.user}:{key}:{seq}",
+                        lib.user,
+                        {"item": str(key), "start": str(seq)},
+                    ),
+                    now,
+                )
+            if len(row.pending) >= 200 or sum(map(len, row.pending)) >= MAX_JOURNAL:
+                row = replace(row, compacted=seq, ydoc_state=data, pending=())
+            await tx.save_document(row, delta, None)
+            return row, True
+
+    async def compact(self, key: UUID, start: int) -> None:
+        lib = self.lib
+        async with lib.store.transaction(lib.ctx, write=True) as tx:
+            # Only the internal compactor can operate on a soft-deleted journal.
+            row = await tx.document(key, include_trashed=True)
+            if not row.pending or row.compacted >= start:
+                return
+            data = await asyncio.to_thread(merged, row)
+            await tx.save_document(
+                replace(row, compacted=row.seq, ydoc_state=data, pending=()), None, None
+            )
+
+    async def close(self, key: UUID) -> None:
+        try:
+            await self.publish(await self.prepare(key))
+        except (StorageUnavailable, QuotaExceeded, Conflict):
+            # No socket remains to retry. Keep one durable job per unsaved revision.
+            lib = self.lib
+            async with lib.store.transaction(lib.ctx, write=True) as tx:
+                await _live(tx, key)
+                row = await tx.document(key)
+                if row.seq <= row.snapshot_seq:
+                    return
+                now = lib.clock.now()
+                await tx.enqueue(
+                    JobDraft(
+                        "background",
+                        SNAPSHOT,
+                        now + timedelta(seconds=30),
+                        f"{SNAPSHOT}:{lib.user}:{key}:{row.seq}",
+                        lib.user,
+                        {"item": str(key), "seq": str(row.seq)},
+                    ),
+                    now,
+                )
+
+    async def retry_snapshot(self, key: UUID, seq: int) -> None:
+        _, row = await self.get(key)
+        if row.snapshot_seq < seq:
+            await self.publish(await self.prepare(key))
+
+    async def _stage(self, data: bytes) -> str:
+        lib = self.lib
+        digest = hashlib.sha256(data).hexdigest()
+        media = sniff(data[:8192])
+        # Reserve with zero references before external I/O, just like library uploads.
+        async with lib.store.transaction(lib.ctx, write=True) as tx:
+            blob = await tx.blob(digest)
+            if blob and blob.refcount:
+                return digest
+            now = lib.clock.now()
+            if (await tx.usage(now))[0] + len(data) > lib.quota:
+                raise QuotaExceeded
+            await tx.reserve(
+                Blob(digest, len(data), media, object_key(lib.user, digest), 0, now), now
+            )
+            await lib._schedule(tx, GC, now + DAY)
+        try:
+            path = await asyncio.to_thread(_write, lib.staging.root, data)
+            try:
+                await lib.objects.put(lib.user, Prepared(path, digest, media, len(data)))
+            finally:
+                path.unlink(missing_ok=True)
+        except OSError:
+            raise StorageUnavailable from None
+        return digest
+
+    async def create(self, scope: str, name: str, kind: DocumentFormat) -> Snapshot:
+        lib = self.lib
+        if kind not in ("markdown", "richtext"):
+            raise Invalid
+        async with lib.store.transaction(lib.ctx) as tx:
+            await tx.scope(scope)
+        now = lib.clock.now()
+        key = lib.ids()
+        suffix = ".md" if kind == "markdown" else ".json"
+        title = filename(name)
+        row = Item(
+            id=key,
+            scope_id=scope,
+            parent_id=None,
+            name=filename(title if title.lower().endswith(suffix) else title + suffix),
+            kind="file",
+            created_at=now,
+            updated_at=now,
+            provenance=origin("file", f"document:{key}"),
+        )
+        return Snapshot(row, None, kind, await self._stage(_export(EMPTY, kind)))
+
+    async def prepare(self, key: UUID) -> Snapshot:
+        item, doc = await self.get(key)
+        digest = None
+        if doc.snapshot_seq < doc.seq:
+            state = await asyncio.to_thread(merged, doc)
+            digest = await self._stage(await asyncio.to_thread(_export, state, doc.format))
+        return Snapshot(item, doc, doc.format, digest)
+
+    async def publish(
+        self, plan: Snapshot, work: UnitOfWork | None = None
+    ) -> tuple[Item, Document]:
+        lib = self.lib
+        async with lib.store.transaction(lib.ctx, write=True, work=work) as tx:
+            item = plan.item
+            await tx.scope(item.scope_id)
+            doc = plan.document
+            seq = 0
+            now = lib.clock.now()
+            if doc:
+                item = await _live(tx, item.id)
+                seq = doc.seq
+                doc = await tx.document(item.id)
+                if doc.snapshot_seq >= seq:
+                    return item, doc
+                if item.current_version_id != doc.snapshot_version_id:
+                    raise Conflict
+                item = replace(item, version=item.version + 1, updated_at=now)
+            if not plan.digest:
+                raise Conflict
+            blob = await tx.blob(plan.digest)
+            if not blob:
+                raise Conflict
+            if not blob.refcount and (await tx.usage(now))[0] + blob.size > lib.quota:
+                raise QuotaExceeded
+            item = await lib._revision(tx, item, blob, "document.snapshot")
+            revision = item.current_version_id
+            assert revision is not None
+            row = (
+                replace(doc, snapshot_version_id=revision, snapshot_seq=seq)
+                if doc
+                else Document(
+                    id=item.id, format=plan.kind, snapshot_version_id=revision, updated_at=now
+                )
+            )
+            await self._commit(tx, item, row)
+            return item, row
+
+    async def _commit(self, tx: LibraryUnit, item: Item, row: Document) -> None:
+        user = self.lib.user
+        event = EventDraft(
+            Owner.user(user),
+            EventActor("user", user, self.lib.via),
+            "document.snapshot",
+            {
+                "document_id": str(row.id),
+                "version_id": str(row.snapshot_version_id),
+                "seq": row.snapshot_seq,
+            },
+            scope_id=item.scope_id,
+            trust="untrusted",
+            provenance=item.provenance,
+        )
+        await tx.save_document(row, None, event)

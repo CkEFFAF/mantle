@@ -174,7 +174,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0041b | `eval_runs` 全局每周汇总，`admin.record_longmemeval` 只在当前公共作业租约内追加结果 | M3-10 |
 | 0041c | `layouts` 个人工作区、项目和机器人布局 | M4-01 |
 | 0041d | `blobs`、`library_items`、`file_versions`、`upload_sessions` | M4-03 |
-| 待分配 | `documents`、`document_updates` | M4-06 |
+| 0041e | `documents`、`document_updates` | M4-06 |
 | 待分配 | `comments` | M4-07 |
 | 待分配 | `action_log` | M4-11 |
 | 0042 | `templates` | M4-12 |
@@ -268,7 +268,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `upload_sessions` | `id`、`size`、`part_size`、`received jsonb`（已收块与哈希）、`expected_sha256`、`expires_at` |
 | `library_items` | `id`、`scope_id`、`parent_id`、`name`、`kind` ∈ `folder|file|link`、`current_version_id`、`tags text[]`、`trust`、`provenance`、`deleted_at`、`version`；唯一 `(owner_id, scope_id, parent_id, name)` 在未删除时 |
 | `file_versions` | `id`、`item_id`、`blob_sha256`（复合外键）、`author jsonb`、`message`、`created_at` |
-| `documents` | `id`、`library_item_id`、`format` ∈ `markdown|richtext`、`ydoc_state bytea`、`state_vector bytea`、`snapshot_version_id`、`updated_at` |
+| `documents` | `id`、`library_item_id`、`format` ∈ `markdown|richtext`、`ydoc_state bytea`、`state_vector bytea`、`seq`、`compacted`、`snapshot_seq`、`snapshot_version_id`、`updated_at` |
 | `document_updates` | `document_id`、`seq bigint`、`update bytea`、`author jsonb`、`created_at`；主键 `(owner_id, document_id, seq)` |
 | `comments` | `id`、`target jsonb`、`anchor jsonb`、`thread_root`、`author_kind`、`author_id`、`body`、`kind` ∈ `comment|suggestion`、`suggestion jsonb`、`status` ∈ `open|resolved|accepted|rejected|orphaned`、`trust`、`version`、时间戳 |
 | `layouts` | `owner_kind=user`、`owner_id`、`id`、`scope_id`（空值代表个人工作区）、`name`、`name_key`、`tree jsonb`、`is_default`、`version`、`updated_at`。同一用户和范围内名称唯一且最多一个默认布局 |
@@ -748,7 +748,7 @@ M3-11 的[旧库记忆核对](development/m3-octopus-migration.md)沿用 0041 �
 - `src/features/layouts/` 管理 M4 布局树，`src/panels/` 实现 `PanelDefinition`、首方注册表和宿主。M2 保留原页面。M4-02 的文档面板先编辑已有 `note` 记录。M4-06 引入协同文档。见[面板 SDK](development/m4-panel-sdk.md)。
 - 聊天：虚拟列表（`@tanstack/react-virtual`）；流式增量按 `(message_id, seq)` 重组；Markdown 渲染（`react-markdown` + `rehype-sanitize`，禁原始 HTML）与代码高亮（`shiki`，按需加载语言）；输入框 `@`/`#`/`/` 补全。
 - `src/features/viewers/` 是资料库和设备文件共用的[只读查看器](development/m4-file-viewers.md)。宿主限定文件版本和读取范围，PDF 由独立沙箱中的 `pdfjs-dist` Worker 解析，沙箱绘制后只返回位图和页码信息。笔记本 HTML 在另一空权限沙箱中显示。
-- 文档（M4-06）使用 `yjs`，分别与 CodeMirror 6（Markdown）和 ProseMirror（富文本）绑定。
+- [协同文档](development/m4-collaborative-documents.md)（M4-06）使用 `yjs`，分别与 CodeMirror 6（Markdown）和 ProseMirror（富文本）绑定。浏览器在 IndexedDB 保留本地更新，网关在 `document:<id>` 频道交换差量。`mantle.files.documents` 以 `pycrdt` 合并日志。只有展示所需的正文会写入资料库版本。
 - 插件面板（M7）：跨源 iframe（`sandbox="allow-scripts"`），`postMessage` 桥只暴露面板 SDK。
 - 体积预算：初始壳 < 300 KB gzip（CI 检查）；聊天、文档、PDF、管理员各为独立分块。
 
