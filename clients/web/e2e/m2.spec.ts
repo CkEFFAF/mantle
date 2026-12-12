@@ -1170,3 +1170,101 @@ test.describe('Chinese panel SDK', () => {
     expect(scan.violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([])
   })
 })
+
+test('library resumes lost part and completion replies, then confirms trash and restores on mobile', async ({ page }) => {
+  await installLayouts(page)
+  const buffer = Buffer.from('sample')
+  const row: Schemas['LibraryReply'] = {
+    ...base, id: id(401), scope_id: 'user:' + user, kind: 'file', name: 'resume.txt', parent_id: null,
+    tags: [], current_version_id: id(402), deleted_at: null, url: null, provenance: {}, trust: 'untrusted',
+  }
+  const session: Schemas['LibraryUploadReply'] = {
+    id: id(400), scope_id: row.scope_id, name: row.name, size: buffer.length, part_size: 8 * 1024 * 1024,
+    item_id: null, parent_id: null, completed_id: null, received: {}, expected_sha256: null, expires_at: resetAt,
+  }
+  const calls = { start: 0, put: 0, status: 0, complete: 0, remove: 0, restore: 0 }
+  await page.route('**/v1/uploads**', (route) => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (request.method() === 'GET') {
+      expect(path).toBe('/v1/uploads/' + session.id)
+      calls.status++
+      return route.fulfill({ json: session })
+    }
+    expect(request.headers()['x-csrf-token']).toBe('fixture-csrf')
+    if (path === '/v1/uploads') {
+      expect(request.postDataJSON()).toMatchObject({ scope_id: row.scope_id, name: row.name, size: buffer.length })
+      calls.start++
+      return route.fulfill({ json: session })
+    }
+    if (request.method() === 'PUT') {
+      expect(path).toBe('/v1/uploads/' + session.id + '/parts/1')
+      expect(request.postDataBuffer()).toEqual(buffer)
+      const digest = request.headers()['x-part-sha256'] ?? ''
+      expect(digest).toBe('af2bdbe1aa9b6ec1e2ade1d694f41fc71a831d0268e9891562113d8a62add1bf')
+      session.received['1'] = digest
+      calls.put++
+      return route.abort('connectionreset')
+    }
+    expect(path).toBe('/v1/uploads/' + session.id + '/complete')
+    expect(request.headers()['idempotency-key']).toBeTruthy()
+    session.completed_id = row.id
+    calls.complete++
+    if (calls.complete === 1) return route.abort('connectionreset')
+    return route.fulfill({ json: row })
+  })
+  await page.route('**/v1/library**', (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (request.method() === 'GET') {
+      if (url.pathname.endsWith('/versions')) return route.fulfill({ json: { items: [], next_cursor: null } })
+      const visible = session.completed_id && (url.searchParams.get('trash') === 'true') === !!row.deleted_at
+      return route.fulfill({ json: { items: visible ? [row] : [], next_cursor: null } })
+    }
+    expect(request.headers()['x-csrf-token']).toBe('fixture-csrf')
+    if (request.method() === 'DELETE') {
+      expect(url.searchParams.get('version')).toBe('1')
+      calls.remove++
+      row.deleted_at = now
+      row.version++
+      return route.fulfill({ status: 204 })
+    }
+    expect(url.pathname).toBe('/v1/library/' + row.id + '/restore')
+    expect(request.postDataJSON()).toEqual({ version: 2 })
+    calls.restore++
+    row.deleted_at = null
+    row.version++
+    return route.fulfill({ json: row })
+  })
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.goto('/library')
+  const library = page.locator('[data-panel="library"]')
+  await expect(library).toContainText('This folder is empty')
+  await library.locator('input[type=file]').setInputFiles({ name: row.name, mimeType: 'text/plain', buffer })
+  const resume = library.getByRole('button', { name: 'Resume upload' })
+  await resume.click()
+  await expect.poll(() => calls.complete).toBe(1)
+  await resume.click()
+  const manage = library.getByRole('button', { name: /Manage.*resume/ })
+  await expect(manage).toBeVisible()
+  expect(calls).toEqual({ start: 1, put: 1, status: 2, complete: 2, remove: 0, restore: 0 })
+  await manage.click()
+  const remove = library.getByRole('button', { name: 'Move to trash' })
+  const dialog = page.getByRole('dialog')
+  await remove.click()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  expect(calls.remove).toBe(0)
+  await remove.click()
+  await dialog.getByRole('button', { name: 'Confirm', exact: true }).click()
+  await expect(manage).toHaveCount(0)
+  await library.getByRole('button', { name: 'Trash', exact: true }).click()
+  await library.getByRole('button', { name: 'Restore', exact: true }).click()
+  await expect(library).toContainText('Trash is empty')
+  await library.getByRole('button', { name: 'Back to library' }).click()
+  await expect(manage).toBeVisible()
+  expect(calls.remove).toBe(1)
+  expect(calls.restore).toBe(1)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
+  const scan = await new AxeBuilder({ page }).analyze()
+  expect(scan.violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([])
+})

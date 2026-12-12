@@ -46,6 +46,7 @@ from .routes import (
     groups,
     imports,
     layouts,
+    library,
     login,
     memory,
     mfa,
@@ -303,6 +304,7 @@ def create_app(
                 context.install(app)
             if "m4" in config.features:
                 layouts.install(app, clock=clock, ids=next_id)
+                library.install(app, config, clock, next_id)
             install_supervision(app, clock=clock, ids=next_id)
             install_realtime(app, config)
         install_web(

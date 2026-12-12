@@ -206,7 +206,7 @@ function Workbench({ children }: { children: ReactNode }) {
   const [noteDrafts] = useState(createNoteDrafts)
   const [panelEvents] = useState(() => createPanelEvents(profile.user_id))
   const connection = useWorkbenchEvents(profile.user_id, watched, discardDraft, panelEvents.publish)
-  const panels = /^\/(?:workspace\/?$|p\/)/.test(path)
+  const panels = /^\/(?:(?:workspace|library)\/?$|p\/)/.test(path)
   const [newChat, setNewChat] = useState<NewChat | null>(null)
   const signOut = useSignOut()
   const logout = useAction()

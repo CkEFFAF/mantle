@@ -39,6 +39,14 @@ class Settings(BaseSettings):
 
     database_url: SecretStr | None = None
     storage_path: Path = Path("data/storage")
+    library_quota_bytes: int = Field(default=50_000_000_000, ge=1, le=5_000_000_000_000)
+    s3_endpoint: str | None = None
+    s3_bucket: str | None = Field(
+        default=None, min_length=3, max_length=63, pattern=r"^[a-z0-9][a-z0-9.-]+[a-z0-9]$"
+    )
+    s3_region: str = Field(default="us-east-1", pattern=r"^[A-Za-z0-9-]{1,63}$")
+    s3_access_key: SecretStr | None = Field(default=None, repr=False)
+    s3_secret_key: SecretStr | None = Field(default=None, repr=False)
     secrets_dir: Path = Path("data/secrets")
     password_kdf: PasswordKdfSettings = Field(default_factory=PasswordKdfSettings)
     log_format: Literal["json", "text"] = "json"
@@ -73,6 +81,39 @@ class Settings(BaseSettings):
     smtp_username: SecretStr | None = None
     smtp_password: SecretStr | None = None
     smtp_timeout: float = Field(default=10, gt=0, le=60)
+
+    @model_validator(mode="after")
+    def check_s3(self) -> "Settings":
+        if all(
+            value is None
+            for value in (self.s3_endpoint, self.s3_bucket, self.s3_access_key, self.s3_secret_key)
+        ):
+            return self
+        if (
+            not self.s3_endpoint
+            or not self.s3_bucket
+            or not self.s3_access_key
+            or not self.s3_secret_key
+        ):
+            raise ValueError("Incomplete S3 configuration")
+        endpoint = urlsplit(self.s3_endpoint)
+        if (
+            not endpoint.hostname
+            or endpoint.username is not None
+            or endpoint.password is not None
+            or endpoint.path not in ("", "/")
+            or endpoint.query
+            or endpoint.fragment
+            or (
+                endpoint.scheme != "https"
+                and not (
+                    endpoint.scheme == "http"
+                    and endpoint.hostname in ("127.0.0.1", "localhost", "::1")
+                )
+            )
+        ):
+            raise ValueError("S3 requires an HTTPS origin or loopback HTTP")
+        return self
 
     @field_validator("features", mode="before")
     @classmethod

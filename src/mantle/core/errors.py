@@ -19,6 +19,8 @@ class ErrorCode(StrEnum):
     VALIDATION_FAILED = "validation_failed"
     IDEMPOTENCY_MISMATCH = "idempotency_mismatch"
     IDEMPOTENCY_IN_PROGRESS = "idempotency_in_progress"
+    QUOTA_EXCEEDED = "quota_exceeded"
+    RANGE_NOT_SATISFIABLE = "range_not_satisfiable"
     RATE_LIMITED = "rate_limited"
     USAGE_LIMIT_REACHED = "usage_limit_reached"
     PROVIDER_UNAVAILABLE = "provider_unavailable"

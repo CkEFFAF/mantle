@@ -19,6 +19,8 @@ from mantle.core.tenancy import TenantContext
 from mantle.evals.longmem import run_weekly
 from mantle.evals.personal import run_personal
 from mantle.evaluate import rank_sessions
+from mantle.files.objects import Staging, backend
+from mantle.files.service import Library
 from mantle.importer.service import ImportService
 from mantle.memory.nightly import maintain, schedule_nights
 from mantle.models.embedding import EmbeddingGateway, EmbeddingUnavailable, LocalEmbedder
@@ -39,6 +41,8 @@ from mantle.substrate.imports import PostgresImportStore
 from mantle.substrate.imports_protocol import PARSE, UNDO, WRITE
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job
+from mantle.substrate.library import PostgresLibraryStore
+from mantle.substrate.library_protocol import EXTRACT, GC, LIBRARY_JOBS, PREVIEW, PURGE
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_protocol import EMBED_MEMORY, MemoryForbidden, MemoryNotFound
 from mantle.substrate.nightly import PostgresNightStore
@@ -95,6 +99,40 @@ def register_memory_embeddings(
             await memory.store_embedding(
                 ctx, memory_id, vector, clock.now(), expected_content=item.content
             )
+
+
+def library_worker(database: Database, config: Settings, clock: Clock) -> Worker:
+    queue = PostgresJobQueue(database, kinds=LIBRARY_JOBS)
+    worker = Worker(queue, clock, execution_seconds=900)
+    objects = backend(config)
+    staging = Staging(config.storage_path)
+    store = PostgresLibraryStore(database, clock)
+    ids = UUID7Source(clock)
+
+    @worker.job_handler(EXTRACT)
+    @worker.job_handler(PREVIEW)
+    @worker.job_handler(PURGE)
+    @worker.job_handler(GC)
+    async def handle(job: Job) -> None:
+        if job.owner_id is None:
+            raise ValueError("Library jobs need a tenant")
+        library = Library(
+            store,
+            objects,
+            staging,
+            background_principal(job.owner_id).tenant(),
+            clock,
+            ids,
+            config.library_quota_bytes,
+        )
+        if job.kind in (EXTRACT, PREVIEW):
+            await library.derive(
+                UUID(job.payload["item"]), UUID(job.payload["version"]), preview=job.kind == PREVIEW
+            )
+        else:
+            await library.maintain(purge=job.kind == PURGE)
+
+    return worker
 
 
 def import_worker(database: Database, config: Settings, clock: Clock) -> Worker:
@@ -253,6 +291,10 @@ async def _run(config: Settings) -> None:
 
             try:
                 async with asyncio.TaskGroup() as group:
+                    if {"m2", "m4"} <= config.features:
+                        group.create_task(
+                            _background(library_worker(database, config, clock), stop)
+                        )
                     if context_enabled:
                         group.create_task(_background(import_worker(database, config, clock), stop))
                         group.create_task(_background(night_worker(database, config, clock), stop))

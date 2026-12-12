@@ -173,6 +173,11 @@ export function WorkspacePage() {
   return <DirectoryPage scope={search.scope} open={search.open} />
 }
 
+export function LibraryPage() {
+  const { scope } = useSearch({ from: '/workspace/m2/library' })
+  return <DirectoryPage panel="library" scope={scope} />
+}
+
 export function StandalonePage() {
   const { panel } = useParams({ from: '/workspace/m2/p/$panel' })
   const { scope } = useSearch({ from: '/workspace/m2/p/$panel' })

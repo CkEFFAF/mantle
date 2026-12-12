@@ -1,18 +1,23 @@
 # m24 资料库与对象存储
 
-里程碑：M4 · 包：`mantle.library`、`mantle.substrate.blobs` · 依赖：m01、m19、m29 · 技术设计：[模块 24](../../mantle/design/technical-design.md#module-24-library)
+里程碑：M4 · 包：`mantle.files`、`mantle.substrate.library` · 依赖：m01、m19、m29 · 技术设计：[模块 24](../../mantle/design/technical-design.md#module-24-library)
 
 ## 1. 范围
 
 服务器端存放的文件：上传、附件、导入源文件、生成的产物、文档快照。设备上的文件留在设备上（m19 经设备文件服务访问），只有用户明确“加入资料库”才复制。
 
-## 2. 数据模型（迁移 0024）
+M4-03 覆盖用户显式上传、文件夹和链接。聊天附件、导入、产物和协同文档在各自接入时复用此服务，不自动复制已有内容。[配置和验证](../../development/m4-library.md)列明当前支持的范围。
+
+## 2. 数据模型（迁移 0041d）
+
+原稿的 0024 已用于供应商账户。按[详细设计](../../detailed-design.md)将四张表追加在 0041c 之后，保留模板的 0042。
 
 | 表 | 关键列 |
 | --- | --- |
-| `blobs` | `sha256`（主键之一）、`owner_id`、`size`、`media_type`、`storage_key`、`encrypted bool`、`kid`、`refcount`、`created_at`；主键 `(owner_id, sha256)`（按属主去重，不跨用户去重以避免存在性泄露） |
-| `library_items` | `id`、`owner_*`、`scope_id`、`parent_id`（文件夹）、`name`、`kind`（`folder|file|link`）、`current_version_id`、`tags text[]`、`trust`、`source jsonb`、`version`、`deleted_at` |
+| `blobs` | `sha256`（主键之一）、`owner_id`、`size`、`media_type`、`storage_key`、`encrypted bool`、`kid`、`refcount`、`zero_since`、`extracted_text`、`preview`、`created_at`；主键 `(owner_id, sha256)`（按属主去重，不跨用户去重以避免存在性泄露） |
+| `library_items` | `id`、`owner_*`、`scope_id`、`parent_id`（文件夹）、`name`、`kind`（`folder`、`file` 或 `link`）、`current_version_id`、`tags text[]`、`trust`、`provenance jsonb`、`version`、`deleted_at`、`trash_root` |
 | `file_versions` | `id`、`owner_*`、`item_id`（复合外键）、`blob_sha256`、`author`、`message`、`created_at` |
+| `upload_sessions` | `owner_*`、`id`、`scope_id`、`parent_id`、`name`、`size`、`part_size`、`received`、`expected_sha256`、`item_id`、`expected_version`、`expires_at`、`prepared_sha256`、`completed_id` |
 
 索引：`library_items (owner_id, scope_id, parent_id, name)` 唯一（未删除时）。
 
@@ -20,23 +25,24 @@
 
 ```python
 class BlobStore(Protocol):
-    async def put(self, owner_id, stream, *, media_type, expected_sha256=None) -> BlobRef
-    async def open(self, owner_id, sha256, *, range=None) -> AsyncIterator[bytes]
-    async def delete_unreferenced(self, older_than) -> int
+    async def put(self, user: UUID, file: Prepared) -> None: ...
+    async def open(self, user: UUID, sha: str, start: int, size: int) -> AsyncIterator[bytes]: ...
+    async def delete(self, user: UUID, sha: str) -> None: ...
 ```
 
-后端：本地文件系统（默认，`MANTLE_DATA_DIR/blobs/<前两位>/<sha256>`）与 S3 兼容存储（`MANTLE_S3_*`）。
+默认存放在 `MANTLE_STORAGE_PATH/blobs/<owner_id>/<前两位>/<sha256>`，也可配置 S3 兼容私有桶（`MANTLE_S3_*`）。服务层统一做分块组装和哈希校验，只把核验后的临时文件交给存储后端。引用计数和过期判定依赖数据库，由服务在属主事务内检查，后端仅删除指定对象。
 
-HTTP：`/v1/library`（列表、创建文件夹、移动、重命名、删除到回收站、恢复）、`POST /v1/library/upload`（分块上传：`init` → `PUT part` → `complete`，单块 8 MB，支持续传）、`GET /v1/library/{id}/content`（支持 `Range`）、`GET /v1/library/{id}/versions`、`POST /v1/library/{id}/versions/{v}/restore`。
+HTTP：`/v1/library`（列表、创建文件夹、移动、重命名、删除到回收站、恢复）、`POST /v1/uploads`、`GET/DELETE /v1/uploads/{id}`、`PUT /v1/uploads/{id}/parts/{n}`（单块 8 MiB，末块可更小）、`POST /v1/uploads/{id}/complete`（采用详细设计的独立上传资源，补充查询和取消以支持续传）、`GET /v1/library/{id}/content`（支持 `Range`）、`GET /v1/library/{id}/versions`、`POST /v1/library/{id}/versions/{v}/restore`。
 
 ## 4. 行为
 
-- 上传先写临时区并流式计算哈希；完成时校验大小与哈希，原子移动；同属主同哈希复用 blob（`refcount++`）。
+- 上传会话有效 24 小时。写入临时区时记录每块 SHA-256，组装时校验各块、总长度和可选整文件摘要。本地原子移动，S3 在完整上传成功后发布版本。相同属主下同哈希复用对象，按版本计引用。
+- 恢复历史内容会创建新版本，`author.restored_from` 保存来源版本。移动、删除、恢复和上传新版本都校验条目版本。删除目录后按 `trash_root` 整组恢复，保留先前独立删除的子项。
 - 媒体类型由内容嗅探（不信任客户端声明），危险类型（HTML、SVG）下载时 `Content-Disposition: attachment` 与 `X-Content-Type-Options: nosniff`。
 - 可选加密（M7 每用户密钥启用后）：AES-256-GCM 分块加密，`kid` 记录密钥版本。
 - 回收站保留 30 天；引用计数为零的 blob 由每日作业清理（宽限 24 小时）。
-- 配额：每用户存储上限（实例设置，默认 50 GB）；超出拒绝上传 `quota_exceeded`。
-- 文本类文件在写入后入队抽取文本与生成预览（内容哈希缓存，m29 §5），供搜索与编译器使用。
+- 配额：每用户存储上限（实例设置 `MANTLE_LIBRARY_QUOTA_BYTES`，默认 50 GB）；超出拒绝上传 `quota_exceeded`。
+- `text/plain` 在发布后由 worker 抽取前 1 MiB 并缓存前 4 KiB 预览，按属主与哈希复用。目录搜索可匹配名称和当前版本的已抽取文本。文本始终视为 `untrusted`，编译器接入时沿用来源与信任标记。
 
 ## 5. 权限与安全
 

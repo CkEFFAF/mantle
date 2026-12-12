@@ -44,7 +44,14 @@ async def test_workspace_deep_links_are_served_only_with_m2_enabled(tmp_path: Pa
     async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
         assert (await client.get("/v1/features")).json() == {"workspace": True}
         assert (await client.get("/memory")).status_code == 404
-        for path in ("/workspace", "/p/tasks", "/v1/layouts"):
+        for path in (
+            "/workspace",
+            "/p/tasks",
+            "/v1/layouts",
+            "/library",
+            "/v1/library",
+            "/v1/uploads",
+        ):
             assert (await client.get(path)).status_code == 404
         assert (await client.get("/imports")).status_code == 404
         entity = "01937fc9-2900-7000-8000-000000000001"
@@ -95,7 +102,7 @@ async def test_layout_deep_links_without_memory(tmp_path: Path) -> None:
     app = create_app(Settings(features=frozenset({"m1", "m2", "m4"}), web_dir=tmp_path))
     async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
         assert (await client.get("/v1/features")).json() == {"workspace": True, "layouts": True}
-        for path in ("/workspace", "/p/tasks", "/p/chat%3A123"):
+        for path in ("/workspace", "/p/tasks", "/p/chat%3A123", "/library"):
             assert (await client.get(path)).status_code == 200
         assert (await client.get("/p/tasks/extra")).status_code == 404
         assert (await client.get("/memory")).status_code == 404
