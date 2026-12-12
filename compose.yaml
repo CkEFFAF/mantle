@@ -81,7 +81,11 @@ services:
       migrate:
         condition: service_completed_successfully
     command: [mantle-worker]
+    volumes:
+      - storage:/var/lib/mantle/storage
     environment:
+      MANTLE_STORAGE_PATH: /var/lib/mantle/storage
+      MANTLE_FEATURES: ${MANTLE_FEATURES:-}
       MANTLE_DATABASE_URL: postgresql://mantle_app:${MANTLE_APP_PASSWORD}@postgres:5432/mantle
 
   mailpit:

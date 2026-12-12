@@ -169,7 +169,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0038 | `context_traces`、`memory_search_terms`、记忆 HNSW 索引、`usage_records` 提示采样列 | M3-04 |
 | 0039 | `memory_items.tier`、`expired` 状态、`episode_id`；`memory_lineage`、`memory_questions` | M3-05 |
 | 0040 | `eval_cases`、`eval_runs` | M3-10 |
-| 0041 | `import_jobs`；`conversations.provenance`；会话、消息、情节、记录、记忆上 `provenance->>'import_job_id'` 的部分索引 | M3-08 |
+| 0041 | `import_jobs`、`import_memory_sources`、`conversations.provenance`，派生对象及笔记版本的来源索引和撤销权限 | M3-08 |
 | 待分配 | `documents`、`document_updates` | M4-06 |
 | 待分配 | `comments` | M4-07 |
 | 待分配 | `layouts` | M4-01 |
@@ -417,7 +417,8 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `GET /v1/episodes?scope=&q=&cursor=` / `GET /v1/episodes/{id}` | S, T:memory.recall | 情节与其消息 |
 | `POST /v1/context/preview` | S | `{bot_id, query, conversation_id?}`，不调用模型 |
 | `POST /v1/imports` | S↑ | multipart 上传（M4 前 ≤ 2 GB） |
-| `GET /v1/imports/{id}` / `POST /v1/imports/{id}/sample|confirm|cancel` / `DELETE /v1/imports/{id}/data` | S | 预览、样本运行、全量、停止、撤销 |
+| `GET /v1/imports`、`GET /v1/imports/{id}` | S | 最近 20 项、任务状态和预览 |
+| `POST /v1/imports/{id}/sample`、`confirm`、`cancel` 和 `DELETE /v1/imports/{id}/data` | S | 试导入、全量、停止、撤销。前两项正文带版本与范围，后两项在查询参数中带版本 |
 | `GET /v1/evals/cases` / `POST /v1/evals/cases` / `DELETE /v1/evals/cases/{id}` | S | 个人用例分页、手动新增与删除，仅浏览器本人会话 |
 | `POST /v1/evals/runs` / `GET /v1/evals/runs` | S | 个人集异步评估与最近 20 次汇总，仅浏览器本人会话。场景套件仍在 CI 中运行 |
 | `GET /v1/evals/signals` | S | 本人近 30 个 UTC 自然日的使用后标错、询问和上下文 token 统计 |
@@ -625,7 +626,7 @@ M2 未接入权限引擎时，原生机器人的工具集合只包含 `read`、`
 
 ### 7.9 导入（M3）
 
-见 m28。上传 → `import.parse`（流式解析、密钥脱敏、统计、20 个样本、耗时估计）→ 可选样本运行（20 个会话走完全流程）→ 用户确认映射 → `import.write`（每批 500 条消息一个事务，按 `(import_job_id, original_id)` 幂等）→ 逐会话 `episode.close` 与导入模式的 `memory.write`（只有用户本人的陈述成为 `tentative` 记忆，不产生询问）→ 报告。撤销：`import.undo` 按 `provenance->>'import_job_id'` 分批删除全部派生对象。
+见 [m28](specs/modules/m28-knowledge-import.md) 和[验证说明](development/m3-knowledge-import.md)。上传后由 `import.parse` 流式解析并脱敏，预览提供数量、20 个样本与预计时长。用户先选择映射与排除范围，可选实际写入最多 20 个会话再按同一范围继续。独立的 `import.write` 在事务外执行本地分析，随后在同一事务内写入最多 500 条消息及其情节、候选记忆和检查点。这样撤销后不会有独立的摘要或通用写入器作业重新创建同一批数据。只采用用户原话和平台保存的记忆，保持 `tentative`，不产生询问。撤销时 `import.undo` 按来源分批清理，并保留其他来源与用户后来的改写。
 
 ### 7.10 备份、恢复、升级（M7）
 

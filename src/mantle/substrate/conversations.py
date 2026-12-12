@@ -121,7 +121,7 @@ _UPDATE = f"""
       summary_revision = summary_revision + CASE
           WHEN $5::boolean IS NOT NULL AND $5 <> (archived_at IS NOT NULL) THEN 1 ELSE 0 END,
       version = version + 1, updated_at = $6
-    WHERE id = $1 AND version = $2
+    WHERE id = $1 AND version = $2 AND NOT (provenance ? 'import_job_id')
     RETURNING {_CONVERSATION}
 """
 _ACTIVE = """
@@ -161,13 +161,14 @@ _CLAIM_ROUTE = """
 """
 _ASSIGN_TASK = f"""
     UPDATE public.messages SET task_id = $2
-    WHERE id = $1 AND status = 'complete' AND author_kind = 'user' AND task_id IS DISTINCT FROM $2
+    WHERE id = $1 AND status = 'complete' AND author_kind = 'user' AND task_id IS DISTINCT FROM $2 AND NOT (provenance ? 'import_job_id')
     RETURNING {_MESSAGE}
 """
 _SCOPE = "SELECT scope_id FROM public.conversations WHERE id = $1"
 _EDIT = f"""
     UPDATE public.messages SET content = $2, text = $3, edited_at = $4
     WHERE id = $1 AND author_kind = 'user' AND author_id = $5 AND status = 'complete'
+      AND NOT (provenance ? 'import_job_id')
     RETURNING {_MESSAGE}
 """
 _FINISH = f"""
@@ -188,7 +189,7 @@ _FAIL_STREAMS = f"""
 """
 _REDACT = f"""
     UPDATE public.messages SET content = '[]', text = '', status = 'redacted', edited_at = $2
-    WHERE id = $1 AND status <> 'redacted'
+    WHERE id = $1 AND status <> 'redacted' AND NOT (provenance ? 'import_job_id')
     RETURNING {_MESSAGE}
 """
 _ANSWER = f"""

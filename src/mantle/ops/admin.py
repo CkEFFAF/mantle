@@ -2,8 +2,10 @@
 
 import argparse
 import asyncio
+import os
 import sys
 from collections.abc import Awaitable, Callable, Sequence
+from pathlib import Path
 
 from pydantic import ValidationError
 
@@ -43,7 +45,12 @@ async def _doctor(settings: Settings, check_database: DatabaseCheck) -> int:
     return int(failed)
 
 
-def run_admin(check_database: DatabaseCheck, argv: Sequence[str] | None = None) -> int:
+def run_admin(
+    check_database: DatabaseCheck,
+    argv: Sequence[str] | None = None,
+    *,
+    octopus_export: Callable[[str, int, Path], None] | None = None,
+) -> int:
     parser = argparse.ArgumentParser(prog="mantle-admin")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init-secrets", help="Generate any missing identity keys")
@@ -51,7 +58,35 @@ def run_admin(check_database: DatabaseCheck, argv: Sequence[str] | None = None) 
         "init-device-ca", help="Initialize the instance device certificate authority"
     )
     commands.add_parser("doctor", help="Check the configured keys and database")
+    imports = commands.add_parser("import", help="Build an offline import bundle")
+    old = imports.add_subparsers(dest="recipe", required=True).add_parser(
+        "octopus", help="Export one Octopus account"
+    )
+    old.add_argument(
+        "--dsn",
+        default=os.getenv("MANTLE_OCTOPUS_DSN"),
+        help="Source PostgreSQL DSN (prefer MANTLE_OCTOPUS_DSN)",
+    )
+    old.add_argument("--user-id", type=int, required=True, help="Numeric account ID in Octopus")
+    old.add_argument("--output", type=Path, required=True, help="New private JSONL file")
     args = parser.parse_args(argv)
+    if args.command == "import":
+        if not args.dsn or args.user_id <= 0 or octopus_export is None:
+            print("Provide the source DSN and a positive Octopus user ID.", file=sys.stderr)
+            return 2
+        try:
+            octopus_export(args.dsn, args.user_id, args.output)
+        except FileExistsError:
+            print("Output already exists. Choose another file.", file=sys.stderr)
+            return 1
+        except Exception:
+            print(
+                "Cannot export that account. Check source access, schema, data and output.",
+                file=sys.stderr,
+            )
+            return 1
+        print("Created a private Octopus import bundle. Review it before uploading.")
+        return 0
     try:
         settings = Settings()
     except ValidationError:

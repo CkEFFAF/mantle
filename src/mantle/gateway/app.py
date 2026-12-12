@@ -44,6 +44,7 @@ from .routes import (
     evaluations,
     experiments,
     groups,
+    imports,
     login,
     memory,
     mfa,
@@ -295,6 +296,7 @@ def create_app(
             if "m3" in config.features:
                 episodes.install(app)
                 evaluations.install(app)
+                imports.install(app, config.storage_path)
                 context.install(app)
             install_supervision(app, clock=clock, ids=next_id)
             install_realtime(app, config)

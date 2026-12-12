@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate, useSearch } from '@tanstack/react-router'
-import { ChartColumn, BookOpen, CheckCheck, CalendarDays, Plus, Search, RotateCcw, X } from 'lucide-react'
+import { Link, useNavigate, useSearch } from '@tanstack/react-router'
+import { Upload, ChartColumn, BookOpen, CheckCheck, CalendarDays, Plus, Search, RotateCcw, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ActionError, QueryStatus } from '../../ui/workspace'
@@ -124,7 +124,10 @@ export function MemoryPage() {
   return <main className={styles.page}>
     <header className={styles.spread}>
       <h1>{t('memory.title')}</h1>
-      <button className={shared.primary} onClick={() => edit('new')}><Plus />{t('memory.add')}</button>
+      <div className={styles.actions}>
+        <Link to="/imports" className={styles.control}><Upload />{t('imports.entry')}</Link>
+        <button className={shared.primary} onClick={() => edit('new')}><Plus />{t('memory.add')}</button>
+      </div>
     </header>
     <div className={styles.tabs} role="group" aria-label={t('memory.nav')}>
       {(Object.keys(views) as (keyof typeof views)[]).map((key) => {

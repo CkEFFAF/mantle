@@ -34,6 +34,10 @@ curl --fail http://127.0.0.1:8000/v1/ready
 docker compose down
 ```
 
+### 历史导入
+
+启用 M3 后从记忆面板进入 `/imports`，先预览并试导入少量会话。支持 ChatGPT、Claude 和 Mantle 导入包。Octopus 旧库可按账号只读导出。配置方式、格式、撤销规则和验证范围见[知识导入说明](docs/development/m3-knowledge-import.md)。
+
 ### 本地邮件
 
 在 `.env` 中启用示例的 `MANTLE_SMTP_HOST=mailpit`、`MANTLE_SMTP_FROM` 和 `MANTLE_SMTP_SECURITY=plain`，再运行 `docker compose --profile mailpit up --build --wait`。在 `http://127.0.0.1:8025` 查看捕获的邮件。SMTP 端口只在 Compose 网络内可用。

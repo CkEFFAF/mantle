@@ -74,7 +74,7 @@ def install_web(
 
     paths = _APP_PATHS + (_WORKSPACE_PATHS if workspace else ())
     if memory and workspace:
-        paths += ("/memory", "/memory/review")
+        paths += ("/memory", "/memory/review", "/imports", "/imports/{job_id}")
     for path in paths:
         app.add_api_route(path, shell, methods=["GET", "HEAD"], include_in_schema=False)
     assets = directory / "assets"

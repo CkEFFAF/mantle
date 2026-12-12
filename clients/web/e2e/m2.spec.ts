@@ -558,3 +558,75 @@ test.describe('Chinese memory panel', () => {
     await expect(page.getByRole('button', { name: '返回列表' })).toBeVisible()
   })
 })
+
+test('import history requires verification and keeps the sample selection through undo', async ({ page }, testInfo) => {
+  await installMemory(page)
+  const project = `user:${user}/project:research`
+  const stats = { conversations: 0, messages: 0, episodes: 0, documents: 0, memories: 0, extractive: 0 }
+  const job: Schemas['ImportJob'] = {
+    id: id(97), status: 'preview', version: 2, created_at: now, updated_at: now, stats,
+    preview: {
+      recipe: 'chatgpt', first: now, last: now, projects: ['lab'], estimated_seconds: 60,
+      sample: ['Nebula report', 'Excluded thread'].map((title, i) => ({
+        original_id: String(i), title, project: 'lab', at: now, messages: 2,
+      })),
+      totals: { ...stats, conversations: 2, messages: 4, skipped: { unknown_fields: 1 } },
+    },
+  }
+  let verified = false
+  await page.route('**/v1/scopes?**', (route) => route.fulfill({
+    json: { items: [{ kind: 'project', status: 'active', id: project, title: 'Astronomy' }], next_cursor: null },
+  }))
+  await page.route('**/v1/auth/step-up', (route) => {
+    verified = true
+    return route.fulfill({ status: 204 })
+  })
+  await page.route(/\/v1\/imports(?:\/|\?|$)/, (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (request.method() !== 'GET') expect(request.headers()['x-csrf-token']).toBe('fixture-csrf')
+    if (url.pathname === '/v1/imports') {
+      if (request.method() === 'GET') return route.fulfill({ json: [] })
+      expect(verified).toBe(true)
+      expect(request.headers()['content-type']).toMatch(/^multipart\/form-data; boundary=/)
+      return route.fulfill({ status: 201, json: { job, duplicate: false } })
+    }
+    if (request.method() === 'DELETE') {
+      expect(url.searchParams.get('version')).toBe(String(job.version))
+      job.status = 'undone'
+      job.version++
+    } else if (request.method() === 'POST') {
+      const options = { projects: { lab: project }, exclude: ['1'], since: '2024-01-01T00:00:00.000Z', until: null }
+      expect(request.postDataJSON()).toEqual({ ...options, version: job.version })
+      if (url.pathname.endsWith('/sample')) job.options = options
+      else job.status = 'done'
+      job.stats = { ...stats, conversations: 1, messages: 2, episodes: 1 }
+      job.version++
+    }
+    return route.fulfill({ json: job })
+  })
+  await page.goto('/imports')
+  await page.locator('input[type="file"]').setInputFiles({
+    name: 'history.zip', mimeType: 'application/zip', buffer: Buffer.from('fixture'),
+  })
+  await page.getByRole('button', { name: 'Upload for preview' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.locator('input[type=password]').fill('fixture')
+  await dialog.locator('input[type=password]').press('Enter')
+  await expect(page.getByText('Nebula report')).toBeVisible()
+  await page.getByRole('combobox', { name: /lab/ }).selectOption({ label: 'Astronomy' })
+  await page.getByRole('checkbox', { name: /Excluded thread/ }).uncheck()
+  await page.getByLabel('From', { exact: true }).fill('2024-01-01')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.screenshot({ path: testInfo.outputPath('imports-mobile.png'), fullPage: true })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+  const scan = await new AxeBuilder({ page }).analyze()
+  expect(scan.violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([])
+  await page.getByRole('button', { name: 'Try up to 20 conversations' }).click()
+  await expect(page.getByRole('checkbox')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Import remaining data' }).click()
+  await expect(page.getByText('Completed', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Remove imported data' }).click()
+  await dialog.getByRole('button', { name: 'Confirm' }).click()
+  await expect(page.getByText('Data removed', { exact: true })).toBeVisible()
+})

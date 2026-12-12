@@ -352,6 +352,19 @@ class PostgresMemoryStore:
                 draft.statement_at or now,
             )
             assert row is not None
+            if (
+                draft.provenance.get("kind") == "import"
+                and draft.valid_until is not None
+                and draft.valid_until <= now
+            ):
+                expired = await conn.fetchrow(
+                    """UPDATE public.memory_items SET status='expired' WHERE owner_id=$1 AND id=$2
+                    RETURNING *""",
+                    owner.id,
+                    draft.id,
+                )
+                assert expired is not None
+                row = expired
             item = _item(row)
             if draft.episode_id is None:
                 await self._record_edit(
