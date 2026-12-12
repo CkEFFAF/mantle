@@ -11,6 +11,7 @@ from pydantic import JsonValue
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId, TrustLevel
 from mantle.substrate.bots_protocol import Bot
+from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.tasks_protocol import Run, Task
 
 from .model import ToolDef
@@ -89,6 +90,7 @@ class ToolContext:
     task: Task
     run: Run
     trust: TrustLevel = "internal"
+    work: UnitOfWork | None = field(default=None, repr=False)
 
     def readable(self, scope_id: str) -> bool:
         """The bot's knowledge boundary: its own scope, its projects and the user root."""

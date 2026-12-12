@@ -178,6 +178,7 @@ class SimulatedPeer:
         self._calls: dict[int, asyncio.Future[CallResultPayload]] = {}
         self.invokes: list[InvokePayload] = []
         self.invoke_ids: list[int] = []
+        self.granted: frozenset[str] = frozenset()
 
     async def _get(self) -> Frame:
         raw = await self._socket.recv()
@@ -218,6 +219,7 @@ class SimulatedPeer:
             first = await self._get()
         if not isinstance(first, WelcomeFrame) or first.re != hello.id:
             raise ProtocolError(CloseCode.INVALID_IDENTITY, "Simulated device was not welcomed")
+        self.granted = frozenset(first.p.features)
         self._reader = asyncio.create_task(self._read())
 
     async def _read(self) -> None:

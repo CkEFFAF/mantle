@@ -260,3 +260,11 @@ def test_decoder_rejects_excessive_depth_and_node_count() -> None:
         assert len(message) < protocol.MAX_FRAME_BYTES
         with pytest.raises(protocol.ProtocolError, match="Invalid device frame"):
             protocol.decode_frame(message)
+
+
+def test_call_results_limit_utf8_bytes_and_do_not_mix_content_with_errors() -> None:
+    protocol.CallResultPayload(ok=True, content="好" * 21845 + "x")
+    with pytest.raises(ValueError):
+        protocol.CallResultPayload(ok=True, content="好" * 21846)
+    with pytest.raises(ValueError):
+        protocol.CallResultPayload(ok=False, content="private", error="failed")

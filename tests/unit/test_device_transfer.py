@@ -55,6 +55,7 @@ class TwoDevices:
         run_id: UUID,
         timeout_s: float,
         on_log: LogSink | None = None,
+        lease_epoch: int | None = None,
     ) -> InvokeOutcome:
         if device_id in self.offline:
             raise DeviceOffline

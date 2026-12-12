@@ -95,7 +95,9 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         ]
     )
 
-    app.state.agent_tool_calls = AgentToolCalls(registry, tasks, PostgresBotStore(database, events))
+    app.state.agent_tool_calls = AgentToolCalls(
+        registry, tasks, PostgresBotStore(database, events), clock, database.unit_of_work
+    )
     history = conversation_history(conversations, HISTORY)
 
     async def steering_message(ctx: TenantContext, message_id: UUID) -> Message | None:

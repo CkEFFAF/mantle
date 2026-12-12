@@ -115,7 +115,11 @@ class InMemoryBotStore:
             key=lambda bot: (bot.name, str(bot.id)),
         )
 
-    async def get(self, ctx: TenantContext, bot_id: UUID) -> Bot | None:
+    async def get(
+        self, ctx: TenantContext, bot_id: UUID, *, work: UnitOfWork | None = None
+    ) -> Bot | None:
+        if work is not None:
+            self._events._check_unit(ctx, work)
         found = self._bots.get(bot_id)
         return None if found is None or found[0] != ctx.user_id else found[1]
 

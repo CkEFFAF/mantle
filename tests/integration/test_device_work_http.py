@@ -9,8 +9,8 @@ import pytest
 import uvicorn
 from conftest import DatabaseUrls, psycopg_url
 from httpx2 import ASGITransport, AsyncClient
-from mantle_protocol import ErrorCode, ErrorPayload, InvokePayload, ResultPayload
-from pydantic import SecretStr
+from mantle_protocol import CallResultPayload, ErrorCode, ErrorPayload, InvokePayload, ResultPayload
+from pydantic import JsonValue, SecretStr
 from test_device_links import _loopback_socket, _seed
 from test_device_store import DEVICE, OTHER, OWNER
 from test_device_store import registry_db as registry_db
@@ -20,6 +20,7 @@ from mantle.auth.sessions import CSRF_HEADER
 from mantle.core.clock import SystemClock
 from mantle.core.fakes import FakeClock
 from mantle.core.settings import PasswordKdfSettings, Settings
+from mantle.fabric.links import DeviceLinks
 from mantle.gateway.app import create_app
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.database import Database
@@ -42,8 +43,9 @@ async def _answer(call: InvokePayload) -> tuple[list[str], ResultPayload]:
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("enable_m3", (False, True))
 async def test_owner_invokes_a_connected_device_and_manages_grants(
-    migrated_database: DatabaseUrls, registry_db: Database, tmp_path: Path
+    migrated_database: DatabaseUrls, registry_db: Database, tmp_path: Path, enable_m3: bool
 ) -> None:
     secrets = tmp_path / "secrets"
     clock = FakeClock(SystemClock().now())
@@ -55,7 +57,7 @@ async def test_owner_invokes_a_connected_device_and_manages_grants(
             Settings(
                 database_url=SecretStr(migrated_database.app),
                 secrets_dir=secrets,
-                features=frozenset({"m1", "m2"}),
+                features=frozenset({"m1", "m2", "m3"} if enable_m3 else {"m1", "m2"}),
                 public_url=origin,
                 device_endpoint=f"wss://localhost:{port}/device/v4",
                 device_auth="challenge",
@@ -105,6 +107,7 @@ async def test_owner_invokes_a_connected_device_and_manages_grants(
                             socket, features=("invoke.v1", "call.v1"), on_invoke=_answer
                         )
                         await peer.start(DEVICE, device_key)
+                        assert ("call.v1" in peer.granted) == enable_m3
                         try:
                             info = await owner.post(
                                 invoke, json={"op": "system.info"}, headers=headers
@@ -152,16 +155,20 @@ async def test_owner_invokes_a_connected_device_and_manages_grants(
                             async with asyncio.timeout(10):
                                 while len(peer.invoke_ids) < 4:
                                     await asyncio.sleep(0.01)
-                            # Not an agent bot's run: the gateway refuses after looking it up.
+                            # The pending operation is not an agent run, even with call.v1.
                             during = await peer.call(
                                 peer.invoke_ids[-1], "memory.recall", {"query": "x"}
                             )
                             assert (during.ok, during.error) == (
                                 False,
-                                "The operation is no longer running",
+                                "The operation is no longer running"
+                                if enable_m3
+                                else "No running operation can take tool calls",
                             )
                             held.set()
                             assert (await running).status_code == 200
+                            if enable_m3:
+                                await _exercise_agent_invocation(app.state.device_links, peer, held)
                             peer._on_invoke = _answer  # noqa: SLF001
                             bad_op = await owner.post(
                                 invoke, json={"op": "agent.run"}, headers=headers
@@ -244,3 +251,58 @@ async def test_owner_invokes_a_connected_device_and_manages_grants(
                     "DELETE FROM public.device_folder_grants WHERE owner_id = ANY(%s::uuid[])",
                     ([OWNER.user_id, OTHER.user_id],),
                 )
+
+
+async def _exercise_agent_invocation(
+    links: DeviceLinks, peer: SimulatedPeer, held: asyncio.Event
+) -> None:
+    run = UUID(int=904)
+    original = links.on_call
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def dispatch(
+        owner: UUID, device: UUID, run_id: UUID, epoch: int, tool: str, args: dict[str, JsonValue]
+    ) -> CallResultPayload:
+        assert (owner, device, run_id, epoch) == (OWNER.user_id, DEVICE, run, 13)
+        if tool == "mantle.tools":
+            return CallResultPayload(ok=True, content="catalog")
+        started.set()
+        try:
+            await asyncio.Future[None]()
+        finally:
+            stopped.set()
+        raise AssertionError
+
+    held.clear()
+    offset = len(peer.invoke_ids)
+    request = asyncio.create_task(
+        links.invoke(OWNER.user_id, DEVICE, "agent.run", {}, run_id=run, lease_epoch=13)
+    )
+    try:
+        async with asyncio.timeout(5):
+            while len(peer.invoke_ids) == offset:
+                await asyncio.sleep(0.01)
+            index = peer.invoke_ids[-1]
+            assert peer.invokes[-1].lease_epoch == 13
+            # A valid invocation alone is insufficient without an active run in the store.
+            missing = await peer.call(index, "mantle.tools", {})
+            assert not missing.ok and missing.error == "The operation is no longer running"
+            links.on_call = dispatch
+            catalog = await peer.call(index, "mantle.tools", {})
+            assert catalog.ok and catalog.content == "catalog"
+            pending = asyncio.create_task(peer.call(index, "memory.recall", {"query": "abc"}))
+            try:
+                await started.wait()
+                held.set()
+                assert (await request).ok
+                await stopped.wait()
+                late = await peer.call(index, "mantle.tools", {})
+                assert not late.ok and not pending.done()
+            finally:
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+    finally:
+        held.set()
+        links.on_call = original
+        await asyncio.gather(request, return_exceptions=True)

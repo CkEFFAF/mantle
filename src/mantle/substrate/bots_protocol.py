@@ -172,7 +172,9 @@ class BotStore(Protocol):
 
     async def list_bots(self, ctx: TenantContext) -> list[Bot]: ...
 
-    async def get(self, ctx: TenantContext, bot_id: UUID) -> Bot | None: ...
+    async def get(
+        self, ctx: TenantContext, bot_id: UUID, *, work: UnitOfWork | None = None
+    ) -> Bot | None: ...
 
     async def update(
         self,

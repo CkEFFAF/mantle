@@ -177,6 +177,8 @@ class CallResultPayload(_WireModel):
 
     @model_validator(mode="after")
     def validate_outcome(self) -> Self:
+        if len(self.content.encode()) > 65_536 or (not self.ok and self.content):
+            raise ValueError("Invalid call result content")
         if self.ok == (self.error is not None):
             raise ValueError("A call result has content when it succeeds and an error otherwise")
         return self

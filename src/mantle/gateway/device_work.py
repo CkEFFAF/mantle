@@ -77,6 +77,7 @@ class LinkBridge:
         run_id: UUID,
         timeout_s: float,
         on_log: LogSink | None = None,
+        lease_epoch: int | None = None,
     ) -> InvokeOutcome:
         links = self._find_links()
         if links is None:
@@ -95,6 +96,7 @@ class LinkBridge:
                 run_id=run_id,
                 timeout_s=timeout_s,
                 listener=listen,
+                lease_epoch=lease_epoch,
             )
         except DeviceUnavailable:
             raise DeviceOffline from None

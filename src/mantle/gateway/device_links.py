@@ -168,7 +168,12 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
     links.on_online = resume
 
     async def call(
-        owner: UUID, device_id: UUID, run_id: UUID, tool: str, args: dict[str, JsonValue]
+        owner: UUID,
+        device_id: UUID,
+        run_id: UUID,
+        epoch: int,
+        tool: str,
+        args: dict[str, JsonValue],
     ) -> CallResultPayload:
         database = await app.state.databases.get()
         if database is None or getattr(app.state, "supervision_clock", None) is None:
@@ -178,13 +183,14 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
         _supervisor(app, database)  # Builds the tool registry once per process.
         calls: AgentToolCalls = app.state.agent_tool_calls
         outcome = await calls.call(
-            background_principal(owner).tenant(), device_id, run_id, tool, args
+            background_principal(owner).tenant(), device_id, run_id, epoch, tool, args
         )
         if outcome.ok:
             return CallResultPayload(ok=True, content=outcome.content)
         return CallResultPayload(ok=False, error=outcome.error or "The tool failed")
 
-    links.on_call = call
+    if {"m2", "m3"} <= config.features:
+        links.on_call = call
 
     async def native(socket: ServerConnection) -> None:
         tls = socket.transport.get_extra_info("ssl_object")

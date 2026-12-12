@@ -98,19 +98,18 @@ class _Wire:
         if not self.calls_allowed:
             return False, "This gateway does not take tool calls"
         answer: asyncio.Future[CallResultPayload] = asyncio.get_running_loop().create_future()
-        async with self._sending:
-            number = self.next_id()
-            self.calls[number] = answer
-            frame = CallFrame(id=number, re=invoke_id, p=CallPayload(tool=tool, args=args))  # type: ignore[arg-type]
-            try:
-                await self._socket.send(encode_frame(frame))
-            except Exception:
-                self.calls.pop(number, None)
-                raise
+        payload = CallPayload(tool=tool, args=args)  # type: ignore[arg-type]
+        number: int | None = None
         try:
+            async with self._sending:
+                number = self.next_id()
+                self.calls[number] = answer
+                frame = CallFrame(id=number, re=invoke_id, p=payload)
+                await self._socket.send(encode_frame(frame))
             result = await asyncio.wait_for(answer, 600)
         finally:
-            self.calls.pop(number, None)
+            if number is not None:
+                self.calls.pop(number, None)
         return (True, result.content) if result.ok else (False, result.error or "Failed")
 
     async def receive(self, seconds: int) -> Frame:

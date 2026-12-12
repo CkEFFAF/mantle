@@ -280,3 +280,61 @@ async def test_run_lease_has_one_owner_and_fences_an_expired_attempt(world: Worl
             fence=(lease, world.clock.now()),
             tainted_by=(f"message:{world.id()}",),
         )
+
+
+@pytest.mark.integration
+async def test_agent_memory_write_rolls_back_when_the_lease_expires(
+    task_db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mantle.runtime.agent_tools import AgentToolCalls
+    from mantle.runtime.core_tools import build_core_tools
+    from mantle.runtime.tools import ToolRegistry
+    from mantle.substrate.memory import PostgresMemoryStore
+    from mantle.substrate.records import PostgresRecordStore
+    from mantle.substrate.refs import PostgresRefStore
+
+    clock = FakeClock(SystemClock().now())
+    events = PostgresEventLog(task_db, clock)
+    tasks, bots = PostgresTaskStore(task_db, events), PostgresBotStore(task_db, events)
+    world = World(tasks, bots, events, clock)
+    bot_id = await world.bot(ALICE, "local")
+    device_id, memory_id = world.id(), world.id()
+    runtime = {"kind": "acp", "device_id": str(device_id), "agent": "claude", "cwd": "/work"}
+    bot = await bots.update(ALICE, bot_id, BotChanges(runtime=runtime), None, clock.now())
+    await world.task(ALICE, bot_id, "Remember this")
+    runs = await TaskService(tasks, clock, world.id).fill(ALICE, bot_id)
+    lease = await tasks.claim_run(ALICE, runs[0].id, clock.now())
+    assert lease is not None and lease.lease_expires_at is not None
+    memory = PostgresMemoryStore(task_db, events)
+    remember = memory.remember
+    writes = []
+
+    async def delayed_write(*args, **kwargs):
+        assert kwargs["work"] is not None
+        saved = await remember(*args, **kwargs)
+        writes.append(saved)
+        clock.advance(timedelta(seconds=31))
+        return saved
+
+    monkeypatch.setattr(memory, "remember", delayed_write)
+    tools = build_core_tools(
+        memory=memory,
+        records=PostgresRecordStore(task_db, events),
+        refs=PostgresRefStore(task_db, events),
+        tasks=tasks,
+        clock=clock,
+        ids=lambda: memory_id,
+    )
+    calls = AgentToolCalls(ToolRegistry(tools), tasks, bots, clock, task_db.unit_of_work)
+    result = await calls.call(
+        ALICE,
+        device_id,
+        lease.id,
+        lease.lease_epoch,
+        "memory.remember",
+        {"kind": "fact", "content": "The shelf has two trays."},
+    )
+    assert not result.ok and not result.content
+    assert [(item.scope_id, item.trust) for item in writes] == [(bot.scope_id, "untrusted")]
+    assert await memory.get(ALICE, memory_id) is None
+    assert not await events.list(ALICE, types={"memory.written"})
