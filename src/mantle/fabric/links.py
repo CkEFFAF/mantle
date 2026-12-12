@@ -334,7 +334,7 @@ class DeviceLinks:
                         version=version,
                         features=[
                             feature
-                            for feature in (INVOKE_FEATURE, CALL_FEATURE, BRIEF_FEATURE)
+                            for feature in (INVOKE_FEATURE, CALL_FEATURE, BRIEF_FEATURE, "files.v2")
                             if feature in session.features
                         ],
                         heartbeat_s=self._heartbeat_s,
@@ -395,6 +395,18 @@ class DeviceLinks:
             or INVOKE_FEATURE not in session.features
         ):
             raise DeviceUnavailable("The device is not online")
+        if op.startswith("files.") and (
+            op in ("files.stat", "files.search")
+            or "base_hash" in args
+            or args.get("service") == "files.v2"
+        ):
+            if (
+                "files.v2" not in session.features
+                or self._clock.now() >= session.identity.expires_at
+                or not await session.store.current_link(session.link)
+                or self._active.get(device_id) is not session
+            ):
+                raise DeviceUnavailable("File service unavailable")
         if op == "agent.run" and ("brief" in args or "fallback_brief" in args):
             if BRIEF_FEATURE not in session.features or lease_epoch is None or lease_epoch < 0:
                 raise DeviceUnavailable("The device cannot receive a session brief")

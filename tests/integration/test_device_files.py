@@ -1,0 +1,357 @@
+"""Authenticated device file API on the real gateway, PostgreSQL and protocol v4."""
+
+import asyncio
+import base64
+import hashlib
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+import uvicorn
+from conftest import DatabaseUrls
+from httpx2 import ASGITransport, AsyncClient
+from mantle_protocol import ErrorCode, ErrorPayload, InvokePayload, ResultPayload
+from pydantic import SecretStr
+from test_device_links import _loopback_socket, _seed
+from test_device_store import DEVICE, OTHER, OWNER
+from test_device_store import registry_db as registry_db
+from websockets.asyncio.client import connect
+
+from mantle.auth.sessions import CSRF_HEADER
+from mantle.core.clock import SystemClock
+from mantle.core.fakes import FakeClock
+from mantle.core.settings import PasswordKdfSettings, Settings
+from mantle.files.device import CHUNK, MAX_CONTENT
+from mantle.gateway.app import create_app
+from mantle.substrate.auth import PostgresAuthStore
+from mantle.substrate.database import Database
+from sim.device import SimulatedPeer
+
+PATH = "/work/notes.txt"
+ROOT = f"/v1/devices/{DEVICE}"
+FILES = ROOT + "/files"
+PASSWORD = "synthetic shared file test words"
+
+
+class PeerFiles:
+    def __init__(self):
+        self.content = b"x" * CHUNK + b"tail"
+        self.staged = bytearray()
+        self.read_started = asyncio.Event()
+        self.resume = asyncio.Event()
+        self.resume.set()
+
+    def hash(self):
+        return hashlib.sha256(self.content).hexdigest()
+
+    async def answer(self, call: InvokePayload) -> tuple[list[str], ResultPayload]:
+        args = call.args
+        meta = {"name": "notes.txt", "kind": "file", "size": len(self.content), "mtime": 1234.5}
+        if args.get("path") == "/work/denied":
+            return [], ResultPayload(
+                ok=False, error=ErrorPayload(code=ErrorCode.FORBIDDEN, message="private diagnostic")
+            )
+        if call.op == "files.list":
+            data = {
+                "path": "/work",
+                "entries": [meta],
+                "next_cursor": "notes.txt",
+                "truncated": True,
+            }
+        elif call.op == "files.stat":
+            data = {**meta, "path": PATH, "version": "1:1", "content_hash": self.hash()}
+        elif call.op == "files.search":
+            data = {"matches": [{**meta, "path": PATH}], "truncated": False}
+        elif call.op == "files.read":
+            self.read_started.set()
+            await self.resume.wait()
+            start = args["offset"]
+            block = self.content[start : start + args["length"]]
+            data = {
+                "path": PATH,
+                "size": len(self.content),
+                "version": "1:1",
+                "offset": start,
+                "data": base64.b64encode(block).decode(),
+                "eof": len(block) + start == len(self.content),
+            }
+        else:
+            if args["mode"] == "abort":
+                self.staged.clear()
+                data = {"path": PATH, "written": 0}
+            elif args["base_hash"] != self.hash():
+                return [], ResultPayload(
+                    ok=False,
+                    error=ErrorPayload(
+                        code=ErrorCode.VERSION_CONFLICT, message="sensitive details"
+                    ),
+                )
+            elif args["mode"] == "stage":
+                block = base64.b64decode(args["data"], validate=True)
+                self.staged.extend(block)
+                data = {"path": PATH, "written": len(block)}
+            else:
+                self.content = bytes(self.staged)
+                self.staged.clear()
+                data = {"path": PATH, "written": len(self.content), "content_hash": self.hash()}
+        return [], ResultPayload(ok=True, data=data)
+
+
+@pytest.mark.integration
+async def test_device_files(migrated_database: DatabaseUrls, registry_db: Database, tmp_path: Path):
+    secrets = tmp_path / "secrets"
+    clock = FakeClock(SystemClock().now())
+    _, key, _ = await _seed(registry_db, secrets, clock)
+    with _loopback_socket() as listener:
+        origin = "https://files.example.test"
+        port = listener.getsockname()[1]
+        app = create_app(
+            Settings(
+                database_url=SecretStr(migrated_database.app),
+                secrets_dir=secrets,
+                features=frozenset({"m1", "m2", "m4"}),
+                public_url=origin,
+                device_endpoint=f"wss://localhost:{port}/device/v4",
+                device_auth="challenge",
+                password_kdf=PasswordKdfSettings(time_cost=1, memory_cost_kib=8),
+            )
+        )
+        server = uvicorn.Server(
+            uvicorn.Config(
+                app, ws="websockets-sansio", log_config=None, timeout_graceful_shutdown=5
+            )
+        )
+        runner = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            async with asyncio.timeout(30):
+                while not server.started or await app.state.databases.get() is None:
+                    if runner.done():
+                        await runner
+                        pytest.fail("Gateway stopped before startup")
+                    await asyncio.sleep(0.01)
+            auth = PostgresAuthStore(registry_db)
+
+            async def login(client, ctx):
+                user = await auth.user_by_id(ctx.user_id)
+                pwd = await app.state.password_hasher.hash_new(
+                    PASSWORD, username=user.username, email=user.email
+                )
+                await auth.update_user(user.id, {"password_hash": pwd})
+                r = await client.post(
+                    "/v1/auth/login", json={"login": user.username, "password": PASSWORD}
+                )
+                assert r.status_code == 200
+                return {CSRF_HEADER: r.json()["csrf_token"]}
+
+            transport = ASGITransport(app=app, client=("192.0.2.158", 12345))
+            async with (
+                AsyncClient(transport=transport, base_url=origin) as owner,
+                AsyncClient(transport=transport, base_url=origin) as guest,
+                AsyncClient(transport=transport, base_url=origin) as unknown,
+            ):
+                headers = await login(owner, OWNER)
+                other = await login(guest, OTHER)
+                fs = PeerFiles()
+                query = {"path": PATH}
+                search = {"root": "/work", "query": "*.txt"}
+                save = {**query, "base_hash": fs.hash()}
+                for method, endpoint, kwargs in [
+                    ("GET", "", {"params": {"path": "/work"}}),
+                    ("GET", "/stat", {"params": query}),
+                    ("GET", "/content", {"params": query}),
+                    ("POST", "/search", {"json": search}),
+                    ("PUT", "/content", {"params": save, "content": b"hi"}),
+                ]:
+                    refused = await unknown.request(method, FILES + endpoint, **kwargs)
+                    assert refused.status_code == 401
+                    denied = await guest.request(method, FILES + endpoint, headers=other, **kwargs)
+                    assert denied.status_code == 404
+                offline = await owner.get(FILES, params=query)
+                assert offline.status_code == 503
+                socket_url = f"ws://127.0.0.1:{port}/device/v4"
+                async with connect(socket_url, proxy=None) as sock:
+                    old = SimulatedPeer(sock, features=("invoke.v1", "files"), on_invoke=fs.answer)
+                    await old.start(DEVICE, key)
+                    try:
+                        blocked = await owner.get(FILES + "/stat", params=query)
+                        assert blocked.status_code == 409 and not old.invokes
+                    finally:
+                        await old.close()
+                async with connect(socket_url, proxy=None) as sock:
+                    peer = SimulatedPeer(
+                        sock, features=("invoke.v1", "files.v2"), on_invoke=fs.answer
+                    )
+                    await peer.start(DEVICE, key)
+                    try:
+                        assert "files.v2" in peer.granted
+                        listing = await owner.get(FILES, params={"path": "/work", "limit": 1})
+                        assert listing.json()["next_cursor"] == "notes.txt"
+                        assert listing.headers["x-mantle-trust"] == "untrusted"
+                        stat = await owner.get(FILES + "/stat", params={**query, "hash": True})
+                        assert stat.json()["content_hash"] == fs.hash()
+                        got = await owner.get(FILES + "/content", params={**query, "offset": 1})
+                        assert (
+                            got.content == fs.content[1:] and got.headers["x-file-version"] == "1:1"
+                        )
+                        assert got.headers["content-disposition"] == "attachment"
+                        assert peer.invokes[-1].args["version"] == "1:1"
+                        bad = await owner.get(
+                            FILES + "/content", params={**query, "length": MAX_CONTENT + 1}
+                        )
+                        assert bad.status_code == 422
+                        hidden = await owner.get(
+                            FILES + "/content", params={"path": "/work/denied"}
+                        )
+                        assert hidden.status_code == 404 and "diagnostic" not in hidden.text
+                        match = await owner.post(FILES + "/search", json=search, headers=headers)
+                        assert match.json()["matches"][0]["path"] == PATH
+                        missing = await owner.post(FILES + "/search", json=search)
+                        assert missing.status_code == 403
+                        for endpoint, params in [
+                            ("", {"limit": 1001}),
+                            ("/stat", {"path": "/work/../note"}),
+                            ("/content", {"offset": -1}),
+                        ]:
+                            invalid = await owner.get(FILES + endpoint, params={**query, **params})
+                            assert invalid.status_code == 422
+                        unconfirmed = await owner.put(
+                            FILES + "/content", params=save, headers=headers, content=b"x"
+                        )
+                        assert (
+                            unconfirmed.status_code == 403
+                            and unconfirmed.json()["error"]["code"] == "approval_required"
+                        )
+                        confirm = {**headers, "X-Mantle-Confirm": "files.write"}
+                        too_big = await owner.put(
+                            FILES + "/content",
+                            params=save,
+                            headers=confirm,
+                            content=b"x" * (MAX_CONTENT + 1),
+                        )
+                        assert too_big.status_code == 413
+                        new = b"y" * (CHUNK + 5)
+                        saved = await owner.put(
+                            FILES + "/content", params=save, headers=confirm, content=new
+                        )
+                        assert saved.status_code == 200, saved.text
+                        assert fs.content == new and saved.json()["content_hash"] == fs.hash()
+                        assert [v.args["mode"] for v in peer.invokes[-3:]] == [
+                            "stage",
+                            "stage",
+                            "commit",
+                        ]
+                        stale = await owner.put(
+                            FILES + "/content", params=save, headers=confirm, content=b"stale"
+                        )
+                        assert (
+                            stale.status_code == 409
+                            and stale.json()["error"]["code"] == "version_conflict"
+                        )
+                        assert (
+                            "sensitive" not in stale.text
+                            and peer.invokes[-1].args["mode"] == "abort"
+                        )
+                        assert fs.content == new
+                        step = await owner.post(
+                            "/v1/auth/step-up", json={"password": PASSWORD}, headers=headers
+                        )
+                        assert step.status_code == 204
+                        headers = {CSRF_HEADER: step.headers[CSRF_HEADER]}
+                        token = await owner.post(
+                            "/v1/tokens",
+                            headers=headers,
+                            json={
+                                "name": "read only",
+                                "expires_at": (clock.now() + timedelta(days=1)).isoformat(),
+                                "grants": [
+                                    {
+                                        "scope_pattern": f"user:{OWNER.user_id}",
+                                        "ops": ["files.read"],
+                                    }
+                                ],
+                            },
+                        )
+                        assert token.status_code == 201
+                        pat = {"Authorization": "Bearer " + token.json()["token"]}
+                        read = await unknown.get(FILES + "/stat", params=query, headers=pat)
+                        assert read.status_code == 200
+                        denied = await unknown.put(
+                            FILES + "/content",
+                            params=save,
+                            headers={**pat, "X-Mantle-Confirm": "files.write"},
+                            content=b"bad",
+                        )
+                        assert denied.status_code == 403
+                        invite = await owner.post(
+                            ROOT + "/invitations",
+                            headers=headers,
+                            json={
+                                "permissions": {"files.read": ["/work"]},
+                                "requires_confirmation": False,
+                            },
+                        )
+                        assert invite.status_code == 201
+                        claim = await guest.post(
+                            "/v1/invitations/redeem",
+                            headers=other,
+                            json={"code": invite.json()["code"]},
+                        )
+                        assert claim.json()["status"] == "active"
+                        shared = await guest.get(FILES + "/stat", params=query)
+                        assert (
+                            shared.status_code == 200
+                            and peer.invokes[-1].args["allowed_root"] == "/work"
+                        )
+                        outside = await guest.get(
+                            FILES + "/stat", params={"path": "/work-other/notes.txt"}
+                        )
+                        assert outside.status_code == 404
+                        denied = await guest.put(
+                            FILES + "/content",
+                            params=save,
+                            headers={**other, "X-Mantle-Confirm": "files.write"},
+                            content=b"bad",
+                        )
+                        assert denied.status_code == 404
+                        grant_url = "/v1/grants/" + claim.json()["id"]
+                        edit = await owner.patch(
+                            grant_url,
+                            headers=headers,
+                            json={
+                                "permissions": {
+                                    "device.view": True,
+                                    "files.read": ["/work"],
+                                    "files.write": ["/work"],
+                                }
+                            },
+                        )
+                        assert edit.status_code == 200
+                        shared_content = b"shared edit"
+                        guest_save = await guest.put(
+                            FILES + "/content",
+                            params={**query, "base_hash": fs.hash()},
+                            headers={**other, "X-Mantle-Confirm": "files.write"},
+                            content=shared_content,
+                        )
+                        assert guest_save.status_code == 200 and fs.content == shared_content
+                        assert all(v.args["allowed_root"] == "/work" for v in peer.invokes[-2:])
+                        fs.read_started.clear()
+                        fs.resume.clear()
+                        pending = asyncio.create_task(guest.get(FILES + "/content", params=query))
+                        try:
+                            await asyncio.wait_for(fs.read_started.wait(), 5)
+                            revoked = await owner.post(grant_url + "/revoke", headers=headers)
+                            assert revoked.status_code == 204
+                        finally:
+                            fs.resume.set()
+                        canceled = await asyncio.wait_for(pending, 5)
+                        assert (
+                            canceled.status_code == 404 and shared_content not in canceled.content
+                        )
+                        gone = await guest.get(FILES + "/stat", params=query)
+                        assert gone.status_code == 404
+                    finally:
+                        await peer.close()
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(runner, 15)

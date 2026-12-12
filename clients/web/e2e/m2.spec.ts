@@ -1268,3 +1268,123 @@ test('library resumes lost part and completion replies, then confirms trash and 
   const scan = await new AxeBuilder({ page }).analyze()
   expect(scan.violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([])
 })
+
+test('device files page, search and confirm a versioned edit without losing conflicting text', async ({ page }, testInfo) => {
+  await installLayouts(page)
+  const owned = { id: id(501), name: 'Studio', status: 'online', revoked_at: null }
+  const file = { name: 'results.txt', kind: 'file', size: 10, mtime: 1700000000, path: '/work/results.txt' }
+  const hash = 'a'.repeat(64)
+  let writes = 0
+  await page.route('**/v1/devices**', (route) => {
+    const request = route.request()
+    const { pathname, searchParams } = new URL(request.url())
+    if (pathname.endsWith('/invoke')) {
+      expect(request.postDataJSON().op).toBe('system.info')
+      return route.fulfill({ json: { ok: true, data: { allowed: ['/work'], file_service: 'files.v2' } } })
+    }
+    if (pathname.endsWith('/files')) {
+      expect(searchParams.get('path')).toBe('/work')
+      if (searchParams.has('cursor')) {
+        expect(searchParams.get('cursor')).toBe('notes')
+        return route.fulfill({ json: { path: '/work', entries: [file], next_cursor: null, truncated: false } })
+      }
+      return route.fulfill({ json: { path: '/work', entries: [{ ...file, kind: 'dir', name: 'notes' }],
+        next_cursor: 'notes', truncated: true } })
+    }
+    if (pathname.endsWith('/search')) {
+      expect(request.postDataJSON()).toMatchObject({ root: '/work', mode: 'content', query: 'hello' })
+      return route.fulfill({ json: { matches: [file], truncated: true, trust: 'untrusted' } })
+    }
+    if (pathname.endsWith('/stat')) {
+      expect(searchParams.get('path')).toBe(file.path)
+      expect(searchParams.get('hash')).toBe('true')
+      return route.fulfill({ json: { ...file, version: '1:1', content_hash: hash, trust: 'untrusted' } })
+    }
+    if (pathname.endsWith('/content')) {
+      expect(searchParams.get('path')).toBe(file.path)
+      if (request.method() === 'GET') {
+        expect(searchParams.get('version')).toBe('1:1')
+        return route.fulfill({ body: Buffer.from('\uFEFFhello\r\n'), contentType: 'application/octet-stream',
+          headers: { 'X-File-Version': '1:1', 'X-File-Size': String(file.size) } })
+      }
+      expect(request.method()).toBe('PUT')
+      expect(searchParams.get('base_hash')).toBe(hash)
+      expect(request.headers()['x-mantle-confirm']).toBe('files.write')
+      expect(request.headers()['x-csrf-token']).toBe('fixture-csrf')
+      expect(request.postDataBuffer()).toEqual(Buffer.from('\uFEFFupdated\r\n'))
+      if (++writes === 1) return route.fulfill({ status: 409, json: { error: { code: 'version_conflict' } } })
+      return route.fulfill({ json: { path: file.path, written: 12, content_hash: 'b'.repeat(64) } })
+    }
+    return route.fulfill({ json: pathname.endsWith(owned.id) ? owned : { items: [owned], next_cursor: null } })
+  })
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.goto('/files/' + owned.id)
+  await page.getByRole('button', { name: 'Load more' }).click()
+  await expect(page.getByText('results.txt', { exact: false })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Load more' })).toHaveCount(0)
+  await page.getByRole('combobox', { name: 'Search in' }).selectOption('content')
+  await page.getByRole('searchbox').fill('hello')
+  await page.getByRole('button', { name: 'Search files' }).click()
+  await expect(page.getByText(/Partial results/)).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
+  await page.screenshot({ path: testInfo.outputPath('device-files.png') })
+  const dialog = page.getByRole('dialog')
+  for (let attempt = 0; attempt <= 1; attempt++) {
+    await page.getByRole('button', { name: /results.txt/ }).click()
+    await expect(dialog).toContainText(hash)
+    await dialog.getByRole('button', { name: 'Edit text' }).click()
+    const text = dialog.getByRole('textbox')
+    await expect(text).toHaveValue('hello\n')
+    await text.fill('updated\n')
+    await dialog.getByRole('button', { name: 'Save changes' }).click()
+    expect(writes).toBe(attempt)
+    await dialog.getByRole('button', { name: 'Replace file' }).click()
+    if (attempt === 0) {
+      await expect(dialog.getByRole('alert')).toContainText('file changed')
+      await expect(text).toHaveValue('updated\n')
+      await expect(dialog.getByRole('button', { name: 'Save changes' })).toHaveCount(0)
+      await page.screenshot({ path: testInfo.outputPath('device-conflict.png') })
+      const scan = await new AxeBuilder({ page }).analyze()
+      expect(scan.violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([])
+      await page.keyboard.press('Escape')
+      await dialog.getByRole('button', { name: 'Discard changes' }).click()
+    }
+    await expect(dialog).toHaveCount(0)
+  }
+  await expect(page.getByText('Changes saved to the device.')).toBeVisible()
+  expect(writes).toBe(2)
+})
+
+test('device file sharing uses only read APIs within the granted folder', async ({ page }) => {
+  await installLayouts(page)
+  const shared = { id: id(502), name: 'Shared studio', shared_by: id(99), permissions: { 'device.view': true, 'files.read': ['/reports'] }, status: 'online' }
+  const invoked: string[] = []
+  await page.route('**/v1/devices**', (route) => {
+    const { pathname, searchParams } = new URL(route.request().url())
+    if (pathname.endsWith('/capabilities')) return route.fulfill({ json: [] })
+    if (pathname.endsWith('/invoke')) invoked.push('invoke')
+    const file = { name: 'report.txt', kind: 'file', size: 0, mtime: 1700000000 }
+    if (pathname.endsWith('/files')) {
+      expect(searchParams.get('path')).toBe('/reports')
+      return route.fulfill({ json: { path: '/reports', entries: [file], next_cursor: null, truncated: false } })
+    }
+    if (pathname.endsWith('/content')) {
+      expect(route.request().method()).toBe('GET')
+      return route.fulfill({ body: '', headers: { 'Content-Length': '0', 'X-File-Version': '1:1', 'X-File-Size': '0' } })
+    }
+    if (pathname.endsWith('/stat')) {
+      expect(searchParams.get('path')).toBe('/reports/report.txt')
+      return route.fulfill({ json: { ...file, version: '1:1', content_hash: 'f'.repeat(64) } })
+    }
+    return route.fulfill({ json: pathname.endsWith(shared.id) ? shared : { items: [], next_cursor: null } })
+  })
+  await page.goto('/devices/' + shared.id)
+  await page.getByRole('button', { name: 'File details' }).click()
+  await expect(page.getByLabel(/Replace with a local file/)).toHaveCount(0)
+  await page.getByRole('button', { name: 'Read text' }).click()
+  const content = page.getByRole('dialog').getByRole('textbox')
+  await expect(content).toHaveValue('')
+  await expect(content).not.toBeEditable()
+  await expect(page.getByText(/Upload|Copy to…|Run a command/)).toHaveCount(0)
+  expect(invoked).toEqual([])
+})

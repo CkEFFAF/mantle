@@ -18,6 +18,22 @@ The client uses system HTTPS trust by default. For a deployment using a private 
 
 The [packaging directory](packaging/) contains a systemd user unit, a launchd agent and a Windows Scheduled Task example. Use the installed `mantle` executable path and the same user account that enrolled the device. For launchd, replace the example home directory before installing the agent.
 
+## Device files
+
+Upgrade both the gateway and the client, then restart the client to negotiate `files.v2`. New installations grant no folders. Use an existing directory in place of `PATH`.
+
+```sh
+mantle device allow PATH
+mantle device exclude PATH/private
+mantle device allowed
+mantle device unexclude PATH/private
+mantle device disallow PATH
+```
+
+An exclusion hides a file or subtree even inside an allowed directory. The client also hides its configuration directory and pending transfer files. A broader allowed parent remains in effect after removing a nested grant. Exclusions apply to file operations. Shell commands and local agents run with the operating system account's own access, so grant them separately and carefully.
+
+In the workspace, choose **Files** and an online device. Search names with a case-sensitive glob or UTF-8 content with a regular expression. Saving checks the previous SHA-256 digest and asks for confirmation. See the [file service guide](../docs/development/m4-device-files.md) for limits and sharing.
+
 ## M3 local model
 
 To offer an on-device Ollama or llama.cpp model, set `MANTLE_DEVICE_LOCAL_MODEL_URL` to a numeric loopback address such as `http://127.0.0.1:11434`. Set `MANTLE_DEVICE_LOCAL_MODEL` to a model installed on the device, such as `qwen3:4b`. Restart the device client to advertise `model.complete` for the owner's background summary and memory jobs.

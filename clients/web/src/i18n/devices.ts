@@ -1,4 +1,17 @@
 export const devicesEn = {
+  files: {
+    mode: 'Search in', names: 'File names', contents: 'Contents', query: 'Search this folder',
+    glob: 'e.g. *.txt', regex: 'Text or regular expression', search: 'Search files',
+    results: 'Results for “{{query}}”', clear: 'Clear search', none: 'No files matched.',
+    partial: 'Partial results. Narrow the search or open a subfolder.',
+    details: 'File details', edit: 'Edit text', read: 'Read text', text: 'File contents',
+    replace: 'Replace with a local file (up to 4 MiB)', chosen: 'Selected {{name}}',
+    notText: 'This file cannot be edited as UTF-8 text. Download it to open it locally.',
+    tooBig: 'Changes must be 4 MiB or smaller.', save: 'Save changes', write: 'Replace file',
+    confirm: 'Replace “{{name}}” on the device?', discard: 'Discard changes to “{{name}}”?',
+    drop: 'Discard changes', saved: 'Changes saved to the device.',
+    conflict: 'The file changed on the device. Your changes were kept here. Copy them before reopening the file.',
+  },
   work: {
     files: 'Files', offline: 'Connect the device to browse files and run commands.',
     noFolders: 'No folder is allowed on this device yet. Run `mantle device allow PATH` on it.',
@@ -74,6 +87,19 @@ export const devicesEn = {
 }
 
 export const devicesZh = {
+  files: {
+    mode: '搜索范围', names: '文件名', contents: '文件内容', query: '搜索当前文件夹',
+    glob: '例如 *.txt', regex: '文本或正则表达式', search: '搜索文件',
+    results: '“{{query}}”的搜索结果', clear: '清除搜索', none: '没有找到匹配的文件。',
+    partial: '只显示部分结果。请缩小搜索范围或打开子文件夹。',
+    details: '文件详情', edit: '编辑文本', read: '阅读文本', text: '文件内容',
+    replace: '选择本地文件替换（最多 4 MiB）', chosen: '已选择 {{name}}',
+    notText: '此文件无法作为 UTF-8 文本编辑。请下载到本地打开。',
+    tooBig: '修改后的文件不能超过 4 MiB。', save: '保存修改', write: '确认替换',
+    confirm: '确定替换设备上的“{{name}}”吗？', discard: '放弃对“{{name}}”的修改吗？',
+    drop: '放弃修改', saved: '已将修改保存到设备。',
+    conflict: '设备上的文件已更改。你的修改仍保留在这里，请先复制，再重新打开文件。',
+  },
   work: {
     files: '文件', offline: '设备上线后可浏览文件和运行命令。',
     noFolders: '此设备尚未允许任何文件夹。请在设备上运行 `mantle device allow 路径`。',

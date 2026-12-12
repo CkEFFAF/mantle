@@ -328,6 +328,7 @@ dependencies = [
     { name = "keyring" },
     { name = "mantle-protocol" },
     { name = "psutil" },
+    { name = "pydantic-core" },
     { name = "pywin32", marker = "sys_platform == 'win32'" },
     { name = "websockets" },
 ]
@@ -345,6 +346,7 @@ requires-dist = [
     { name = "keyring", specifier = ">=25,<27" },
     { name = "mantle-protocol", directory = "../packages/mantle-protocol" },
     { name = "psutil", specifier = ">=6,<8" },
+    { name = "pydantic-core", specifier = ">=2.18,<3" },
     { name = "pywin32", marker = "sys_platform == 'win32'", specifier = ">=308,<400" },
     { name = "websockets", specifier = ">=14,<17" },
 ]

@@ -17,7 +17,7 @@
 | M1 阶段 C Web 与收尾 | ✅ 完成（PR #15、#16） |
 | M2 | 🔶 旅程 7 与模拟供应商对账已验证，[退出验收](development/m2-exit.md)跟踪性能、真实对账与评审 |
 | M3 | 🔶 已落地来源与信任、后台模型链路、情节、编译器与写入器。本地代理已接入共享记忆，Web 记忆面板已接通。[历史导入](development/m3-knowledge-import.md)和只读旧库导出已接通。[夜间维护](development/m3-nightly-maintenance.md)已通过单用户 1 万条压测。[Octopus 合成迁移演练](development/m3-octopus-migration.md)通过。真实迁移与个人评估仍待验收 |
-| M4 | 🔶 [工作区布局](development/m4-workspace-layouts.md)、[首方面板 SDK](development/m4-panel-sdk.md)与[资料库](development/m4-library.md)已接通，下一项为 M4-04 设备文件服务 |
+| M4 | 🔶 [工作区布局](development/m4-workspace-layouts.md)、[首方面板 SDK](development/m4-panel-sdk.md)、[资料库](development/m4-library.md)与[设备文件服务](development/m4-device-files.md)已接通，下一项为 M4-05 多格式查看器 |
 | M5–M7 | ⬜ 未开始 |
 
 后续工作从 `main` 开分支，数据库迁移头为 `0041d`。M1 的退出门槛见 §2。
@@ -180,7 +180,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | M4-01 | 布局系统、分割、标签组、保存布局、独立链接 | [m07](specs/modules/m07-workspace-ui.md) | ✅ PR #66 · [使用说明](development/m4-workspace-layouts.md) · [复核](development/review-m4-01-layouts.md) · 迁移 0041c |
 | M4-02 | 面板契约与 SDK；首方面板迁移 | m07、[m05](specs/modules/m05-plugin-system.md) | ✅ PR #67 · [使用与接入](development/m4-panel-sdk.md) · 无新增迁移 |
 | M4-03 | blob、资料库条目、文件版本；对象存储 | [m24](specs/modules/m24-library.md) | ✅ PR #68 · [配置与验收](development/m4-library.md) · 迁移 0041d · 上传 CPU 未达标，参考机待测 |
-| M4-04 | 设备文件服务：列表、范围读取、搜索、写回 | [m19](specs/modules/m19-files-documents.md) | ⬜ |
+| M4-04 | 设备文件服务：列表、范围读取、搜索、写回 | [m19](specs/modules/m19-files-documents.md) | ✅ PR #69 · [使用与验证](development/m4-device-files.md) · 无新增迁移 |
 | M4-05 | 查看器：文本、代码、Markdown、日志、PDF、图片、表格、笔记本 | m19 | ⬜ |
 | M4-06 | 编辑与协同文档（Yjs） | m19、[m12](specs/modules/m12-offline-sync.md) | ⬜ |
 | M4-07 | 评论、锚点、建议（迁移编号待分配） | m19 | ⬜ |

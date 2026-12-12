@@ -433,7 +433,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 区域 | 端点 |
 | --- | --- |
 | 资料库 | `GET/POST /v1/library`、`GET/PATCH/DELETE /v1/library/{id}`、`POST /v1/library/{id}/restore`、`POST /v1/uploads`（init）、`GET/DELETE /v1/uploads/{id}`（进度与取消）、`PUT /v1/uploads/{id}/parts/{n}`、`POST /v1/uploads/{id}/complete`、`GET /v1/library/{id}/content`（Range，可选版本 ID）、`GET /v1/library/{id}/versions`、`POST /v1/library/{id}/versions/{v}/restore` |
-| 设备文件 | `GET /v1/devices/{id}/files?path=&cursor=`、`GET …/files/stat?path=`、`GET …/files/content?path=&offset=&length=`、`POST …/files/search`、`PUT …/files/content`（`base_hash`，权限判定 `files.write`） |
+| 设备文件 | `GET /v1/devices/{id}/files?path=&cursor=&limit=`、`GET …/files/stat?path=&hash=true`、`GET …/files/content?path=&offset=&length=&version=`、`POST …/files/search`、`PUT …/files/content?path=&base_hash=`。写回需 `files.write`、`X-Mantle-Confirm: files.write` 和原文件 SHA-256。见[设备文件](development/m4-device-files.md)。 |
 | 文档 | `POST /v1/documents`、`GET /v1/documents/{id}`、WS 频道 `document:<id>`、`POST /v1/documents/{id}/snapshot` |
 | 评论 | `GET /v1/comments?target=`、`POST /v1/comments`、`PATCH /v1/comments/{id}`、`POST /v1/comments/{id}/resolve|accept|reject` |
 | WOPI | `GET /wopi/files/{id}`、`GET/POST /wopi/files/{id}/contents`、`POST /wopi/files/{id}`（锁）；令牌为短期、绑定文件与用户的 `access_token` 查询参数 |
@@ -733,7 +733,7 @@ M3-11 的[旧库记忆核对](development/m3-octopus-migration.md)沿用 0041 �
 | `/settings/providers`、`/settings/models`、`/usage` | 供应商、模型、用量 | M2 |
 | `/groups`、`/groups/:id` | 群组与成员 | M2 |
 | `/memory`、`/memory/review`、`/memory?view=weekly`、`/imports/:id` | 记忆、审阅、每周摘要、导入 | M3 |
-| `/library?scope=…`、`/p/library?scope=…`、`/files/:deviceId/*`、`/d/:documentId` | 资料库、设备文件、文档 | M4 |
+| `/library?scope=…`、`/p/library?scope=…`、`/files/:deviceId`、`/p/files:<uuid>`、`/d/:documentId` | 资料库、设备文件、文档 | M4 |
 | `/workspace?scope=…`、`/p/:panel?scope=…` | 分屏工作区与独立面板链接，权限及恢复规则见 [m07 §3.4](specs/modules/m07-workspace-ui.md#34-m4) | M4 |
 | `/inbox` | 收件箱 | M4 |
 | `/automations`、`/automations/triggers/:id`、`/automations/workflows/:id` | 自动化 | M5 |

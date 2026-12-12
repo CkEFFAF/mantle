@@ -173,6 +173,12 @@ export function WorkspacePage() {
   return <DirectoryPage scope={search.scope} open={search.open} />
 }
 
+export function DeviceFilesPage() {
+  const { deviceId } = useParams({ from: '/workspace/m2/files/$deviceId' })
+  const { scope } = useSearch({ from: '/workspace/m2/files/$deviceId' })
+  return <DirectoryPage panel={'files:' + deviceId} scope={scope} />
+}
+
 export function LibraryPage() {
   const { scope } = useSearch({ from: '/workspace/m2/library' })
   return <DirectoryPage panel="library" scope={scope} />

@@ -1,6 +1,6 @@
 # m19 文件、文档与评论
 
-里程碑：M4 · 包：`mantle.files`、`mantle.documents`、设备端 `device/mantle_device/files.py`、前端查看器 · 依赖：m04（设备能力）、m24、m12（Yjs 同步）、m11（路径，M6 前仅直连设备） · 技术设计：[模块 19](../../mantle/design/technical-design.md#module-19-files-and-documents)
+里程碑：M4 · 包：`mantle.files`、`mantle.documents`、设备端 `device/src/mantle_device/files.py`、前端查看器 · 依赖：m04（设备能力）、m24、m12（Yjs 同步）、m11（路径，M6 前仅直连设备） · 技术设计：[模块 19](../../mantle/design/technical-design.md#module-19-files-and-documents)
 
 ## 1. 范围
 
@@ -18,16 +18,20 @@
 | 操作 | 参数 | 返回 |
 | --- | --- | --- |
 | `files.list` | `path`、`cursor`、`limit≤1000` | 条目（名称、类型、大小、修改时间）、`next_cursor` |
-| `files.stat` | `path` | 元数据、内容哈希（按需计算，大文件分块哈希） |
-| `files.read` | `path`、`offset`、`length≤4 MB` | 字节（大于 4 MB 走传输服务 m23） |
-| `files.search` | `root`、`query`（文件名 glob 或内容正则）、`limit` | 匹配列表（内容搜索仅限文本文件，单文件 ≤ 10 MB） |
-| `files.write` | `path`、`base_hash`、`content` 或传输句柄 | 新哈希；`base_hash` 不符返回 `conflict` |
+| `files.stat` | `path`、`hash` | 元数据、`version`，按需流式计算普通文件的 SHA-256（`content_hash`） |
+| `files.read` | `path`、`offset`、`length`、可选 `version` | 设备返回 ≤512 KiB 的 Base64 数据、文件总长、版本、偏移与 EOF。HTTP 每次最多 4 MiB，多段必须同一版本。 |
+| `files.search` | `root`、`query`、`mode`（`name` 文件名 glob 或 `content` 内容正则）、`limit≤200` | 路径和元数据、`truncated`。内容搜索只读取 ≤10 MiB 的 UTF-8 文本。 |
+| `files.write` | `path`、`base_hash`、`transfer_id`、`mode`、`offset` 和分块 `data` | 在同一目录暂存，提交时复核原文件 SHA-256，再原子替换。返回新哈希，冲突返回已有错误码 `version_conflict`。 |
 
-设备端只在用户配置的根目录内操作（默认家目录，可设排除列表）；拒绝符号链接逃逸与 `..`。
+M4-04 继续使用 F-05 的显式授权目录。默认无可访问路径，避免升级自动公开整个家目录。`mantle device exclude` 设置文件或子树排除项，客户端配置与暂存文件始终隐藏。拒绝 `..`、符号链接和 Windows 重解析点。排除项约束文件接口，不改变本机命令的操作系统权限。
+
+v4 帧上限为 1,000,000 字节。网关只向协商 `files.v2` 的设备发送新版操作，将 HTTP 数据按 512 KiB 分片，逐片校验偏移和返回内容。已有 F-05 的浏览、上传与跨设备复制继续可用。详见[设备文件使用说明](../../development/m4-device-files.md)。
 
 ### 3.2 HTTP
 
-`GET /v1/devices/{id}/files?path=`、`GET /v1/devices/{id}/files/content?path=&offset=&length=`、`POST /v1/devices/{id}/files/search`、`PUT /v1/devices/{id}/files/content`（需 `files.write` 权限与 m08 判定）；`/v1/documents`（创建、打开）；WebSocket 频道 `document:<id>`（Yjs 同步协议：`sync step1/2`、`update`、`awareness`）；`/v1/comments`（增删改、解决、接受建议）。
+以 `/v1/devices/{id}/files` 为前缀。`GET ?path=&cursor=&limit=` 分页，`GET /stat?path=&hash=true` 返回 SHA-256，`GET /content?path=&offset=&length=&version=` 返回原始字节和 `X-File-Size`、`X-File-Version`，`POST /search` 接收 JSON。`PUT /content?path=&base_hash=` 接收最多 4 MiB 二进制数据，须显式传 `X-Mantle-Confirm: files.write`。
+
+`/v1/documents`（创建、打开）；WebSocket 频道 `document:<id>`（Yjs 同步协议：`sync step1/2`、`update`、`awareness`）；`/v1/comments`（增删改、解决、接受建议）。
 
 ## 4. 行为
 
@@ -54,7 +58,8 @@
 
 ## 5. 权限与安全
 
-- 设备文件访问需要设备属主或含 `files.read`/`files.write` 的授权；写操作经 m08 权限判定（`file.write` 类别）。
+- 设备文件访问要求属主或有效共享授权，读取和写回分别判断 `files.read`、`files.write`。共享按路径组件检查并传递目录边界，逐片检查授权。PAT 也需对应操作权限。会话写请求需要 CSRF。
+- 直接写回按 m08 的 `files.write` 类别要求逐次确认并记录 `permission.decided`，确认缺失返回 403。沿用既有机器人审批，通用规则引擎由 M5 交付。
 - 文件内容为 `untrusted`。
 - PDF 与笔记本渲染在沙箱中（无脚本执行；笔记本 HTML 输出用 sandbox iframe）。
 
@@ -64,7 +69,7 @@
 
 ## 7. 测试与验收
 
-- 设备文件服务：根目录限制、符号链接逃逸、`base_hash` 冲突、大文件分页。
+- 设备文件服务覆盖显式根目录、排除项、链接逃逸、分页与搜索、跨帧范围读取、共享中途撤销、并发写回和冲突草稿。见[测试方法](../../development/m4-device-files.md#验证)。
 - 锚点：随机编辑序列下的重定位属性测试（未被删除的引用文本必须找到）。
 - Yjs：并发编辑收敛（两个客户端 + 服务器重启）；压缩前后状态一致。
 - 旅程 6（m30）。

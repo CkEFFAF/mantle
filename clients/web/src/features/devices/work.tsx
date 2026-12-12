@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -9,7 +9,10 @@ import { useAction } from '../../ui/use-action'
 import { ActionError, Input, QueryStatus, Section, formatTime } from '../../ui/workspace'
 import styles from '../../ui/workspace.module.css'
 import { useViewer, viewerKey } from '../auth/viewer'
+import { workspaceFeatures } from '../auth/features'
 import { botsQuery } from '../workbench/queries'
+import { FileInspector, FileSearch, readDeviceFile } from './file-service'
+import ui from './files.module.css'
 
 type Invoked = components['schemas']['DeviceInvokeReply']
 type OpClass = components['schemas']['FolderGrantReply']['op_class']
@@ -29,7 +32,15 @@ function join(folder: string, name: string): string {
 function parent(folder: string): string {
   const trimmed = folder.replace(/[\\/]+$/, '')
   const cut = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+  if (cut === 2 && /^[a-z]:/i.test(trimmed)) return trimmed.slice(0, 3)
   return cut <= 0 ? trimmed.slice(0, cut + 1) || '/' : trimmed.slice(0, cut)
+}
+
+function canEdit(path: string, write: string[] | boolean): boolean {
+  if (typeof write === 'boolean') return write
+  const normalize = (value: string) => (/^[A-Za-z]:[\\/]/.test(value)
+    ? value.replaceAll('\\', '/').toLowerCase() : value).replace(/\/+$/, '')
+  return write.some((root) => normalize(path).startsWith(normalize(root) + '/'))
 }
 
 function size(bytes: number, locale: string): string {
@@ -77,7 +88,11 @@ export function DeviceWork({ deviceId, online }: { deviceId: string; online: boo
   </>
 }
 
-export function DeviceFiles({ deviceId }: { deviceId: string }) {
+export function DeviceFiles({ deviceId, shared }: {
+  deviceId: string; shared?: { roots: string[]; write: boolean | string[] }
+}) {
+  const features = useQuery(workspaceFeatures)
+  const [file, inspect] = useState<string | null>(null)
   const { t, i18n } = useTranslation()
   const { profile } = useViewer()
   const action = useAction()
@@ -88,47 +103,72 @@ export function DeviceFiles({ deviceId }: { deviceId: string }) {
   const info = useQuery({
     queryKey: [...viewerKey(profile.user_id), 'devices', deviceId, 'info'],
     queryFn: async () => record((await invoke(deviceId, 'system.info', {}, 30)).data),
-    retry: false,
+    retry: false, enabled: !shared, gcTime: 0,
   })
-  const roots = info.data?.allowed
+  const v2 = features.data?.layouts === true && (!!shared || info.data?.file_service === 'files.v2')
+  const roots = shared?.roots ?? info.data?.allowed
   const allowed = Array.isArray(roots) ? roots.map(String) : []
   const current = folder ?? allowed[0] ?? null
-  const listing = useQuery({
-    queryKey: [...viewerKey(profile.user_id), 'devices', deviceId, 'files', current],
-    queryFn: async () => {
+  const listing = useInfiniteQuery({
+    queryKey: [...viewerKey(profile.user_id), 'devices', deviceId, 'files', shared, current, v2],
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam, signal }) => {
+      if (v2) return responseData(await api.GET('/v1/devices/{device_id}/files', {
+        signal, params: { path: { device_id: deviceId }, query: { path: current ?? '', cursor: pageParam, limit: 100 } },
+      }))
       const data = record((await invoke(deviceId, 'files.list', { path: current }, 30)).data)
       return { path: String(data.path ?? current), entries: (Array.isArray(data.entries) ? data.entries : []) as Entry[],
-        truncated: data.truncated === true }
+        truncated: data.truncated === true, next_cursor: null }
     },
-    enabled: current !== null,
-    retry: false,
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
+    enabled: current !== null && (v2 || (!shared && info.isSuccess && !features.isPending)),
+    retry: false, gcTime: 0,
   })
+  const first = listing.data?.pages[0]
+  const entries = listing.data?.pages.flatMap((page) => page.entries) ?? []
   const devices = useQuery({
+    enabled: !shared && copying !== null,
     queryKey: [...viewerKey(profile.user_id), 'devices', 'owned-online'],
     queryFn: async ({ signal }) => responseData(await api.GET('/v1/devices', { params: { query: { limit: 100 } }, signal }))
       .items.filter((device) => !('shared_by' in device)),
   })
 
+  function browse(path: string) {
+    setFolder(path)
+    setTyped('')
+    setCopying(null)
+    setNotice(null)
+    action.setError(null)
+  }
+
   function open(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (typed.trim()) setFolder(typed.trim())
+    if (typed.trim()) browse(typed.trim())
   }
 
   function download(entry: Entry) {
     if (!current) return
     void action.action(async () => {
-      const parts: Uint8Array<ArrayBuffer>[] = []
-      let offset = 0
-      for (;;) {
-        const data = record((await invoke(deviceId, 'files.read', { path: join(current, entry.name), offset, length: CHUNK })).data)
-        const chunk = fromBase64(String(data.data ?? ''))
-        parts.push(chunk)
-        offset += chunk.length
-        setNotice(t('devices.work.progress', { done: size(offset, i18n.language), total: size(Number(data.size ?? 0), i18n.language) }))
-        if (data.eof === true || chunk.length === 0) break
+      const path = join(current, entry.name)
+      const progress = (done: number, total: number) =>
+        setNotice(t('devices.work.progress', { done: size(done, i18n.language), total: size(total, i18n.language) }))
+      let blob: Blob
+      if (v2) blob = await readDeviceFile(deviceId, path, progress)
+      else {
+        const parts: Uint8Array<ArrayBuffer>[] = []
+        let offset = 0
+        for (;;) {
+          const data = record((await invoke(deviceId, 'files.read', { path, offset, length: CHUNK })).data)
+          const chunk = fromBase64(String(data.data ?? ''))
+          parts.push(chunk)
+          offset += chunk.length
+          progress(offset, Number(data.size ?? 0))
+          if (data.eof === true || chunk.length === 0) break
+        }
+        blob = new Blob(parts)
       }
       const link = document.createElement('a')
-      link.href = URL.createObjectURL(new Blob(parts))
+      link.href = URL.createObjectURL(blob)
       link.download = entry.name
       link.click()
       setTimeout(() => URL.revokeObjectURL(link.href), 10_000)
@@ -177,39 +217,42 @@ export function DeviceFiles({ deviceId }: { deviceId: string }) {
   }
 
   return <Section title={t('devices.work.files')}>
-    <QueryStatus {...info} />
-    {info.data && allowed.length === 0 && <p className={styles.meta}>{t('devices.work.noFolders')}</p>}
+    {!shared && <QueryStatus {...info} />}
+    {!shared && info.data && allowed.length === 0 && <p className={styles.meta}>{t('devices.work.noFolders')}</p>}
     {allowed.length > 0 && <p className={styles.meta}>{t('devices.work.allowed')}: {allowed.map((root) => <button
-      key={root} type="button" className={styles.button} onClick={() => setFolder(root)}>{root}</button>)}</p>}
-    <form className={styles.row} onSubmit={open}>
+      key={root} type="button" className={styles.button} onClick={() => browse(root)}>{root}</button>)}</p>}
+    <form className={styles.row + ' ' + ui.path} onSubmit={open}>
       <Input label={t('devices.work.folder')} value={typed} placeholder={current ?? '/'}
         onChange={(event) => setTyped(event.target.value)} maxLength={1024} />
       <button type="submit" className={styles.button}>{t('devices.work.open')}</button>
     </form>
     {current !== null && <>
-      <div className={styles.actions}>
-        <strong>{listing.data?.path ?? current}</strong>
-        <button type="button" className={styles.button} onClick={() => setFolder(parent(current))}>{t('devices.work.up')}</button>
+      <div className={styles.actions + ' ' + ui.path}>
+        <strong>{first?.path ?? current}</strong>
+        <button type="button" className={styles.button} disabled={allowed.includes(current) || parent(current) === current}
+          onClick={() => browse(parent(current))}>{t('devices.work.up')}</button>
         <button type="button" className={styles.button} disabled={listing.isFetching} onClick={() => { void listing.refetch() }}>{t('m2.refresh')}</button>
-        <label className={styles.button}>{t('devices.work.upload')}
+        {!shared && <label className={styles.button}>{t('devices.work.upload')}
           <input type="file" hidden disabled={action.busy} onChange={(event) => {
             const file = event.target.files?.[0]
             event.target.value = ''
             if (file) upload(file)
-          }} /></label>
+          }} /></label>}
       </div>
+      {v2 && <FileSearch key={current} deviceId={deviceId} root={current} open={browse} inspect={inspect} />}
       <QueryStatus {...listing} />
-      {listing.data && <ul className={styles.list}>
-        {listing.data.entries.length === 0 && <li className={styles.meta}>{t('devices.work.empty')}</li>}
-        {listing.data.entries.map((entry) => <li key={entry.name} className={styles.row}>
+      {listing.isSuccess && <ul className={styles.list + ' ' + ui.path}>
+        {entries.length === 0 && <li className={styles.meta}>{t('devices.work.empty')}</li>}
+        {entries.map((entry) => <li key={entry.name} className={styles.row}>
           {entry.kind === 'dir'
-            ? <button type="button" className={styles.button} onClick={() => setFolder(join(current, entry.name))}>{entry.name}/</button>
+            ? <button type="button" className={styles.button} onClick={() => browse(join(current, entry.name))}>{entry.name}/</button>
             : <span>{entry.name} <small className={styles.meta}>{size(entry.size, i18n.language)} · {formatTime(new Date(entry.mtime * 1000).toISOString(), i18n.language)}</small></span>}
           {entry.kind === 'file' && <span className={styles.actions}>
+            {v2 && <button type="button" className={styles.button} onClick={() => inspect(join(current, entry.name))}>{t('devices.files.details')}</button>}
             <button type="button" className={styles.button} disabled={action.busy} onClick={() => download(entry)}>{t('devices.work.download')}</button>
-            <button type="button" className={styles.button} onClick={() => setCopying(copying === entry.name ? null : entry.name)}>{t('devices.work.copyTo')}</button>
+            {!shared && <button type="button" className={styles.button} onClick={() => setCopying(copying === entry.name ? null : entry.name)}>{t('devices.work.copyTo')}</button>}
           </span>}
-          {copying === entry.name && <form className={styles.form} onSubmit={(event) => copy(event, entry.name)}>
+          {!shared && copying === entry.name && <form className={styles.form} onSubmit={(event) => copy(event, entry.name)}>
             <label>{t('devices.work.targetDevice')}<select name="to_device" defaultValue={deviceId}>
               {devices.data?.map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}
             </select></label>
@@ -220,7 +263,15 @@ export function DeviceFiles({ deviceId }: { deviceId: string }) {
           </form>}
         </li>)}
       </ul>}
-      {listing.data?.truncated && <p className={styles.meta}>{t('devices.work.truncated')}</p>}
+      {listing.hasNextPage && <button type="button" className={styles.button} disabled={listing.isFetching}
+        onClick={() => void listing.fetchNextPage()}>{t('workspace.more')}</button>}
+      {!v2 && first?.truncated && <p className={styles.meta}>{t('devices.work.truncated')}</p>}
+      {v2 && file && <FileInspector key={file} deviceId={deviceId} path={file} canWrite={canEdit(file, shared?.write ?? true)}
+        close={() => inspect(null)} saved={() => {
+          inspect(null)
+          setNotice(t('devices.files.saved'))
+          void listing.refetch()
+        }} />}
     </>}
     {notice && <p className={styles.meta} role="status">{notice}</p>}
     <ActionError error={action.error} />
