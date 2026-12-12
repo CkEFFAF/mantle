@@ -238,9 +238,8 @@ async def test_episode_api_from_idle_queue_with_session_and_pat(
                 f"{memory_path}/feedback", json={"signal": "wrong", "version": 100}, headers=headers
             )
             assert stale.status_code == 409
-            assert (
-                await owner.delete(memory_path, headers=headers, params={"version": 100})
-            ).status_code == 409
+            stale_delete = await owner.delete(memory_path, headers=headers, params={"version": 100})
+            assert stale_delete.status_code == 409
             assert (await owner.get(memory_path)).json()["lineage"][0]["operation"] == "add"
             assert (await owner.get(memory_path, headers=conversation_token)).status_code == 403
             helpful = await owner.post(
@@ -249,9 +248,10 @@ async def test_episode_api_from_idle_queue_with_session_and_pat(
             assert helpful.status_code == 200 and helpful.json()["feedback"] == 1
             last_feedback = (await owner.get(memory_path)).json()["lineage"][0]
             assert last_feedback["operation"] == "reinforce"
-            assert (
-                await owner.post(f"/v1/memory/lineage/{last_feedback['id']}/undo", headers=headers)
-            ).status_code == 204
+            undo_feedback = await owner.post(
+                f"/v1/memory/lineage/{last_feedback['id']}/undo", headers=headers
+            )
+            assert undo_feedback.status_code == 204
             assert (await owner.get(memory_path)).json()["feedback"] == 0
             second = await owner.post(
                 "/v1/conversations", json={"title": "Preference"}, headers=headers
