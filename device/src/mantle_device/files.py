@@ -215,15 +215,14 @@ class Folder:
             "xb": os.O_CREAT | os.O_EXCL | os.O_WRONLY,
             "ab": os.O_APPEND | os.O_WRONLY,
         }[mode]
-        if mode != "xb":
-            before = self.info(name)
-            if _linked(before) or not stat.S_ISREG(before.st_mode):
-                raise _blocked(granted)
+        before = None if mode == "xb" else self.info(name)
+        if before is not None and (_linked(before) or not stat.S_ISREG(before.st_mode)):
+            raise _blocked(granted)
         fd = os.open(self.ref(name), flags | _FLAGS, 0o600, dir_fd=self.fd)
         try:
             actual = os.fstat(fd)
             if not stat.S_ISREG(actual.st_mode) or (
-                mode != "xb" and not os.path.samestat(actual, before)
+                before is not None and not os.path.samestat(actual, before)
             ):
                 raise _blocked(granted)
             return os.fdopen(fd, mode)

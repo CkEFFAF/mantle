@@ -25,12 +25,15 @@ from mantle_protocol.model_completion import (
 )
 from pydantic import ValidationError
 
+from . import files
 from .acp import AgentError, agent_settings, available_agents, run_agent
 from .brief import BriefUnavailable
-from .files import DeviceFiles, OperationError, allowed_roots
-from .files import set_allowed as set_allowed
+from .files import OperationError, allowed_roots
 from .local_model import LocalModel
 from .mcp import ToolRelay
+
+# Keep the pre-files.v2 configuration helper available to existing integrations.
+set_allowed = files.set_allowed
 
 MAX_LINE = 4000
 TAIL = 16 * 1024
@@ -48,10 +51,10 @@ class Operations:
     """The client's configuration directory, where ``allowed.json`` lives."""
 
     local_model: LocalModel | None = field(default_factory=LocalModel.from_environment)
-    _files: DeviceFiles = field(init=False)
+    _files: files.DeviceFiles = field(init=False)
 
     def __post_init__(self) -> None:
-        self._files = DeviceFiles(self.directory)
+        self._files = files.DeviceFiles(self.directory)
 
     def features(self) -> tuple[str, ...]:
         return (
