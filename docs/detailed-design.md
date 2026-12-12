@@ -747,7 +747,8 @@ M3-11 的[旧库记忆核对](development/m3-octopus-migration.md)沿用 0041 �
 - 新增 `src/realtime/`：单例 WebSocket 客户端（重连指数退避 0.5–30 s、订阅表、每频道游标、`resync` 处理），把事件写入 TanStack Query 缓存（`queryClient.setQueryData`）；断线状态条。
 - `src/features/layouts/` 管理 M4 布局树，`src/panels/` 实现 `PanelDefinition`、首方注册表和宿主。M2 保留原页面。M4-02 的文档面板先编辑已有 `note` 记录。M4-06 引入协同文档。见[面板 SDK](development/m4-panel-sdk.md)。
 - 聊天：虚拟列表（`@tanstack/react-virtual`）；流式增量按 `(message_id, seq)` 重组；Markdown 渲染（`react-markdown` + `rehype-sanitize`，禁原始 HTML）与代码高亮（`shiki`，按需加载语言）；输入框 `@`/`#`/`/` 补全。
-- 文档（M4）：`yjs` + CodeMirror 6（Markdown）与 ProseMirror（富文本）绑定；PDF 用 `pdfjs-dist` 在 Worker 中渲染。
+- `src/features/viewers/` 是资料库和设备文件共用的[只读查看器](development/m4-file-viewers.md)。宿主限定文件版本和读取范围，PDF 由独立沙箱中的 `pdfjs-dist` Worker 解析，沙箱绘制后只返回位图和页码信息。笔记本 HTML 在另一空权限沙箱中显示。
+- 文档（M4-06）使用 `yjs`，分别与 CodeMirror 6（Markdown）和 ProseMirror（富文本）绑定。
 - 插件面板（M7）：跨源 iframe（`sandbox="allow-scripts"`），`postMessage` 桥只暴露面板 SDK。
 - 体积预算：初始壳 < 300 KB gzip（CI 检查）；聊天、文档、PDF、管理员各为独立分块。
 

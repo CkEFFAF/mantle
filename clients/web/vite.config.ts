@@ -1,10 +1,11 @@
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vitest/config'
+import { pdfFrame } from './scripts/pdf-frame'
 
 const gateway = process.env.MANTLE_WEB_GATEWAY ?? 'http://127.0.0.1:8000'
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), pdfFrame()],
   server: {
     host: '127.0.0.1',
     proxy: {

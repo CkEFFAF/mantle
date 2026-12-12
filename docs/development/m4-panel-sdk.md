@@ -31,7 +31,7 @@
 
 ## 后续边界与验证
 
-当前文档使用记录服务的 `note` 类型。设备文件服务见 [M4-04](m4-device-files.md)。多格式查看器与 Yjs 协作分别由 M4-05、M4-06 提供。外部插件不能动态注册脚本或 URL。第三方沙箱、跨窗口消息桥和独立发布的插件 SDK 见 [m05](../specs/modules/m05-plugin-system.md) 和 [m17](../specs/modules/m17-plugin-sdk.md)。
+当前文档使用记录服务的 `note` 类型。设备文件服务见 [M4-04](m4-device-files.md)。文件和资料库面板共用[多格式查看器](m4-file-viewers.md)。Yjs 协作由 M4-06 提供。外部插件不能动态注册脚本或 URL。第三方沙箱、跨窗口消息桥和独立发布的插件 SDK 见 [m05](../specs/modules/m05-plugin-system.md) 和 [m17](../specs/modules/m17-plugin-sdk.md)。
 
 - 在仓库根目录运行 `uv run pytest tests/integration/test_layouts.py tests/integration/test_tenant_isolation.py`，使用测试数据库验证存储实现、非法参数、跨账号与跨范围拒绝。
 - 在 `clients/web` 运行 `npm test` 与 `npm run e2e:m2 -- --grep "panel SDK"`。浏览器测试使用合成接口，覆盖草稿、版本冲突、固定确认、事件路由、布局恢复、移动文件浏览、中英文和无障碍检查。

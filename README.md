@@ -6,7 +6,7 @@ Mantle 是独立开发的个人上下文服务器，面向自托管的知识、�
 
 ## 本机开发
 
-需要 Python 3.12 以上和 uv。使用 PostgreSQL 16 以上及 pgvector 运行完整的数据库测试。
+需要 Python 3.12 以上和 uv。构建 Web 客户端需要 Node.js 22.13 或更高版本。使用 PostgreSQL 16 以上及 pgvector 运行完整的数据库测试。
 
 ```sh
 uv sync --locked
@@ -45,6 +45,10 @@ docker compose down
 ### 设备文件
 
 升级并重启设备客户端，在设备上运行 `mantle device allow PATH` 指定允许访问的目录。打开「文件」面板，选择在线设备，可按文件名或正文搜索、分段下载、编辑 UTF-8 文本或替换文件。写回前会核对原文件版本。共享目录和冲突处理见[设备文件使用说明](docs/development/m4-device-files.md)。
+
+### 文件预览
+
+在资料库文件或历史版本旁点击眼睛图标，在设备文件旁点击「预览」。可查看文本、代码、Markdown、日志、PDF、图片、表格和 Jupyter 笔记本。设备日志支持跟随、暂停和恢复。文件大小限制和兼容格式见[多格式查看器](docs/development/m4-file-viewers.md)。
 
 ### 历史导入
 

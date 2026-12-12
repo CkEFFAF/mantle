@@ -14,7 +14,7 @@
     "gen:api": "openapi-typescript openapi.json -o src/api/schema.ts"
   },
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.13.0"
   },
   "dependencies": {
     "@fontsource/fredoka": "^5.2.0",
@@ -22,10 +22,14 @@
     "@tanstack/react-query": "^5.80.0",
     "@tanstack/react-router": "^1.120.0",
     "@tanstack/react-virtual": "3.13",
+    "dompurify": "3.5.1",
+    "fflate": "0.8.4",
     "get-nonce": "^1.0.1",
     "i18next": "^25.0.0",
+    "image-size": "2.3.0",
     "lucide-react": "^0.548.0",
     "openapi-fetch": "^0.15.0",
+    "pdfjs-dist": "6.5.438",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-i18next": "^15.5.0",
@@ -44,6 +48,7 @@
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^5.0.0",
+    "esbuild": "0.28.2",
     "eslint": "^9.30.0",
     "globals": "^16.3.0",
     "jsdom": "^26.1.0",

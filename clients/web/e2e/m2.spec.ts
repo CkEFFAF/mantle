@@ -2,6 +2,7 @@ import AxeBuilder from '@axe-core/playwright'
 import { expect, test } from '@playwright/test'
 import type { Page, WebSocketRoute } from '@playwright/test'
 import type { components } from '../src/api/schema'
+import { mappedPdf, redPixel, sampleNotebook, samplePdf, sampleSheet, scanPdf } from './viewer-fixtures'
 
 type Schemas = components['schemas']
 type Message = Schemas['MessageReply']
@@ -1387,4 +1388,297 @@ test('device file sharing uses only read APIs within the granted folder', async 
   await expect(content).not.toBeEditable()
   await expect(page.getByText(/Upload|Copy to…|Run a command/)).toHaveCount(0)
   expect(invoked).toEqual([])
+})
+
+async function viewerLibrary(page: Page, files: Record<string, Buffer>) {
+  await installLayouts(page)
+  const ranges: { name: string; start: number; end: number }[] = []
+  const rows = Object.keys(files).map((name, n) => ({
+    ...base, id: id(600 + n), scope_id: 'user:' + user, kind: 'file', name, parent_id: null,
+    tags: [], current_version_id: id(700 + n), deleted_at: null, url: null, provenance: {}, trust: 'untrusted',
+  }))
+  const previous = id(812)
+  await page.route('**/v1/library**', (route) => {
+    const request = route.request()
+    expect(request.method()).toBe('GET')
+    const url = new URL(request.url())
+    const row = rows.find((entry) => url.pathname.includes(entry.id))
+    if (!row) return route.fulfill({ json: { items: rows, next_cursor: null } })
+    if (url.pathname.endsWith('/versions')) return route.fulfill({ json: {
+      items: [{ id: previous, item_id: row.id, size: 5, media_type: 'text/plain', author: {}, created_at: now }], next_cursor: null,
+    } })
+    const version = url.searchParams.get('version')
+    expect([row.current_version_id, previous]).toContain(version)
+    const content = version === previous ? Buffer.from('prior') : files[row.name]
+    const match = /^bytes=(\d+)-(\d+)$/.exec(request.headers().range ?? '')
+    if (!match || !content) throw new Error('Expected a versioned range')
+    const start = Number(match[1])
+    const end = Math.min(content.length, Number(match[2]) + 1)
+    ranges.push({ name: row.name, start, end })
+    if (start >= content.length) return route.fulfill({ status: 416, headers: { 'Content-Range': 'bytes */' + content.length }, json: {} })
+    return route.fulfill({ status: 206, contentType: 'application/octet-stream',
+      headers: { 'Content-Range': 'bytes ' + start + '-' + (end - 1) + '/' + content.length },
+      body: content.subarray(start, end) })
+  })
+  await page.goto('/library')
+  const dialog = page.getByRole('dialog')
+  const open = async (name: string) => {
+    await page.getByRole('button', { name: 'Preview “' + name + '”' }).click()
+    await expect(dialog.getByRole('heading', { name, exact: true })).toBeVisible()
+  }
+  const close = async () => {
+    await dialog.getByRole('button', { name: 'Close preview' }).click()
+    await expect(dialog).toHaveCount(0)
+  }
+  return { open, close, dialog, ranges }
+}
+
+test('viewer pins library versions, pages UTF-8, highlights code and toggles Markdown', async ({ page }, testInfo) => {
+  const { open, close, dialog, ranges } = await viewerLibrary(page, {
+    'large.txt': Buffer.from('a'.repeat(65535) + '数据' + 'b'.repeat(140000)),
+    'model.py': Buffer.from('def score(x):\n    return 3 * x'),
+    'run.md': Buffer.from('# Trial results\n\n**Matched** 14 cases.\n\n![no](https://probe.invalid/image)\n\n<script>void 0</script>'),
+    'empty.txt': Buffer.alloc(0), 'data.bin': Buffer.from([255, 0, 255]),
+  })
+  await open('large.txt')
+  const pre = dialog.locator('pre')
+  await expect(pre).toContainText('数')
+  expect(ranges.every((range) => range.end <= 65539)).toBe(true)
+  await dialog.getByRole('button', { name: 'Next page' }).click()
+  await expect(pre).toContainText('据')
+  expect(await pre.textContent().then((value) => value?.startsWith('据b'))).toBe(true)
+  await close()
+  await open('model.py')
+  await expect(dialog.locator('.hljs-keyword').first()).toHaveText('def')
+  await close()
+  await open('run.md')
+  await expect(dialog.getByRole('heading', { name: 'Trial results' })).toBeVisible()
+  await expect(dialog.locator('script,img')).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath('preview-reading.png') })
+  await dialog.getByRole('button', { name: 'Source' }).click()
+  await expect(pre).toContainText('# Trial results')
+  await close()
+  await open('empty.txt')
+  await expect(dialog).toContainText('This file is empty')
+  await close()
+  await open('data.bin')
+  await expect(dialog.getByRole('alert')).toContainText('UTF-8')
+  await close()
+  await page.getByRole('button', { name: /Manage.*large.txt/ }).click()
+  await page.getByRole('button', { name: 'Preview “large.txt”' }).last().click()
+  await expect(pre).toHaveText('prior')
+})
+
+test('viewer virtualizes CSV rows, filters TSV and switches read only XLSX sheets on mobile', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 375, height: 812 })
+  const { open, close, dialog } = await viewerLibrary(page, {
+    'runs.csv': Buffer.from(Array.from({ length: 2000 }, (_, n) => 'Run ' + n + ',' + n + ',"Cell, ' + n + '"').join('\r\n')),
+    'notes.tsv': Buffer.from('North\t4\nSouth\t20'),
+    'trials.xlsx': sampleSheet(),
+  })
+  await open('runs.csv')
+  await expect(dialog.getByText('Run 0', { exact: true })).toBeVisible()
+  expect(await dialog.locator('tbody tr').count()).toBeLessThan(80)
+  await dialog.getByRole('region').evaluate((node) => { node.scrollTop = node.scrollHeight })
+  await expect(dialog.getByText('Run 1999')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Sort column B' }).dblclick()
+  await expect(dialog.locator('tbody tr:not([aria-hidden]) td').first()).toHaveText('Run 1999')
+  await page.screenshot({ path: testInfo.outputPath('preview-table.png') })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
+  const scan = await new AxeBuilder({ page }).analyze()
+  expect(scan.violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([])
+  await close()
+  await open('notes.tsv')
+  await dialog.getByRole('searchbox').fill('south')
+  await expect(dialog.getByRole('cell', { name: '20' })).toBeVisible()
+  await expect(dialog.getByText('North')).toHaveCount(0)
+  await close()
+  await open('trials.xlsx')
+  await expect(dialog.getByText('Summary data')).toBeVisible()
+  await dialog.getByRole('combobox').selectOption({ label: 'Trials' })
+  await expect(dialog.getByText('Trial 42')).toBeVisible()
+  await expect(dialog.getByRole('cell', { name: '6', exact: true })).toBeVisible()
+  await expect(dialog).not.toContainText('3+3')
+})
+
+test('viewer isolates notebook HTML and presents inert outputs', async ({ page }, testInfo) => {
+  const outgoing: string[] = []
+  await page.route('https://probe.invalid/**', (route) => { outgoing.push(route.request().url()); return route.abort() })
+  const { open, dialog } = await viewerLibrary(page, { 'measurement.ipynb': sampleNotebook })
+  await open('measurement.ipynb')
+  await expect(dialog.getByRole('heading', { name: 'Measurement', exact: true })).toBeVisible()
+  await expect(dialog).toContainText('observations: 42')
+  await expect(dialog).toContainText('Interactive and executable outputs are hidden.')
+  const frame = dialog.locator('iframe')
+  await expect(frame).toHaveAttribute('sandbox', '')
+  await expect(frame.contentFrame().getByText('safe value')).toBeVisible()
+  await expect(frame.contentFrame().locator('script, img, a, iframe, form')).toHaveCount(0)
+  expect(outgoing).toEqual([])
+  await page.screenshot({ path: testInfo.outputPath('preview-notebook.png') })
+})
+
+test('viewer reads PDF pages using local worker and displays raster images', async ({ page }, testInfo) => {
+  const workers: string[] = []
+  page.on('worker', (worker) => workers.push(worker.url()))
+  const { open, close, dialog, ranges } = await viewerLibrary(page, {
+    'colors.pdf': samplePdf(), 'pixel.png': redPixel,
+  })
+  await open('colors.pdf')
+  const canvas = dialog.locator('canvas')
+  const pixel = () => canvas.evaluate((node: HTMLCanvasElement) =>
+    Array.from(node.getContext('2d')?.getImageData(20, 20, 1, 1).data ?? []))
+  await expect(dialog.getByRole('img', { name: 'PDF page 1' })).toBeVisible({ timeout: 15000 })
+  expect(await pixel()).toEqual([255, 0, 0, 255])
+  await dialog.getByRole('button', { name: 'Next page' }).click()
+  await expect.poll(pixel).toEqual([0, 0, 255, 255])
+  await expect(dialog.locator('iframe')).toHaveAttribute('sandbox', 'allow-scripts')
+  const frame = page.frames().find((entry) => entry.url().endsWith('/assets/pdf-frame.html'))
+  expect(await frame?.evaluate(() => window.origin)).toBe('null')
+  expect(workers.some((url) => url.startsWith('blob:null/'))).toBe(true)
+  expect(ranges.length).toBeGreaterThan(1)
+  expect(ranges.every((r) => r.end - r.start <= 65536)).toBe(true)
+  await dialog.getByRole('button', { name: 'Zoom in' }).click()
+  await expect(dialog).toContainText('125%')
+  await page.screenshot({ path: testInfo.outputPath('preview-pdf.png') })
+  await close()
+  await open('pixel.png')
+  await expect(dialog.getByRole('img', { name: 'pixel.png' })).toBeVisible()
+  await expect(dialog).toContainText('1 × 1')
+})
+
+test('viewer reads Chinese PDFs with a local predefined character map', async ({ page }, testInfo) => {
+  const warnings: string[] = []
+  const requests: string[] = []
+  page.on('console', (msg) => {
+    if (/warning.*(cmap|font|resource)/i.test(msg.text())) warnings.push(msg.text())
+  })
+  page.on('request', (request) => {
+    if (/\.(bcmap|ttf|pfb)(\?|$)/i.test(request.url())) requests.push(request.url())
+  })
+  const { open, dialog } = await viewerLibrary(page, { '中文.pdf': mappedPdf() })
+  await open('中文.pdf')
+  const canvas = dialog.getByRole('img', { name: 'PDF page 1' })
+  await expect(canvas).toBeVisible({ timeout: 15000 })
+  const ink = await canvas.evaluate((node: HTMLCanvasElement) => {
+    const context = node.getContext('2d')
+    return [12, 38, 64].map((x) => {
+      const pixels = context?.getImageData(Math.floor(x * node.width / 160), 0, Math.floor(26 * node.width / 160), node.height)
+      return pixels?.data.some((color, i) => i % 4 === 0 && color < 100)
+    })
+  })
+  await page.screenshot({ path: testInfo.outputPath('preview-chinese.png') })
+  expect(warnings).toEqual([])
+  expect(requests).toEqual([])
+  expect(ink).toEqual([true, true, true])
+})
+
+test('viewer reads scanned PDF images using bundled fax and JPEG 2000 decoders', async ({ page }, testInfo) => {
+  const { open, dialog } = await viewerLibrary(page, { 'scan.pdf': scanPdf() })
+  await open('scan.pdf')
+  const canvas = dialog.getByRole('img', { name: 'PDF page 1' })
+  await expect(canvas).toBeVisible({ timeout: 15000 })
+  const samples = await canvas.evaluate((node: HTMLCanvasElement) => {
+    const context = node.getContext('2d')
+    return [1, 3, 5, 7].map((x) => context?.getImageData(x * node.width / 8, node.height / 2, 1, 1).data[0])
+  })
+  await page.screenshot({ path: testInfo.outputPath('preview-scan.png') })
+  expect(samples).toEqual([0, 255, 0, 255])
+})
+
+test('viewer follows a rotating device log, pauses, resumes and hides revoked content', async ({ page }) => {
+  await installLayouts(page)
+  const owned = { id: id(830), name: 'Studio', status: 'online', revoked_at: null }
+  const path = '/work/runner.log'
+  let body = Buffer.from('start\n' + 'line\n'.repeat(16000) + 'old tail')
+  let version = '1:1'
+  let revoked = false
+  const reads: number[] = []
+  await page.route('**/v1/devices**', (route) => {
+    const request = route.request()
+    const { pathname, searchParams } = new URL(request.url())
+    if (pathname.endsWith('/invoke')) {
+      expect(request.postDataJSON().op).toBe('system.info')
+      return route.fulfill({ json: { ok: true, data: { allowed: ['/work'], file_service: 'files.v2' } } })
+    }
+    expect(request.method()).toBe('GET')
+    const row = { path, name: 'runner.log', kind: 'file', size: body.length, mtime: 1700000000 }
+    if (pathname.endsWith('/files')) return route.fulfill({ json: { path: '/work', entries: [row], next_cursor: null, truncated: false } })
+    if (pathname.endsWith('/stat')) {
+      expect(searchParams.get('hash')).toBe('false')
+      return route.fulfill({ json: { ...row, version, content_hash: null } })
+    }
+    if (pathname.endsWith('/content')) {
+      if (revoked) return route.fulfill({ status: 404, json: { error: { code: 'not_found' } } })
+      if (version !== searchParams.get('version')) return route.fulfill({ status: 409, json: { error: { code: 'version_conflict' } } })
+      const offset = Number(searchParams.get('offset'))
+      const length = Number(searchParams.get('length'))
+      expect(length).toBeLessThanOrEqual(65539)
+      reads.push(offset)
+      return route.fulfill({ body: body.subarray(offset, offset + length), contentType: 'application/octet-stream',
+        headers: { 'X-File-Size': String(body.length), 'X-File-Version': version } })
+    }
+    return route.fulfill({ json: pathname.endsWith(owned.id) ? owned : { items: [owned], next_cursor: null } })
+  })
+  await page.goto('/files/' + owned.id)
+  await page.getByRole('button', { name: 'Preview', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  const text = dialog.locator('pre')
+  await expect(text).toContainText('start')
+  await dialog.getByRole('button', { name: 'Follow log' }).click()
+  await expect(text).toContainText('old tail')
+  expect(reads.at(-1)).toBe(body.length - 65536)
+  body = Buffer.from('restarted\n')
+  version = '2:1'
+  await expect(text).toHaveText('restarted')
+  expect(reads.at(-1)).toBe(0)
+  await dialog.getByRole('button', { name: 'Pause log' }).click()
+  body = Buffer.from('restarted\nready\n')
+  version = '2:2'
+  await expect(dialog.getByText('Paused')).toBeVisible()
+  await expect(text).not.toContainText('ready')
+  await dialog.getByRole('button', { name: 'Follow log' }).click()
+  await expect(text).toContainText('ready')
+  revoked = true
+  await expect(dialog.getByRole('alert')).toContainText('unavailable')
+  await expect(text).toHaveCount(0)
+})
+
+test('viewer reports oversized rasters and PDF metadata without decoding or starting the sandbox', async ({ page }) => {
+  const oversized = Buffer.from(redPixel)
+  oversized.writeUInt32BE(20000, 16)
+  const { open, close, dialog } = await viewerLibrary(page, {
+    'wide.png': oversized,
+    'large.pdf': Buffer.from('placeholder'),
+    'long.md': Buffer.from('~~~js\n' + ' '.repeat(65530) + '# inside fence\n~~~'),
+  })
+  const loaded: string[] = []
+  page.on('request', (request) => { if (request.url().includes('pdf-frame')) loaded.push(request.url()) })
+  await page.route('**/v1/library/*/content?**', (route) => {
+    if (!route.request().url().includes(id(601))) return route.fallback()
+    return route.fulfill({ status: 206, body: Buffer.alloc(65536), headers: { 'Content-Range': 'bytes 0-65535/1073741824' } })
+  })
+  await open('wide.png')
+  await expect(dialog.getByRole('alert')).toContainText('preview limit')
+  await close()
+  await open('large.pdf')
+  await expect(dialog.getByRole('alert')).toContainText('preview limit')
+  expect(loaded).toEqual([])
+  await close()
+  await open('long.md')
+  await dialog.getByRole('button', { name: 'Next page' }).click()
+  await expect(dialog.locator('pre')).toContainText('# inside fence')
+  await expect(dialog.getByRole('heading', { name: 'inside fence' })).toHaveCount(0)
+})
+
+test('viewer reports a blocked PDF worker without falling back to application parsing', async ({ page }) => {
+  await page.addInitScript(() => {
+    if (location.pathname === '/assets/pdf-frame.html') {
+      Object.defineProperty(window, 'Worker', { value: function BlockedWorker() { throw new Error('blocked') } })
+    }
+  })
+  const { open, dialog, ranges } = await viewerLibrary(page, { 'restricted.pdf': samplePdf() })
+  await open('restricted.pdf')
+  await expect(dialog.getByRole('alert')).toContainText('Cannot read')
+  await expect(dialog.locator('canvas,iframe')).toHaveCount(0)
+  expect(ranges).toHaveLength(1)
 })
