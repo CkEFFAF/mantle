@@ -8,6 +8,7 @@ import { m2En, m2Zh } from './m2'
 import { importsEn, importsZh } from './imports'
 import { panelsEn, panelsZh } from './panels'
 import { libraryEn, libraryZh } from './library'
+import { viewerEn, viewerZh } from './viewer'
 import { layoutsEn, layoutsZh } from './layouts'
 import { memoryEn, memoryZh } from './memory'
 import { securityEn, securityZh, workspaceEn, workspaceZh } from './workspace'
@@ -26,6 +27,7 @@ const en = {
   layouts: layoutsEn,
   panels: panelsEn,
   library: libraryEn,
+  viewer: viewerEn,
   experiments: experimentsEn,
   retry: 'Retry',
   errors: {
@@ -62,6 +64,7 @@ const zh = {
   layouts: layoutsZh,
   panels: panelsZh,
   library: libraryZh,
+  viewer: viewerZh,
   experiments: experimentsZh,
   retry: '重试',
   errors: {

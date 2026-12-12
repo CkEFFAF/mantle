@@ -1,0 +1,133 @@
+/* A display:none frame suspends the renderer's animation frames in Chromium. */
+.sandbox { position: absolute; inset: 0 auto auto 0; width: 1px; height: 1px; opacity: 0; border: 0; pointer-events: none; }
+.overlay { position: fixed; inset: 0; z-index: 70; background: rgb(9 17 42 / 56%); }
+.dialog {
+  position: fixed;
+  z-index: 71;
+  inset: 0;
+  margin: auto;
+  inline-size: min(1080px, 94vw);
+  block-size: min(860px, 91dvh);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--radius-card);
+  box-shadow: 0 24px 80px rgb(10 17 40 / 28%);
+  background: var(--surface);
+  color: var(--ink);
+  --pad: clamp(14px, 2vw, 24px);
+  --mono: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+}
+.dialog :is(button, input, select) {
+  font: inherit;
+  font-weight: 500;
+  color: var(--ink);
+  min-block-size: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  max-inline-size: 100%;
+}
+.dialog button, .heading, .tools, .controls, .footer, .tabs label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.dialog button { justify-content: center; }
+.dialog button:hover:enabled { background: var(--subtle); }
+.dialog button[aria-pressed=true] { background: var(--primary); color: white; border-color: transparent; }
+.dialog button[aria-pressed=true]:hover { background: #304cb8; }
+.dialog button:disabled { opacity: .48; }
+.heading, .tools, .footer { padding: 10px var(--pad); border-bottom: 1px solid var(--border); }
+.heading { padding-block: 16px; gap: var(--space-3); }
+.heading > div { flex: 1; min-width: 0; }
+.heading h2 { margin: 0; font-size: 17px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.heading p { margin: 0; font-size: 12px; color: var(--muted); }
+.glyph {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 44px;
+  border-radius: 10px;
+  color: light-dark(var(--primary), #aec2ff);
+  background: var(--subtle);
+}
+.heading .close { padding: 8px; background: var(--canvas); }
+.workspace { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.tools, .footer { flex-wrap: wrap; justify-content: space-between; font-size: 13px; }
+.tools { background: var(--canvas); }
+.controls { gap: 6px; font-variant-numeric: tabular-nums; }
+.controls span { margin-inline: 4px; white-space: nowrap; }
+.footer { border-top: 1px solid var(--border); border-bottom: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+.status { margin: auto; display: grid; place-items: center; gap: 14px; padding: var(--pad); text-align: center; color: var(--muted); }
+.status [role=alert], .output [data-error=true] { color: var(--danger); }
+.scroll, .sheet, .media { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.scroll { padding: var(--pad); }
+.dialog :is(.scroll, .sheet, .media):focus-visible { outline-offset: -3px; }
+.plain, .logs, .code pre, .markup pre, .output pre {
+  font: 14px/1.65 var(--mono);
+  tab-size: 4;
+  margin: 0;
+}
+.plain, .output pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.logs, .code pre { white-space: pre; }
+.markup { margin-inline: auto; max-width: 78ch; line-height: 1.8; font-size: 16px; overflow-wrap: anywhere; }
+.markup > :first-child { margin-top: 0; }
+.markup pre { padding: var(--space-4); border-radius: var(--radius-control); background: var(--canvas); overflow: auto; }
+.markup blockquote { margin-inline: 0; padding-inline-start: 1em; border-left: 3px solid var(--primary); color: var(--muted); }
+.markup table { border-collapse: collapse; display: block; overflow: auto; }
+.markup th, .markup td { border: 1px solid var(--border); padding: 6px 10px; }
+.dialog :global(.hljs-comment) { color: var(--muted); }
+.dialog :global(.hljs-keyword) { color: light-dark(#6943a9, #d3b0ff); font-weight: 600; }
+.dialog :global(.hljs-string), .dialog :global(.hljs-attr) { color: var(--success); }
+.dialog :global(.hljs-number), .dialog :global(.hljs-literal) { color: light-dark(#9c4705, #ffbc8c); }
+.dialog :global(.hljs-title), .dialog :global(.hljs-built_in) { color: light-dark(var(--primary), #b4c5ff); }
+.media {
+  display: flex;
+  flex-direction: column;
+  background-color: var(--subtle);
+  background-image: radial-gradient(var(--border) 1px, transparent 1px);
+  background-size: 14px 14px;
+  padding: var(--pad);
+}
+.media canvas { height: auto; flex: none; margin: auto; box-shadow: 0 3px 18px rgb(18 28 65 / 14%); }
+.tabs { padding: 8px var(--pad) 0; background: var(--canvas); }
+.tabs select { min-inline-size: 0; max-width: 75%; }
+.sheet table { border-spacing: 0; min-width: 100%; font-variant-numeric: tabular-nums; }
+.sheet :is(td, th) {
+  border-inline-end: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  padding: 0 12px;
+  height: 36px;
+  white-space: pre;
+  overflow: hidden;
+  max-width: 32ch;
+  text-overflow: ellipsis;
+}
+.sheet td { white-space: nowrap; min-width: 110px; }
+.sheet th { background: var(--canvas); font-size: 13px; color: var(--muted); }
+.sheet thead th { position: sticky; inset-block-start: 0; z-index: 2; padding: 0; }
+.sheet tr > th:first-child { position: sticky; inset-inline-start: 0; width: 52px; min-width: 52px; z-index: 1; }
+.sheet thead tr > th:first-child { z-index: 3; }
+.sheet th button { width: 100%; min-height: 34px; background: transparent; border: 0; }
+.sheet th button:focus-visible { outline-offset: -3px; }
+.sheet tbody tr:hover { background: var(--subtle); }
+.cell { margin-inline: auto; max-width: 900px; }
+.cell + .cell { border-top: 1px solid var(--border); margin-top: 22px; padding-top: 18px; }
+.cell > span, .output > span { display: block; font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 8px; }
+.cell .code, .cell .plain { background: var(--canvas); padding: 16px; border-radius: 10px; overflow: auto; }
+.cell .markup { margin: 0; }
+.output { padding: 14px 0 0 16px; }
+.output iframe { display: block; width: 100%; height: 200px; border: 1px solid var(--border); background: white; }
+.output img { display: block; max-width: 100%; }
+@media (max-width: 620px) {
+  .dialog { inline-size: 100%; block-size: 100dvh; border-radius: 0; }
+  .dialog :is(button, input, select) { min-height: 40px; }
+  .tools { gap: 8px; }
+  .heading { padding-block: 12px; }
+  .controls { gap: 4px; }
+  .footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
+  .glyph { width: 34px; height: 38px; }
+}

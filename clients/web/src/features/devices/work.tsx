@@ -10,6 +10,7 @@ import { ActionError, Input, QueryStatus, Section, formatTime } from '../../ui/w
 import styles from '../../ui/workspace.module.css'
 import { useViewer, viewerKey } from '../auth/viewer'
 import { workspaceFeatures } from '../auth/features'
+import { PreviewButton } from '../viewers/preview'
 import { botsQuery } from '../workbench/queries'
 import { FileInspector, FileSearch, readDeviceFile } from './file-service'
 import ui from './files.module.css'
@@ -248,6 +249,7 @@ export function DeviceFiles({ deviceId, shared }: {
             ? <button type="button" className={styles.button} onClick={() => browse(join(current, entry.name))}>{entry.name}/</button>
             : <span>{entry.name} <small className={styles.meta}>{size(entry.size, i18n.language)} · {formatTime(new Date(entry.mtime * 1000).toISOString(), i18n.language)}</small></span>}
           {entry.kind === 'file' && <span className={styles.actions}>
+            {v2 && <PreviewButton className={styles.button} target={{ device: deviceId, name: entry.name, path: join(current, entry.name) }} />}
             {v2 && <button type="button" className={styles.button} onClick={() => inspect(join(current, entry.name))}>{t('devices.files.details')}</button>}
             <button type="button" className={styles.button} disabled={action.busy} onClick={() => download(entry)}>{t('devices.work.download')}</button>
             {!shared && <button type="button" className={styles.button} onClick={() => setCopying(copying === entry.name ? null : entry.name)}>{t('devices.work.copyTo')}</button>}
