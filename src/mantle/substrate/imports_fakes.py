@@ -3,6 +3,8 @@
 from datetime import datetime
 from uuid import UUID
 
+from mantle.core.ids import UUID7Source
+from mantle.core.protocol import IdSource
 from mantle.core.tenancy import TenantContext
 
 from .imports_protocol import (
@@ -15,6 +17,8 @@ from .imports_protocol import (
     MappingOptions,
     Prepared,
     Preview,
+    ReviewMemory,
+    ReviewRequest,
     applied_job,
     next_step,
     parsed_job,
@@ -24,7 +28,10 @@ from .jobs_fakes import InMemoryJobQueue
 
 
 class InMemoryImportStore:
-    def __init__(self, queue: InMemoryJobQueue):
+    def __init__(self, queue: InMemoryJobQueue, ids: IdSource | None = None):
+        self._ids = ids or UUID7Source()
+        self._preferences: dict[tuple[UUID, str, str], set[UUID]] = {}
+        self._review: dict[tuple[UUID, UUID], list[ReviewMemory]] = {}
         self._jobs: dict[tuple[UUID, UUID], Checkpoint] = {}
         self._queue = queue
         self.projects: set[tuple[UUID, str]] = set()
@@ -50,6 +57,21 @@ class InMemoryImportStore:
         if old.job.version != version:
             raise InvalidTransition
         return old
+
+    async def review(
+        self, ctx: TenantContext, job_id: UUID, request: ReviewRequest, now: datetime
+    ) -> list[ReviewMemory]:
+        keys = request.for_job(await self.get(ctx, job_id))
+        found = [
+            entry
+            for entry in self._review.get((ctx.user_id, job_id), [])
+            if entry.original_id in keys
+        ]
+        if len({entry.original_id for entry in found}) != len(found):
+            raise InvalidTransition
+        return sorted(
+            (entry for entry in found if entry.matches(keys)), key=lambda x: x.original_id
+        )
 
     async def recent(self, ctx: TenantContext) -> list[ImportJob]:
         found = [x.job for (owner, _), x in self._jobs.items() if owner == ctx.user_id]
@@ -113,7 +135,33 @@ class InMemoryImportStore:
         ):
             await self.fail(ctx, job_id, version, "invalid_project", now)
             return
-        job = applied_job(old.job, items, sum(len(i.facts) for i in items), finished, now)
+        if old.job.status not in ("importing", "sampling") or old.job.options is None:
+            raise InvalidTransition
+        created = 0
+        root = f"user:{ctx.user_id}"
+        rows = self._review.setdefault((ctx.user_id, job_id), [])
+        for item in items:
+            scope = old.job.options.projects.get(item.entity.project or "", root)
+            for fact in item.facts:
+                if fact.kind == "preference" and not fact.expired:
+                    sources = self._preferences.setdefault(
+                        (ctx.user_id, scope, fact.text.lower()), set()
+                    )
+                    existing = bool(sources)
+                    sources.add(job_id)
+                    if existing:
+                        continue
+                created += 1
+                if item.entity.kind == "memory" and scope == root and not fact.expired:
+                    rows.append(
+                        ReviewMemory(
+                            original_id=fact.original_id,
+                            memory_id=self._ids(),
+                            content=fact.text,
+                            version=1,
+                        )
+                    )
+        job = applied_job(old.job, items, created, finished, now)
         self.output.setdefault((ctx.user_id, job_id), []).extend(items)
         await self._put(ctx, old, job, offset)
 
@@ -142,6 +190,12 @@ class InMemoryImportStore:
         if old.job.status != "undoing":
             raise InvalidTransition
         self.output.pop((ctx.user_id, job_id), None)
+        self._review.pop((ctx.user_id, job_id), None)
+        for key, sources in list(self._preferences.items()):
+            if key[0] == ctx.user_id:
+                sources.discard(job_id)
+                if not sources:
+                    del self._preferences[key]
         job = old.job.model_copy(
             update={
                 "status": "undone",

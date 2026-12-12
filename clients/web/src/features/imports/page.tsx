@@ -14,6 +14,7 @@ import { useViewer } from '../auth/viewer'
 import { Confirm } from '../memory/actions'
 import { memoryKey } from '../memory/data'
 import { m2Key, projectOptions } from '../workbench/queries'
+import { OctopusReview } from './octopus'
 import styles from './imports.module.css'
 
 type Schema = components['schemas']
@@ -230,6 +231,8 @@ export function ImportDetail() {
           {job.status !== 'preview' && <Skipped stats={job.stats} />}
           {job.stats.extractive > 0 && <p className={shared.meta}>{t('imports.extractive')}</p>}
         </Section>}
+      {job.status === 'done' && preview?.recipe === 'octopus' &&
+        <OctopusReview key={user + job.id} job={job} user={user} />}
       {job.status === 'preview' && <Setup key={job.version} job={job} user={user} changed={changed} />}
       <div className={shared.actions}>
         <Link className={styles.back} to="/memory">{t('imports.memory')}</Link>

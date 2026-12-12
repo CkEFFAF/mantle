@@ -25,6 +25,8 @@ from mantle.substrate.imports_protocol import (
     ImportNotFound,
     InvalidTransition,
     MappingOptions,
+    ReviewMemory,
+    ReviewRequest,
 )
 
 from ..authentication import BrowserPrincipal, RecentPrincipal, identity_database
@@ -189,6 +191,23 @@ async def status(job_id: UUID, principal: BrowserPrincipal, store: Store) -> Imp
         return (await store.get(principal.tenant(), job_id)).job
     except ImportNotFound:
         _missing()
+
+
+@router.post("/{job_id}/octopus-review", responses=_ERRORS, openapi_extra=_READ)
+async def octopus_review(
+    job_id: UUID, body: ReviewRequest, request: Request, principal: BrowserPrincipal, store: Store
+) -> list[ReviewMemory]:
+    """Match local source fingerprints. This lookup never approves or modifies memories."""
+    try:
+        return await store.review(
+            principal.tenant(), job_id, body, request.app.state.memory_clock.now()
+        )
+    except ImportNotFound:
+        _missing()
+    except InvalidTransition:
+        raise MantleError(
+            ErrorCode.STATE_CONFLICT, "Import or review does not match", status_code=409
+        ) from None
 
 
 async def _change(

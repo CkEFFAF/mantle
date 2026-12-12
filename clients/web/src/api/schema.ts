@@ -1404,6 +1404,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/imports/{job_id}/octopus-review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Octopus Review
+         * @description Match local source fingerprints. This lookup never approves or modifies memories.
+         */
+        post: operations["octopus_review_v1_imports__job_id__octopus_review_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/imports/{job_id}/sample": {
         parameters: {
             query?: never;
@@ -5500,6 +5520,34 @@ export interface components {
             bots?: string[];
             /** Projects */
             projects?: string[];
+        };
+        /** ReviewKey */
+        ReviewKey: {
+            /** Content Sha256 */
+            content_sha256: string;
+            /** Original Id */
+            original_id: string;
+        };
+        /** ReviewMemory */
+        ReviewMemory: {
+            /** Content */
+            content: string;
+            /**
+             * Memory Id
+             * Format: uuid
+             */
+            memory_id: string;
+            /** Original Id */
+            original_id: string;
+            /** Version */
+            version: number;
+        };
+        /** ReviewRequest */
+        ReviewRequest: {
+            /** Candidates */
+            candidates: components["schemas"]["ReviewKey"][];
+            /** Source Sha256 */
+            source_sha256: string;
         };
         /** @enum {string} */
         Role: "system" | "user" | "assistant";
@@ -13565,6 +13613,95 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ImportJob"];
+                };
+            };
+            /** @description Browser session required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF or recent authentication required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Import or project unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Stale version or action unavailable */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Archive too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    octopus_review_v1_imports__job_id__octopus_review_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewMemory"][];
                 };
             };
             /** @description Browser session required */

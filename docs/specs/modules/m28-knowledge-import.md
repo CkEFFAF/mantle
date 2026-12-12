@@ -53,7 +53,7 @@ class Recipe(Protocol):
 
 - **ChatGPT**：导出 zip 中 `conversations.json`（树形 `mapping`，取 `current_node` 回溯的当前分支；跳过系统与隐藏消息）。
 - **Claude**：导出 zip 中 `conversations.json`（`chat_messages` 线性列表）与项目文档（作为记录）。
-- **Octopus**：`mantle-admin import octopus` 读取旧库生成导入包：会话；机器人（保留原指令，映射到最接近的角色模板）；记忆（用户在 Octopus 中手写的为 `confirmed`，其余 `tentative`）；设备只作为提示，需重新登记。
+- **Octopus**：`mantle-admin import octopus` 读取旧库生成导入包：会话；机器人（保留原指令，映射到最接近的角色模板）；记忆（初始为 `tentative`，旧服务有手写证据且本人核对保存的变为 `confirmed`）；设备只作为提示，需重新登记。
 - 未知字段忽略并计入 `stats.skipped`，不失败。
 
 ## 5. 权限与安全
@@ -87,4 +87,11 @@ M3-08（导入与配方）、M3-11（Octopus 迁移）。
 - `GET /v1/imports` 返回本账号最近 20 个任务。上传要求已完成二次验证的浏览器会话。样本与确认请求的正文包含 `version`、`projects`、`exclude`、`since`、`until`，停止和移除要求 `?version=`。试导入真实写入并固定范围，继续时从同一检查点接续。相同摘要直到撤销完成后才允许重新上传。
 - 解析期间保留 `uploaded`，按批次把模型分析和存储包含在 `sampling` 或 `importing` 中。工作进程在事务外本地分析，模型仅能选择用户原话的序号，无可用模型时使用本地摘取。每批情节、谱系与检查点一起提交，无需再投递通用写入器作业。导入会话已归档，助手使用任务 ID 作为只读作者，没有可执行的机器人身份。
 - `import_memory_sources` 通过含属主的复合外键记录同一作用域内合并的偏好与各自证据。移除时保留其他来源和用户后来改写的正文，清理本次导入产生的历史快照。
-- 旧库命令增加必填的 `--user-id` 与 `--output`，DSN 可通过 `MANTLE_OCTOPUS_DSN` 提供。单账号只读导出会话，原机器人指令、建议模板和设备提示只进入不可信笔记。独立记忆服务的提取及手写来源确认留给 M3-11。可编辑的中间文件不能自行声明 `confirmed`。
+- 旧库命令增加必填的 `--user-id` 与 `--output`，DSN 可通过 `MANTLE_OCTOPUS_DSN` 提供。单账号只读导出会话，原机器人指令、建议模板和设备提示只进入不可信笔记。独立记忆服务的提取及手写来源确认见 §10。可编辑的中间文件不能自行声明 `confirmed`。
+
+## 10. M3-11 旧库记忆与手写核对
+
+- 原命令保持默认行为。显式指定 `--memory-source shared|separate` 并给出新的 `--report` 路径才读取 PostgreSQL 记忆表。仅选旧账号私有机器人，校验配置后端，按旧服务的命名规则匹配命名空间。要求旧库使用 ASCII 机器人 ID，命名空间与任何其他机器人冲突时拒绝。只读连接按可重复读快照访问，禁止自动使用旧库中保存的连接信息。独立库另需 `MANTLE_OCTOPUS_MEMORY_DSN` 和逐个指定的 `--memory-agent`，读取正文前核对每个命名空间的非空会话链接。
+- 取有效、未被替换的原子记忆。按命名空间与原 ID 的组合摘要生成稳定标识。按类别转换偏好、决定、待办，其他保守地保存为事实。超过 4000 字、空白和触发脱敏规则的记忆只计入跳过数。报告仅含汇总、摘要与候选动作。匹配新增或修订日志必须是唯一的用户操作，实体、目标、时间及正文一致。新增另验人工候选，修订另验旧记录指向当前条目。
+- `POST /v1/imports/{id}/octopus-review` 限浏览器会话和有效 CSRF。请求为 `{source_sha256, candidates: [{original_id, content_sha256}]}`。最多 20 个原 ID，不可重复。空列表只核验导入包。任务须是本人已完成的 Octopus 导入。跨账号返回 404，文件不匹配、任务状态冲突或重复候选返回 409，结构非法返回 422。
+- 按来源关联、个人根作用域、主来源 ID、正文摘要、有效期及未改动的初始版本筛选。返回 `{memory_id, original_id, content, version}` 数组。核对只读且不缓存，不提升任何内容的信任。原始报告未签名，不能替代人的判断。原设计中旧库手写内容确认为 `confirmed` 的步骤放在本人逐条查看之后，沿用 `PATCH /v1/memory/{id}` 的正文和版本检查。详见[演练报告](../../development/m3-octopus-migration.md)。

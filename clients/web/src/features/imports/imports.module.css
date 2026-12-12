@@ -58,3 +58,21 @@
   .link svg { display: none; }
   .badge { padding-inline: 9px; }
 }
+
+.reviewFile {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  min-block-size: 40px;
+  padding: 8px 16px;
+  cursor: pointer;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  font-weight: 600;
+}
+.reviewFile:focus-within { outline: 2px solid var(--focus); outline-offset: 3px; }
+.reviewFile input { position: absolute; inset: 0; opacity: 0; inline-size: 100%; block-size: 100%; cursor: pointer; }
+.candidate { padding-block-start: 14px; border-block-start: 1px solid var(--border); min-inline-size: 0; }
+.candidate p { margin-block: 6px 12px; line-height: 1.6; white-space: pre-wrap; }
+.candidate small { color: var(--muted); }

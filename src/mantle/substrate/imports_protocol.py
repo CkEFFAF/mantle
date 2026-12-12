@@ -1,5 +1,6 @@
 """User-owned archive import contract. Never put archive content or filenames in jobs."""
 
+import hashlib
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal, Protocol
@@ -193,7 +194,43 @@ def scheduled(owner: UUID, job: ImportJob, now: datetime) -> JobDraft | None:
     )
 
 
+class ReviewKey(ImportModel):
+    original_id: str = Field(pattern=r"^atom-[0-9a-f]{64}$")
+    content_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ReviewRequest(ImportModel):
+    source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    candidates: list[ReviewKey] = Field(max_length=20)
+
+    def for_job(self, current: Checkpoint) -> dict[str, str]:
+        job = current.job
+        found = {item.original_id: item.content_sha256 for item in self.candidates}
+        if (
+            job.status != "done"
+            or not job.preview
+            or job.preview.recipe != "octopus"
+            or current.digest != self.source_sha256
+            or len(found) != len(self.candidates)
+        ):
+            raise InvalidTransition
+        return found
+
+
+class ReviewMemory(ImportModel):
+    original_id: str
+    memory_id: UUID
+    content: str = Field(repr=False)
+    version: int
+
+    def matches(self, keys: dict[str, str]) -> bool:
+        return keys.get(self.original_id) == hashlib.sha256(self.content.encode()).hexdigest()
+
+
 class ImportStore(Protocol):
+    async def review(
+        self, ctx: TenantContext, job_id: UUID, request: ReviewRequest, now: datetime
+    ) -> list[ReviewMemory]: ...
     async def create(
         self, ctx: TenantContext, job_id: UUID, digest: str, now: datetime
     ) -> ImportJob: ...
