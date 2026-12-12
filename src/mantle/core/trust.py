@@ -47,7 +47,9 @@ _KINDS = frozenset(
         "unknown",
     }
 )
+REUSABLE_ORIGIN_KINDS = _KINDS - {"unknown", "peer"}
 _REF = re.compile(r"[a-z][a-z0-9_-]{0,31}:[a-zA-Z0-9._-]{1,128}(?:#[a-zA-Z0-9._-]{1,128})?")
+ORIGIN_REF_PATTERN = "^" + _REF.pattern + "$"
 _TOOL = re.compile(r"[a-z][a-z0-9_.-]{0,127}")
 
 
@@ -87,7 +89,7 @@ def content_trust(
 ) -> TrustLevel:
     """Classify content for reuse, including legacy rows whose origin was never recorded."""
     source = known_origin(provenance)
-    if not source or source["kind"] in ("unknown", "peer"):
+    if not source or source["kind"] not in REUSABLE_ORIGIN_KINDS:
         return "untrusted"
     if reader is not None and source["kind"] == "user" and source["ref"] != f"user:{reader}":
         return "untrusted"

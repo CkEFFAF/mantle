@@ -5,6 +5,7 @@ import { authEn, authZh } from './auth'
 import { devicesEn, devicesZh } from './devices'
 import { experimentsEn, experimentsZh } from './experiments'
 import { m2En, m2Zh } from './m2'
+import { memoryEn, memoryZh } from './memory'
 import { securityEn, securityZh, workspaceEn, workspaceZh } from './workspace'
 
 const en = {
@@ -16,6 +17,7 @@ const en = {
   security: securityEn,
   workspace: workspaceEn,
   m2: m2En,
+  memory: memoryEn,
   experiments: experimentsEn,
   retry: 'Retry',
   errors: {
@@ -45,6 +47,7 @@ const zh = {
   security: securityZh,
   workspace: workspaceZh,
   m2: m2Zh,
+  memory: memoryZh,
   experiments: experimentsZh,
   retry: '重试',
   errors: {

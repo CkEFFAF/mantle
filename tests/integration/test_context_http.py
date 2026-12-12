@@ -148,10 +148,44 @@ async def test_preview_and_native_task_share_the_context_boundary(
             AsyncClient(transport=transport, base_url=address) as owner,
             AsyncClient(transport=transport, base_url=address) as stranger,
         ):
+            browser = "/v1/memory/browse"
+            assert (await owner.post(browser, json={})).status_code == 401
             route = "/v1/context/preview"
             assert (await owner.post(route, json=body)).status_code == 401
             headers = await login(owner, OWNER)
             outsider = await login(stranger, STRANGER)
+            assert (await owner.post(browser, json={})).status_code == 403
+            assert (
+                await owner.post(browser, json={"limit": 101}, headers=headers)
+            ).status_code == 422
+            assert (
+                await owner.post(browser, json={"cursor": "bad"}, headers=headers)
+            ).status_code == 422
+            search = {"text": "nebula", "weekly": True, "limit": 2}
+            page = await owner.post(browser, json=search, headers=headers)
+            assert page.status_code == 200 and page.headers["cache-control"] == "no-store"
+            next_page = await owner.post(
+                browser, json={**search, "cursor": page.json()["next_cursor"]}, headers=headers
+            )
+            assert {row["id"] for row in page.json()["items"] + next_page.json()["items"]} == {
+                str(VISIBLE),
+                str(HIDDEN),
+                str(WITHDRAWN),
+            }
+            assert (
+                await stranger.post(browser, json={**search, "scope": root}, headers=outsider)
+            ).status_code == 404
+            assert (await stranger.post(browser, json=search, headers=outsider)).json()[
+                "items"
+            ] == []
+            listed = await owner.get(
+                "/v1/memory", params={"scope": root, "tier": "tentative", "q": "nebula"}
+            )
+            assert [row["id"] for row in listed.json()["items"]] == [str(VISIBLE)]
+            tentative = await owner.post(
+                browser, json={**search, "tier": "tentative"}, headers=headers
+            )
+            assert [row["id"] for row in tentative.json()["items"]] == [str(VISIBLE)]
             assert (await owner.post(route, json=body)).status_code == 403
             assert (await stranger.post(route, json=body, headers=outsider)).status_code == 404
             assert (
@@ -307,6 +341,12 @@ async def test_preview_and_native_task_share_the_context_boundary(
             assert used is not None and used.use_count == 1 and used.last_used_at is not None
             used = await memory.get(ctx, EXPLICIT)
             assert used is not None and used.use_count == 1 and used.last_used_at is not None
+            detail = f"/v1/memory/{VISIBLE}"
+            use = (await owner.get(detail)).json()["latest_use"]
+            assert use["run_id"] == str(call.run_id) and use["tokens"] > 0
+            assert set(use) == {"run_id", "tokens", "created_at", "block", "score"}
+            assert (await stranger.get(detail)).status_code == 404
+            assert await traces.latest_use(TenantContext(STRANGER), VISIBLE, clock.now()) is None
             clock_now = clock.now()
             retention = PostgresContextRetention(group_db)
             assert await retention.purge(clock_now + timedelta(days=60)) == 0
@@ -315,6 +355,7 @@ async def test_preview_and_native_task_share_the_context_boundary(
                     "UPDATE public.context_traces SET created_at = %s WHERE run_id = %s",
                     (clock_now - timedelta(days=31), call.run_id),
                 )
+            assert (await owner.get(detail)).json()["latest_use"] is None
             assert await retention.purge(clock_now) == 1
             assert (await owner.get(trace_route)).status_code == 404
 

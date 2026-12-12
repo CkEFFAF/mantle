@@ -47,7 +47,9 @@ class BuildAssets(StaticFiles):
         return response
 
 
-def install_web(app: FastAPI, configured: Path | None, *, workspace: bool = False) -> None:
+def install_web(
+    app: FastAPI, configured: Path | None, *, workspace: bool = False, memory: bool = False
+) -> None:
     directory = (configured if configured is not None else Path("clients/web/dist")).resolve()
     index = (directory / "index.html").resolve()
     if not index.is_relative_to(directory) or not index.is_file():
@@ -70,7 +72,10 @@ def install_web(app: FastAPI, configured: Path | None, *, workspace: bool = Fals
             },
         )
 
-    for path in (*_APP_PATHS, *(_WORKSPACE_PATHS if workspace else ())):
+    paths = _APP_PATHS + (_WORKSPACE_PATHS if workspace else ())
+    if memory and workspace:
+        paths += ("/memory", "/memory/review")
+    for path in paths:
         app.add_api_route(path, shell, methods=["GET", "HEAD"], include_in_schema=False)
     assets = directory / "assets"
     if assets.is_dir():

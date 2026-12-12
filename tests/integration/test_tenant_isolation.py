@@ -139,6 +139,7 @@ TENANT_MEMORY_QUERIES = {
         "remember",
         "get",
         "list_items",
+        "browse",
         "update",
         "retract",
         "feedback",
@@ -160,6 +161,7 @@ TENANT_CONTEXT_QUERIES = {
     "PostgresContextSource.earlier",
     "PostgresContextSource.visible_pieces",
     "PostgresContextTraceStore.get",
+    "PostgresContextTraceStore.latest_use",
     "PostgresContextTraceStore.save",
     "PostgresContextTraceStore.mark_used",
 }

@@ -113,7 +113,7 @@ export function useWorkbenchEvents(user: string, conversationId: string | null, 
       },
       refresh(channel) {
         if (channel === 'user') {
-          for (const name of ['conversations', 'bots', 'tasks', 'runs', 'providers', 'models', ...usage]) invalidate(name)
+          for (const name of ['conversations', 'bots', 'tasks', 'runs', 'providers', 'models', 'memory', ...usage]) invalidate(name)
         } else if (channel.startsWith('conversation:')) {
           const id = channel.slice('conversation:'.length)
           void history.request(id)
@@ -126,6 +126,8 @@ export function useWorkbenchEvents(user: string, conversationId: string | null, 
           if (frame.type.startsWith('task.') || frame.type.startsWith('run.')) {
             invalidate('tasks')
             invalidate('runs')
+          } else if (frame.type.startsWith('memory.') || frame.type.startsWith('episode.')) {
+            invalidate('memory')
           } else if (frame.type.startsWith('bot.')) {
             invalidate('bots')
             if (typeof frame.payload.bot_id === 'string') invalidate('bot', frame.payload.bot_id)

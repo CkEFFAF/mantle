@@ -2,7 +2,7 @@
 
 import base64
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Literal, NoReturn
 from uuid import UUID
 
@@ -14,10 +14,13 @@ from mantle.core.grants import GrantOperation
 from mantle.core.principal import Principal, PrincipalKind
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.trust import content_trust, recorded_origin
+from mantle.substrate.context_protocol import MemoryUse
+from mantle.substrate.context_traces import PostgresContextTraceStore
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_protocol import (
     InvalidMemory,
+    MemoryBrowse,
     MemoryChanges,
     MemoryConflict,
     MemoryDraft,
@@ -101,6 +104,7 @@ class FeedbackBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     signal: Signal
+    version: int | None = Field(default=None, ge=1)
 
 
 class MemoryReply(BaseModel):
@@ -127,7 +131,21 @@ class MemoryReply(BaseModel):
     updated_at: datetime
 
 
+class BrowseBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] = ""
+    status: MemoryStatus = "active"
+    kind: MemoryKind | None = None
+    tier: MemoryTier | None = None
+    scope: ScopeId | None = None
+    weekly: bool = False
+    cursor: str | None = Field(default=None, max_length=256)
+    limit: int = Field(default=40, ge=1, le=100)
+
+
 class MemoryDetail(MemoryReply):
+    latest_use: MemoryUse | None = None
     lineage: tuple[LineageEntry, ...] = ()
 
 
@@ -157,7 +175,7 @@ def _reply(item: MemoryItem, reader: UUID) -> MemoryReply:
         trust=trust,
         provenance=recorded_origin(item.provenance, f"memory:{item.id}"),
         status=item.status,
-        tier="tentative" if trust == "untrusted" else item.tier,
+        tier=item.visible_tier(reader),
         episode_id=item.episode_id,
         valid_until=item.valid_until,
         last_used_at=item.last_used_at,
@@ -312,6 +330,8 @@ async def list_memory(
     scope: Annotated[str, Query(min_length=3, max_length=1024)],
     kind: Annotated[list[MemoryKind] | None, Query(max_length=7)] = None,
     status: Literal["active", "superseded", "archived"] = "active",
+    tier: MemoryTier | None = None,
+    q: Annotated[str, Query(max_length=200)] = "",
     cursor: Annotated[str | None, Query(max_length=256)] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> MemoryPage:
@@ -323,6 +343,8 @@ async def list_memory(
             scope,
             kinds=tuple(kind or ()),
             status=status,
+            tier=tier,
+            text=q.strip(),
             before=None if cursor is None else _before(cursor),
             limit=limit + 1,
         )
@@ -331,6 +353,43 @@ async def list_memory(
     return MemoryPage(
         items=[_reply(item, principal.user_id) for item in rows[:limit]],
         next_cursor=_cursor(rows[limit - 1]) if len(rows) > limit else None,
+    )
+
+
+@router.post("/browse", openapi_extra=_READ, responses=_ERRORS)
+async def browse_memory(
+    body: BrowseBody,
+    request: Request,
+    response: Response,
+    principal: BrowserPrincipal,
+    store: StoreDependency,
+) -> MemoryPage:
+    if not request.app.state.local_background_models:
+        _fail(MemoryNotFound())
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        now = _now(request)
+        filters = MemoryBrowse(
+            at=now,
+            text=body.text,
+            status=body.status,
+            kind=body.kind,
+            tier=body.tier,
+            scope=body.scope,
+            since=now - timedelta(days=7) if body.weekly else None,
+            before=None if body.cursor is None else _before(body.cursor),
+            limit=body.limit + 1,
+        )
+        rows = await store.browse(principal.tenant(), filters)
+        rows = [
+            replace(item, status=body.status) if item.status != body.status else item
+            for item in rows
+        ]
+    except (InvalidMemory, MemoryNotFound) as error:
+        _fail(error)
+    return MemoryPage(
+        items=[_reply(item, principal.user_id) for item in rows[: body.limit]],
+        next_cursor=_cursor(rows[body.limit - 1]) if len(rows) > body.limit else None,
     )
 
 
@@ -408,10 +467,24 @@ async def get_memory(
         _fail(MemoryNotFound())
     await authorize_scope(request, principal, GrantOperation.MEMORY_RECALL, item.scope_id)
     trail: tuple[LineageEntry, ...] = ()
+    latest_use = None
     if show_lineage:
-        writer = memory_writer_store(request.app, await identity_database(request))
+        database = await identity_database(request)
+        writer = memory_writer_store(request.app, database)
         trail = await writer.lineage(principal.tenant(), item.id)
-    return MemoryDetail(**_reply(item, principal.user_id).model_dump(), lineage=trail)
+        latest_use = await PostgresContextTraceStore(database).latest_use(
+            principal.tenant(), item.id, _now(request)
+        )
+    if (
+        show_lineage
+        and item.status == "active"
+        and item.valid_until
+        and item.valid_until <= _now(request)
+    ):
+        item = replace(item, status="expired")
+    return MemoryDetail(
+        **_reply(item, principal.user_id).model_dump(), lineage=trail, latest_use=latest_use
+    )
 
 
 @router.patch("/{memory_id}", openapi_extra=_WRITE, responses=_ERRORS)
@@ -443,12 +516,18 @@ async def update_memory(
 @router.post("/{memory_id}/retract", openapi_extra=_WRITE, responses=_ERRORS)
 @router.delete("/{memory_id}", openapi_extra=_WRITE, responses=_ERRORS)
 async def retract_memory(
-    memory_id: UUID, request: Request, principal: CurrentPrincipal, store: StoreDependency
+    memory_id: UUID,
+    request: Request,
+    principal: CurrentPrincipal,
+    store: StoreDependency,
+    version: Annotated[int | None, Query(ge=1)] = None,
 ) -> MemoryReply:
     await _changeable(request, principal, store, memory_id)
     try:
-        item = await store.retract(principal.tenant(), memory_id, _now(request))
-    except (MemoryNotFound, MemoryForbidden) as error:
+        item = await store.retract(
+            principal.tenant(), memory_id, _now(request), expected_version=version
+        )
+    except (MemoryNotFound, MemoryForbidden, MemoryConflict) as error:
         _fail(error)
     return _reply(item, principal.user_id)
 
@@ -463,8 +542,10 @@ async def memory_feedback(
 ) -> MemoryReply:
     await _changeable(request, principal, store, memory_id)
     try:
-        item = await store.feedback(principal.tenant(), memory_id, body.signal, _now(request))
-    except (MemoryNotFound, MemoryForbidden) as error:
+        item = await store.feedback(
+            principal.tenant(), memory_id, body.signal, _now(request), expected_version=body.version
+        )
+    except (MemoryNotFound, MemoryForbidden, MemoryConflict) as error:
         _fail(error)
     return _reply(item, principal.user_id)
 

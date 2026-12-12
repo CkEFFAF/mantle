@@ -30,7 +30,7 @@ class Embedder(Protocol):                            # 本地嵌入工作进程
     async def embed(self, texts: Sequence[str]) -> list[list[float]]
 ```
 
-HTTP：`GET /v1/memory?scope=&kind=&tier=&q=`、`GET /v1/memory/{id}`（证据与谱系）、`PATCH /v1/memory/{id}`（编辑后为 `confirmed`）、`DELETE /v1/memory/{id}`、`POST /v1/memory/{id}/feedback`（`wrong|outdated`）、`POST /v1/memory/lineage/{id}/undo`、`GET /v1/memory/questions`、`POST /v1/memory/questions/{id}`、`POST /v1/evals/runs`、`GET /v1/evals/runs`。
+HTTP：`GET /v1/memory?scope=&kind=&tier=&q=`、`POST /v1/memory/browse`（浏览器个人面板）、`GET /v1/memory/{id}`（证据与谱系）、`PATCH /v1/memory/{id}`（编辑后为 `confirmed`）、`DELETE /v1/memory/{id}`、`POST /v1/memory/{id}/feedback`（沿用 M2 的 `useful|wrong|stale`）、`POST /v1/memory/lineage/{id}/undo`、`GET /v1/memory/questions`、`POST /v1/memory/questions/{id}`、`POST /v1/evals/runs`、`GET /v1/evals/runs`。
 
 ## 4. 行为
 
@@ -74,7 +74,10 @@ HTTP：`GET /v1/memory?scope=&kind=&tier=&q=`、`GET /v1/memory/{id}`（证据�
 - 每次改动都有谱系行，可撤销一次改动、一个情节的全部改动或一个导入任务的全部改动；撤销本身也是谱系行。
 - 撤销要求当前版本仍与谱系中的结果相符。按情节或导入任务撤销时先核对整组版本，再在同一事务内逆序恢复。撤销取代操作时同时恢复原记忆并撤回替代项。读取或回答问题时，已满 14 天的待答问题转为已过期。
 - 谱系由浏览器会话在记忆详情中读取。浏览器可用 `GET /v1/memory/{id}?include_deleted=true` 读取属主可见的墓碑及撤销所需的谱系。按导入任务撤销只选取写入时标记为该导入任务的操作。
-- 每周摘要消息（默认开启，可关闭）列出新学到的条目，每行带“撤销”“错误”。
+- 个人面板通过浏览器会话读取，只检索当前用户持有的记忆，排除共享组和全局条目。显式指定不可用范围时返回 404。按读者可见层级和当前有效期筛选后，再按更新时间和 ID 降序分页。搜索词走 POST 请求体，避免进入 URL。列表和详情均禁用缓存。
+- 浏览器端编辑、反馈与遗忘都携带看到的版本。在锁住行之后检查版本，过期请求返回 409。为兼容旧客户端，反馈和遗忘的版本参数可省略。“有用”反馈按强化写入谱系，替代操作在新旧条目上都可查到同一变更。
+- 最近使用信息只从当前用户 30 天内的上下文记录中选取已确认使用的记忆，不显示仅入选过候选集的条目。个人令牌不返回使用上下文或谱系。
+- 每周摘要默认开启，工作台内展示最近七天新增且仍有效的条目，每行带“撤销”“错误”。面板按当前版本定位可撤销变更，版本变化时拒绝操作。为避免后台推送个人内容，首页提醒只显示入口。关闭偏好保存在当前浏览器，详见 m07 §3.3。
 - 用户重复记忆中已有的内容（“我说过……”）自动记为评估用例（`created_from = repeat`），保存在属主作用域，可在记忆面板浏览、删除，随导出一起导出。
 
 ### 4.5 嵌入（M3-02）
