@@ -65,6 +65,7 @@ jobs (id bigint identity PK, lane text CHECK (lane IN ('interactive','background
 
 - `mantle-bench generate|load|run|check`：`load` 以 `COPY` 导入 JSONL（以 `mantle_maintenance` 身份运行，仅限基准数据库）。
 - 每个 PR：冒烟规模，硬预算（`bench/budgets.json`），结果作为 CI 产物上传。
+- M4-10 在本机 HTTP 和 PostgreSQL 环境中，个人收件箱有 1,000 条已读记录和 2 条未读记录时，读首页及计数的 20 次请求 p95 小于 250 ms。
 - 每晚：参考规模，在固定运行器上；与上一次成功运行比较，超过 10% 失败并开 issue。
 - M1 夜间基准由两个租户的 8 个并发写入者提交 1,000 个事件，记录每秒提交事件数和包含提交的追加 p95 时延。M2 验收时纳入每秒 500 个事件的持续负载目标。
 - M2 工作区负载使用网关的 Uvicorn 循环选择方式。1,000 条连接订阅期间连续施压 30 秒。证据记录实际循环、写入调度时延与交付结果。[复测记录](../../development/m2-exit.md#持续事件吞吐复测)

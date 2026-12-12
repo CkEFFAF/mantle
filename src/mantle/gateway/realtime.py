@@ -83,6 +83,8 @@ def can_read(principal: Principal, owner: Owner) -> bool:
 
 
 def channel_matches(channel: str, event: StreamEvent) -> bool:
+    if event.event.type.startswith("notification."):
+        return channel == "notifications" and event.event.owner.kind == "user"
     if event.event.type == "message.delta" and not channel.startswith("conversation:"):
         return False
     if channel == "user":
@@ -614,7 +616,12 @@ def install(app: FastAPI, config: Settings) -> None:
                     and await documents.allowed(channel)
                 )
             operation = GrantOperation.EVENTS_READ
-            if channel == "user":
+            if channel == "notifications":
+                if "m4" not in config.features:
+                    return False
+                operation = GrantOperation.NOTIFICATIONS_READ
+                scope = f"user:{principal.user_id}"
+            elif channel == "user":
                 scope = f"user:{principal.user_id}"
             elif channel.startswith("scope:"):
                 scope = channel.removeprefix("scope:")

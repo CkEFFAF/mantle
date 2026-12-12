@@ -112,6 +112,7 @@ class Database:
 
     def __init__(self, pool: asyncpg.Pool) -> None:
         self._pool = pool
+        self.inbox_enabled = False
 
     @classmethod
     async def open(

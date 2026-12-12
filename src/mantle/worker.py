@@ -10,6 +10,7 @@ from uuid import UUID
 
 from mantle_protocol.model_completion import LocalCompletionRequest, LocalMessage
 
+from mantle.attention.service import Attention
 from mantle.auth.principal import background_principal, with_memberships
 from mantle.core.clock import SystemClock
 from mantle.core.ids import UUID7Source
@@ -28,12 +29,15 @@ from mantle.memory.nightly import maintain, schedule_nights
 from mantle.models.embedding import EmbeddingGateway, EmbeddingUnavailable, LocalEmbedder
 from mantle.models.local_completion import LocalCandidate, LocalCompletion
 from mantle.models.protocol import ProviderUnavailable
-from mantle.ops.jobs import JobRescheduled, Worker
+from mantle.ops.jobs import JobHandled, JobRescheduled, Worker
 from mantle.ops.timers import MAINTAIN_EVENTS, PURGE_AUTH, PURGE_CONTEXT, Timers
 from mantle.ops.worker import run_worker, wait_for_work
 from mantle.substrate.auth import PostgresAuthStore, PostgresNightSchedule
+from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.context_traces import PostgresContextRetention
+from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.database import CONNECTION_ERRORS, Database
+from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.episodes import PostgresEpisodeStore
 from mantle.substrate.evaluations import PostgresEvaluationStore, PostgresWeeklyStore
 from mantle.substrate.evaluations_protocol import EVAL_RUN
@@ -41,6 +45,8 @@ from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.groups import PostgresGroupStore
 from mantle.substrate.imports import PostgresImportStore
 from mantle.substrate.imports_protocol import PARSE, UNDO, WRITE
+from mantle.substrate.inbox import PostgresInboxStore
+from mantle.substrate.inbox_protocol import DELIVER
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job
 from mantle.substrate.library import PostgresLibraryStore
@@ -61,6 +67,7 @@ from mantle.substrate.nightly import PostgresNightStore
 from mantle.substrate.nightly_protocol import EXPIRE_QUESTIONS, NIGHTLY, SCHEDULE
 from mantle.substrate.protocol import Owner
 from mantle.substrate.scopes_protocol import can_write
+from mantle.substrate.tasks import PostgresTaskStore
 from mantle.substrate.usage import PostgresUsageStore
 
 _LOGGER = logging.getLogger(__name__)
@@ -234,6 +241,32 @@ def evaluation_worker(database: Database, config: Settings, clock: Clock) -> Wor
     return worker
 
 
+def inbox_worker(database: Database, clock: Clock) -> Worker:
+    worker = Worker(PostgresJobQueue(database, kinds=(DELIVER,)), clock)
+    events = PostgresEventLog(database, clock)
+    service = Attention(PostgresInboxStore(database, events), clock, UUID7Source(clock))
+    tasks = PostgresTaskStore(database, events)
+    bots = PostgresBotStore(database, events)
+    messages = PostgresConversationStore(database, events)
+    access = PostgresDeviceAccessStore(database)
+
+    @worker.job_handler(DELIVER)
+    async def deliver(job: Job) -> None:
+        if not job.owner_id:
+            raise ValueError("Missing delivery owner")
+        if await service.consume(
+            background_principal(job.owner_id).tenant(),
+            job,
+            tasks=tasks,
+            bots=bots,
+            conversations=messages,
+            access=access,
+        ):
+            raise JobHandled
+
+    return worker
+
+
 def night_worker(database: Database, config: Settings, clock: Clock) -> Worker:
     queue = PostgresJobQueue(database, kinds=(SCHEDULE, NIGHTLY, EXPIRE_QUESTIONS))
     worker = Worker(queue, clock, execution_seconds=900)
@@ -325,6 +358,8 @@ async def _run(config: Settings) -> None:
             try:
                 async with asyncio.TaskGroup() as group:
                     if {"m2", "m4"} <= config.features:
+                        database.inbox_enabled = True
+                        group.create_task(_background(inbox_worker(database, clock), stop))
                         group.create_task(
                             _background(library_worker(database, config, clock), stop)
                         )

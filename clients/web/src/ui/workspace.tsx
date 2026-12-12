@@ -35,8 +35,8 @@ export function SecretNotice({ values, onDismiss }: { values: string[]; onDismis
   )
 }
 
-export function formatTime(value: string | null, locale: string): string {
+export function formatTime(value: string | null, locale: string, timeZone?: string): string {
   return value === null ? '—' : new Intl.DateTimeFormat(locale, {
-    dateStyle: 'medium', timeStyle: 'short',
+    dateStyle: 'medium', timeStyle: 'short', timeZone,
   }).format(new Date(value))
 }

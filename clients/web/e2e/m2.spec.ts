@@ -2185,3 +2185,196 @@ test('comments preserve file coordinates for text, table cells and normalized PD
   expect(posted[2]?.anchor).toMatchObject({ kind: 'pdf', page: 1, x: expect.closeTo(.2, 2),
     y: expect.closeTo(.1, 2), width: expect.closeTo(.4, 2), height: expect.closeTo(.2, 2) })
 })
+
+async function installInbox(page: Page) {
+  const live = await installLayouts(page)
+  await page.route('**/v1/me', (route) => route.fulfill({ json: {
+    user_id: user, username: 'Casey', is_admin: false, mfa_enabled: false, time_zone: 'Asia/Tokyo', email_verified_at: now,
+  } }))
+  await page.route('**/v1/features', (route) => route.fulfill({ json: { workspace: true, layouts: true, memory: true } }))
+  function notice(n: number, kind: Schemas['NoticeKind'], source: Schemas['NoticeSource'], priority: Schemas['Priority'] = 'high'): Schemas['Notice'] {
+    return {
+      ...base, source, kind, priority, id: id(n), dedupe_key: null, read_at: null, snoozed_until: null,
+      delivered: { in_app: priority !== 'low', digest: priority === 'low' },
+      title: 'Fixture', body: '', link: 'https://example.invalid/untrusted', count: n === 901 ? 3 : 1,
+    }
+  }
+  const entries = [
+    notice(901, 'task.failed', { task_id: id(10), bot_id: botId }),
+    notice(902, 'approval.requested', { approval_id: id(21), bot_id: botId }),
+    notice(903, 'message.question', { message_id: question.id, conversation_id: chatId, bot_id: botId }),
+    notice(904, 'memory.question', { question_id: id(22) }, 'normal'),
+    notice(905, 'task.done', { task_id: id(11), bot_id: botId }, 'low'),
+  ]
+  const decisions: string[] = []
+  const answers: string[] = []
+  const loaded: string[] = []
+  let stale = false
+  let version = 0
+  const prefs = { quiet_hours: { enabled: false, start: '22:00', end: '08:00', time_zone: 'UTC' },
+    digest: { enabled: true }, channels: { in_app: true, minimum: 'normal' } }
+  await page.route('**/v1/notifications**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (url.pathname.endsWith('/action')) {
+      loaded.push(url.pathname)
+      if (stale) return route.fulfill({ status: 404, json: { error: { code: 'not_found' } } })
+      if (url.pathname.includes(id(902))) return route.fulfill({ json: { approval: {
+        id: id(21), device_id: id(45), bot_id: botId, op: 'files.read', path: '/private/folder', detail: { description: '<untrusted>' },
+      } } })
+      if (url.pathname.includes(id(903))) return route.fulfill({ json: { question } })
+      return route.fulfill({ json: { memory: { id: id(22), action: 'expire', created_at: now, existing_text: 'Private preference', proposed_text: null } } })
+    }
+    if (request.method() === 'GET') {
+      const view = url.searchParams.get('view')
+      const active = entries.filter((n) => !n.snoozed_until && n.delivered.in_app)
+      const unread = active.filter((n) => !n.read_at)
+      const results = view === 'unread' ? unread : view === 'later' ? entries.filter((n) => n.snoozed_until)
+        : view === 'digest' ? entries.filter((n) => n.delivered.digest && !n.snoozed_until) : active
+      const cursor = Number(url.searchParams.get('cursor'))
+      const end = cursor + Math.min(4, Number(url.searchParams.get('limit')))
+      return route.fulfill({ json: { items: results.slice(cursor, end), unread_count: unread.length,
+        next_cursor: results.length > end ? String(end) : null } })
+    }
+    expect(request.headers()['idempotency-key']).toBeTruthy()
+    expect(request.headers()['x-csrf-token']).toBe('fixture-csrf')
+    if (url.pathname.endsWith('/read')) {
+      const { ids } = request.postDataJSON() as { ids: string[] }
+      entries.forEach((n) => { if (ids.includes(n.id)) n.read_at = now })
+    } else {
+      const row = entries.find((n) => url.pathname.endsWith(n.id))
+      if (!row) throw new Error('Unexpected inbox write')
+      const data = request.postDataJSON() as Schemas['UpdateNotice']
+      if (data.action === 'read' || data.action === 'unread') row.read_at = data.action === 'read' ? now : null
+      else {
+        if (data.action === 'snooze') row.read_at = null
+        row.snoozed_until = data.snoozed_until ?? null
+      }
+    }
+    return route.fulfill({ status: 204 })
+  })
+  await page.route('**/v1/notification-settings', async (route) => {
+    const request = route.request()
+    if (request.method() === 'PUT') {
+      const data = request.postDataJSON() as Schemas['Preferences']
+      if (data.version !== version) return route.fulfill({ status: 409, json: { error: { code: 'version_conflict' } } })
+      expect(request.headers()['x-csrf-token']).toBe('fixture-csrf')
+      Object.assign(prefs, data)
+      version++
+    }
+    return route.fulfill({ json: { ...prefs, version } })
+  })
+  await page.route('**/v1/approvals/*/decide', (route) => {
+    expect(route.request().url()).toContain(id(21))
+    decisions.push((route.request().postDataJSON() as { decision: string }).decision)
+    return route.fulfill({ json: { status: 'approved' } })
+  })
+  await page.route('**/v1/memory/questions/*', (route) => {
+    expect(route.request().url()).toContain(id(22))
+    answers.push((route.request().postDataJSON() as { answer: string }).answer)
+    return route.fulfill({ status: 204 })
+  })
+  function refresh() {
+    live.sockets.at(-1)?.route.send(JSON.stringify({ seq: 'n1', ch: 'notifications', type: 'notification.changed',
+      data: { owner_kind: 'user', owner_id: user, payload: { user_id: user, reason: 'received' } },
+    }))
+  }
+  return { ...live, loaded, decisions, answers, prefs, conflict: () => { version++ },
+    expire() { stale = true; refresh() },
+    receive() { entries.push(notice(906, 'task.done', { task_id: id(12) }, 'normal')); refresh() },
+  }
+}
+
+test('inbox groups notifications, restores reminders, refreshes over WS and reads only loaded rows', async ({ page }, testInfo) => {
+  const live = await installInbox(page)
+  await page.goto('/workspace')
+  await page.getByRole('link', { name: 'Inbox 4 unread' }).click()
+  await expect(page).toHaveURL(/\/inbox$/)
+  await expect(page.getByText('3 merged notifications')).toBeVisible()
+  expect(live.loaded).toEqual([])
+  await expect(page.locator('main a[href^="https:"]')).toHaveCount(0)
+  const entry = page.getByRole('article').filter({ hasText: 'Task failed' })
+  await expect(entry.getByRole('link')).toHaveAttribute('href', '/tasks?focus=' + id(10))
+  await page.screenshot({ path: testInfo.outputPath('inbox.png'), fullPage: true })
+  const scan = await new AxeBuilder({ page }).analyze()
+  expect(scan.violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([])
+  await page.getByRole('combobox', { name: 'Group by' }).selectOption('source')
+  await expect(page.getByRole('heading', { name: 'Researcher 3' })).toBeVisible()
+  await entry.getByRole('button', { name: 'Snooze for 1 hour' }).click()
+  await expect(entry).toHaveCount(0)
+  await page.getByRole('button', { name: 'Later', exact: true }).click()
+  await entry.getByRole('button', { name: 'Resume now' }).click()
+  await expect(page.getByText('Nothing snoozed')).toBeVisible()
+  await page.getByRole('button', { name: 'Digest', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Task completed' })).toBeVisible()
+  await page.getByRole('button', { name: 'All', exact: true }).click()
+  await entry.getByRole('button', { name: 'Mark as read' }).click()
+  await entry.getByRole('button', { name: 'Mark as unread' }).click()
+  await expect(page.getByRole('link', { name: 'Inbox 4 unread' })).toBeVisible()
+  await expect.poll(() => live.sockets.at(-1)?.subscribed.some(({ name }) => name === 'notifications')).toBe(true)
+  live.receive()
+  await expect(page.getByRole('link', { name: 'Inbox 5 unread' })).toBeVisible()
+  await page.getByRole('button', { name: 'Mark loaded as read' }).click()
+  await expect(page.getByRole('link', { name: 'Inbox 1 unread' })).toBeVisible()
+  await page.getByRole('button', { name: 'Load more' }).click()
+  await expect(page.getByRole('article')).toHaveCount(5)
+  await page.getByRole('button', { name: 'Unread', exact: true }).click()
+  await expect(page.getByRole('article')).toHaveCount(1)
+  await page.getByRole('button', { name: 'Mark loaded as read' }).click()
+  await expect(page.getByText('No unread notifications')).toBeVisible()
+})
+
+test('inbox decisions use live details, one-time consent and original question endpoints', async ({ page }) => {
+  const live = await installInbox(page)
+  await page.goto('/inbox')
+  const open = (title: string) => page.getByRole('article').filter({ hasText: title }).getByRole('button', { name: 'Review', exact: true }).click()
+  await open('Device approval needed')
+  await expect(page.getByText('/private/folder')).toBeVisible()
+  await page.getByRole('button', { name: 'Allow once' }).click()
+  expect(live.decisions).toEqual([])
+  await page.getByRole('button', { name: 'Confirm one-time access' }).click()
+  await expect.poll(() => live.decisions).toEqual(['once'])
+  await open('Choose a task')
+  await page.getByRole('button', { name: 'Measure latency' }).click()
+  await expect.poll(() => live.chosen).toEqual(['measure'])
+  await open('Review a memory conflict')
+  await expect(page.getByText('Private preference')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Keep both' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Keep the current version' }).click()
+  await expect.poll(() => live.answers).toEqual(['keep_old'])
+  await page.reload()
+  await open('Device approval needed')
+  await expect(page.getByRole('button', { name: 'Deny' })).toBeVisible()
+  live.expire()
+  await expect(page.getByText('This request was handled or is no longer available.')).toBeVisible()
+  await expect(page.getByText('/private/folder')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Deny' })).toHaveCount(0)
+})
+
+test.describe('Chinese mobile inbox', () => {
+  test.use({ locale: 'zh-CN', viewport: { width: 375, height: 812 } })
+  test('inbox keeps stale settings from overwriting a concurrent change', async ({ page }, testInfo) => {
+    const live = await installInbox(page)
+    await page.goto('/inbox')
+    await page.getByRole('article').filter({ hasText: '设备操作等待审批' }).getByRole('button', { name: '处理', exact: true }).click()
+    await expect(page.getByText('/private/folder')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    await page.screenshot({ path: testInfo.outputPath('inbox-mobile-zh.png'), fullPage: true })
+    await page.getByRole('button', { name: '拒绝' }).click()
+    await expect.poll(() => live.decisions).toEqual(['deny'])
+    await page.getByRole('button', { name: '通知设置' }).click()
+    await page.getByRole('checkbox', { name: '开启免打扰' }).check()
+    await expect(page.getByLabel('时区', { exact: true })).toHaveValue('Asia/Tokyo')
+    live.conflict()
+    await page.getByRole('button', { name: '保存设置' }).click()
+    await page.getByRole('button', { name: '加载最新设置' }).click()
+    await expect(page.getByRole('checkbox', { name: '开启免打扰' })).not.toBeChecked()
+    await page.getByRole('checkbox', { name: '开启免打扰' }).check()
+    await page.getByLabel('时区', { exact: true }).fill('Asia/Shanghai')
+    await page.getByRole('combobox', { name: '最低提醒优先级' }).selectOption('high')
+    await page.getByRole('button', { name: '保存设置' }).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    expect(live.prefs.quiet_hours).toMatchObject({ enabled: true, time_zone: 'Asia/Shanghai' })
+    expect(live.prefs.channels.minimum).toBe('high')
+  })
+})

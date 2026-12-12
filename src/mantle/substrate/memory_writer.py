@@ -20,6 +20,7 @@ from .episodes import _episode, _evidence
 from .episodes_protocol import Episode, EpisodeEvidence
 from .events import PostgresEventLog
 from .events_protocol import EventActor, EventDraft
+from .inbox_delivery import schedule_notice
 from .jobs_protocol import Job
 from .memory import _DROP_EMBEDDINGS, PostgresMemoryStore, _item
 from .memory import _GET as _GET_MEMORY
@@ -138,6 +139,7 @@ _LIST_QUESTIONS = """
     WHERE q.owner_id = $1 AND q.status = 'open' AND e.status = 'active'
       AND m.status = 'active' AND m.version::text = q.proposal->>'target_version'
       AND ($3::uuid[] IS NULL OR q.message_id = ANY($3::uuid[]))
+      AND ($4::uuid IS NULL OR q.id=$4)
     ORDER BY q.created_at DESC, q.id DESC LIMIT $2
 """
 _LOCK_QUESTIONS = "SELECT pg_catalog.pg_advisory_xact_lock(319039, pg_catalog.hashtext($1::text))"
@@ -253,10 +255,11 @@ class PostgresMemoryWriterStore:
         limit: int = 30,
         *,
         message_ids: tuple[UUID, ...] | None = None,
+        question_id: UUID | None = None,
     ) -> tuple[MemoryQuestion, ...]:
         async with self._database.tenant_transaction(ctx) as conn:
             await conn.execute(_EXPIRE_QUESTIONS, ctx.user_id, now - _QUESTION_LIFETIME)
-            rows = await conn.fetch(_LIST_QUESTIONS, ctx.user_id, limit, message_ids)
+            rows = await conn.fetch(_LIST_QUESTIONS, ctx.user_id, limit, message_ids, question_id)
         result = []
         for row in rows:
             proposal = _decision(row["proposal"]).proposal
@@ -509,6 +512,7 @@ class PostgresMemoryWriterStore:
                 _ANSWER_QUESTION, ctx.user_id, question_id, answer, now, replacement_id
             )
             if question["message_id"] is not None:
+                await schedule_notice(self._database, unit, now, "memory", question_id, closed=True)
                 marked = await self._conversations.mark_answered(
                     ctx, question["message_id"], answer, work=unit
                 )
@@ -813,6 +817,17 @@ class PostgresMemoryWriterStore:
             message_id,
             now,
         )
+        if message_id is not None:
+            await schedule_notice(self._database, unit, now, "memory", question_id)
+            await schedule_notice(
+                self._database,
+                unit,
+                now,
+                "memory",
+                question_id,
+                closed=True,
+                run_after=now + _QUESTION_LIFETIME,
+            )
 
     async def _post_question(
         self,

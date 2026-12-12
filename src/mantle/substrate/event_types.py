@@ -213,6 +213,10 @@ class _BotPayload(_UserPayload):
     bot_id: UUID
 
 
+class _InboxPayload(_UserPayload):
+    reason: Literal["received", "updated", "settings"]
+
+
 class _TaskPayload(_UserPayload):
     task_id: UUID
     bot_id: UUID
@@ -334,6 +338,7 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "bot.updated": _BotPayload,
         "bot.paused": _BotPayload,
         "bot.resumed": _BotPayload,
+        "notification.changed": _InboxPayload,
         "task.created": _TaskPayload,
         "task.updated": _TaskPayload,
         "run.started": _RunPayload,

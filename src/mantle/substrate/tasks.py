@@ -17,6 +17,7 @@ from .conversations import PostgresConversationStore
 from .database import Connection, Database
 from .episodes_protocol import EPISODE_IDLE_SECONDS, EpisodeKind, EpisodeTarget, close_episode_job
 from .events import PostgresEventLog
+from .inbox_delivery import schedule_notice
 from .jobs import PostgresJobQueue
 from .protocol import UnitOfWork
 from .registry import tenant_query
@@ -74,7 +75,7 @@ _UPDATE = f"""
 _VERSION = "SELECT version FROM public.tasks WHERE id = $1"
 _MOVE = f"""
     UPDATE public.tasks SET status = $2, waiting_on = $3, waiting_reason = $4,
-      version = version + 1, updated_at = $5
+      version = version + 1, transition_version=version+1, updated_at = $5
     WHERE id = $1
     RETURNING {_TASK}
 """
@@ -117,7 +118,7 @@ _START = f"""
 """
 _RUNNING = f"""
     UPDATE public.tasks SET status = 'running', waiting_on = NULL, waiting_reason = NULL,
-      version = version + 1, updated_at = $2
+      version = version + 1, transition_version=version+1, updated_at = $2
     WHERE id = $1
     RETURNING {_TASK}
 """
@@ -353,7 +354,23 @@ class PostgresTaskStore:
             )
             assert moved is not None
             task = _task(moved)
-            await self._events.append(ctx, task_event(ctx, task, "task.updated"), uow=unit)
+            event = await self._events.append(ctx, task_event(ctx, task, "task.updated"), uow=unit)
+            if current.status == "waiting" and current.waiting_on != "approval":
+                await schedule_notice(
+                    self._database, unit, now, "task", task.id, event.id, closed=True
+                )
+            if task.status in ("waiting", "failed", "done") and task.waiting_on != "approval":
+                await schedule_notice(
+                    self._database,
+                    unit,
+                    now,
+                    "task",
+                    task.id,
+                    event.id,
+                    status=task.status,
+                    waiting_on=task.waiting_on,
+                    transition_version=task.version,
+                )
             run_status = run_status_after(change.to, lost=change.lost)
             if active is not None and run_status is not None:
                 ended = await conn.fetchrow(

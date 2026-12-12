@@ -48,6 +48,7 @@ from .routes import (
     experiments,
     groups,
     imports,
+    inbox,
     layouts,
     library,
     login,
@@ -307,6 +308,7 @@ def create_app(
                 imports.install(app, config.storage_path)
                 context.install(app)
             if "m4" in config.features:
+                inbox.install(app, clock=clock)
                 layouts.install(app, clock=clock, ids=next_id)
                 library.install(app, config, clock, next_id)
                 app.include_router(documents.router)

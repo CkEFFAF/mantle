@@ -94,6 +94,7 @@ def test_m26_event_types_have_closed_json_schemas() -> None:
         "bot.updated",
         "bot.paused",
         "bot.resumed",
+        "notification.changed",
         "task.created",
         "task.updated",
         "run.started",

@@ -73,6 +73,8 @@ async def episode_db(migrated_database: DatabaseUrls) -> AsyncIterator[Database]
             owners = ([ALICE.user_id, BOB.user_id],)
             for statement in (
                 "DELETE FROM admin.jobs WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.notifications WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.notification_settings WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.episodes WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.memory_items WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.summaries WHERE owner_id = ANY(%s::uuid[])",
