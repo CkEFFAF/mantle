@@ -485,3 +485,76 @@ def test_confirmation_card_preserves_attribution_of_an_assistant_suggestion() ->
     )
     for text in (" ", "x" * 5000, "a\x00b"):
         assert not _decide(proposal, source=replace(source, text=text))
+
+
+def _with_two_messages(
+    first: EpisodeEvidence, second: EpisodeEvidence, target: MemoryItem, proposal: ProposedWrite
+) -> tuple[WriteDecision, ...]:
+    return decide_writes(
+        (proposal,),
+        episode=replace(SUMMARY, message_ids=(MESSAGE, OTHER), scope_id=target.scope_id),
+        evidence=(first, second),
+        existing={target.id: target},
+        user_id=USER,
+        model_trust="internal",
+    )
+
+
+def test_numbered_quote_keeps_its_time_and_origin_among_multiple_citations() -> None:
+    current = replace(CURRENT, tier="observed")
+    old = replace(SOURCE, at=AT - timedelta(days=4))
+    recent = replace(SOURCE, text="Thanks!", message_id=OTHER)
+    raw = '{"edits":[{"action":"supersede","memory":1,"messages":[1,2],"text":1,"confidence":1}]}'
+    (proposal,) = parse_proposals(raw, (old, recent), (current,))
+    assert proposal.quoted_id == MESSAGE and proposal.evidence_ids == (MESSAGE, OTHER)
+    assert not _with_two_messages(old, recent, current, proposal)
+    assert not _with_two_messages(
+        old,
+        recent,
+        current,
+        _proposal(action="update", evidence_ids=(MESSAGE, OTHER), target_id=ITEM),
+    )
+    assert not _with_two_messages(
+        SOURCE, recent, current, proposal.model_copy(update={"quoted_id": OTHER})
+    )
+    historical = replace(SOURCE, text="Historically, meetings were in the afternoon.")
+    (past,) = parse_proposals(raw, (historical, recent), (current,))
+    assert not _with_two_messages(historical, recent, current, past)
+    with pytest.raises(InvalidWriterOutput):
+        parse_proposals(json.dumps({"operations": [proposal.model_dump(mode="json")]}))
+
+
+def test_quote_of_second_external_message_does_not_credit_the_first() -> None:
+    first = replace(SOURCE, role="tool", trust="untrusted", text="Message one")
+    second = replace(first, message_id=OTHER, text="Message two")
+    raw = '{"edits":[{"action":"add","kind":"fact","messages":[1,2],"text":2,"confidence":1}]}'
+    (proposal,) = parse_proposals(raw, (first, second))
+    (decision,) = _with_two_messages(first, second, CURRENT, proposal)
+    assert decision.proposal.text == f"Reported in message {OTHER}: Message two"
+    assert decision.proposal.evidence_ids == (MESSAGE, OTHER)
+    assert decision.tier == "tentative"
+
+
+@pytest.mark.parametrize("tier", ("confirmed", "observed"))
+def test_personal_change_cannot_be_invented_from_multiple_suggestions(tier: str) -> None:
+    target = replace(CURRENT, scope_id=PERSONAL, tier=tier)
+    one = replace(SOURCE, role="assistant", trust="internal", text="Consider French.")
+    two = replace(one, message_id=OTHER, text="French would help the team.")
+    change = _proposal(
+        action="supersede",
+        evidence_ids=(MESSAGE, OTHER),
+        target_id=ITEM,
+        text="User confirmed French.",
+    )
+    assert _with_two_messages(one, two, target, change) == ()
+    suggested = change.model_copy(update={"text": one.text})
+    if tier == "observed":
+        assert not _with_two_messages(one, two, target, suggested)
+    else:
+        (question,) = _with_two_messages(one, two, target, suggested)
+        assert (question.disposition, question.proposal.text) == ("ask", one.text)
+    (direct,) = _with_two_messages(
+        SOURCE, two, target, change.model_copy(update={"text": STATEMENT})
+    )
+    assert direct.disposition == ("ask" if tier == "confirmed" else "commit")
+    assert direct.proposal.text == STATEMENT

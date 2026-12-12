@@ -174,7 +174,7 @@ async def test_writer_routes_a_leased_batch_and_resolves_a_question(
                     "kind": "procedure",
                     "target_id": str(OBSERVED),
                     "text": PROCEDURE,
-                    "evidence_ids": [str(SECOND)],
+                    "evidence_ids": [str(SECOND), str(THIRD)],
                     "confidence": 0.9,
                 },
                 {

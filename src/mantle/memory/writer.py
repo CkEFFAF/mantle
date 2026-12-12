@@ -140,15 +140,18 @@ class _Edit(BaseModel):
                 raise ValueError("Missing message reference")
             references.append(identifier)
         text = self.text
+        quoted_id = None
         if isinstance(text, int):
             if text not in self.messages:
                 raise ValueError("Quotation requires a citation")
+            quoted_id = evidence[text - 1].message_id
             text = evidence[text - 1].text
         return ProposedWrite(
             action=self.action,
             kind=kind,
             target_id=target.id if target else None,
             evidence_ids=tuple(references),
+            quoted_id=quoted_id,
             text=text,
             confidence=self.confidence,
             valid_until=self.valid_until,
@@ -172,6 +175,8 @@ def parse_proposals(
     try:
         response = _RESPONSE.validate_json(raw)
         if isinstance(response, _ProposedBatch):
+            if any(item.quoted_id is not None for item in response.operations):
+                raise ValueError("Only the server may resolve a quotation")
             return response.operations
         return tuple(edit.resolve(evidence, existing) for edit in response.edits)
     except ValueError:
@@ -190,6 +195,24 @@ def _statement(text: str) -> str:
             value = value[: -len(phrase)].strip(" .!?。！？,，:：")
             break
     return value
+
+
+def _statement_evidence(
+    proposal: ProposedWrite, cited: tuple[EpisodeEvidence, ...]
+) -> tuple[EpisodeEvidence, ...]:
+    """A newer unrelated citation cannot redate a quotation or confer user authority."""
+    if proposal.quoted_id is not None:
+        return tuple(
+            row
+            for row in cited
+            if row.message_id == proposal.quoted_id and row.text == proposal.text
+        )
+    if proposal.text is not None:
+        statement = _statement(proposal.text)
+        matching = tuple(row for row in cited if _statement(row.text) == statement)
+        if matching:
+            return (max(matching, key=lambda row: row.at),)
+    return cited
 
 
 def _tier(
@@ -217,7 +240,7 @@ def _existing(
         return None
     # A recent message may be quoting a much older claim. Check the cited source
     # itself, since the generated paraphrase may have lost that qualification.
-    if all(_REFERENCE_ONLY.search(row.text) and not _PRESENT.search(row.text) for row in evidence):
+    if any(_REFERENCE_ONLY.search(row.text) and not _PRESENT.search(row.text) for row in evidence):
         return None
     if proposal.text is not None and _statement(proposal.text) == _statement(target.content):
         proposal = proposal.model_copy(update={"action": "reinforce", "text": None})
@@ -225,23 +248,25 @@ def _existing(
         return WriteDecision(
             proposal, target.scope_id, target.kind, target.tier, trust, "commit", target.version
         )
-    if trust == "untrusted" or max(row.at for row in evidence) <= (
+    if trust == "untrusted" or min(row.at for row in evidence) <= (
         target.statement_at or target.updated_at
     ):
         return None
     asks = target.tier == "confirmed"
-    if (
-        asks
-        and proposal.text is not None
-        and len(evidence) == 1
-        and evidence[0].role == "assistant"
-    ):
-        # Preserve attribution in the review card. A model paraphrase can turn
-        # another person's suggestion into an apparent confirmation by the user.
+    personal = target.scope_id == f"user:{target.owner.id}"
+    direct = len(evidence) == 1 and evidence[0].role == "user" and evidence[0].trust == "trusted"
+    if personal and (target.kind not in ("profile", "preference") or (not asks and not direct)):
+        return None
+    if proposal.text is not None and ((personal and tier != "confirmed") or (asks and not direct)):
+        # Keep the actual statement for personal changes and for indirect suggestions
+        # shown in review cards. Ambiguous paraphrases have no attributable source.
+        if len(evidence) != 1:
+            return None
         source = evidence[0].text.strip()
         if not source or len(source) > MAX_CONTENT or "\x00" in source:
             return None
         proposal = proposal.model_copy(update={"text": source})
+        tier = _tier(proposal, evidence, trust)
     if proposal.action == "expire":
         if target.kind in ("todo", "fact") and (
             target.kind == "todo" or target.valid_until is not None
@@ -285,7 +310,12 @@ def decide_writes(
         if proposal.valid_until is not None and proposal.valid_until <= episode.ended_at:
             continue
         trust = derive((episode.trust, model_trust, *(row.trust for row in cited)))
-        tier = _tier(proposal, cited, trust)
+        basis = _statement_evidence(proposal, cited)
+        if not basis:
+            continue
+        if len(basis) == 1 and len(cited) > 1 and proposal.text is not None:
+            proposal = proposal.model_copy(update={"quoted_id": basis[0].message_id})
+        tier = _tier(proposal, basis, trust)
         own_preference = tier == "confirmed" and proposal.kind in ("preference", "profile")
         if proposal.action == "add":
             scope = episode.scope_id
@@ -294,12 +324,12 @@ def decide_writes(
             assert proposal.text is not None
             kind: MemoryKind = "result" if trust == "untrusted" else proposal.kind
             key = (scope, kind, proposal.text.strip())
-            rank = (_TIER_RANK[tier], max(row.at for row in cited))
+            rank = (_TIER_RANK[tier], max(row.at for row in basis))
             previous = additions.get(key)
             if previous is not None and previous[1] >= rank:
                 continue
             if trust == "untrusted":
-                source = next((row for row in cited if row.trust == "untrusted"), cited[0])
+                source = next((row for row in basis if row.trust == "untrusted"), basis[0])
                 text = f"Reported in message {source.message_id}: {proposal.text}"
                 proposal = proposal.model_copy(update={"text": text[:MAX_CONTENT]})
             addition = WriteDecision(proposal, scope, kind, tier, trust, "commit")
@@ -320,7 +350,7 @@ def decide_writes(
             or target.scope_id != episode.scope_id
         ):
             continue
-        decision = _existing(proposal, target, cited, trust, tier)
+        decision = _existing(proposal, target, basis, trust, tier)
         if decision is not None:
             decisions.append(decision)
             targeted.add(target.id)

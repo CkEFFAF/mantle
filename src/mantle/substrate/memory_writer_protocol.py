@@ -40,6 +40,7 @@ class ProposedWrite(BaseModel):
     kind: MemoryKind
     scope: SuggestedScope | None = None
     evidence_ids: tuple[UUID, ...] = Field(min_length=1, max_length=32)
+    quoted_id: UUID | None = None
     confidence: float = Field(ge=0, le=1, allow_inf_nan=False)
     valid_until: AwareDatetime | None = None
 
@@ -54,6 +55,8 @@ class ProposedWrite(BaseModel):
             raise ValueError("Only operations that write content require text")
         if len(set(self.evidence_ids)) != len(self.evidence_ids):
             raise ValueError("Evidence references must be unique")
+        if self.quoted_id is not None and self.quoted_id not in self.evidence_ids:
+            raise ValueError("The quotation must be among the citations")
         return self
 
 

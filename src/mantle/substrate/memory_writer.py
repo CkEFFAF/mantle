@@ -163,7 +163,10 @@ def _object(raw: object) -> JsonObject:
 
 
 def _statement_at(decision: WriteDecision, evidence: tuple[EpisodeEvidence, ...]) -> datetime:
-    return max(row.at for row in evidence if row.message_id in decision.proposal.evidence_ids)
+    proposal = decision.proposal
+    if proposal.quoted_id is not None:
+        return next(row.at for row in evidence if row.message_id == proposal.quoted_id)
+    return max(row.at for row in evidence if row.message_id in proposal.evidence_ids)
 
 
 def _source(ctx: TenantContext, episode: Episode, user: bool) -> JsonObject:
