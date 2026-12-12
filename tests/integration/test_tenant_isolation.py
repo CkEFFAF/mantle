@@ -32,6 +32,7 @@ from mantle.substrate.database import Database, WrongDatabaseRole, check_databas
 from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.episodes import PostgresEpisodeStore
+from mantle.substrate.evaluations import PostgresEvaluationStore
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_protocol import EventActor, EventDraft, ForbiddenEventOwner
 from mantle.substrate.experiments import PostgresExperimentStore
@@ -155,6 +156,11 @@ TENANT_EPISODE_QUERIES = {
 TENANT_MEMORY_WRITER_QUERIES = {
     f"PostgresMemoryWriterStore.{name}"
     for name in ("finish", "postpone", "questions", "answer", "lineage", "undo")
+}
+# See test_personal_evaluations.py for the owner and stranger contract.
+TENANT_EVALUATION_QUERIES = {
+    f"PostgresEvaluationStore.{name}"
+    for name in ("cases", "add", "remove", "start", "runs", "page", "advance", "signals")
 }
 TENANT_CONTEXT_QUERIES = {
     "PostgresContextSource.candidates",
@@ -337,6 +343,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresMemoryWriterStore,
             PostgresContextSource,
             PostgresContextTraceStore,
+            PostgresEvaluationStore,
             PostgresRefStore,
             PostgresProviderStore,
             PostgresUsageStore,
@@ -385,6 +392,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_SCOPE_QUERIES
         | TENANT_RECORD_QUERIES
         | TENANT_MEMORY_QUERIES
+        | TENANT_EVALUATION_QUERIES
         | TENANT_EPISODE_QUERIES
         | TENANT_MEMORY_WRITER_QUERIES
         | TENANT_CONTEXT_QUERIES

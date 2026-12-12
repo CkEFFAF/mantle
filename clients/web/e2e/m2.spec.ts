@@ -462,6 +462,74 @@ test('memory weekly digest respects the viewer preference and confirms undo on m
   await expect(page.getByRole('link', { name: 'Your weekly memory digest is ready' })).toHaveCount(0)
 })
 
+test('memory evaluations add, run, export and remove personal cases', async ({ page }, testInfo) => {
+  await installMemory(page)
+  const question = 'How do I structure a report?'
+  const cases: Schemas['EvaluationCase'][] = []
+  const runs: Schemas['EvaluationRun'][] = []
+  await page.route(/\/v1\/evals\//, async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    const reply = (json: unknown, status = 200) => route.fulfill({ json, status })
+    expect(request.url()).not.toContain('report')
+    if (request.method() === 'GET') {
+      if (url.pathname.endsWith('/signals')) return reply({
+        uses: 40, wrong: 1, questions: 30, questions_median: 1, contexts: 20, tokens_latest: 1200, tokens_median: 948,
+      } satisfies Schemas['EvaluationSignals'])
+      if (url.pathname.endsWith('/runs')) return reply(runs)
+      return reply({ items: cases, before: null, owner_id: user })
+    }
+    expect(request.headers()['x-csrf-token']).toBe('fixture-csrf')
+    expect(request.headers()['idempotency-key']).toBeTruthy()
+    if (request.method() === 'DELETE') {
+      expect(url.pathname).toBe(`/v1/evals/cases/${id(95)}`)
+      cases.length = 0
+      return route.fulfill({ status: 204 })
+    }
+    if (url.pathname.endsWith('/runs')) {
+      expect(request.postDataJSON()).toEqual({ suite: 'personal' })
+      runs.push({ id: id(96), trigger: 'manual', started_at: now, ended_at: now,
+        metrics: { hits: 1, positive: 1, negative: 0, false_hits: 0 } })
+      return reply({ id: id(96) }, 202)
+    }
+    expect(request.postDataJSON()).toEqual({ memory_id: id(61), query: question })
+    cases.push({ id: id(95), memory_id: id(61), scope_id: `user:${user}`, query: question, created_at: now, created_from: 'user' })
+    return reply({ id: id(95) }, 201)
+  })
+  await page.goto('/memory')
+  await page.getByText('Add a recall test', { exact: true }).click()
+  await page.getByLabel('Which question should bring up this memory?').fill(question)
+  await page.getByRole('button', { name: 'Save test' }).click()
+  await expect(page.getByText('Added to your evaluation cases.')).toBeVisible()
+  await page.getByRole('button', { name: 'Evaluation', exact: true }).click()
+  await expect(page).toHaveURL(/view=evaluation/)
+  await expect(page.getByText(question)).toBeVisible()
+  await expect(page.getByText('2.5%', { exact: true })).toBeVisible()
+  await expect(page.getByText('948', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Run evaluation' }).click()
+  await expect(page.getByText('100%', { exact: true })).toBeVisible()
+  const confirm = page.getByRole('dialog').getByRole('button', { name: 'Confirm' })
+  await page.getByRole('button', { name: 'Export JSON' }).click()
+  const download = page.waitForEvent('download')
+  await confirm.click()
+  const file = await download
+  expect(file.suggestedFilename()).toBe('mantle-personal-cases.json')
+  const chunks: Buffer[] = []
+  for await (const chunk of await file.createReadStream()) chunks.push(chunk as Buffer)
+  expect(JSON.parse(Buffer.concat(chunks).toString())).toEqual(cases)
+  await page.setViewportSize({ width: 375, height: 812 })
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath('memory-evaluation.png') })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  const scan = await new AxeBuilder({ page }).analyze()
+  expect(scan.violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([])
+  await page.getByRole('button', { name: 'Remove test' }).click()
+  await confirm.click()
+  await expect(page.getByText(question)).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Run evaluation' })).toBeDisabled()
+  await expect(page.getByText('100%', { exact: true })).toBeVisible()
+})
+
 test('memory remains unavailable on M2 servers', async ({ page }) => {
   await installWorkspace(page)
   await page.goto('/memory')

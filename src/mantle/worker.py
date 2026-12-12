@@ -12,6 +12,7 @@ from mantle.auth.principal import background_principal, with_memberships
 from mantle.core.clock import SystemClock
 from mantle.core.protocol import Clock
 from mantle.core.settings import Settings
+from mantle.evals.personal import run_personal
 from mantle.models.embedding import EmbeddingGateway, EmbeddingUnavailable, LocalEmbedder
 from mantle.ops.jobs import JobRescheduled, Worker
 from mantle.ops.timers import MAINTAIN_EVENTS, PURGE_AUTH, PURGE_CONTEXT, Timers
@@ -20,6 +21,8 @@ from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.context_traces import PostgresContextRetention
 from mantle.substrate.database import CONNECTION_ERRORS, Database
 from mantle.substrate.episodes import PostgresEpisodeStore
+from mantle.substrate.evaluations import PostgresEvaluationStore
+from mantle.substrate.evaluations_protocol import EVAL_RUN
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.groups import PostgresGroupStore
 from mantle.substrate.jobs import PostgresJobQueue
@@ -109,7 +112,7 @@ async def _run(config: Settings) -> None:
             if encoder is not None:
                 kinds.append(EMBED_MEMORY)
             if context_enabled:
-                kinds.append(PURGE_CONTEXT)
+                kinds.extend((PURGE_CONTEXT, EVAL_RUN))
             queue = PostgresJobQueue(database, kinds=tuple(kinds))
             auth = PostgresAuthStore(database)
             worker = Worker(queue, clock)
@@ -131,6 +134,15 @@ async def _run(config: Settings) -> None:
 
             if context_enabled:
                 retention = PostgresContextRetention(database)
+                evaluations = PostgresEvaluationStore(database)
+                reader = PostgresMemoryStore(database, PostgresEventLog(database, clock))
+
+                @worker.job_handler(EVAL_RUN)
+                async def evaluate(job: Job) -> None:
+                    if job.owner_id is None:
+                        raise ValueError("Personal evaluations need an owner")
+                    owner = background_principal(job.owner_id)
+                    await run_personal(evaluations, reader, job, owner.tenant(), clock)
 
                 @worker.job_handler(PURGE_CONTEXT)
                 async def purge_context(_job: Job) -> None:

@@ -347,6 +347,27 @@ async def test_preview_and_native_task_share_the_context_boundary(
             assert set(use) == {"run_id", "tokens", "created_at", "block", "score"}
             assert (await stranger.get(detail)).status_code == 404
             assert await traces.latest_use(TenantContext(STRANGER), VISIBLE, clock.now()) is None
+            final_trace = await traces.get(ctx, call.run_id, clock.now())
+            assert final_trace is not None
+            signals_path = "/v1/evals/signals"
+            snapshot = await owner.get(signals_path)
+            assert snapshot.status_code == 200, snapshot.text
+            assert snapshot.json() == {
+                "uses": 2,
+                "wrong": 0,
+                "questions": 0,
+                "questions_median": 0,
+                "contexts": 1,
+                "tokens_latest": final_trace.tokens,
+                "tokens_median": final_trace.tokens,
+            }
+            assert (await stranger.get(signals_path)).json()["uses"] == 0
+            await memory.feedback(ctx, VISIBLE, "wrong", clock.now())
+            assert (await owner.get(signals_path)).json()["wrong"] == 1
+            line_id = (await owner.get(detail)).json()["lineage"][0]["id"]
+            undone = await owner.post(f"/v1/memory/lineage/{line_id}/undo", headers=headers)
+            assert undone.status_code == 204, undone.text
+            assert (await owner.get(signals_path)).json()["wrong"] == 0
             clock_now = clock.now()
             retention = PostgresContextRetention(group_db)
             assert await retention.purge(clock_now + timedelta(days=60)) == 0
@@ -356,6 +377,7 @@ async def test_preview_and_native_task_share_the_context_boundary(
                     (clock_now - timedelta(days=31), call.run_id),
                 )
             assert (await owner.get(detail)).json()["latest_use"] is None
+            assert (await owner.get(signals_path)).json()["contexts"] == 0
             assert await retention.purge(clock_now) == 1
             assert (await owner.get(trace_route)).status_code == 404
 

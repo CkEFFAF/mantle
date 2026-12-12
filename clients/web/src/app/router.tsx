@@ -114,8 +114,8 @@ const routeTree = root.addChildren([
       }),
       createRoute({
         getParentRoute: () => workbench, path: '/memory',
-        validateSearch: (search): { view?: 'weekly' | 'review' } =>
-          search.view === 'weekly' || search.view === 'review' ? { view: search.view } : {},
+        validateSearch: (search): { view?: 'weekly' | 'review' | 'evaluation' } =>
+          search.view === 'weekly' || search.view === 'review' || search.view === 'evaluation' ? { view: search.view } : {},
         component: lazyRouteComponent(() => import('../features/memory/page'), 'MemoryPage'),
       }),
       createRoute({

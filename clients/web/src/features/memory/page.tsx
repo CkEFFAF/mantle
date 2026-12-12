@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useSearch } from '@tanstack/react-router'
-import { BookOpen, CheckCheck, CalendarDays, Plus, Search, RotateCcw, X } from 'lucide-react'
+import { ChartColumn, BookOpen, CheckCheck, CalendarDays, Plus, Search, RotateCcw, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ActionError, QueryStatus } from '../../ui/workspace'
@@ -11,6 +11,7 @@ import { Confirm, Editor } from './actions'
 import { answer, feedback, formatDate, kinds, memoryList, questionsQuery, scopeName, statuses, tiers, undoWeekly, useMemoryAction } from './data'
 import type { Filters, Memory, Question, Scope } from './data'
 import { Evidence, MemoryDetail } from './detail'
+import { EvaluationPanel } from './evaluations'
 import { WeeklySetting } from './weekly'
 import styles from './memory.module.css'
 
@@ -91,7 +92,7 @@ function Browser({ user, scopes, filters, edit }: {
   </div>
 }
 
-const views = { all: BookOpen, review: CheckCheck, weekly: CalendarDays } as const
+const views = { all: BookOpen, review: CheckCheck, weekly: CalendarDays, evaluation: ChartColumn } as const
 
 export function MemoryPage() {
   const { t } = useTranslation()
@@ -164,7 +165,8 @@ export function MemoryPage() {
     {view === 'weekly' && <div className={styles.spread}>
       <p>{t('memory.week')}</p><WeeklySetting user={user} />
     </div>}
-    {view === 'review' ? <div className={styles.queue}>
+    {view === 'evaluation' ? <EvaluationPanel key={user} user={user} scopes={scopes} />
+      : view === 'review' ? <div className={styles.queue}>
       <QueryStatus {...questions} />
       {!questions.isError && questions.data?.map((question) => <Review key={question.id} user={user} question={question} />)}
       {questions.data?.length === 0 && <div className={styles.empty}><CheckCheck /><p>{t('memory.noQuestions')}</p></div>}
