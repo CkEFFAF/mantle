@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
+from fastapi import Request
 from pydantic import SecretStr, ValidationError
 
 from mantle.core.fakes import FakeClock
@@ -15,6 +16,7 @@ from mantle.core.settings import Settings
 from mantle.core.tenancy import TenantContext
 from mantle.files.objects import LocalBlobs, Prepared, S3Blobs, Staging, backend, sniff
 from mantle.files.service import Library, byte_range, filename, link_url
+from mantle.gateway.routes.library import put_part
 from mantle.substrate.library_fakes import FakeLibraryStore
 from mantle.substrate.library_protocol import PART_SIZE, Conflict, Invalid, StorageUnavailable
 
@@ -95,6 +97,37 @@ def test_media_and_storage_configuration_fail_closed():
             s3_access_key=SecretStr("local"),
             s3_secret_key=SecretStr("test"),
         )
+
+
+async def test_put_keeps_order_and_digest_for_small_fragments(tmp_path: Path):
+    clock = FakeClock()
+    ctx = TenantContext(UUID(int=1))
+    lib = Library(
+        FakeLibraryStore(),
+        LocalBlobs(tmp_path),
+        Staging(tmp_path),
+        ctx,
+        clock,
+        UUID7Source(clock),
+        1024,
+    )
+    content = bytes(range(256)) * 3
+    digest = sha256(content).hexdigest()
+    upload = await lib.begin(f"user:{ctx.user_id}", "data.bin", len(content))
+    pieces = iter(content)
+
+    async def receive():
+        piece = next(pieces, None)
+        return {
+            "type": "http.request",
+            "body": bytes([piece]) if piece is not None else b"",
+            "more_body": piece is not None,
+        }
+
+    result = await put_part(Request({"type": "http"}, receive), upload, lib, 1, digest)
+    assert result.sha256 == digest
+    verified = await lib.prepare(upload.id)
+    assert verified == digest
 
 
 async def test_failed_put_cannot_publish_and_tampered_part_is_detected(tmp_path: Path):

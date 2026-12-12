@@ -7,7 +7,10 @@ on:
       - '.github/workflows/mantle-library.yml'
       - 'src/mantle/files/**'
       - 'src/mantle/substrate/library*.py'
+      - 'src/mantle/gateway/routes/library.py'
       - 'tests/unit/test_library.py'
+      - 'tests/integration/library_transfer.py'
+      - 'bench/budgets.json'
       - 'uv.lock'
 
 permissions:
@@ -46,3 +49,7 @@ jobs:
           trap 'docker stop library-test' EXIT
           curl --fail --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:19020/minio/health/ready
           uv run --locked pytest -q tests/unit/test_library.py -k blob_backend_contract
+      - name: Measure authenticated transfers over loopback with local storage
+        env:
+          MANTLE_REQUIRE_DATABASE_TESTS: "1"
+        run: uv run --locked pytest -q -s tests/integration/library_transfer.py

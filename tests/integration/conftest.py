@@ -62,7 +62,7 @@ def psycopg_url(dsn: str) -> str:
 def pytest_asyncio_loop_factories(
     item: pytest.Item,
 ) -> dict[str, Callable[[], asyncio.AbstractEventLoop]]:
-    if item.path.name != "event_delivery_load.py":
+    if item.path.name not in ("event_delivery_load.py", "library_transfer.py"):
         return {"asyncio": asyncio.new_event_loop}
     mode = os.environ.get("MANTLE_TEST_WORKSPACE_EVENT_LOOP", "auto")
     if mode == "asyncio":

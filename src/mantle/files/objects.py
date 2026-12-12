@@ -67,13 +67,13 @@ class Staging:
     def _dir(self, user: UUID, key: UUID) -> Path:
         return self.root / str(user) / str(key)
 
-    def part(self, user: UUID, key: UUID, n: int, data: bytes) -> None:
+    def part(self, user: UUID, key: UUID, n: int, data: bytes | tuple[bytes, ...]) -> None:
         folder = self._dir(user, key)
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         with NamedTemporaryFile(dir=folder, delete=False) as handle:
             path = Path(handle.name)
             try:
-                handle.write(data)
+                handle.writelines((data,) if isinstance(data, bytes) else data)
                 handle.flush()
                 os.fsync(handle.fileno())
                 handle.close()
@@ -90,12 +90,14 @@ class Staging:
         with NamedTemporaryFile(dir=folder, delete=False) as handle:
             path = Path(handle.name)
             try:
+                buffer = memoryview(bytearray(min(upload.size, _CHUNK)))
                 for n in range(1, upload.parts + 1):
                     part = hashlib.sha256()
                     with (folder / str(n)).open("rb") as source:
-                        while block := source.read(_CHUNK):
+                        while count := source.readinto(buffer):
+                            block = buffer[:count]
                             if not head:
-                                head = block[:8192]
+                                head = bytes(block[:8192])
                             digest.update(block)
                             part.update(block)
                             handle.write(block)

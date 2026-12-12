@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from datetime import datetime
+from io import BytesIO
 from typing import Annotated, Literal, NoReturn
 from urllib.parse import quote
 from uuid import UUID
@@ -480,13 +481,23 @@ async def put_part(
     expected: Annotated[str | None, Header(alias="X-Part-SHA256")] = None,
 ) -> UploadPartReply:
     size = session.length(number)
-    data = bytearray()
-    async for piece in request.stream():
-        if len(data) + len(piece) > size:
-            raise MantleError(ErrorCode.VALIDATION_FAILED, "Part too large", status_code=413)
-        data.extend(piece)
+    # Retain ordinary ASGI chunks directly. Coalesce the tail for highly fragmented bodies
+    # so a slow sender cannot grow a list of millions of one-byte objects.
+    chunks: list[bytes] = []
+    length = 0
+    with BytesIO() as tail:
+        async for piece in request.stream():
+            length += len(piece)
+            if length > size:
+                raise MantleError(ErrorCode.VALIDATION_FAILED, "Part too large", status_code=413)
+            if len(chunks) < 256:
+                chunks.append(bytes(piece))
+            else:
+                tail.write(piece)
+        if tail.tell():
+            chunks.append(tail.getvalue())
     return UploadPartReply(
-        number=number, sha256=await lib.part(session.id, number, bytes(data), expected)
+        number=number, sha256=await lib.part(session.id, number, tuple(chunks), expected)
     )
 
 

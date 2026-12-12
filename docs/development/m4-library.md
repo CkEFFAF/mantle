@@ -39,7 +39,22 @@
 发布纯文本版本后，`library.extract_text` 读取前 1 MiB，`library.preview` 读取前 4 KiB。缓存按属主和哈希复用，来源标记为 `untrusted`。`library.purge_trash` 在删除满 30 天后释放版本引用。`library.gc_blobs` 清理过期会话、残留分块和零引用满 24 小时的对象。作业按属主和到期后的下一个 UTC 零点合并，实际物理删除取决于 worker 运行情况。
 
 - `uv run --locked pytest -q tests/unit/test_library.py` 验证文件名、链接、媒体识别、存储失败和本地对象读写。GitHub 的 [MinIO 检查](../../.github/workflows/mantle-library.yml)另起隔离容器，用同一契约测试 S3 后端。
-- 使用隔离的 PostgreSQL 测试库运行 `uv run --locked pytest -q -s tests/integration/test_library.py`。覆盖续传、去重、范围下载、权限隔离、版本与清理。开发机上 1,000 条列表查询一次实测为 15.2 ms，目标为 300 ms。100 MB/s 传输时的 CPU 占用尚待独立压测。
+- 使用隔离的 PostgreSQL 测试库运行 `uv run --locked pytest -q -s tests/integration/test_library.py`。覆盖续传、去重、范围下载、权限隔离、版本与清理。开发机上 1,000 条列表查询一次实测为 15.2 ms，目标为 300 ms。上传的 CPU 开销仍高于目标，测量方法见下文。
 - 在 `clients/web` 执行 `npm run e2e:m2 -- --grep library`，验证移动端连续丢失分块和完成回执时仍只上传一次内容，以及删除确认、恢复和无障碍检查。
+
+### 传输测量
+
+运行 `uv run --locked pytest -q -s tests/integration/library_transfer.py`，需要独立空测试库或 Testcontainers。测试在本机回环地址启动网关并预热，另起客户端上传 32 个 8 MiB 分块，提交后下载并核对整文件哈希。上传计时从创建会话到发布成功，包含临时文件落盘、哈希校验与组装。输出同时列出耗时、吞吐和网关进程 CPU 秒数，排除独立的 PostgreSQL 与客户端进程。
+
+开发机一次预热后的测量如下。网关按接收顺序直接写入分块，超过 256 个片段时合并后续片段，限制片段列表的内存占用。
+
+| 方向 | 通过 HTTP 传输 256 MiB | 网关 CPU 时间 | 折算到四核、100 MB/s |
+| --- | --- | --- | --- |
+| 上传 | 117.1 MB/s | 1.688 秒 | 15.7% |
+| 下载 | 226.7 MB/s | 0.328 秒 | 3.1% |
+
+折算值为 CPU 秒数除以按 100 MB/s 传输同等数据所需的四核总 CPU 秒数。Windows 本地磁盘上传仍高于 5% 目标，下载低于目标。该值是归一化估算，仍需在参考硬件上用限速负载实测。CI 单独记录 Linux 测量值，校验完整性，保留 `below_cpu_budget` 标记以区分功能通过和性能达标。
+
+## 后续范围
 
 本次仅处理用户主动加入资料库的文件与链接。设备文件服务扩展和多格式查看器分别见 M4-04 与 M4-05。已有聊天附件、导入源不会自动复制。可选的每用户内容加密随 M7 密钥管理交付。详见 [m24](../specs/modules/m24-library.md) 和[路线图](../roadmap.md)。

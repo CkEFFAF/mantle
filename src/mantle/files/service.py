@@ -42,6 +42,13 @@ DAY = timedelta(days=1)
 TRASH = timedelta(days=30)
 
 
+def _part_hash(chunks: tuple[bytes, ...]) -> str:
+    sha = hashlib.sha256()
+    for chunk in chunks:
+        sha.update(chunk)
+    return sha.hexdigest()
+
+
 def filename(name: str) -> str:
     value = unicodedata.normalize("NFC", name)
     if (
@@ -362,21 +369,24 @@ class Library:
         async with self.store.transaction(self.ctx) as tx:
             return await self._session(tx, key)
 
-    async def part(self, key: UUID, n: int, data: bytes, expected: str | None = None) -> str:
-        digest = hashlib.sha256(data).hexdigest()
+    async def part(
+        self, key: UUID, n: int, data: bytes | tuple[bytes, ...], expected: str | None = None
+    ) -> str:
+        chunks = (data,) if isinstance(data, bytes) else data
+        digest = await asyncio.to_thread(_part_hash, chunks)
         if expected is not None and digest != expected:
             raise Invalid
         async with self.store.transaction(self.ctx, write=True) as tx:
             row = await self._session(tx, key)
             if row.completed_id:
                 raise Conflict
-            if row.length(n) != len(data):
+            if row.length(n) != sum(map(len, chunks)):
                 raise Invalid
             previous = row.received.get(str(n))
             if previous and previous != digest:
                 raise Conflict
             try:
-                await asyncio.to_thread(self.staging.part, self.user, key, n, data)
+                await asyncio.to_thread(self.staging.part, self.user, key, n, chunks)
             except OSError:
                 raise StorageUnavailable from None
             if not previous:
