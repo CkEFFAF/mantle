@@ -119,8 +119,8 @@ function Choices({ file, canEdit, edit }: { file: FileRef; canEdit: boolean; edi
   </>
 }
 
-export function OfficeButton({ item, name, revision, refresh, className, expanded }: FileRef & {
-  refresh?: () => Promise<void>; className?: string; expanded?: boolean
+export function OfficeButton({ item, name, revision, refresh, className, expanded, versionTime }: FileRef & {
+  refresh?: () => Promise<void>; className?: string; expanded?: boolean; versionTime?: string
 }) {
   const { t } = useTranslation()
   const [file, setFile] = useState<FileRef>()
@@ -133,7 +133,8 @@ export function OfficeButton({ item, name, revision, refresh, className, expande
       setFile(undefined)
     }
   }
-  const label = expanded ? t('viewer.office') : t('viewer.open', { name })
+  const label = versionTime ? t('viewer.officeVersion', { name, time: versionTime })
+    : expanded ? t('viewer.office') : t('viewer.open', { name })
   return <Dialog.Root open={!!file} onOpenChange={toggle}>
     <Dialog.Trigger asChild>
       <button type="button" aria-label={label} title={label} className={className}>

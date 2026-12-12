@@ -60,7 +60,7 @@ function HistoryList({ row, refresh }: { row: LibraryItem; refresh: () => Promis
           ? <span className={styles.tag}><Check />{t('library.current')}</span>
           : collaborative(row) ? null : <button disabled={change.busy} onClick={() => void change.action(() => revert(revision.id))}>{t('library.revert')}</button>}
         {officeFile(row.name) && !row.name.toLowerCase().endsWith('.xlsx')
-          ? <OfficeButton item={row.id} name={row.name} revision={revision.id} />
+          ? <OfficeButton item={row.id} name={row.name} revision={revision.id} versionTime={formatTime(revision.created_at, panel.locale)} />
           : <PreviewButton compact target={{ item: row.id, name: row.name, revision: revision.id, size: revision.size, collaborative: collaborative(row), scope: row.scope_id }} />}
         <a href={downloadUrl(row.id, revision.id)} download aria-label={t('library.downloadVersion')}><Download /></a>
       </div>)}
