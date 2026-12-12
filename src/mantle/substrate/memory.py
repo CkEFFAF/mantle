@@ -14,6 +14,7 @@ from mantle.core.tenancy import GLOBAL_OWNER_ID, TenantContext
 from mantle.core.trust import ORIGIN_REF_PATTERN, REUSABLE_ORIGIN_KINDS
 
 from .database import Connection, Database, DatabaseUnitOfWork
+from .evaluations import capture_case
 from .events import PostgresEventLog
 from .jobs import PostgresJobQueue
 from .jobs_protocol import JobDraft
@@ -212,12 +213,14 @@ class PostgresMemoryStore:
         *,
         embedding_model: str | None = None,
         ids: IdSource = _MEMORY_IDS,
+        collect_evaluations: bool = False,
     ) -> None:
         self._database = database
         self._events = events
         self._embedding_model = embedding_model
         self._jobs = PostgresJobQueue(database)
         self._ids = ids
+        self._collect_evaluations = collect_evaluations
 
     async def _record_edit(
         self,
@@ -229,16 +232,17 @@ class PostgresMemoryStore:
         now: datetime,
         *,
         bot_id: UUID | None = None,
-    ) -> None:
+    ) -> UUID:
         actor: JsonObject = {"kind": "user", "user_id": str(ctx.user_id)}
         if bot_id is not None:
             actor.update(kind="bot", bot_id=str(bot_id))
         import_job = item.provenance.get("import_job_id")
         if op == "add" and item.provenance.get("kind") == "import" and isinstance(import_job, str):
             actor.update(kind="import", import_job_id=import_job)
+        lineage_id = self._ids()
         await append_lineage(
             conn,
-            self._ids(),
+            lineage_id,
             item,
             op,
             None if before is None else snapshot(before),
@@ -246,6 +250,7 @@ class PostgresMemoryStore:
             actor,
             now,
         )
+        return lineage_id
 
     async def _embed_after_write(
         self, ctx: TenantContext, item: MemoryItem, now: datetime, work: DatabaseUnitOfWork
@@ -529,7 +534,23 @@ class PostgresMemoryStore:
             operation: LineageOperation = (
                 "reinforce" if signal == "useful" else "archive" if signal == "wrong" else "expire"
             )
-            await self._record_edit(conn, ctx, item, operation, current, now)
+            line = await self._record_edit(conn, ctx, item, operation, current, now)
+            if (
+                self._collect_evaluations
+                and signal == "wrong"
+                and item.owner == Owner.user(ctx.user_id)
+            ):
+                await capture_case(
+                    self._database,
+                    ctx,
+                    unit,
+                    self._ids(),
+                    item.id,
+                    "feedback",
+                    None,
+                    now,
+                    lineage_id=line,
+                )
             await self._events.append(
                 ctx, memory_event(ctx, item, "memory.feedback", signal=signal), uow=unit
             )

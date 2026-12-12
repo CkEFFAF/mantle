@@ -6,6 +6,7 @@ import { api } from '../../api/client'
 import { requireOk, responseData } from '../../api/result'
 import { ActionError, QueryStatus } from '../../ui/workspace'
 import { Confirm } from './actions'
+import { CaseEditor } from './evaluations'
 import { feedback, formatDate, memoryKey, readDetail, scopeName, undo, undoOptions, useMemoryAction } from './data'
 import type { Detail, Line, Scope } from './data'
 import styles from './memory.module.css'
@@ -133,6 +134,7 @@ function ItemActions({ user, item, edit }: { user: string; item: Detail; edit: (
     </div>
     <ActionError error={state.error} />
     {state.notice && <small role="status">{state.notice}</small>}
+    {item.owner_kind === 'user' && item.owner_id === user && <CaseEditor user={user} memory={item.id} />}
   </>
 }
 

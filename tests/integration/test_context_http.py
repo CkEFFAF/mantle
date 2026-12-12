@@ -17,12 +17,13 @@ from test_group_store import OWNER, STRANGER
 from test_group_store import group_db as group_db
 
 from mantle.auth.sessions import CSRF_HEADER
+from mantle.context.protocol import KnowledgeBoundary
 from mantle.core.clock import SystemClock
 from mantle.core.device_pki import init_device_ca
 from mantle.core.secrets import init_secrets
 from mantle.core.settings import PasswordKdfSettings, Settings
 from mantle.core.tenancy import TenantContext
-from mantle.core.trust import origin
+from mantle.core.trust import TrustLevel, origin
 from mantle.gateway.app import create_app
 from mantle.gateway.context_recall import ContextRecall
 from mantle.gateway.model_router import RouterCaller
@@ -31,6 +32,7 @@ from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.bots_fakes import sample_template
 from mantle.substrate.bots_protocol import BotDraft
+from mantle.substrate.context_protocol import RecallSelection
 from mantle.substrate.context_traces import PostgresContextRetention, PostgresContextTraceStore
 from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
@@ -120,7 +122,7 @@ async def test_preview_and_native_task_share_the_context_boundary(
             (EXPLICIT, root, "Stratified validation is reproducible"),
             (REVOKED, root, "Private validation evidence scheduled for deletion"),
         ):
-            trust = "untrusted" if memory_id == VISIBLE else "trusted"
+            trust: TrustLevel = "untrusted" if memory_id == VISIBLE else "trusted"
             source = origin("file", "file:nebula") if memory_id == VISIBLE else origin("user", root)
             await memory.remember(
                 ctx,
@@ -251,7 +253,12 @@ async def test_preview_and_native_task_share_the_context_boundary(
             monkeypatch.setattr(RouterCaller, "stream", stream)
             refresh = ContextRecall.refresh
 
-            async def withdraw_before_use(self, tenant, boundary, selection):
+            async def withdraw_before_use(
+                self: ContextRecall,
+                tenant: TenantContext,
+                boundary: KnowledgeBoundary,
+                selection: RecallSelection,
+            ) -> RecallSelection:
                 ids = {piece.id for piece in selection.pieces}
                 assert EXPLICIT in ids
                 if REVOKED in ids:
@@ -347,6 +354,27 @@ async def test_preview_and_native_task_share_the_context_boundary(
             assert set(use) == {"run_id", "tokens", "created_at", "block", "score"}
             assert (await stranger.get(detail)).status_code == 404
             assert await traces.latest_use(TenantContext(STRANGER), VISIBLE, clock.now()) is None
+            final_trace = await traces.get(ctx, call.run_id, clock.now())
+            assert final_trace is not None
+            signals_path = "/v1/evals/signals"
+            snapshot = await owner.get(signals_path)
+            assert snapshot.status_code == 200, snapshot.text
+            assert snapshot.json() == {
+                "uses": 2,
+                "wrong": 0,
+                "questions": 0,
+                "questions_median": 0,
+                "contexts": 1,
+                "tokens_latest": final_trace.tokens,
+                "tokens_median": final_trace.tokens,
+            }
+            assert (await stranger.get(signals_path)).json()["uses"] == 0
+            await memory.feedback(ctx, VISIBLE, "wrong", clock.now())
+            assert (await owner.get(signals_path)).json()["wrong"] == 1
+            line_id = (await owner.get(detail)).json()["lineage"][0]["id"]
+            undone = await owner.post(f"/v1/memory/lineage/{line_id}/undo", headers=headers)
+            assert undone.status_code == 204, undone.text
+            assert (await owner.get(signals_path)).json()["wrong"] == 0
             clock_now = clock.now()
             retention = PostgresContextRetention(group_db)
             assert await retention.purge(clock_now + timedelta(days=60)) == 0
@@ -356,6 +384,7 @@ async def test_preview_and_native_task_share_the_context_boundary(
                     (clock_now - timedelta(days=31), call.run_id),
                 )
             assert (await owner.get(detail)).json()["latest_use"] is None
+            assert (await owner.get(signals_path)).json()["contexts"] == 0
             assert await retention.purge(clock_now) == 1
             assert (await owner.get(trace_route)).status_code == 404
 

@@ -223,13 +223,15 @@ def _before(cursor: str) -> tuple[datetime, UUID]:
         _fail(InvalidMemory())
 
 
-async def memory_store(request: Request) -> PostgresMemoryStore:
+async def memory_store(request: Request, principal: CurrentPrincipal) -> PostgresMemoryStore:
     database = await identity_database(request)
     clock: Clock = request.app.state.memory_clock
     return PostgresMemoryStore(
         database,
         PostgresEventLog(database, clock),
         embedding_model=request.app.state.embedding_model,
+        collect_evaluations=request.app.state.local_background_models
+        and principal.kind is PrincipalKind.SESSION,
     )
 
 

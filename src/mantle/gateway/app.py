@@ -41,6 +41,7 @@ from .routes import (
     conversations,
     devices,
     episodes,
+    evaluations,
     experiments,
     groups,
     login,
@@ -293,6 +294,7 @@ def create_app(
             conversations.install(app, clock=clock, ids=next_id)
             if "m3" in config.features:
                 episodes.install(app)
+                evaluations.install(app)
                 context.install(app)
             install_supervision(app, clock=clock, ids=next_id)
             install_realtime(app, config)

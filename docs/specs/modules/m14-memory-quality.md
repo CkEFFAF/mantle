@@ -30,7 +30,7 @@ class Embedder(Protocol):                            # 本地嵌入工作进程
     async def embed(self, texts: Sequence[str]) -> list[list[float]]
 ```
 
-HTTP：`GET /v1/memory?scope=&kind=&tier=&q=`、`POST /v1/memory/browse`（浏览器个人面板）、`GET /v1/memory/{id}`（证据与谱系）、`PATCH /v1/memory/{id}`（编辑后为 `confirmed`）、`DELETE /v1/memory/{id}`、`POST /v1/memory/{id}/feedback`（沿用 M2 的 `useful|wrong|stale`）、`POST /v1/memory/lineage/{id}/undo`、`GET /v1/memory/questions`、`POST /v1/memory/questions/{id}`、`POST /v1/evals/runs`、`GET /v1/evals/runs`。
+HTTP：`GET /v1/memory?scope=&kind=&tier=&q=`、`POST /v1/memory/browse`（浏览器个人面板）、`GET /v1/memory/{id}`（证据与谱系）、`PATCH /v1/memory/{id}`（编辑后为 `confirmed`）、`DELETE /v1/memory/{id}`、`POST /v1/memory/{id}/feedback`（沿用 M2 的 `useful|wrong|stale`）、`POST /v1/memory/lineage/{id}/undo`、`GET /v1/memory/questions`、`POST /v1/memory/questions/{id}`、`GET /v1/evals/cases`、`POST /v1/evals/cases`、`DELETE /v1/evals/cases/{id}`、`POST /v1/evals/runs`、`GET /v1/evals/runs`、`GET /v1/evals/signals`。
 
 ## 4. 行为
 
@@ -78,7 +78,8 @@ HTTP：`GET /v1/memory?scope=&kind=&tier=&q=`、`POST /v1/memory/browse`（浏�
 - 浏览器端编辑、反馈与遗忘都携带看到的版本。在锁住行之后检查版本，过期请求返回 409。为兼容旧客户端，反馈和遗忘的版本参数可省略。“有用”反馈按强化写入谱系，替代操作在新旧条目上都可查到同一变更。
 - 最近使用信息只从当前用户 30 天内的上下文记录中选取已确认使用的记忆，不显示仅入选过候选集的条目。个人令牌不返回使用上下文或谱系。
 - 每周摘要默认开启，工作台内展示最近七天新增且仍有效的条目，每行带“撤销”“错误”。面板按当前版本定位可撤销变更，版本变化时拒绝操作。为避免后台推送个人内容，首页提醒只显示入口。关闭偏好保存在当前浏览器，详见 m07 §3.3。
-- 用户重复记忆中已有的内容（“我说过……”）自动记为评估用例（`created_from = repeat`），保存在属主作用域，可在记忆面板浏览、删除，随导出一起导出。
+- 仅从用户本人浏览器会话的可信消息收集重复陈述。识别中英文明确提示（例如“我说过……”），在同一范围内仅有一条有效个人记忆的正文与陈述相符时记录 `repeat`。跳过模糊和多义匹配，避免把不相关的对话加入用例。浏览器对本人记忆标错时创建 `feedback` 反例。个人令牌、机器人和组记忆不参与自动收集。
+- 用例关联记忆以及产生它的消息或谱系。消息被编辑或抹除、标错被撤销、目标被遗忘时，在原事务中删除相应用例。浏览器可独立删除或导出个人用例。
 
 ### 4.5 嵌入（M3-02）
 
@@ -96,7 +97,9 @@ HTTP：`GET /v1/memory?scope=&kind=&tier=&q=`、`POST /v1/memory/browse`（浏�
 | 公开基线 | LongMemEval 子集，脚本下载，不入库 | 比上个版本下降不超过 2 分 | 每周 |
 | 在线信号 | 每次使用的“错误”比例、每天询问数、每轮上下文 token | “错误” < 3%；询问中位数 ≤ 3/天 | 记忆面板展示 |
 
-CI 中模型回复用录制回放。`mantle-eval run <suite> [--config]`，结果写 `eval_runs`。
+M3-10 的[个人评估](../../development/m3-personal-evaluations.md)先建立无外部模型依赖的文本召回基线。正例按范围检查前五名，反例单列误召率，测试不修改实际使用次数。每天 UTC 03:00 和手动运行共用 `eval.run`，按 24 条分批，按游标原子推进。个人运行结果写 `eval_runs`，只含汇总和运行元数据。开始满 5 分钟仍未结束的运行标为 `delayed`，停止自动轮询，允许用户刷新或重新发起。延迟标记不代表运行失败，也不终止正在执行的作业。公开场景和写入器仍通过离线命令与 CI 录制回放验证。统一的 `mantle-eval run <suite> [--config]` 及公开基准持久化仍待接入。
+
+在线信号按含今天在内的最近 30 个 UTC 自然日统计。只统计本人上下文中确认使用过的个人记忆。每次标错归给同一记忆最近的一次使用，每次使用至多计一次，已撤销的标错不计。询问按创建日计数，包括零询问日。上下文按每次运行保存的最新记录计算 token 中位数和最近值。没有使用或上下文时相应比率或 token 留空。
 
 写入器套件的首批标注是 60 条中英合成情节。离线评分读取独立记录的提交和询问结果，输出汇总指标。CI 用固定候选和真实本地模型录制的回复重放到 PostgreSQL，校验请求摘要，从谱系和待答问题读回实际结果。场景检查还核对取代链、已确认正文与新旧偏好，防止以少写或不询问来提高精确率。使用方法见[写入器用例](../../development/m3-writer-evaluation.md)。
 

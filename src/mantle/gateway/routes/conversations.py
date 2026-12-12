@@ -33,6 +33,8 @@ from mantle.substrate.conversations_protocol import (
     validate_content,
 )
 from mantle.substrate.database import Database
+from mantle.substrate.evaluations import capture_repeat
+from mantle.substrate.evaluations_protocol import repeated_statement
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import JobDraft
@@ -411,6 +413,22 @@ async def post_message(
                 _invalid("The conversation is archived")
             except ConversationNotFound:
                 _not_found()
+            if (
+                request.app.state.local_background_models
+                and principal.kind is PrincipalKind.SESSION
+                and trust == "trusted"
+                and (statement := repeated_statement(text)) is not None
+            ):
+                await capture_repeat(
+                    stores.database,
+                    tenant,
+                    unit,
+                    stores.ids(),
+                    conversation.scope_id,
+                    message.id,
+                    statement,
+                    now,
+                )
             await stores.jobs.enqueue(
                 JobDraft(
                     "interactive",

@@ -252,8 +252,8 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `memory_questions` | `id`、`new_memory_id`、`existing_memory_id`、`reason`、`status` ∈ `open|answered|expired`、`answer` ∈ `use_new|keep_old|keep_both`、`message_id`、`created_at`、`answered_at` |
 | `context_traces` | `run_id`、`blocks jsonb`、`prefix_hash`、`tokens`、`created_at`（30 天后清除） |
 | `usage_records`（0038 增列） | `prompt_adapter`、`prompt_bytes`。按租户与供应商校准每周 token 估算 |
-| `eval_cases` | `id`、`suite`、`input jsonb`、`expected jsonb`、`created_from` ∈ `user|feedback|repeat|fixture` |
-| `eval_runs` | `id`、`suite`、`config jsonb`、`metrics jsonb`、`started_at`、`ended_at`（属主为用户；全局基准结果属主为全局） |
+| `eval_cases` | `id`、`suite`、`input jsonb`、`expected jsonb`、`created_from` ∈ `user|feedback|repeat|fixture`、`memory_id`、`message_id`、`lineage_id`、`created_at` |
+| `eval_runs` | `id`、`suite`、`config jsonb`、`metrics jsonb`、`cursor_id`、`started_at`、`ended_at`（属主为用户；全局基准结果属主为全局） |
 | `import_jobs` | `id`、`recipe` ∈ `chatgpt|claude|octopus|mantle`、`status` ∈ `uploaded|parsing|preview|sampling|importing|summarizing|writing|done|failed|cancelled|undoing|undone`、`source_path`、`source_sha256`、`options jsonb`、`stats jsonb`、`progress jsonb`、`error_code`、`version`、时间戳 |
 
 所有表为租户表（`owner_*`、强制 RLS、属主开头的索引、复合外键）。导入产生的对象在 `provenance` 中带 `import_job_id` 与 `original_id`，不另加引用列；`conversations` 原本没有 `provenance`，由 0041 增加。
@@ -418,7 +418,9 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `POST /v1/context/preview` | S | `{bot_id, query, conversation_id?}`，不调用模型 |
 | `POST /v1/imports` | S↑ | multipart 上传（M4 前 ≤ 2 GB） |
 | `GET /v1/imports/{id}` / `POST /v1/imports/{id}/sample|confirm|cancel` / `DELETE /v1/imports/{id}/data` | S | 预览、样本运行、全量、停止、撤销 |
-| `POST /v1/evals/runs` / `GET /v1/evals/runs` | S | 个人集与场景套件 |
+| `GET /v1/evals/cases` / `POST /v1/evals/cases` / `DELETE /v1/evals/cases/{id}` | S | 个人用例分页、手动新增与删除，仅浏览器本人会话 |
+| `POST /v1/evals/runs` / `GET /v1/evals/runs` | S | 个人集异步评估与最近 20 次汇总，仅浏览器本人会话。场景套件仍在 CI 中运行 |
+| `GET /v1/evals/signals` | S | 本人近 30 个 UTC 自然日的使用后标错、询问和上下文 token 统计 |
 
 本地代理的记忆工具不走 HTTP：设备客户端经已认证的设备连接发送 `call` 帧（`run_id`、工具名、参数），网关只在该设备上对应 invoke 活跃时执行（m02 §4.7）。
 
