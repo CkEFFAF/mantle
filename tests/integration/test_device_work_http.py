@@ -20,7 +20,7 @@ from mantle.auth.sessions import CSRF_HEADER
 from mantle.core.clock import SystemClock
 from mantle.core.fakes import FakeClock
 from mantle.core.settings import PasswordKdfSettings, Settings
-from mantle.fabric.links import DeviceLinks
+from mantle.fabric.links import DeviceLinks, DeviceUnavailable
 from mantle.gateway.app import create_app
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.database import Database
@@ -104,10 +104,13 @@ async def test_owner_invokes_a_connected_device_and_manages_grants(
                     endpoint = f"ws://127.0.0.1:{port}/device/v4"
                     async with connect(endpoint, proxy=None) as socket:
                         peer = SimulatedPeer(
-                            socket, features=("invoke.v1", "call.v1"), on_invoke=_answer
+                            socket,
+                            features=("invoke.v1", "call.v1", "acp", "brief.v1"),
+                            on_invoke=_answer,
                         )
                         await peer.start(DEVICE, device_key)
                         assert ("call.v1" in peer.granted) == enable_m3
+                        assert ("brief.v1" in peer.granted) == enable_m3
                         try:
                             info = await owner.post(
                                 invoke, json={"op": "system.info"}, headers=headers
@@ -276,8 +279,11 @@ async def _exercise_agent_invocation(
 
     held.clear()
     offset = len(peer.invoke_ids)
+    brief = {"brief": "Context from Mantle"}
+    with pytest.raises(DeviceUnavailable):
+        await links.invoke(OWNER.user_id, DEVICE, "agent.run", brief, run_id=run)
     request = asyncio.create_task(
-        links.invoke(OWNER.user_id, DEVICE, "agent.run", {}, run_id=run, lease_epoch=13)
+        links.invoke(OWNER.user_id, DEVICE, "agent.run", brief, run_id=run, lease_epoch=13)
     )
     try:
         async with asyncio.timeout(5):
@@ -285,6 +291,7 @@ async def _exercise_agent_invocation(
                 await asyncio.sleep(0.01)
             index = peer.invoke_ids[-1]
             assert peer.invokes[-1].lease_epoch == 13
+            assert peer.invokes[-1].args == brief
             # A valid invocation alone is insufficient without an active run in the store.
             missing = await peer.call(index, "mantle.tools", {})
             assert not missing.ok and missing.error == "The operation is no longer running"

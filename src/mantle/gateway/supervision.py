@@ -50,6 +50,7 @@ from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.tasks import PostgresSupervisionWork, PostgresTaskStore
 from mantle.substrate.tasks_protocol import Task, TaskFilter
 
+from .agent_briefs import AgentBriefs
 from .authentication import identity_database
 from .context_compilation import (
     CONTEXT_OUTPUT_TOKENS,
@@ -130,7 +131,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
     )
 
     app.state.agent_tool_calls = AgentToolCalls(
-        registry, tasks, PostgresBotStore(database, events), clock, database.unit_of_work
+        registry, tasks, bot_store, clock, database.unit_of_work, conversations
     )
     history = conversation_history(conversations, HISTORY)
 
@@ -455,6 +456,16 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         clock=clock,
         ids=ids,
         history=history,
+        prepare_briefs=AgentBriefs(
+            compilation,
+            bot_store,
+            conversations,
+            traces,
+            clock,
+            None if app.state.embedder is None else embed_query,
+        ).prepare
+        if app.state.local_background_models
+        else None,
     )
     found = Supervisor(
         clock=clock,

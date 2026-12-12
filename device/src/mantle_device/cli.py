@@ -46,6 +46,11 @@ def _arguments() -> argparse.ArgumentParser:
     agent = commands.add_parser("agent", help="Configure ACP coding agents on this device")
     agent_commands = agent.add_subparsers(dest="agent_command", required=True)
     add = agent_commands.add_parser("add", help="Add an agent: NAME -- COMMAND ARGS")
+    add.add_argument(
+        "--no-mcp",
+        action="store_true",
+        help="Use a temporary .mantle/context.md for an agent without MCP",
+    )
     add.add_argument("name")
     add.add_argument("argv", nargs=argparse.REMAINDER)
     agent_commands.add_parser("list", help="List configured agents and whether they are installed")
@@ -133,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
                     argv = [a for a in args.argv if a != "--"]
                     if not argv:
                         raise DeviceError("Give the agent's command after --")
-                    set_agent(config.directory, args.name, argv)
+                    set_agent(config.directory, args.name, argv, mcp=not args.no_mcp)
                     print(f"Added {args.name}: {' '.join(argv)}")
                 elif args.agent_command == "remove":
                     set_agent(config.directory, args.name, None)

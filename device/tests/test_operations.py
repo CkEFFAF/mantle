@@ -221,6 +221,31 @@ async def test_agents_reach_mantle_tools_through_the_session_mcp_server(
     assert result["text"] == "tools=memory.recall recall=Use the VG150 split error=False"  # type: ignore[index]
     assert calls == [("mantle.tools", {}), ("memory.recall", {"query": "split"})]
 
+    async def write_tool(tool, args):
+        calls.append((tool, args))
+        if tool == "mantle.tools":
+            return True, '[{"name":"memory.remember","description":"Remember","inputSchema":{}}]'
+        return True, "Recorded"
+
+    stored = await ops.run(
+        "agent.run",
+        {
+            "agent": "fake",
+            "cwd": str(work),
+            "allowed_root": str(work),
+            "prompt": "mcp|remember",
+            "brief": "Context from Mantle",
+            "session_id": "s-1",
+        },
+        quiet,
+        write_tool,
+    )
+    assert stored["text"] == "tools=memory.remember remember=Recorded error=False"
+    assert calls[-2:] == [
+        ("mantle.tools", {}),
+        ("memory.remember", {"kind": "fact", "content": "Validation uses split B."}),
+    ]
+
     # Without a gateway that takes tool calls, the agent gets no MCP server.
     plain = await ops.run(
         "agent.run", {"agent": "fake", "cwd": str(work), "prompt": "mcp|x"}, quiet
@@ -292,3 +317,119 @@ async def test_device_discards_waiters_on_invalid_calls_and_cancelled_sends() ->
     with pytest.raises(asyncio.CancelledError):
         await wire.call(1, "memory.recall", {})
     assert not wire.calls
+
+
+@pytest.mark.parametrize("mcp", (True, False))
+async def test_acp_picks_the_brief_after_loading_the_session(
+    ops: Operations, tmp_path: Path, mcp: bool
+) -> None:
+    import json
+
+    from mantle_device.acp import set_agent
+
+    async def gateway(tool, args):
+        raise AssertionError("No tool call expected")
+
+    fake = Path(__file__).with_name("fake_acp_agent.py")
+    set_agent(ops.directory, "fake", [sys.executable, str(fake)], mcp=mcp)
+    work = tmp_path / "work"
+    full = "Context from Mantle\nFirst brief"
+    delta = "Context from Mantle\nNew fact"
+    base = {"agent": "fake", "cwd": str(work), "allowed_root": str(work), "prompt": "inspect-brief"}
+    for session, resumed in ((None, False), ("s-1", True), ("missing", False)):
+        args = (
+            base | {"brief": full}
+            if session is None
+            else base
+            | {
+                "session_id": session,
+                "brief": delta,
+                "fallback_brief": full,
+            }
+        )
+        result = await ops.run("agent.run", args, _quiet, gateway)
+        assert result["resumed"] is resumed
+        data = json.loads(result["text"])
+        selected = delta if resumed else full
+        assert data["mcp"] is mcp
+        if mcp:
+            assert data["prompt"] == selected + "\n\ninspect-brief"
+            assert data["file"] is None
+        else:
+            assert data["file"] == selected
+            assert ".mantle/context.md" in data["prompt"] and selected not in data["prompt"]
+        assert not (work / ".mantle/context.md").exists()
+    with pytest.raises(OperationError, match="approved session"):
+        await ops.run("agent.run", base | {"brief": full}, _quiet)
+    with pytest.raises(OperationError, match="approved session"):
+        await ops.run("agent.run", base | {"brief": full, "allowed_root": None}, _quiet, gateway)
+    with pytest.raises(OperationError, match="Invalid session brief"):
+        await ops.run("agent.run", base | {"brief": "文" * 12000}, _quiet, gateway)
+
+
+def test_agent_file_context_does_not_overwrite_or_follow_links(
+    ops: Operations, tmp_path: Path
+) -> None:
+    from mantle_device.brief import BriefUnavailable, brief_prompt
+
+    work = (tmp_path / "work").resolve()
+    folder = work / ".mantle"
+    folder.mkdir()
+    file = folder / "context.md"
+
+    def provide():
+        return brief_prompt(
+            work,
+            lambda raw: ops._inside(raw, must_exist=False, granted_root=str(work)),
+            "task",
+            "private",
+            via_file=True,
+        )
+
+    file.write_text("original")
+    with pytest.raises(BriefUnavailable), provide():
+        pytest.fail("An existing file must block the handoff")
+    assert file.read_text() == "original"
+    file.unlink()
+    with pytest.raises(asyncio.CancelledError), provide():
+        assert file.read_text() == "private"
+        with pytest.raises(BriefUnavailable), provide():
+            pytest.fail("Concurrent use of the handoff file must fail")
+        raise asyncio.CancelledError
+    assert not file.exists() and folder.is_dir()
+    if sys.platform != "win32":
+        with provide():
+            file.unlink()
+            file.write_text("user replacement")
+        assert file.read_text() == "user replacement"
+        file.unlink()
+        folder.rmdir()
+        other = tmp_path / "outside"
+        other.mkdir()
+        folder.symlink_to(other, target_is_directory=True)
+        with pytest.raises((BriefUnavailable, OperationError)), provide():
+            pytest.fail("A link must never receive a brief")
+        assert not (other / "context.md").exists()
+
+
+async def test_incompatible_acp_version_cannot_receive_the_brief(
+    ops: Operations, tmp_path: Path
+) -> None:
+    from mantle_device.acp import set_agent
+
+    async def gateway(tool, args):
+        raise AssertionError("No tool call expected")
+
+    fake = Path(__file__).with_name("fake_acp_agent.py")
+    set_agent(ops.directory, "fake", [sys.executable, str(fake), "--bad-version"], mcp=False)
+    cwd = tmp_path / "work"
+    args = {
+        "agent": "fake",
+        "cwd": str(cwd),
+        "allowed_root": str(cwd),
+        "prompt": "inspect-brief",
+        "brief": "private",
+    }
+    with pytest.raises(OperationError, match="ACP version"):
+        await ops.run("agent.run", args, _quiet, gateway)
+    assert not (cwd / ".mantle").exists()
