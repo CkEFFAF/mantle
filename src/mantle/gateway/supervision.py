@@ -52,6 +52,7 @@ from mantle.substrate.tasks_protocol import Task, TaskFilter
 
 from .agent_briefs import AgentBriefs
 from .authentication import identity_database
+from .comment_jobs import follow_comments
 from .context_compilation import (
     CONTEXT_OUTPUT_TOKENS,
     ContextCompilation,
@@ -584,12 +585,17 @@ async def run_supervision(app: FastAPI, config: Settings) -> AsyncIterator[None]
 
     routes = asyncio.create_task(follow_routes(), name="mantle-routing")
     runs = asyncio.create_task(follow_runs(), name="mantle-supervision")
+    followers = [routes, runs]
+    if "m4" in config.features:
+        followers.append(
+            asyncio.create_task(follow_comments(app), name="mantle-comment-suggestions")
+        )
     try:
         yield
     finally:
-        routes.cancel()
-        runs.cancel()
-        await asyncio.gather(routes, runs, return_exceptions=True)
+        for follower in followers:
+            follower.cancel()
+        await asyncio.gather(*followers, return_exceptions=True)
 
 
 def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:

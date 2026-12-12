@@ -36,7 +36,7 @@ docker compose down
 
 ### 分屏工作区
 
-数据库升级至 `0041e` 后，设置 `MANTLE_FEATURES=m1,m2,m3,m4` 并重新构建及启动服务。登录后进入 `/workspace`，可按项目或机器人保存布局。点击面板标签上的箭头可在新窗口独立打开。文件、文档与记录表格可从右侧栏或「面板」打开。详见[工作区布局](docs/development/m4-workspace-layouts.md)和[面板使用与 SDK](docs/development/m4-panel-sdk.md)。
+数据库升级至 `0041f` 后，设置 `MANTLE_FEATURES=m1,m2,m3,m4` 并重新构建及启动服务。登录后进入 `/workspace`，可按项目或机器人保存布局。点击面板标签上的箭头可在新窗口独立打开。文件、文档与记录表格可从右侧栏或「面板」打开。详见[工作区布局](docs/development/m4-workspace-layouts.md)和[面板使用与 SDK](docs/development/m4-panel-sdk.md)。
 
 ### 资料库
 
@@ -53,6 +53,10 @@ docker compose down
 ### 协同文档
 
 在「文档」面板选择「新建文档」，创建 Markdown 或富文本。用同一账号在其他设备打开同一链接即可同步编辑。已经打开的页面可在断线时继续写，恢复连接后自动合并。点击「保存版本」可在资料库下载当前正文。原有笔记继续保留。详见[使用方法与离线限制](docs/development/m4-collaborative-documents.md)。
+
+### 选区评论
+
+在协同文档或文本文件中选择原文，打开「评论」即可回复、解决讨论或提出替换建议。PDF 支持框选，表格可用 Shift 扩大选区。对当前资料库文本或协同文档，可以指定机器人提出修改。接受前会显示原文和替换内容，设备写回须另行确认。详见[选区、权限与恢复](docs/development/m4-comments.md)。
 
 ### 历史导入
 

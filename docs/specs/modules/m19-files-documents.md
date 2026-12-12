@@ -8,8 +8,8 @@
 
 ## 2. 数据模型
 
-- **M4-07，迁移号待分配** `comments`：`id`、`owner_*`、`target jsonb`（`{library_item, version}` 或 `{device_id, path, content_hash}` 或 `{document_id}`）、`anchor jsonb`（§4.4）、`thread_root`、`author_kind`、`author_id`、`body`、`kind`（`comment|suggestion`）、`suggestion jsonb`（替换文本）、`status`（`open|resolved|accepted|rejected|orphaned`）、`trust`、时间戳。
-- `documents`（0041e，原 0025 已用于用量，评论迁移另行分配）：`id`、`owner_*`、`library_item_id`、`format`（`markdown|richtext`）、`ydoc_state bytea`（压缩的 Yjs 更新合并状态）、`state_vector bytea`、`seq`、`compacted`、`snapshot_seq`、`snapshot_version_id`、`updated_at`。增量更新表 `document_updates`（`document_id`、`seq`、`update bytea`、`author`），定期压缩进 `ydoc_state`。
+- **0041f** `comments` 保存 `id`、`owner_*`、`target_key`、可空的 `item_id`、`target jsonb`（`{library_item, version}` 或 `{device_id, path, content_hash}` 或 `{document_id}`）、`anchor jsonb`（§4.4）、`thread_root`、`author_kind`、`author_id`、`body`、`kind`（`comment|suggestion`）、`suggestion jsonb`（替换文本及未完成的设备写回意图）、`bot_status`（`pending|replied|cancelled`）、`version`、`status`（`open|resolved|accepted|rejected|orphaned`）、`trust`、时间戳。
+- `documents`（0041e，原 0025 已用于用量，评论迁移为 0041f）：`id`、`owner_*`、`library_item_id`、`format`（`markdown|richtext`）、`ydoc_state bytea`（压缩的 Yjs 更新合并状态）、`state_vector bytea`、`seq`、`compacted`、`snapshot_seq`、`snapshot_version_id`、`updated_at`。增量更新表 `document_updates`（`document_id`、`seq`、`update bytea`、`author`），定期压缩进 `ydoc_state`。
 
 ## 3. 接口
 
@@ -31,7 +31,11 @@ v4 帧上限为 1,000,000 字节。网关只向协商 `files.v2` 的设备发送
 
 以 `/v1/devices/{id}/files` 为前缀。`GET ?path=&cursor=&limit=` 分页，`GET /stat?path=&hash=true` 返回 SHA-256，`GET /content?path=&offset=&length=&version=` 返回原始字节和 `X-File-Size`、`X-File-Version`，`POST /search` 接收 JSON。`PUT /content?path=&base_hash=` 接收最多 4 MiB 二进制数据，须显式传 `X-Mantle-Confirm: files.write`。
 
-`/v1/documents`（创建、打开）；WebSocket 频道 `document:<id>`（Yjs 同步协议：`sync step1/2`、`update`、`awareness`）；`/v1/comments`（增删改、解决、接受建议）。
+`/v1/documents`（创建、打开）；WebSocket 频道 `document:<id>`（Yjs 同步协议：`sync step1/2`、`update`、`awareness`）；评论使用下列接口。
+
+- `GET /v1/comments?target=` 按 `library:<id>`、`document:<id>`、`device:<id>` 取评论，可传文件 `version`，设备须传 `path`。返回当前修订、分页游标和每条评论的定位结果、可接受标志及机器人状态。
+- `POST /v1/comments` 传目标、正文及选区或根评论编号二者之一。`replacement` 为空串表示删除选区。`bot_id` 仅允许在新建根评论时单独指定。
+- `PATCH /v1/comments/{id}`、`DELETE /v1/comments/{id}?version=` 只允许操作本人的评论。删除根评论时级联删除回复。`POST /v1/comments/{id}/resolve` 解决评论，`accept` 和 `reject` 处理建议。修改均核对评论版本，接受还核对最近看到的 `revision` 和 `start`。写接口支持 `Idempotency-Key`。
 
 ## 4. 行为
 
@@ -60,15 +64,17 @@ M4-06 在个人资料库的当前范围创建独立文件，文档标识等于�
 ### 4.4 评论锚点
 
 - 文本：`{quote, prefix, suffix, start, end, content_hash}`（W3C 文本引用选择器思路）；内容变化后先按位置与哈希定位，失败则按 `quote + prefix/suffix` 模糊匹配（编辑距离 ≤ 10%），再失败为 `orphaned`（保留引用文本）。
-- Yjs 文档：使用 Yjs 相对位置，天然随编辑移动。
+- Yjs 文档同时保存 `seq` 和选区的两个 Yjs 相对位置。端点分别关联首尾字符。服务端在副本上验证两端所属的 Yjs 条目标识。选区内部发生编辑时允许继续讨论，只有当前原文仍与引用一致才允许接受。端点被删后不能用另一处相同文字替代。
+- 文本按 Unicode 码点计数，普通文件支持最多 1 MiB 的 UTF-8 文本。变更版本后仅当引用在前后两版都唯一、内容精确相同且至少一侧上下文一致时可写回。历史版本只能查看和讨论。富文本替换限同一文本节点，沿用首字样式。
 - PDF：页码 + 文本选区或矩形；表格：单元格区域；办公文档：经 WOPI 内置评论，不由 Mantle 锚定。
-- 对选区 `@bot` 触发机器人任务，上下文包含选区引用与周围内容；机器人以建议回复（旅程 6）。
+- 对选区明确选择 `@bot` 触发 `comment.suggest`。仅用户当前范围内可用的原生机器人可处理当前资料库文本和协同文档。请求包含用户评论、选区和前后各最多 32 个字符。任务没有工具和写入正文的权限。失败、取消和建议回复对用户可见。Word 内置评论与修订旅程 6 依赖 M4-08。
 
 ## 5. 权限与安全
 
 - 设备文件访问要求属主或有效共享授权，读取和写回分别判断 `files.read`、`files.write`。共享按路径组件检查并传递目录边界，逐片检查授权。PAT 也需对应操作权限。会话写请求需要 CSRF。
 - 直接写回按 m08 的 `files.write` 类别要求逐次确认并记录 `permission.decided`，确认缺失返回 403。沿用既有机器人审批，通用规则引擎由 M5 交付。
-- 文件内容为 `untrusted`。
+- 文件内容、评论和机器人回复均为 `untrusted`。评论接口仅供登录会话，按用户隔离。共享设备目录不共享评论。每次访问重新验证路径和权限。只在用户明确指定机器人时发送选区，不向模型发送设备文件。事件只含编号和版本等元数据。
+- 设备接受须传 `X-Mantle-Confirm: files.write`。短事务持久化传输编号、前后摘要、尝试编号和 5 分钟租约，释放连接后传输，最后校验尝试编号并保存状态及收据。重试时若设备已有目标摘要，只确认结果。部分暂存按同一传输编号清理后重试。第三种摘要禁止覆盖。详见[恢复说明](../../development/m4-comments.md#设备写回和恢复)。
 - 禁止执行 PDF 自带脚本和笔记本代码。PDF 渲染器运行在 `sandbox="allow-scripts"` 的不透明源 iframe，权限仅供本地渲染代码使用。只经 MessagePort 请求已选文件的范围，Worker 启动失败就终止预览，禁止回退到工作区解析。笔记本 HTML 经标签白名单净化，用 `sandbox=""` 的独立 iframe 显示。两类输出均不加载外部内容。
 
 ## 6. 性能
@@ -79,7 +85,7 @@ M4-06 在个人资料库的当前范围创建独立文件，文档标识等于�
 
 - 设备文件服务覆盖显式根目录、排除项、链接逃逸、分页与搜索、跨帧范围读取、共享中途撤销、并发写回和冲突草稿。见[测试方法](../../development/m4-device-files.md#验证)。
 - 预览覆盖历史版本、UTF-8 跨页、日志轮换与撤权、表格与笔记本、PDF 中文映射和扫描图、解码限制及隔离失败。见[验证步骤](../../development/m4-file-viewers.md#验证)。
-- 锚点：随机编辑序列下的重定位属性测试（未被删除的引用文本必须找到）。
+- 对唯一引用做随机编辑属性测试，以完整编辑距离矩阵交叉核对近似匹配。重复引用、端点删除、并发接受、跨租户隔离和单连接设备故障恢复见[验证步骤](../../development/m4-comments.md#验证)。
 - Yjs：并发编辑收敛（两个客户端 + 服务器重启）；压缩前后状态一致。
 - 旅程 6（m30）。
 

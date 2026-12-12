@@ -175,7 +175,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0041c | `layouts` 个人工作区、项目和机器人布局 | M4-01 |
 | 0041d | `blobs`、`library_items`、`file_versions`、`upload_sessions` | M4-03 |
 | 0041e | `documents`、`document_updates` | M4-06 |
-| 待分配 | `comments` | M4-07 |
+| 0041f | `comments` | M4-07 |
 | 待分配 | `action_log` | M4-11 |
 | 0042 | `templates` | M4-12 |
 | 0043 | 扩展 F-01 的 `approvals` | M5-01 |
@@ -270,7 +270,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `file_versions` | `id`、`item_id`、`blob_sha256`（复合外键）、`author jsonb`、`message`、`created_at` |
 | `documents` | `id`、`library_item_id`、`format` ∈ `markdown|richtext`、`ydoc_state bytea`、`state_vector bytea`、`seq`、`compacted`、`snapshot_seq`、`snapshot_version_id`、`updated_at` |
 | `document_updates` | `document_id`、`seq bigint`、`update bytea`、`author jsonb`、`created_at`；主键 `(owner_id, document_id, seq)` |
-| `comments` | `id`、`target jsonb`、`anchor jsonb`、`thread_root`、`author_kind`、`author_id`、`body`、`kind` ∈ `comment|suggestion`、`suggestion jsonb`、`status` ∈ `open|resolved|accepted|rejected|orphaned`、`trust`、`version`、时间戳 |
+| `comments` | `id`、`target_key`、`item_id`、`target jsonb`、`anchor jsonb`、`thread_root`、`author_kind`、`author_id`、`body`、`kind` ∈ `comment|suggestion`、`suggestion jsonb`、`bot_status`、`status` ∈ `open|resolved|accepted|rejected|orphaned`、`trust`、`version`、时间戳 |
 | `layouts` | `owner_kind=user`、`owner_id`、`id`、`scope_id`（空值代表个人工作区）、`name`、`name_key`、`tree jsonb`、`is_default`、`version`、`updated_at`。同一用户和范围内名称唯一且最多一个默认布局 |
 | `action_log` | `id`、`actor jsonb`、`action`、`target jsonb`、`before jsonb`、`after jsonb`、`undo jsonb`、`undoable`、`undone_at`、`run_id`、`created_at` |
 | `templates` | `id`、`kind` ∈ `bot|workflow|record_schema|layout|prompt`、`name`、`version`、`body jsonb`、`source` ∈ `builtin|user|plugin`（内置模板属主为全局） |
@@ -435,7 +435,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 资料库 | `GET/POST /v1/library`、`GET/PATCH/DELETE /v1/library/{id}`、`POST /v1/library/{id}/restore`、`POST /v1/uploads`（init）、`GET/DELETE /v1/uploads/{id}`（进度与取消）、`PUT /v1/uploads/{id}/parts/{n}`、`POST /v1/uploads/{id}/complete`、`GET /v1/library/{id}/content`（Range，可选版本 ID）、`GET /v1/library/{id}/versions`、`POST /v1/library/{id}/versions/{v}/restore` |
 | 设备文件 | `GET /v1/devices/{id}/files?path=&cursor=&limit=`、`GET …/files/stat?path=&hash=true`、`GET …/files/content?path=&offset=&length=&version=`、`POST …/files/search`、`PUT …/files/content?path=&base_hash=`。写回需 `files.write`、`X-Mantle-Confirm: files.write` 和原文件 SHA-256。见[设备文件](development/m4-device-files.md)。 |
 | 文档 | `POST /v1/documents`、`GET /v1/documents/{id}`、WS 频道 `document:<id>`、`POST /v1/documents/{id}/snapshot` |
-| 评论 | `GET /v1/comments?target=`、`POST /v1/comments`、`PATCH /v1/comments/{id}`、`POST /v1/comments/{id}/resolve|accept|reject` |
+| 评论 | `GET /v1/comments?target=`、`POST /v1/comments`、`PATCH /v1/comments/{id}`、`POST /v1/comments/{id}/resolve|accept|reject`、`DELETE /v1/comments/{id}?version=` |
 | WOPI | `GET /wopi/files/{id}`、`GET/POST /wopi/files/{id}/contents`、`POST /wopi/files/{id}`（锁）；令牌为短期、绑定文件与用户的 `access_token` 查询参数 |
 | 布局与模板 | `/v1/layouts[/{id}]`、`/v1/templates[/{id}]`、`POST /v1/templates/{id}/instantiate` |
 | 动作日志 | `GET /v1/actions?scope=&actor=`、`POST /v1/actions/{id}/undo` |
@@ -495,7 +495,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 机器人与任务 | `bot.created`、`bot.updated`、`bot.paused`、`task.created`、`task.updated`、`task.status_changed`、`run.started`、`run.checkpoint`、`run.ended`、`run.lost`、`permission.decided` |
 | 会话 | `conversation.created`、`message.created`、`message.edited`、`message.redacted`、`summary.created` |
 | 导入 | `import.created`、`import.status_changed` |
-| 文件与文档 | `library.item_created|updated|deleted`、`document.snapshot`、`comment.created|resolved` |
+| 文件与文档 | `library.item_created|updated|deleted`、`document.snapshot`、`comment.created|updated|resolved|deleted` |
 | 自动化 | `approval.requested|decided|expired`、`trigger.created|fired|disabled`、`workflow.run_started|step_changed|run_ended` |
 | 设备网络 | `device.link_added|link_changed`、`agent.detected`、`agent.session_started|ended`、`transfer.started|completed|failed`、`outbox.fenced` |
 | 平台 | `plugin.installed|updated|removed`、`backup.completed|failed|verified`、`export.ready`、`account.deletion_scheduled`、`upgrade.completed` |
@@ -520,6 +520,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `library.extract_text` / `library.preview` | background | 上传 | M4 |
 | `library.gc_blobs` / `library.purge_trash` | background | 有待清理内容时按属主与 UTC 到期日合并排队 | M4 |
 | `document.compact` | background | 每 200 条更新或 5 分钟 | M4 |
+| `comment.suggest` | interactive | 用户在协同文档或当前资料库文本上明确指定机器人。只传引用、前后各 32 字符内的上下文及提问，按根评论去重 | M4 |
 | `office.convert_pdf` | background | 无编辑器时的预览 | M4 |
 | `attention.digest` | background | 早间与离开后返回 | M5 |
 | `trigger.tick` | interactive | 计时器轮每 5 s（单实例选主） | M5 |
@@ -749,6 +750,7 @@ M3-11 的[旧库记忆核对](development/m3-octopus-migration.md)沿用 0041 �
 - 聊天：虚拟列表（`@tanstack/react-virtual`）；流式增量按 `(message_id, seq)` 重组；Markdown 渲染（`react-markdown` + `rehype-sanitize`，禁原始 HTML）与代码高亮（`shiki`，按需加载语言）；输入框 `@`/`#`/`/` 补全。
 - `src/features/viewers/` 是资料库和设备文件共用的[只读查看器](development/m4-file-viewers.md)。宿主限定文件版本和读取范围，PDF 由独立沙箱中的 `pdfjs-dist` Worker 解析，沙箱绘制后只返回位图和页码信息。笔记本 HTML 在另一空权限沙箱中显示。
 - [协同文档](development/m4-collaborative-documents.md)（M4-06）使用 `yjs`，分别与 CodeMirror 6（Markdown）和 ProseMirror（富文本）绑定。浏览器在 IndexedDB 保留本地更新，网关在 `document:<id>` 频道交换差量。`mantle.files.documents` 以 `pycrdt` 合并日志。只有展示所需的正文会写入资料库版本。
+- [选区评论](development/m4-comments.md)（M4-07）保留引用及上下文。服务端验证 Yjs 两个端点所属的字符。普通文本可展示近似匹配。用户确认接受时只修改精确选区，复查当前修订。设备确认操作先提交写入意图，再连接设备，最后核对意图并保存收据。
 - 插件面板（M7）：跨源 iframe（`sandbox="allow-scripts"`），`postMessage` 桥只暴露面板 SDK。
 - 体积预算：初始壳 < 300 KB gzip（CI 检查）；聊天、文档、PDF、管理员各为独立分块。
 

@@ -53,5 +53,8 @@
     "first_page_lan_ms": 1000,
     "update_round_trip_same_region_ms": 100
   },
+  "comments": {
+    "relocate_50_exact_1_mib_ms": 300
+  },
   "max_regression_percent": 10
 }

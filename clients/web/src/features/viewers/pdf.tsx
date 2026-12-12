@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useSelectionPort } from '../comments/anchor'
+import type { Anchor } from '../comments/anchor'
+import type { PointerEvent } from 'react'
 import { Failure, Pager, Zoom } from './controls'
 import { MAX_PDF, PreviewError, readRange } from './source'
 import type { Snapshot } from './source'
@@ -16,6 +19,39 @@ export default function Pdf({ file, reload }: { file: Snapshot; reload: () => vo
   const port = useRef<MessagePort | null>(null)
   const current = useRef(0)
   const loading = useRef<AbortController | null>(null)
+  const [box, draw] = useState<Extract<Anchor, { kind: 'pdf' }>>()
+  const corner = useRef<{ x: number; y: number } | null>(null)
+  function jump(page: number) {
+    if (page === index) return
+    current.current = page
+    pending(true)
+    select(page)
+    port.current?.postMessage({ type: 'show', index: page })
+  }
+  const opened = useSelectionPort({
+    capture: () => busy ? null : box ?? { kind: 'pdf', page: index + 1, x: 0, y: 0, width: 1, height: 1 },
+    reveal({ anchor }) {
+      const page = Number(anchor.page)
+      if (!page || page > count || busy) return false
+      jump(page - 1)
+      draw({ kind: 'pdf', page, x: Number(anchor.x), y: Number(anchor.y), width: Number(anchor.width), height: Number(anchor.height) })
+      return true
+    },
+  })
+  function point(event: PointerEvent<HTMLCanvasElement>) {
+    const bounds = event.currentTarget.getBoundingClientRect()
+    const clamp = (v: number) => Math.min(1, Math.max(0, v))
+    return { x: clamp((event.clientX - bounds.left) / bounds.width), y: clamp((event.clientY - bounds.top) / bounds.height) }
+  }
+  function move(event: PointerEvent<HTMLCanvasElement>) {
+    const start = corner.current
+    if (!start) return
+    const end = point(event)
+    const width = Math.abs(start.x - end.x)
+    const height = Math.abs(start.y - end.y)
+    if (width > .002 && height > .002) draw({ kind: 'pdf', page: index + 1,
+      x: Math.min(start.x, end.x), y: Math.min(start.y, end.y), width, height })
+  }
 
   useEffect(() => () => {
     port.current?.close()
@@ -76,7 +112,7 @@ export default function Pdf({ file, reload }: { file: Snapshot; reload: () => vo
           return
         }
         ctx.drawImage(image, 0, 0)
-        node.parentElement?.scrollTo(0, 0)
+        node.parentElement?.parentElement?.scrollTo(0, 0)
         ready(data.count)
         pending(false)
       }
@@ -93,17 +129,23 @@ export default function Pdf({ file, reload }: { file: Snapshot; reload: () => vo
       onLoad={(event) => connect(event.currentTarget)} />
     <div className={ui.tools}>
       <Pager index={index} count={count} change={(page) => {
-        current.current = page
-        pending(true)
-        select(page)
-        port.current?.postMessage({ type: 'show', index: page })
+        draw(undefined)
+        jump(page)
       }} />
       <Zoom scale={scale} change={zoom} />
     </div>
     <div className={ui.media} role="region" aria-label={file.target.name} tabIndex={0}>
       {busy && <p role="status" className={ui.status}>{t('viewer.loading')}</p>}
-      <canvas hidden={busy} ref={canvas} role="img" aria-label={t('viewer.pdfPage', { page: index + 1 })}
-        style={{ width: scale + '%' }} />
+      <div className={ui.pageCanvas} style={{ width: scale + '%' }}>
+        <canvas hidden={busy} ref={canvas} role="img" aria-label={t('viewer.pdfPage', { page: index + 1 })}
+          style={{ width: '100%', touchAction: opened ? 'none' : 'auto', cursor: opened ? 'crosshair' : 'auto' }}
+          onPointerDown={(e) => {
+            if (opened && e.button === 0) { draw(undefined); corner.current = point(e); e.currentTarget.setPointerCapture(e.pointerId) }
+          }} onPointerMove={move} onPointerUp={(e) => { move(e); corner.current = null }}
+          onPointerCancel={() => { corner.current = null }} />
+        {!busy && box && box.page === index + 1 && <div className={ui.area} style={{ top: box.y * 100 + '%', left: box.x * 100 + '%',
+          width: box.width * 100 + '%', height: box.height * 100 + '%' }} />}
+      </div>
     </div>
   </>
 }

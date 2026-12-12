@@ -17,7 +17,7 @@
 
 ## 同步和权限
 
-`GET /v1/documents?scope_id=…` 按范围分页。`POST /v1/documents` 创建文档。`GET /v1/documents/{id}` 返回元数据。`POST /v1/documents/{id}/snapshot` 保存当前版本。写入支持 `Idempotency-Key`，使用现有会话和 CSRF 检查。条目和文档共用一个标识。仅属主的浏览器会话可以订阅、编辑及管理实时文档。资料库令牌按其授权下载版本，无法取得同步状态。机器人建议归入 M4-07。
+`GET /v1/documents?scope_id=…` 按范围分页。`POST /v1/documents` 创建文档。`GET /v1/documents/{id}` 返回元数据。`POST /v1/documents/{id}/snapshot` 保存当前版本。写入支持 `Idempotency-Key`，使用现有会话和 CSRF 检查。条目和文档共用一个标识。仅属主的浏览器会话可以订阅、编辑及管理实时文档。资料库令牌按其授权下载版本，无法取得同步状态。文档已同步后，可在编辑器中选中文字并[请求机器人建议](m4-comments.md)。
 
 `document:<id>` 频道使用 Yjs 同步协议。客户端通过 Base64 编码的 `data` 交换状态向量、差量、增量和匿名在线标志。网关提交事务后才发送确认。相同网关进程内的连接即时转发，客户端每 15 秒补拉一次差量，弥补丢失广播或不同进程间的漏发。在线窗口计数只反映本进程近期收到的状态。
 

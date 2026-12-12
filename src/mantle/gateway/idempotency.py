@@ -4,7 +4,7 @@ import hmac
 import json
 from collections.abc import Awaitable, Callable, Mapping, Set
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from hashlib import sha256
 from typing import Annotated
 
@@ -20,6 +20,7 @@ from mantle.core.secrets import KeyRing
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.idempotency import PostgresIdempotencyStore
 from mantle.substrate.idempotency_protocol import (
+    HeldIdempotencyKey,
     IdempotencyScope,
     IdempotencyStore,
     StoredResponse,
@@ -160,6 +161,39 @@ def _replay(saved: StoredResponse, request_id: str) -> WriteResponse:
     return WriteResponse(saved.status, body, {"Idempotent-Replayed": "true"})
 
 
+async def _lookup(
+    held: HeldIdempotencyKey | None,
+    hashes: tuple[bytes, ...],
+    request_id: str,
+    now: datetime,
+    *,
+    resume: bool = False,
+) -> WriteResponse | None:
+    if held is None:
+        raise MantleError(
+            ErrorCode.IDEMPOTENCY_IN_PROGRESS,
+            "Another request is using this key",
+            status_code=409,
+        )
+    if (previous := await held.lookup(now)) is not None:
+        if not any(hmac.compare_digest(previous.digest, digest) for digest in hashes):
+            raise MantleError(
+                ErrorCode.IDEMPOTENCY_MISMATCH,
+                "This key belongs to a different request",
+                status_code=422,
+            )
+        if previous.response is None:
+            if resume:
+                return None
+            raise MantleError(
+                ErrorCode.IDEMPOTENCY_IN_PROGRESS,
+                "Another request is using this key",
+                status_code=409,
+            )
+        return _replay(previous.response, request_id)
+    return None
+
+
 async def execute_idempotently(
     store: IdempotencyStore,
     scope: IdempotencyScope,
@@ -171,30 +205,14 @@ async def execute_idempotently(
     request_id: str,
     secret_fields: Set[str] = frozenset(),
     prepare: PrepareOperation | None = None,
+    resume: bool = False,
 ) -> WriteResponse:
     try:
         async with store.hold(scope, key) as held:
-            if held is None:
-                raise MantleError(
-                    ErrorCode.IDEMPOTENCY_IN_PROGRESS,
-                    "Another request is using this key",
-                    status_code=409,
-                )
             now = clock.now()
-            if (previous := await held.lookup(now)) is not None:
-                if not any(hmac.compare_digest(previous.digest, digest) for digest in hashes):
-                    raise MantleError(
-                        ErrorCode.IDEMPOTENCY_MISMATCH,
-                        "This key belongs to a different request",
-                        status_code=422,
-                    )
-                if previous.response is None:
-                    raise MantleError(
-                        ErrorCode.IDEMPOTENCY_IN_PROGRESS,
-                        "Another request is using this key",
-                        status_code=409,
-                    )
-                return _replay(previous.response, request_id)
+            if (saved := await _lookup(held, hashes, request_id, now, resume=resume)) is not None:
+                return saved
+            assert held is not None
             await held.claim(hashes[0], now + _LIFETIME)
             try:
                 if prepare is not None:
@@ -221,6 +239,73 @@ class RequestIdempotency:
     def __init__(self, request: Request) -> None:
         self._request = request
 
+    async def _binding(
+        self, tenant: TenantContext | None, payload: JsonValue, browser_binding: bytes | None
+    ) -> tuple[PostgresIdempotencyStore, IdempotencyScope, str, tuple[bytes, ...]]:
+        request = self._request
+        keys = request.headers.getlist("Idempotency-Key")
+        try:
+            if len(keys) != 1:
+                raise ValueError("Exactly one idempotency key is supported")
+            validate_idempotency_key(keys[0])
+        except ValueError:
+            raise MantleError(
+                ErrorCode.VALIDATION_FAILED, "Invalid Idempotency-Key", status_code=422
+            ) from None
+        provider = request.app.state.databases
+        if (database := await provider.get()) is None:
+            raise MantleError(
+                ErrorCode.SERVICE_UNAVAILABLE, "Database unavailable", status_code=503
+            )
+        return (
+            PostgresIdempotencyStore(database),
+            request_scope(request, tenant, browser_binding=browser_binding),
+            keys[0],
+            request_digests(request, payload, request.app.state.secrets.token_hmac_key),
+        )
+
+    async def reserve[T](
+        self,
+        tenant: TenantContext,
+        payload: JsonValue,
+        operation: Callable[[UnitOfWork | None], Awaitable[T]],
+    ) -> T:
+        """Persist an external operation's fenced intent and key in one short
+        transaction. Only matching requests may resume and finalize this key.
+        """
+        if "Idempotency-Key" not in self._request.headers:
+            return await operation(None)
+        store, scope, key, hashes = await self._binding(tenant, payload, None)
+        async with store.hold(scope, key) as held:
+            now = SystemClock().now()
+            if (
+                await _lookup(held, hashes, self._request.state.request_id, now, resume=True)
+                is not None
+            ):
+                raise MantleError(
+                    ErrorCode.IDEMPOTENCY_IN_PROGRESS,
+                    "Request just completed. Retry for receipt",
+                    status_code=409,
+                )
+            assert held is not None
+            await held.claim(hashes[0], now + _LIFETIME)
+            return await operation(held.work)
+
+    async def replay(
+        self, tenant: TenantContext, payload: JsonValue, *, resume: bool = False
+    ) -> Response | None:
+        """Check a receipt before external preparation without pinning a pool
+        connection during I/O. execute() still rechecks under the write lock.
+        """
+        if "Idempotency-Key" not in self._request.headers:
+            return None
+        store, scope, key, hashes = await self._binding(tenant, payload, None)
+        async with store.hold(scope, key) as held:
+            saved = await _lookup(
+                held, hashes, self._request.state.request_id, SystemClock().now(), resume=resume
+            )
+        return _http_response(saved) if saved is not None else None
+
     async def execute(
         self,
         tenant: TenantContext | None,
@@ -230,6 +315,7 @@ class RequestIdempotency:
         secret_fields: Set[str] = frozenset(),
         prepare: PrepareOperation | None = None,
         browser_binding: bytes | None = None,
+        resume: bool = False,
     ) -> Response:
         request = self._request
         keys = request.headers.getlist("Idempotency-Key")
@@ -238,33 +324,26 @@ class RequestIdempotency:
                 await prepare(None)
             result = await operation(None)
         else:
-            try:
-                if len(keys) != 1:
-                    raise ValueError("Exactly one idempotency key is supported")
-                validate_idempotency_key(keys[0])
-            except ValueError:
-                raise MantleError(
-                    ErrorCode.VALIDATION_FAILED, "Invalid Idempotency-Key", status_code=422
-                ) from None
-            provider = request.app.state.databases
-            if (database := await provider.get()) is None:
-                raise MantleError(
-                    ErrorCode.SERVICE_UNAVAILABLE, "Database unavailable", status_code=503
-                )
+            store, scope, key, hashes = await self._binding(tenant, payload, browser_binding)
             result = await execute_idempotently(
-                PostgresIdempotencyStore(database),
-                request_scope(request, tenant, browser_binding=browser_binding),
-                keys[0],
-                request_digests(request, payload, request.app.state.secrets.token_hmac_key),
+                store,
+                scope,
+                key,
+                hashes,
                 SystemClock(),
                 operation,
                 request_id=request.state.request_id,
                 secret_fields=secret_fields,
                 prepare=prepare,
+                resume=resume,
             )
-        if result.status in (204, 304):
-            return Response(status_code=result.status, headers=result.headers)
-        return JSONResponse(result.body, status_code=result.status, headers=result.headers)
+        return _http_response(result)
+
+
+def _http_response(result: WriteResponse) -> Response:
+    if result.status in (204, 304):
+        return Response(status_code=result.status, headers=result.headers)
+    return JSONResponse(result.body, status_code=result.status, headers=result.headers)
 
 
 async def idempotency(request: Request) -> RequestIdempotency:
