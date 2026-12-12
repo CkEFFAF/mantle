@@ -569,6 +569,13 @@ def test_catalog_pins_non_tenant_policies(migrated_database: DatabaseUrls) -> No
         "(grantee_id = (NULLIF(current_setting('mantle.user_id'::text, true), ''::text))::uuid)"
     )
     expected = {
+        ("eval_runs", "weekly_public_score"): (
+            "INSERT",
+            "mantle_owner",
+            None,
+            f"({app_session} AND (owner_kind = 'global'::owner_kind) AND "
+            "(owner_id = '00000000-0000-0000-0000-000000000000'::uuid) AND (suite = 'longmemeval'::text))",
+        ),
         ("access_tokens", "token_prefix_resolution"): (
             "SELECT",
             "mantle_owner",

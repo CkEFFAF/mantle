@@ -16,7 +16,9 @@ from mantle.core.ids import UUID7Source
 from mantle.core.protocol import Clock
 from mantle.core.settings import Settings
 from mantle.core.tenancy import TenantContext
+from mantle.evals.longmem import run_weekly
 from mantle.evals.personal import run_personal
+from mantle.evaluate import rank_sessions
 from mantle.importer.service import ImportService
 from mantle.memory.nightly import maintain, schedule_nights
 from mantle.models.embedding import EmbeddingGateway, EmbeddingUnavailable, LocalEmbedder
@@ -29,7 +31,7 @@ from mantle.substrate.auth import PostgresAuthStore, PostgresNightSchedule
 from mantle.substrate.context_traces import PostgresContextRetention
 from mantle.substrate.database import CONNECTION_ERRORS, Database
 from mantle.substrate.episodes import PostgresEpisodeStore
-from mantle.substrate.evaluations import PostgresEvaluationStore
+from mantle.substrate.evaluations import PostgresEvaluationStore, PostgresWeeklyStore
 from mantle.substrate.evaluations_protocol import EVAL_RUN
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.groups import PostgresGroupStore
@@ -141,6 +143,26 @@ def import_worker(database: Database, config: Settings, clock: Clock) -> Worker:
     return worker
 
 
+def evaluation_worker(database: Database, config: Settings, clock: Clock) -> Worker:
+    queue = PostgresJobQueue(database, kinds=(EVAL_RUN,))
+    worker = Worker(queue, clock, execution_seconds=300)
+    evaluations = PostgresEvaluationStore(database)
+    reader = PostgresMemoryStore(database, PostgresEventLog(database, clock))
+    public = PostgresWeeklyStore(database)
+
+    @worker.job_handler(EVAL_RUN)
+    async def evaluate(job: Job) -> None:
+        if job.owner_id is None:
+            if config.longmemeval_path is None:
+                raise ValueError("Public benchmark is not configured")
+            await run_weekly(public, job, config.longmemeval_path, rank_sessions, clock)
+            return
+        owner = background_principal(job.owner_id)
+        await run_personal(evaluations, reader, job, owner.tenant(), clock)
+
+    return worker
+
+
 def night_worker(database: Database, config: Settings, clock: Clock) -> Worker:
     queue = PostgresJobQueue(database, kinds=(SCHEDULE, NIGHTLY, EXPIRE_QUESTIONS))
     worker = Worker(queue, clock, execution_seconds=900)
@@ -202,7 +224,7 @@ async def _run(config: Settings) -> None:
             if encoder is not None:
                 kinds.append(EMBED_MEMORY)
             if context_enabled:
-                kinds.extend((PURGE_CONTEXT, EVAL_RUN))
+                kinds.append(PURGE_CONTEXT)
             queue = PostgresJobQueue(database, kinds=tuple(kinds))
             auth = PostgresAuthStore(database)
             worker = Worker(queue, clock)
@@ -224,15 +246,6 @@ async def _run(config: Settings) -> None:
 
             if context_enabled:
                 retention = PostgresContextRetention(database)
-                evaluations = PostgresEvaluationStore(database)
-                reader = PostgresMemoryStore(database, PostgresEventLog(database, clock))
-
-                @worker.job_handler(EVAL_RUN)
-                async def evaluate(job: Job) -> None:
-                    if job.owner_id is None:
-                        raise ValueError("Personal evaluations need an owner")
-                    owner = background_principal(job.owner_id)
-                    await run_personal(evaluations, reader, job, owner.tenant(), clock)
 
                 @worker.job_handler(PURGE_CONTEXT)
                 async def purge_context(_job: Job) -> None:
@@ -243,9 +256,19 @@ async def _run(config: Settings) -> None:
                     if context_enabled:
                         group.create_task(_background(import_worker(database, config, clock), stop))
                         group.create_task(_background(night_worker(database, config, clock), stop))
+                        group.create_task(
+                            _background(evaluation_worker(database, config, clock), stop)
+                        )
                     group.create_task(
                         run_worker(
-                            worker, Timers(queue, clock, context_enabled=context_enabled), stop
+                            worker,
+                            Timers(
+                                queue,
+                                clock,
+                                context_enabled=context_enabled,
+                                public_evaluations=config.longmemeval_path is not None,
+                            ),
+                            stop,
                         )
                     )
             except* CONNECTION_ERRORS:

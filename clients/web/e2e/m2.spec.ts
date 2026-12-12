@@ -468,7 +468,7 @@ test('memory evaluations add, run, export and remove personal cases', async ({ p
   const cases: Schemas['EvaluationCase'][] = []
   const runs: Schemas['EvaluationStatus'][] = [{
     id: id(94), trigger: 'nightly', started_at: new Date(Date.now() - 3600000).toISOString(), ended_at: null,
-    delayed: true, metrics: { hits: 0, positive: 0, negative: 0, false_hits: 0 },
+    delayed: true, metrics: { hits: 0, positive: 0, negative: 0, false_hits: 0, independent: 0, independent_hits: 0 },
   }]
   await page.route(/\/v1\/evals\//, async (route) => {
     const request = route.request()
@@ -492,7 +492,7 @@ test('memory evaluations add, run, export and remove personal cases', async ({ p
     if (url.pathname.endsWith('/runs')) {
       expect(request.postDataJSON()).toEqual({ suite: 'personal' })
       runs.unshift({ id: id(96), trigger: 'manual', started_at: now, ended_at: now, delayed: false,
-        metrics: { hits: 1, positive: 1, negative: 0, false_hits: 0 } })
+        metrics: { hits: 1, positive: 1, negative: 0, false_hits: 0, independent: 1, independent_hits: 1 } })
       return reply({ id: id(96) }, 202)
     }
     expect(request.postDataJSON()).toEqual({ memory_id: id(61), query: question })
@@ -513,6 +513,8 @@ test('memory evaluations add, run, export and remove personal cases', async ({ p
   await page.getByRole('button', { name: 'Refresh results' }).click()
   await page.getByRole('button', { name: 'Run evaluation' }).click()
   await expect(page.getByText('100%', { exact: true })).toBeVisible()
+  await expect(page.getByText('Distinct queries still needed for assessment · 99')).toBeVisible()
+  await expect(page.getByText('Met the 80% target')).toHaveCount(0)
   const confirm = page.getByRole('dialog').getByRole('button', { name: 'Confirm' })
   await page.getByRole('button', { name: 'Export JSON' }).click()
   const download = page.waitForEvent('download')

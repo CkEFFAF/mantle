@@ -171,6 +171,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0040 | `eval_cases`、`eval_runs` | M3-10 |
 | 0041 | `import_jobs`、`import_memory_sources`、`conversations.provenance`，派生对象及笔记版本的来源索引和撤销权限 | M3-08 |
 | 0041a | `memory_nights`、`memory_items` 的召回与使用计数、`context_traces.recalled_item_ids`、过期墓碑清除权限 | M3-09 |
+| 0041b | `eval_runs` 全局每周汇总，`admin.record_longmemeval` 只在当前公共作业租约内追加结果 | M3-10 |
 | 待分配 | `documents`、`document_updates` | M4-06 |
 | 待分配 | `comments` | M4-07 |
 | 待分配 | `layouts` | M4-01 |
@@ -514,7 +515,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `memory.nightly` | background | 每位活跃用户当地时间 03:00，未设置时区时按 UTC。按属主与当地日期去重，分页事务和进度见 [M3-09](development/m3-nightly-maintenance.md) | M3 |
 | `memory.expire_questions` / `context.purge_traces` | background | 每日 | M3 |
 | `import.parse` / `import.write` / `import.undo` | background | 导入流程 | M3 |
-| `eval.run` | background | 手动、每晚（个人集）、每周（公开基线） | M3 |
+| `eval.run` | background | 个人集手动及每日 UTC 03:00。配置本地数据集后，每周一 UTC 03:00 运行 [LongMemEval 检索基线](development/m3-evaluation-baselines.md)，启动时补投最近一期 | M3 |
 | `library.extract_text` / `library.preview` | background | 上传 | M4 |
 | `library.gc_blobs` / `library.purge_trash` | background | 每日 | M4 |
 | `document.compact` | background | 每 200 条更新或 5 分钟 | M4 |
@@ -833,7 +834,7 @@ M3 依赖 M2 的记忆、会话、运行；M4 依赖 M2 的引用与会话、M1 
 | m01 §2.2、§2.3 | 群组迁移 0018，记录 0019，记忆 0020；成员关系函数由 `mantle_maintenance` 持有，成员与群组只能经函数修改（§4.2） |
 | m06 | 分页参数统一 `cursor`（D-6）；新增授权操作见 §5 |
 | m13 §2 | 信任级别沿用三级枚举和 `provenance`（D-3）。`runs.tainted_by` 随 0028 建立，M3-01 复用该列 |
-| m02、m13、m14、m28 | 已按 M3 重新设计更新（2026-12-10）；迁移 0037–0041a 见 §4.1 |
+| m02、m13、m14、m28 | 已按 M3 重新设计更新（2026-12-10）；迁移 0037–0041b 见 §4.1 |
 | m20 §2 | 会话相关表为 0029，使用 0023 的全文索引函数。会话存储位于 `mantle.substrate.conversations` |
 | m22 §2 | 任务与运行为 0028，路由作业过滤与运行回收为 0030 |
 | m25 §25.3、§25.4、§25.6 | 通知与动作日志迁移号待分配。模板为 0042，通知渠道为 0046 |

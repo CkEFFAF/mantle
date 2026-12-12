@@ -36,11 +36,12 @@ dependencies = [
 mantle-admin = "mantle.gateway.admin:main"
 mantle-bench = "mantle.bench.cli:main"
 mantle-embed = "mantle.models.embedding_worker:main"
-mantle-eval = "mantle.evals.cli:main"
+mantle-eval = "mantle.evaluate:main"
 mantle-server = "mantle.gateway.app:main"
 mantle-worker = "mantle.worker:main"
 
 [project.optional-dependencies]
+eval = ["tokenizers>=0.21,<1"]
 embed = [
     "numpy>=1.26,<3",
     "onnxruntime>=1.23,<2",

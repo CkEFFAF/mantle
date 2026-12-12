@@ -150,6 +150,14 @@
   font-variant-numeric: tabular-nums;
 }
 .score small { display: block; }
+.manualScore {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+.manualScore span:first-child { color: var(--ink); }
 .score strong { font-size: 22px; font-weight: 600; margin-inline-end: 10px; }
 .score span { color: var(--muted); font-size: 13px; }
 .case { grid-template-columns: minmax(0, 1fr) auto; }

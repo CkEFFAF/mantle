@@ -19,10 +19,12 @@ from .evaluations_protocol import (
     EvaluationRun,
     EvaluationSignals,
     Trigger,
+    WeeklyScore,
     evaluation_job,
     nightly_job,
 )
 from .jobs import PostgresJobQueue
+from .jobs_protocol import Job
 from .protocol import UnitOfWork
 from .registry import tenant_query
 
@@ -62,16 +64,21 @@ _SIGNALS = """
     FROM usage_totals
 """
 _CASES = """
+    SELECT * FROM (
     SELECT c.id, c.memory_id, c.created_from, c.created_at, m.scope_id,
-           coalesce(c.input->>'query', left(m.content, 2000)) AS query
+           coalesce(c.input->>'query', left(m.content, 2000)) AS query,
+           c.created_from='user' AND row_number() OVER (
+             PARTITION BY c.created_from,lower(btrim(regexp_replace(c.input->>'query','[[:space:]]+',' ','g')))
+             ORDER BY c.id DESC)=1 AS independent
     FROM public.eval_cases c
     JOIN public.memory_items m ON (m.owner_id,m.owner_kind,m.id)=(c.owner_id,c.owner_kind,c.memory_id)
     WHERE c.owner_id=$1 AND c.owner_kind='user' AND c.suite='personal'
-      AND m.status <> 'deleted' AND ($2::uuid IS NULL OR c.id < $2)
+      AND m.status <> 'deleted'
       AND ($3::timestamptz IS NULL OR (
         c.created_at <= $3 AND (c.created_from='feedback'
             OR (m.status='active' AND (m.valid_until IS NULL OR m.valid_until > $3)))))
-    ORDER BY c.id DESC LIMIT $4
+    ) ranked WHERE ($2::uuid IS NULL OR id < $2)
+    ORDER BY id DESC LIMIT $4
 """
 _INSERT = """
     INSERT INTO public.eval_cases
@@ -281,7 +288,11 @@ class PostgresEvaluationStore:
             run = _run(head)
             rows = await conn.fetch(_CASES, ctx.user_id, cursor, run.started_at, BATCH_SIZE + 1)
         return EvaluationPage(
-            run, cursor, tuple(_case(row) for row in rows[:BATCH_SIZE]), len(rows) > BATCH_SIZE
+            run,
+            cursor,
+            tuple(_case(row) for row in rows[:BATCH_SIZE]),
+            len(rows) > BATCH_SIZE,
+            frozenset(row["id"] for row in rows[:BATCH_SIZE] if row["independent"]),
         )
 
     @tenant_query
@@ -307,3 +318,30 @@ class PostgresEvaluationStore:
                     evaluation_job(ctx.user_id, page.run.id, now, next_id), now, work=unit
                 )
         return True
+
+
+class PostgresWeeklyStore:
+    """Instance metrics only. No tenant is impersonated to write a public result."""
+
+    def __init__(self, database: Database) -> None:
+        self._database = database
+
+    async def record(self, job: Job, result: WeeklyScore) -> bool:
+        if not result.matches(job):
+            return False
+        async with self._database.unscoped_transaction() as conn:
+            return bool(
+                await conn.fetchval(
+                    "SELECT admin.record_longmemeval($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+                    job.id,
+                    job.attempts,
+                    result.id,
+                    result.week,
+                    result.started_at,
+                    result.ended_at,
+                    result.recall_ppm,
+                    result.previous_ppm,
+                    result.hits,
+                    result.complete,
+                )
+            )

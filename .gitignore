@@ -7,6 +7,8 @@
 /.pytest_cache/
 /.ruff_cache/
 /data/
+longmemeval_s_cleaned.json
+mantle-personal-cases.json
 /dist/
 __pycache__/
 *.py[cod]

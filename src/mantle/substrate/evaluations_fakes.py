@@ -1,7 +1,7 @@
 """Personal evaluation contract implementation for in-process tests."""
 
 from dataclasses import replace
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 
 from mantle.core.tenancy import TenantContext
@@ -14,10 +14,12 @@ from .evaluations_protocol import (
     EvaluationRun,
     EvaluationSignals,
     Trigger,
+    WeeklyScore,
     evaluation_job,
     nightly_job,
 )
 from .jobs_fakes import InMemoryJobQueue
+from .jobs_protocol import Job
 from .memory_protocol import MemoryStore
 from .protocol import Owner, UnitOfWork
 
@@ -105,13 +107,8 @@ class InMemoryEvaluationStore:
             return None
         run = current[0]
         found = []
-        for (owner, identifier), case in self._cases.items():
-            if (
-                owner != ctx.user_id
-                or cursor is not None
-                and identifier >= cursor
-                or case.created_at > run.started_at
-            ):
+        for (owner, _), case in self._cases.items():
+            if owner != ctx.user_id or case.created_at > run.started_at:
                 continue
             item = await self._memory.get(ctx, case.memory_id)
             if (
@@ -121,7 +118,19 @@ class InMemoryEvaluationStore:
             ):
                 found.append(case)
         found.sort(key=lambda row: row.id, reverse=True)
-        return EvaluationPage(run, cursor, tuple(found[:BATCH_SIZE]), len(found) > BATCH_SIZE)
+        independent: dict[str, UUID] = {}
+        for case in found:
+            if case.created_from == "user":
+                independent.setdefault(" ".join(case.query.lower().split()), case.id)
+        ids = frozenset(independent.values())
+        batch = [case for case in found if cursor is None or case.id < cursor]
+        return EvaluationPage(
+            run,
+            cursor,
+            tuple(batch[:BATCH_SIZE]),
+            len(batch) > BATCH_SIZE,
+            frozenset(case.id for case in batch[:BATCH_SIZE] if case.id in ids),
+        )
 
     async def advance(
         self, ctx: TenantContext, page: EvaluationPage, metrics: EvaluationMetrics, now: datetime
@@ -137,4 +146,25 @@ class InMemoryEvaluationStore:
         )
         if cursor is not None:
             await self._jobs.enqueue(evaluation_job(ctx.user_id, page.run.id, now, cursor), now)
+        return True
+
+
+class InMemoryWeeklyStore:
+    def __init__(self, queue: InMemoryJobQueue) -> None:
+        self.queue = queue
+        self.results: dict[date, WeeklyScore] = {}
+
+    async def record(self, job: Job, result: WeeklyScore) -> bool:
+        current = self.queue._jobs.get(job.id)
+        if (
+            current is None
+            or current.attempts != job.attempts
+            or not result.matches(current)
+            or not result.matches(job)
+            or current.locked_until is None
+            or current.locked_until <= result.ended_at
+            or current.completed_at is not None
+        ):
+            return False
+        self.results.setdefault(result.week, result)
         return True

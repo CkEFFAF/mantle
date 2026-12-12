@@ -56,6 +56,7 @@ class Settings(BaseSettings):
     device_heartbeat_s: int = Field(default=25, ge=1, le=3600)
     trusted_proxies: TrustedProxies = ()
     features: Annotated[frozenset[str], NoDecode] = frozenset()
+    longmemeval_path: Path | None = None
     embedding_socket: Path | None = None
     embedding_model: Literal["Qwen/Qwen3-Embedding-0.6B", "BAAI/bge-m3"] = (
         "Qwen/Qwen3-Embedding-0.6B"
@@ -167,6 +168,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_local_models(self) -> "Settings":
+        if self.longmemeval_path is not None and not self.longmemeval_path.is_absolute():
+            raise ValueError("MANTLE_LONGMEMEVAL_PATH must be an absolute path")
         if self.embedding_socket is not None and not self.embedding_socket.is_absolute():
             raise ValueError("MANTLE_EMBEDDING_SOCKET must be an absolute path")
         if (self.local_model_url is None) != (self.local_model is None):
