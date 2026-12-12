@@ -15,7 +15,7 @@ import { Strip, Toolbar } from './controls'
 import { layoutsQuery, workspaceStore } from './data'
 import type { Saved } from './data'
 import { Grid } from './grid'
-import { inContext, options, Panel, PanelIcon, Unavailable, useLabel, useOlderChats } from './panels'
+import { allowed as panelAllowed, inContext, Panel, PanelIcon, Unavailable, useLabel, usePanelAccess, usePanelChanges } from './panels'
 import type { Context } from './panels'
 import { preset, tabs } from './tree'
 import styles from './layouts.module.css'
@@ -88,10 +88,11 @@ function MobileContexts({ ctx, bots, projects }: Directory) {
 
 function Solo({ ctx, id }: { ctx: Context; id: string }) {
   const { t } = useTranslation()
-  const { resolved, waiting } = useOlderChats(ctx, [id])
+  const { resolved, waiting } = usePanelAccess(ctx, [id])
+  usePanelChanges(ctx.scope)
   const label = useLabel(resolved)
   if (waiting) return waiting
-  if (!options(resolved).includes(id)) return <Unavailable />
+  if (!panelAllowed(resolved, id)) return <Unavailable />
   return <div className={styles.solo}>
     <header className={styles.slim}>
       <PanelIcon id={id} /><h1>{label(id)}</h1><span>{ctx.name}</span>
@@ -110,14 +111,15 @@ function Desktop({ ctx, layouts, open, mobile }: { ctx: Context; layouts: Saved[
   const tree = useStore(store, (state) => state.tree)
   const [palette, showPalette] = useState(false)
   const navigate = useNavigate()
-  const { resolved, waiting } = useOlderChats(ctx, open ? [...tabs(tree), open] : tabs(tree))
-  const allowed = !!open && options(resolved).includes(open)
+  const { resolved, waiting } = usePanelAccess(ctx, open ? [...tabs(tree), open] : tabs(tree))
+  usePanelChanges(ctx.scope, store.getState().open)
+  const allowed = !!open && panelAllowed(resolved, open)
   useEffect(() => {
     if (!open || !allowed) return
     store.getState().open(open)
     void navigate({ to: '/workspace', search: { scope: ctx.scope }, replace: true })
   }, [allowed, ctx.scope, navigate, open, store])
-  if (waiting) return waiting
+  if (open && waiting) return waiting
   if (open && !allowed) return <Unavailable />
   return <div className={styles.desktop}>
     <Toolbar ctx={resolved} store={store} layouts={layouts} fallback={fallback}

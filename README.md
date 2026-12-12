@@ -36,7 +36,7 @@ docker compose down
 
 ### 分屏工作区
 
-数据库升级至 `0041c` 后，设置 `MANTLE_FEATURES=m1,m2,m3,m4` 并重新构建及启动服务。登录后进入 `/workspace`，可按项目或机器人保存布局。点击面板标签上的箭头可在新窗口独立打开。详见[使用说明和权限边界](docs/development/m4-workspace-layouts.md)。
+数据库升级至 `0041c` 后，设置 `MANTLE_FEATURES=m1,m2,m3,m4` 并重新构建及启动服务。登录后进入 `/workspace`，可按项目或机器人保存布局。点击面板标签上的箭头可在新窗口独立打开。文件、文档与记录表格可从右侧栏或「面板」打开。详见[工作区布局](docs/development/m4-workspace-layouts.md)和[面板使用与 SDK](docs/development/m4-panel-sdk.md)。
 
 ### 历史导入
 

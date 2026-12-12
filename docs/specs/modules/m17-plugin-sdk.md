@@ -36,7 +36,7 @@ async def on_run_ended(ctx: Context, event) -> None: ...
 ## 3. TypeScript SDK
 
 - `@mantle/sdk`：OpenAPI 生成的公开 API 客户端（与 Web 客户端同源生成），用于外部集成与脚本；个人访问令牌认证。
-- `@mantle/panel-sdk`：面板侧桥接（`usePanelParams`、`useRecords(kind, query)`、`invokeTool`、`openRef`、`theme` 令牌），以及 React 组件的少量基础样式。
+- `@mantle/panel-sdk`（M7-02，沿用 [M4-02 首方面板](../../development/m4-panel-sdk.md)的范围、参数和主题语义）：面板侧桥接（`usePanelParams`、`useRecords(kind, query)`、`invokeTool`、`openRef`、`theme` 令牌），以及 React 组件的少量基础样式。
 
 ## 4. 开发工具
 

@@ -17,7 +17,8 @@ import { canAdd, changed, deleteLayout, layoutsQuery, saveLayout } from './data'
 import type { Saved, Workspace } from './data'
 import { options, PanelIcon, useLabel } from './panels'
 import type { Context } from './panels'
-import { containing, fixedPanels } from './tree'
+import { containing } from './tree'
+import { quickPanels } from '../../panels/registry'
 import type { Tree } from './tree'
 import styles from './layouts.module.css'
 
@@ -68,7 +69,7 @@ export function Strip({ ctx, store }: Props) {
   const { tree, open } = useStore(store)
   const label = useLabel(ctx)
   return <div role="group" className={styles.strip} aria-label={t('layouts.quick')}>
-    {fixedPanels.filter((id) => options(ctx).includes(id)).map((id) => <button key={id}
+    {quickPanels.filter((id) => options(ctx).includes(id)).map((id) => <button key={id}
       disabled={!canAdd(tree, id)} onClick={() => open(id)} aria-pressed={containing(tree, id)?.active === id}>
       <PanelIcon id={id} />{label(id)}
     </button>)}

@@ -16,15 +16,20 @@ import { botsQuery, conversationList, projectOptions } from './queries'
 import type { Bot, Conversation } from './queries'
 import { useWorkbenchEvents } from './realtime'
 import type { Connection } from '../../realtime/socket'
+import { createNoteDrafts } from '../../panels/drafts'
+import { createPanelEvents } from '../../panels/events'
+import type { PanelEvents } from '../../panels/events'
 import styles from './workbench.module.css'
 
 export type ChatDraft = { text: string; replyTo?: string; key?: string }
 type WorkspaceState = {
   connection: Connection
+  panelEvents: PanelEvents
   watchChat: (id: string) => () => void
+  noteDrafts: ReturnType<typeof createNoteDrafts>
   drafts: Record<string, ChatDraft>
   changeDraft: (id: string, update: (draft: ChatDraft) => ChatDraft) => void
-  openNew: (botId?: string, project?: string) => void
+  openNew: (botId?: string, project?: string, prompt?: string) => void
 }
 const workspaceContext = createContext<WorkspaceState | null>(null)
 const emptyDraft: ChatDraft = { text: '' }
@@ -120,7 +125,10 @@ function WorkspaceSidebar() {
   </aside>
 }
 
-function NewConversationDialog({ initialBot, project, onClose }: { initialBot?: string; project?: string; onClose: () => void }) {
+type NewChat = { initialBot?: string; project?: string; prompt?: string }
+
+function NewConversationDialog({ initialBot, project, prompt, onClose }: NewChat & { onClose: () => void }) {
+  const { changeDraft } = useWorkbench()
   const { t } = useTranslation()
   const { profile } = useViewer()
   const query = useQueryClient()
@@ -139,6 +147,8 @@ function NewConversationDialog({ initialBot, project, onClose }: { initialBot?: 
       const chat = responseData(await api.POST('/v1/conversations', {
         body: { title: title || null, kind: project ? 'project' : 'direct', scope_id: project || null, bot_ids },
       }))
+      const text = String(form.get('prompt') ?? '').trim()
+      if (text) changeDraft(chat.id, () => ({ text }))
       void query.invalidateQueries({ queryKey: conversationList(profile.user_id).queryKey })
       onClose()
       await navigate({ to: '/c/$conversationId', params: { conversationId: chat.id } })
@@ -152,6 +162,9 @@ function NewConversationDialog({ initialBot, project, onClose }: { initialBot?: 
         <Dialog.Description className={shared.meta}>{t('m2.selectBot')}</Dialog.Description>
         <form className={shared.form} onSubmit={submit}>
           <Input label={t('m2.optionalTitle')} name="title" maxLength={200} />
+          {prompt && <label className={shared.field}>{t('panels.draft')}
+            <textarea name="prompt" rows={3} maxLength={4000} defaultValue={prompt} />
+          </label>}
           <QueryStatus {...projects} />
           {projects.data && projects.data.length > 0 && <label className={shared.field}>{t('m2.project')}
             <select name="project" defaultValue={project}><option value="">{t('m2.noProject')}</option>
@@ -190,9 +203,11 @@ function Workbench({ children }: { children: ReactNode }) {
     setWatched((ids) => [...ids, id])
     return () => setWatched((ids) => ids.filter((_, index) => index !== ids.indexOf(id)))
   }, [])
-  const connection = useWorkbenchEvents(profile.user_id, watched, discardDraft)
+  const [noteDrafts] = useState(createNoteDrafts)
+  const [panelEvents] = useState(() => createPanelEvents(profile.user_id))
+  const connection = useWorkbenchEvents(profile.user_id, watched, discardDraft, panelEvents.publish)
   const panels = /^\/(?:workspace\/?$|p\/)/.test(path)
-  const [newChat, setNewChat] = useState<{ initialBot?: string; project?: string } | null>(null)
+  const [newChat, setNewChat] = useState<NewChat | null>(null)
   const signOut = useSignOut()
   const logout = useAction()
 
@@ -204,7 +219,7 @@ function Workbench({ children }: { children: ReactNode }) {
     : path.includes('/providers') ? 'providers' : path.includes('/models') ? 'models'
       : path.startsWith('/bots') ? 'bots' : 'overview'
 
-  return <workspaceContext.Provider value={{ connection, watchChat, drafts, changeDraft, openNew: (initialBot, project) => setNewChat({ initialBot, project }) }}>
+  return <workspaceContext.Provider value={{ connection, panelEvents, noteDrafts, watchChat, drafts, changeDraft, openNew: (initialBot, project, prompt) => setNewChat({ initialBot, project, prompt }) }}>
     {panels ? <div data-mantle-workspace>{children}</div> : <div className={styles.workspace} data-mantle-workspace data-home={path === '/' || undefined}>
       <WorkbenchNav />
       <WorkspaceSidebar />
@@ -233,5 +248,6 @@ function Workbench({ children }: { children: ReactNode }) {
 }
 
 export function WorkbenchLayout() {
-  return useOptionalViewer() ? <Workbench><Outlet /></Workbench> : <Outlet />
+  const viewer = useOptionalViewer()
+  return viewer ? <Workbench key={viewer.profile.user_id}><Outlet /></Workbench> : <Outlet />
 }

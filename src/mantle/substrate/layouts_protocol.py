@@ -1,6 +1,6 @@
 """Personal named workspaces. Panel references are data, never URLs or code."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
 from uuid import UUID
@@ -18,7 +18,7 @@ class InvalidLayout(ValueError):
 
 
 class LayoutUnavailable(LookupError):
-    """Layout, scope or conversation is unavailable to the owner."""
+    """Layout, scope or referenced resource is unavailable to the owner."""
 
 
 class LayoutConflict(ValueError):
@@ -44,7 +44,46 @@ class Layout(LayoutDraft):
     updated_at: datetime
 
 
-def validate_layout(draft: LayoutDraft) -> list[UUID]:
+@dataclass(slots=True)
+class PanelTargets:
+    chats: list[UUID] = field(default_factory=list)
+    devices: list[UUID] = field(default_factory=list)
+    records: set[UUID] = field(default_factory=set)
+    documents: set[UUID] = field(default_factory=set)
+
+    def add(self, tab: str) -> None:
+        if tab in (
+            "overview",
+            "tasks",
+            "experiments",
+            "usage",
+            "devices",
+            "memory",
+            "files",
+            "documents",
+            "records",
+        ):
+            return
+        kind, _, raw = tab.partition(":")
+        if kind not in ("chat", "files", "documents", "records") or len(raw) != 36:
+            raise InvalidLayout
+        try:
+            target = UUID(raw)
+        except ValueError:
+            raise InvalidLayout from None
+        if str(target) != raw:
+            raise InvalidLayout
+        if kind == "chat":
+            self.chats.append(target)
+        elif kind == "files":
+            self.devices.append(target)
+        else:
+            self.records.add(target)
+            if kind == "documents":
+                self.documents.add(target)
+
+
+def validate_layout(draft: LayoutDraft) -> PanelTargets:
     """Bound the whole tree, including inactive tabs, before accessing any panels."""
     if (
         not 1 <= len(draft.name) <= 60
@@ -53,7 +92,7 @@ def validate_layout(draft: LayoutDraft) -> list[UUID]:
     ):
         raise InvalidLayout
     seen: set[str] = set()
-    chats: list[UUID] = []
+    targets = PanelTargets()
     groups = 0
 
     def visit(node: JsonValue, depth: int) -> None:
@@ -91,23 +130,13 @@ def validate_layout(draft: LayoutDraft) -> list[UUID]:
         ):
             raise InvalidLayout
         for tab in tabs:
-            if not isinstance(tab, str) or len(tab) > 41 or tab in seen or len(seen) >= 24:
+            if not isinstance(tab, str) or len(tab) > 46 or tab in seen or len(seen) >= 24:
                 raise InvalidLayout
             seen.add(tab)
-            if tab in ("overview", "tasks", "experiments", "usage", "devices", "memory"):
-                continue
-            if not tab.startswith("chat:"):
-                raise InvalidLayout
-            try:
-                chat = UUID(tab[5:])
-            except ValueError:
-                raise InvalidLayout from None
-            if str(chat) != tab[5:]:
-                raise InvalidLayout
-            chats.append(chat)
+            targets.add(tab)
 
     visit(draft.tree, 0)
-    return chats
+    return targets
 
 
 class LayoutStore(Protocol):

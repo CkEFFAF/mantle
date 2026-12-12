@@ -1,10 +1,10 @@
+import { panelRegistry } from '../../panels/registry'
+
 export type Group = { type: 'group'; tabs: string[]; active: string }
 export type Split = { type: 'split'; dir: 'row' | 'column'; sizes: [number, number]; children: [Tree, Tree] }
 export type Tree = Group | Split
 export type Edge = 'center' | 'left' | 'right' | 'top' | 'bottom'
 export type Placement = 'side' | 'bottom' | 'floating' | 'hidden'
-export const fixedPanels = ['overview', 'tasks', 'experiments', 'memory', 'devices', 'usage'] as const
-export type FixedPanel = typeof fixedPanels[number]
 
 export const group = (first: string, ...tabs: string[]): Group => ({ type: 'group', tabs: [first, ...tabs], active: first })
 export const split = (dir: Split['dir'], a: Tree, b: Tree, size = 50): Split =>
@@ -35,10 +35,9 @@ export function isTree(value: unknown): value is Tree {
     return node.type === 'group' && Object.keys(node).length === 3 && ++count <= 6
       && Array.isArray(node.tabs) && node.tabs.length <= 24 && node.tabs.includes(node.active)
       && node.tabs.every((id: unknown) => {
-        if (typeof id !== 'string' || id.length > 41 || seen.has(id) || seen.size >= 24) return false
+        if (typeof id !== 'string' || !panelRegistry.resolve(id) || seen.has(id) || seen.size >= 24) return false
         seen.add(id)
-        return fixedPanels.some((panel) => panel === id)
-          || /^chat:[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id)
+        return true
       })
   }
   return valid(value, 0)
