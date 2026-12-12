@@ -213,6 +213,7 @@ class Message:
     edited_at: datetime | None
     created_at: datetime
     provenance: JsonObject = field(default_factory=dict)
+    search_scope: str | None = field(default=None, compare=False)
 
     def trust_for(self, reader: UUID) -> TrustLevel:
         if self.author_kind == "user" and self.author_id != reader:

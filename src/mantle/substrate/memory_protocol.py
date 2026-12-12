@@ -392,6 +392,8 @@ class MemoryStore(Protocol):
         self, ctx: TenantContext, query: RecallQuery, now: datetime
     ) -> list[ScoredMemory]: ...
 
-    async def search(self, ctx: TenantContext, text: str, *, limit: int = 20) -> list[MemoryItem]:
-        """Every visible active memory matching ``text``, best match first."""
+    async def search(
+        self, ctx: TenantContext, text: str, *, limit: int = 20, at: datetime | None = None
+    ) -> list[MemoryItem]:
+        """Best matches first, excluding expired items before limiting when given ``at``."""
         ...

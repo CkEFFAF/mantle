@@ -167,6 +167,7 @@ _SEARCH = """
       use_count, feedback, version, created_at, updated_at, tier, episode_id, statement_at
     FROM public.memory_items
     WHERE status = 'active' AND search @@ public.mantle_search_query($1)
+      AND ($3::timestamptz IS NULL OR valid_until IS NULL OR valid_until > $3)
     ORDER BY pg_catalog.ts_rank_cd(search, public.mantle_search_query($1)) DESC,
              updated_at DESC, id DESC
     LIMIT $2
@@ -642,9 +643,11 @@ class PostgresMemoryStore:
         return results
 
     @tenant_query
-    async def search(self, ctx: TenantContext, text: str, *, limit: int = 20) -> list[MemoryItem]:
+    async def search(
+        self, ctx: TenantContext, text: str, *, limit: int = 20, at: datetime | None = None
+    ) -> list[MemoryItem]:
         if not text.strip() or len(text) > 500 or not 1 <= limit <= 100:
             raise InvalidMemory
         async with self._database.tenant_transaction(ctx) as conn:
-            rows = await conn.fetch(_SEARCH, text, limit)
+            rows = await conn.fetch(_SEARCH, text, limit, at)
         return [_item(row) for row in rows]

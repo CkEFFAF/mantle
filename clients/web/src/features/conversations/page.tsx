@@ -28,7 +28,38 @@ function accessLost(error: unknown) {
   return ['not_found', 'unauthenticated', 'forbidden', 'scope_forbidden'].some((code) => errorCode(error) === code)
 }
 
-export function ConversationView({ id, docked = false }: { id: string; docked?: boolean }) {
+// UUIDs are ordered as 128-bit values. The messages endpoint takes an exclusive
+// cursor, so a single row immediately before this bound is the hit or a miss.
+function afterMessage(id: string) {
+  const upper = (BigInt('0x' + id.replaceAll('-', '')) + 1n).toString(16).padStart(32, '0')
+  return upper.length === 32 ? upper.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5') : undefined
+}
+
+function EarlierMessage({ conversation, target }: { conversation: string; target: string }) {
+  const { t } = useTranslation()
+  const user = useViewer().profile.user_id
+  const bots = useQuery(botsQuery(user))
+  const query = useQuery({
+    queryKey: [...messageKey(user, conversation), 'focus', target],
+    retry: false, gcTime: 0, refetchInterval: 5_000,
+    queryFn: async ({ signal }) => {
+      const [row] = responseData(await api.GET('/v1/conversations/{conversation_id}/messages', {
+        signal, params: { path: { conversation_id: conversation }, query: { before: afterMessage(target), limit: 1 } },
+      }))
+      return row?.id === target && row.conversation_id === conversation && row.status !== 'redacted' ? row : null
+    },
+  })
+  const row = query.isFetchedAfterMount && query.isSuccess && query.data
+  return <aside className={styles.earlier} aria-label={t('commands.earlier')}>
+    <Link to="/c/$conversationId" params={{ conversationId: conversation }} search={{}}>{t('m2.chat.newest')}</Link>
+    <QueryStatus {...query} />
+    {row ? <div data-target="true"><MessageItem message={row} archived onReply={() => {}}
+      bot={bots.data?.find((bot) => bot.id === row.author_id)} /></div>
+      : query.isSuccess && <p role="status">{t('commands.missing')}</p>}
+  </aside>
+}
+
+export function ConversationView({ id, docked = false, focus }: { id: string; docked?: boolean; focus?: string }) {
   const { t } = useTranslation()
   const { profile } = useViewer()
   const { connection, drafts, changeDraft, watchChat } = useWorkbench()
@@ -79,6 +110,17 @@ export function ConversationView({ id, docked = false }: { id: string; docked?: 
       rows.scrollToIndex(messages.length - 1, { align: 'end' })
     }
   }, [last, messages.length, feed.isFetchingNextPage, rows])
+
+  const positioned = useRef<string | undefined>(undefined)
+  const targetIndex = focus ? messages.findIndex((message) => message.id === focus) : -1
+  useEffect(() => {
+    if (!focus || positioned.current === focus) return
+    if (targetIndex >= 0) {
+      pinned.current = false
+      rows.scrollToIndex(targetIndex, { align: 'center' })
+      positioned.current = focus
+    }
+  }, [focus, targetIndex, rows])
 
   async function loadOlder() {
     if (!scroll.current || olderViewport.current) return
@@ -178,6 +220,9 @@ export function ConversationView({ id, docked = false }: { id: string; docked?: 
         <QueryStatus {...summaries} />
         {summary ? <MessageMarkdown text={summary.content} /> : summaries.data && <p>{t('m2.chat.emptySummary')}</p>}
       </div>}
+      {focus && targetIndex < 0 && feed.isSuccess && feed.isFetchedAfterMount && (feed.hasNextPage
+        ? <EarlierMessage conversation={id} target={focus} />
+        : <div className={styles.pageOld} role="status">{t('commands.missing')}</div>)}
       {feed.hasNextPage && <div className={styles.pageOld}>
         <button type="button" className={shared.button} disabled={feed.isFetchingNextPage}
           onClick={() => { void loadOlder() }}>{t('m2.chat.old')}</button>
@@ -191,7 +236,7 @@ export function ConversationView({ id, docked = false }: { id: string; docked?: 
           {rows.getVirtualItems().map((row) => {
             const message = messages[row.index]
             if (!message) return null
-            return <div className={styles.virtualRow} key={row.key} data-index={row.index}
+            return <div className={styles.virtualRow} data-target={focus === message.id || undefined} key={row.key} data-index={row.index}
               ref={rows.measureElement} style={{ transform: `translateY(${row.start}px)` }}>
               <MessageItem
                 message={message}
@@ -220,5 +265,6 @@ export function ConversationView({ id, docked = false }: { id: string; docked?: 
 
 export function ConversationPage() {
   const { conversationId } = route.useParams()
-  return <ConversationView key={conversationId} id={conversationId} />
+  const { focus } = route.useSearch()
+  return <ConversationView key={conversationId + (focus ?? '')} id={conversationId} focus={focus} />
 }

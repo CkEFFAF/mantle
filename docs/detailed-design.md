@@ -356,7 +356,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `GET /v1/refs/backlinks?kind=&target=` | S | 反向链接 |
 | `PUT/DELETE /v1/scopes/{id}/pins/{ref_id}` | S | 置顶 |
 | `GET /v1/events?scope=&types=&cursor=&limit=` | S, T:events.read | 事件查询 |
-| `GET /v1/search?q=&kinds=&limit=` | S | 全局搜索（M2 先覆盖消息、记录、记忆；M4 扩展） |
+| `GET /v1/search?q=&kinds=&limit=` | S | 全局搜索。M2 保留消息、记录与记忆。M4 新增资料库路径、任务、机器人、自己及同组成员，合并限量并返回超时分类。见[命令面板](development/m4-command-search.md) |
 
 迁移 0019 在 `admin.record_schemas` 注册内置类型的首版 JSON Schema。项目作用域保留路径 ID，`project` 记录使用 UUIDv7，并以 `scope_id` 唯一对应项目。项目创建与首版记录在同一事务，标题与归档状态通过作用域 API 更新。旧项目在迁移中补齐首版。记录写入时校验注册的模式，插件在 M7 接入新模式的注册流程。浏览器输入标记为 `trusted`，令牌写入的内容标记为 `untrusted`。
 

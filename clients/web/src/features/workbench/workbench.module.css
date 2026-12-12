@@ -220,3 +220,23 @@
   .page { padding: var(--space-2); }
   .overviewHero { padding: var(--space-4); }
 }
+
+.searchTrigger {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px;
+  font: inherit;
+  font-size: 12px;
+  border: 0;
+  color: var(--muted);
+  background: transparent;
+  border-radius: var(--radius-card);
+}
+.rail .searchTrigger { flex-direction: column; font-size: 10px; padding-inline: 0; min-block-size: 48px; inline-size: 100%; }
+.searchTrigger:hover { background: var(--surface); color: var(--primary); }
+@media (max-width: 680px) {
+  .searchTrigger:not(.rail *) span { display: none; }
+  .rail .searchTrigger { min-block-size: 47px; min-inline-size: 0; overflow-wrap: anywhere; }
+}

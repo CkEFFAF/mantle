@@ -205,7 +205,9 @@ _ANSWER = f"""
     RETURNING {_MESSAGE}
 """
 _SEARCH = f"""
-    SELECT {_MESSAGE} FROM public.messages
+    SELECT {_MESSAGE}, (
+        SELECT c.scope_id FROM public.conversations c WHERE c.id = m.conversation_id
+    ) AS search_scope FROM public.messages m
     WHERE search @@ public.mantle_search_query($1) AND status <> 'redacted'
     ORDER BY pg_catalog.ts_rank_cd(search, public.mantle_search_query($1)) DESC, id DESC
     LIMIT $2
@@ -249,6 +251,7 @@ def _message(row: asyncpg.Record) -> Message:
         trust=row["trust"],
         edited_at=row["edited_at"],
         created_at=row["created_at"],
+        search_scope=row.get("search_scope"),
         provenance=cast(JsonObject, _json(row["provenance"])),
     )
 

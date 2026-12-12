@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { Link, useMatch } from '@tanstack/react-router'
 import { ExternalLink } from 'lucide-react'
 import { useState } from 'react'
 import type { FormEvent } from 'react'
@@ -151,6 +151,19 @@ export function TasksPage({ initialBot = '', scope }: { initialBot?: string; sco
   const bots = useQuery(botsQuery(profile.user_id))
   const [bot, setBot] = useState(initialBot)
   const [status, setStatus] = useState<TaskStatus | ''>('')
+  const focus = useMatch({ from: '/workspace/m2/tasks', shouldThrow: false })?.search.focus
+  const selected = useQuery({
+    queryKey: [...m2Key(profile.user_id), 'tasks', 'focus', focus], enabled: !!focus, retry: false, gcTime: 0,
+    queryFn: async ({ signal }) => responseData(await api.GET('/v1/tasks/{task_id}', {
+      params: { path: { task_id: focus ?? '' } }, signal,
+    })),
+  })
+  if (focus && !scope && !initialBot) return <div className={work.page}>
+    <Link to="/tasks" search={{}} className={shared.button}>{t('commands.back')}</Link>
+    <QueryStatus {...selected} />
+    {selected.isSuccess && selected.isFetchedAfterMount && selected.data.id === focus && <TaskCard key={focus} task={selected.data}
+      bot={bots.data?.find((entry) => entry.id === selected.data.bot_id)} />}
+  </div>
   return <div className={work.page}>
     <div className={work.buttonRow}>
       <label className={shared.field}>{t('m2.bot')}<select value={bot} onChange={(event) => setBot(event.target.value)}>

@@ -54,6 +54,7 @@ from mantle.substrate.registry import TENANT_QUERIES, TENANT_QUERY_MARKER
 from mantle.substrate.repository import PostgresScopeRepository
 from mantle.substrate.routing import PostgresRoutingStore
 from mantle.substrate.scopes import PostgresScopeStore
+from mantle.substrate.search import PostgresDirectory
 from mantle.substrate.shares import PostgresSharingStore
 from mantle.substrate.tasks import PostgresTaskStore
 from mantle.substrate.usage import PostgresUsageStore
@@ -407,6 +408,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresEvaluationStore,
             PostgresLayoutStore,
             PostgresLibraryStore,
+            PostgresDirectory,
             PostgresLibraryUnit,
             PostgresImportStore,
             PostgresNightStore,
@@ -461,6 +463,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_EVALUATION_QUERIES
         | TENANT_LAYOUT_QUERIES
         | TENANT_LIBRARY_QUERIES
+        | {"PostgresDirectory.lookup"}  # test_search_directory.py
         | TENANT_IMPORT_QUERIES
         | {"PostgresNightStore.step", "PostgresNightStore.expire_questions"}
         | TENANT_EPISODE_QUERIES

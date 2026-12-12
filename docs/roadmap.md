@@ -17,7 +17,7 @@
 | M1 阶段 C Web 与收尾 | ✅ 完成（PR #15、#16） |
 | M2 | 🔶 旅程 7 与模拟供应商对账已验证，[退出验收](development/m2-exit.md)跟踪性能、真实对账与评审 |
 | M3 | 🔶 已落地来源与信任、后台模型链路、情节、编译器与写入器。本地代理已接入共享记忆，Web 记忆面板已接通。[历史导入](development/m3-knowledge-import.md)和只读旧库导出已接通。[夜间维护](development/m3-nightly-maintenance.md)已通过单用户 1 万条压测。[Octopus 合成迁移演练](development/m3-octopus-migration.md)通过。真实迁移与个人评估仍待验收 |
-| M4 | 🔶 [工作区布局](development/m4-workspace-layouts.md)、[首方面板 SDK](development/m4-panel-sdk.md)、[资料库](development/m4-library.md)、[设备文件服务](development/m4-device-files.md)、[多格式查看器](development/m4-file-viewers.md)、[协同文档](development/m4-collaborative-documents.md)、[选区评论](development/m4-comments.md)与[办公文件编辑](development/m4-office-editor.md)已接通（8/13）。下一项为 M4-09 命令面板与全局搜索。真实编辑器与 Word 修订旅程待验收 |
+| M4 | 🔶 [工作区布局](development/m4-workspace-layouts.md)、[首方面板 SDK](development/m4-panel-sdk.md)、[资料库](development/m4-library.md)、[设备文件服务](development/m4-device-files.md)、[多格式查看器](development/m4-file-viewers.md)、[协同文档](development/m4-collaborative-documents.md)、[选区评论](development/m4-comments.md)、[办公文件编辑](development/m4-office-editor.md)与[命令面板和全局搜索](development/m4-command-search.md)已接通（9/13）。下一项为 M4-10 注意力与收件箱。设备索引策略待定，真实编辑器与 Word 修订旅程待验收 |
 | M5–M7 | ⬜ 未开始 |
 
 后续工作从 `main` 开分支，数据库迁移头为 `0041g`。M1 的退出门槛见 §2。
@@ -185,7 +185,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | M4-06 | 编辑与协同文档（Yjs） | m19、[m12](specs/modules/m12-offline-sync.md) | ✅ PR #72 · [使用与验证](development/m4-collaborative-documents.md) · [合并复核](development/review-m4-06-documents.md) · 迁移 0041e · 跨机性能待测 |
 | M4-07 | 评论、锚点、建议 | m19 | ✅ PR #73 · [使用与验证](development/m4-comments.md) · [合并复核](development/review-m4-07-comments.md) · 迁移 0041f · Word 修订旅程待验收 |
 | M4-08 | 办公编辑器（WOPI）选型与集成 | m19 | ✅ PR #74 · [使用与配置](development/m4-office-editor.md) · [合并复核](development/review-m4-08-office.md) · 迁移 0041g · 真实容器及旅程 6 待验收 |
-| M4-09 | 命令面板与全局搜索 | m25 §25.2 | ⬜ |
+| M4-09 | 命令面板与全局搜索 | m25 §25.2 | ✅ PR #76 · [使用与范围](development/m4-command-search.md) · [合并复核](development/review-m4-09-command-search.md) · 无新增迁移 · 设备路径索引策略待定 |
 | M4-10 | 注意力与收件箱（迁移号待分配） | m25 §25.3 | ⬜ |
 | M4-11 | 动作日志与撤销（迁移号待分配） | m25 §25.4 | ⬜ |
 | M4-12 | 交接、模板库（预留迁移 0042）、在场 | m25 §25.5–25.7 | ⬜ |

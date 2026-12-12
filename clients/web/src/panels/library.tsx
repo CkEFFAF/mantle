@@ -1,5 +1,5 @@
-import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link, useMatch } from '@tanstack/react-router'
 import { ArrowUp, Check, ChevronRight, CloudUpload, Download, File, Folder, FolderPlus, History, Link2,
   MoreHorizontal, Pencil, RefreshCw, RotateCcw, Search, Trash2, Upload } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
@@ -69,6 +69,36 @@ function HistoryList({ row, refresh }: { row: LibraryItem; refresh: () => Promis
   </div>
 }
 
+function LocatedFile({ id, scope, refresh }: { id: string; scope: string; refresh: () => Promise<void> }) {
+  const { t } = useTranslation()
+  const user = useViewer().profile.user_id
+  const file = useQuery({
+    queryKey: [...panelKey(user, scope), 'library', 'focus', id], retry: false, gcTime: 0,
+    queryFn: async ({ signal }) => responseData(await api.GET('/v1/library/{item_id}', {
+      params: { path: { item_id: id } }, signal,
+    })),
+  })
+  const row = file.isFetchedAfterMount && !file.isError && file.data?.scope_id === scope && file.data.id === id && file.data.kind === 'file' && !!file.data.current_version_id && !file.data.deleted_at ? file.data : null
+  return <div className={styles.library}>
+    <Link to="/library" search={{ scope: scope === 'user:' + user ? undefined : scope }}>
+      {t('commands.back')}
+    </Link>
+    <QueryStatus {...file} />
+    {file.isSuccess && file.isFetchedAfterMount && !row && <p role="alert">{t('commands.missing')}</p>}
+    {row && row.current_version_id && <>
+      <h2>{row.name}</h2>
+      <div className={styles.actions}>
+        {collaborative(row) && <Link to="/d/$documentId" params={{ documentId: id }}><Pencil />{t('documents.open')}</Link>}
+        {officeFile(row.name) && <OfficeButton expanded item={id} name={row.name} revision={row.current_version_id} refresh={refresh} />}
+        {(!officeFile(row.name) || row.name.toLowerCase().endsWith('.xlsx')) &&
+          <PreviewButton target={{ item: id, name: row.name, revision: row.current_version_id, collaborative: collaborative(row), scope }} />}
+        <a href={downloadUrl(id, row.current_version_id)} download><Download />{t('library.downloadVersion')}</a>
+      </div>
+      <HistoryList row={row} refresh={refresh} />
+    </>}
+  </div>
+}
+
 export default function Library({ panel, workspace }: PanelProps) {
   const { t } = useTranslation()
   authorize(panel, 'library.read')
@@ -76,6 +106,7 @@ export default function Library({ panel, workspace }: PanelProps) {
   const user = useViewer().profile.user_id
   const client = useQueryClient()
   const scope = panel.scope.id
+  const focus = useMatch({ from: '/workspace/m2/library', shouldThrow: false })?.search.focus
   const key = [...panelKey(user, scope), 'library']
   const [path, setPath] = useState<LibraryItem[]>([])
   const [trash, showTrash] = useState(false)
@@ -95,7 +126,7 @@ export default function Library({ panel, workspace }: PanelProps) {
   usePanelEvents((event) => { if (event.type.startsWith('library.')) void refresh() })
   useEffect(() => () => controller.current?.abort(), [])
   const result = useInfiniteQuery({
-    queryKey: [...key, 'items', parent, trash, query],
+    queryKey: [...key, 'items', parent, trash, query], enabled: !focus,
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ signal, pageParam }) => responseData(await api.GET('/v1/library', {
       signal, params: { query: { scope_id: scope, parent_id: parent, trash, cursor: pageParam, limit: 50, search: query } },
@@ -169,6 +200,7 @@ export default function Library({ panel, workspace }: PanelProps) {
     move(null); type(''); search('')
     await refresh()
   }
+  if (focus) return <LocatedFile key={focus} id={focus} scope={scope} refresh={refresh} />
   const locked = action.busy || !!transfer
   const original = typeof edit === 'object' ? edit : null
   return <div className={styles.library}>

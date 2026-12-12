@@ -5355,7 +5355,7 @@ export interface components {
         };
         JsonValue: unknown;
         /** @enum {string} */
-        Kind: "record" | "memory" | "message";
+        Kind: "record" | "memory" | "message" | "file" | "task" | "bot" | "user";
         /** LayoutPage */
         LayoutPage: {
             /** Items */
@@ -6804,12 +6804,17 @@ export interface components {
              */
             id: string;
             kind: components["schemas"]["Kind"];
+            /** Path */
+            path?: string | null;
+            /** Record Type */
+            record_type?: string | null;
             /** Scope Id */
             scope_id: string;
             /** Snippet */
             snippet: string;
             /** Title */
             title: string;
+            trust?: components["schemas"]["TrustLevel"] | null;
             /**
              * Updated At
              * Format: date-time
@@ -6820,6 +6825,13 @@ export interface components {
         SearchReply: {
             /** Items */
             items: components["schemas"]["SearchHit"][];
+            /**
+             * Partial
+             * @default false
+             */
+            partial: boolean;
+            /** Timed Out */
+            timed_out?: components["schemas"]["Kind"][];
         };
         Selection: components["schemas"]["TextSelection"] | components["schemas"]["YSelection"] | components["schemas"]["PdfSelection"] | components["schemas"]["CellSelection"];
         /** SeriesReply */

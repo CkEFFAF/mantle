@@ -729,6 +729,194 @@ async function installLayouts(page: Page) {
   return { ...live, rows }
 }
 
+test('command palette mixes navigation and results and keeps actions local', async ({ page }, testInfo) => {
+  await installLayouts(page)
+  const terms: string[] = []
+  await page.route('**/v1/search?**', (route) => {
+    const params = new URL(route.request().url()).searchParams
+    const q = params.get('q') ?? ''
+    terms.push(q)
+    expect(params.getAll('kinds')).toEqual(['record', 'message', 'file', 'task', 'bot', 'user'])
+    return route.fulfill({ json: { partial: true, timed_out: ['file'], items: [
+      { kind: 'message', id: question.id, title: 'Library planning', snippet: prompt, updated_at: now,
+        scope_id: 'user:' + user, conversation_id: chatId },
+      { kind: 'record', id: id(712), title: 'Library research', snippet: 'Project records', updated_at: now, scope_id: labScope },
+    ] } })
+  })
+  await page.goto('/workspace')
+  await expect(page.getByText(prompt)).toBeVisible()
+  await page.keyboard.press('Control+k')
+  const dialog = page.getByRole('dialog', { name: 'Global search' })
+  const input = dialog.getByRole('combobox')
+  await expect(input).toBeFocused()
+  await input.fill('>new')
+  await expect(dialog.getByRole('option')).toHaveCount(2)
+  await input.press('ArrowDown')
+  await expect(dialog.getByRole('option', { selected: true })).toHaveText('New bot')
+  await input.press('ArrowUp')
+  await input.press('Enter')
+  await expect(page.getByRole('dialog', { name: 'New conversation' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  expect(terms).toEqual([])
+  await page.getByRole('button', { name: 'Global search' }).click()
+  await input.fill('Library')
+  await expect(dialog.getByRole('option')).toHaveCount(3)
+  await expect(dialog.getByRole('status')).toContainText('Timed out in File')
+  await page.screenshot({ path: testInfo.outputPath('command-palette.png') })
+  await input.press('ArrowDown')
+  await input.press('Enter')
+  await expect(page).toHaveURL(new RegExp('/c/' + chatId + '.*focus=' + question.id))
+  await expect(page.locator('[data-target=true]')).toContainText(prompt)
+  expect(terms).toEqual(['Library'])
+})
+
+test('command palette scopes queries, ignores stale replies and opens a file by id', async ({ page }, testInfo) => {
+  await installLayouts(page)
+  const entry = { ...base, id: id(612), name: 'progress.md', scope_id: labScope, kind: 'file', parent_id: id(613),
+    tags: [], current_version_id: id(614), deleted_at: null, url: null, provenance: {}, trust: 'untrusted' }
+  const seen: string[][] = []
+  let release = () => {}
+  const hold = new Promise<void>((resolve) => { release = resolve })
+  await page.route('**/v1/search?**', async (route) => {
+    const query = new URL(route.request().url()).searchParams
+    const text = query.get('q')
+    seen.push(query.getAll('kinds'))
+    if (text === 'draft') await hold
+    const kind = text === 'draft' ? 'task' : text === 'team' ? 'user' : 'file'
+    const result = { kind, id: entry.id, title: kind === 'file' ? entry.name : text,
+      scope_id: labScope, snippet: '', updated_at: now, path: kind === 'file' ? '/Notes/progress.md' : null }
+    await route.fulfill({ json: { partial: false, items: [result] } })
+  })
+  await page.route('**/v1/library/**', (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/versions')) return route.fulfill({ json: { items: [], next_cursor: null } })
+    expect(path).toBe('/v1/library/' + entry.id)
+    return route.fulfill({ json: entry })
+  })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/workspace')
+  await page.getByRole('button', { name: 'Global search' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Global search' })
+  const input = dialog.getByRole('combobox')
+  await input.fill('#draft')
+  await expect.poll(() => seen.length).toBe(1)
+  await input.fill('@team')
+  await expect(dialog.getByRole('option')).toContainText('team')
+  release()
+  await dialog.getByRole('option').click()
+  await expect(dialog.getByText('Group member')).toBeVisible()
+  await input.fill('/Notes/progress')
+  await expect(dialog.getByRole('option')).toContainText('/Notes/progress.md')
+  expect(seen).toEqual([['task'], ['bot', 'user'], ['file']])
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await page.screenshot({ path: testInfo.outputPath('command-palette-mobile.png') })
+  await input.press('Enter')
+  await expect(page.getByRole('heading', { name: entry.name })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Preview', exact: true })).toBeVisible()
+  expect(page.url()).not.toContain('progress')
+})
+
+test('command palette rechecks read-only records and opens tasks outside the list', async ({ page }) => {
+  await installLayouts(page)
+  const shared = { id: id(713), title: 'Team agreement', scope_id: 'group:' + id(901), trust: 'untrusted',
+    type: 'note', body: { text: 'Only members can read this' }, updated_at: now }
+  const task = { ...base, id: id(714), title: 'Scheduled export', bot_id: botId, scope_id: 'user:' + user,
+    conversation_id: chatId, description: 'Export all rows', progress: {}, status: 'queued', priority: 0 }
+  let outcome = 'available'
+  await page.route('**/v1/search?**', (route) => {
+    const requested = new URL(route.request().url()).searchParams.getAll('kinds')
+    const item = requested.includes('task') && requested.length === 1
+      ? { ...task, kind: 'task' } : { ...shared, kind: 'record', record_type: 'note' }
+    return route.fulfill({ json: { items: [{ ...item, body: undefined, snippet: '' }] } })
+  })
+  await page.route('**/v1/records/' + shared.id, (route) => {
+    expect(route.request().method()).toBe('GET')
+    if (outcome === 'revoked') return route.fulfill({ status: 404, json: { error: { code: 'not_found' } } })
+    return route.fulfill({ json: outcome === 'moved' ? { ...shared, scope_id: labScope } : shared })
+  })
+  await page.route('**/v1/tasks/' + task.id, (route) => route.fulfill({ json: task }))
+  await page.goto('/workspace')
+  await page.getByRole('button', { name: 'Global search' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Global search' })
+  const input = dialog.getByRole('combobox')
+  await input.fill('agreement')
+  const record = dialog.getByRole('option', { name: /Team agreement/ })
+  await expect(record).toContainText('Untrusted source')
+  await record.click()
+  await expect(dialog.getByText(shared.body.text)).toBeVisible()
+  await expect(dialog.getByText(/Read-only record/)).toBeVisible()
+  for (const state of ['moved', 'revoked']) {
+    outcome = state
+    await dialog.getByRole('button', { name: 'Back to list' }).click()
+    await record.click()
+    await expect(dialog.getByText(/no longer available/)).toBeVisible()
+    await expect(dialog.getByText(shared.body.text)).toHaveCount(0)
+  }
+  await input.fill('#export')
+  await dialog.getByRole('option', { name: /Scheduled export/ }).click()
+  await expect(page).toHaveURL(new RegExp('/tasks.*focus=' + task.id))
+  await expect(page.getByRole('heading', { name: task.title })).toBeVisible()
+})
+
+test('command palette opens a personal note in its original panel', async ({ page }) => {
+  const { note } = await installPanels(page)
+  await page.route('**/v1/search?**', (route) => route.fulfill({ json: { items: [{
+    kind: 'record', id: note.id, title: note.title, record_type: 'note', snippet: '', trust: note.trust,
+    scope_id: note.scope_id, updated_at: now,
+  }] } }))
+  await page.goto('/workspace')
+  await page.getByRole('button', { name: 'Global search' }).click()
+  await page.getByRole('combobox', { name: 'Global search' }).fill('Field notes')
+  await page.getByRole('option', { name: /Field notes/ }).click()
+  await expect(page.locator('article')).toContainText('Field notes')
+  expect(decodeURIComponent(page.url())).toContain('/p/documents:' + note.id)
+  await expect(page.locator('img[src="private.jpg"]')).toHaveCount(0)
+})
+
+test('command palette includes enabled memory and opens one mobile detail', async ({ page }) => {
+  await installMemory(page)
+  await page.route('**/v1/features', (route) => route.fulfill({ json: { workspace: true, layouts: true, memory: true } }))
+  await page.route('**/v1/search?**', (route) => {
+    expect(new URL(route.request().url()).searchParams.getAll('kinds')).toEqual([])
+    return route.fulfill({ json: { items: [{ id: id(63), kind: 'memory', title: 'Tuesday',
+      scope_id: 'user:' + user, updated_at: now, snippet: '', trust: 'untrusted' }] } })
+  })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/tasks')
+  await page.getByRole('button', { name: 'Global search' }).click()
+  await page.getByRole('combobox', { name: 'Global search' }).fill('Tuesday')
+  await page.getByRole('option', { name: /Tuesday/ }).click()
+  await expect(page.getByRole('heading', { name: 'The team meets on Tuesdays.' })).toBeVisible()
+  const back = page.getByRole('button', { name: 'Back to list' })
+  await expect(back).toHaveCount(1)
+  await back.click()
+  await expect(page).toHaveURL(/\/memory$/)
+})
+
+test('command palette locates distant messages directly and rejects a neighboring row', async ({ page }) => {
+  await installLayouts(page)
+  const latest = Array.from({ length: 40 }, (_, i) => ({
+    ...question, id: id(i + 900), content: [{ type: 'text', text: 'Recent message ' + i }],
+  }))
+  const old = { ...question, id: id(456), content: [{ type: 'text', text: 'First design decision' }] }
+  const cursors: string[] = []
+  await page.route('**/v1/conversations/' + chatId + '/messages?**', (route) => {
+    const params = new URL(route.request().url()).searchParams
+    const before = params.get('before')
+    if (!before) return route.fulfill({ json: latest })
+    cursors.push(before)
+    expect(params.get('limit')).toBe('1')
+    return route.fulfill({ json: [old] })
+  })
+  await page.goto('/c/' + chatId + '?focus=' + old.id)
+  await expect(page.locator('[data-target=true]')).toContainText('First design decision')
+  expect(cursors[0]).toBe(id(457))
+  await page.goto('/c/' + chatId + '?focus=' + id(457))
+  await expect(page.getByText('This item is no longer available.')).toBeVisible()
+  await expect(page.getByText('First design decision')).toHaveCount(0)
+  expect(cursors).toContain(id(458))
+})
+
 test('layouts split, merge, resize, save, restore, conflict and delete', async ({ page }, testInfo) => {
   const { rows, sockets } = await installLayouts(page)
   await page.setViewportSize({ width: 1440, height: 900 })

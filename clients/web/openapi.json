@@ -6033,7 +6033,11 @@
         "enum": [
           "record",
           "memory",
-          "message"
+          "message",
+          "file",
+          "task",
+          "bot",
+          "user"
         ],
         "type": "string"
       },
@@ -10035,6 +10039,28 @@
           "kind": {
             "$ref": "#/components/schemas/Kind"
           },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "record_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Record Type"
+          },
           "scope_id": {
             "title": "Scope Id",
             "type": "string"
@@ -10046,6 +10072,16 @@
           "title": {
             "title": "Title",
             "type": "string"
+          },
+          "trust": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TrustLevel"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "updated_at": {
             "format": "date-time",
@@ -10071,6 +10107,18 @@
               "$ref": "#/components/schemas/SearchHit"
             },
             "title": "Items",
+            "type": "array"
+          },
+          "partial": {
+            "default": false,
+            "title": "Partial",
+            "type": "boolean"
+          },
+          "timed_out": {
+            "items": {
+              "$ref": "#/components/schemas/Kind"
+            },
+            "title": "Timed Out",
             "type": "array"
           }
         },
@@ -32870,7 +32918,7 @@
                   "items": {
                     "$ref": "#/components/schemas/Kind"
                   },
-                  "maxItems": 3,
+                  "maxItems": 7,
                   "type": "array"
                 },
                 {

@@ -96,6 +96,7 @@
 .detail section { padding-block: var(--space-5); }
 .detail section + section { border-block-start: 1px solid var(--border); }
 .back { display: none; }
+.page > .detail .back { display: inline-flex; margin-block-start: 16px; color: var(--accent); }
 .control, .danger {
   border: 1px solid var(--border);
   border-radius: var(--radius-control);

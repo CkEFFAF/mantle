@@ -582,3 +582,14 @@ async def test_chinese_recall_and_search(stores: Stores) -> None:
     assert [hit.item.id for hit in hits] == [gpu]
     assert [item.id for item in await stores.memory.search(WRITER, "A100 训练")] == [gpu]
     assert await stores.memory.search(READER, "训练") == []
+
+
+async def test_search_checks_expiration_before_ranking_limit(stores: Stores) -> None:
+    project = await stores.project()
+    now = stores.clock.now()
+    valid = await stores.remember(2142, project, "schedule", valid_until=now + timedelta(hours=1))
+    later = now + timedelta(minutes=5)
+    await stores.remember(2143, project, "schedule", valid_until=later)
+    result = await stores.memory.search(WRITER, "schedule", limit=1, at=later)
+    assert [row.id for row in result] == [valid]
+    assert not await stores.memory.search(WRITER, "schedule", limit=1, at=now + timedelta(hours=1))

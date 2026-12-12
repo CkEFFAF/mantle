@@ -8,7 +8,7 @@ import { useAction } from '../../ui/use-action'
 import { ActionError, QueryStatus } from '../../ui/workspace'
 import { workspaceFeatures } from '../auth/features'
 import { useSignOut, useViewer } from '../auth/viewer'
-import { BotAvatar, WorkbenchNav } from '../workbench/layout'
+import { BotAvatar, SearchTrigger, WorkbenchNav } from '../workbench/layout'
 import { botsQuery, conversationList, projectOptions } from '../workbench/queries'
 import type { Bot } from '../workbench/queries'
 import { Strip, Toolbar } from './controls'
@@ -95,7 +95,7 @@ function Solo({ ctx, id }: { ctx: Context; id: string }) {
   if (!panelAllowed(resolved, id)) return <Unavailable />
   return <div className={styles.solo}>
     <header className={styles.slim}>
-      <PanelIcon id={id} /><h1>{label(id)}</h1><span>{ctx.name}</span>
+      <PanelIcon id={id} /><h1>{label(id)}</h1><span>{ctx.name}</span><SearchTrigger />
       <Link to="/workspace" search={{ scope: ctx.scope, open: id }}>{t('layouts.return')}<ArrowUpRight size={16} /></Link>
     </header>
     <Panel ctx={resolved} id={id} />
