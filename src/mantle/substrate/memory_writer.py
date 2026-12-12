@@ -548,6 +548,7 @@ class PostgresMemoryWriterStore:
         proposal = decision.proposal
         if (
             target.owner != episode.owner
+            or decision.scope_id != episode.scope_id
             or target.scope_id != decision.scope_id
             or target.version != decision.target_version
             or target.status != "active"
@@ -584,7 +585,7 @@ class PostgresMemoryWriterStore:
     ) -> None:
         action = decision.proposal.action
         target_id = decision.proposal.target_id
-        if decision.scope_id not in (episode.scope_id, f"user:{ctx.user_id}"):
+        if decision.scope_id != episode.scope_id:
             return
         if action == "add":
             item = await self._add(

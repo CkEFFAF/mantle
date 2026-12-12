@@ -9,7 +9,7 @@ from mantle.auth.principal import background_principal
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import TrustLevel
-from mantle.memory.writer import WRITER_INSTRUCTIONS, MemoryWriter
+from mantle.memory.writer import MemoryWriter
 from mantle.ops.jobs import JobHandled, Worker
 from mantle.runtime.model import LocalModelUnavailable, Message, ModelCall, ModelUnavailable
 from mantle.substrate.database import Database
@@ -42,10 +42,12 @@ def register_memory_writer(app: FastAPI, database: Database, worker: Worker, clo
     router = process_router(app, database)
     caller = RouterCaller(router)
 
-    async def distill(ctx: TenantContext, episode: Episode, payload: str) -> tuple[str, TrustLevel]:
+    async def distill(
+        ctx: TenantContext, episode: Episode, instructions: str, payload: str
+    ) -> tuple[str, TrustLevel]:
         call = ModelCall(
             profile="distill",
-            messages=(Message("system", WRITER_INSTRUCTIONS), Message("user", payload)),
+            messages=(Message("system", instructions), Message("user", payload)),
             scope_id=episode.scope_id,
             background=True,
             response_format="json_object",

@@ -401,6 +401,31 @@ async def test_recall_ranks_by_text_vector_and_scope(stores: Stores) -> None:
     assert wrong.status == "archived" and wrong.feedback == -1
 
 
+async def test_writer_prefers_vector_neighbors_with_text_as_a_fallback(stores: Stores) -> None:
+    project = await stores.project()
+    close = await stores.remember(2134, project, "Runs use the CPU node", importance=0.1)
+    far = await stores.remember(2135, project, "Training runs use the GPU node", importance=0.9)
+    text_only = await stores.remember(2136, project, "GPU work is limited to the pilot")
+    now = stores.clock.now()
+    embedding = Embedding("test-embed", (1.0, 0.0))
+    await stores.memory.store_embedding(WRITER, close, embedding, now)
+    await stores.memory.store_embedding(WRITER, far, Embedding("test-embed", (0.0, 1.0)), now)
+    ordinary = await stores.memory.recall(
+        WRITER, RecallQuery((project,), "GPU", embedding=embedding, touch=False), now
+    )
+    writer = await stores.memory.recall(
+        WRITER,
+        RecallQuery((project,), "GPU", embedding=embedding, touch=False, vector_first=True),
+        now,
+    )
+    fallback = await stores.memory.recall(
+        WRITER, RecallQuery((project,), "GPU", touch=False, vector_first=True), now
+    )
+    assert ordinary[0].item.id == far
+    assert [result.item.id for result in writer] == [close, far, text_only]
+    assert [result.item.id for result in fallback] == [far, text_only]
+
+
 @pytest.mark.integration
 async def test_memory_writes_queue_local_embeddings_in_the_same_transaction(
     memory_db: Database, migrated_database: DatabaseUrls

@@ -422,12 +422,30 @@ async def test_concurrent_completion_caps_choice_messages_and_expires_questions(
     )
     ids = count(96850)
     writer = PostgresMemoryWriterStore(episode_db, events, lambda: UUID(int=next(ids)))
-    commit = WriterCommit(job, episode, await episodes.evidence(ALICE, episode.id), decisions)
+    personal = WriteDecision(
+        ProposedWrite(
+            action="add",
+            kind="preference",
+            scope="personal",
+            text=PREFERENCE,
+            evidence_ids=(FIRST,),
+            confidence=1.0,
+        ),
+        SCOPE,
+        "preference",
+        "confirmed",
+        "internal",
+        "commit",
+    )
+    commit = WriterCommit(
+        job, episode, await episodes.evidence(ALICE, episode.id), (*decisions, personal)
+    )
     results = await asyncio.gather(
         writer.finish(ALICE, commit, clock.now()),
         writer.finish(ALICE, commit, clock.now()),
     )
     assert sorted(results) == [False, True]
+    assert await memories.list_items(ALICE, SCOPE) == []
     pending = await writer.questions(ALICE, clock.now())
     assert len(pending) == 4 and sum(question.message_id is not None for question in pending) == 3
     hidden = next(question for question in pending if question.message_id is None)

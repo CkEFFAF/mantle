@@ -35,6 +35,7 @@ MEMORY_KINDS: tuple[MemoryKind, ...] = (
 )
 MAX_CONTENT = 4000
 MAX_SUMMARY = 200
+MAX_RECALL_TEXT = 2000
 CANDIDATES = 50
 EMBED_MEMORY = "memory.embed"
 RECENCY_HALF_LIFE_DAYS = 30.0
@@ -192,11 +193,12 @@ class RecallQuery:
     embedding: Embedding | None = None
     limit: int = 10
     touch: bool = True
+    vector_first: bool = False
 
     def __post_init__(self) -> None:
         if not 1 <= len(self.scopes) <= 16 or not 1 <= self.limit <= 50:
             raise InvalidMemory
-        if not self.text.strip() or len(self.text) > 2000:
+        if not self.text.strip() or len(self.text) > MAX_RECALL_TEXT:
             raise InvalidMemory
 
 
@@ -264,7 +266,14 @@ def score(
         }
         total = sum(WEIGHTS[name] * value for name, value in parts.items())
         scored.append(ScoredMemory(item, round(total, 6), parts))
-    scored.sort(key=lambda entry: (-entry.score, entry.item.id))
+    preferred_ranks = vector_ranks if query.vector_first else {}
+    scored.sort(
+        key=lambda entry: (
+            preferred_ranks.get(entry.item.id, CANDIDATES + 1),
+            -entry.score,
+            entry.item.id,
+        )
+    )
     return scored[: query.limit]
 
 
