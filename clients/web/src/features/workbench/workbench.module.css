@@ -240,3 +240,21 @@
   .searchTrigger:not(.rail *) span { display: none; }
   .rail .searchTrigger { min-block-size: 47px; min-inline-size: 0; overflow-wrap: anywhere; }
 }
+
+.inboxLink { position: relative; }
+.inboxLink span {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  min-inline-size: 15px;
+  padding-inline: 3px;
+  border-radius: 10px;
+  background: var(--primary);
+  color: white;
+  font-weight: 650;
+  line-height: 15px;
+}
+@media (max-width: 680px) {
+  .rail:has(.inboxLink) { overflow-x: auto; align-items: stretch; scroll-snap-type: x proximity; }
+  .rail:has(.inboxLink) :is(a, .searchTrigger) { flex: 1 0 min(59px, calc((100% - 5 * var(--space-1)) / 6)); scroll-snap-align: start; }
+}

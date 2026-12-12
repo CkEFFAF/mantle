@@ -22,6 +22,7 @@ class GrantOperation(StrEnum):
     MEMORY_RECALL = "memory.recall"
     MEMORY_WRITE = "memory.write"
     EVENTS_READ = "events.read"
+    NOTIFICATIONS_READ = "notifications.read"
     TASKS_READ = "tasks.read"
     TASKS_WRITE = "tasks.write"
     MESSAGES_WRITE = "messages.write"

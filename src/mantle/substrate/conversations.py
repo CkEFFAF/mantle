@@ -31,6 +31,7 @@ from .conversations_protocol import (
 )
 from .database import Connection, Database, DatabaseUnitOfWork
 from .events import PostgresEventLog
+from .inbox_delivery import schedule_notice
 from .protocol import UnitOfWork
 from .registry import tenant_query
 
@@ -422,13 +423,22 @@ class PostgresConversationStore:
             assert row is not None
             await conn.execute(_TOUCH, draft.conversation_id, now)
             message = _message(row)
-            await self._events.append(
+            event = await self._events.append(
                 ctx,
                 message_event(
                     ctx, conversation["scope_id"], message, "message.created", actor=draft.actor()
                 ),
                 uow=unit,
             )
+            if (
+                message.author_kind == "bot"
+                and message.content
+                and message.content[0].get("type") == "choice"
+                and message.provenance.get("routing") == "ask"
+                and "approval" not in message.provenance
+                and "import_job_id" not in message.provenance
+            ):
+                await schedule_notice(self._database, unit, now, "message", message.id, event.id)
             return message
 
     @tenant_query
@@ -594,9 +604,20 @@ class PostgresConversationStore:
     ) -> None:
         conn = unit.connection_for(self._database, ctx)
         scope_id = await conn.fetchval(_SCOPE, message.conversation_id)
-        await self._events.append(
+        event = await self._events.append(
             ctx, message_event(ctx, scope_id, message, "message.updated"), uow=unit
         )
+        if (
+            message.author_kind == "bot"
+            and message.provenance.get("routing") == "ask"
+            and "approval" not in message.provenance
+            and message.content
+            and message.content[0].get("type") == "choice"
+            and message.content[0].get("answered")
+        ):
+            await schedule_notice(
+                self._database, unit, event.ts, "message", message.id, closed=True
+            )
 
     async def _change(
         self,
@@ -620,9 +641,38 @@ class PostgresConversationStore:
             if activity_at is not None:
                 await conn.execute(_TOUCH, message.conversation_id, activity_at)
             scope_id = await conn.fetchval(_SCOPE, message.conversation_id)
-            await self._events.append(
+            event = await self._events.append(
                 ctx, message_event(ctx, scope_id, message, event_type), uow=unit
             )
+            if self._database.inbox_enabled and message.status == "redacted":
+                if message.provenance.get("routing") == "ask":
+                    await schedule_notice(
+                        self._database, unit, event.ts, "message", message.id, closed=True
+                    )
+                elif message.author_kind == "user":
+                    # A routing card cannot be answered once its source was withdrawn.
+                    replies = await conn.fetch(
+                        """SELECT id FROM public.messages WHERE owner_id=$1
+                        AND conversation_id=$2 AND reply_to=$3 AND author_kind='bot'
+                        AND provenance->>'routing'='ask' AND status='complete'""",
+                        ctx.user_id,
+                        message.conversation_id,
+                        message.id,
+                    )
+                    for reply in replies:
+                        await schedule_notice(
+                            self._database, unit, event.ts, "message", reply["id"], closed=True
+                        )
+                elif message.author_kind == "system" and "memory_question" in message.provenance:
+                    question = await conn.fetchval(
+                        "SELECT id FROM public.memory_questions WHERE owner_id=$1 AND message_id=$2",
+                        ctx.user_id,
+                        message.id,
+                    )
+                    if question is not None:
+                        await schedule_notice(
+                            self._database, unit, event.ts, "memory", question, closed=True
+                        )
             return message
 
     @tenant_query
@@ -724,7 +774,8 @@ class PostgresConversationStore:
             row = await conn.fetchrow(_ANSWER, message_id, option_id)
             if row is None:
                 return False
-            await self._updated(ctx, unit, _message(row))
+            message = _message(row)
+            await self._updated(ctx, unit, message)
             return True
 
     @tenant_query

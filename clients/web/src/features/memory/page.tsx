@@ -1,45 +1,20 @@
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { Upload, ChartColumn, BookOpen, CheckCheck, CalendarDays, Plus, Search, RotateCcw, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ActionError, QueryStatus } from '../../ui/workspace'
+import { QueryStatus } from '../../ui/workspace'
 import shared from '../../ui/workspace.module.css'
 import { useViewer } from '../auth/viewer'
 import { botsQuery, projectOptions } from '../workbench/queries'
 import { Confirm, Editor } from './actions'
-import { answer, feedback, formatDate, kinds, memoryList, questionsQuery, scopeName, statuses, tiers, undoWeekly, useMemoryAction } from './data'
-import type { Filters, Memory, Question, Scope } from './data'
-import { Evidence, MemoryDetail } from './detail'
+import { feedback, formatDate, kinds, memoryList, questionsQuery, scopeName, statuses, tiers, undoWeekly } from './data'
+import type { Filters, Memory, Scope } from './data'
+import { Review } from './review'
+import { MemoryDetail } from './detail'
 import { EvaluationPanel } from './evaluations'
 import { WeeklySetting } from './weekly'
 import styles from './memory.module.css'
-
-function Review({ user, question }: { user: string; question: Question }) {
-  const { t, i18n } = useTranslation()
-  const state = useMemoryAction(user)
-  const client = useQueryClient()
-  return <article className={styles.question}>
-    <div className={styles.spread}>
-      <h2>{t('m2.chat.memoryQuestion')}</h2>
-      <small>{formatDate(question.created_at, i18n.language)}</small>
-    </div>
-    <dl className={styles.comparison}>
-      <div><dt>{t('m2.chat.memoryExisting')}</dt><dd>{question.existing_text}</dd></div>
-      <div><dt>{t('m2.chat.memoryProposed')}</dt><dd>{question.proposed_text ?? t('m2.chat.memoryExpire')}</dd></div>
-    </dl>
-    {question.episode_id && <Evidence user={user} episode={question.episode_id} />}
-    <div className={styles.actions}>
-      <button className={shared.primary} disabled={state.busy}
-        onClick={() => state.run(() => answer(user, question, 'use_new', client))}>{t('m2.chat.memoryUseNew')}</button>
-      <button className={shared.button} disabled={state.busy}
-        onClick={() => state.run(() => answer(user, question, 'keep_old', client))}>{t('m2.chat.memoryKeepOld')}</button>
-      {question.action !== 'expire' && <button className={shared.button} disabled={state.busy}
-        onClick={() => state.run(() => answer(user, question, 'keep_both', client))}>{t('m2.chat.memoryKeepBoth')}</button>}
-    </div>
-    <ActionError error={state.error} />
-  </article>
-}
 
 function MemoryRow({ user, row, selected, onSelect, scopes, weekly }: {
   user: string; row: Memory; selected: boolean; onSelect: () => void; scopes: Scope[]; weekly: boolean

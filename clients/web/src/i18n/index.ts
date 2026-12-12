@@ -7,6 +7,7 @@ import { experimentsEn, experimentsZh } from './experiments'
 import { m2En, m2Zh } from './m2'
 import { importsEn, importsZh } from './imports'
 import { panelsEn, panelsZh } from './panels'
+import { inboxEn, inboxZh } from './inbox'
 import { commandsEn, commandsZh } from './commands'
 import { libraryEn, libraryZh } from './library'
 import { commentsEn, commentsZh } from './comments'
@@ -29,7 +30,7 @@ const en = {
   imports: importsEn,
   layouts: layoutsEn,
   panels: panelsEn,
-  commands: commandsEn,
+  commands: commandsEn, inbox: inboxEn,
   library: libraryEn,
   comments: commentsEn,
   documents: documentsEn,
@@ -69,7 +70,7 @@ const zh = {
   imports: importsZh,
   layouts: layoutsZh,
   panels: panelsZh,
-  commands: commandsZh,
+  commands: commandsZh, inbox: inboxZh,
   library: libraryZh,
   comments: commentsZh,
   documents: documentsZh,

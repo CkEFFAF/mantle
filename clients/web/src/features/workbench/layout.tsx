@@ -1,7 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
-import { Activity, Blocks, BookOpen, Bot as BotIcon, Cable, ChartNoAxesColumn, FlaskConical, LayoutGrid, Laptop, LogOut, Plus, Search, Settings2 } from 'lucide-react'
+import { Activity, Blocks, BookOpen, Bot as BotIcon, Cable, ChartNoAxesColumn, FlaskConical, Inbox, LayoutGrid, Laptop, LogOut, Plus, Search, Settings2 } from 'lucide-react'
 import { createContext, use, useCallback, useEffect, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -12,7 +12,7 @@ import { useAction } from '../../ui/use-action'
 import { ActionError, Input, QueryStatus } from '../../ui/workspace'
 import shared from '../../ui/workspace.module.css'
 import { useOptionalViewer, useSignOut, useViewer } from '../auth/viewer'
-import { botsQuery, conversationList, projectOptions } from './queries'
+import { botsQuery, conversationList, m2Key, projectOptions } from './queries'
 import type { Bot, Conversation } from './queries'
 import { useWorkbenchEvents } from './realtime'
 import type { Connection } from '../../realtime/socket'
@@ -59,6 +59,24 @@ export function SearchTrigger() {
   </button>
 }
 
+function InboxLink() {
+  const { t } = useTranslation()
+  const { profile } = useViewer()
+  const unread = useQuery({
+    queryKey: [...m2Key(profile.user_id), 'inbox', 'badge'],
+    queryFn: async ({ signal }) => responseData(await api.GET('/v1/notifications', {
+      params: { query: { view: 'unread', limit: 1 } }, signal,
+    })).unread_count,
+    retry: false,
+    refetchInterval: 30_000,
+  })
+  const count = unread.data ?? 0
+  return <Link to="/inbox" className={styles.inboxLink}>
+    <Inbox />{t('inbox.title')}
+    {count > 0 && <span aria-label={t('inbox.unread', { count })} role="img">{count > 99 ? '99+' : count}</span>}
+  </Link>
+}
+
 export function WorkbenchNav() {
   const features = useQuery(workspaceFeatures)
   const { t } = useTranslation()
@@ -67,6 +85,7 @@ export function WorkbenchNav() {
     {features.data?.layouts && <SearchTrigger />}
     {features.data?.layouts ? <Link to="/workspace"><LayoutGrid />{t('layouts.workspace')}</Link>
       : <Link to="/" activeOptions={{ exact: true }}><LayoutGrid />{t('m2.overview')}</Link>}
+    {features.data?.layouts && <InboxLink />}
     <Link to="/tasks"><Activity />{t('m2.tasks')}</Link>
     <Link to="/experiments"><FlaskConical />{t('experiments.nav')}</Link>
     {features.data?.memory && <Link to="/memory"><BookOpen />{t('memory.nav')}</Link>}
@@ -217,12 +236,12 @@ function Workbench({ children }: { children: ReactNode }) {
   }, [])
   const [noteDrafts] = useState(createNoteDrafts)
   const [panelEvents] = useState(() => createPanelEvents(profile.user_id))
-  const connection = useWorkbenchEvents(profile.user_id, watched, discardDraft, panelEvents.publish)
   const panels = /^\/(?:(?:workspace|library)\/?$|(?:files|p|d)\/)/.test(path)
   const [newChat, setNewChat] = useState<NewChat | null>(null)
   const [searching, setSearching] = useState(false)
   const features = useQuery(workspaceFeatures)
   const enabled = !!features.data?.layouts
+  const connection = useWorkbenchEvents(profile.user_id, watched, discardDraft, panelEvents.publish, enabled)
   useEffect(() => {
     if (!enabled) return
     function open(event: KeyboardEvent) {
@@ -254,7 +273,7 @@ function Workbench({ children }: { children: ReactNode }) {
       <div className={styles.body}>
         <header className={styles.topbar}>
           <div className={styles.titleGroup}>
-            <strong>{path.startsWith('/imports') ? t('imports.title') : /^\/memory\/?$/.test(path) ? t('memory.nav') : t(`m2.${label}`)}</strong>
+            <strong>{path.startsWith('/inbox') ? t('inbox.title') : path.startsWith('/imports') ? t('imports.title') : /^\/memory\/?$/.test(path) ? t('memory.nav') : t(`m2.${label}`)}</strong>
             <span className={styles.connection} data-state={connection} role="status">{t(`m2.connection.${connection}`)}</span>
           </div>
           <div className={styles.topActions}>

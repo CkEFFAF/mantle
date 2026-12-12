@@ -57,7 +57,9 @@ function Reference({ block }: { block: Block }) {
   </details>
 }
 
-function Choice({ message, block, archived }: { message: ChatMessage; block: Block; archived: boolean }) {
+export function Choice({ message, block, archived, onAnswered }: {
+  message: ChatMessage; block: Block; archived: boolean; onAnswered?: () => void
+}) {
   const { t } = useTranslation()
   const { profile } = useViewer()
   const state = useAction()
@@ -77,6 +79,7 @@ function Choice({ message, block, archived }: { message: ChatMessage; block: Blo
       requireOk(await api.POST('/v1/messages/{message_id}/choose', {
         params: { path: { message_id: message.id } }, body: { option_id: option },
       }))
+      onAnswered?.()
     } finally {
       await query.invalidateQueries({ queryKey: messageKey(profile.user_id, message.conversation_id) })
     }

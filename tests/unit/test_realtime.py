@@ -1,6 +1,7 @@
 """Event fan-out: owner visibility, channel matching, overflow and backfill."""
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -54,6 +55,21 @@ def test_visibility_follows_the_tenant_read_rule() -> None:
     assert can_read(alice, Owner.global_())
     assert not can_read(alice, Owner.user(UUID(int=2)))
     assert not can_read(alice, Owner.group(UUID(int=10)))
+
+
+def test_notification_events_are_private_to_the_inbox_channel() -> None:
+    row = _stream(1, Owner.user(ALICE))
+    event = replace(
+        row.event, type="notification.changed", payload={"user_id": str(ALICE), "reason": "updated"}
+    )
+    changed = replace(row, event=event)
+    assert channel_matches("notifications", changed)
+    assert not channel_matches("user", changed)
+    assert not channel_matches(f"scope:user:{ALICE}", changed)
+    assert not channel_matches("notifications", row)
+    assert not channel_matches(
+        "notifications", replace(row, event=replace(event, owner=Owner.group(LAB)))
+    )
 
 
 def test_scope_channels_cover_descendants_only() -> None:

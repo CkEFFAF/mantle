@@ -8,6 +8,7 @@ import { requireOk, responseData } from '../../api/result'
 import { useAction } from '../../ui/use-action'
 import { ActionError, Input, QueryStatus, Section, SecretNotice, formatTime } from '../../ui/workspace'
 import styles from '../../ui/workspace.module.css'
+import { workspaceFeatures } from '../auth/features'
 import { enrollPasskey, passkeyEnrollmentSupported } from '../auth/passkey'
 import { authConfig } from '../auth/session'
 import { useStepUp } from '../auth/step-up'
@@ -258,6 +259,8 @@ const tokenOperations = ['account.read', 'devices.read', 'events.read', 'experim
 function PersonalTokens() {
   const { t, i18n } = useTranslation()
   const { profile } = useViewer()
+  const features = useQuery(workspaceFeatures)
+  const operations = features.data?.layouts ? [...tokenOperations, 'notifications.read'] : tokenOperations
   const tokens = useInfiniteQuery({
     queryKey: [...viewerKey(profile.user_id), 'tokens'],
     initialPageParam: undefined as string | undefined,
@@ -316,7 +319,7 @@ function PersonalTokens() {
         <fieldset>
           <legend>{t('security.tokenPermissions')}</legend>
           <div className={styles.actions}>
-            {tokenOperations.map((operation) => (
+            {operations.map((operation) => (
               <label key={operation} className={styles.checkbox}><input type="checkbox" name="operation" value={operation}
                 defaultChecked={operation === 'account.read'} />{t('security.permissions.' + operation.replace('.', '_'))}</label>
             ))}

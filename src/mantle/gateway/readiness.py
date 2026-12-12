@@ -75,6 +75,8 @@ class DatabaseProvider:
                     max_size=self._settings.database_pool_max_size,
                     command_timeout=self._settings.database_command_timeout,
                 )
+                if {"m2", "m4"} <= self._settings.features:
+                    self._database.inbox_enabled = True
         except WrongDatabaseRole:
             self._retry.fail()
             _LOGGER.error("MANTLE_DATABASE_URL must connect as the mantle_app role")

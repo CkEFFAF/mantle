@@ -9,6 +9,7 @@ from itertools import count
 from uuid import UUID
 
 import pytest
+from inbox_actions import read_action
 from test_episode_store import ALICE, BOB, CONVERSATION, SCOPE
 from test_episode_store import episode_db as episode_db
 
@@ -29,6 +30,7 @@ from mantle.substrate.database import Database
 from mantle.substrate.episodes import PostgresEpisodeStore
 from mantle.substrate.episodes_protocol import EpisodeDraft, EpisodeTarget
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.inbox import PostgresInboxStore
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_protocol import MemoryChanges, MemoryDraft
@@ -40,6 +42,7 @@ from mantle.substrate.memory_writer_protocol import (
     WriterCommit,
 )
 from mantle.substrate.scopes import PostgresScopeStore
+from mantle.worker import inbox_worker
 
 CONFIRMED, OBSERVED, EPISODE, FIRST, SECOND, THIRD = (UUID(int=95800 + i) for i in range(6))
 PREFERENCE = "I prefer the report in Chinese."
@@ -190,6 +193,7 @@ async def test_writer_routes_a_leased_batch_and_resolves_a_question(
 
     monkeypatch.setattr(RouterCaller, "stream", replay)
     worker = Worker(queue, clock, jitter=lambda _: 0)
+    episode_db.inbox_enabled = True
     register_memory_writer(app, episode_db, worker, clock)
     assert await worker.run_once() == 1
     assert await worker.run_once() == 0
@@ -206,6 +210,18 @@ async def test_writer_routes_a_leased_batch_and_resolves_a_question(
     assert unchanged is not None and unchanged.status == "active"
     assert await writer.questions(BOB, clock.now()) == ()
     (question,) = await writer.questions(ALICE, clock.now())
+    notices = inbox_worker(episode_db, clock)
+    assert await notices.run_once() == 1
+    store = PostgresInboxStore(episode_db, events)
+    (row,), unread = await store.page(ALICE, "unread", clock.now())
+    assert unread == 1 and row.source.question_id == question.id and row.kind == "memory.question"
+    assert (await read_action(episode_db, clock, ALICE, row.id)).json()["memory"][
+        "proposed_text"
+    ] == PREFERENCE
+    assert (
+        confirmed.content not in row.model_dump_json() and PREFERENCE not in row.model_dump_json()
+    )
+    assert await writer.questions(ALICE, clock.now(), 1, question_id=question.id) == (question,)
     assert (question.existing_text, question.proposed_text) == (confirmed.content, PREFERENCE)
     assert question.message_id is not None
     message = await conversations.get_message(ALICE, question.message_id)
@@ -226,6 +242,9 @@ async def test_writer_routes_a_leased_batch_and_resolves_a_question(
     assert await writer.answer(ALICE, question.id, "use_new", clock.now()) == "accepted"
     assert await writer.answer(ALICE, question.id, "keep_old", clock.now()) == "conflict"
     assert await writer.questions(ALICE, clock.now()) == ()
+    assert await notices.run_once() == 1
+    assert await store.page(ALICE, "unread", clock.now()) == ([], 0)
+    assert (await read_action(episode_db, clock, ALICE, row.id)).status_code == 404
     old = await memories.get(ALICE, CONFIRMED)
     assert old is not None and old.status == "superseded" and old.superseded_by is not None
     replacement = await memories.get(ALICE, old.superseded_by)
@@ -442,6 +461,7 @@ async def test_concurrent_completion_caps_choice_messages_and_expires_questions(
     commit = WriterCommit(
         job, episode, await episodes.evidence(ALICE, episode.id), (*decisions, personal)
     )
+    episode_db.inbox_enabled = True
     results = await asyncio.gather(
         writer.finish(ALICE, commit, clock.now()),
         writer.finish(ALICE, commit, clock.now()),
@@ -450,12 +470,22 @@ async def test_concurrent_completion_caps_choice_messages_and_expires_questions(
     assert await memories.list_items(ALICE, SCOPE) == []
     pending = await writer.questions(ALICE, clock.now())
     assert len(pending) == 4 and sum(question.message_id is not None for question in pending) == 3
+    notices = inbox_worker(episode_db, clock)
+    assert await notices.run_once() == 3
+    store = PostgresInboxStore(episode_db, PostgresEventLog(episode_db, clock))
+    alerts, unread = await store.page(ALICE, "unread", clock.now())
+    assert unread == 3 and {n.source.question_id for n in alerts} == {
+        q.id for q in pending if q.message_id
+    }
     hidden = next(question for question in pending if question.message_id is None)
     await memories.retract(ALICE, hidden.existing_memory_id, clock.now())
     assert hidden.id not in {question.id for question in await writer.questions(ALICE, clock.now())}
     redacted = next(question for question in pending if question.message_id is not None)
     assert redacted.message_id is not None
     await conversations.redact(ALICE, redacted.message_id, clock.now())
+    assert (
+        await notices.run_once() == 1 and (await store.page(ALICE, "unread", clock.now()))[1] == 2
+    )
     assert (
         await writer.answer(
             ALICE, redacted.id, "use_new", clock.now(), message_id=redacted.message_id
@@ -476,6 +506,12 @@ async def test_concurrent_completion_caps_choice_messages_and_expires_questions(
     assert len(retained) == 4 and any(
         item.content == PREFERENCE and item.tier == "confirmed" for item in retained
     )
+    assert (
+        await notices.run_once() == 1 and (await store.page(ALICE, "unread", clock.now()))[1] == 1
+    )
     clock.advance(timedelta(days=14))
+    assert (
+        await notices.run_once() == 3 and (await store.page(ALICE, "unread", clock.now()))[1] == 0
+    )
     assert await writer.answer(ALICE, expiring.id, "use_new", clock.now()) == "conflict"
     assert await writer.questions(ALICE, clock.now()) == ()

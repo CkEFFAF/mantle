@@ -21,6 +21,7 @@ from .device_access_protocol import (
     OpClass,
     covers,
 )
+from .inbox_delivery import schedule_notice
 from .registry import tenant_query
 
 _GRANT = "id, device_id, root, op_class, bot_id, uses_left, created_at, approval_id"
@@ -178,7 +179,8 @@ class PostgresDeviceAccessStore:
 
     @tenant_query
     async def request(self, ctx: TenantContext, draft: ApprovalDraft, now: datetime) -> Approval:
-        async with self._database.tenant_transaction(ctx) as conn:
+        async with self._database.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self._database, ctx)
             try:
                 async with conn.transaction():
                     row = await conn.fetchrow(
@@ -197,6 +199,7 @@ class PostgresDeviceAccessStore:
                     )
             except asyncpg.ForeignKeyViolationError:
                 raise AccessNotFound from None
+            await schedule_notice(self._database, unit, now, "approval", draft.id)
         assert row is not None
         return _approval(row)
 
@@ -229,7 +232,8 @@ class PostgresDeviceAccessStore:
         grant_id: UUID,
         now: datetime,
     ) -> Approval:
-        async with self._database.tenant_transaction(ctx) as conn:
+        async with self._database.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self._database, ctx)
             row = await conn.fetchrow(
                 _DECIDE, approval_id, "approved" if approve else "denied", remember, now
             )
@@ -249,4 +253,5 @@ class PostgresDeviceAccessStore:
                     now,
                     None if remember else decided.id,
                 )
+            await schedule_notice(self._database, unit, now, "approval", approval_id, closed=True)
         return decided

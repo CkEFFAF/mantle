@@ -57,6 +57,9 @@
     "p95_ms": 250,
     "navigation_ms": 100
   },
+  "inbox": {
+    "list_p95_ms": 250
+  },
   "office": {
     "check_file_info_p95_ms": 300
   },

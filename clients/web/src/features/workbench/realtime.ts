@@ -84,7 +84,7 @@ export function messageRefresher(query: QueryClient, user: string) {
   }
 }
 
-export function useWorkbenchEvents(user: string, watched: string[], discardDraft: (id: string) => void, publish: (event: EventFrame) => void) {
+export function useWorkbenchEvents(user: string, watched: string[], discardDraft: (id: string) => void, publish: (event: EventFrame) => void, inbox: boolean) {
   const query = useQueryClient()
   const navigate = useNavigate()
   const [connection, setConnection] = useState<Connection>('connecting')
@@ -100,6 +100,11 @@ export function useWorkbenchEvents(user: string, watched: string[], discardDraft
     const client = connectEvents({
       status: setConnection,
       revoke(channel) {
+        if (channel === 'notifications') {
+          query.removeQueries({ queryKey: [...m2Key(user), 'inbox'] })
+          invalidate('inbox')
+          return
+        }
         if (!channel.startsWith('conversation:')) return
         const id = channel.slice('conversation:'.length)
         history.forget(id)
@@ -112,6 +117,7 @@ export function useWorkbenchEvents(user: string, watched: string[], discardDraft
         void navigate({ to: '/', replace: true })
       },
       refresh(channel) {
+        if (channel === 'notifications') invalidate('inbox')
         if (channel === 'user') {
           for (const name of ['conversations', 'bots', 'tasks', 'runs', 'providers', 'models', 'memory', 'panel-data', ...usage]) invalidate(name)
         } else if (channel.startsWith('conversation:')) {
@@ -122,6 +128,10 @@ export function useWorkbenchEvents(user: string, watched: string[], discardDraft
         }
       },
       event(frame) {
+        if (frame.channel === 'notifications') {
+          invalidate('inbox')
+          return
+        }
         if (frame.channel === 'user') {
           publish(frame)
           if (frame.type.startsWith('task.') || frame.type.startsWith('run.')) {
@@ -160,8 +170,8 @@ export function useWorkbenchEvents(user: string, watched: string[], discardDraft
   }, [discardDraft, navigate, publish, query, user])
 
   useEffect(() => {
-    events.current?.setChannels(['user', ...new Set(watched.map((id) => `conversation:${id}` as const))])
-  }, [user, watched])
+    events.current?.setChannels(['user', ...(inbox ? ['notifications'] : []), ...new Set(watched.map((id) => `conversation:${id}` as const))])
+  }, [inbox, user, watched])
 
   return connection
 }

@@ -1,0 +1,208 @@
+"""Private inbox records. Notification sources only contain identifiers."""
+
+from datetime import datetime, timedelta
+from typing import Annotated, Literal, Protocol, Self
+from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+from mantle.core.tenancy import TenantContext
+
+from .events_protocol import EventActor, EventDraft
+from .jobs_protocol import Job
+from .protocol import Owner, UnitOfWork
+
+type Priority = Literal["low", "normal", "high", "urgent"]
+type View = Literal["inbox", "unread", "later", "digest"]
+type NoticeKind = Literal[
+    "task.waiting",
+    "task.failed",
+    "task.done",
+    "message.question",
+    "approval.requested",
+    "memory.question",
+]
+type Change = Literal["read", "unread", "snooze", "resume"]
+type Minute = Annotated[str, StringConstraints(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")]
+type Cursor = tuple[datetime, UUID]
+PRIORITIES: tuple[Priority, ...] = ("low", "normal", "high", "urgent")
+DELIVER = "notification.deliver"
+
+
+class MissingNotice(Exception):
+    """Not visible to the current user."""
+
+
+class StaleSettings(Exception):
+    """Compare-and-swap failed."""
+
+
+class Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class QuietHours(Model):
+    enabled: bool = False
+    start: Minute = "22:00"
+    end: Minute = "08:00"
+    time_zone: str = Field(
+        default="UTC", min_length=1, max_length=80, pattern=r"^[a-zA-Z0-9_+/-]+$"
+    )
+
+    @model_validator(mode="after")
+    def valid_zone(self) -> Self:
+        if self.start == self.end:
+            raise ValueError("Quiet hours need a distinct end")
+        try:
+            ZoneInfo(self.time_zone)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError("Invalid time zone") from None
+        return self
+
+
+class Channels(Model):
+    in_app: bool = True
+    minimum: Priority = "normal"
+
+
+class Digest(Model):
+    enabled: bool = True
+
+
+class Preferences(Model):
+    version: int = Field(ge=0, le=2147483647)
+    quiet_hours: QuietHours = QuietHours()
+    channels: Channels = Channels()
+    digest: Digest = Digest()
+
+
+class NoticeSource(Model):
+    bot_id: UUID | None = None
+    task_id: UUID | None = None
+    conversation_id: UUID | None = None
+    message_id: UUID | None = None
+    approval_id: UUID | None = None
+    question_id: UUID | None = None
+    event_id: int | None = None
+
+
+class Intent(Model):
+    kind: NoticeKind
+    priority: Priority
+    title: str = Field(min_length=1, max_length=200)
+    body: str = Field(max_length=500)
+    source: NoticeSource
+
+    @property
+    def key(self) -> str:
+        target = (
+            self.source.approval_id
+            or self.source.question_id
+            or self.source.message_id
+            or self.source.task_id
+        )
+        if target is None:
+            raise ValueError("A notification requires a target")
+        return f"{self.kind}:{target}"
+
+    @property
+    def destination(self) -> str:
+        if self.source.question_id:
+            return "/memory?view=review"
+        if self.source.message_id and self.source.conversation_id:
+            return f"/c/{self.source.conversation_id}?focus={self.source.message_id}"
+        if self.source.task_id:
+            return f"/tasks?focus={self.source.task_id}"
+        return "/inbox"
+
+
+class Delivery(Model):
+    in_app: bool
+    digest: bool
+
+
+class Notice(Intent):
+    id: UUID
+    link: str
+    dedupe_key: str | None
+    count: int = 1
+    delivered: Delivery
+    read_at: datetime | None = None
+    snoozed_until: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+def merge(previous: Notice | None, item: Notice) -> Notice:
+    if (
+        previous
+        and item.source.event_id is not None
+        and previous.source.event_id is not None
+        and item.source.event_id <= previous.source.event_id
+    ):
+        return previous
+    if previous is None or item.created_at >= previous.created_at + timedelta(minutes=10):
+        return item
+    strongest = max((previous.priority, item.priority), key=PRIORITIES.index)
+    return item.model_copy(
+        update={
+            "priority": strongest,
+            "delivered": previous.delivered if previous.delivered.in_app else item.delivered,
+            "id": previous.id,
+            "count": previous.count + 1,
+            "updated_at": max(previous.updated_at, item.updated_at),
+            "created_at": previous.created_at,
+            "snoozed_until": None
+            if strongest == "urgent" and previous.priority != "urgent"
+            else max((v for v in (previous.snoozed_until, item.snoozed_until) if v), default=None),
+        }
+    )
+
+
+def changed(ctx: TenantContext, reason: Literal["received", "updated", "settings"]) -> EventDraft:
+    return EventDraft(
+        Owner.user(ctx.user_id),
+        EventActor("system", None, "internal"),
+        "notification.changed",
+        {"user_id": str(ctx.user_id), "reason": reason},
+    )
+
+
+class InboxStore(Protocol):
+    async def preferences(self, ctx: TenantContext) -> Preferences: ...
+    async def save(
+        self, ctx: TenantContext, data: Preferences, *, work: UnitOfWork | None = None
+    ) -> Preferences: ...
+    async def deliver(
+        self, ctx: TenantContext, item: Notice, *, job: Job | None = None
+    ) -> Notice | None: ...
+    async def page(
+        self,
+        ctx: TenantContext,
+        view: View,
+        now: datetime,
+        *,
+        before: Cursor | None = None,
+        limit: int = 50,
+    ) -> tuple[list[Notice], int]: ...
+    async def get(self, ctx: TenantContext, key: UUID) -> Notice: ...
+    async def change(
+        self,
+        ctx: TenantContext,
+        ids: list[UUID],
+        action: Change,
+        now: datetime,
+        until: datetime | None = None,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> None: ...
+    async def resolve(
+        self,
+        ctx: TenantContext,
+        dedupe_key: str,
+        now: datetime,
+        *,
+        through_event: int | None = None,
+        job: Job | None = None,
+    ) -> None: ...

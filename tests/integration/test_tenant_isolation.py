@@ -41,6 +41,7 @@ from mantle.substrate.groups import PostgresGroupStore
 from mantle.substrate.idempotency import PostgresIdempotencyStore
 from mantle.substrate.idempotency_protocol import IdempotencyScope, StoredResponse
 from mantle.substrate.imports import PostgresImportStore
+from mantle.substrate.inbox import PostgresInboxStore
 from mantle.substrate.layouts import PostgresLayoutStore
 from mantle.substrate.library import PostgresLibraryStore, PostgresLibraryUnit
 from mantle.substrate.memory import PostgresMemoryStore
@@ -409,6 +410,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresLayoutStore,
             PostgresLibraryStore,
             PostgresDirectory,
+            PostgresInboxStore,
             PostgresLibraryUnit,
             PostgresImportStore,
             PostgresNightStore,
@@ -464,6 +466,15 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_LAYOUT_QUERIES
         | TENANT_LIBRARY_QUERIES
         | {"PostgresDirectory.lookup"}  # test_search_directory.py
+        | {  # test_inbox.py
+            "PostgresInboxStore.deliver",
+            "PostgresInboxStore.page",
+            "PostgresInboxStore.get",
+            "PostgresInboxStore.change",
+            "PostgresInboxStore.save",
+            "PostgresInboxStore.preferences",
+            "PostgresInboxStore.resolve",
+        }
         | TENANT_IMPORT_QUERIES
         | {"PostgresNightStore.step", "PostgresNightStore.expire_questions"}
         | TENANT_EPISODE_QUERIES

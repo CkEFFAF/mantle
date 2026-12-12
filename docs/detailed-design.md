@@ -177,6 +177,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0041e | `documents`、`document_updates` | M4-06 |
 | 0041f | `comments` | M4-07 |
 | 0041g | `office_locks`、`office_handles`、`office_previews` | M4-08 |
+| 0041h | `notifications`、`notification_settings`、`tasks.transition_version` | M4-10 |
 | 待分配 | `action_log` | M4-11 |
 | 0042 | `templates` | M4-12 |
 | 0043 | 扩展 F-01 的 `approvals` | M5-01 |
@@ -190,7 +191,6 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0051 | `plugin_installs`、`plugin_storage` | M7-01 |
 | 0052 | `admin.backup_destinations`、`admin.backup_runs`、`export_jobs` | M7-05 |
 | 0053 | `user_data_keys` 的口令包装模式与加密列标记 | M7-07 |
-| 待分配 | `notifications`、`notification_settings` | M4-10、M5-08 |
 
 ### 4.2 表定义
 
@@ -238,7 +238,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `threads` | `id`、`conversation_id`、`root_message_id`、`task_id`、`title`、`created_at` | RLS |
 | `messages` | `id`（UUIDv7，排序键）、`conversation_id`、`thread_id`、`author_kind` ∈ `user|bot|system`、`author_id`、`role` ∈ `user|assistant|tool|system`、`content jsonb`（块数组，§5.6）、`task_id`、`run_id`、`reply_to`、`status` ∈ `streaming|complete|failed|redacted`、`trust`、`provenance`、`edited_at`、`created_at`；索引 `(owner_id, conversation_id, id DESC)` | RLS |
 | `summaries` | `id`、`conversation_id`、`thread_id`、`upto_message_id`、`content`、`model`、`kind` ∈ `idle|manual|rolling`、`created_at` | RLS |
-| `notifications` | `id`、`kind`、`priority` ∈ `low|normal|high|urgent`、`title`、`body`、`link`、`dedupe_key`、`count`、`source jsonb`、`read_at`、`snoozed_until`、`delivered jsonb`、`created_at`、`updated_at`；唯一 `(owner_id, dedupe_key)` 在未读时（部分索引） | RLS |
+| `notifications` | `id`、`kind`、`priority` ∈ `low|normal|high|urgent`、`title`、`body`、`link`、`dedupe_key`、`count`、`source jsonb`、`read_at`、`resolved_at`、`snoozed_until`、`delivered jsonb`、`created_at`、`updated_at`；唯一 `(owner_id, dedupe_key)` 在未读时（部分索引） | RLS |
 | `notification_settings` | 主键 `owner_id`；`quiet_hours jsonb`、`channels jsonb`（各渠道开关与最低优先级）、`digest jsonb`、`version` | RLS |
 
 群组会话（M4）中他人的消息存放在会话属主（群组）之下：`kind = group` 的会话属主为群组，成员按群组角色读写，消息的 `author_id` 标明作者。
@@ -403,8 +403,9 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `POST /v1/messages/{id}/choose` | S | `{option_id}` → 202 保存选择和路由结果，相同选项可重试 |
 | `GET /v1/conversations/{id}/summaries?limit=` | S | 读取最新摘要，按覆盖边界倒序 |
 | `POST /v1/conversations/{id}/summaries` | S | 202 确认手动摘要请求，返回 `queued` 和目标消息 ID |
-| `GET /v1/notifications` / `POST /v1/notifications/read` / `PATCH /v1/notifications/{id}` | S, T:notifications.read | 已读、稍后提醒 |
-| `GET/PUT /v1/notification-settings` | S | |
+| `GET /v1/notifications` / `POST /v1/notifications/read` / `PATCH /v1/notifications/{id}` | S, T:notifications.read | 个人根范围。按 `inbox/unread/later/digest` 分页并返回未读数。批量已读和单条已读、未读、稍后提醒、恢复支持 I |
+| `GET /v1/notifications/{id}/action` | S | 在展开时复查当前审批、会话选择题或记忆问题。提交仍使用原业务接口 |
+| `GET/PUT /v1/notification-settings` | S | 个人通知开关、最低优先级、摘要、时区与免打扰时段。PUT 支持 I，版本冲突返回 409 |
 
 ### 5.4 M3
 
@@ -473,7 +474,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `devices` | 设备在线状态、库存变化 | M2（M1 的轮询改为推送） |
 | `conversation:<id>` | `message.created`、`message.delta`、`message.completed`、`message.updated`、`summary.created` | M2（`typing` 与 `presence` 随 M4 上线） |
 | `tasks:<bot_id>` | `task.*`、`run.*` | M2 |
-| `notifications` | 新通知、计数 | M4 |
+| `notifications` | 个人 `notification.changed` 只提供用户标识和原因。客户端重读列表、未读数或设置 | M4 |
 | `usage` | `window.updated`、`limit.reached` | M2 |
 | `records:<scope>` | 记录变化 | M2 |
 | `memory.review` | 候选新增与处理 | M3 |
@@ -498,6 +499,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 会话 | `conversation.created`、`message.created`、`message.edited`、`message.redacted`、`summary.created` |
 | 导入 | `import.created`、`import.status_changed` |
 | 文件与文档 | `library.item_created|updated|deleted`、`document.snapshot`、`comment.created|updated|resolved|deleted` |
+| 收件箱 | `notification.changed`，仅个人通知频道，负载为 `user_id` 与 `reason`（`received`、`updated`、`settings`） |
 | 自动化 | `approval.requested|decided|expired`、`trigger.created|fired|disabled`、`workflow.run_started|step_changed|run_ended` |
 | 设备网络 | `device.link_added|link_changed`、`agent.detected`、`agent.session_started|ended`、`transfer.started|completed|failed`、`outbox.fenced` |
 | 平台 | `plugin.installed|updated|removed`、`backup.completed|failed|verified`、`export.ready`、`account.deletion_scheduled`、`upgrade.completed` |
@@ -511,7 +513,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `usage.poll_provider` | background | 有活动每 5 分钟，否则每小时 | M2 |
 | `models.refresh_catalog` | background | 每日、手动 | M2 |
 | `conversation.summarize` | background | 空闲 30 分钟、手动 | M2 |
-| `notification.deliver` | interactive | 通知（渠道投递，M5） | M2/M5 |
+| `notification.deliver` | interactive | 与源写入同事务入队，按用户投递或关闭。外部渠道归 M5-08 | M4/M5 |
 | `episode.close` | background | 会话空闲 30 分钟、原生运行结束、ACP 会话结束或空闲 30 分钟、导入批次完成 | M3 |
 | `memory.write` | background | 情节关闭（每情节一次） | M3 |
 | `memory.schedule` | background | 每个 UTC 整点按页投递该小时到期的个人维护与询问过期作业。启动或漏过整点时补投当地当日已到期的作业 | M3 |
@@ -625,7 +627,7 @@ M2 未接入权限引擎时，原生机器人的工具集合只包含 `read`、`
 
 ### 7.7 审批（M5）
 
-审批卡片在收件箱、会话（`approval` 块）和外部渠道出现；三处任一决定即生效（`approvals` 行用 `WHERE status = 'pending'` 原子更新），其余入口随 `approval.decided` 事件刷新。自然语言回复经 `classify` 档案映射，置信度 < 0.9 时追问。
+审批卡片在收件箱、会话（`approval` 块）和外部渠道出现；三处任一决定即生效（`approvals` 行用 `WHERE status = 'pending'` 原子更新），M4 收件箱随 `notification.changed` 重新读取。M5 其余入口随 `approval.decided` 事件刷新。自然语言回复经 `classify` 档案映射，置信度 < 0.9 时追问。
 
 ### 7.8 外部代理委派（M6）
 
@@ -845,7 +847,7 @@ M3 依赖 M2 的记忆、会话、运行；M4 依赖 M2 的引用与会话、M1 
 | m02、m13、m14、m28 | 已按 M3 重新设计更新（2026-12-10）；迁移 0037–0041b 见 §4.1 |
 | m20 §2 | 会话相关表为 0029，使用 0023 的全文索引函数。会话存储位于 `mantle.substrate.conversations` |
 | m22 §2 | 任务与运行为 0028，路由作业过滤与运行回收为 0030 |
-| m25 §25.3、§25.4、§25.6 | 通知与动作日志迁移号待分配。模板为 0042，通知渠道为 0046 |
+| m25 §25.3、§25.4、§25.6 | 应用内通知使用 0041h，动作日志待分配，模板为 0042，通知渠道为 0046 |
 | m27 §2、§4.1 | 供应商、用量和路由的实际迁移为 0024、0025、0026。当前供应商凭证使用实例 `data_key` 加密，并绑定账户 ID |
 | m29 §4 | 分发器使用事务号水位（D-2）；单实例消费者锁键见 §6.4 |
 | m05、m09–m12、m16、m19、m23、m24 | 迁移编号按 §4.1 |

@@ -216,7 +216,7 @@ def _grant(grant: FolderGrant) -> FolderGrantReply:
     )
 
 
-def _approval(approval: Approval) -> ApprovalReply:
+def approval_reply(approval: Approval) -> ApprovalReply:
     return ApprovalReply(
         id=approval.id,
         device_id=approval.device_id,
@@ -378,7 +378,7 @@ async def list_approvals(
 ) -> list[ApprovalReply]:
     response.headers["Cache-Control"] = "no-store"
     found = await access.approvals(principal.tenant(), status=status, limit=limit)
-    return [_approval(a) for a in found]
+    return [approval_reply(a) for a in found]
 
 
 @router.post("/v1/approvals/{approval_id}/decide", openapi_extra=_PLAIN, responses=_ERRORS)
@@ -397,7 +397,7 @@ async def decide(
             "This approval is unavailable or already decided",
             status_code=409,
         )
-    return _approval(decided)
+    return approval_reply(decided)
 
 
 def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
