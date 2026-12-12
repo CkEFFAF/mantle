@@ -41,6 +41,7 @@ from mantle.substrate.groups import PostgresGroupStore
 from mantle.substrate.idempotency import PostgresIdempotencyStore
 from mantle.substrate.idempotency_protocol import IdempotencyScope, StoredResponse
 from mantle.substrate.imports import PostgresImportStore
+from mantle.substrate.layouts import PostgresLayoutStore
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_writer import PostgresMemoryWriterStore
 from mantle.substrate.nightly import PostgresNightStore
@@ -173,6 +174,9 @@ TENANT_IMPORT_QUERIES = {
         "fail",
         "undo_batch",
     )
+}
+TENANT_LAYOUT_QUERIES = {
+    f"PostgresLayoutStore.{name}" for name in ("list_layouts", "get", "save", "delete")
 }
 TENANT_EVALUATION_QUERIES = {
     f"PostgresEvaluationStore.{name}"
@@ -360,6 +364,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresContextSource,
             PostgresContextTraceStore,
             PostgresEvaluationStore,
+            PostgresLayoutStore,
             PostgresImportStore,
             PostgresNightStore,
             PostgresRefStore,
@@ -411,6 +416,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_RECORD_QUERIES
         | TENANT_MEMORY_QUERIES
         | TENANT_EVALUATION_QUERIES
+        | TENANT_LAYOUT_QUERIES
         | TENANT_IMPORT_QUERIES
         | {"PostgresNightStore.step", "PostgresNightStore.expire_questions"}
         | TENANT_EPISODE_QUERIES

@@ -145,11 +145,11 @@ export function TaskPanel({ filter = {}, compact = false }: { filter?: TaskFilte
   </section>
 }
 
-export function TasksPage() {
+export function TasksPage({ initialBot = '', scope }: { initialBot?: string; scope?: string }) {
   const { t } = useTranslation()
   const { profile } = useViewer()
   const bots = useQuery(botsQuery(profile.user_id))
-  const [bot, setBot] = useState('')
+  const [bot, setBot] = useState(initialBot)
   const [status, setStatus] = useState<TaskStatus | ''>('')
   return <div className={work.page}>
     <div className={work.buttonRow}>
@@ -163,6 +163,6 @@ export function TasksPage() {
         {statuses.map((value) => <option key={value} value={value}>{t(`m2.task.state.${value}`)}</option>)}
       </select></label>
     </div>
-    <TaskPanel filter={{ bot: bot || undefined, status: status || undefined, limit: 200 }} />
+    <TaskPanel filter={{ scope, bot: bot || undefined, status: status || undefined, limit: 200 }} />
   </div>
 }

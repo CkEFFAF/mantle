@@ -1,0 +1,178 @@
+import { useQuery } from '@tanstack/react-query'
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
+import { ArrowUpRight, Folder, House, LogOut, Plus } from 'lucide-react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useTranslation } from 'react-i18next'
+import { useStore } from 'zustand'
+import { useAction } from '../../ui/use-action'
+import { ActionError, QueryStatus } from '../../ui/workspace'
+import { workspaceFeatures } from '../auth/features'
+import { useSignOut, useViewer } from '../auth/viewer'
+import { BotAvatar, WorkbenchNav } from '../workbench/layout'
+import { botsQuery, conversationList, projectOptions } from '../workbench/queries'
+import type { Bot } from '../workbench/queries'
+import { Strip, Toolbar } from './controls'
+import { layoutsQuery, workspaceStore } from './data'
+import type { Saved } from './data'
+import { Grid } from './grid'
+import { inContext, options, Panel, PanelIcon, Unavailable, useLabel, useOlderChats } from './panels'
+import type { Context } from './panels'
+import { preset, tabs } from './tree'
+import styles from './layouts.module.css'
+
+type Project = { id: string; title?: string | null }
+type Directory = { ctx: Context; bots: Bot[]; projects: Project[] }
+const projectName = (project: Project) => project.title || project.id.split(':').at(-1) || project.id
+
+function onResize(notify: () => void) {
+  const mobile = window.matchMedia('(max-width: 680px)')
+  mobile.addEventListener('change', notify)
+  return () => mobile.removeEventListener('change', notify)
+}
+const isMobile = () => window.matchMedia('(max-width: 680px)').matches
+
+function Account() {
+  const { t } = useTranslation()
+  const { profile } = useViewer()
+  const logout = useAction()
+  const signOut = useSignOut()
+  return <footer className={styles.account}>
+    <Link to="/settings/security">{profile.username}</Link>
+    {profile.is_admin && <Link to="/admin">{t('admin.title')}</Link>}
+    <button aria-label={t('auth.logout')} disabled={logout.busy} onClick={() => void logout.action(signOut)}>
+      <LogOut size={15} />
+    </button>
+    <ActionError error={logout.error} />
+  </footer>
+}
+
+function Sidebar({ ctx, bots, projects }: Directory) {
+  const { t } = useTranslation()
+  return <aside className={styles.sidebar} aria-label={t('layouts.context')}>
+    <div className={styles.directory}>
+      <Link className={styles.context} data-current={!ctx.scope} to="/workspace" search={{}}>
+        <House size={16} />{t('layouts.personal')}
+      </Link>
+      <h2>{t('layouts.projects')}</h2>
+      {projects.map((project) => {
+        const members = bots.filter((bot) => bot.projects.includes(project.id))
+        return <Link key={project.id} className={styles.context} data-current={ctx.scope === project.id}
+          to="/workspace" search={{ scope: project.id }}>
+          <Folder size={16} /><strong>{projectName(project)}</strong>
+          {members.length > 0 && <div className={styles.members}>{members.map((bot) =>
+            <span key={bot.id}><BotAvatar bot={bot} />{bot.name}</span>)}</div>}
+        </Link>
+      })}
+      {!projects.length && <p>{t('layouts.noProjects')}</p>}
+      <h2>{t('m2.bots')} <Link to="/bots/new" aria-label={t('m2.newBot')}><Plus size={15} /></Link></h2>
+      {bots.map((bot) => <Link className={styles.context} key={bot.id} data-current={ctx.scope === bot.scope_id}
+        to="/workspace" search={{ scope: bot.scope_id }}>
+        <BotAvatar bot={bot} /><strong>{bot.name}</strong><small>{t('m2.botSettings.' + bot.status)}</small>
+      </Link>)}
+      {!bots.length && <p>{t('m2.noBots')}</p>}
+    </div>
+    <Account />
+  </aside>
+}
+
+function MobileContexts({ ctx, bots, projects }: Directory) {
+  const { t } = useTranslation()
+  const navigate = useNavigate()
+  return <select className={styles.mobile} value={ctx.scope ?? ''} aria-label={t('layouts.context')}
+    onChange={(event) => void navigate({ to: '/workspace', search: { scope: event.target.value || undefined } })}>
+    <option value="">{t('layouts.personal')}</option>
+    {projects.map((project) => <option key={project.id} value={project.id}>{projectName(project)}</option>)}
+    {bots.map((bot) => <option key={bot.id} value={bot.scope_id}>{bot.name}</option>)}
+  </select>
+}
+
+function Solo({ ctx, id }: { ctx: Context; id: string }) {
+  const { t } = useTranslation()
+  const { resolved, waiting } = useOlderChats(ctx, [id])
+  const label = useLabel(resolved)
+  if (waiting) return waiting
+  if (!options(resolved).includes(id)) return <Unavailable />
+  return <div className={styles.solo}>
+    <header className={styles.slim}>
+      <PanelIcon id={id} /><h1>{label(id)}</h1><span>{ctx.name}</span>
+      <Link to="/workspace" search={{ scope: ctx.scope, open: id }}>{t('layouts.return')}<ArrowUpRight size={16} /></Link>
+    </header>
+    <Panel ctx={resolved} id={id} />
+  </div>
+}
+
+function Desktop({ ctx, layouts, open, mobile }: { ctx: Context; layouts: Saved[]; open?: string; mobile: boolean }) {
+  const { profile } = useViewer()
+  const [fallback] = useState(() => preset(ctx.scope ? ctx.bots.map((bot) => bot.role) : [],
+    ctx.chats[0] ? 'chat:' + ctx.chats[0].id : undefined, ctx.memory))
+  const [store] = useState(() => workspaceStore('mantle:layout:' + profile.user_id + ':' + (ctx.scope ?? 'home'),
+    fallback, layouts, mobile))
+  const tree = useStore(store, (state) => state.tree)
+  const [palette, showPalette] = useState(false)
+  const navigate = useNavigate()
+  const { resolved, waiting } = useOlderChats(ctx, open ? [...tabs(tree), open] : tabs(tree))
+  const allowed = !!open && options(resolved).includes(open)
+  useEffect(() => {
+    if (!open || !allowed) return
+    store.getState().open(open)
+    void navigate({ to: '/workspace', search: { scope: ctx.scope }, replace: true })
+  }, [allowed, ctx.scope, navigate, open, store])
+  if (waiting) return waiting
+  if (open && !allowed) return <Unavailable />
+  return <div className={styles.desktop}>
+    <Toolbar ctx={resolved} store={store} layouts={layouts} fallback={fallback}
+      mobile={mobile} palette={palette} showPalette={showPalette} />
+    <Grid store={store} ctx={resolved} mobile={mobile} add={() => showPalette(true)} />
+    {!mobile && <Strip store={store} ctx={resolved} />}
+  </div>
+}
+
+function Board({ directory, open }: { directory: Directory; open?: string }) {
+  const { profile } = useViewer()
+  const { ctx } = directory
+  const query = useQuery(layoutsQuery(profile.user_id, ctx.scope))
+  const mobile = useSyncExternalStore(onResize, isMobile)
+  return <div className={styles.shell}>
+    <WorkbenchNav />
+    {mobile ? <MobileContexts {...directory} /> : <Sidebar {...directory} />}
+    {query.data && query.isFetchedAfterMount && !query.isError
+      ? <Desktop key={mobile ? 'mobile' : 'desktop'} ctx={ctx} layouts={query.data} open={open} mobile={mobile} />
+      : <QueryStatus {...query} />}
+  </div>
+}
+
+function DirectoryPage({ scope, panel, open }: { scope?: string; panel?: string; open?: string }) {
+  const { t } = useTranslation()
+  const user = useViewer().profile.user_id
+  const features = useQuery(workspaceFeatures)
+  const projects = useQuery(projectOptions(user))
+  const bots = useQuery(botsQuery(user))
+  const conversations = useQuery(conversationList(user))
+  if (!projects.data || !bots.data || !conversations.data || projects.isError || bots.isError || conversations.isError) {
+    return <div className={styles.center}>
+      <QueryStatus {...projects} /><QueryStatus {...bots} /><QueryStatus {...conversations} />
+    </div>
+  }
+  const project = projects.data.find((item) => item.id === scope)
+  const bot = bots.data.find((item) => item.scope_id === scope)
+  if (scope && !project && !bot) return <Unavailable />
+  const ctx: Context = {
+    scope, bot, memory: !!features.data?.memory,
+    name: project ? projectName(project) : bot?.name ?? t('layouts.personal'),
+    bots: bot ? [bot] : scope ? bots.data.filter((item) => item.projects.includes(scope)) : bots.data,
+    chats: conversations.data.filter((chat) => inContext(chat, scope, bot)),
+  }
+  if (panel) return <Solo ctx={ctx} id={panel} />
+  return <Board key={scope ?? "home"} directory={{ ctx, bots: bots.data, projects: projects.data }} open={open} />
+}
+
+export function WorkspacePage() {
+  const search = useSearch({ from: '/workspace/m2/workspace' })
+  return <DirectoryPage scope={search.scope} open={search.open} />
+}
+
+export function StandalonePage() {
+  const { panel } = useParams({ from: '/workspace/m2/p/$panel' })
+  const { scope } = useSearch({ from: '/workspace/m2/p/$panel' })
+  return <DirectoryPage panel={panel} scope={scope} />
+}

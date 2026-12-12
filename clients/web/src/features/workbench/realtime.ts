@@ -84,7 +84,7 @@ export function messageRefresher(query: QueryClient, user: string) {
   }
 }
 
-export function useWorkbenchEvents(user: string, conversationId: string | null, discardDraft: (id: string) => void) {
+export function useWorkbenchEvents(user: string, watched: string[], discardDraft: (id: string) => void) {
   const query = useQueryClient()
   const navigate = useNavigate()
   const [connection, setConnection] = useState<Connection>('connecting')
@@ -159,8 +159,8 @@ export function useWorkbenchEvents(user: string, conversationId: string | null, 
   }, [discardDraft, navigate, query, user])
 
   useEffect(() => {
-    events.current?.setChannels(conversationId ? ['user', `conversation:${conversationId}`] : ['user'])
-  }, [user, conversationId])
+    events.current?.setChannels(['user', ...new Set(watched.map((id) => `conversation:${id}` as const))])
+  }, [user, watched])
 
   return connection
 }

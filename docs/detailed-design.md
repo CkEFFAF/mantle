@@ -172,9 +172,9 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0041 | `import_jobs`、`import_memory_sources`、`conversations.provenance`，派生对象及笔记版本的来源索引和撤销权限 | M3-08 |
 | 0041a | `memory_nights`、`memory_items` 的召回与使用计数、`context_traces.recalled_item_ids`、过期墓碑清除权限 | M3-09 |
 | 0041b | `eval_runs` 全局每周汇总，`admin.record_longmemeval` 只在当前公共作业租约内追加结果 | M3-10 |
+| 0041c | `layouts` 个人工作区、项目和机器人布局 | M4-01 |
 | 待分配 | `documents`、`document_updates` | M4-06 |
 | 待分配 | `comments` | M4-07 |
-| 待分配 | `layouts` | M4-01 |
 | 待分配 | `action_log` | M4-11 |
 | 0042 | `templates` | M4-12 |
 | 0043 | 扩展 F-01 的 `approvals` | M5-01 |
@@ -271,7 +271,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `documents` | `id`、`library_item_id`、`format` ∈ `markdown|richtext`、`ydoc_state bytea`、`state_vector bytea`、`snapshot_version_id`、`updated_at` |
 | `document_updates` | `document_id`、`seq bigint`、`update bytea`、`author jsonb`、`created_at`；主键 `(owner_id, document_id, seq)` |
 | `comments` | `id`、`target jsonb`、`anchor jsonb`、`thread_root`、`author_kind`、`author_id`、`body`、`kind` ∈ `comment|suggestion`、`suggestion jsonb`、`status` ∈ `open|resolved|accepted|rejected|orphaned`、`trust`、`version`、时间戳 |
-| `layouts` | `id`、`name`、`tree jsonb`、`is_default`、`version` |
+| `layouts` | `owner_kind=user`、`owner_id`、`id`、`scope_id`（空值代表个人工作区）、`name`、`name_key`、`tree jsonb`、`is_default`、`version`、`updated_at`。同一用户和范围内名称唯一且最多一个默认布局 |
 | `action_log` | `id`、`actor jsonb`、`action`、`target jsonb`、`before jsonb`、`after jsonb`、`undo jsonb`、`undoable`、`undone_at`、`run_id`、`created_at` |
 | `templates` | `id`、`kind` ∈ `bot|workflow|record_schema|layout|prompt`、`name`、`version`、`body jsonb`、`source` ∈ `builtin|user|plugin`（内置模板属主为全局） |
 
@@ -734,7 +734,7 @@ M3-11 的[旧库记忆核对](development/m3-octopus-migration.md)沿用 0041 �
 | `/groups`、`/groups/:id` | 群组与成员 | M2 |
 | `/memory`、`/memory/review`、`/memory?view=weekly`、`/imports/:id` | 记忆、审阅、每周摘要、导入 | M3 |
 | `/library/*`、`/files/:deviceId/*`、`/d/:documentId` | 资料库、设备文件、文档 | M4 |
-| `/p/:panel` | 独立面板链接 | M4 |
+| `/workspace?scope=…`、`/p/:panel?scope=…` | 分屏工作区与独立面板链接，权限及恢复规则见 [m07 §3.4](specs/modules/m07-workspace-ui.md#34-m4) | M4 |
 | `/inbox` | 收件箱 | M4 |
 | `/automations`、`/automations/triggers/:id`、`/automations/workflows/:id` | 自动化 | M5 |
 | `/approvals` | 审批 | M5 |

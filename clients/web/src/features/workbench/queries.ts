@@ -48,7 +48,7 @@ export const summariesQuery = (user: string, id: string) => queryOptions({
   })),
 })
 
-export type TaskFilter = { bot?: string; status?: TaskStatus; conversation?: string; limit?: number }
+export type TaskFilter = { scope?: string; bot?: string; status?: TaskStatus; conversation?: string; limit?: number }
 
 export const tasksQuery = (user: string, filter: TaskFilter = {}) =>
   queryOptions({
@@ -70,14 +70,24 @@ export function projectOptions(user: string) {
     queryKey: [...m2Key(user), 'projects'],
     queryFn: async ({ signal }) => {
       const all: components['schemas']['ScopeReply'][] = []
-      let cursor: string | undefined
-      do {
-        const page: components['schemas']['ScopePage'] = responseData(await api.GET('/v1/scopes', {
-          signal, params: { query: { parent: `user:${user}`, cursor, limit: 100 } },
-        }))
-        all.push(...page.items.filter((scope) => scope.kind === 'project' && scope.status === 'active'))
-        cursor = page.next_cursor ?? undefined
-      } while (cursor)
+      const root = 'user:' + user
+      const parents = new Set([root])
+      // Only the roots endpoint creates the personal scope for a new account.
+      responseData(await api.GET('/v1/scopes', { signal }))
+      for (const parent of parents) {
+        let cursor: string | undefined
+        do {
+          const page: components['schemas']['ScopePage'] = responseData(await api.GET('/v1/scopes', {
+            signal, params: { query: { parent, cursor, limit: 100 } },
+          }))
+          for (const scope of page.items) {
+            if (scope.status !== 'active') continue
+            if (scope.kind === 'project') all.push(scope)
+            if (scope.kind === 'domain' && scope.id.startsWith(root + '/')) parents.add(scope.id)
+          }
+          cursor = page.next_cursor ?? undefined
+        } while (cursor)
+      }
       return all
     },
   })

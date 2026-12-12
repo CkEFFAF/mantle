@@ -6,6 +6,7 @@ import { devicesEn, devicesZh } from './devices'
 import { experimentsEn, experimentsZh } from './experiments'
 import { m2En, m2Zh } from './m2'
 import { importsEn, importsZh } from './imports'
+import { layoutsEn, layoutsZh } from './layouts'
 import { memoryEn, memoryZh } from './memory'
 import { securityEn, securityZh, workspaceEn, workspaceZh } from './workspace'
 
@@ -20,6 +21,7 @@ const en = {
   m2: m2En,
   memory: memoryEn,
   imports: importsEn,
+  layouts: layoutsEn,
   experiments: experimentsEn,
   retry: 'Retry',
   errors: {
@@ -51,6 +53,7 @@ const zh = {
   m2: m2Zh,
   memory: memoryZh,
   imports: importsZh,
+  layouts: layoutsZh,
   experiments: experimentsZh,
   retry: '重试',
   errors: {

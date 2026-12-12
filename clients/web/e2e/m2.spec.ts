@@ -687,3 +687,216 @@ test('Octopus source check binds a completed import and requires a personal conf
   await expect(page.getByText(/No matching tentative memory/)).toBeVisible()
   expect(confirmed).toBe(true)
 })
+
+
+const labScope = 'user:' + user + '/project:vision'
+async function installLayouts(page: Page) {
+  const live = await installWorkspace(page)
+  const rows: Schemas['LayoutReply'][] = []
+  await page.route('**/v1/features', (route) => route.fulfill({ json: { workspace: true, layouts: true } }))
+  await page.route('**/v1/scopes?**', (route) => route.fulfill({ json: {
+    items: [{ kind: 'project', id: labScope, status: 'active', title: 'Vision' }], next_cursor: null,
+  } }))
+  await page.route('**/v1/bots', (route) => route.fulfill({ json: [{ ...bot, role: 'Lab', projects: [labScope] }] }))
+  await page.route('**/v1/experiment-projects', (route) => route.fulfill({ json: [] }))
+  await page.route('**/v1/experiments?**', (route) => route.fulfill({ json: { items: [], next_cursor: null } }))
+  await page.route('**/v1/devices*', (route) => route.fulfill({ json: { items: [], next_cursor: null } }))
+  await page.route('**/v1/layouts**', (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (request.method() === 'GET') {
+      return route.fulfill({ json: { items: rows.filter((row) => row.scope_id === url.searchParams.get('scope_id')), next_cursor: null } })
+    }
+    expect(request.headers()['idempotency-key']).toBeTruthy()
+    expect(request.headers()['x-csrf-token']).toBe('fixture-csrf')
+    const index = rows.findIndex((row) => url.pathname.endsWith(row.id))
+    if (request.method() === 'DELETE') {
+      expect(url.searchParams.get('version')).toBe(String(rows[index]?.version))
+      rows.splice(index, 1)
+      return route.fulfill({ status: 204 })
+    }
+    const draft = request.postDataJSON() as Schemas['ReplaceLayout']
+    const old = rows[index]
+    if (old && draft.version !== old.version) return route.fulfill({ status: 409, json: { error: { code: 'version_conflict' } } })
+    const row = { ...draft, updated_at: now, scope_id: draft.scope_id ?? null, id: old?.id ?? id(91 + rows.length), version: (old?.version ?? 0) + 1 }
+    if (old) rows[index] = row
+    else rows.push(row)
+    return route.fulfill({ json: row, status: old ? 200 : 201 })
+  })
+  return { ...live, rows }
+}
+
+test('layouts split, merge, resize, save, restore, conflict and delete', async ({ page }, testInfo) => {
+  const { rows, sockets } = await installLayouts(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/')
+  await expect(page.getByText(prompt)).toBeVisible()
+  await expect.poll(() => sockets.some((s) => s.subscribed.some((item) => item.name === 'conversation:' + chatId))).toBeTruthy()
+  const panes = page.locator('[data-panel]')
+  const tab = (id: string) => page.locator('[data-tab="' + id + '"]')
+  const separator = page.getByRole('separator', { name: 'Resize panels' })
+  await expect(panes).toHaveCount(3)
+  await expect(separator).toHaveCount(2)
+  await page.screenshot({ path: testInfo.outputPath('layouts-desktop.png') })
+  const scan = await new AxeBuilder({ page }).analyze()
+  expect(scan.violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([])
+  const bar = separator.first()
+  await bar.press('ArrowLeft')
+  await expect(bar).toHaveAttribute('aria-valuenow', '53')
+  const handle = await bar.boundingBox()
+  if (!handle) throw new Error('Missing divider')
+  await page.mouse.move(handle.x + 3, handle.y + 80)
+  await page.mouse.down()
+  await page.mouse.move(handle.x + 40, handle.y + 80, { steps: 6 })
+  await page.mouse.up()
+  await expect(bar).not.toHaveAttribute('aria-valuenow', '53')
+  await tab('overview').getByRole('button', { name: 'Overview', exact: true }).dblclick()
+  await expect(page.getByRole('button', { name: 'Restore' })).toBeVisible()
+  await page.getByRole('button', { name: 'Restore' }).click()
+  await tab('overview').dragTo(tab('tasks'))
+  await expect(panes).toHaveCount(2)
+  await tab('tasks').dragTo(page.locator('[data-panel=overview]'), { targetPosition: { x: 5, y: 80 } })
+  await expect(panes).toHaveCount(3)
+  await tab('usage').getByRole('button', { name: 'Close Usage' }).click()
+  await page.getByRole('button', { name: 'Panels', exact: true }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Usage' }).click()
+  await expect(page.getByText('OpenCode Go').first()).toBeVisible()
+  const save = page.getByRole('button', { name: 'Save layout' })
+  const dialog = page.getByRole('dialog')
+  await save.click()
+  await dialog.getByLabel('Layout name').fill('Writing')
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  expect(rows[0]?.name).toBe('Writing')
+  await page.evaluate(() => localStorage.clear())
+  await page.reload()
+  await expect(page.locator('[data-panel=usage]')).toBeVisible()
+  await expect(page.getByLabel('Switch layout')).toHaveValue(id(91))
+  await save.click()
+  await dialog.getByLabel('Layout name').fill('Focus')
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  expect(rows[0]?.version).toBe(2)
+  const saved = rows[0]
+  if (!saved) throw new Error('Missing saved layout')
+  saved.version++
+  await save.click()
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(dialog.getByRole('alert')).toContainText('changed')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await page.reload()
+  await page.getByRole('button', { name: 'Delete layout' }).click()
+  await dialog.getByRole('button', { name: 'Delete layout' }).click()
+  await expect(dialog).toBeHidden()
+  expect(rows).toHaveLength(0)
+})
+
+test('layouts project, bot, standalone links, restricted scope and mobile tabs', async ({ page }, testInfo) => {
+  await installLayouts(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/workspace')
+  await page.getByRole('link', { name: /Vision/ }).click()
+  await expect(page.locator('[data-panel=experiments]')).toBeVisible()
+  await expect(page.locator('[data-panel=experiments] h2')).toBeVisible()
+  await expect(page.locator('[data-panel=devices] h1')).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('layouts-project.png') })
+  const href = await page.getByRole('link', { name: 'Open Experiments separately' }).getAttribute('href')
+  if (!href) throw new Error('Missing independent link')
+  await page.goto(href)
+  await expect(page.getByRole('navigation')).toHaveCount(0)
+  await expect(page.getByText('Vision')).toBeVisible()
+  await page.getByRole('link', { name: 'Open in Mantle' }).click()
+  await expect(page.locator('[data-panel=experiments]')).toBeVisible()
+  await page.locator('aside a').filter({ hasText: 'Researcher' }).last().click()
+  await expect(page.getByText(prompt)).toBeVisible()
+  await page.setViewportSize({ width: 393, height: 852 })
+  await expect(page.locator('[data-panel]')).toHaveCount(1)
+  await expect(page.getByRole('separator', { name: 'Resize panels' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Save layout' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Research planning', exact: true }).click()
+  await expect(page.getByText(prompt)).toBeVisible()
+  await expect(page.getByRole('textbox', { name: 'Message your bot or start a task' })).toBeInViewport()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await page.screenshot({ path: testInfo.outputPath('layouts-mobile.png') })
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await expect(page.locator('[data-panel]')).toHaveCount(3)
+  await page.goto('/p/tasks?scope=unknown')
+  await expect(page.getByText(/panel is unavailable/)).toBeVisible()
+  await expect(page.locator('[data-panel]')).toHaveCount(0)
+  await page.goto('/p/memory')
+  await expect(page.getByText(/panel is unavailable/)).toBeVisible()
+  await page.goto('/p/chat:' + chatId + '?scope=' + encodeURIComponent(labScope))
+  await expect(page.getByText(/panel is unavailable/)).toBeVisible()
+  await expect(page.getByText(prompt)).toHaveCount(0)
+})
+
+
+test('layouts initializes a new account, follows nested projects and rechecks a default on return', async ({ page }) => {
+  const { rows } = await installLayouts(page)
+  const domain = 'user:' + user + '/domain:research'
+  const nested = domain + '/project:nebula'
+  let initialized = false
+  await page.route('**/v1/scopes**', (route) => {
+    const parent = new URL(route.request().url()).searchParams.get('parent')
+    if (!parent) initialized = true
+    if (!initialized) return route.fulfill({ status: 404, json: { error: { code: 'not_found' } } })
+    const items = parent === domain ? [{ id: nested, title: 'Nebula', kind: 'project', status: 'active' }]
+      : [{ id: domain, kind: 'domain', status: 'active' }]
+    return route.fulfill({ json: { items, next_cursor: null } })
+  })
+  await page.route('**/v1/conversations', (route) => route.fulfill({ json: [] }))
+  await page.route('**/v1/bots', (route) => route.fulfill({ json: [] }))
+  await page.goto('/workspace')
+  await expect(page.getByRole('heading', { name: 'Welcome, Casey' })).toBeVisible()
+  const scoped = page.waitForRequest((req) => {
+    const url = new URL(req.url())
+    return url.pathname === '/v1/tasks' && url.searchParams.get('scope') === nested
+  })
+  const project = page.getByRole('link', { name: 'Nebula' })
+  await project.click()
+  await scoped
+  await expect(page.locator('[data-panel=overview]')).toBeVisible()
+  await page.getByRole('link', { name: 'Personal workspace' }).click()
+  await expect(page.getByRole('heading', { name: 'Welcome, Casey' })).toBeVisible()
+  rows.push({ id: id(99), version: 1, updated_at: now, scope_id: nested,
+    name: 'Other window', is_default: true, tree: { type: 'group', tabs: ['devices'], active: 'devices' } })
+  await project.click()
+  await expect(page.locator('[data-panel=devices]')).toBeVisible()
+  await expect(page.getByLabel('Switch layout')).toHaveValue(id(99))
+})
+
+test('layouts opens an older chat once and keeps the workspace when the tab closes', async ({ page }) => {
+  const { sockets } = await installLayouts(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.route('**/v1/conversations?**', (route) => route.fulfill({ json: chats.slice(1) }))
+  await page.goto('/p/chat:' + chatId)
+  await expect(page.getByText(prompt)).toBeVisible()
+  await expect.poll(() => sockets.some((s) => s.subscribed.some((item) => item.name === 'conversation:' + chatId))).toBeTruthy()
+  await page.getByRole('link', { name: 'Open in Mantle' }).click()
+  await expect(page).toHaveURL(/\/workspace$/)
+  await expect(page.getByText(prompt)).toBeVisible()
+  await expect.poll(() => sockets.at(-1)?.subscribed.some((item) => item.name === 'conversation:' + otherId)).toBeTruthy()
+  await page.getByRole('button', { name: 'Close Research planning' }).click()
+  await expect(page.getByRole('heading', { name: 'Welcome, Casey' })).toBeVisible()
+  await expect(page.getByText(/panel is unavailable/)).toHaveCount(0)
+})
+
+test.describe('Chinese layouts', () => {
+  test.use({ locale: 'zh-CN' })
+  test('layouts keyboard splitting and chat placement', async ({ page }, testInfo) => {
+    await installLayouts(page)
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto('/workspace')
+    await expect(page.getByText(prompt)).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath('layouts-zh.png') })
+    await page.getByRole('button', { name: '布局偏好' }).click()
+    await page.getByRole('dialog').getByRole('combobox').selectOption('hidden')
+    await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: '最大化' }).first().click()
+    await expect(page.locator('[data-panel]')).toHaveCount(1)
+    await page.getByRole('button', { name: '还原' }).click()
+    await page.locator('[data-tab=usage] button').first().click()
+    await page.getByRole('region', { name: '用量', exact: true }).getByLabel('移动当前标签').selectOption('bottom')
+    await expect(page.locator('[data-panel]')).toHaveCount(4)
+  })
+})

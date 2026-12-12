@@ -72,6 +72,7 @@ export function ViewerOutlet() {
   if (session.data === undefined) return <QueryStatus {...session} />
   if (immersive && features.data === undefined) return <QueryStatus {...features} />
   if (immersive && !features.data?.workspace) return <Navigate to="/" replace />
+  if (/^\/(?:workspace\/?$|p\/)/.test(path) && !features.data?.layouts) return <Navigate to="/" replace />
   if (/^\/(?:memory(?:\/review)?|imports(?:\/[^/]+)?)\/?$/.test(path) && !features.data?.memory) return <Navigate to="/" replace />
   return <Workspace key={session.data.id} userId={session.data.id} immersive={immersive} path={path} />
 }

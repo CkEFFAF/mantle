@@ -95,10 +95,21 @@ function Browser({ user, scopes, filters, edit }: {
 const views = { all: BookOpen, review: CheckCheck, weekly: CalendarDays, evaluation: ChartColumn } as const
 
 export function MemoryPage() {
-  const { t } = useTranslation()
-  const user = useViewer().profile.user_id
   const navigate = useNavigate({ from: '/memory' })
   const { view = 'all' } = useSearch({ from: '/workspace/m2/memory' })
+  return <MemoryPanel view={view} change={(key) => void navigate({ search: key === 'all' ? {} : { view: key } })} />
+}
+
+type View = keyof typeof views
+
+export function DockedMemory({ scope }: { scope?: string }) {
+  const [view, setView] = useState<View>('all')
+  return <MemoryPanel view={view} change={setView} initialScope={scope} />
+}
+
+function MemoryPanel({ view, change, initialScope }: { view: View; change: (key: View) => void; initialScope?: string }) {
+  const { t } = useTranslation()
+  const user = useViewer().profile.user_id
   const projects = useQuery(projectOptions(user))
   const bots = useQuery(botsQuery(user))
   const questions = useQuery(questionsQuery(user))
@@ -106,7 +117,7 @@ export function MemoryPage() {
   const [editor, edit] = useState<Memory | 'new' | null>(null)
   const [query, setQuery] = useState('')
   const [text, setText] = useState('')
-  const [scope, setScope] = useState('')
+  const [scope, setScope] = useState(initialScope ?? '')
   const [kind, setKind] = useState<Memory['kind'] | undefined>()
   const [tier, setTier] = useState<Memory['tier'] | undefined>()
   const [status, setStatus] = useState<Memory['status']>('active')
@@ -121,7 +132,7 @@ export function MemoryPage() {
   ]
   const filters: Filters = view === 'weekly' ? { weekly: true, text: '', status: 'active' }
     : { weekly: false, text, kind, tier, scope: scope || null, status }
-  return <main className={styles.page}>
+  return <section className={styles.page}>
     <header className={styles.spread}>
       <h1>{t('memory.title')}</h1>
       <div className={styles.actions}>
@@ -133,7 +144,7 @@ export function MemoryPage() {
       {(Object.keys(views) as (keyof typeof views)[]).map((key) => {
         const Icon = views[key]
         return <button key={key} aria-pressed={view === key}
-          onClick={() => void navigate({ search: key === 'all' ? {} : { view: key } })}>
+          onClick={() => change(key)}>
           <Icon />{t(`memory.views.${key}`)}
           {key === 'review' && !!questions.data?.length && <span>{questions.data.length}</span>}
         </button>
@@ -176,5 +187,5 @@ export function MemoryPage() {
     </div> : <Browser key={JSON.stringify(filters)} user={user} scopes={scopes} filters={filters} edit={edit} />}
     {editor && <Editor user={user} item={editor === 'new' ? undefined : editor} scopes={scopes}
       scope={view === 'all' ? scope : null} close={() => edit(null)} />}
-  </main>
+  </section>
 }

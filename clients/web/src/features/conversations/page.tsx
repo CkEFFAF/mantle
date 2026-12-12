@@ -3,7 +3,7 @@ import type { InfiniteData } from '@tanstack/react-query'
 import { Link, getRouteApi } from '@tanstack/react-router'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { Archive, ArrowDown, ArrowLeft, ScrollText } from 'lucide-react'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
 import { describeError, errorCode } from '../../api/errors'
@@ -28,10 +28,11 @@ function accessLost(error: unknown) {
   return ['not_found', 'unauthenticated', 'forbidden', 'scope_forbidden'].some((code) => errorCode(error) === code)
 }
 
-function ConversationView({ id }: { id: string }) {
+export function ConversationView({ id, docked = false }: { id: string; docked?: boolean }) {
   const { t } = useTranslation()
   const { profile } = useViewer()
-  const { connection, drafts, changeDraft } = useWorkbench()
+  const { connection, drafts, changeDraft, watchChat } = useWorkbench()
+  useEffect(() => watchChat(id), [watchChat, id])
   const user = profile.user_id
   const query = useQueryClient()
   const retryRead = (count: number, error: unknown) => !accessLost(error) && count < 2
@@ -143,7 +144,7 @@ function ConversationView({ id }: { id: string }) {
   const summaryTarget = summaryRequest?.target
   const summaryPending = summaryTarget != null && (!summary || summary.upto_message_id < summaryTarget)
 
-  return <div className={`${work.content} ${styles.layout}`}>
+  return <div className={docked ? styles.docked : `${work.content} ${styles.layout}`}>
     <section className={`${work.panel} ${styles.chat}`} aria-label={t('m2.conversations')}>
       <header className={work.panelHeader}>
         <div className={styles.chatTitle}>
@@ -211,9 +212,9 @@ function ConversationView({ id }: { id: string }) {
         <Composer id={id} bots={botList} tasks={tasks.data ?? []} onPost={post} onSummary={requestSummary}
           reply={byId.get(drafts[id]?.replyTo ?? '')} />}
     </section>
-    <aside className={styles.taskSide}>
+    {!docked && <aside className={styles.taskSide}>
       <TaskPanel filter={{ conversation: id }} compact />
-    </aside>
+    </aside>}
   </div>
 }
 
