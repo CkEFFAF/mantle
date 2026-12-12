@@ -232,41 +232,45 @@ async def test_gateway_layouts(
             ("GET", f"{path}/{ONE}"),
             ("DELETE", f"{path}/{ONE}?version=1"),
         ):
-            assert (await owner.request(method, url)).status_code == 401
-        assert (
-            await owner.get(path, headers={"Authorization": "Bearer synthetic"})
-        ).status_code == 401
+            anonymous = await owner.request(method, url)
+            assert anonymous.status_code == 401
+        bearer = await owner.get(path, headers={"Authorization": "Bearer synthetic"})
+        assert bearer.status_code == 401
         headers = await login(owner, OWNER)
         stranger = await login(other, STRANGER)
-        assert (await owner.post(path, json=body)).status_code == 403
-        assert (
-            await owner.post(path, json={**body, "tree": {}}, headers=headers)
-        ).status_code == 422
-        assert (
-            await owner.post(path, json={**body, "name": "  "}, headers=headers)
-        ).status_code == 422
+        no_csrf = await owner.post(path, json=body)
+        assert no_csrf.status_code == 403
+        invalid_tree = await owner.post(path, json={**body, "tree": {}}, headers=headers)
+        assert invalid_tree.status_code == 422
+        invalid_name = await owner.post(path, json={**body, "name": "  "}, headers=headers)
+        assert invalid_name.status_code == 422
         keyed = {**headers, "Idempotency-Key": str(UUID7Source()())}
         created = await owner.post(path, json=body, headers=keyed)
         assert created.status_code == 201
         first = created.json()
         replay = await owner.post(path, json=body, headers=keyed)
         assert replay.headers["Idempotent-Replayed"] == "true" and replay.json() == first
-        assert (
-            await owner.post(path, json={**body, "name": "Edit"}, headers=keyed)
-        ).status_code == 422
-        assert (await owner.post(path, json=body, headers=headers)).status_code == 409
-        assert (
-            await other.post(path, json={**body, "scope_id": PROJECT}, headers=stranger)
-        ).status_code == 404
+        mismatch = await owner.post(path, json={**body, "name": "Edit"}, headers=keyed)
+        assert mismatch.status_code == 422
+        duplicate = await owner.post(path, json=body, headers=headers)
+        assert duplicate.status_code == 409
+        foreign_create = await other.post(
+            path, json={**body, "scope_id": PROJECT}, headers=stranger
+        )
+        assert foreign_create.status_code == 404
         assert (await other.get(path, params={"scope_id": PROJECT})).status_code == 404
         assert (await other.get(path)).json()["items"] == []
         url = f"{path}/{first['id']}"
         update = {**body, "name": "Write", "version": 1}
         assert (await other.get(url)).status_code == 404
-        assert (await other.put(url, headers=stranger, json=update)).status_code == 404
-        assert (await other.delete(url + "?version=1", headers=stranger)).status_code == 404
-        assert (await owner.put(url, json=update)).status_code == 403
-        assert (await owner.delete(url + "?version=1")).status_code == 403
+        foreign_write = await other.put(url, headers=stranger, json=update)
+        assert foreign_write.status_code == 404
+        foreign_delete = await other.delete(url + "?version=1", headers=stranger)
+        assert foreign_delete.status_code == 404
+        no_csrf_write = await owner.put(url, json=update)
+        assert no_csrf_write.status_code == 403
+        no_csrf_delete = await owner.delete(url + "?version=1")
+        assert no_csrf_delete.status_code == 403
         assert (await owner.get(url)).json() == first
         assert (await owner.get(path)).json()["items"] == [first]
         assert (await owner.get(path + "?limit=201")).status_code == 422
@@ -285,8 +289,12 @@ async def test_gateway_layouts(
         assert (await owner.get(url)).json() == first
         async with layout_db.tenant_transaction(OTHER) as conn:
             assert not await conn.fetchval("SELECT EXISTS (SELECT 1 FROM public.layouts)")
-        assert (await owner.put(url, json=update, headers=headers)).json()["version"] == 2
-        assert (await owner.put(url, json=update, headers=headers)).status_code == 409
-        assert (await owner.delete(url + "?version=1", headers=headers)).status_code == 409
-        assert (await owner.delete(url + "?version=2", headers=headers)).status_code == 204
+        updated = await owner.put(url, json=update, headers=headers)
+        assert updated.status_code == 200 and updated.json()["version"] == 2
+        stale_write = await owner.put(url, json=update, headers=headers)
+        assert stale_write.status_code == 409
+        stale_delete = await owner.delete(url + "?version=1", headers=headers)
+        assert stale_delete.status_code == 409
+        removed = await owner.delete(url + "?version=2", headers=headers)
+        assert removed.status_code == 204
         assert (await owner.get(url)).status_code == 404

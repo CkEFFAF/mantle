@@ -118,9 +118,11 @@ class LayoutStore(Protocol):
         *,
         after: UUID | None = None,
         limit: int = 50,
-    ) -> list[Layout]: ...
+    ) -> list[Layout]:
+        """List this owner's layouts in a single context, ordered by increasing ID."""
 
-    async def get(self, ctx: TenantContext, layout_id: UUID) -> Layout: ...
+    async def get(self, ctx: TenantContext, layout_id: UUID) -> Layout:
+        """Return a private snapshot or raise LayoutUnavailable."""
 
     async def save(
         self,
@@ -131,8 +133,10 @@ class LayoutStore(Protocol):
         *,
         expected: int | None = None,
         work: UnitOfWork | None = None,
-    ) -> Layout: ...
+    ) -> Layout:
+        """Create or replace an expected revision, atomically switching the default."""
 
     async def delete(
         self, ctx: TenantContext, layout_id: UUID, expected: int, *, work: UnitOfWork | None = None
-    ) -> None: ...
+    ) -> None:
+        """Remove only the expected revision of the owner's layout."""
