@@ -588,7 +588,10 @@ async def run_supervision(app: FastAPI, config: Settings) -> AsyncIterator[None]
     followers = [routes, runs]
     if "m4" in config.features:
         followers.append(
-            asyncio.create_task(follow_comments(app), name="mantle-comment-suggestions")
+            asyncio.create_task(
+                follow_comments(app, lambda db: RouterCaller(process_router(app, db))),
+                name="mantle-comment-suggestions",
+            )
         )
     try:
         yield

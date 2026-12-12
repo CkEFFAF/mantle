@@ -458,11 +458,10 @@ async def test_device_files(
                         assert (
                             await guest.get("/v1/comments", params=comment_query)
                         ).status_code == 404
-                        assert (
-                            await guest.delete(
-                                f"/v1/comments/{comment_id}?version=2", headers=other
-                            )
-                        ).status_code == 404
+                        forbidden = await guest.delete(
+                            f"/v1/comments/{comment_id}?version=2", headers=other
+                        )
+                        assert forbidden.status_code == 404
                     finally:
                         await peer.close()
         finally:

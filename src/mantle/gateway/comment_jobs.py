@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+from collections.abc import Callable
 from uuid import UUID
 
 from fastapi import FastAPI
@@ -26,7 +27,6 @@ from mantle.substrate.library import PostgresLibraryStore
 from mantle.substrate.library_protocol import Comment, Conflict, Duplicate, Missing
 from mantle.substrate.protocol import UnitOfWork
 
-from .model_router import RouterCaller, process_router
 from .readiness import DatabaseProvider
 
 _LOGGER = logging.getLogger(__name__)
@@ -91,7 +91,9 @@ async def propose(
     raise ModelUnavailable
 
 
-def worker_for(app: FastAPI, database: Database) -> Worker:
+def worker_for(
+    app: FastAPI, database: Database, caller: Callable[[Database], ModelCaller]
+) -> Worker:
     state = app.state
     clock: Clock = state.library_clock
     worker = Worker(PostgresJobQueue(database, kinds=(SUGGEST,)), clock, execution_seconds=120)
@@ -138,9 +140,7 @@ def worker_for(app: FastAPI, database: Database) -> Worker:
             bot = await available_bot(bots, service, source, UUID(str(root.anchor["bot_id"])))
             try:
                 async with asyncio.timeout(90):
-                    advice = await propose(
-                        RouterCaller(process_router(app, database)), service, root, source, bot
-                    )
+                    advice = await propose(caller(database), service, root, source, bot)
                 if advice.replacement == root.anchor["quote"] or not advice.body.strip():
                     raise ValueError("No replacement")
             except (ModelUnavailable, UsageLimitHit, ValueError, TimeoutError):
@@ -169,14 +169,14 @@ def worker_for(app: FastAPI, database: Database) -> Worker:
     return worker
 
 
-async def follow_comments(app: FastAPI) -> None:
+async def follow_comments(app: FastAPI, caller: Callable[[Database], ModelCaller]) -> None:
     databases: DatabaseProvider = app.state.databases
     worker: Worker | None = None
     while True:
         try:
             database = await databases.get()
             if worker is None and database and await database.schema_ready():
-                worker = worker_for(app, database)
+                worker = worker_for(app, database, caller)
             if worker and getattr(app.state, "run_bots", True) and await worker.run_once():
                 continue
         except* CONNECTION_ERRORS:

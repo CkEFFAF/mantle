@@ -367,11 +367,13 @@ async def test_comments_http_replay_authorization_bot_and_explicit_acceptance(
         assert revised.status_code == 200 and revised.json()["version"] == 2
         assert (await owner.post(key + "/resolve", {"version": 2}))["status"] == "resolved"
         deletion = {**h, "Idempotency-Key": str(UUID(int=106))}
-        assert (await http.delete(base + key + "?version=3", headers=deletion)).status_code == 204
+        deleted = await http.delete(base + key + "?version=3", headers=deletion)
+        assert deleted.status_code == 204
         replay = await http.delete(base + key + "?version=3", headers=deletion)
         assert replay.status_code == 204 and replay.headers["Idempotent-Replayed"] == "true"
         assert await owner.post(child + "/accept", accept, key=UUID(int=104)) == approved
-        assert (await http.delete(base + key + "?version=4", headers=deletion)).status_code == 422
+        mismatch = await http.delete(base + key + "?version=4", headers=deletion)
+        assert mismatch.status_code == 422
         assert (await http.get(base + path, params=query, headers=h)).json()["items"] == []
         no = await owner.post(path, {**body, "replacement": "snow"}, key=UUID(int=105))
         assert (await owner.post(path + "/" + no["id"] + "/reject", {"version": 1}))[

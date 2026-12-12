@@ -64,7 +64,15 @@ function Grid({ sheet, area, mark }: { sheet: Sheet; area?: Area; mark: (area: A
     if (!rows[next] || columnIndex < 0 || columnIndex >= sheet.width) return
     setFocus([next, columnIndex])
     virtual.scrollToIndex(next, { align: 'auto' })
-    requestAnimationFrame(() => scroll.current?.querySelector<HTMLElement>('tr[aria-rowindex="' + (next + 2) + '"] td[data-column="' + columnIndex + '"]')?.focus())
+    // Move focus before the next keydown. Only an unmounted virtual row
+    // needs a later frame, and must not take focus back from another cell.
+    const origin = event.currentTarget
+    const target = () => scroll.current?.querySelector<HTMLElement>('tr[aria-rowindex="' + (next + 2) + '"] td[data-column="' + columnIndex + '"]')
+    const cell = target()
+    if (cell) cell.focus()
+    else requestAnimationFrame(() => {
+      if (document.activeElement === origin) target()?.focus()
+    })
   }
   const visible = virtual.getVirtualItems()
   const activeRow = visible.some((item) => item.index === focus[0]) ? focus[0] : visible[0]?.index
