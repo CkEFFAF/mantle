@@ -160,7 +160,9 @@ class EpisodeStore(Protocol):
         """Publish a complete set of slices if the source and coverage still match."""
         ...
 
-    async def get(self, ctx: TenantContext, episode_id: UUID) -> Episode | None: ...
+    async def get(
+        self, ctx: TenantContext, episode_id: UUID, *, include_archived: bool = False
+    ) -> Episode | None: ...
 
     async def page(
         self,

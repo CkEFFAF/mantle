@@ -64,9 +64,15 @@ class InMemoryEpisodeStore:
             )
         return built
 
-    async def get(self, ctx: TenantContext, episode_id: UUID) -> Episode | None:
+    async def get(
+        self, ctx: TenantContext, episode_id: UUID, *, include_archived: bool = False
+    ) -> Episode | None:
         episode = self._episodes.get(episode_id)
-        if episode is None or episode.status != "active" or not can_read(ctx, episode.owner):
+        if (
+            episode is None
+            or (episode.status != "active" and not include_archived)
+            or not can_read(ctx, episode.owner)
+        ):
             return None
         return episode
 
@@ -109,7 +115,7 @@ class InMemoryEpisodeStore:
     async def store_embedding(
         self, ctx: TenantContext, episode_id: UUID, embedding: Embedding, now: datetime
     ) -> bool:
-        episode = await self.get(ctx, episode_id)
+        episode = await self.get(ctx, episode_id, include_archived=True)
         if episode is None or episode.owner != Owner.user(ctx.user_id):
             return False
         self._embeddings[(episode.id, embedding.model)] = embedding

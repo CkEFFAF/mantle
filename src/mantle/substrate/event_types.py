@@ -127,6 +127,18 @@ class _RecordPayload(_UserPayload):
     target_id: UUID | None = None
 
 
+class _MaintainedPayload(_UserPayload):
+    day: str = Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+    expire: int = Field(default=0, ge=0)
+    archive: int = Field(default=0, ge=0)
+    promote: int = Field(default=0, ge=0)
+    demote: int = Field(default=0, ge=0)
+    supersede: int = Field(default=0, ge=0)
+    purge: int = Field(default=0, ge=0)
+    archive_episodes: int = Field(default=0, ge=0)
+    reembed: int = Field(default=0, ge=0)
+
+
 class _MemoryPayload(_UserPayload):
     memory_id: UUID
     kind: Literal["fact", "preference", "decision", "procedure", "result", "todo", "profile"]
@@ -267,6 +279,7 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "record.deleted": _RecordPayload,
         "record.linked": _RecordPayload,
         "record.unlinked": _RecordPayload,
+        "memory.maintained": _MaintainedPayload,
         "memory.created": _MemoryPayload,
         "episode.closed": _EpisodePayload,
         "import.created": _ImportPayload,

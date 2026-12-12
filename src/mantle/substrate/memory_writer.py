@@ -70,6 +70,8 @@ _LIST_LINEAGE = """
     SELECT l.* FROM public.memory_lineage AS l JOIN public.memory_items AS m
       ON (m.owner_id, m.owner_kind) = (l.owner_id, l.owner_kind)
     WHERE m.id = $1 AND (l.memory_id = m.id OR
+      (l.op='supersede' AND l.actor->>'kind'='maintenance' AND l.undone_by IS NULL
+       AND l.after->>'superseded_by'=m.id::text) OR
       (l.op IN ('supersede', 'undo') AND l.after->'replacement'->>'id' = m.id::text))
     ORDER BY l.created_at DESC, l.id DESC LIMIT $2
 """
@@ -465,7 +467,7 @@ class PostgresMemoryWriterStore:
             episode = None
             live = None
             if answer != "keep_old" and first["episode_id"] is not None:
-                row = await conn.fetchrow(_GET_EPISODE, first["episode_id"])
+                row = await conn.fetchrow(_GET_EPISODE, first["episode_id"], False)
                 if row is not None:
                     episode = _episode(row)
                     live = await self._live_evidence(conn, ctx, episode)

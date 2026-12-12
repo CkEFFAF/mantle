@@ -18,13 +18,14 @@ from mantle.core.settings import Settings
 from mantle.core.tenancy import TenantContext
 from mantle.evals.personal import run_personal
 from mantle.importer.service import ImportService
+from mantle.memory.nightly import maintain, schedule_nights
 from mantle.models.embedding import EmbeddingGateway, EmbeddingUnavailable, LocalEmbedder
 from mantle.models.local_completion import LocalCandidate, LocalCompletion
 from mantle.models.protocol import ProviderUnavailable
 from mantle.ops.jobs import JobRescheduled, Worker
 from mantle.ops.timers import MAINTAIN_EVENTS, PURGE_AUTH, PURGE_CONTEXT, Timers
 from mantle.ops.worker import run_worker, wait_for_work
-from mantle.substrate.auth import PostgresAuthStore
+from mantle.substrate.auth import PostgresAuthStore, PostgresNightSchedule
 from mantle.substrate.context_traces import PostgresContextRetention
 from mantle.substrate.database import CONNECTION_ERRORS, Database
 from mantle.substrate.episodes import PostgresEpisodeStore
@@ -38,6 +39,8 @@ from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_protocol import EMBED_MEMORY, MemoryForbidden, MemoryNotFound
+from mantle.substrate.nightly import PostgresNightStore
+from mantle.substrate.nightly_protocol import EXPIRE_QUESTIONS, NIGHTLY, SCHEDULE
 from mantle.substrate.protocol import Owner
 from mantle.substrate.scopes_protocol import can_write
 from mantle.substrate.usage import PostgresUsageStore
@@ -62,7 +65,7 @@ def register_memory_embeddings(
         ctx = with_memberships(owner, await groups.memberships(job.owner_id)).tenant()
         if raw_id := job.payload.get("episode_id"):
             episode_id = UUID(raw_id)
-            episode = await episodes.get(ctx, episode_id)
+            episode = await episodes.get(ctx, episode_id, include_archived=True)
             if episode is None or episode.owner != Owner.user(job.owner_id):
                 return
             try:
@@ -78,7 +81,11 @@ def register_memory_embeddings(
             return
         memory_id = UUID(job.payload["memory_id"])
         item = await memory.get(ctx, memory_id)
-        if item is None or item.status != "active" or not can_write(ctx, item.owner):
+        if (
+            item is None
+            or item.status not in ("active", "archived")
+            or not can_write(ctx, item.owner)
+        ):
             return
         (vector,) = await embedding.embed(ctx, [item.content], scope_id=item.scope_id)
         ctx = with_memberships(owner, await groups.memberships(job.owner_id)).tenant()
@@ -134,7 +141,29 @@ def import_worker(database: Database, config: Settings, clock: Clock) -> Worker:
     return worker
 
 
-async def _imports(worker: Worker, stop: asyncio.Event) -> None:
+def night_worker(database: Database, config: Settings, clock: Clock) -> Worker:
+    queue = PostgresJobQueue(database, kinds=(SCHEDULE, NIGHTLY, EXPIRE_QUESTIONS))
+    worker = Worker(queue, clock, execution_seconds=900)
+    directory = PostgresNightSchedule(database)
+    store = PostgresNightStore(database, PostgresEventLog(database, clock), UUID7Source(clock))
+    model = config.embedding_model if config.embedding_socket else None
+
+    @worker.job_handler(SCHEDULE)
+    async def schedule(job: Job) -> None:
+        await schedule_nights(directory, queue, job, clock)
+
+    @worker.job_handler(NIGHTLY)
+    @worker.job_handler(EXPIRE_QUESTIONS)
+    async def run(job: Job) -> None:
+        if job.owner_id is None:
+            raise ValueError("Memory maintenance requires a tenant")
+        if await directory.active(job.owner_id):
+            await maintain(store, background_principal(job.owner_id).tenant(), job, clock, model)
+
+    return worker
+
+
+async def _background(worker: Worker, stop: asyncio.Event) -> None:
     while not stop.is_set():
         if not await worker.run_once():
             await wait_for_work(stop, 1)
@@ -212,7 +241,8 @@ async def _run(config: Settings) -> None:
             try:
                 async with asyncio.TaskGroup() as group:
                     if context_enabled:
-                        group.create_task(_imports(import_worker(database, config, clock), stop))
+                        group.create_task(_background(import_worker(database, config, clock), stop))
+                        group.create_task(_background(night_worker(database, config, clock), stop))
                     group.create_task(
                         run_worker(
                             worker, Timers(queue, clock, context_enabled=context_enabled), stop
