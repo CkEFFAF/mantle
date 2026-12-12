@@ -17,12 +17,13 @@ from test_group_store import OWNER, STRANGER
 from test_group_store import group_db as group_db
 
 from mantle.auth.sessions import CSRF_HEADER
+from mantle.context.protocol import KnowledgeBoundary
 from mantle.core.clock import SystemClock
 from mantle.core.device_pki import init_device_ca
 from mantle.core.secrets import init_secrets
 from mantle.core.settings import PasswordKdfSettings, Settings
 from mantle.core.tenancy import TenantContext
-from mantle.core.trust import origin
+from mantle.core.trust import TrustLevel, origin
 from mantle.gateway.app import create_app
 from mantle.gateway.context_recall import ContextRecall
 from mantle.gateway.model_router import RouterCaller
@@ -31,6 +32,7 @@ from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.bots_fakes import sample_template
 from mantle.substrate.bots_protocol import BotDraft
+from mantle.substrate.context_protocol import RecallSelection
 from mantle.substrate.context_traces import PostgresContextRetention, PostgresContextTraceStore
 from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
@@ -120,7 +122,7 @@ async def test_preview_and_native_task_share_the_context_boundary(
             (EXPLICIT, root, "Stratified validation is reproducible"),
             (REVOKED, root, "Private validation evidence scheduled for deletion"),
         ):
-            trust = "untrusted" if memory_id == VISIBLE else "trusted"
+            trust: TrustLevel = "untrusted" if memory_id == VISIBLE else "trusted"
             source = origin("file", "file:nebula") if memory_id == VISIBLE else origin("user", root)
             await memory.remember(
                 ctx,
@@ -251,7 +253,12 @@ async def test_preview_and_native_task_share_the_context_boundary(
             monkeypatch.setattr(RouterCaller, "stream", stream)
             refresh = ContextRecall.refresh
 
-            async def withdraw_before_use(self, tenant, boundary, selection):
+            async def withdraw_before_use(
+                self: ContextRecall,
+                tenant: TenantContext,
+                boundary: KnowledgeBoundary,
+                selection: RecallSelection,
+            ) -> RecallSelection:
                 ids = {piece.id for piece in selection.pieces}
                 assert EXPLICIT in ids
                 if REVOKED in ids:

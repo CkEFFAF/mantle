@@ -169,7 +169,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | M3-07 | 本地代理共享记忆：会话简报与增量、设备 MCP 服务器与 `call` 帧、代理会话转情节 | m02 §4.7 | ✅ PR #57、#58。M3-03 已接入代理会话转情节。跨设备实机验证另行记录 |
 | M3-08 | 导入：导入包、ChatGPT/Claude/Octopus 配方、样本运行、导入模式写入器、撤销（迁移 0041） | [m28](specs/modules/m28-knowledge-import.md) | ⬜ |
 | M3-09 | 夜间维护：过期、合并、晋级与降级、归档、重新嵌入、清除 | m14 §4.3 | ⬜ |
-| M3-10 | 评估：场景、写入器集、个人集（自动收集）、LongMemEval 基线、对 Octopus 的 token 重放（迁移 0040） | m14 §4.6 | 🔶 [写入器与场景评估](development/m3-writer-evaluation.md)已接入实际模型录制及数据库回放。[个人用例、定时评估与在线指标](development/m3-personal-evaluations.md)已接入（0040）。仍需 100 条独立个人查询验收、LongMemEval 基线和 Octopus 对照 |
+| M3-10 | 评估：场景、写入器集、个人集（自动收集）、LongMemEval 基线、对 Octopus 的 token 重放（迁移 0040） | m14 §4.6 | 🔶 [写入器与场景评估](development/m3-writer-evaluation.md)已接入实际模型录制及数据库回放。[个人用例、定时评估与在线指标](development/m3-personal-evaluations.md)已接入（0040）。[合并前复核](development/review-m3-10-personal-evaluations.md)发现的重试耗尽后无法重新运行问题已修复。仍需 100 条独立个人查询验收、LongMemEval 基线和 Octopus 对照 |
 | M3-11 | Octopus 数据迁移演练与正式迁移 | m28 | ⬜ |
 
 ### M4 工作区与文档

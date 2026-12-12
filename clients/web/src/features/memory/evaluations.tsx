@@ -13,7 +13,7 @@ import { formatDate, memoryKey, scopeName, useMemoryAction } from './data'
 import type { Scope } from './data'
 import styles from './memory.module.css'
 
-type Run = components['schemas']['EvaluationRun']
+type Run = components['schemas']['EvaluationStatus']
 type Case = components['schemas']['EvaluationCase']
 
 export function CaseEditor({ user, memory }: { user: string; memory: string }) {
@@ -80,7 +80,7 @@ function Result({ run }: { run: Run }) {
   const rate = new Intl.NumberFormat(i18n.language, { style: 'percent', maximumFractionDigits: 1 })
   return <li className={styles.score}>
     <div>{t(`memory.eval.${run.trigger}`)}<br /><small>{formatDate(run.started_at, i18n.language)}</small></div>
-    {!run.ended_at ? <span role="status">{t('memory.eval.pending')}</span> : <>
+    {!run.ended_at ? <span role="status">{t(run.delayed ? 'memory.eval.delayed' : 'memory.eval.pending')}</span> : <>
       <div><small>{t('memory.eval.recall')}</small>
         <strong>{positive ? rate.format(hits / positive) : '—'}</strong>
         {positive > 0 && <span>{hits} / {positive}</span>}
@@ -144,7 +144,11 @@ export function EvaluationPanel({ user, scopes }: { user: string; scopes: Scope[
   const runs = useQuery({
     queryKey: [...memoryKey(user), 'runs'],
     queryFn: async ({ signal }) => responseData(await api.GET('/v1/evals/runs', { signal })),
-    refetchInterval: ({ state }) => state.data?.some((run) => !run.ended_at) ? 3000 : 30_000,
+    refetchInterval: ({ state }) => {
+      const current = state.data?.[0]
+      if (state.status === 'error' || current?.delayed) return false
+      return current && !current.ended_at ? 3000 : 30_000
+    },
     gcTime: 0,
   })
   const rows = cases.data?.pages.flatMap((page) => page.items) ?? []
@@ -155,7 +159,7 @@ export function EvaluationPanel({ user, scopes }: { user: string; scopes: Scope[
       <div className={styles.spread}>
         <h2>{t('memory.eval.title')}</h2>
         <button className={shared.primary} disabled={state.busy || !rows.length || cases.isError || runs.isError
-          || runs.isPending || !!(latest && !latest.ended_at)}
+          || runs.isPending || !!(latest && !latest.ended_at && !latest.delayed)}
           onClick={() => state.run(async () => {
             runKey.current ??= uuidv7()
             requireOk(await api.POST('/v1/evals/runs', {
@@ -169,6 +173,8 @@ export function EvaluationPanel({ user, scopes }: { user: string; scopes: Scope[
       <ActionError error={state.error} />
       {runs.isSuccess && (latest ? <>
         <ol className={styles.results}><Result run={latest} /></ol>
+        {latest.delayed && <button className={shared.button} disabled={runs.isFetching}
+          onClick={() => void runs.refetch()}>{t('memory.eval.refresh')}</button>}
         {history.length > 1 && <details>
           <summary>{t('memory.eval.history')}</summary>
           <ol className={styles.results}>{history.slice(1).map((run) => <Result key={run.id} run={run} />)}</ol>

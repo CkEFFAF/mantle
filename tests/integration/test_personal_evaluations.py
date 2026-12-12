@@ -1,5 +1,6 @@
 """Personal case privacy, real dataset lifecycle, and cursor-fenced recall probes."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import timedelta
@@ -138,7 +139,10 @@ async def test_contract_cross_owner_and_duplicate_batches(stores: Stores) -> Non
         (job,) = await queue.claim("background", 1, 30, now)
         with pytest.raises(ValueError):
             await run_personal(repo, memory, job, OTHER, stores.clock)
-        await run_personal(repo, memory, job, ME, stores.clock)
+        await asyncio.gather(
+            run_personal(repo, memory, job, ME, stores.clock),
+            run_personal(repo, memory, job, ME, stores.clock),
+        )
         await run_personal(repo, memory, job, ME, stores.clock)
         completed = await queue.complete(job, now)
         assert completed
@@ -177,7 +181,8 @@ def test_repeat_cues_require_a_statement() -> None:
 async def test_evaluation_http_and_atomic_case_lifecycle(
     personal_db: Database, migrated_database: DatabaseUrls, tmp_path: Path
 ) -> None:
-    clock = FakeClock(SystemClock().now())
+    # Keep advancing the worker clock clear of the scheduled 03:00 UTC job.
+    clock = FakeClock(SystemClock().now().replace(hour=12))
     secrets = tmp_path / "secrets"
     init_secrets(secrets)
     init_device_ca(secrets, clock)
@@ -278,9 +283,19 @@ async def test_evaluation_http_and_atomic_case_lifecycle(
         assert message.status_code == 201, message.text
         (repeat,) = (await owner.get(path)).json()["items"]
         assert repeat["created_from"] == "repeat"
-        await PostgresConversationStore(personal_db, events).redact(
-            ME, UUID(message.json()["id"]), clock.now()
+        conversations = PostgresConversationStore(personal_db, events)
+        await conversations.edit(
+            ME, UUID(message.json()["id"]), text_blocks("Changed"), "Changed", clock.now()
         )
+        assert not (await owner.get(path)).json()["items"]
+        another = await owner.post(
+            message_path,
+            json={"content": text_blocks(f"As I said, {statement}.")},
+            headers={**headers, "Idempotency-Key": str(UUID(int=87021))},
+        )
+        assert another.status_code == 201
+        assert len((await owner.get(path)).json()["items"]) == 1
+        await conversations.redact(ME, UUID(another.json()["id"]), clock.now())
         assert not (await owner.get(path)).json()["items"]
         wrong = await owner.post(
             f"/v1/memory/{TARGET}/feedback", json={"signal": "wrong", "version": 1}, headers=headers
@@ -296,9 +311,24 @@ async def test_evaluation_http_and_atomic_case_lifecycle(
         assert started.status_code == 202, started.text
         queue = PostgresJobQueue(personal_db, kinds=(EVAL_RUN,))
         (job,) = await queue.claim("background", 1, 30, clock.now())
-        await run_personal(PostgresEvaluationStore(personal_db), store, job, ME, clock)
+        assert (await owner.get(runs)).json()[0]["delayed"] is False
+        for attempt in range(job.max_attempts):
+            if attempt:
+                (job,) = await queue.claim("background", 1, 30, clock.now())
+            failed = await queue.fail(job, "handler_timeout", clock.now(), clock.now())
+            assert failed
+        assert (await queue.health(clock.now())).dead_letters >= 1
+        clock.advance(timedelta(minutes=5))
+        delayed = (await owner.get(runs)).json()[0]
+        assert delayed["delayed"] is True and delayed["ended_at"] is None
+        fresh = await owner.post(runs, json={"suite": "personal"}, headers=headers)
+        assert fresh.status_code == 202 and fresh.json() != started.json()
+        (retry,) = await queue.claim("background", 1, 30, clock.now())
+        await run_personal(PostgresEvaluationStore(personal_db), store, retry, ME, clock)
         report = await owner.get(runs)
         assert statement not in report.text and str(TARGET) not in report.text
+        assert report.json()[0]["delayed"] is False and report.json()[0]["ended_at"]
+        assert report.json()[1]["delayed"] is True
         assert report.json()[0]["metrics"] == {
             "positive": 0,
             "hits": 0,

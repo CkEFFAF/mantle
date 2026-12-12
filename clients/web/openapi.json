@@ -3422,47 +3422,6 @@
         "title": "EvaluationMetrics",
         "type": "object"
       },
-      "EvaluationRun": {
-        "properties": {
-          "ended_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Ended At"
-          },
-          "id": {
-            "format": "uuid",
-            "title": "Id",
-            "type": "string"
-          },
-          "metrics": {
-            "$ref": "#/components/schemas/EvaluationMetrics"
-          },
-          "started_at": {
-            "format": "date-time",
-            "title": "Started At",
-            "type": "string"
-          },
-          "trigger": {
-            "$ref": "#/components/schemas/Trigger"
-          }
-        },
-        "required": [
-          "id",
-          "trigger",
-          "metrics",
-          "started_at",
-          "ended_at"
-        ],
-        "title": "EvaluationRun",
-        "type": "object"
-      },
       "EvaluationSignals": {
         "properties": {
           "contexts": {
@@ -3518,6 +3477,52 @@
           "tokens_latest"
         ],
         "title": "EvaluationSignals",
+        "type": "object"
+      },
+      "EvaluationStatus": {
+        "properties": {
+          "delayed": {
+            "title": "Delayed",
+            "type": "boolean"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "metrics": {
+            "$ref": "#/components/schemas/EvaluationMetrics"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/Trigger"
+          }
+        },
+        "required": [
+          "id",
+          "trigger",
+          "metrics",
+          "started_at",
+          "ended_at",
+          "delayed"
+        ],
+        "title": "EvaluationStatus",
         "type": "object"
       },
       "ExperimentList": {
@@ -16557,7 +16562,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/EvaluationRun"
+                    "$ref": "#/components/schemas/EvaluationStatus"
                   },
                   "title": "Response Runs V1 Evals Runs Get",
                   "type": "array"

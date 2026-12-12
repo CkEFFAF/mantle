@@ -1,5 +1,7 @@
 """Personal evaluation case management and aggregate results for the signed-in owner."""
 
+from dataclasses import dataclass
+from datetime import timedelta
 from typing import Annotated, Literal, NoReturn
 from uuid import UUID
 
@@ -44,6 +46,11 @@ class StartEvaluation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     suite: Literal["personal"]
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationStatus(EvaluationRun):
+    delayed: bool
 
 
 class EvaluationCreated(BaseModel):
@@ -129,10 +136,24 @@ async def remove_case(case_id: UUID, principal: BrowserPrincipal, store: Store) 
 
 @router.get("/runs", responses=_ERRORS, openapi_extra=_READ)
 async def runs(
-    response: Response, principal: BrowserPrincipal, store: Store
-) -> list[EvaluationRun]:
+    request: Request, response: Response, principal: BrowserPrincipal, store: Store
+) -> list[EvaluationStatus]:
     response.headers["Cache-Control"] = "no-store"
-    return await store.runs(principal.tenant())
+    clock: Clock = request.app.state.memory_clock
+    cutoff = clock.now() - timedelta(minutes=5)
+    # A stopped worker and exhausted retries both leave unfinished rows. Never infer
+    # success or failure from elapsed time, but let the owner start a fresh run.
+    return [
+        EvaluationStatus(
+            run.id,
+            run.trigger,
+            run.metrics,
+            run.started_at,
+            run.ended_at,
+            delayed=run.ended_at is None and run.started_at <= cutoff,
+        )
+        for run in await store.runs(principal.tenant())
+    ]
 
 
 @router.post(

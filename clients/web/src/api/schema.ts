@@ -3796,23 +3796,6 @@ export interface components {
              */
             positive: number;
         };
-        /** EvaluationRun */
-        EvaluationRun: {
-            /** Ended At */
-            ended_at: string | null;
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            metrics: components["schemas"]["EvaluationMetrics"];
-            /**
-             * Started At
-             * Format: date-time
-             */
-            started_at: string;
-            trigger: components["schemas"]["Trigger"];
-        };
         /** EvaluationSignals */
         EvaluationSignals: {
             /** Contexts */
@@ -3829,6 +3812,25 @@ export interface components {
             uses: number;
             /** Wrong */
             wrong: number;
+        };
+        /** EvaluationStatus */
+        EvaluationStatus: {
+            /** Delayed */
+            delayed: boolean;
+            /** Ended At */
+            ended_at: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            metrics: components["schemas"]["EvaluationMetrics"];
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            trigger: components["schemas"]["Trigger"];
         };
         /** ExperimentList */
         ExperimentList: {
@@ -11320,7 +11322,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["EvaluationRun"][];
+                    "application/json": components["schemas"]["EvaluationStatus"][];
                 };
             };
             /** @description A browser session is required */
