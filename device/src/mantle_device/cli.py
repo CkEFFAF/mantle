@@ -13,8 +13,8 @@ from .acp import available_agents, configured_agents, set_agent
 from .connection import connected_recently, run_device
 from .enrollment import enroll
 from .errors import DeviceError
+from .files import OperationError, allowed_roots, excluded_roots, set_allowed, set_excluded
 from .inventory import collect_inventory, exclusions
-from .operations import allowed_roots, set_allowed
 from .storage import Configuration
 
 
@@ -42,6 +42,10 @@ def _arguments() -> argparse.ArgumentParser:
     allow.add_argument("path", type=Path)
     disallow = commands.add_parser("disallow", help="Stop Mantle working inside a folder")
     disallow.add_argument("path", type=Path)
+    commands.add_parser("exclude", help="Hide a path from file operations").add_argument(
+        "path", type=Path
+    )
+    commands.add_parser("unexclude", help="Remove a file exclusion").add_argument("path", type=Path)
     commands.add_parser("allowed", help="List the folders Mantle may work in")
     agent = commands.add_parser("agent", help="Configure ACP coding agents on this device")
     agent_commands = agent.add_subparsers(dest="agent_command", required=True)
@@ -129,9 +133,22 @@ def main(argv: list[str] | None = None) -> int:
                 roots = [r for r in allowed_roots(config.directory) if r != folder]
                 set_allowed(config.directory, roots)
                 print(f"Disallowed {folder}")
+            case "exclude" | "unexclude":
+                config.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+                path = args.path.expanduser().resolve()
+                previous = excluded_roots(config.directory)
+                set_excluded(
+                    config.directory,
+                    [*previous, path]
+                    if args.command == "exclude"
+                    else [p for p in previous if p != path],
+                )
+                print(f"File exclusions updated for {path}")
             case "allowed":
                 for root in allowed_roots(config.directory):
                     print(root)
+                for root in excluded_roots(config.directory):
+                    print(f"Excluded {root}")
             case "agent":
                 config.directory.mkdir(parents=True, exist_ok=True)
                 if args.agent_command == "add":
@@ -152,7 +169,7 @@ def main(argv: list[str] | None = None) -> int:
                 with config.running():
                     config.forget()
                 print("Local device credentials removed")
-    except DeviceError as error:
+    except (OperationError, DeviceError) as error:
         print(f"mantle device: {error}", file=sys.stderr)
         return 1
     except (OSError, EOFError):

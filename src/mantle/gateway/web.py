@@ -82,7 +82,7 @@ def install_web(
 
     paths = _APP_PATHS + (_WORKSPACE_PATHS if workspace else ())
     if layouts and workspace:
-        paths += ("/workspace", "/p/{panel}", "/library")
+        paths += ("/workspace", "/p/{panel}", "/library", "/files/{device_id:uuid}")
     if memory and workspace:
         paths += ("/memory", "/memory/review", "/imports", "/imports/{job_id}")
     for path in paths:

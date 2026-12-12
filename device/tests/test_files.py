@@ -1,0 +1,179 @@
+"""M4 device file service on a real temporary filesystem."""
+
+import asyncio
+import base64
+import hashlib
+import os
+import time
+
+import pytest
+from mantle_device.files import CHUNK, MAX_TEXT, OperationError, set_allowed, set_excluded
+from mantle_device.operations import Operations
+
+
+@pytest.fixture
+def tree(tmp_path):
+    config = tmp_path / "config"
+    root = tmp_path / "work"
+    config.mkdir()
+    root.mkdir()
+    set_allowed(config, [root])
+    return Operations(config), root
+
+
+async def quiet(level, message):
+    pass
+
+
+async def test_ordered_pages_and_bounds(tree):
+    ops, root = tree
+    assert "files.v2" in ops.features()
+    for i in range(1003):
+        (root / f"{i:04}.txt").touch()
+    args = {"path": str(root)}
+    start = time.perf_counter()
+    page = await ops.run("files.list", args, quiet)
+    elapsed = (time.perf_counter() - start) * 1000
+    print(f"device list 1000 = {elapsed:.1f} ms")
+    assert len(page["entries"]) == 1000
+    assert page["truncated"] and page["next_cursor"] == "0999.txt"
+    (root / "0001.txt").unlink()
+    tail = await ops.run("files.list", args | {"cursor": page["next_cursor"]}, quiet)
+    assert [r["name"] for r in tail["entries"]] == ["1000.txt", "1001.txt", "1002.txt"]
+    assert not tail["truncated"] and tail["next_cursor"] is None
+    for bad in [{"limit": 0}, {"limit": True}, {"limit": 1001}, {"cursor": "dir/file"}]:
+        with pytest.raises(OperationError):
+            await ops.run("files.list", args | bad, quiet)
+
+
+async def test_range_and_hash(tree):
+    ops, root = tree
+    file = root / "notes"
+    data = b"abc" * 2_000_000
+    file.write_bytes(data)
+    args = {"path": str(file)}
+    meta = await ops.run("files.stat", args, quiet)
+    assert meta["content_hash"] is None and meta["size"] == len(data)
+    hashed = await ops.run("files.stat", args | {"hash": True}, quiet)
+    assert hashed["content_hash"] == hashlib.sha256(data).hexdigest()
+    read = await ops.run("files.read", args | {"offset": 4 * 1024 * 1024, "length": CHUNK}, quiet)
+    assert base64.b64decode(read["data"]) == data[4194304 : 4194304 + CHUNK]
+    assert not read["eof"]
+    for bad in [{"offset": -1}, {"offset": len(data) + 1}, {"length": CHUNK + 1}, {"offset": True}]:
+        with pytest.raises(OperationError):
+            await ops.run("files.read", args | bad, quiet)
+    file.write_bytes(b"new")
+    with pytest.raises(OperationError) as conflict:
+        await ops.run("files.read", args | {"version": read["version"]}, quiet)
+    assert conflict.value.code == "version_conflict"
+
+
+async def test_search_exclusions_and_binary(tree):
+    ops, root = tree
+    hidden = root / "hidden"
+    hidden.mkdir()
+    private = hidden / "private.txt"
+    private.write_bytes(b"Result 42")
+    set_excluded(ops.directory, [hidden])
+    staged = root / ".MANTLE-STAGED-shadow.txt"
+    staged.write_bytes(b"Result 42")
+    with pytest.raises(OperationError):
+        await ops.run("files.read", {"path": str(staged)}, quiet)
+    sub = root / "sub"
+    sub.mkdir()
+    target = sub / "match.txt"
+    target.write_bytes("结果 Result 42".encode())
+    (root / "binary").write_bytes(b"Result 42\0")
+    (root / "invalid").write_bytes(b"Result 42\xff")
+    with (root / "large").open("wb") as out:
+        out.write(b"Result 42")
+        out.truncate(MAX_TEXT + 1)
+    listing = await ops.run("files.list", {"path": str(root)}, quiet)
+    assert "hidden" not in [r["name"] for r in listing["entries"]]
+    for op in ["files.stat", "files.read", "files.write", "files.list"]:
+        with pytest.raises(OperationError) as denied:
+            await ops.run(op, {"path": str(private)}, quiet)
+        assert denied.value.code == "forbidden"
+    for query, mode in (("*.txt", "name"), (r"Result \d+", "content")):
+        result = await ops.run(
+            "files.search", {"root": str(root), "query": query, "mode": mode}, quiet
+        )
+        assert [r["path"] for r in result["matches"]] == [str(target)]
+        assert "Result" not in str(result)
+    for pattern in ["[", "(foo)\\1"]:
+        with pytest.raises(OperationError) as invalid:
+            await ops.run(
+                "files.search", {"root": str(root), "query": pattern, "mode": "content"}, quiet
+            )
+        assert invalid.value.code == "validation_failed"
+    (ops.directory / "excluded.json").write_bytes(b"bad")
+    with pytest.raises(OperationError):
+        await ops.run("files.stat", {"path": str(private)}, quiet)
+
+
+async def test_no_traversal_links_or_narrower_grant_escape(tree, tmp_path):
+    ops, root = tree
+    sub = root / "sub"
+    sub.mkdir()
+    secret = root / "secret"
+    secret.write_bytes(b"content")
+    link = sub / "link"
+    link.symlink_to(root, target_is_directory=True)
+    for raw in (str(sub / ".." / "secret"), str(link / "secret"), str(tmp_path / "outside")):
+        with pytest.raises(OperationError) as denied:
+            await ops.run("files.read", {"path": raw}, quiet)
+        assert denied.value.code == "forbidden"
+    for op, key in [
+        ("files.list", "path"),
+        ("files.search", "root"),
+        ("files.stat", "path"),
+        ("files.write", "path"),
+    ]:
+        with pytest.raises(OperationError) as denied:
+            await ops.run(op, {key: str(root), "query": "*", "allowed_root": str(sub)}, quiet)
+        assert denied.value.code == "forbidden"
+    result = await ops.run("files.search", {"root": str(sub), "query": "*"}, quiet)
+    assert result["matches"] == []
+
+
+async def test_save_preserves_stale_edits_and_only_one_winner(tree):
+    ops, root = tree
+    path = root / "note.md"
+    path.write_bytes(b"before")
+    if os.name == "posix":
+        path.chmod(0o640)
+    args = {"path": str(path), "base_hash": hashlib.sha256(b"before").hexdigest()}
+    results = await asyncio.gather(
+        *(
+            ops.run("files.write", args | {"data": base64.b64encode(value).decode()}, quiet)
+            for value in (b"first", b"second")
+        ),
+        return_exceptions=True,
+    )
+    assert [v.code for v in results if isinstance(v, OperationError)] == ["version_conflict"]
+    winner = next(v for v in results if isinstance(v, dict))
+    assert path.read_bytes() in (b"first", b"second")
+    assert winner["content_hash"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    if os.name == "posix":
+        assert path.stat().st_mode & 0o777 == 0o640
+    assert list(root.iterdir()) == [path]
+
+
+async def test_staged_save_rechecks_original_and_discards_on_abort(tree):
+    ops, root = tree
+    path = root / "note.md"
+    path.write_bytes(b"before")
+    args = {
+        "path": str(path),
+        "base_hash": hashlib.sha256(b"before").hexdigest(),
+        "transfer_id": "11111111-1111-1111-1111-111111111111",
+    }
+    await ops.run("files.write", args | {"mode": "stage", "offset": 0, "data": "eA=="}, quiet)
+    assert path.read_bytes() == b"before"
+    path.write_bytes(b"edited elsewhere")
+    with pytest.raises(OperationError) as conflict:
+        await ops.run("files.write", args | {"mode": "commit", "offset": 1}, quiet)
+    assert conflict.value.code == "version_conflict"
+    await ops.run("files.write", args | {"mode": "abort"}, quiet)
+    assert path.read_bytes() == b"edited elsewhere"
+    assert list(root.iterdir()) == [path]

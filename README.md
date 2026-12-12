@@ -42,6 +42,10 @@ docker compose down
 
 登录后打开 `/library`，也可以在工作区右侧选择「资料库」。支持分块续传、文件夹和链接、按版本下载、恢复旧版本和 30 天回收站。默认存储在本地，可改用私有 S3 存储桶。网关和 worker 需要共享暂存目录。详见[配置与验收说明](docs/development/m4-library.md)。
 
+### 设备文件
+
+升级并重启设备客户端，在设备上运行 `mantle device allow PATH` 指定允许访问的目录。打开「文件」面板，选择在线设备，可按文件名或正文搜索、分段下载、编辑 UTF-8 文本或替换文件。写回前会核对原文件版本。共享目录和冲突处理见[设备文件使用说明](docs/development/m4-device-files.md)。
+
 ### 历史导入
 
 启用 M3 后从记忆面板进入 `/imports`，先预览并试导入少量会话。支持 ChatGPT、Claude 和 Mantle 导入包。Octopus 旧库可按账号只读导出，在已完成的任务页[核对旧库记忆](docs/development/m3-octopus-migration.md)。配置方式、格式、撤销规则和验证范围见[知识导入说明](docs/development/m3-knowledge-import.md)。

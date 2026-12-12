@@ -1,0 +1,68 @@
+.path, .search, .dialog {
+  overflow-wrap: anywhere;
+  min-inline-size: 0;
+}
+.path button, .path input, .dialog input, .dialog textarea {
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  box-sizing: border-box;
+}
+.path > label:first-child { flex: 1 1 12rem; }
+form.path { align-items: end; }
+.search, .matches, .digest, .confirm {
+  display: grid;
+  gap: var(--space-3);
+}
+.tools {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: var(--space-2);
+}
+.tools select, .tools input {
+  min-inline-size: 0;
+  min-block-size: 40px;
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  color: var(--ink);
+  background: var(--canvas);
+}
+.tools button { display: grid; place-items: center; }
+.matches {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 var(--space-3);
+  border-block-end: 1px solid var(--border);
+  max-block-size: 18rem;
+  overflow-y: auto;
+}
+.matches button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  inline-size: 100%;
+  padding: var(--space-2) var(--space-3);
+  text-align: start;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--ink);
+}
+.matches button:hover { background: var(--subtle); }
+.matches svg { flex: none; color: var(--primary); }
+.matches small { display: block; color: var(--muted); }
+.dialog.dialog { inline-size: min(680px, calc(100% - 32px)); }
+.dialog textarea {
+  inline-size: 100%;
+  resize: vertical;
+  font: 0.9rem/1.55 ui-monospace, Consolas, monospace;
+  tab-size: 4;
+}
+.digest, .confirm {
+  padding: var(--space-3);
+  background: var(--canvas);
+  border-radius: var(--radius-control);
+}
+.digest { gap: var(--space-1); font-size: 0.875rem; }
+.digest code { color: var(--muted); }
+.confirm > div { justify-content: flex-end; }

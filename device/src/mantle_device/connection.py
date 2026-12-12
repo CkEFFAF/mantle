@@ -93,6 +93,7 @@ class _Wire:
         self._sending = asyncio.Lock()
         self.calls_allowed = False
         self.briefs_allowed = False
+        self.files_v2 = False
         self.calls: dict[int, asyncio.Future[CallResultPayload]] = {}
 
     async def call(self, invoke_id: int, tool: str, args: dict[str, object]) -> tuple[bool, str]:
@@ -336,6 +337,16 @@ async def _invoke(wire: _Wire, operations: Operations, frame: InvokeFrame) -> No
             and not wire.briefs_allowed
         ):
             raise OperationError("forbidden", "Session briefs were not negotiated")
+        if (
+            frame.p.op.startswith("files.")
+            and (
+                frame.p.op in ("files.stat", "files.search")
+                or "base_hash" in frame.p.args
+                or frame.p.args.get("service") == "files.v2"
+            )
+            and not wire.files_v2
+        ):
+            raise OperationError("forbidden", "File service was not negotiated")
         data = await operations.run(
             frame.p.op,
             dict(frame.p.args),
@@ -392,6 +403,7 @@ async def run_device(
                         heartbeat, granted = await _welcome(
                             wire, enrolled, key, operations.features()
                         )
+                        wire.files_v2 = "files.v2" in granted
                         wire.calls_allowed = CALL_FEATURE in granted
                         wire.briefs_allowed = wire.calls_allowed and BRIEF_FEATURE in granted
                         accepted = True

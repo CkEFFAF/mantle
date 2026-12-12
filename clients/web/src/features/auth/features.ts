@@ -13,7 +13,7 @@ export const workspaceFeatures = queryOptions({
 })
 
 export function isWorkbenchPath(path: string) {
-  return /^\/(?:workspace|library|p\/[^/]+|experiments(?:\/(?:compare\/)?[^/]+)?)\/?$/.test(path)
+  return /^\/(?:workspace|library|(?:files|p)\/[^/]+|experiments(?:\/(?:compare\/)?[^/]+)?)\/?$/.test(path)
     || path === '/' || path === '/tasks' || path === '/usage' || /^\/(?:memory(?:\/review)?|imports(?:\/[^/]+)?)\/?$/.test(path)
     || /^\/(?:c\/[^/]+|bots\/(?:new|[^/]+\/settings)|settings\/(?:providers|models))\/?$/.test(path)
 }

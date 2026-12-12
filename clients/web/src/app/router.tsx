@@ -84,6 +84,10 @@ const routeTree = root.addChildren([
         component: lazyRouteComponent(() => import('../features/layouts/page'), 'WorkspacePage'),
       }),
       createRoute({
+        getParentRoute: () => workbench, path: '/files/$deviceId', validateSearch: workspaceSearch,
+        component: lazyRouteComponent(() => import('../features/layouts/page'), 'DeviceFilesPage'),
+      }),
+      createRoute({
         getParentRoute: () => workbench, path: '/library', validateSearch: workspaceSearch,
         component: lazyRouteComponent(() => import('../features/layouts/page'), 'LibraryPage'),
       }),

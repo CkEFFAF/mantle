@@ -120,6 +120,13 @@ class _ScopePayload(_UserPayload):
     kind: str = Field(max_length=32, pattern=r"^[a-z]+$")
 
 
+class _PermissionPayload(_DevicePayload):
+    category: Literal["files.write"]
+    rule: Literal["owner", "share"]
+    tainted: bool
+    result: Literal["allowed", "denied"]
+
+
 class _LibraryPayload(_UserPayload):
     item_id: UUID
     restored: bool | None = None
@@ -280,6 +287,7 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "group.member_removed": _GroupPayload,
         "scope.created": _ScopePayload,
         "scope.updated": _ScopePayload,
+        "permission.decided": _PermissionPayload,
         "library.item_created": _LibraryPayload,
         "library.item_updated": _LibraryPayload,
         "library.item_deleted": _LibraryPayload,

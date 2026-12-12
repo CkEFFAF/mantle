@@ -11,7 +11,8 @@ import { useStepUp } from '../auth/step-up'
 import { useViewer, viewerKey } from '../auth/viewer'
 import { EnrollDialog } from './enrollment'
 import { DeviceSharing } from './sharing'
-import { DeviceWork } from './work'
+import { workspaceFeatures } from '../auth/features'
+import { DeviceFiles, DeviceWork } from './work'
 
 type Device = components['schemas']['DeviceReply'] | components['schemas']['SharedDeviceReply']
 const route = getRouteApi('/workspace/devices/$deviceId')
@@ -86,7 +87,12 @@ function DeviceDetail({ deviceId }: { deviceId: string }) {
     ...live,
     retry: false,
   })
+  const features = useQuery(workspaceFeatures)
   const row = device.data
+  const permissions = row && 'shared_by' in row ? row.permissions : undefined
+  const read = permissions?.['files.read']
+  const write = permissions?.['files.write']
+  const roots = Array.isArray(read) ? read.filter((path): path is string => typeof path === 'string') : []
   const owns = row !== undefined && 'revoked_at' in row
   const revoked = owns && row.revoked_at !== null
   const manage = row !== undefined && ('permissions' in row ? row.permissions['device.manage'] === true : !revoked)
@@ -105,6 +111,9 @@ function DeviceDetail({ deviceId }: { deviceId: string }) {
           {'shared_by' in row && <p className={styles.meta}>{t('devices.sharedAccess')} · {Object.keys(row.permissions).join(', ')}</p>}
           {manage && <DeviceSettings device={row} />}
           {owns && !revoked && <DeviceWork deviceId={deviceId} online={row.status === 'online'} />}
+          {device.isSuccess && features.data?.layouts && row.status === 'online' && (read === true || roots.length > 0) &&
+            <DeviceFiles key={JSON.stringify([read, write])} deviceId={deviceId}
+              shared={{ roots, write: Array.isArray(write) ? write.filter((path): path is string => typeof path === 'string') : write === true }} />}
           <DeviceInventory deviceId={deviceId} showInventory={owns || manage} />
           {owns && <DeviceEvents deviceId={deviceId} />}
           {owns && <DeviceSharing deviceId={deviceId} revoked={revoked} />}

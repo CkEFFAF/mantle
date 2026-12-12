@@ -9,7 +9,7 @@
 | 面板 | 入口 | 操作 |
 | --- | --- | --- |
 | [资料库](m4-library.md) | `/p/library`、`/library` | 浏览当前范围的服务端文件，分块上传，管理版本和回收站。 |
-| 文件 | `/p/files`、`/p/files:<uuid>` | 选择个人设备，在线时浏览授权目录、上传、下载或复制。复制到另一台设备沿用目标设备与路径检查。 |
+| [文件](m4-device-files.md) | `/p/files`、`/p/files:<uuid>`、`/files/:deviceId` | 选择个人设备，在线时浏览授权目录、上传、下载或复制。支持 `files.v2` 时可分页、搜索和按原文件版本写回。 |
 | 文档 | `/p/documents`、`/p/documents:<uuid>` | 新建或修改纯文本笔记，首行用作标题。保留已有标签。 |
 | 记录表格 | `/p/records`、`/p/records:<uuid>` | 按类型和文本检索、翻页、查看字段及来源信任提示。笔记可转到文档视图。 |
 | 对话 | `/p/chat:<uuid>` | 打开当前范围内可访问的对话。 |
@@ -31,7 +31,7 @@
 
 ## 后续边界与验证
 
-当前文档使用记录服务的 `note` 类型。设备文件服务扩展、查看器和 Yjs 协作由 M4-04 至 M4-06 分别提供。外部插件不能动态注册脚本或 URL。第三方沙箱、跨窗口消息桥和独立发布的插件 SDK 见 [m05](../specs/modules/m05-plugin-system.md) 和 [m17](../specs/modules/m17-plugin-sdk.md)。
+当前文档使用记录服务的 `note` 类型。设备文件服务见 [M4-04](m4-device-files.md)。多格式查看器与 Yjs 协作分别由 M4-05、M4-06 提供。外部插件不能动态注册脚本或 URL。第三方沙箱、跨窗口消息桥和独立发布的插件 SDK 见 [m05](../specs/modules/m05-plugin-system.md) 和 [m17](../specs/modules/m17-plugin-sdk.md)。
 
 - 在仓库根目录运行 `uv run pytest tests/integration/test_layouts.py tests/integration/test_tenant_isolation.py`，使用测试数据库验证存储实现、非法参数、跨账号与跨范围拒绝。
 - 在 `clients/web` 运行 `npm test` 与 `npm run e2e:m2 -- --grep "panel SDK"`。浏览器测试使用合成接口，覆盖草稿、版本冲突、固定确认、事件路由、布局恢复、移动文件浏览、中英文和无障碍检查。
