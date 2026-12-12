@@ -18,7 +18,10 @@ EXTRACT = "library.extract_text"
 PREVIEW = "library.preview"
 PURGE = "library.purge_trash"
 GC = "library.gc_blobs"
-LIBRARY_JOBS = (EXTRACT, PREVIEW, PURGE, GC)
+COMPACT = "document.compact"
+SNAPSHOT = "document.snapshot"
+LIBRARY_JOBS = (EXTRACT, PREVIEW, PURGE, GC, COMPACT, SNAPSHOT)
+type DocumentFormat = Literal["markdown", "richtext"]
 type Kind = Literal["file", "folder", "link"]
 
 
@@ -119,9 +122,30 @@ class Upload:
         return min(self.part_size, self.size - (n - 1) * self.part_size)
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Document:
+    id: UUID
+    format: DocumentFormat
+    snapshot_version_id: UUID
+    updated_at: datetime
+    seq: int = 0
+    compacted: int = 0
+    snapshot_seq: int = 0
+    ydoc_state: bytes = field(default=b"\x00\x00", repr=False)
+    state_vector: bytes = field(default=b"\x00", repr=False)
+    pending: tuple[bytes, ...] = field(default=(), repr=False)
+
+
 class LibraryUnit(Protocol):
     """Bound to one user for its entire lifetime. Writes take a per-owner lock."""
 
+    async def document(self, key: UUID, *, include_trashed: bool = False) -> Document: ...
+    async def documents(
+        self, scope: str, after: UUID | None, limit: int
+    ) -> list[tuple[Item, DocumentFormat]]: ...
+    async def save_document(
+        self, row: Document, delta: bytes | None, event: EventDraft | None
+    ) -> None: ...
     async def scope(self, scope: str) -> None: ...
     async def items(
         self,

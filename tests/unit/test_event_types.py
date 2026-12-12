@@ -59,6 +59,7 @@ def test_m26_event_types_have_closed_json_schemas() -> None:
         "scope.created",
         "scope.updated",
         "permission.decided",
+        "document.snapshot",
         "library.item_created",
         "library.item_updated",
         "library.item_deleted",

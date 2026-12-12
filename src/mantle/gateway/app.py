@@ -41,6 +41,7 @@ from .routes import (
     conversations,
     device_files,
     devices,
+    documents,
     episodes,
     evaluations,
     experiments,
@@ -306,6 +307,7 @@ def create_app(
             if "m4" in config.features:
                 layouts.install(app, clock=clock, ids=next_id)
                 library.install(app, config, clock, next_id)
+                app.include_router(documents.router)
                 app.include_router(device_files.router)
             install_supervision(app, clock=clock, ids=next_id)
             install_realtime(app, config)

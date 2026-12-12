@@ -1,6 +1,6 @@
 # m19 文件、文档与评论
 
-里程碑：M4 · 包：`mantle.files`、`mantle.documents`、设备端 `device/src/mantle_device/files.py`、前端查看器 · 依赖：m04（设备能力）、m24、m12（Yjs 同步）、m11（路径，M6 前仅直连设备） · 技术设计：[模块 19](../../mantle/design/technical-design.md#module-19-files-and-documents)
+里程碑：M4 · 包：`mantle.files`（含 `mantle.files.documents`）、设备端 `device/src/mantle_device/files.py`、前端查看器 · 依赖：m04（设备能力）、m24、m12（Yjs 同步）、m11（路径，M6 前仅直连设备） · 技术设计：[模块 19](../../mantle/design/technical-design.md#module-19-files-and-documents)
 
 ## 1. 范围
 
@@ -8,8 +8,8 @@
 
 ## 2. 数据模型
 
-- **0025** `comments`：`id`、`owner_*`、`target jsonb`（`{library_item, version}` 或 `{device_id, path, content_hash}` 或 `{document_id}`）、`anchor jsonb`（§4.4）、`thread_root`、`author_kind`、`author_id`、`body`、`kind`（`comment|suggestion`）、`suggestion jsonb`（替换文本）、`status`（`open|resolved|accepted|rejected|orphaned`）、`trust`、时间戳。
-- `documents`（同迁移）：`id`、`owner_*`、`library_item_id`、`format`（`markdown|richtext`）、`ydoc_state bytea`（压缩的 Yjs 更新合并状态）、`state_vector bytea`、`snapshot_version_id`、`updated_at`。增量更新表 `document_updates`（`document_id`、`seq`、`update bytea`、`author`），定期压缩进 `ydoc_state`。
+- **M4-07，迁移号待分配** `comments`：`id`、`owner_*`、`target jsonb`（`{library_item, version}` 或 `{device_id, path, content_hash}` 或 `{document_id}`）、`anchor jsonb`（§4.4）、`thread_root`、`author_kind`、`author_id`、`body`、`kind`（`comment|suggestion`）、`suggestion jsonb`（替换文本）、`status`（`open|resolved|accepted|rejected|orphaned`）、`trust`、时间戳。
+- `documents`（0041e，原 0025 已用于用量，评论迁移另行分配）：`id`、`owner_*`、`library_item_id`、`format`（`markdown|richtext`）、`ydoc_state bytea`（压缩的 Yjs 更新合并状态）、`state_vector bytea`、`seq`、`compacted`、`snapshot_seq`、`snapshot_version_id`、`updated_at`。增量更新表 `document_updates`（`document_id`、`seq`、`update bytea`、`author`），定期压缩进 `ydoc_state`。
 
 ## 3. 接口
 
@@ -45,7 +45,13 @@ v4 帧上限为 1,000,000 字节。网关只向协商 `files.v2` 的设备发送
 
 - Markdown 与富文本基于 Yjs（前端 `yjs` + `y-prosemirror`/CodeMirror 绑定）；服务端用 `pycrdt` 合并与持久化。
 - 每条更新追加到 `document_updates`；每 200 条或 5 分钟压缩；关闭后生成资料库版本快照。
-- 机器人编辑文档时以建议模式提交（生成 `suggestion` 评论），除非用户授权直接编辑。
+- 机器人建议和接受操作归 M4-07。直接编辑需要单独授权设计，M4-06 仅允许本人浏览器会话。
+
+M4-06 在个人资料库的当前范围创建独立文件，文档标识等于对应的资料库条目标识。`GET /v1/documents?scope_id=…` 按范围列出，`POST /v1/documents` 创建，`GET /v1/documents/{id}` 打开，`POST /v1/documents/{id}/snapshot` 保存版本。写端点支持幂等键。`documents:<id>` 继续打开旧笔记，协同文档使用 `/d/{id}`。仅本人有效浏览器会话可以编辑或订阅。禁止使用机器人的令牌直接修改正文，建议评论由 M4-07 接入。
+
+`document:<id>` 使用 `/v1/ws` 上的订阅与 `op=document` 帧，`data` 为 Base64 编码的 y-protocols 同步或 awareness 消息。正文只保存在文档表和用户的资料库版本中，在线状态只作瞬时广播。更新按文档顺序追加，首次写入后安排 5 分钟压缩，满 200 条立即压缩。保留乱序更新的原始合并结果，纯删除也须同步。文档状态限制为 384 KiB，防止单个同步消息占满连接队列。离线草稿按用户与文档隔离。退出或关闭后为已提交的改动生成快照，已有同一序号的快照时直接复用。删除资料库条目后拒绝打开和同步，回收站清除时级联删除。资料库禁止通过上传或恢复旧版本覆盖协同文件，避免与在线编辑分叉。
+
+日志达到 2 MiB 也提前压缩。压缩作业只处理本人已有数据，可以合并回收站里的更新，不恢复文件或开放正文。自动保存因对象存储不可用、配额或版本冲突失败时，按属主、文档和序号排队重试。资料库只发布当前 Markdown 正文或符合编辑器结构和标记限制的 ProseMirror JSON。严禁把原始 Yjs 更新、已删除文字或尚未生效的操作放进版本。实现与验证见[协同文档](../../development/m4-collaborative-documents.md)。
 
 ### 4.3 办公文档（M4-08）
 

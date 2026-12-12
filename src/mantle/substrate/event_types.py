@@ -127,6 +127,12 @@ class _PermissionPayload(_DevicePayload):
     result: Literal["allowed", "denied"]
 
 
+class _SnapshotPayload(_UserPayload):
+    document_id: UUID
+    version_id: UUID
+    seq: int = Field(ge=0)
+
+
 class _LibraryPayload(_UserPayload):
     item_id: UUID
     restored: bool | None = None
@@ -288,6 +294,7 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "scope.created": _ScopePayload,
         "scope.updated": _ScopePayload,
         "permission.decided": _PermissionPayload,
+        "document.snapshot": _SnapshotPayload,
         "library.item_created": _LibraryPayload,
         "library.item_updated": _LibraryPayload,
         "library.item_deleted": _LibraryPayload,

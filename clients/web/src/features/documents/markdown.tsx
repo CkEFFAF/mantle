@@ -1,0 +1,59 @@
+import { defaultKeymap } from '@codemirror/commands'
+import { Compartment } from '@codemirror/state'
+import { EditorView, keymap, lineNumbers } from '@codemirror/view'
+import { getNonce } from 'get-nonce'
+import { Code2, Eye } from 'lucide-react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next'
+import type * as Y from 'yjs'
+import ui from './documents.module.css'
+
+const Markup = lazy(() => import('../viewers/markup').then(({ Markup }) => ({ default: Markup })))
+
+function Preview({ body }: { body: Y.Text }) {
+  const [text, setText] = useState(() => body.toString())
+  useEffect(() => {
+    const refresh = () => setText(body.toString())
+    body.observe(refresh)
+    return () => body.unobserve(refresh)
+  }, [body])
+  return <div className={ui.preview}><Markup text={text} /></div>
+}
+
+export default function Markdown({ doc }: { doc: Y.Doc }) {
+  const { t } = useTranslation()
+  const [preview, toggle] = useState(false)
+  const mount = useRef<HTMLDivElement>(null)
+  const label = t('documents.content')
+  const body = doc.getText('body')
+  useEffect(() => {
+    if (!mount.current) return
+    const nonce = getNonce()
+    const language = new Compartment()
+    const editor = new EditorView({
+      parent: mount.current, doc: body.toString(),
+      extensions: [
+        ...(nonce ? [EditorView.cspNonce.of(nonce)] : []),
+        EditorView.contentAttributes.of({ 'aria-label': label, spellcheck: 'false' }),
+        EditorView.lineWrapping, lineNumbers(), language.of([]), yCollab(body, null),
+        keymap.of([...yUndoManagerKeymap, ...defaultKeymap]),
+      ],
+    })
+    let active = true
+    void import('@codemirror/lang-markdown').then(({ markdown }) => {
+      if (active) editor.dispatch({ effects: language.reconfigure(markdown()) })
+    }).catch(() => { /* Text editing works even when the optional grammar is offline. */ })
+    return () => { active = false; editor.destroy() }
+  }, [body, label])
+  return <>
+    <div className={ui.toolbar}>
+      <button aria-pressed={!preview} onClick={() => toggle(false)}><Code2 size={16} />{t('documents.edit')}</button>
+      <button aria-pressed={preview} onClick={() => toggle(true)}><Eye size={16} />{t('documents.preview')}</button>
+    </div>
+    <div className={ui.scroll}>
+      <div hidden={preview} className={ui.paper} ref={mount} />
+      {preview && <Suspense fallback={<p>{t('loading')}</p>}><Preview body={body} /></Suspense>}
+    </div>
+  </>
+}

@@ -1,4 +1,5 @@
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { ArrowUp, Check, ChevronRight, CloudUpload, Download, File, Folder, FolderPlus, History, Link2,
   MoreHorizontal, Pencil, RefreshCw, RotateCcw, Search, Trash2, Upload } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
@@ -20,6 +21,7 @@ import styles from './library.module.css'
 type Edit = 'folder' | 'link' | LibraryItem
 type Transfer = { file: File; revision: LibraryItem | null; percent: number; cancel?: () => Promise<void> }
 
+const collaborative = (row: LibraryItem) => row.provenance.ref === 'document:' + row.id
 const downloadUrl = (id: string, version?: string) => '/v1/library/' + encodeURIComponent(id) + '/content'
   + (version ? '?version=' + encodeURIComponent(version) : '')
 
@@ -55,7 +57,7 @@ function HistoryList({ row, refresh }: { row: LibraryItem; refresh: () => Promis
         </div>
         {revision.id === row.current_version_id
           ? <span className={styles.tag}><Check />{t('library.current')}</span>
-          : <button disabled={change.busy} onClick={() => void change.action(() => revert(revision.id))}>{t('library.revert')}</button>}
+          : collaborative(row) ? null : <button disabled={change.busy} onClick={() => void change.action(() => revert(revision.id))}>{t('library.revert')}</button>}
         <PreviewButton compact target={{ item: row.id, name: row.name, revision: revision.id, size: revision.size }} />
         <a href={downloadUrl(row.id, revision.id)} download aria-label={t('library.downloadVersion')}><Download /></a>
       </div>)}
@@ -261,7 +263,8 @@ export default function Library({ panel, workspace }: PanelProps) {
             <div className={styles.actions}>
               {trash ? <button disabled={locked} onClick={() => void action.action(() => restore(row, true))}>{t('library.toRoot')}</button>
                 : <>
-                  {row.kind === 'file' && <button disabled={locked} onClick={() => choose(row)}><Upload />{t('library.newVersion')}</button>}
+                  {collaborative(row) && <Link to="/d/$documentId" params={{ documentId: row.id }}><Pencil />{t('documents.open')}</Link>}
+                  {row.kind === 'file' && !collaborative(row) && <button disabled={locked} onClick={() => choose(row)}><Upload />{t('library.newVersion')}</button>}
                   <button disabled={locked} onClick={() => setEdit(row)}><Pencil />{t('library.rename')}</button>
                   <button disabled={locked} onClick={() => { setEdit(null); select(null); move(row) }}>{t('library.move')}</button>
                   <button className={styles.danger} disabled={locked} onClick={() => void action.action(() => remove(row))}>

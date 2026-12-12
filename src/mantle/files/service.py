@@ -333,6 +333,8 @@ class Library:
                 old = await _live(tx, item)
                 if old.scope_id != scope or old.kind != "file":
                     raise Missing
+                if old.provenance.get("ref") == f"document:{item}":
+                    raise Conflict
                 if expected != old.version:
                     raise Conflict
                 parent, name = old.parent_id, old.name
@@ -544,6 +546,8 @@ class Library:
         async with self.store.transaction(self.ctx, write=True, work=work) as tx:
             row = await _live(tx, key)
             if row.version != expected:
+                raise Conflict
+            if row.provenance.get("ref") == f"document:{key}":
                 raise Conflict
             previous = await tx.version(key, revision)
             blob = await tx.blob(previous.blob_sha256)

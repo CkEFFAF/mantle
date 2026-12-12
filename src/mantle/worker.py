@@ -19,6 +19,7 @@ from mantle.core.tenancy import TenantContext
 from mantle.evals.longmem import run_weekly
 from mantle.evals.personal import run_personal
 from mantle.evaluate import rank_sessions
+from mantle.files.documents import Documents
 from mantle.files.objects import Staging, backend
 from mantle.files.service import Library
 from mantle.importer.service import ImportService
@@ -42,7 +43,16 @@ from mantle.substrate.imports_protocol import PARSE, UNDO, WRITE
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job
 from mantle.substrate.library import PostgresLibraryStore
-from mantle.substrate.library_protocol import EXTRACT, GC, LIBRARY_JOBS, PREVIEW, PURGE
+from mantle.substrate.library_protocol import (
+    COMPACT,
+    EXTRACT,
+    GC,
+    LIBRARY_JOBS,
+    PREVIEW,
+    PURGE,
+    SNAPSHOT,
+    Missing,
+)
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_protocol import EMBED_MEMORY, MemoryForbidden, MemoryNotFound
 from mantle.substrate.nightly import PostgresNightStore
@@ -109,6 +119,8 @@ def library_worker(database: Database, config: Settings, clock: Clock) -> Worker
     store = PostgresLibraryStore(database, clock)
     ids = UUID7Source(clock)
 
+    @worker.job_handler(SNAPSHOT)
+    @worker.job_handler(COMPACT)
     @worker.job_handler(EXTRACT)
     @worker.job_handler(PREVIEW)
     @worker.job_handler(PURGE)
@@ -125,7 +137,17 @@ def library_worker(database: Database, config: Settings, clock: Clock) -> Worker
             ids,
             config.library_quota_bytes,
         )
-        if job.kind in (EXTRACT, PREVIEW):
+        if job.kind == SNAPSHOT:
+            with suppress(Missing):
+                await Documents(library).retry_snapshot(
+                    UUID(job.payload["item"]), int(job.payload["seq"])
+                )
+        elif job.kind == COMPACT:
+            with suppress(Missing):
+                await Documents(library).compact(
+                    UUID(job.payload["item"]), int(job.payload["start"])
+                )
+        elif job.kind in (EXTRACT, PREVIEW):
             await library.derive(
                 UUID(job.payload["item"]), UUID(job.payload["version"]), preview=job.kind == PREVIEW
             )

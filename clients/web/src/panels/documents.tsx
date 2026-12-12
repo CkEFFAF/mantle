@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { v7 as uuidv7 } from 'uuid'
 import { useStore } from 'zustand'
 import { errorCode } from '../api/errors'
+import { DocumentList } from '../features/documents/list'
 import { useViewer } from '../features/auth/viewer'
 import { useWorkbench } from '../features/workbench/layout'
 import { useAction } from '../ui/use-action'
@@ -60,6 +61,7 @@ export default function Documents(props: PanelProps) {
   }
 
   return <div className={styles.page}>
+    {!row && !draft && <DocumentList panel={panel} />}
     {draft ? <form className={styles.editor} onSubmit={(event) => { event.preventDefault(); void action.action(save) }}>
       <header className={styles.heading}>
         <h2>{t(row ? 'panels.edit' : 'panels.create')}</h2>

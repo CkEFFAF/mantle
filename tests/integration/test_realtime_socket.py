@@ -2,7 +2,10 @@
 
 import asyncio
 import json
+from base64 import b64decode, b64encode
 from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -51,6 +54,13 @@ def users(migrated_database: DatabaseUrls) -> Iterator[None]:
         owners = list(USERS)
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             conn.execute("DELETE FROM admin.jobs WHERE owner_id = ANY(%s::uuid[])", (owners,))
+            conn.execute(
+                "DELETE FROM public.library_items WHERE owner_id = ANY(%s::uuid[])", (owners,)
+            )
+            conn.execute("DELETE FROM public.blobs WHERE owner_id = ANY(%s::uuid[])", (owners,))
+            conn.execute(
+                "DELETE FROM public.idempotency_keys WHERE owner_id = ANY(%s::uuid[])", (owners,)
+            )
             conn.execute("DELETE FROM public.summaries WHERE owner_id = ANY(%s::uuid[])", (owners,))
             conn.execute("DELETE FROM public.messages WHERE owner_id = ANY(%s::uuid[])", (owners,))
             conn.execute("DELETE FROM public.runs WHERE owner_id = ANY(%s::uuid[])", (owners,))
@@ -107,6 +117,14 @@ async def _next(ws: ClientConnection, kind: str, *, record_id: str | None = None
 async def server(
     migrated_database: DatabaseUrls, users: None, tmp_path: Path
 ) -> AsyncIterator[tuple[str, Any]]:
+    async with _gateway(migrated_database, tmp_path) as running:
+        yield running
+
+
+@asynccontextmanager
+async def _gateway(
+    migrated_database: DatabaseUrls, tmp_path: Path, *, documents: bool = False
+) -> AsyncIterator[tuple[str, Any]]:
     secrets = tmp_path / "secrets"
     init_secrets(secrets)
     init_device_ca(secrets, FakeClock(SystemClock().now()))
@@ -116,7 +134,8 @@ async def server(
             database_pool_min_size=1,
             database_pool_max_size=4,
             secrets_dir=secrets,
-            features=frozenset({"m1", "m2"}),
+            features=frozenset({"m1", "m2", "m4"} if documents else {"m1", "m2"}),
+            storage_path=tmp_path / "objects",
             public_url=ORIGIN,
             password_kdf=PasswordKdfSettings(time_cost=1, memory_cost_kib=8),
         )
@@ -432,3 +451,194 @@ async def test_streams_before_completion_and_replays_after_reconnect(
         ).fetchall()
     assert rows
     assert all("text" not in payload and "delta" not in payload for (payload,) in rows)
+
+
+@pytest.mark.integration
+async def test_document_http_and_collaboration(
+    migrated_database: DatabaseUrls, users: None, tmp_path: Path
+) -> None:
+    from pycrdt import (
+        Doc,
+        Text,
+        create_awareness_message,
+        create_sync_message,
+        create_update_message,
+        handle_sync_message,
+        write_message,
+    )
+
+    root = f"user:{next(iter(USERS))}"
+    path = "/v1/documents"
+    async with (
+        AsyncClient(trust_env=False) as http,
+        _gateway(migrated_database, tmp_path, documents=True) as server,
+    ):
+        base, _ = server
+        for verb, url in (
+            ("GET", path + "?scope_id=" + root),
+            ("POST", path),
+            ("GET", path + "/" + str(UUID(int=4))),
+            ("POST", path + "/" + str(UUID(int=4)) + "/snapshot"),
+        ):
+            assert (await http.request(verb, base + url)).status_code == 401
+        alice, bob = await _login_users(migrated_database, server, http)
+        headers = {"Cookie": alice.cookie}
+        other = {"Cookie": bob.cookie, CSRF_HEADER: bob.csrf}
+        body = {"scope_id": root, "format": "markdown", "name": "Draft"}
+        assert (await http.post(base + path, json=body, headers=headers)).status_code == 403
+        assert (await http.post(base + path, json=body, headers=other)).status_code == 404
+        assert (
+            await http.post(
+                base + path,
+                json={**body, "format": "invalid"},
+                headers={**headers, CSRF_HEADER: alice.csrf},
+            )
+        ).status_code == 422
+        doc = await alice.post(path, body, key=UUID(int=501))
+        assert doc == await alice.post(path, body, key=UUID(int=501))
+        assert doc["name"] == "Draft.md" and doc["seq"] == 0
+        key = doc["id"]
+        url = path + "/" + key
+        assert (await http.get(base + path + "?scope_id=" + root, headers=headers)).json()["items"][
+            0
+        ]["id"] == key
+        assert (await http.get(base + url, headers=headers)).json() == doc
+        assert (await http.get(base + path + "?scope_id=" + root, headers=other)).status_code == 404
+        assert (
+            await http.get(base + path + "?scope_id=" + root + "&limit=0", headers=headers)
+        ).status_code == 422
+        assert (await http.get(base + url, headers=other)).status_code == 404
+        assert (await http.post(base + url + "/snapshot", headers=other)).status_code == 404
+        assert (await http.post(base + url + "/snapshot", headers=headers)).status_code == 403
+        channel = "document:" + key
+        subscribe = json.dumps({"op": "subscribe", "channels": [{"name": channel}]})
+
+        def command(data: bytes) -> str:
+            return json.dumps(
+                {"op": "document", "ch": channel, "request": 2, "data": b64encode(data).decode()}
+            )
+
+        async with alice.socket() as left, alice.socket() as right, bob.socket() as foreign:
+            await foreign.send(subscribe)
+            assert (await _next(foreign, "error"))["code"] == "not_found"
+            await foreign.send(command(create_update_message(b"\0\0")))
+            assert (await _next(foreign, "error"))["code"] == "not_found"
+            for socket in (left, right):
+                await socket.send(subscribe)
+                assert (await _next(socket, "subscribed"))["ch"] == channel
+                first = await _next(socket, "document.sync")
+                assert b64decode(first["data"]) == create_sync_message(Doc())
+            await left.send(command(b"\x00\x02\x04\x00\x00"))
+            assert (await _next(left, "error"))["code"] == "validation_failed"
+            presence = create_awareness_message(b"\x01\x01\x01" + write_message(b'{"active":true}'))
+            await left.send(command(presence))
+            assert b64decode((await _next(right, "document.sync"))["data"]) == presence
+            first_doc = Doc({"body": Text("中文")})
+            second_doc = Doc({"body": Text("offline")})
+            await left.send(command(create_update_message(first_doc.get_update())))
+            assert (await _next(left, "document.ack"))["seq"] == 1
+            await right.send(command(create_update_message(second_doc.get_update())))
+            handle_sync_message(
+                b64decode((await _next(right, "document.sync"))["data"])[1:], second_doc
+            )
+            assert (await _next(right, "document.ack"))["seq"] == 2
+            handle_sync_message(
+                b64decode((await _next(left, "document.sync"))["data"])[1:], first_doc
+            )
+            assert str(first_doc["body"]) == str(second_doc["body"])
+            snap = await alice.post(url + "/snapshot", {}, key=UUID(int=502))
+            assert snap["snapshot_seq"] == 2
+            assert (await alice.post(url + "/snapshot", {})) == snap
+            content_url = base + "/v1/library/" + key + "/content"
+            assert (await http.get(content_url, headers=headers)).text == str(first_doc["body"])
+            state = first_doc.get_state()
+            first_doc["body"].insert(0, "saved-")
+            await left.send(command(create_update_message(first_doc.get_update(state))))
+            assert (await _next(left, "document.ack"))["seq"] == 3
+        async with asyncio.timeout(5):
+            while (await http.get(base + url, headers=headers)).json()["snapshot_seq"] != 3:
+                await asyncio.sleep(0.05)
+    # Restart the actual gateway, retaining only persisted storage and the session cookie.
+    async with (
+        AsyncClient(trust_env=False) as http,
+        _gateway(migrated_database, tmp_path, documents=True) as restarted,
+    ):
+        base, _ = restarted
+        alice = Session(http, base, alice.cookie, alice.csrf)
+        async with alice.socket() as again:
+            await again.send(subscribe)
+            await _next(again, "document.sync")
+            recovered = Doc({"body": Text()})
+            await again.send(command(create_sync_message(recovered)))
+            handle_sync_message(
+                b64decode((await _next(again, "document.sync"))["data"])[1:], recovered
+            )
+            assert str(recovered["body"]) == str(first_doc["body"])
+            meta = await http.get(base + "/v1/library/" + key, headers=headers)
+            deleted = await http.delete(
+                base + "/v1/library/" + key + "?version=" + str(meta.json()["version"]),
+                headers={**headers, CSRF_HEADER: alice.csrf},
+            )
+            assert deleted.status_code == 204
+            await again.send(command(create_sync_message(recovered)))
+            assert (await _next(again, "revoked"))["ch"] == channel
+        assert (await http.get(base + url, headers=headers)).status_code == 404
+
+
+@pytest.mark.integration
+async def test_library_grant_can_download_but_not_open_live_document(
+    migrated_database: DatabaseUrls, users: None, tmp_path: Path
+) -> None:
+    root = f"user:{next(iter(USERS))}"
+    path = "/v1/documents"
+    async with (
+        AsyncClient(trust_env=False) as http,
+        _gateway(migrated_database, tmp_path, documents=True) as server,
+    ):
+        base, _ = server
+        owner, _ = await _login_users(migrated_database, server, http)
+        body = {"scope_id": root, "format": "markdown", "name": "Page"}
+        key = (await owner.post(path, body))["id"]
+        stepped = await http.post(
+            base + "/v1/auth/step-up",
+            json={"password": PASSWORD},
+            headers={"Cookie": owner.cookie, CSRF_HEADER: owner.csrf},
+        )
+        assert stepped.status_code == 204
+        owner.csrf = stepped.headers[CSRF_HEADER]
+        cookies = stepped.headers.get_list("set-cookie")
+        if cookies:
+            owner.cookie = "; ".join(value.split(";", 1)[0] for value in cookies)
+        issued = await owner.post(
+            "/v1/tokens",
+            {
+                "name": "Library only",
+                "expires_at": (SystemClock().now() + timedelta(minutes=10)).isoformat(),
+                "grants": [{"scope_pattern": root, "ops": ["library.read", "library.write"]}],
+            },
+        )
+        token = issued["token"]
+        headers = {"Authorization": "Bearer " + token}
+        async with AsyncClient(trust_env=False) as agent:
+            assert (
+                await agent.get(base + f"/v1/library/{key}/content", headers=headers)
+            ).status_code == 200
+            for verb, url in (
+                ("GET", path + "?scope_id=" + root),
+                ("POST", path),
+                ("GET", path + "/" + key),
+                ("POST", path + "/" + key + "/snapshot"),
+            ):
+                assert (
+                    await agent.request(
+                        verb, base + url, headers=headers, json=body if url == path else None
+                    )
+                ).status_code == 403
+        url = base.replace("http://", "ws://") + "/v1/ws"
+        async with connect(
+            url, subprotocols=["mantle.v1", "bearer." + token], proxy=None
+        ) as socket:
+            await socket.send(
+                json.dumps({"op": "subscribe", "channels": [{"name": "document:" + key}]})
+            )
+            assert (await _next(socket, "error"))["code"] == "not_found"
