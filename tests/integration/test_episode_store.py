@@ -40,6 +40,7 @@ from mantle.substrate.episodes_protocol import (
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.memory_protocol import EMBED_MEMORY, Embedding
+from mantle.substrate.memory_writer_protocol import WRITE_MEMORY
 from mantle.substrate.protocol import InvalidUnitOfWork, Owner
 from mantle.substrate.tasks import PostgresTaskStore
 from mantle.substrate.tasks_protocol import Run, TaskChanges, TaskDraft, Transition
@@ -73,6 +74,7 @@ async def episode_db(migrated_database: DatabaseUrls) -> AsyncIterator[Database]
             for statement in (
                 "DELETE FROM admin.jobs WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.episodes WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.memory_items WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.summaries WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.messages WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.runs WHERE owner_id = ANY(%s::uuid[])",
@@ -246,6 +248,56 @@ async def test_edited_evidence_invalidates_episode_and_old_embedding(episode_db:
     assert [item.text for item in revised_batch.evidence] == ["比较嵌入模型。", "New material"]
 
 
+@pytest.mark.integration
+async def test_writer_counts_earlier_user_turns_across_episode_cuts(episode_db: Database) -> None:
+    clock = FakeClock(SystemClock().now())
+    target = await _conversation(episode_db, clock)
+    events = PostgresEventLog(episode_db, clock)
+    episodes = PostgresEpisodeStore(episode_db, events)
+    writer_jobs = PostgresJobQueue(episode_db, kinds=(WRITE_MEMORY,))
+    clock.advance(IDLE_FOR + timedelta(seconds=1))
+    cutoff = clock.now() - IDLE_FOR
+    first = await episodes.batch(ALICE, target, cutoff)
+    assert first is not None
+    await episodes.save_batch(
+        ALICE,
+        first,
+        [EpisodeDraft(UUID(int=95500), 0, 1, "Notes", "A", "internal")],
+        clock.now(),
+        cutoff,
+    )
+    assert await writer_jobs.claim("background", 1, 30, clock.now()) == []
+
+    third = UUID(int=95501)
+    await PostgresConversationStore(episode_db, events).post(
+        ALICE,
+        MessageDraft(
+            third,
+            CONVERSATION,
+            "user",
+            ALICE.user_id,
+            "user",
+            [{"type": "text", "text": "Add this to the report."}],
+            "Add this to the report.",
+        ),
+        clock.now(),
+    )
+    clock.advance(IDLE_FOR + timedelta(seconds=1))
+    cutoff = clock.now() - IDLE_FOR
+    next_target = EpisodeTarget("conversation", CONVERSATION, 0, SECOND, third)
+    next_batch = await episodes.batch(ALICE, next_target, cutoff)
+    assert next_batch is not None and len(next_batch.evidence) == 1
+    (episode,) = await episodes.save_batch(
+        ALICE,
+        next_batch,
+        [EpisodeDraft(UUID(int=95502), 0, 0, "Report", "B", "internal")],
+        clock.now(),
+        cutoff,
+    )
+    (job,) = await writer_jobs.claim("background", 1, 30, clock.now())
+    assert job.payload == {"episode_id": str(episode.id)}
+
+
 async def _start_turn(
     tasks: PostgresTaskStore, bot_id: UUID, task_id: UUID, run_id: UUID, clock: FakeClock
 ) -> Run:
@@ -386,6 +438,7 @@ async def test_terminal_runs_enqueue_an_episode_and_acp_waits_for_idle(
     )
     assert embedding.payload == {"episode_id": str(episode.id)}
     assert episode.message_ids == (message_id,)
+    assert episode.scope_id == bot.scope_id
     assert await queue.complete(job, clock.now())
     async with episode_db.tenant_transaction(ALICE) as conn:
         await conn.execute(

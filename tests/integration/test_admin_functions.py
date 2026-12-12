@@ -28,6 +28,7 @@ APP_ADMIN_FUNCTIONS = {
     "due_conversation_summaries",
     "due_conversation_episodes",
     "defer_episode_job",
+    "settle_memory_write",
     "clear_finished_summary_job",
     "complete_job",
     "consume_invite",

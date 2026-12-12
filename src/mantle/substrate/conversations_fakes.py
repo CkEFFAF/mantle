@@ -528,7 +528,13 @@ class InMemoryConversationStore:
             current = await self.get_message(ctx, message_id)
             if (
                 current is None
-                or current.author_kind != "bot"
+                or current.status != "complete"
+                or (
+                    current.author_kind != "bot"
+                    and not (
+                        current.author_kind == "system" and "memory_question" in current.provenance
+                    )
+                )
                 or not current.content
                 or current.content[0].get("type") != "choice"
                 or current.content[0].get("answered") is not None

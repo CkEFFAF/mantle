@@ -132,10 +132,10 @@ _CANDIDATES = r"""
       FULL JOIN semantic AS v USING (domain, id)
     )
     SELECT c.*, m.scope_id, m.kind, m.content AS body, m.trust::text, m.provenance,
-      m.updated_at AS observed_at, m.valid_until
+      m.updated_at AS observed_at, m.valid_until, m.tier
     FROM candidates AS c JOIN public.memory_items AS m ON c.domain = 'memory' AND c.id = m.id
     UNION ALL
-    SELECT c.*, e.scope_id, 'episode', e.summary, e.trust::text, e.provenance, e.ended_at, NULL
+    SELECT c.*, e.scope_id, 'episode', e.summary, e.trust::text, e.provenance, e.ended_at, NULL, NULL
     FROM candidates AS c JOIN public.episodes AS e ON c.domain = 'episode' AND c.id = e.id
 """
 
@@ -143,7 +143,7 @@ _CANDIDATES = r"""
 _EARLIER = """
     SELECT e.id, e.scope_id, 'episode' AS kind, e.summary AS body, e.trust::text, e.provenance,
       e.ended_at AS observed_at, 'episode' AS domain, NULL AS valid_until,
-      NULL AS text_rank, NULL AS vector_rank, NULL AS similarity
+      NULL AS text_rank, NULL AS vector_rank, NULL AS similarity, NULL::text AS tier
     FROM public.episodes AS e JOIN public.conversations AS c
       ON (e.owner_id, e.owner_kind, e.source_id) = (c.owner_id, c.owner_kind, c.id)
     WHERE c.id = $1 AND e.source_kind = 'conversation' AND e.thread_id IS NULL
@@ -162,7 +162,7 @@ _EARLIER = """
 _VISIBLE_PIECES = """
     SELECT m.id, m.scope_id, m.kind, m.content AS body, m.trust::text, m.provenance,
       m.updated_at AS observed_at, 'memory' AS domain, m.valid_until,
-      NULL AS text_rank, NULL AS vector_rank, NULL AS similarity
+      NULL AS text_rank, NULL AS vector_rank, NULL AS similarity, m.tier
     FROM public.memory_items AS m JOIN public.scopes AS s
       ON (m.scope_id, m.owner_id, m.owner_kind) = (s.id, s.owner_id, s.owner_kind)
     WHERE m.id = ANY($1::uuid[]) AND s.status = 'active'
@@ -170,7 +170,7 @@ _VISIBLE_PIECES = """
         OR ($4::boolean AND m.status = 'archived'))
     UNION ALL
     SELECT e.id, e.scope_id, 'episode', e.summary, e.trust::text, e.provenance,
-      e.ended_at, 'episode', NULL, NULL, NULL, NULL
+      e.ended_at, 'episode', NULL, NULL, NULL, NULL, NULL
     FROM public.episodes AS e JOIN public.scopes AS s
       ON (e.scope_id, e.owner_id, e.owner_kind) = (s.id, s.owner_id, s.owner_kind)
     WHERE e.id = ANY($2::uuid[]) AND s.status = 'active'
@@ -190,7 +190,9 @@ def _piece(row: asyncpg.Record, ctx: TenantContext) -> ContextPiece:
         f"{row['domain']}:{row['id']}",
         trust,
         row["observed_at"],
-        tier=_TIERS[trust],
+        tier="tentative"
+        if trust == "untrusted"
+        else cast(Tier | None, row["tier"]) or _TIERS[trust],
         valid_until=row["valid_until"],
         text_rank=row["text_rank"],
         vector_rank=row["vector_rank"],

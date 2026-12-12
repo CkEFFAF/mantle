@@ -2,7 +2,7 @@
 
 import asyncio
 from datetime import datetime
-from typing import Annotated, Literal, NoReturn
+from typing import Annotated, Literal, NoReturn, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
@@ -36,11 +36,13 @@ from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import JobDraft
+from mantle.substrate.memory_writer_protocol import MemoryAnswer
 from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.tasks_protocol import TaskConflict
 
 from ..authentication import BrowserPrincipal, CurrentPrincipal, authorize_scope, identity_database
 from ..idempotency import IdempotentRequest, WriteResponse
+from ..memory_writes import memory_writer_store
 from ..supervision import ROUTE_MESSAGE, supervisor
 
 router = APIRouter(tags=["conversations"])
@@ -323,7 +325,38 @@ async def list_messages(
         request, principal, GrantOperation.CONVERSATIONS_READ, conversation.scope_id
     )
     page = await stores.store.messages(tenant, conversation_id, before=before, limit=limit)
-    return [message_reply(m) for m in page]
+    replies = [message_reply(message) for message in page]
+    if principal.kind is not PrincipalKind.SESSION or not request.app.state.local_background_models:
+        return replies
+    cards = {
+        reply.id: reply
+        for message, reply in zip(page, replies, strict=True)
+        if message.author_kind == "system"
+        and message.status == "complete"
+        and "memory_question" in message.provenance
+        and message.content
+        and message.content[0].get("type") == "choice"
+    }
+    if cards:
+        writer = memory_writer_store(request.app, stores.database)
+        questions = await writer.questions(
+            tenant, stores.clock.now(), len(cards), message_ids=tuple(cards)
+        )
+        pending = {question.message_id: question for question in questions}
+        for message_id, reply in cards.items():
+            block = reply.content[0]
+            question = pending.get(message_id)
+            if question is not None:
+                block.update(
+                    memory_question="open",
+                    existing_text=question.existing_text,
+                    proposed_text=question.proposed_text,
+                )
+            else:
+                block["memory_question"] = "closed"
+                if block.get("answered") is None:
+                    block["options"] = []
+    return replies
 
 
 @router.post(
@@ -482,6 +515,31 @@ async def choose_message(
     choice = await stores.store.get_message(tenant, message_id)
     if choice is None:
         _not_found()
+    memory_question = choice.provenance.get("memory_question")
+    if isinstance(memory_question, str) and choice.author_kind == "system":
+        try:
+            question_id = UUID(memory_question)
+        except ValueError:
+            _not_found()
+        option = body.option_id
+        if option not in ("use_new", "keep_old", "keep_both"):
+            raise MantleError(ErrorCode.VALIDATION_FAILED, "Invalid memory choice", status_code=422)
+        if not request.app.state.local_background_models:
+            _not_found()
+        outcome = await memory_writer_store(request.app, stores.database).answer(
+            tenant,
+            question_id,
+            cast(MemoryAnswer, option),
+            stores.clock.now(),
+            message_id=message_id,
+        )
+        if outcome == "not_found":
+            _not_found()
+        if outcome == "conflict":
+            raise MantleError(
+                ErrorCode.STATE_CONFLICT, "This memory question is no longer open", status_code=409
+            )
+        return Response(status_code=202)
     found = await supervisor(request)
     approval = choice.provenance.get("approval")
     if isinstance(approval, str) and choice.author_kind == "bot":

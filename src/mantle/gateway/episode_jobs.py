@@ -31,7 +31,9 @@ from mantle.substrate.episodes_protocol import (
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job
+from mantle.substrate.memory_writer_protocol import WRITE_MEMORY
 
+from .memory_writes import register_memory_writer
 from .model_router import RouterCaller, process_router
 from .readiness import DatabaseProvider
 
@@ -118,9 +120,10 @@ async def run_episodes(app: FastAPI, config: Settings) -> AsyncIterator[None]:
             try:
                 database = await provider.get()
                 if worker is None and database is not None and await database.schema_ready():
-                    queue = PostgresJobQueue(database, kinds=(CLOSE_EPISODE,))
+                    queue = PostgresJobQueue(database, kinds=(CLOSE_EPISODE, WRITE_MEMORY))
                     discovery = PostgresEpisodeDiscovery(database)
                     worker = register_episode_closer(app, database, queue, clock)
+                    register_memory_writer(app, database, worker, clock)
                 if queue is not None and discovery is not None and worker is not None:
                     now = clock.now()
                     if now >= next_scan:

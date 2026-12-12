@@ -3,7 +3,7 @@
 import math
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Literal, Protocol
 from uuid import UUID
@@ -19,7 +19,8 @@ from .protocol import Owner, UnitOfWork
 type MemoryKind = Literal[
     "fact", "preference", "decision", "procedure", "result", "todo", "profile"
 ]
-type MemoryStatus = Literal["active", "superseded", "archived", "deleted"]
+type MemoryStatus = Literal["active", "superseded", "expired", "archived", "deleted"]
+type MemoryTier = Literal["confirmed", "observed", "tentative"]
 type Trust = TrustLevel
 type Signal = Literal["useful", "wrong", "stale"]
 
@@ -34,6 +35,7 @@ MEMORY_KINDS: tuple[MemoryKind, ...] = (
 )
 MAX_CONTENT = 4000
 MAX_SUMMARY = 200
+MAX_RECALL_TEXT = 2000
 CANDIDATES = 50
 EMBED_MEMORY = "memory.embed"
 RECENCY_HALF_LIFE_DAYS = 30.0
@@ -82,6 +84,9 @@ class MemoryItem:
     version: int
     created_at: datetime
     updated_at: datetime
+    tier: MemoryTier = "observed"
+    episode_id: UUID | None = None
+    statement_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +102,12 @@ class MemoryDraft:
     provenance: JsonObject = field(default_factory=dict)
     authority_bot_id: UUID | None = None
     valid_until: datetime | None = None
+    tier: MemoryTier | None = None
+    episode_id: UUID | None = None
+    statement_at: datetime | None = None
+
+    def tier_for(self, reader: UUID) -> MemoryTier:
+        return self.tier or _source_tier(self.trust, self.provenance, reader)
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,8 +123,50 @@ class MemoryChanges:
         if self.source is None or (self.content is None and self.summary is None):
             return item.trust, item.provenance
         trust, provenance = self.source
+        if self.content is not None and _source_tier(trust, provenance, reader) == "confirmed":
+            return trust, provenance
         current = content_trust(item.trust, item.provenance, reader=reader)
         return derive((trust, current)), provenance
+
+    def tier_for(self, item: MemoryItem, reader: UUID) -> MemoryTier:
+        if self.source is None or (self.content is None and self.summary is None):
+            return item.tier
+        tier = _source_tier(*self.source, reader)
+        return item.tier if tier == "confirmed" and self.content is None else tier
+
+    def summary_for(self, item: MemoryItem, reader: UUID) -> str | None:
+        if self.summary is not None:
+            return self.summary
+        if (
+            self.source is not None
+            and self.content is not None
+            and self.tier_for(item, reader) == "confirmed"
+        ):
+            return None
+        return item.summary
+
+
+def _source_tier(trust: Trust, provenance: JsonObject, reader: UUID) -> MemoryTier:
+    level = content_trust(trust, provenance, reader=reader)
+    if level == "untrusted":
+        return "tentative"
+    if level == "trusted" and provenance.get("kind") == "user":
+        return "confirmed"
+    return "observed"
+
+
+def tombstone(item: MemoryItem) -> MemoryItem:
+    return replace(
+        item,
+        content="[deleted]",
+        summary=None,
+        status="deleted",
+        provenance={},
+        episode_id=None,
+        superseded_by=None,
+        valid_until=None,
+        statement_at=None,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,11 +193,12 @@ class RecallQuery:
     embedding: Embedding | None = None
     limit: int = 10
     touch: bool = True
+    vector_first: bool = False
 
     def __post_init__(self) -> None:
         if not 1 <= len(self.scopes) <= 16 or not 1 <= self.limit <= 50:
             raise InvalidMemory
-        if not self.text.strip() or len(self.text) > 2000:
+        if not self.text.strip() or len(self.text) > MAX_RECALL_TEXT:
             raise InvalidMemory
 
 
@@ -212,7 +266,14 @@ def score(
         }
         total = sum(WEIGHTS[name] * value for name, value in parts.items())
         scored.append(ScoredMemory(item, round(total, 6), parts))
-    scored.sort(key=lambda entry: (-entry.score, entry.item.id))
+    preferred_ranks = vector_ranks if query.vector_first else {}
+    scored.sort(
+        key=lambda entry: (
+            preferred_ranks.get(entry.item.id, CANDIDATES + 1),
+            -entry.score,
+            entry.item.id,
+        )
+    )
     return scored[: query.limit]
 
 
@@ -242,7 +303,10 @@ class MemoryStore(Protocol):
         work: UnitOfWork | None = None,
     ) -> MemoryItem: ...
 
-    async def get(self, ctx: TenantContext, memory_id: UUID) -> MemoryItem | None: ...
+    async def get(
+        self, ctx: TenantContext, memory_id: UUID, *, include_deleted: bool = False
+    ) -> MemoryItem | None:
+        """Read a visible memory, with optional access to its tombstone."""
 
     async def list_items(
         self,

@@ -7,7 +7,10 @@ from uuid import UUID
 
 import psycopg
 import pytest
-from conftest import GLOBAL_ROOT, DatabaseUrls, psycopg_url
+from alembic import command
+from alembic.config import Config
+from conftest import GLOBAL_ROOT, ROOT, DatabaseUrls, psycopg_url
+from psycopg.types.json import Jsonb
 
 from mantle.core.clock import SystemClock
 from mantle.core.fakes import FakeClock
@@ -168,11 +171,115 @@ async def test_an_agent_edit_cannot_keep_the_previous_trusted_label(stores: Stor
         now,
     )
     assert (changed.trust, changed.provenance) == ("untrusted", agent)
+    assert changed.tier == "tentative"
     feedback = await stores.memory.feedback(WRITER, memory_id, "useful", now)
     assert (feedback.trust, feedback.provenance) == ("untrusted", agent)
     (event,) = await stores.events.list(WRITER, types={"memory.updated"})
     assert (event.trust, event.provenance) == ("untrusted", agent)
     assert await stores.memory.get(OUTSIDER, memory_id) is None
+
+
+async def test_a_user_can_confirm_memory_by_editing_its_content(stores: Stores) -> None:
+    project = await stores.project()
+    now = stores.clock.now()
+    source = origin("user", ALICE_ROOT)
+    memory_id = await stores.remember(
+        2117,
+        project,
+        "Prefer written updates",
+        "preference",
+        trust="untrusted",
+        provenance=origin("file", "file:meeting"),
+    )
+    original = await stores.memory.get(WRITER, memory_id)
+    assert original is not None and original.tier == "tentative"
+    metadata = await stores.memory.update(
+        WRITER,
+        memory_id,
+        MemoryChanges(summary="Communication", source=("trusted", source)),
+        original.version,
+        now,
+    )
+    assert metadata.tier == "tentative"
+    edited = await stores.memory.update(
+        WRITER,
+        memory_id,
+        MemoryChanges(content="Use daily written updates", source=("trusted", source)),
+        metadata.version,
+        now,
+    )
+    assert (edited.tier, edited.trust, edited.summary) == ("confirmed", "trusted", None)
+    assert await stores.memory.get(WRITER, memory_id) == edited
+    assert await stores.memory.get(OUTSIDER, memory_id) is None
+
+
+@pytest.mark.integration
+def test_legacy_memory_tiers_and_expired_rows_survive_migration(
+    migrated_database: DatabaseUrls,
+) -> None:
+    config = Config(str(ROOT / "alembic.ini"))
+    first, second, third, fourth = (UUID(int=96_030 + i) for i in range(4))
+    ids = [first, second, third, fourth]
+    url = psycopg_url(migrated_database.admin)
+    command.downgrade(config, "0038")
+    try:
+        with psycopg.connect(url) as db:
+            db.execute(
+                "INSERT INTO public.scopes (id, owner_kind, owner_id, kind) "
+                "VALUES (%s, 'user', %s, 'project')",
+                (ALICE_ROOT, ALICE),
+            )
+            with db.cursor() as cursor:
+                cursor.executemany(
+                    "INSERT INTO public.memory_items "
+                    "(id, owner_kind, owner_id, scope_id, kind, content, trust, provenance, created_at, updated_at) "
+                    "VALUES (%s, 'user', %s, %s, 'fact', 'Calibration window', %s, %s, now(), now())",
+                    [
+                        (first, ALICE, ALICE_ROOT, "trusted", Jsonb(origin("user", ALICE_ROOT))),
+                        (
+                            second,
+                            ALICE,
+                            ALICE_ROOT,
+                            "untrusted",
+                            Jsonb(origin("provider", "model:external")),
+                        ),
+                        (third, ALICE, ALICE_ROOT, "trusted", Jsonb({})),
+                        (
+                            fourth,
+                            ALICE,
+                            ALICE_ROOT,
+                            "internal",
+                            Jsonb(origin("tool", "tool:search")),
+                        ),
+                    ],
+                )
+        command.upgrade(config, "head")
+        with psycopg.connect(url) as db:
+            assert db.execute(
+                "SELECT id, tier, statement_at = updated_at FROM public.memory_items "
+                "WHERE id = ANY(%s::uuid[]) ORDER BY id",
+                (ids,),
+            ).fetchall() == [
+                (first, "confirmed", True),
+                (second, "tentative", True),
+                (third, "tentative", True),
+                (fourth, "observed", True),
+            ]
+            db.execute("UPDATE public.memory_items SET status = 'expired' WHERE id = %s", (second,))
+        command.downgrade(config, "0038")
+        with psycopg.connect(url) as db:
+            assert db.execute(
+                "SELECT status, content FROM public.memory_items WHERE id = %s", (second,)
+            ).fetchone() == ("archived", "Calibration window")
+            assert db.execute(
+                "SELECT 1 FROM public.memory_search_terms WHERE memory_id = %s AND term = 'calibration'",
+                (second,),
+            ).fetchone() == (1,)
+    finally:
+        command.upgrade(config, "head")
+        with psycopg.connect(url) as db:
+            db.execute("DELETE FROM public.memory_items WHERE id = ANY(%s::uuid[])", (ids,))
+            db.execute("DELETE FROM public.scopes WHERE id = %s", (ALICE_ROOT,))
 
 
 async def test_group_memory_follows_group_roles(stores: Stores) -> None:
@@ -292,6 +399,31 @@ async def test_recall_ranks_by_text_vector_and_scope(stores: Stores) -> None:
     assert after == []
     wrong = await stores.memory.feedback(WRITER, cpu, "wrong", now)
     assert wrong.status == "archived" and wrong.feedback == -1
+
+
+async def test_writer_prefers_vector_neighbors_with_text_as_a_fallback(stores: Stores) -> None:
+    project = await stores.project()
+    close = await stores.remember(2134, project, "Runs use the CPU node", importance=0.1)
+    far = await stores.remember(2135, project, "Training runs use the GPU node", importance=0.9)
+    text_only = await stores.remember(2136, project, "GPU work is limited to the pilot")
+    now = stores.clock.now()
+    embedding = Embedding("test-embed", (1.0, 0.0))
+    await stores.memory.store_embedding(WRITER, close, embedding, now)
+    await stores.memory.store_embedding(WRITER, far, Embedding("test-embed", (0.0, 1.0)), now)
+    ordinary = await stores.memory.recall(
+        WRITER, RecallQuery((project,), "GPU", embedding=embedding, touch=False), now
+    )
+    writer = await stores.memory.recall(
+        WRITER,
+        RecallQuery((project,), "GPU", embedding=embedding, touch=False, vector_first=True),
+        now,
+    )
+    fallback = await stores.memory.recall(
+        WRITER, RecallQuery((project,), "GPU", touch=False, vector_first=True), now
+    )
+    assert ordinary[0].item.id == far
+    assert [result.item.id for result in writer] == [close, far, text_only]
+    assert [result.item.id for result in fallback] == [far, text_only]
 
 
 @pytest.mark.integration

@@ -143,6 +143,7 @@ ignore_imports = [
     "mantle.** -> mantle.substrate.scopes_protocol",
     "mantle.** -> mantle.substrate.records_protocol",
     "mantle.** -> mantle.substrate.memory_protocol",
+    "mantle.** -> mantle.substrate.memory_writer_protocol",
     "mantle.** -> mantle.substrate.episodes_protocol",
     "mantle.** -> mantle.substrate.context_protocol",
     "mantle.** -> mantle.substrate.refs_protocol",

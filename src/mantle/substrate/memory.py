@@ -8,13 +8,15 @@ from uuid import UUID
 
 import asyncpg
 
-from mantle.core.protocol import JsonObject
+from mantle.core.ids import UUID7Source
+from mantle.core.protocol import IdSource, JsonObject
 from mantle.core.tenancy import GLOBAL_OWNER_ID, TenantContext
 
 from .database import Connection, Database, DatabaseUnitOfWork
 from .events import PostgresEventLog
 from .jobs import PostgresJobQueue
 from .jobs_protocol import JobDraft
+from .memory_lineage import append_lineage, snapshot
 from .memory_protocol import (
     CANDIDATES,
     EMBED_MEMORY,
@@ -28,39 +30,44 @@ from .memory_protocol import (
     MemoryKind,
     MemoryNotFound,
     MemoryStatus,
+    MemoryTier,
     RecallQuery,
     ScoredMemory,
     Signal,
     Trust,
     memory_event,
     score,
+    tombstone,
     validate_draft,
 )
+from .memory_writer_protocol import LineageOperation
 from .protocol import Owner, OwnerKind, UnitOfWork
 from .registry import tenant_query
 from .scopes_protocol import can_write
 
 _SCOPE = "SELECT owner_kind, owner_id, status FROM public.scopes WHERE id = $1"
+_MEMORY_IDS = UUID7Source()
 _INSERT = """
     INSERT INTO public.memory_items (
       id, owner_kind, owner_id, scope_id, kind, content, summary, importance, confidence,
-      trust, provenance, authority_bot_id, valid_until, created_at, updated_at
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14)
+      trust, provenance, authority_bot_id, valid_until, created_at, updated_at, tier, episode_id,
+      statement_at
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14, $15, $16, $17)
     RETURNING id, owner_kind, owner_id, scope_id, kind, content, summary, importance,
       confidence, trust, provenance, status, superseded_by, authority_bot_id, valid_until,
-      last_used_at, use_count, feedback, version, created_at, updated_at
+      last_used_at, use_count, feedback, version, created_at, updated_at, tier, episode_id, statement_at
 """
 _GET = """
     SELECT id, owner_kind, owner_id, scope_id, kind, content, summary, importance, confidence,
       trust, provenance, status, superseded_by, authority_bot_id, valid_until, last_used_at,
-      use_count, feedback, version, created_at, updated_at
+      use_count, feedback, version, created_at, updated_at, tier, episode_id, statement_at
     FROM public.memory_items WHERE id = $1
 """
-_LOCK = "SELECT version FROM public.memory_items WHERE id = $1 FOR UPDATE"
+_GET_LOCKED = _GET + " FOR NO KEY UPDATE"
 _LIST = """
     SELECT id, owner_kind, owner_id, scope_id, kind, content, summary, importance, confidence,
       trust, provenance, status, superseded_by, authority_bot_id, valid_until, last_used_at,
-      use_count, feedback, version, created_at, updated_at
+      use_count, feedback, version, created_at, updated_at, tier, episode_id, statement_at
     FROM public.memory_items
     WHERE scope_id = $1 AND status = $2
       AND (cardinality($3::text[]) = 0 OR kind = ANY($3::text[]))
@@ -72,11 +79,12 @@ _UPDATE = """
     UPDATE public.memory_items
     SET content = $2, summary = $3, kind = $4, importance = $5, valid_until = $6,
         status = $7, feedback = $8, version = version + 1, updated_at = $9,
-        trust = $10, provenance = $11
+        trust = $10, provenance = $11, tier = $12, episode_id = $13,
+        superseded_by = $14, confidence = $15, statement_at = $16
     WHERE id = $1
     RETURNING id, owner_kind, owner_id, scope_id, kind, content, summary, importance,
       confidence, trust, provenance, status, superseded_by, authority_bot_id, valid_until,
-      last_used_at, use_count, feedback, version, created_at, updated_at
+      last_used_at, use_count, feedback, version, created_at, updated_at, tier, episode_id, statement_at
 """
 _DROP_EMBEDDINGS = "DELETE FROM public.memory_embeddings WHERE memory_id = $1"
 _STORE_EMBEDDING = """
@@ -113,13 +121,13 @@ _VECTOR_CANDIDATES = """
 _BY_IDS = """
     SELECT id, owner_kind, owner_id, scope_id, kind, content, summary, importance, confidence,
       trust, provenance, status, superseded_by, authority_bot_id, valid_until, last_used_at,
-      use_count, feedback, version, created_at, updated_at
+      use_count, feedback, version, created_at, updated_at, tier, episode_id, statement_at
     FROM public.memory_items WHERE id = ANY($1::uuid[])
 """
 _SEARCH = """
     SELECT id, owner_kind, owner_id, scope_id, kind, content, summary, importance, confidence,
       trust, provenance, status, superseded_by, authority_bot_id, valid_until, last_used_at,
-      use_count, feedback, version, created_at, updated_at
+      use_count, feedback, version, created_at, updated_at, tier, episode_id, statement_at
     FROM public.memory_items
     WHERE status = 'active' AND search @@ public.mantle_search_query($1)
     ORDER BY pg_catalog.ts_rank_cd(search, public.mantle_search_query($1)) DESC,
@@ -157,17 +165,54 @@ def _item(row: asyncpg.Record) -> MemoryItem:
         version=row["version"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+        tier=cast(MemoryTier, row["tier"]),
+        episode_id=row["episode_id"],
+        statement_at=row["statement_at"],
     )
 
 
 class PostgresMemoryStore:
     def __init__(
-        self, database: Database, events: PostgresEventLog, *, embedding_model: str | None = None
+        self,
+        database: Database,
+        events: PostgresEventLog,
+        *,
+        embedding_model: str | None = None,
+        ids: IdSource = _MEMORY_IDS,
     ) -> None:
         self._database = database
         self._events = events
         self._embedding_model = embedding_model
         self._jobs = PostgresJobQueue(database)
+        self._ids = ids
+
+    async def _record_edit(
+        self,
+        conn: Connection,
+        ctx: TenantContext,
+        item: MemoryItem,
+        op: LineageOperation,
+        before: MemoryItem | None,
+        now: datetime,
+        *,
+        bot_id: UUID | None = None,
+    ) -> None:
+        actor: JsonObject = {"kind": "user", "user_id": str(ctx.user_id)}
+        if bot_id is not None:
+            actor.update(kind="bot", bot_id=str(bot_id))
+        import_job = item.provenance.get("import_job_id")
+        if op == "add" and item.provenance.get("kind") == "import" and isinstance(import_job, str):
+            actor.update(kind="import", import_job_id=import_job)
+        await append_lineage(
+            conn,
+            self._ids(),
+            item,
+            op,
+            None if before is None else snapshot(before),
+            snapshot(item),
+            actor,
+            now,
+        )
 
     async def _embed_after_write(
         self, ctx: TenantContext, item: MemoryItem, now: datetime, work: DatabaseUnitOfWork
@@ -194,9 +239,9 @@ class PostgresMemoryStore:
             raise MemoryNotFound
         if not can_write(ctx, _item(row).owner):
             raise MemoryForbidden
-        await conn.fetchval(_LOCK, memory_id)
-        locked = await conn.fetchrow(_GET, memory_id)
-        assert locked is not None
+        locked = await conn.fetchrow(_GET_LOCKED, memory_id)
+        if locked is None or locked["status"] == "deleted":
+            raise MemoryNotFound
         return _item(locked)
 
     async def _save(
@@ -219,6 +264,11 @@ class PostgresMemoryStore:
             now,
             changed.trust,
             changed.provenance,
+            changed.tier,
+            changed.episode_id,
+            changed.superseded_by,
+            changed.confidence,
+            changed.statement_at,
         )
         assert row is not None
         return _item(row)
@@ -259,18 +309,31 @@ class PostgresMemoryStore:
                 draft.authority_bot_id,
                 draft.valid_until,
                 now,
+                draft.tier_for(ctx.user_id),
+                draft.episode_id,
+                draft.statement_at or now,
             )
             assert row is not None
             item = _item(row)
+            if draft.episode_id is None:
+                await self._record_edit(
+                    conn, ctx, item, "add", None, now, bot_id=draft.authority_bot_id
+                )
             await self._events.append(ctx, memory_event(ctx, item, "memory.created"), uow=unit)
             await self._embed_after_write(ctx, item, now, unit)
             return item
 
     @tenant_query
-    async def get(self, ctx: TenantContext, memory_id: UUID) -> MemoryItem | None:
+    async def get(
+        self, ctx: TenantContext, memory_id: UUID, *, include_deleted: bool = False
+    ) -> MemoryItem | None:
         async with self._database.tenant_transaction(ctx) as conn:
             row = await conn.fetchrow(_GET, memory_id)
-        return None if row is None or row["status"] == "deleted" else _item(row)
+        return (
+            None
+            if row is None or (row["status"] == "deleted" and not include_deleted)
+            else _item(row)
+        )
 
     @tenant_query
     async def list_items(
@@ -315,8 +378,10 @@ class PostgresMemoryStore:
                 current,
                 trust=trust,
                 provenance=provenance,
+                tier=changes.tier_for(current, ctx.user_id),
+                statement_at=current.statement_at if changes.content is None else now,
                 content=current.content if changes.content is None else changes.content,
-                summary=current.summary if changes.summary is None else changes.summary,
+                summary=changes.summary_for(current, ctx.user_id),
                 kind=current.kind if changes.kind is None else changes.kind,
                 importance=current.importance if changes.importance is None else changes.importance,
                 valid_until=current.valid_until
@@ -336,6 +401,7 @@ class PostgresMemoryStore:
             if changed.content != current.content:
                 await conn.execute(_DROP_EMBEDDINGS, memory_id)
             item = await self._save(conn, current, changed, now)
+            await self._record_edit(conn, ctx, item, "edit", current, now)
             await self._events.append(ctx, memory_event(ctx, item, "memory.updated"), uow=unit)
             if item.content != current.content:
                 await self._embed_after_write(ctx, item, now, unit)
@@ -349,7 +415,8 @@ class PostgresMemoryStore:
             conn = unit.connection_for(self._database, ctx)
             current = await self._writable(conn, ctx, memory_id)
             await conn.execute(_DROP_EMBEDDINGS, memory_id)
-            item = await self._save(conn, current, replace(current, status="deleted"), now)
+            item = await self._save(conn, current, tombstone(current), now)
+            await self._record_edit(conn, ctx, item, "forget", current, now)
             await self._events.append(ctx, memory_event(ctx, item, "memory.retracted"), uow=unit)
             return item
 
@@ -367,6 +434,15 @@ class PostgresMemoryStore:
             else:
                 changed = replace(current, valid_until=now)
             item = await self._save(conn, current, changed, now)
+            if signal != "useful":
+                await self._record_edit(
+                    conn,
+                    ctx,
+                    item,
+                    "archive" if signal == "wrong" else "expire",
+                    current,
+                    now,
+                )
             await self._events.append(
                 ctx, memory_event(ctx, item, "memory.feedback", signal=signal), uow=unit
             )

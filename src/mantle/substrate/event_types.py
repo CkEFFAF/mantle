@@ -139,6 +139,14 @@ class _EpisodePayload(_UserPayload):
     source_id: UUID
 
 
+class _MemoryWrittenPayload(_UserPayload):
+    memory_id: UUID
+    lineage_id: UUID
+    episode_id: UUID
+    action: Literal["add", "reinforce", "update", "supersede", "expire"]
+    replacement_id: UUID | None = None
+
+
 class _RefPayload(_UserPayload):
     ref_id: UUID
     kind: Literal["record", "memory", "scope", "url"]
@@ -246,6 +254,7 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "memory.created": _MemoryPayload,
         "episode.closed": _EpisodePayload,
         "memory.updated": _MemoryPayload,
+        "memory.written": _MemoryWrittenPayload,
         "memory.retracted": _MemoryPayload,
         "memory.feedback": _MemoryPayload,
         "ref.created": _RefPayload,

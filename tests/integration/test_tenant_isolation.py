@@ -40,6 +40,7 @@ from mantle.substrate.groups import PostgresGroupStore
 from mantle.substrate.idempotency import PostgresIdempotencyStore
 from mantle.substrate.idempotency_protocol import IdempotencyScope, StoredResponse
 from mantle.substrate.memory import PostgresMemoryStore
+from mantle.substrate.memory_writer import PostgresMemoryWriterStore
 from mantle.substrate.protocol import MissingTenantContext, Owner, ScopeRepository
 from mantle.substrate.providers import PostgresProviderStore
 from mantle.substrate.records import PostgresRecordStore
@@ -149,6 +150,10 @@ TENANT_MEMORY_QUERIES = {
 TENANT_EPISODE_QUERIES = {
     f"PostgresEpisodeStore.{name}"
     for name in ("batch", "save_batch", "get", "page", "evidence", "store_embedding")
+}
+TENANT_MEMORY_WRITER_QUERIES = {
+    f"PostgresMemoryWriterStore.{name}"
+    for name in ("finish", "postpone", "questions", "answer", "lineage", "undo")
 }
 TENANT_CONTEXT_QUERIES = {
     "PostgresContextSource.candidates",
@@ -327,6 +332,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresRecordStore,
             PostgresMemoryStore,
             PostgresEpisodeStore,
+            PostgresMemoryWriterStore,
             PostgresContextSource,
             PostgresContextTraceStore,
             PostgresRefStore,
@@ -378,6 +384,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_RECORD_QUERIES
         | TENANT_MEMORY_QUERIES
         | TENANT_EPISODE_QUERIES
+        | TENANT_MEMORY_WRITER_QUERIES
         | TENANT_CONTEXT_QUERIES
         | TENANT_REF_QUERIES
         | TENANT_PROVIDER_QUERIES
