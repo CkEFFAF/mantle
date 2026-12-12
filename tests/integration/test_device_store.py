@@ -79,6 +79,7 @@ async def registry_db(migrated_database: DatabaseUrls) -> AsyncIterator[Database
     finally:
         await db.close()
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+            conn.execute("DELETE FROM public.comments WHERE owner_id = ANY(%s::uuid[])", (owners,))
             conn.execute("DELETE FROM auth.users WHERE id = ANY(%s::uuid[])", (owners,))
             conn.execute("DELETE FROM public.events WHERE owner_id = ANY(%s::uuid[])", (owners,))
             conn.execute(

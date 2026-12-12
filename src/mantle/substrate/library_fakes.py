@@ -14,6 +14,7 @@ from .events_protocol import EventDraft
 from .jobs_protocol import JobDraft
 from .library_protocol import (
     Blob,
+    Comment,
     Conflict,
     Document,
     DocumentFormat,
@@ -30,6 +31,7 @@ from .protocol import InvalidUnitOfWork, UnitOfWork
 @dataclass
 class FakeLibraryUnit:
     scopes: set[str]
+    owner: UUID
     rows: dict[UUID, Item] = field(default_factory=dict)
     history: dict[tuple[UUID, UUID], FileVersion] = field(default_factory=dict)
     objects: dict[str, Blob] = field(default_factory=dict)
@@ -39,6 +41,93 @@ class FakeLibraryUnit:
     events: list[EventDraft] = field(default_factory=list)
 
     docs: dict[UUID, Document] = field(default_factory=dict)
+
+    annotations: dict[UUID, Comment] = field(default_factory=dict)
+
+    async def comment(self, key: UUID) -> Comment:
+        if key not in self.annotations:
+            raise Missing
+        return self.annotations[key]
+
+    async def comments(self, target: str, after: UUID | None, limit: int) -> list[Comment]:
+        return [
+            c
+            for c in sorted(self.annotations.values(), key=lambda row: row.id)
+            if c.target_key == target and (after is None or c.id > after)
+        ][:limit]
+
+    async def save_comment(self, row: Comment, event: EventDraft) -> None:
+        old = self.annotations.get(row.id)
+        if row.version == 1:
+            if old:
+                raise Duplicate
+            if row.author_kind == "user" and row.author_id != self.owner:
+                raise Conflict
+            if row.item_id and row.item_id not in self.rows:
+                raise Conflict
+            parent = self.annotations.get(row.thread_root) if row.thread_root else None
+            if row.thread_root and (not parent or parent.target_key != row.target_key):
+                raise Conflict
+        elif not old or old.target_key != row.target_key or old.version != row.version - 1:
+            raise Conflict
+        else:
+            row = replace(
+                old,
+                body=row.body,
+                suggestion=row.suggestion,
+                bot_status="cancelled" if old.bot_status == "pending" else old.bot_status,
+                status=row.status,
+                version=row.version,
+                updated_at=row.updated_at,
+            )
+        self.annotations[row.id] = row
+        self.events.append(event)
+
+    async def finish_comment_bot(self, key: UUID, replied: bool) -> None:
+        old = self.annotations.get(key)
+        if old and not old.thread_root and old.bot_status == "pending":
+            self.annotations[key] = replace(old, bot_status="replied" if replied else "cancelled")
+
+    async def reserve_device_acceptance(self, row: Comment) -> None:
+        old = self.annotations.get(row.id)
+        if (
+            not old
+            or old.item_id
+            or old.target_key != row.target_key
+            or old.version != row.version
+            or old.status != "open"
+            or not old.suggestion
+            or not row.suggestion
+            or (
+                "transfer" in old.suggestion
+                and old.suggestion["transfer"] != row.suggestion.get("transfer")
+            )
+        ):
+            raise Conflict
+        self.annotations[row.id] = replace(old, suggestion=row.suggestion)
+
+    async def pending_device_acceptance(self, root: UUID) -> UUID | None:
+        return next(
+            (
+                r.id
+                for r in self.annotations.values()
+                if (r.id == root or r.thread_root == root)
+                and r.status == "open"
+                and r.item_id is None
+                and r.suggestion
+                and "transfer" in r.suggestion
+            ),
+            None,
+        )
+
+    async def delete_comment(self, row: Comment, event: EventDraft) -> None:
+        old = self.annotations.get(row.id)
+        if not old or old.version != row.version:
+            raise Conflict
+        self.annotations = {
+            k: c for k, c in self.annotations.items() if k != row.id and c.thread_root != row.id
+        }
+        self.events.append(event)
 
     async def document(self, key: UUID, *, include_trashed: bool = False) -> Document:
         if key not in self.docs or ((await self.item(key)).deleted_at and not include_trashed):
@@ -216,6 +305,7 @@ class FakeLibraryUnit:
                 self.objects[blob.sha256] = replace(
                     blob, refcount=blob.refcount - 1, zero_since=now if blob.refcount == 1 else None
                 )
+        self.annotations = {k: c for k, c in self.annotations.items() if c.item_id not in doomed}
         for item in doomed:
             self.docs.pop(item, None)
             del self.rows[item]
@@ -247,7 +337,9 @@ class FakeLibraryStore:
         if work is not None:
             raise InvalidUnitOfWork
         async with self.lock:
-            unit = deepcopy(self.data.get(ctx.user_id, FakeLibraryUnit({f"user:{ctx.user_id}"})))
+            unit = deepcopy(
+                self.data.get(ctx.user_id, FakeLibraryUnit({f"user:{ctx.user_id}"}, ctx.user_id))
+            )
             yield unit
             if write:
                 self.data[ctx.user_id] = unit

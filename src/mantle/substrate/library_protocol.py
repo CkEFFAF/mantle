@@ -136,8 +136,53 @@ class Document:
     pending: tuple[bytes, ...] = field(default=(), repr=False)
 
 
+type CommentStatus = Literal["open", "resolved", "accepted", "rejected", "orphaned"]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Comment:
+    id: UUID
+    target_key: str
+    item_id: UUID | None
+    target: JsonObject = field(repr=False)
+    anchor: JsonObject = field(repr=False)
+    thread_root: UUID | None
+    author_kind: Literal["user", "bot"]
+    author_id: UUID
+    body: str = field(repr=False)
+    kind: Literal["comment", "suggestion"]
+    suggestion: JsonObject | None = field(repr=False)
+    bot_status: Literal["pending", "replied", "cancelled"] | None = None
+    status: CommentStatus
+    trust: Literal["untrusted"] = "untrusted"
+    version: int
+    created_at: datetime
+    updated_at: datetime
+
+
 class LibraryUnit(Protocol):
     """Bound to one user for its entire lifetime. Writes take a per-owner lock."""
+
+    async def comment(self, key: UUID) -> Comment:
+        """Return an owned comment or raise Missing."""
+
+    async def comments(self, target: str, after: UUID | None, limit: int) -> list[Comment]:
+        """Page over one target in creation order."""
+
+    async def save_comment(self, row: Comment, event: EventDraft) -> None:
+        """Insert or update a comment and append its event atomically."""
+
+    async def finish_comment_bot(self, key: UUID, replied: bool) -> None:
+        """Record one terminal outcome for an outstanding review request."""
+
+    async def reserve_device_acceptance(self, row: Comment) -> None:
+        """Persist a recoverable intent before a confirmed device write."""
+
+    async def pending_device_acceptance(self, root: UUID) -> UUID | None:
+        """Return the suggestion blocking changes to this discussion, if any."""
+
+    async def delete_comment(self, row: Comment, event: EventDraft) -> None:
+        """Remove a comment and its replies, checking the expected version."""
 
     async def document(self, key: UUID, *, include_trashed: bool = False) -> Document: ...
     async def documents(

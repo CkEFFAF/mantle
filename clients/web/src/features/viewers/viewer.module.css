@@ -131,3 +131,7 @@
   .footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
   .glyph { width: 34px; height: 38px; }
 }
+
+.pageCanvas { margin: auto; position: relative; flex: none; line-height: 0; }
+.area { position: absolute; box-sizing: border-box; border: 2px solid var(--primary); background: #628aff3d; pointer-events: none; }
+.sheet td[data-selected=true] { background: light-dark(#dfebff, #233b63); box-shadow: inset 0 0 0 1px var(--primary); }

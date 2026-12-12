@@ -185,7 +185,9 @@ export function collaborate(user: string, id: string, doc: Y.Doc, progress: (s: 
     connect()
   }
   void start()
+  window.addEventListener('mantle:document:' + id, pull)
   return () => {
+    window.removeEventListener('mantle:document:' + id, pull)
     doc.off('update', local)
     presence.off('change', onPresence)
     presence.setLocalState(null)

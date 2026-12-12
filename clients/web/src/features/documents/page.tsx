@@ -12,6 +12,7 @@ import { isUuid } from '../../panels/contract'
 import { useAction } from '../../ui/use-action'
 import { ActionError, QueryStatus } from '../../ui/workspace'
 import { useViewer } from '../auth/viewer'
+import ReviewSpace from '../comments/space'
 import { collaborate } from './sync'
 import type { Progress } from './sync'
 import ui from './documents.module.css'
@@ -66,7 +67,10 @@ function Session({ entry, user }: { entry: Entry; user: string }) {
       <ActionError error={action.error} />
     </div>
     {connection?.state.ready && phase !== 'revoked' && <Suspense fallback={<p role="status">{t('loading')}</p>}>
-      <Editor doc={connection.doc} />
+      <ReviewSpace target={{ document_id: id }} scope={entry.scope_id} seq={connection.state.seq} disabled={!live}
+        committed={() => window.dispatchEvent(new Event('mantle:document:' + id))}>
+        <Editor doc={connection.doc} />
+      </ReviewSpace>
     </Suspense>}
   </main>
 }

@@ -280,12 +280,15 @@ class DeviceFileService:
         return bytes(data), size, version
 
     async def write(
-        self, path: str, base_hash: str, content: bytes, transfer: UUID
+        self, path: str, base_hash: str, content: bytes, transfer: UUID, *, restart: bool = False
     ) -> DeviceFileSaved:
         if len(content) > MAX_CONTENT:
             raise MantleError(ErrorCode.VALIDATION_FAILED, "File exceeds 4 MiB", status_code=413)
         common: JsonObject = {"path": path, "base_hash": base_hash, "transfer_id": str(transfer)}
         try:
+            if restart:
+                # A previous gateway may have exited after staging some bytes.
+                await self.call("files.write", {**common, "mode": "abort"})
             for offset in range(0, max(1, len(content)), CHUNK):
                 chunk = content[offset : offset + CHUNK]
                 result = _check(

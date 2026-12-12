@@ -37,6 +37,7 @@ from .routes import (
     account,
     admin,
     bots,
+    comments,
     context,
     conversations,
     device_files,
@@ -308,6 +309,7 @@ def create_app(
                 layouts.install(app, clock=clock, ids=next_id)
                 library.install(app, config, clock, next_id)
                 app.include_router(documents.router)
+                app.include_router(comments.router)
                 app.include_router(device_files.router)
             install_supervision(app, clock=clock, ids=next_id)
             install_realtime(app, config)

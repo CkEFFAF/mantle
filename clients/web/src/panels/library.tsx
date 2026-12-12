@@ -58,7 +58,7 @@ function HistoryList({ row, refresh }: { row: LibraryItem; refresh: () => Promis
         {revision.id === row.current_version_id
           ? <span className={styles.tag}><Check />{t('library.current')}</span>
           : collaborative(row) ? null : <button disabled={change.busy} onClick={() => void change.action(() => revert(revision.id))}>{t('library.revert')}</button>}
-        <PreviewButton compact target={{ item: row.id, name: row.name, revision: revision.id, size: revision.size }} />
+        <PreviewButton compact target={{ item: row.id, name: row.name, revision: revision.id, size: revision.size, collaborative: collaborative(row), scope: row.scope_id }} />
         <a href={downloadUrl(row.id, revision.id)} download aria-label={t('library.downloadVersion')}><Download /></a>
       </div>)}
     {versions.hasNextPage && <button disabled={versions.isFetchingNextPage}
@@ -251,7 +251,7 @@ export default function Library({ panel, workspace }: PanelProps) {
               </span>
             </button>
             {!trash && row.kind === 'file' && row.current_version_id &&
-              <PreviewButton compact className={styles.quiet} target={{ item: row.id, name: row.name, revision: row.current_version_id }} />}
+              <PreviewButton compact className={styles.quiet} target={{ item: row.id, name: row.name, revision: row.current_version_id, collaborative: collaborative(row), scope: row.scope_id }} />}
             {trash ? <button onClick={() => void action.action(() => restore(row))} disabled={locked}><RotateCcw />{t('library.restore')}</button>
               : row.kind === 'file' ? <a href={downloadUrl(row.id)} download aria-label={t('library.download', { name: row.name })}><Download /></a>
               : row.kind === 'link' && row.url ? <a href={row.url} target="_blank" rel="noopener noreferrer" aria-label={t('library.visit', { name: row.name })}><ChevronRight /></a>

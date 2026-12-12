@@ -21,10 +21,12 @@ from mantle.auth.sessions import CSRF_HEADER
 from mantle.core.clock import SystemClock
 from mantle.core.fakes import FakeClock
 from mantle.core.settings import PasswordKdfSettings, Settings
-from mantle.files.device import CHUNK, MAX_CONTENT
+from mantle.files.device import CHUNK, MAX_CONTENT, DeviceFileService
 from mantle.gateway.app import create_app
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.database import Database
+from mantle.substrate.library import PostgresLibraryUnit
+from mantle.substrate.library_protocol import StorageUnavailable
 from sim.device import SimulatedPeer
 
 PATH = "/work/notes.txt"
@@ -98,7 +100,9 @@ class PeerFiles:
 
 
 @pytest.mark.integration
-async def test_device_files(migrated_database: DatabaseUrls, registry_db: Database, tmp_path: Path):
+async def test_device_files(
+    migrated_database: DatabaseUrls, registry_db: Database, tmp_path: Path, monkeypatch
+):
     secrets = tmp_path / "secrets"
     clock = FakeClock(SystemClock().now())
     _, key, _ = await _seed(registry_db, secrets, clock)
@@ -108,6 +112,7 @@ async def test_device_files(migrated_database: DatabaseUrls, registry_db: Databa
         app = create_app(
             Settings(
                 database_url=SecretStr(migrated_database.app),
+                database_pool_max_size=1,
                 secrets_dir=secrets,
                 features=frozenset({"m1", "m2", "m4"}),
                 public_url=origin,
@@ -335,6 +340,101 @@ async def test_device_files(migrated_database: DatabaseUrls, registry_db: Databa
                         )
                         assert guest_save.status_code == 200 and fs.content == shared_content
                         assert all(v.args["allowed_root"] == "/work" for v in peer.invokes[-2:])
+                        # A shared path remains subject to current grants, explicit consent and hash checks.
+                        comment_query = {
+                            "target": f"device:{DEVICE}",
+                            "path": PATH,
+                            "version": "1:1",
+                        }
+                        note = {
+                            "target": {
+                                "device_id": str(DEVICE),
+                                "path": PATH,
+                                "content_hash": fs.hash(),
+                            },
+                            "body": "more precise",
+                            "replacement": "updated",
+                            "anchor": {"kind": "text", "start": 0, "quote": "shared"},
+                        }
+                        post_headers = {**other, "Idempotency-Key": "create-device-comment"}
+                        created = await guest.post("/v1/comments", headers=post_headers, json=note)
+                        assert created.status_code == 201
+                        comment_id = created.json()["id"]
+                        accept = f"/v1/comments/{comment_id}/accept"
+                        page = await guest.get("/v1/comments", params=comment_query)
+                        assert page.status_code == 200 and page.json()["items"][0]["can_accept"]
+                        assert (await owner.get("/v1/comments", params=comment_query)).json()[
+                            "items"
+                        ] == []
+                        change = {"version": 1, "start": 0, "revision": fs.hash()}
+                        assert (
+                            await guest.post(accept, headers=other, json=change)
+                        ).status_code == 403
+                        assert fs.content == shared_content
+                        consent = {**other, "X-Mantle-Confirm": "files.write"}
+                        fs.content = b"conflicting edit"
+                        assert (
+                            await guest.post(accept, headers=consent, json=change)
+                        ).status_code == 409
+                        assert fs.content == b"conflicting edit"
+                        fs.content = shared_content
+                        # Lose the database transaction after the device has already
+                        # acknowledged an atomic replacement. A new request must reconcile.
+                        confirmed = {**consent, "Idempotency-Key": "apply-device-change"}
+
+                        # A process can exit with bytes on the device. The same key and
+                        # transfer must first clear that staging area, then start at zero.
+                        attempts = []
+
+                        async def lose_staged(self, path, digest, content, transfer, *, restart):
+                            assert not restart
+                            attempts.append(str(transfer))
+                            fs.staged.extend(b"partial")
+                            raise StorageUnavailable
+
+                        with monkeypatch.context() as patch:
+                            patch.setattr(DeviceFileService, "write", lose_staged)
+                            stopped = await asyncio.wait_for(
+                                guest.post(accept, headers=confirmed, json=change), 10
+                            )
+                        assert stopped.status_code == 503 and fs.content == shared_content
+                        different = await guest.post(
+                            accept, headers=confirmed, json={**change, "start": 1}
+                        )
+                        assert different.status_code == 422
+
+                        async def fail_after_write(self, row, event):
+                            assert row.status == "accepted" and fs.content == b"updated edit"
+                            raise StorageUnavailable
+
+                        with monkeypatch.context() as patch:
+                            patch.setattr(PostgresLibraryUnit, "save_comment", fail_after_write)
+                            lost = await guest.post(accept, headers=confirmed, json=change)
+                        assert lost.status_code == 503
+                        assert [
+                            v.args["mode"]
+                            for v in peer.invokes
+                            if v.op == "files.write" and v.args.get("transfer_id") == attempts[0]
+                        ] == ["abort", "stage", "commit"]
+                        writes = sum(v.op == "files.write" for v in peer.invokes)
+                        page = await guest.get("/v1/comments", params=comment_query)
+                        assert page.json()["items"][0]["reconcile"]
+                        assert (
+                            await guest.post(
+                                f"/v1/comments/{comment_id}/reject",
+                                headers=other,
+                                json={"version": 1},
+                            )
+                        ).status_code == 409
+                        result = await guest.post(accept, headers=confirmed, json=change)
+                        assert sum(v.op == "files.write" for v in peer.invokes) == writes
+                        replay = await guest.post("/v1/comments", headers=post_headers, json=note)
+                        assert replay.status_code == 201 and replay.json() == created.json()
+                        assert replay.headers["Idempotent-Replayed"] == "true"
+                        assert result.status_code == 200 and result.json()["status"] == "accepted"
+                        shared_content = b"updated edit"
+                        assert fs.content == shared_content
+                        assert all(v.args["allowed_root"] == "/work" for v in peer.invokes[-2:])
                         fs.read_started.clear()
                         fs.resume.clear()
                         pending = asyncio.create_task(guest.get(FILES + "/content", params=query))
@@ -348,8 +448,20 @@ async def test_device_files(migrated_database: DatabaseUrls, registry_db: Databa
                         assert (
                             canceled.status_code == 404 and shared_content not in canceled.content
                         )
+                        replay = await guest.post(accept, headers=confirmed, json=change)
+                        assert (
+                            replay.headers["Idempotent-Replayed"] == "true"
+                            and replay.json() == result.json()
+                        )
                         gone = await guest.get(FILES + "/stat", params=query)
                         assert gone.status_code == 404
+                        assert (
+                            await guest.get("/v1/comments", params=comment_query)
+                        ).status_code == 404
+                        forbidden = await guest.delete(
+                            f"/v1/comments/{comment_id}?version=2", headers=other
+                        )
+                        assert forbidden.status_code == 404
                     finally:
                         await peer.close()
         finally:

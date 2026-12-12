@@ -7,7 +7,7 @@ const WINDOW = 4 * 1024 * 1024
 
 export type PreviewTarget = { name: string } & (
   | { device: string; path: string }
-  | { item: string; revision: string; size?: number }
+  | { item: string; revision: string; size?: number; collaborative?: boolean; scope?: string }
 )
 
 export type Snapshot = { target: PreviewTarget; size: number; version: string; prefix?: Uint8Array }

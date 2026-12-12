@@ -1762,3 +1762,128 @@ test('collaborative draft survives an expired session without staying visible', 
   await expect(editor).toContainText('Original local draft')
   await expect.poll(room.text).toBe('Original local draft')
 })
+
+for (const format of ['markdown', 'richtext'] as const) {
+  test('comments capture and confirm a collaborative ' + format + ' suggestion', async ({ page }, testInfo) => {
+    await installLayouts(page)
+    const document = id(852)
+    const room = await documentsFixture(page, document, user, format)
+    if (format === 'richtext') await page.setViewportSize({ width: 375, height: 812 })
+    let posted: Schemas['CreateComment'] | undefined
+    let accepted = false
+    await page.route('**/v1/comments**', (route) => {
+      const request = route.request()
+      if (request.method() === 'GET') {
+        const anchor = posted?.anchor
+        const items = anchor ? [{
+          ...base, ...posted, id: id(858), author_kind: 'user', author_id: user, kind: 'suggestion',
+          thread_root: null, anchor, start: 4, end: 6, distance: 0, trust: 'untrusted',
+          status: accepted ? 'accepted' : 'open', can_accept: !accepted, bot_status: null, reconcile: false,
+        }] : []
+        return route.fulfill({ json: { items, revision: String(anchor?.kind === 'yjs' ? anchor.seq : 0), next_cursor: null } })
+      }
+      expect(request.headers()['x-csrf-token']).toBe('fixture-csrf')
+      expect(request.headers()['idempotency-key']).toBeTruthy()
+      if (request.url().endsWith('/accept')) {
+        const anchor = posted?.anchor
+        expect(request.postDataJSON()).toEqual({ start: 4, version: 1, revision: String(anchor?.kind === 'yjs' ? anchor.seq : 0) })
+        accepted = true
+      } else posted = request.postDataJSON()
+      return route.fulfill({ json: { id: id(858), version: accepted ? 2 : 1, status: accepted ? 'accepted' : 'open' } })
+    })
+    await page.goto('/d/' + document)
+    const editor = page.getByRole('textbox', { name: 'Document body' })
+    await editor.click()
+    await page.keyboard.insertText('🚲河边 雨量')
+    await expect.poll(format === 'markdown' ? room.text : room.xml).toContain('雨量')
+    await expect(page.getByRole('status')).toContainText('Synced')
+    await page.keyboard.press('Control+End')
+    await page.keyboard.press('Shift+ArrowLeft')
+    await page.keyboard.press('Shift+ArrowLeft')
+    await page.getByRole('button', { name: 'Comments', exact: true }).click()
+    const panel = page.getByRole('complementary', { name: 'Comments' })
+    await expect(panel.locator('blockquote')).toHaveText('雨量')
+    await panel.getByLabel('Write a comment').fill('Clarify units')
+    await panel.getByLabel('Suggest a change').check()
+    await panel.getByLabel('Replace with').fill('降水量')
+    await panel.getByRole('button', { name: 'Post' }).click()
+    await expect(panel.locator('ins')).toHaveText('降水量')
+    expect(posted).toMatchObject({ target: { document_id: document }, body: 'Clarify units',
+      anchor: { kind: 'yjs', start: 4, quote: '雨量', start_rel: expect.any(String), end_rel: expect.any(String) } })
+    await panel.getByRole('button', { name: 'Accept', exact: true }).click()
+    expect(accepted).toBe(false)
+    await expect(panel.getByRole('button', { name: 'Apply and save' })).toBeInViewport()
+    await expect(editor).toContainText('雨量')
+    expect(await page.evaluate(() => window.innerWidth >= window.document.documentElement.scrollWidth)).toBe(true)
+    await page.screenshot({ path: testInfo.outputPath('comment-' + format + '.png') })
+    await panel.getByRole('button', { name: 'Apply and save' }).click()
+    await expect(panel.getByText('Accepted', { exact: true })).toBeVisible()
+    expect(accepted).toBe(true)
+  })
+}
+
+test('comments preserve file coordinates for text, table cells and normalized PDF selections', async ({ page }, testInfo) => {
+  const { open, close, dialog } = await viewerLibrary(page, {
+    'notes.txt': Buffer.from('🚲河边 雨量'), 't.csv': Buffer.from('North,Alpha\nWest,Beta'), 'sample.pdf': samplePdf(),
+  })
+  const posted: Schemas['CreateComment'][] = []
+  await page.route('**/v1/comments**', (route) => {
+    const request = route.request()
+    if (request.method() === 'GET') return route.fulfill({ json: { items: [], revision: '1', next_cursor: null } })
+    posted.push(request.postDataJSON())
+    return route.fulfill({ status: 201, json: { id: id(865), version: 1, status: 'open' } })
+  })
+  const panel = dialog.getByRole('complementary', { name: 'Comments' })
+  const toggle = dialog.getByRole('button', { name: 'Comments', exact: true })
+  async function post(count: number) {
+    await panel.getByLabel('Write a comment').fill('Review')
+    await expect(panel.getByLabel('Suggest a change')).toHaveCount(count === 1 ? 1 : 0)
+    await panel.getByRole('button', { name: 'Post' }).click()
+    await expect.poll(() => posted.length).toBe(count)
+    await expect(panel.getByLabel('Write a comment')).toHaveCount(0)
+    await close()
+  }
+  await open('notes.txt')
+  await dialog.locator('pre').evaluate((el) => {
+    const range = document.createRange()
+    const selection = window.getSelection()
+    if (!selection || !el.firstChild) throw new Error('Missing preview text')
+    range.setStart(el.firstChild, 5)
+    range.setEnd(el.firstChild, 7)
+    selection.removeAllRanges()
+    selection.addRange(range)
+  })
+  await toggle.click()
+  await expect(panel.locator('blockquote')).toHaveText('雨量')
+  await post(1)
+  expect(posted[0]).toMatchObject({ target: { library_item: id(600), version: id(700) },
+    anchor: { kind: 'text', page: 0, start: 4, quote: '雨量' } })
+  await open('t.csv')
+  await dialog.getByText('North', { exact: true }).click()
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowDown')
+  await expect(dialog.getByText('Beta', { exact: true })).toBeFocused()
+  await page.keyboard.press('Shift+Enter')
+  await expect(dialog.getByText('Beta', { exact: true })).toHaveAccessibleDescription('Selected cell')
+  await toggle.click()
+  await expect(panel.locator('blockquote')).toContainText('A1 – B2')
+  await post(2)
+  expect(posted[1]?.anchor).toMatchObject({ kind: 'cells', row: 1, column: 1, end_row: 2, end_column: 2 })
+  await open('sample.pdf')
+  const canvas = dialog.locator('canvas')
+  await expect(canvas).toBeVisible()
+  await toggle.click()
+  await expect(panel).toBeVisible()
+  const bounds = await canvas.boundingBox()
+  if (!bounds) throw new Error('Missing PDF canvas')
+  await page.mouse.move(bounds.x + bounds.width * .2, bounds.y + bounds.height * .1)
+  await page.mouse.down()
+  await page.mouse.move(bounds.x + bounds.width * .6, bounds.y + bounds.height * .3)
+  await page.mouse.up()
+  await panel.getByRole('button', { name: 'Comment on selection' }).click()
+  await expect(panel.locator('blockquote')).toHaveText('Page 1')
+  await page.screenshot({ path: testInfo.outputPath('comment-pdf.png') })
+  await post(3)
+  expect(posted[2]?.anchor).toMatchObject({ kind: 'pdf', page: 1, x: expect.closeTo(.2, 2),
+    y: expect.closeTo(.1, 2), width: expect.closeTo(.4, 2), height: expect.closeTo(.2, 2) })
+})

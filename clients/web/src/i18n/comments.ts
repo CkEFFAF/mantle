@@ -1,0 +1,26 @@
+export const commentsZh = {
+  selected: '已选中的单元格', title: '评论', close: '收起评论', add: '评论选区', send: '发布', cancel: '取消', update: '保存修改',
+  hint: '选中文字后点「评论选区」。', pdfHint: '在页面上拖出矩形，或评论整页。', tableHint: '点选单元格，按住 Shift 可扩展选区。',
+  unavailable: '没有可用选区。请重新选择不超过 2,048 个字的原文。', note: '写下评论', suggest: '提出修改建议',
+  next: '替换为', empty: '删除所选文字', edit: '编辑', remove: '删除', resolve: '解决', accept: '接受', reject: '拒绝',
+  reply: '回复', you: '我', bot: '机器人', ask: '请机器人建议', manual: '仅评论', more: '加载更多', refresh: '刷新',
+  confirm: '确认接受并写入', confirmDevice: '确认替换设备文件', confirmDelete: '确认删除评论及回复', failed: '未能生成建议，原文未改动。',
+  askHelp: '将通过所选机器人的模型发送这条评论、引用和前后各最多 32 个字符。机器人只能提出建议。',
+  cancelled: '请求已取消，未生成建议。', recover: '设备内容已与建议一致。确认后只更新评论状态。', complete: '确认已写入',
+  pending: '正在等待机器人回复', applied: '建议已接受，已保存新版本。', archived: '正在查看原版本，重新打开文件可见修改。',
+  stale: '此选区已变化，请重新核对。', approximate: '近似匹配，不能直接接受', locate: '查看引用', page: '第 {{page}} 页', cell: '表格',
+  state: { open: '待处理', resolved: '已解决', accepted: '已接受', rejected: '已拒绝', orphaned: '原选区已失效' },
+}
+export const commentsEn = {
+  selected: 'Selected cell', title: 'Comments', close: 'Close comments', add: 'Comment on selection', send: 'Post', cancel: 'Cancel', update: 'Save changes',
+  hint: 'Select text and choose “Comment on selection”.', pdfHint: 'Drag a rectangle on a page, or comment on the whole page.', tableHint: 'Select a cell. Shift-click to extend the range.',
+  unavailable: 'Select up to 2,048 characters of the original text and try again.', note: 'Write a comment', suggest: 'Suggest a change',
+  next: 'Replace with', empty: 'Delete selected text', edit: 'Edit', remove: 'Delete', resolve: 'Resolve', accept: 'Accept', reject: 'Reject',
+  reply: 'Reply', you: 'You', bot: 'Bot', ask: 'Ask a bot', manual: 'Comment only', more: 'Load more', refresh: 'Refresh',
+  confirm: 'Apply and save', confirmDevice: 'Confirm device file replacement', confirmDelete: 'Delete comment and replies', failed: 'No suggestion was generated. The original is unchanged.',
+  askHelp: 'The bot’s model will receive this comment, the quote and up to 32 characters on either side. It can only suggest a change.',
+  cancelled: 'Request cancelled. No suggestion was generated.', recover: 'The file already matches the suggestion. Confirm to finish the review without another write.', complete: 'Confirm saved change',
+  pending: 'Waiting for a bot reply', applied: 'Suggestion accepted. A new version has been saved.', archived: 'This preview shows the original version. Reopen the file to see changes.',
+  stale: 'The selection changed. Check the source again.', approximate: 'Approximate match. Cannot apply directly.', locate: 'Show selection', page: 'Page {{page}}', cell: 'Sheet',
+  state: { open: 'Open', resolved: 'Resolved', accepted: 'Accepted', rejected: 'Rejected', orphaned: 'Selection unavailable' },
+}

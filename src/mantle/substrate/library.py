@@ -17,6 +17,7 @@ from .jobs import PostgresJobQueue
 from .jobs_protocol import JobDraft
 from .library_protocol import (
     Blob,
+    Comment,
     Conflict,
     Document,
     DocumentFormat,
@@ -101,6 +102,12 @@ _PURGE = """
 """
 
 
+def _comment(row: asyncpg.Record) -> Comment:
+    data = dict(row)
+    del data["owner_id"], data["owner_kind"]
+    return Comment(**data)
+
+
 def _item(row: asyncpg.Record) -> Item:
     data = dict(row)
     del data["owner_id"], data["owner_kind"]
@@ -148,6 +155,123 @@ class PostgresLibraryUnit:
         self.work = unit
         self.ctx = ctx
         self.user = ctx.user_id
+
+    @tenant_query
+    async def comment(self, key: UUID) -> Comment:
+        data = await self.conn.fetchrow(
+            "SELECT * FROM public.comments WHERE owner_id=$1 AND id=$2", self.user, key
+        )
+        if data is None:
+            raise Missing
+        return _comment(data)
+
+    @tenant_query
+    async def comments(self, target: str, after: UUID | None, limit: int) -> list[Comment]:
+        rows = await self.conn.fetch(
+            """SELECT * FROM public.comments WHERE owner_id=$1 AND target_key=$2
+               AND ($3::uuid IS NULL OR id>$3) ORDER BY id LIMIT $4""",
+            self.user,
+            target,
+            after,
+            limit,
+        )
+        return [_comment(row) for row in rows]
+
+    @tenant_query
+    async def save_comment(self, row: Comment, event: EventDraft) -> None:
+        if row.version == 1:
+            if row.author_kind == "user" and row.author_id != self.user:
+                raise Conflict
+            await self.conn.execute(
+                """INSERT INTO public.comments (owner_kind,owner_id,id,target_key,item_id,target,anchor,
+                   thread_root,author_kind,author_id,body,kind,suggestion,status,trust,version,created_at,updated_at,bot_status)
+                   VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'untrusted',1,$14,$15,$16)""",
+                self.user,
+                row.id,
+                row.target_key,
+                row.item_id,
+                row.target,
+                row.anchor,
+                row.thread_root,
+                row.author_kind,
+                row.author_id,
+                row.body,
+                row.kind,
+                row.suggestion,
+                row.status,
+                row.created_at,
+                row.updated_at,
+                row.bot_status,
+            )
+        else:
+            updated = await self.conn.fetchval(
+                """UPDATE public.comments SET body=$4, suggestion=$5, status=$6, version=$7, updated_at=$8,
+                   bot_status=CASE WHEN bot_status='pending' THEN 'cancelled' ELSE bot_status END
+                   WHERE owner_id=$1 AND id=$2 AND target_key=$3 AND version=$7::integer-1 RETURNING id""",
+                self.user,
+                row.id,
+                row.target_key,
+                row.body,
+                row.suggestion,
+                row.status,
+                row.version,
+                row.updated_at,
+            )
+            if updated is None:
+                raise Conflict
+        await self.store.events.append(self.ctx, event, uow=self.work)
+
+    @tenant_query
+    async def finish_comment_bot(self, key: UUID, replied: bool) -> None:
+        await self.conn.execute(
+            """UPDATE public.comments SET bot_status=$3 WHERE owner_id=$1 AND id=$2
+               AND thread_root IS NULL AND bot_status='pending'""",
+            self.user,
+            key,
+            "replied" if replied else "cancelled",
+        )
+
+    @tenant_query
+    async def reserve_device_acceptance(self, row: Comment) -> None:
+        # This internal intent survives a lost device reply or a rollback of the
+        # final receipt. Do not advance the user-visible version until completion.
+        saved = await self.conn.fetchval(
+            """UPDATE public.comments SET suggestion=$5
+               WHERE owner_id=$1 AND id=$2 AND target_key=$3 AND version=$4 AND status='open'
+                 AND item_id IS NULL AND kind='suggestion' AND (NOT (suggestion ? 'transfer')
+                     OR suggestion->>'transfer'=$5::jsonb->>'transfer')
+               RETURNING id""",
+            self.user,
+            row.id,
+            row.target_key,
+            row.version,
+            row.suggestion,
+        )
+        if saved is None:
+            raise Conflict
+
+    @tenant_query
+    async def pending_device_acceptance(self, root: UUID) -> UUID | None:
+        pending: UUID | None = await self.conn.fetchval(
+            """SELECT id FROM public.comments
+               WHERE owner_id=$1 AND (id=$2 OR thread_root=$2)
+                 AND item_id IS NULL AND status='open' AND suggestion ? 'transfer' LIMIT 1""",
+            self.user,
+            root,
+        )
+        return pending
+
+    @tenant_query
+    async def delete_comment(self, row: Comment, event: EventDraft) -> None:
+        deleted = await self.conn.fetchval(
+            """DELETE FROM public.comments WHERE owner_id=$1 AND id=$2 AND version=$3 RETURNING id""",
+            self.user,
+            row.id,
+            row.version,
+        )
+        if deleted is None:
+            raise Conflict
+        await self.store.events.append(self.ctx, event, uow=self.work)
 
     @tenant_query
     async def document(self, key: UUID, *, include_trashed: bool = False) -> Document:

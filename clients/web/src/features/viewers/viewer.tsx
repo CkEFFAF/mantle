@@ -1,8 +1,12 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Pause, Radio } from 'lucide-react'
 import { lazy, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { errorCode } from '../../api/errors'
+import { useViewer } from '../auth/viewer'
+import { revealText, selectedText, useSelectionPort } from '../comments/anchor'
+import ReviewSpace, { CommentToggle } from '../comments/space'
+import { m2Key } from '../workbench/queries'
 import { checkImage } from './images'
 import { Failure, Pager, transient, Zoom } from './controls'
 import type { DisplayProps } from './controls'
@@ -26,6 +30,7 @@ function Text({ file, reload, setSize }: Props & { setSize: (size: number) => vo
   const [follow, setFollow] = useState(false)
   const [paused, pause] = useState(false)
   const display = useRef<HTMLDivElement>(null)
+  const [highlight, show] = useState<{ page: number; start: number; length: number }>()
   const kind = format(file.target.name)
   const log = kind === 'log' && 'device' in file.target
   const pages = Math.max(1, Math.ceil(file.size / PAGE))
@@ -45,6 +50,29 @@ function Text({ file, reload, setSize }: Props & { setSize: (size: number) => vo
     const el = display.current
     if (el) el.scrollTop = follow ? el.scrollHeight : 0
   }, [content.data, follow, raw, setSize])
+  useSelectionPort({
+    capture() {
+      if (follow || !content.data || (kind === 'markdown' && pages === 1 && !raw)) return null
+      return selectedText(display.current, content.data.text, page)
+    },
+    reveal(row) {
+      if (row.start === null || row.end === null || row.anchor.kind !== 'text') return false
+      const at = Number(row.anchor.page)
+      setRaw(true)
+      setFollow(false)
+      pause(false)
+      change(at)
+      show({ page: at, start: Number(row.anchor.offset), length: row.end - row.start })
+      return true
+    },
+  })
+  useEffect(() => {
+    if (!highlight || page !== highlight.page || !content.data || content.isFetching) return
+    const frame = requestAnimationFrame(() => {
+      if (revealText(display.current, highlight.start, highlight.length)) show(undefined)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [highlight, page, content.data, content.isFetching])
   if (content.isError) return <Failure error={content.error} retry={reload} />
   return <>
     <div className={ui.tools}>
@@ -140,6 +168,8 @@ export default function Viewer({ target, reload }: { target: PreviewTarget; relo
   const { t, i18n } = useTranslation()
   const id = useId()
   const [size, setSize] = useState<number>()
+  const client = useQueryClient()
+  const user = useViewer().profile.user_id
   const file = useQuery({
     queryKey: ['preview-info', id],
     queryFn: ({ signal }) => snapshot(target, signal),
@@ -149,7 +179,10 @@ export default function Viewer({ target, reload }: { target: PreviewTarget; relo
   if (file.isPending) return <p className={ui.status} role="status">{t('viewer.loading')}</p>
   const kind = format(target.name)
   const Component = kind === 'pdf' ? Pdf : ['image', 'table', 'notebook'].includes(kind) ? Binary : Text
-  return <>
+  const text = ['log', 'markdown', 'code', 'text'].includes(kind)
+  const enabled = (text ? file.data.size <= 1048576 : kind === 'pdf' || kind === 'table')
+    && file.data.size > 0 && !('item' in target && target.collaborative)
+  const content = <>
     <div className={ui.workspace}>
       {file.data.size === 0 && kind !== 'log'
         ? <p className={ui.status}>{t('viewer.empty')}</p>
@@ -157,7 +190,17 @@ export default function Viewer({ target, reload }: { target: PreviewTarget; relo
     </div>
     <footer className={ui.footer}>
       <strong>{t('viewer.kind.' + kind)}</strong>
+      {enabled && <CommentToggle />}
       <span>{(size ?? file.data.size).toLocaleString(i18n.language)} B</span>
     </footer>
   </>
+  if (!enabled) return content
+  const reference = 'device' in target
+    ? { device_id: target.device, path: target.path, version: file.data.version }
+    : { library_item: target.item, version: target.revision }
+  return <ReviewSpace target={reference} scope={'item' in target ? target.scope : undefined}
+    hint={kind === 'table' ? 'tableHint' : kind === 'pdf' ? 'pdfHint' : 'hint'} committed={() => {
+      void client.invalidateQueries({ queryKey: [...m2Key(user), 'panel-data'] })
+      if ('device' in target) reload()
+    }}>{content}</ReviewSpace>
 }

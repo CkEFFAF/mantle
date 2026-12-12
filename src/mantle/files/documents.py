@@ -192,28 +192,36 @@ class Documents:
             change = await asyncio.to_thread(_merge, old, delta)
             if not change:
                 return old, False
-            data, vector = change
-            now = lib.clock.now()
-            seq = old.seq + 1
-            row = replace(
-                old, seq=seq, updated_at=now, pending=(*old.pending, delta), state_vector=vector
+            return await self.append_update(tx, old, delta, change), True
+
+    async def append_update(
+        self, tx: LibraryUnit, old: Document, delta: bytes, change: tuple[bytes, bytes]
+    ) -> Document:
+        """Append under the same owner lock as an optional comment acceptance."""
+        lib = self.lib
+        key = old.id
+        data, vector = change
+        now = lib.clock.now()
+        seq = old.seq + 1
+        row = replace(
+            old, seq=seq, updated_at=now, pending=(*old.pending, delta), state_vector=vector
+        )
+        if not old.pending:
+            await tx.enqueue(
+                JobDraft(
+                    "background",
+                    COMPACT,
+                    now + timedelta(minutes=5),
+                    f"{COMPACT}:{lib.user}:{key}:{seq}",
+                    lib.user,
+                    {"item": str(key), "start": str(seq)},
+                ),
+                now,
             )
-            if not old.pending:
-                await tx.enqueue(
-                    JobDraft(
-                        "background",
-                        COMPACT,
-                        now + timedelta(minutes=5),
-                        f"{COMPACT}:{lib.user}:{key}:{seq}",
-                        lib.user,
-                        {"item": str(key), "start": str(seq)},
-                    ),
-                    now,
-                )
-            if len(row.pending) >= 200 or sum(map(len, row.pending)) >= MAX_JOURNAL:
-                row = replace(row, compacted=seq, ydoc_state=data, pending=())
-            await tx.save_document(row, delta, None)
-            return row, True
+        if len(row.pending) >= 200 or sum(map(len, row.pending)) >= MAX_JOURNAL:
+            row = replace(row, compacted=seq, ydoc_state=data, pending=())
+        await tx.save_document(row, delta, None)
+        return row
 
     async def compact(self, key: UUID, start: int) -> None:
         lib = self.lib
@@ -256,7 +264,7 @@ class Documents:
         if row.snapshot_seq < seq:
             await self.publish(await self.prepare(key))
 
-    async def _stage(self, data: bytes) -> str:
+    async def stage(self, data: bytes) -> str:
         lib = self.lib
         digest = hashlib.sha256(data).hexdigest()
         media = sniff(data[:8192])
@@ -302,14 +310,14 @@ class Documents:
             updated_at=now,
             provenance=origin("file", f"document:{key}"),
         )
-        return Snapshot(row, None, kind, await self._stage(_export(EMPTY, kind)))
+        return Snapshot(row, None, kind, await self.stage(_export(EMPTY, kind)))
 
     async def prepare(self, key: UUID) -> Snapshot:
         item, doc = await self.get(key)
         digest = None
         if doc.snapshot_seq < doc.seq:
             state = await asyncio.to_thread(merged, doc)
-            digest = await self._stage(await asyncio.to_thread(_export, state, doc.format))
+            digest = await self.stage(await asyncio.to_thread(_export, state, doc.format))
         return Snapshot(item, doc, doc.format, digest)
 
     async def publish(
@@ -317,39 +325,43 @@ class Documents:
     ) -> tuple[Item, Document]:
         lib = self.lib
         async with lib.store.transaction(lib.ctx, write=True, work=work) as tx:
-            item = plan.item
-            await tx.scope(item.scope_id)
-            doc = plan.document
-            seq = 0
-            now = lib.clock.now()
-            if doc:
-                item = await _live(tx, item.id)
-                seq = doc.seq
-                doc = await tx.document(item.id)
-                if doc.snapshot_seq >= seq:
-                    return item, doc
-                if item.current_version_id != doc.snapshot_version_id:
-                    raise Conflict
-                item = replace(item, version=item.version + 1, updated_at=now)
-            if not plan.digest:
+            return await self.publish_in(tx, plan)
+
+    async def publish_in(self, tx: LibraryUnit, plan: Snapshot) -> tuple[Item, Document]:
+        lib = self.lib
+        item = plan.item
+        await tx.scope(item.scope_id)
+        doc = plan.document
+        seq = 0
+        now = lib.clock.now()
+        if doc:
+            item = await _live(tx, item.id)
+            seq = doc.seq
+            doc = await tx.document(item.id)
+            if doc.snapshot_seq >= seq:
+                return item, doc
+            if item.current_version_id != doc.snapshot_version_id:
                 raise Conflict
-            blob = await tx.blob(plan.digest)
-            if not blob:
-                raise Conflict
-            if not blob.refcount and (await tx.usage(now))[0] + blob.size > lib.quota:
-                raise QuotaExceeded
-            item = await lib._revision(tx, item, blob, "document.snapshot")
-            revision = item.current_version_id
-            assert revision is not None
-            row = (
-                replace(doc, snapshot_version_id=revision, snapshot_seq=seq)
-                if doc
-                else Document(
-                    id=item.id, format=plan.kind, snapshot_version_id=revision, updated_at=now
-                )
+            item = replace(item, version=item.version + 1, updated_at=now)
+        if not plan.digest:
+            raise Conflict
+        blob = await tx.blob(plan.digest)
+        if not blob:
+            raise Conflict
+        if not blob.refcount and (await tx.usage(now))[0] + blob.size > lib.quota:
+            raise QuotaExceeded
+        item = await lib._revision(tx, item, blob, "document.snapshot")
+        revision = item.current_version_id
+        assert revision is not None
+        row = (
+            replace(doc, snapshot_version_id=revision, snapshot_seq=seq)
+            if doc
+            else Document(
+                id=item.id, format=plan.kind, snapshot_version_id=revision, updated_at=now
             )
-            await self._commit(tx, item, row)
-            return item, row
+        )
+        await self._commit(tx, item, row)
+        return item, row
 
     async def _commit(self, tx: LibraryUnit, item: Item, row: Document) -> None:
         user = self.lib.user

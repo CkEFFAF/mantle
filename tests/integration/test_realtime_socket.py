@@ -55,6 +55,9 @@ def users(migrated_database: DatabaseUrls) -> Iterator[None]:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             conn.execute("DELETE FROM admin.jobs WHERE owner_id = ANY(%s::uuid[])", (owners,))
             conn.execute(
+                "DELETE FROM public.upload_sessions WHERE owner_id = ANY(%s::uuid[])", (owners,)
+            )
+            conn.execute(
                 "DELETE FROM public.library_items WHERE owner_id = ANY(%s::uuid[])", (owners,)
             )
             conn.execute("DELETE FROM public.blobs WHERE owner_id = ANY(%s::uuid[])", (owners,))
