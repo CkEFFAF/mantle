@@ -57,6 +57,7 @@ def install_web(
     workspace: bool = False,
     memory: bool = False,
     layouts: bool = False,
+    office_url: str | None = None,
 ) -> None:
     directory = (configured if configured is not None else Path("clients/web/dist")).resolve()
     index = (directory / "index.html").resolve()
@@ -64,6 +65,10 @@ def install_web(
         if configured is not None:
             raise ValueError("MANTLE_WEB_DIR does not contain a built index.html")
         return
+
+    csp = _CSP
+    if office_url:
+        csp += f"; frame-src 'self' {office_url}; form-action 'self' {office_url}"
 
     async def shell() -> Response:
         try:
@@ -76,7 +81,8 @@ def install_web(
             html.replace("</head>", f"{tag}\n</head>", 1),
             headers={
                 "Cache-Control": "no-store",
-                "Content-Security-Policy": f"{_CSP}; style-src 'self' 'nonce-{nonce}'",
+                "Referrer-Policy": "no-referrer",
+                "Content-Security-Policy": f"{csp}; style-src 'self' 'nonce-{nonce}'",
             },
         )
 

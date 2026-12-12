@@ -21,6 +21,7 @@ from mantle.evals.personal import run_personal
 from mantle.evaluate import rank_sessions
 from mantle.files.documents import Documents
 from mantle.files.objects import Staging, backend
+from mantle.files.office_preview import convert
 from mantle.files.service import Library
 from mantle.importer.service import ImportService
 from mantle.memory.nightly import maintain, schedule_nights
@@ -45,6 +46,7 @@ from mantle.substrate.jobs_protocol import Job
 from mantle.substrate.library import PostgresLibraryStore
 from mantle.substrate.library_protocol import (
     COMPACT,
+    CONVERT,
     EXTRACT,
     GC,
     LIBRARY_JOBS,
@@ -112,13 +114,15 @@ def register_memory_embeddings(
 
 
 def library_worker(database: Database, config: Settings, clock: Clock) -> Worker:
-    queue = PostgresJobQueue(database, kinds=LIBRARY_JOBS)
+    kinds = tuple(k for k in LIBRARY_JOBS if k != CONVERT or config.office_preview_enabled)
+    queue = PostgresJobQueue(database, kinds=kinds)
     worker = Worker(queue, clock, execution_seconds=900)
     objects = backend(config)
     staging = Staging(config.storage_path)
     store = PostgresLibraryStore(database, clock)
     ids = UUID7Source(clock)
 
+    @worker.job_handler(CONVERT)
     @worker.job_handler(SNAPSHOT)
     @worker.job_handler(COMPACT)
     @worker.job_handler(EXTRACT)
@@ -137,7 +141,14 @@ def library_worker(database: Database, config: Settings, clock: Clock) -> Worker
             ids,
             config.library_quota_bytes,
         )
-        if job.kind == SNAPSHOT:
+        if job.kind == CONVERT:
+            await convert(
+                library,
+                UUID(job.payload["item"]),
+                UUID(job.payload["version"]),
+                UUID(job.payload["attempt"]),
+            )
+        elif job.kind == SNAPSHOT:
             with suppress(Missing):
                 await Documents(library).retry_snapshot(
                     UUID(job.payload["item"]), int(job.payload["seq"])

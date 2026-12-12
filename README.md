@@ -36,7 +36,7 @@ docker compose down
 
 ### 分屏工作区
 
-数据库升级至 `0041f` 后，设置 `MANTLE_FEATURES=m1,m2,m3,m4` 并重新构建及启动服务。登录后进入 `/workspace`，可按项目或机器人保存布局。点击面板标签上的箭头可在新窗口独立打开。文件、文档与记录表格可从右侧栏或「面板」打开。详见[工作区布局](docs/development/m4-workspace-layouts.md)和[面板使用与 SDK](docs/development/m4-panel-sdk.md)。
+数据库升级至 `0041g` 后，设置 `MANTLE_FEATURES=m1,m2,m3,m4` 并重新构建及启动服务。登录后进入 `/workspace`，可按项目或机器人保存布局。点击面板标签上的箭头可在新窗口独立打开。文件、文档与记录表格可从右侧栏或「面板」打开。详见[工作区布局](docs/development/m4-workspace-layouts.md)和[面板使用与 SDK](docs/development/m4-panel-sdk.md)。
 
 ### 资料库
 
@@ -53,6 +53,10 @@ docker compose down
 ### 协同文档
 
 在「文档」面板选择「新建文档」，创建 Markdown 或富文本。用同一账号在其他设备打开同一链接即可同步编辑。已经打开的页面可在断线时继续写，恢复连接后自动合并。点击「保存版本」可在资料库下载当前正文。原有笔记继续保留。详见[使用方法与离线限制](docs/development/m4-collaborative-documents.md)。
+
+### 办公文件
+
+在资料库里预览 Word、Excel、PowerPoint 和 OpenDocument 文件。配置 Collabora 后，可在当前版本选择「在线编辑」，保存后从版本历史查看或恢复内容。Excel 的在线编辑在文件管理菜单里。只需要 PDF 预览时，可单独启用转换服务。两项服务默认关闭，详见[办公文件配置与验收](docs/development/m4-office-editor.md)。
 
 ### 选区评论
 

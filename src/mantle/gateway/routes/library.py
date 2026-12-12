@@ -21,6 +21,7 @@ from mantle.files.objects import Staging, backend
 from mantle.files.service import Library, byte_range
 from mantle.substrate.library import PostgresLibraryStore
 from mantle.substrate.library_protocol import (
+    Blob,
     Conflict,
     Duplicate,
     FileVersion,
@@ -395,6 +396,12 @@ async def file_content(
     byte_request: Annotated[str | None, Header(alias="Range")] = None,
 ) -> StreamingResponse:
     row, blob = await lib.content(entry.id, version)
+    return await stream_content(lib, request, blob, row.name, byte_request)
+
+
+async def stream_content(
+    lib: Library, request: Request, blob: Blob, name: str, byte_request: str | None
+) -> StreamingResponse:
     try:
         if len(request.headers.getlist("Range")) > 1:
             raise Invalid
@@ -410,7 +417,7 @@ async def file_content(
         "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": "sandbox",
-        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(row.name, safe=""),
+        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(name, safe=""),
         "Content-Length": str(length),
         "Accept-Ranges": "bytes",
     }

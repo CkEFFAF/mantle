@@ -259,6 +259,8 @@ class Library:
             if row.version != expected:
                 raise Conflict
             now = self.clock.now()
+            if await tx.office_locked(row.id, now):
+                raise Conflict
             if restoring and row.deleted_at and row.deleted_at + TRASH <= now:
                 raise Missing
             dest = parent if move else row.parent_id
@@ -333,7 +335,9 @@ class Library:
                 old = await _live(tx, item)
                 if old.scope_id != scope or old.kind != "file":
                     raise Missing
-                if old.provenance.get("ref") == f"document:{item}":
+                if old.provenance.get("ref") == f"document:{item}" or await tx.office_locked(
+                    item, self.clock.now()
+                ):
                     raise Conflict
                 if expected != old.version:
                     raise Conflict
@@ -462,7 +466,12 @@ class Library:
         message: str,
         *,
         restored_from: UUID | None = None,
+        office: bool = False,
     ) -> Item:
+        # A part upload can predate the editor lock. Fence every publishing
+        # path here (including revert and suggestions) under the owner lock.
+        if not office and row.version > 1 and await tx.office_locked(row.id, self.clock.now()):
+            raise Conflict
         if len(message) > 500 or "\0" in message:
             raise Invalid
         revision = self.ids()

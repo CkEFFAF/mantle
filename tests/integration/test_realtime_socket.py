@@ -126,7 +126,11 @@ async def server(
 
 @asynccontextmanager
 async def _gateway(
-    migrated_database: DatabaseUrls, tmp_path: Path, *, documents: bool = False
+    migrated_database: DatabaseUrls,
+    tmp_path: Path,
+    *,
+    documents: bool = False,
+    office: bool = False,
 ) -> AsyncIterator[tuple[str, Any]]:
     secrets = tmp_path / "secrets"
     init_secrets(secrets)
@@ -140,6 +144,8 @@ async def _gateway(
             features=frozenset({"m1", "m2", "m4"} if documents else {"m1", "m2"}),
             storage_path=tmp_path / "objects",
             public_url=ORIGIN,
+            office_url="https://office.example.test" if office else None,
+            office_preview_enabled=office,
             password_kdf=PasswordKdfSettings(time_cost=1, memory_cost_kib=8),
         )
     )

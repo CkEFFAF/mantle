@@ -59,7 +59,11 @@ M4-06 在个人资料库的当前范围创建独立文件，文档标识等于�
 
 ### 4.3 办公文档（M4-08）
 
-选型：Collabora Online（WOPI，自托管容器，Compose profile `office`）；Mantle 实现 WOPI 宿主端点（`CheckFileInfo`、`GetFile`、`PutFile`、锁）；访问令牌短期、绑定文件与用户。未部署时 Office 文件只读预览（服务端转换为 PDF，后台作业）。选型结论写入 `docs/development/m4-office-editor.md`。
+选型：Collabora Online（WOPI，自托管容器，Compose profile `office`）；Mantle 实现 WOPI 宿主端点（`CheckFileInfo`、`GetFile`、`PutFile`、锁）；访问令牌短期、绑定文件与用户。未部署时 Office 文件只读预览（服务端转换为 PDF，后台作业）。见[选型与部署](../../development/m4-office-editor.md)。
+
+- M4-08 覆盖资料库的 DOCX、XLSX、PPTX、ODT、ODS、ODP。只允许本人已登录的浏览器发起编辑或预览，写请求校验 CSRF。编辑限当前版本。历史版本可读，设备文件仍需逐次确认写回。保留 XLSX 原有表格预览。
+- 令牌最长 30 分钟，绑定文件、用户、登录会话、打开记录和读写方式。仅接收来自所配编辑器的有效 WOPI 签名，拒绝过期、注销、未完成 MFA 和只读写入。锁保护保存、上传、恢复和祖先目录变更。编辑期间不允许另存、重命名或跨文件写入。
+- 单个源文件与生成的 PDF 各限 32 MiB。可单独启用隔离的 Gotenberg 转换，按不可变版本缓存，计入资料库配额。基础栈未配置转换器时提供原文件下载。办公文件内的批注和修订归编辑器处理，机器人在 Word 内提出可接受修订的旅程仍须单独接入和验收。
 
 ### 4.4 评论锚点
 

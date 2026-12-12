@@ -113,3 +113,30 @@ async def test_layout_deep_links_without_memory(tmp_path: Path) -> None:
             assert (await client.get(path)).status_code == 200
         assert (await client.get("/p/tasks/extra")).status_code == 404
         assert (await client.get("/memory")).status_code == 404
+
+
+async def test_office_uses_exact_frame_and_form_origins_only_when_configured(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "index.html").write_text("<head><title>Office</title></head>", encoding="utf8")
+    editor = "https://editor.example.test"
+    for configured in (None, editor):
+        app = create_app(
+            Settings(
+                features=frozenset({"m1", "m2", "m4"}),
+                web_dir=tmp_path,
+                public_url="https://app.example.test",
+                office_url=configured,
+            )
+        )
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+            page = await client.get("/library")
+            policy = page.headers["Content-Security-Policy"].split("; ")
+            assert page.headers["Referrer-Policy"] == "no-referrer"
+            assert "frame-ancestors 'none'" in policy and "default-src 'self'" in policy
+            assert any(row.startswith("style-src 'self' 'nonce-") for row in policy)
+            assert (f"frame-src 'self' {editor}" in policy) == bool(configured)
+            assert (f"form-action 'self' {editor}" in policy) == bool(configured)
+            if configured is None:
+                denied = await client.get("/wopi/files/01937fc9-2900-7000-8000-000000000001")
+                assert denied.status_code == 404

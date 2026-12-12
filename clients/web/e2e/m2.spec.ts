@@ -1519,6 +1519,106 @@ test('viewer isolates notebook HTML and presents inert outputs', async ({ page }
   await page.screenshot({ path: testInfo.outputPath('preview-notebook.png') })
 })
 
+test('office opens immutable previews and posts the editor credential only to its frame', async ({ page }, testInfo) => {
+  const pdf = samplePdf()
+  const { open, close, dialog, ranges } = await viewerLibrary(page, { 'report.docx': Buffer.from('source') })
+  const versions: string[] = []
+  const credential = 'synthetic-editor-grant'
+  const expires = Date.now() + 1800000
+  const action = 'https://office.example.test/browser/test/cool.html?WOPISrc='
+    + encodeURIComponent('https://app.example.test/wopi/files/' + id(600))
+  await page.route('**/v1/office', (route) => route.fulfill({ json: { editor: true, preview: true } }))
+  await page.route('**/v1/library/**/office**', (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (url.pathname.endsWith('/content')) {
+      expect(url.searchParams.get('version')).toBe(versions.at(-1))
+      const match = /^bytes=(\d+)-(\d+)$/.exec(request.headers().range ?? '')
+      if (!match) throw new Error('Missing PDF range')
+      const start = Number(match[1])
+      const end = Math.min(pdf.length, Number(match[2]) + 1)
+      return route.fulfill({ status: 206, contentType: 'application/pdf', body: pdf.subarray(start, end),
+        headers: { 'Content-Range': 'bytes ' + start + '-' + (end - 1) + '/' + pdf.length } })
+    }
+    if (url.pathname.endsWith('/preview')) {
+      if (request.method() === 'POST') {
+        versions.push(request.postDataJSON().version as string)
+        return route.fulfill({ status: 202, json: { state: 'pending', size: null } })
+      }
+      expect(url.searchParams.get('version')).toBe(versions.at(-1))
+      return route.fulfill({ json: { state: 'ready', size: pdf.length } })
+    }
+    expect(request.postDataJSON()).toEqual({ version: id(700), mode: 'edit' })
+    return route.fulfill({ json: { action, access_token: credential, access_token_ttl: expires } })
+  })
+  await page.route('https://office.example.test/**', (route) => {
+    const request = route.request()
+    expect(request.url()).toBe(action)
+    expect(request.method()).toBe('POST')
+    const form = new URLSearchParams(request.postData() ?? '')
+    expect(form.get('access_token')).toBe(credential)
+    expect(form.get('access_token_ttl')).toBe(String(expires))
+    return route.fulfill({ contentType: 'text/html', body: '<p>Online document</p>' })
+  })
+  await open('report.docx')
+  await expect(dialog.getByRole('img', { name: 'PDF page 1' })).toBeVisible({ timeout: 15000 })
+  await expect(dialog.getByRole('button', { name: 'Comments' })).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath('office-preview.png') })
+  await dialog.getByRole('button', { name: 'Edit online' }).click()
+  await expect(page.frameLocator('iframe[title="Collabora editor"]').getByText('Online document')).toBeVisible()
+  expect(page.url()).toMatch(/\/library$/)
+  await expect(page.locator('form input[name="access_token"]')).toHaveCount(0)
+  page.once('dialog', (question) => void question.accept())
+  await close()
+  await page.getByRole('button', { name: /Manage.*report.docx/ }).click()
+  await page.getByRole('button', { name: 'Preview “report.docx”' }).last().click()
+  await expect(dialog.getByRole('img', { name: 'PDF page 1' })).toBeVisible({ timeout: 15000 })
+  await expect(dialog.getByRole('button', { name: 'Edit online' })).toHaveCount(0)
+  expect(versions).toEqual([id(700), id(812)])
+  expect(ranges).toEqual([])
+})
+
+test('office rejects a same-host editor on another port before posting', async ({ page }) => {
+  const { open, dialog } = await viewerLibrary(page, { 'plan.docx': Buffer.from('source') })
+  const unsafe = new URL(page.url())
+  unsafe.port = '9980'
+  unsafe.pathname = '/browser/test/cool.html'
+  let submitted = false
+  await page.route(unsafe.href, (route) => {
+    submitted = true
+    return route.abort()
+  })
+  await page.route('**/v1/office', (route) => route.fulfill({ json: { editor: true, preview: false } }))
+  await page.route('**/v1/library/**/office', (route) => route.fulfill({ json: {
+    action: unsafe.href, access_token: 'synthetic', access_token_ttl: Date.now() + 1800000,
+  } }))
+  await open('plan.docx')
+  await dialog.getByRole('button', { name: 'Edit online' }).click()
+  await expect(dialog.getByRole('alert')).toBeVisible()
+  expect(submitted).toBe(false)
+})
+
+test('office keeps previews available after conversion errors and on small screens', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const { open, dialog, ranges } = await viewerLibrary(page, { 'deck.odp': Buffer.from('source') })
+  await page.route('**/v1/office', (route) => route.fulfill({ json: { editor: false, preview: true } }))
+  let attempts = 0
+  await page.route('**/v1/library/**/office/preview', (route) => {
+    expect(route.request().postDataJSON().retry).toBe(attempts > 0)
+    attempts++
+    return route.fulfill({ json: { state: 'failed', size: null } })
+  })
+  await open('deck.odp')
+  await expect(dialog.getByRole('alert')).toContainText('Could not create a PDF')
+  await expect(dialog.getByRole('button', { name: 'Edit online' })).toHaveCount(0)
+  await dialog.getByRole('button', { name: /retry/i }).click()
+  await expect.poll(() => attempts).toBe(2)
+  await expect(dialog.getByRole('alert')).toBeVisible()
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  expect(ranges).toEqual([])
+  await page.screenshot({ path: testInfo.outputPath('office-mobile.png') })
+})
+
 test('viewer reads PDF pages using local worker and displays raster images', async ({ page }, testInfo) => {
   const workers: string[] = []
   page.on('worker', (worker) => workers.push(worker.url()))

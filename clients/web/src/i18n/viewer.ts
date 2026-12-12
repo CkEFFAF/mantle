@@ -1,4 +1,11 @@
 export const viewerZh = {
+  office: '办公文件', officeEdit: '在线编辑', officeEditHint: '在 Collabora 中编辑并保存到资料库，保存后再关闭。',
+  officeEditor: 'Collabora 编辑器', officeConverting: '正在生成只读 PDF，可关闭窗口稍后查看。',
+  officeFailed: '无法生成 PDF。请检查文件是否损坏或加密，再重试。',
+  officeUnavailable: '服务器未启用 PDF 预览。你可以下载原文件。',
+  officeDeadline: '请在 {{time}} 前保存更改。关闭后可在版本历史中查看。',
+  officeExpired: '编辑会话已过期。请先保留未保存的内容，再关闭并重新打开文件。',
+  officeClose: '已在编辑器里保存更改了吗？关闭后可能丢失未保存的内容。',
   open: '预览「{{name}}」', preview: '预览', close: '关闭预览', device: '设备文件 · 只读预览',
   library: '资料库 · 只读版本', content: '文件内容', loading: '正在读取文件…', empty: '文件为空。',
   previous: '上一页', next: '下一页', page: '第 {{page}} / {{total}} 页', rendered: '预览', source: '源码', pagedSource: '长文档按源码分页显示',
@@ -13,6 +20,13 @@ export const viewerZh = {
 }
 
 export const viewerEn = {
+  office: 'Office file', officeEdit: 'Edit online', officeEditHint: 'Edit in Collabora and save to the library before closing.',
+  officeEditor: 'Collabora editor', officeConverting: 'Creating a read-only PDF. You can close this window and come back later.',
+  officeFailed: 'Could not create a PDF. Check the file for damage or password protection and retry.',
+  officeUnavailable: 'PDF previews are disabled on this server. You can download the original file.',
+  officeDeadline: 'Save before {{time}}. Changes appear in version history.',
+  officeExpired: 'Editing session expired. Keep a copy of any unsaved work before reopening the file.',
+  officeClose: 'Have you saved your work in the editor? Unsaved changes may be lost when you close.',
   open: 'Preview “{{name}}”', preview: 'Preview', close: 'Close preview', device: 'Device file · Read only',
   library: 'Library version · Read only', content: 'File contents', loading: 'Loading preview…', empty: 'This file is empty.',
   previous: 'Previous page', next: 'Next page', page: 'Page {{page}} of {{total}}', rendered: 'Preview', source: 'Source', pagedSource: 'Showing paged source for this long document',

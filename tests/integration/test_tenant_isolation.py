@@ -176,7 +176,7 @@ TENANT_IMPORT_QUERIES = {
         "undo_batch",
     )
 }
-# Exercised by the two-owner storage contract in test_library.py.
+# Exercised by the two-owner contracts in test_library.py and test_office.py.
 TENANT_LIBRARY_QUERIES = {"PostgresLibraryStore.transaction"} | {
     f"PostgresLibraryUnit.{name}"
     for name in (
@@ -201,6 +201,13 @@ TENANT_LIBRARY_QUERIES = {"PostgresLibraryStore.transaction"} | {
         "finish_comment_bot",
         "reserve_device_acceptance",
         "pending_device_acceptance",
+        "office_lock",
+        "set_office_lock",
+        "office_locked",
+        "office_handle",
+        "save_office_handle",
+        "office_preview",
+        "save_office_preview",
         "delete_comment",
         "enqueue",
         "cache",
