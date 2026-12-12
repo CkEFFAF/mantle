@@ -407,11 +407,12 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 
 | 方法与路径 | 认证 | 说明 |
 | --- | --- | --- |
-| `GET /v1/memory?scope=&kind=&tier=&q=&cursor=` | S, T:memory.recall | 浏览与搜索 |
-| `GET /v1/memory/{id}` | S, T:memory.recall | 条目、证据与谱系 |
+| `GET /v1/memory?scope=&kind=&tier=&q=&cursor=` | S, T:memory.recall | 在授权范围内按内容和摘要搜索，按读者可见层级筛选 |
+| `POST /v1/memory/browse` | S | 个人记忆面板。范围可省略，支持内容、层级、类型、状态、最近七天和游标。使用请求体避免搜索词出现在地址中 |
+| `GET /v1/memory/{id}` | S, T:memory.recall | 条目。M3 浏览器会话还可读取证据、谱系、最近一次确认使用的上下文元数据和墓碑 |
 | `PATCH /v1/memory/{id}` / `DELETE /v1/memory/{id}` | S | 编辑后为 `confirmed`；删除内容与嵌入 |
-| `POST /v1/memory/{id}/feedback` | S | `{signal: wrong|outdated}` |
-| `POST /v1/memory/lineage/{id}/undo` | S | `{scope: change|episode|import}` |
+| `POST /v1/memory/{id}/feedback` | S | 保留 M2 的 `useful`、`wrong`、`stale`。面板带上 `version`，删除时使用同名查询参数 |
+| `POST /v1/memory/lineage/{id}/undo` | S | 沿用已合并的 `?target=change|episode|import`。路径参数随目标分别为变更、情节或导入任务 ID |
 | `GET /v1/memory/questions` / `POST /v1/memory/questions/{id}` | S | `{answer: use_new|keep_old|keep_both}` |
 | `GET /v1/episodes?scope=&q=&cursor=` / `GET /v1/episodes/{id}` | S, T:memory.recall | 情节与其消息 |
 | `POST /v1/context/preview` | S | `{bot_id, query, conversation_id?}`，不调用模型 |
@@ -722,7 +723,7 @@ M2 未接入权限引擎时，原生机器人的工具集合只包含 `read`、`
 | `/tasks` | 全部任务（筛选） | M2 |
 | `/settings/providers`、`/settings/models`、`/usage` | 供应商、模型、用量 | M2 |
 | `/groups`、`/groups/:id` | 群组与成员 | M2 |
-| `/memory`、`/memory/review`、`/imports/:id` | 记忆、审阅、导入 | M3 |
+| `/memory`、`/memory/review`、`/memory?view=weekly`、`/imports/:id` | 记忆、审阅、每周摘要、导入 | M3 |
 | `/library/*`、`/files/:deviceId/*`、`/d/:documentId` | 资料库、设备文件、文档 | M4 |
 | `/p/:panel` | 独立面板链接 | M4 |
 | `/inbox` | 收件箱 | M4 |

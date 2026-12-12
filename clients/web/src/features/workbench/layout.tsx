@@ -1,18 +1,18 @@
 import * as Dialog from '@radix-ui/react-dialog'
-import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
-import { Activity, Blocks, Bot as BotIcon, Cable, ChartNoAxesColumn, FlaskConical, LayoutGrid, Laptop, LogOut, Plus, Settings2 } from 'lucide-react'
+import { Activity, Blocks, BookOpen, Bot as BotIcon, Cable, ChartNoAxesColumn, FlaskConical, LayoutGrid, Laptop, LogOut, Plus, Settings2 } from 'lucide-react'
 import { createContext, use, useCallback, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
 import { responseData } from '../../api/result'
-import type { components } from '../../api/schema'
+import { workspaceFeatures } from '../auth/features'
 import { useAction } from '../../ui/use-action'
 import { ActionError, Input, QueryStatus } from '../../ui/workspace'
 import shared from '../../ui/workspace.module.css'
 import { useOptionalViewer, useSignOut, useViewer } from '../auth/viewer'
-import { botsQuery, conversationList, m2Key } from './queries'
+import { botsQuery, conversationList, projectOptions } from './queries'
 import type { Bot, Conversation } from './queries'
 import { useWorkbenchEvents } from './realtime'
 import type { Connection } from '../../realtime/socket'
@@ -43,12 +43,14 @@ export function BotAvatar({ bot, large = false }: { bot?: Bot; large?: boolean }
 }
 
 function WorkbenchNav() {
+  const features = useQuery(workspaceFeatures)
   const { t } = useTranslation()
   return <nav className={styles.rail} aria-label={t('workspace.navigation')}>
     <Link to="/" aria-label="Mantle" className={styles.logo}>M</Link>
     <Link to="/" activeOptions={{ exact: true }}><LayoutGrid />{t('m2.overview')}</Link>
     <Link to="/tasks"><Activity />{t('m2.tasks')}</Link>
     <Link to="/experiments"><FlaskConical />{t('experiments.nav')}</Link>
+    {features.data?.memory && <Link to="/memory"><BookOpen />{t('memory.nav')}</Link>}
     <Link to="/usage"><ChartNoAxesColumn />{t('m2.usage')}</Link>
     <Link to="/settings/providers" className={styles.desktopNav}><Cable />{t('m2.providers')}</Link>
     <Link to="/settings/models" className={styles.desktopNav}><Blocks />{t('m2.models')}</Link>
@@ -114,24 +116,6 @@ function WorkspaceSidebar() {
       {bots.data.length === 0 && <li className={styles.empty}>{t('m2.noBots')}</li>}
     </ul>}
   </aside>
-}
-
-function projectOptions(user: string) {
-  return queryOptions({
-    queryKey: [...m2Key(user), 'projects'],
-    queryFn: async ({ signal }) => {
-      const all: components['schemas']['ScopeReply'][] = []
-      let cursor: string | undefined
-      do {
-        const page: components['schemas']['ScopePage'] = responseData(await api.GET('/v1/scopes', {
-          signal, params: { query: { parent: `user:${user}`, cursor, limit: 100 } },
-        }))
-        all.push(...page.items.filter((scope) => scope.kind === 'project' && scope.status === 'active'))
-        cursor = page.next_cursor ?? undefined
-      } while (cursor)
-      return all
-    },
-  })
 }
 
 function NewConversationDialog({ initialBot, onClose }: { initialBot?: string; onClose: () => void }) {
@@ -219,7 +203,7 @@ function Workbench({ children }: { children: ReactNode }) {
       <div className={styles.body}>
         <header className={styles.topbar}>
           <div className={styles.titleGroup}>
-            <strong>{t(`m2.${label}`)}</strong>
+            <strong>{/^\/memory\/?$/.test(path) ? t('memory.nav') : t(`m2.${label}`)}</strong>
             <span className={styles.connection} data-state={connection} role="status">{t(`m2.connection.${connection}`)}</span>
           </div>
           <div className={styles.topActions}>

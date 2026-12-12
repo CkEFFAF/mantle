@@ -7,13 +7,21 @@ from pydantic import TypeAdapter
 
 from mantle.core.tenancy import TenantContext
 
-from .context_protocol import ContextTrace, ContextTraceItem
+from .context_protocol import ContextTrace, ContextTraceItem, MemoryUse
 from .database import Database
 from .registry import tenant_query
 from .tasks_protocol import Run
 
 _ITEMS = TypeAdapter(tuple[ContextTraceItem, ...])
 _TTL = timedelta(days=30)
+_LATEST_USE = """
+    SELECT run_id, piece, created_at FROM public.context_traces
+    CROSS JOIN LATERAL jsonb_array_elements(blocks) AS entry(piece)
+    WHERE owner_kind = 'user' AND owner_id = $1 AND created_at > $2
+      AND $3::uuid = ANY(used_item_ids) AND piece->>'id' = $3::uuid::text
+      AND piece->>'kind' NOT IN ('episode', 'message', 'pin', 'plugin')
+    ORDER BY created_at DESC, run_id DESC LIMIT 1
+"""
 _GET = """
     SELECT run_id, blocks, prefix_hash, tokens, created_at
     FROM public.context_traces WHERE owner_id = $1 AND run_id = $2 AND created_at > $3
@@ -72,6 +80,17 @@ class PostgresContextTraceStore:
             row["tokens"],
             row["created_at"],
         )
+
+    @tenant_query
+    async def latest_use(
+        self, ctx: TenantContext, memory_id: UUID, now: datetime
+    ) -> MemoryUse | None:
+        async with self._database.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(_LATEST_USE, ctx.user_id, now - _TTL, memory_id)
+        if row is None:
+            return None
+        piece = TypeAdapter(ContextTraceItem).validate_python(row["piece"])
+        return MemoryUse(row["run_id"], piece.block, piece.tokens, piece.score, row["created_at"])
 
     @tenant_query
     async def save(self, ctx: TenantContext, run: Run, trace: ContextTrace) -> bool:

@@ -14,6 +14,7 @@ from .memory_protocol import (
     CANDIDATES,
     Embedding,
     InvalidMemory,
+    MemoryBrowse,
     MemoryChanges,
     MemoryConflict,
     MemoryDraft,
@@ -22,6 +23,7 @@ from .memory_protocol import (
     MemoryKind,
     MemoryNotFound,
     MemoryStatus,
+    MemoryTier,
     RecallQuery,
     ScoredMemory,
     Signal,
@@ -32,7 +34,7 @@ from .memory_protocol import (
     tombstone,
     validate_draft,
 )
-from .protocol import UnitOfWork
+from .protocol import Owner, UnitOfWork
 from .scopes_fakes import InMemoryScopeStore, readable
 from .scopes_protocol import can_write
 
@@ -155,6 +157,35 @@ class InMemoryMemoryStore:
         except MemoryNotFound:
             return None
 
+    async def browse(self, ctx: TenantContext, filters: MemoryBrowse) -> list[MemoryItem]:
+        if filters.scope is not None:
+            scope = await self._scopes.get(ctx, filters.scope)
+            if scope is None or scope.owner != Owner.user(ctx.user_id):
+                raise MemoryNotFound
+        text = filters.text.lower()
+        found = [
+            item
+            for item in self._items.values()
+            if item.owner == Owner.user(ctx.user_id)
+            and (
+                "expired"
+                if item.status == "active"
+                and item.valid_until is not None
+                and filters.at is not None
+                and item.valid_until <= filters.at
+                else item.status
+            )
+            == filters.status
+            and (filters.kind is None or item.kind == filters.kind)
+            and (filters.tier is None or item.visible_tier(ctx.user_id) == filters.tier)
+            and (filters.scope is None or item.scope_id == filters.scope)
+            and (filters.since is None or item.created_at >= filters.since)
+            and (filters.before is None or (item.updated_at, item.id) < filters.before)
+            and (text in item.content.lower() or text in (item.summary or "").lower())
+        ]
+        found.sort(key=lambda item: (item.updated_at, item.id), reverse=True)
+        return found[: filters.limit]
+
     async def list_items(
         self,
         ctx: TenantContext,
@@ -162,10 +193,12 @@ class InMemoryMemoryStore:
         *,
         kinds: tuple[MemoryKind, ...] = (),
         status: MemoryStatus = "active",
+        tier: MemoryTier | None = None,
+        text: str = "",
         before: tuple[datetime, UUID] | None = None,
         limit: int = 50,
     ) -> list[MemoryItem]:
-        if not 1 <= limit <= 201 or status == "deleted":
+        if not 1 <= limit <= 201 or status == "deleted" or len(text) > 200 or "\x00" in text:
             raise InvalidMemory
         if await self._scopes.get(ctx, scope_id) is None:
             raise MemoryNotFound
@@ -175,6 +208,10 @@ class InMemoryMemoryStore:
             if item.scope_id == scope_id
             and item.status == status
             and readable(ctx, item.owner)
+            and (tier is None or item.visible_tier(ctx.user_id) == tier)
+            and (
+                text.lower() in item.content.lower() or text.lower() in (item.summary or "").lower()
+            )
             and (not kinds or item.kind in kinds)
             and (before is None or (item.updated_at, item.id) < before)
         ]
@@ -225,19 +262,35 @@ class InMemoryMemoryStore:
             return item
 
     async def retract(
-        self, ctx: TenantContext, memory_id: UUID, now: datetime, *, work: UnitOfWork | None = None
+        self,
+        ctx: TenantContext,
+        memory_id: UUID,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+        expected_version: int | None = None,
     ) -> MemoryItem:
         async with self._work(ctx, work) as unit:
             current = self._writable(ctx, memory_id)
+            if expected_version is not None and current.version != expected_version:
+                raise MemoryConflict(current.version)
             item = self._replace(unit, current, tombstone(current), now)
             self._events._append(unit, memory_event(ctx, item, "memory.retracted"))
             return item
 
     async def feedback(
-        self, ctx: TenantContext, memory_id: UUID, signal: Signal, now: datetime
+        self,
+        ctx: TenantContext,
+        memory_id: UUID,
+        signal: Signal,
+        now: datetime,
+        *,
+        expected_version: int | None = None,
     ) -> MemoryItem:
         async with self._work(ctx, None) as unit:
             current = self._writable(ctx, memory_id)
+            if expected_version is not None and current.version != expected_version:
+                raise MemoryConflict(current.version)
             if signal == "useful":
                 changed = replace(current, feedback=current.feedback + 1)
             elif signal == "wrong":

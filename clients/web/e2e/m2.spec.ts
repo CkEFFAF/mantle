@@ -306,3 +306,182 @@ test('mobile conversation fits the viewport and passes serious accessibility che
   expect(scan.violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([])
   await page.screenshot({ path: testInfo.outputPath('workspace-mobile.png') })
 })
+
+async function installMemory(page: Page) {
+  await installWorkspace(page)
+  await page.route('**/v1/features', (route) => route.fulfill({ json: { workspace: true, memory: true } }))
+  const seed: Schemas['MemoryReply'] = {
+    ...base, id: id(61), owner_kind: 'user', owner_id: user, scope_id: `user:${user}`,
+    kind: 'preference', content: 'Use a short summary before the detailed analysis.', summary: null,
+    tier: 'confirmed', confidence: 1, importance: 0.6, trust: 'trusted', provenance: { kind: 'user' },
+    status: 'active', episode_id: id(80), valid_until: null, last_used_at: now, use_count: 3, feedback: 0,
+  }
+  let rows: Schemas['MemoryReply'][] = [seed,
+    { ...seed, id: id(62), kind: 'decision', scope_id: bot.scope_id, content: 'Evaluate Nebula on the validation split.', tier: 'observed' },
+    { ...seed, id: id(63), kind: 'fact', content: 'The team meets on Tuesdays.', tier: 'tentative', trust: 'untrusted' },
+    { ...seed, id: id(64), kind: 'procedure', content: 'Export the results as a CSV file.', tier: 'confirmed' },
+  ]
+  let pending = true
+  let conflict = true
+  const paths: string[] = []
+  const piece = { id: seed.id, block: 'recalled', kind: 'preference', score: 0.865, tokens: 14 }
+  await page.route('**/v1/runs/*/context', (route) => route.fulfill({
+    json: { run_id: id(90), blocks: [piece], tokens: 38, created_at: now },
+  }))
+  await page.route('**/v1/episodes/*', (route) => route.fulfill({
+    json: { id: id(80), summary: 'Report format', source_kind: 'conversation', messages: [
+      { id: id(81), role: 'user', text: 'Start my reports with a summary.', trust: 'trusted', created_at: now },
+      { id: id(82), role: 'bot', text: 'Unrelated content', trust: 'internal', created_at: now },
+    ] },
+  }))
+  await page.route(/\/v1\/memory(?:\/|\?|$)/, async (route) => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    paths.push(path)
+    const reply = (json: unknown, status = 200) => route.fulfill({ json, status })
+    if (request.method() !== 'GET') expect(request.headers()['x-csrf-token']).toBe('fixture-csrf')
+    if (path === '/v1/memory/browse') {
+      const input = request.postDataJSON() as Schemas['BrowseBody']
+      expect(new URL(request.url()).search).toBe('')
+      return reply({ items: rows.filter((item) => item.status === input.status
+        && (!input.tier || item.tier === input.tier) && (!input.kind || item.kind === input.kind) && (!input.scope || input.scope === item.scope_id)
+        && item.content.toLowerCase().includes(input.text.toLowerCase())), next_cursor: null })
+    }
+    if (path === '/v1/memory/questions') return reply(pending ? [{
+      id: id(70), existing_memory_id: seed.id, existing_text: seed.content, proposed_text: 'Use a detailed outline.',
+      action: 'supersede', episode_id: id(80), created_at: now,
+    }] : [])
+    if (path === `/v1/memory/questions/${id(70)}`) {
+      expect(request.postDataJSON()).toEqual({ answer: 'keep_old' })
+      pending = false
+      return route.fulfill({ status: 204 })
+    }
+    if (path === `/v1/memory/lineage/${id(71)}/undo`) {
+      expect(new URL(request.url()).searchParams.get('target')).toBe('change')
+      rows = rows.filter((item) => item.id !== seed.id)
+      return route.fulfill({ status: 204 })
+    }
+    if (path === '/v1/memory') {
+      const input = request.postDataJSON() as Schemas['RememberBody']
+      expect(request.headers()['idempotency-key']).toBeTruthy()
+      rows.unshift({ ...seed, ...input, id: id(65) })
+      return reply(rows[0], 201)
+    }
+    const item = rows.find((item) => path === `/v1/memory/${item.id}`)
+    if (!item) return reply({ error: { code: 'not_found' } }, 404)
+    if (request.method() === 'PATCH') {
+      expect(request.postDataJSON()).toMatchObject({ version: item.version })
+      if (conflict) {
+        item.version++
+        item.content = "Revised in another tab"
+        conflict = false
+        return reply({ error: { code: 'version_conflict' } }, 409)
+      }
+      item.content = (request.postDataJSON() as { content: string }).content
+      item.version++
+      return reply(item)
+    }
+    return reply({ ...item, latest_use: { ...piece, run_id: id(90), created_at: now }, lineage: [
+      { id: id(71), memory_id: item.id, operation: 'add', actor: { kind: 'writer' }, episode_id: id(80), created_at: now,
+        before: null, after: { version: 1, content: item.content }, evidence: [{ message_id: id(81) }] },
+    ] })
+  })
+  return paths
+}
+
+test('memory panel shows cited evidence, context, scoped search and version conflicts', async ({ page }, testInfo) => {
+  await installMemory(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/memory')
+  const detail = page.getByRole('article', { name: 'Memory details' })
+  await expect(detail.getByText(/Relevance 0.865/)).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('memory.png') })
+  await detail.getByText('View source', { exact: false }).click()
+  await expect(detail.getByText('Start my reports with a summary.')).toBeVisible()
+  await expect(detail.getByText('Unrelated content')).toHaveCount(0)
+  await detail.getByText('Inspect context').click()
+  await expect(detail.getByText('38 tokens in this context')).toBeVisible()
+  await page.getByLabel('Tier', { exact: true }).selectOption('tentative')
+  await expect(page.getByRole('button', { name: /The team meets on Tuesdays.*Untrusted source/ })).toBeVisible()
+  await page.getByLabel('Tier', { exact: true }).selectOption('')
+  await page.getByPlaceholder('Search memories').fill('nebula')
+  await expect(detail.getByRole('heading', { name: /Evaluate Nebula/ })).toBeVisible()
+  await page.getByLabel('Scope', { exact: true }).selectOption(`user:${user}`)
+  await expect(page.getByText('No matching memories.')).toBeVisible()
+  await page.getByLabel('Scope', { exact: true }).selectOption('')
+  await detail.getByRole('button', { name: 'Edit' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('textbox').fill('Keep my draft')
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(dialog.getByRole('alert')).toBeVisible()
+  await expect(dialog.getByRole('textbox')).toHaveValue('Keep my draft')
+  await dialog.getByText('Cancel').click()
+  await expect(page.getByText('No matching memories.')).toBeVisible()
+  await page.getByPlaceholder('Search memories').fill('Revised')
+  await detail.getByRole('button', { name: 'Edit' }).click()
+  await dialog.getByRole('textbox').fill('Revised evaluation of Nebula in July.')
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(detail.getByRole('heading', { name: 'Revised evaluation of Nebula in July.' })).toBeVisible()
+  await page.getByRole('button', { name: /Review/ }).click()
+  await page.getByText('Keep the current version').click()
+  await expect(page.getByText('No changes need your review.')).toBeVisible()
+  await page.getByRole('button', { name: 'All memories' }).click()
+  await page.getByRole('button', { name: 'Clear search' }).click()
+  await page.getByRole('button', { name: 'Add memory' }).click()
+  await dialog.getByRole('textbox').fill('Always include references.')
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(detail.getByRole('heading', { name: 'Always include references.' })).toBeVisible()
+})
+
+test('memory weekly digest respects the viewer preference and confirms undo on mobile', async ({ page }, testInfo) => {
+  const paths = await installMemory(page)
+  await page.setViewportSize({ width: 393, height: 852 })
+  await page.goto('/')
+  await page.getByRole('link', { name: 'Your weekly memory digest is ready' }).click()
+  await expect(page.getByText('New active memories from the last seven days')).toBeVisible()
+  await page.getByLabel('Show weekly reminders in this browser').uncheck()
+  await expect(page.getByRole('link', { name: 'Memory', exact: true })).toBeInViewport()
+  await page.screenshot({ path: testInfo.outputPath('memory-mobile.png') })
+  const row = page.getByRole('listitem').filter({ hasText: 'Use a short summary' })
+  await row.getByRole('button', { name: 'Undo', exact: true }).click()
+  await page.getByRole('dialog').getByText('Cancel').click()
+  expect(paths.some((path) => path.endsWith('/undo'))).toBe(false)
+  await row.getByRole('button', { name: 'Undo', exact: true }).click()
+  await page.getByRole('dialog').getByText('Confirm', { exact: true }).click()
+  await expect(row).toHaveCount(0)
+  await page.getByRole('button', { name: /Evaluate Nebula/ }).click()
+  await expect(page.getByText('Why was this used?')).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  const scan = await new AxeBuilder({ page }).analyze()
+  expect(scan.violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([])
+  await page.getByRole('button', { name: 'Back to list' }).click()
+  await page.reload()
+  await expect(page.getByLabel('Show weekly reminders in this browser')).not.toBeChecked()
+  await page.goto('/')
+  await expect(page.getByRole('link', { name: 'Memory', exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Your weekly memory digest is ready' })).toHaveCount(0)
+})
+
+test('memory remains unavailable on M2 servers', async ({ page }) => {
+  await installWorkspace(page)
+  await page.goto('/memory')
+  await expect(page).toHaveURL('/')
+  await expect(page.getByRole('link', { name: 'Memory', exact: true })).toHaveCount(0)
+})
+
+test.describe('Chinese memory panel', () => {
+  test.use({ locale: 'zh-CN' })
+  test('memory review deep link and keyboard navigation', async ({ page }, testInfo) => {
+    await installMemory(page)
+    await page.goto('/memory/review')
+    await expect(page.getByText('请确认是否修改这条记忆。')).toBeVisible()
+    await page.getByRole('button', { name: '全部记忆' }).press('Enter')
+    await expect(page.getByRole('heading', { name: '为何使用这条记忆？' })).toBeVisible()
+    await expect(page.getByText('未经信任的来源', { exact: false })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath('memory-zh.png') })
+    await page.setViewportSize({ width: 360, height: 740 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await page.getByRole('button', { name: /The team meets on Tuesdays/ }).click()
+    await expect(page.getByRole('button', { name: '返回列表' })).toBeVisible()
+  })
+})

@@ -14,6 +14,7 @@
   position: sticky;
   inset-block-start: 0;
   block-size: 100svh;
+  overflow-y: auto;
 }
 .rail a {
   display: flex;
@@ -201,7 +202,7 @@
     padding-block: var(--space-1) max(var(--space-1), env(safe-area-inset-bottom));
   }
   .rail .logo, .rail .desktopNav { display: none; }
-  .rail a { min-block-size: 47px; justify-content: center; }
+  .rail a { min-block-size: 47px; justify-content: center; min-inline-size: 0; overflow-wrap: anywhere; }
   .settingsLink { margin: 0; }
   .sidebar { display: none; }
   .workspace[data-home] .sidebar {

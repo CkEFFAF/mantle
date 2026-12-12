@@ -1,7 +1,7 @@
 """Run the memory contract against the fake and PostgreSQL stores."""
 
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from uuid import UUID
 
@@ -29,6 +29,7 @@ from mantle.substrate.memory_protocol import (
     EMBED_MEMORY,
     Embedding,
     InvalidMemory,
+    MemoryBrowse,
     MemoryChanges,
     MemoryConflict,
     MemoryDraft,
@@ -119,6 +120,78 @@ def stores(request: pytest.FixtureRequest) -> Stores:
     return Stores(InMemoryMemoryStore(memory, scopes), scopes, memory, clock)
 
 
+async def test_personal_browse_filters_before_paging_and_ignores_shared_rows(
+    stores: Stores,
+) -> None:
+    project = await stores.project()
+    first = await stores.remember(2161, project, "Launch is 90%_done")
+    second = await stores.remember(2162, ALICE_ROOT, "Next", summary="Launch 窗口")
+    await stores.remember(2163, ALICE_ROOT, "Launch reminder", "todo")
+    await stores.remember(2164, LAB_ROOT, "Launch shared")
+    filters = MemoryBrowse(text="laUNCH", kind="fact", limit=1)
+    (row,) = await stores.memory.browse(WRITER, filters)
+    assert row.id == second
+    (other,) = await stores.memory.browse(WRITER, replace(filters, before=(row.updated_at, row.id)))
+    assert other.id == first
+    assert await stores.memory.browse(READER, filters) == []
+    with pytest.raises(MemoryNotFound):
+        await stores.memory.browse(OUTSIDER, MemoryBrowse(scope=project))
+    with pytest.raises(MemoryNotFound):
+        await stores.memory.browse(READER, MemoryBrowse(scope=LAB_ROOT))
+    assert await stores.memory.browse(WRITER, MemoryBrowse(text="%_")) == [other]
+    legacy = await stores.remember(2165, project, "Legacy", tier="confirmed", trust="trusted")
+    await stores.remember(
+        2166,
+        ALICE_ROOT,
+        "Legacy",
+        tier="confirmed",
+        trust="trusted",
+        provenance=origin("user", ALICE_ROOT),
+    )
+    await stores.remember(
+        2167,
+        ALICE_ROOT,
+        "Legacy",
+        tier="confirmed",
+        trust="trusted",
+        provenance=origin("user", f"user:{BOB}"),
+    )
+    assert [
+        item.id
+        for item in await stores.memory.browse(
+            WRITER, MemoryBrowse(text="Legacy", tier="confirmed")
+        )
+    ] == [UUID(int=2166)]
+    assert [
+        item.id
+        for item in await stores.memory.browse(
+            WRITER, MemoryBrowse(text="Legacy", tier="tentative")
+        )
+    ] == [UUID(int=2167), legacy]
+    assert await stores.memory.browse(WRITER, MemoryBrowse(text="窗口", scope=ALICE_ROOT)) == [row]
+    assert not await stores.memory.browse(
+        WRITER, MemoryBrowse(since=row.created_at + timedelta(days=1))
+    )
+    assert [
+        item.id
+        for item in await stores.memory.list_items(
+            WRITER, ALICE_ROOT, tier="confirmed", text="legacy"
+        )
+    ] == [UUID(int=2166)]
+    assert await stores.memory.list_items(WRITER, project, tier="confirmed", text="legacy") == []
+    stale = await stores.memory.feedback(
+        WRITER, second, "stale", stores.clock.now(), expected_version=1
+    )
+    now = stores.clock.now()
+    assert not await stores.memory.browse(WRITER, MemoryBrowse(at=now, text="窗口"))
+    assert await stores.memory.browse(WRITER, MemoryBrowse(at=now, status="expired")) == [stale]
+    await stores.memory.retract(WRITER, first, stores.clock.now())
+    assert not await stores.memory.browse(WRITER, MemoryBrowse(scope=project, text="Launch"))
+    assert (await stores.memory.browse(WRITER, MemoryBrowse(status="deleted")))[0].id == first
+    with pytest.raises(InvalidMemory):
+        MemoryBrowse(text="\x00")
+
+
 async def test_remember_update_and_retract(stores: Stores) -> None:
     project = await stores.project()
     memory_id = await stores.remember(2110, project, "Alice prefers PyTorch over JAX")
@@ -139,6 +212,11 @@ async def test_remember_update_and_retract(stores: Stores) -> None:
     assert changed.version == 2 and changed.importance == pytest.approx(0.9)
     with pytest.raises(MemoryConflict):
         await stores.memory.update(WRITER, memory_id, MemoryChanges(summary="x"), 1, later)
+    with pytest.raises(MemoryConflict):
+        await stores.memory.retract(WRITER, memory_id, later, expected_version=1)
+    with pytest.raises(MemoryConflict):
+        await stores.memory.feedback(WRITER, memory_id, "wrong", later, expected_version=1)
+    assert await stores.memory.get(WRITER, memory_id) == changed
     listed = await stores.memory.list_items(WRITER, project)
     assert [entry.id for entry in listed] == [memory_id]
     retracted = await stores.memory.retract(WRITER, memory_id, later)

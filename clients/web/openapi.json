@@ -810,6 +810,80 @@
         "title": "BotReply",
         "type": "object"
       },
+      "BrowseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cursor"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemoryKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "limit": {
+            "default": 40,
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 3,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "status": {
+            "$ref": "#/components/schemas/MemoryStatus",
+            "default": "active"
+          },
+          "text": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Text",
+            "type": "string"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemoryTier"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "weekly": {
+            "default": false,
+            "title": "Weekly",
+            "type": "boolean"
+          }
+        },
+        "title": "BrowseBody",
+        "type": "object"
+      },
       "Budget": {
         "properties": {
           "budget": {
@@ -3367,6 +3441,17 @@
       },
       "FeaturesResponse": {
         "properties": {
+          "memory": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Memory"
+          },
           "workspace": {
             "title": "Workspace",
             "type": "boolean"
@@ -3383,6 +3468,18 @@
         "properties": {
           "signal": {
             "$ref": "#/components/schemas/Signal"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
           }
         },
         "required": [
@@ -4994,6 +5091,16 @@
             ],
             "title": "Last Used At"
           },
+          "latest_use": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemoryUse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "lineage": {
             "default": [],
             "items": {
@@ -5397,6 +5504,47 @@
           "tentative"
         ],
         "type": "string"
+      },
+      "MemoryUse": {
+        "properties": {
+          "block": {
+            "$ref": "#/components/schemas/ContextBlock"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "tokens": {
+            "title": "Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id",
+          "block",
+          "tokens",
+          "score",
+          "created_at"
+        ],
+        "title": "MemoryUse",
+        "type": "object"
       },
       "MessageReply": {
         "properties": {
@@ -18974,6 +19122,33 @@
           },
           {
             "in": "query",
+            "name": "tier",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/MemoryTier"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tier"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 200,
+              "title": "Q",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
             "name": "cursor",
             "required": false,
             "schema": {
@@ -19169,6 +19344,98 @@
           "memory"
         ],
         "x-mantle-idempotent": true
+      }
+    },
+    "/v1/memory/browse": {
+      "post": {
+        "operationId": "browse_memory_v1_memory_browse_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BrowseBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not allowed to change this memory"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Memory or scope unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The memory changed since it was read"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid memory or recall request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Memory storage unavailable"
+          }
+        },
+        "summary": "Browse Memory",
+        "tags": [
+          "memory"
+        ],
+        "x-mantle-idempotent": false
       }
     },
     "/v1/memory/lineage/{lineage_id}/undo": {
@@ -19579,6 +19846,23 @@
               "title": "Memory Id",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Version"
+            }
           }
         ],
         "responses": {
@@ -19980,6 +20264,23 @@
               "format": "uuid",
               "title": "Memory Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Version"
             }
           }
         ],

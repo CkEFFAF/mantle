@@ -69,6 +69,15 @@ class ContextTrace:
     created_at: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class MemoryUse:
+    run_id: UUID
+    block: ContextBlock
+    tokens: int
+    score: float | None
+    created_at: datetime
+
+
 class ContextSource(Protocol):
     async def candidates(
         self, ctx: TenantContext, search: ContextSearch

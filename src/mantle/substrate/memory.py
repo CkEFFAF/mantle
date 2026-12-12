@@ -11,6 +11,7 @@ import asyncpg
 from mantle.core.ids import UUID7Source
 from mantle.core.protocol import IdSource, JsonObject
 from mantle.core.tenancy import GLOBAL_OWNER_ID, TenantContext
+from mantle.core.trust import ORIGIN_REF_PATTERN, REUSABLE_ORIGIN_KINDS
 
 from .database import Connection, Database, DatabaseUnitOfWork
 from .events import PostgresEventLog
@@ -22,6 +23,7 @@ from .memory_protocol import (
     EMBED_MEMORY,
     Embedding,
     InvalidMemory,
+    MemoryBrowse,
     MemoryChanges,
     MemoryConflict,
     MemoryDraft,
@@ -64,6 +66,29 @@ _GET = """
     FROM public.memory_items WHERE id = $1
 """
 _GET_LOCKED = _GET + " FOR NO KEY UPDATE"
+_BROWSE = """
+    SELECT id, owner_kind, owner_id, scope_id, kind, content, summary, importance, confidence,
+      trust, provenance, status, superseded_by, authority_bot_id, valid_until, last_used_at,
+      use_count, feedback, version, created_at, updated_at, tier, episode_id, statement_at
+    FROM public.memory_items
+    WHERE owner_kind = 'user' AND owner_id = $1
+      AND (CASE WHEN status = 'active' AND valid_until <= $10::timestamptz
+                THEN 'expired' ELSE status END) = $2
+      AND ($3::text IS NULL OR kind = $3)
+      AND ($4::text IS NULL OR scope_id = $4)
+      AND ($5::timestamptz IS NULL OR created_at >= $5)
+      AND ($6::timestamptz IS NULL OR (updated_at, id) < ($6, $7::uuid))
+      AND ($8::text = '' OR strpos(lower(content), lower($8)) > 0
+           OR strpos(lower(summary), lower($8)) > 0)
+      -- Match MemoryItem.visible_tier before the cursor limit, even for legacy records.
+      AND ($11::text IS NULL OR
+           (CASE WHEN trust <> 'untrusted' AND provenance->>'kind' = ANY($12::text[])
+              AND jsonb_typeof(provenance->'ref') = 'string'
+              AND (provenance->>'ref') COLLATE "C" ~ $13::text
+              AND (provenance->>'kind' <> 'user' OR provenance->>'ref' = 'user:' || owner_id::text)
+            THEN tier ELSE 'tentative' END) = $11)
+    ORDER BY updated_at DESC, id DESC LIMIT $9
+"""
 _LIST = """
     SELECT id, owner_kind, owner_id, scope_id, kind, content, summary, importance, confidence,
       trust, provenance, status, superseded_by, authority_bot_id, valid_until, last_used_at,
@@ -72,6 +97,14 @@ _LIST = """
     WHERE scope_id = $1 AND status = $2
       AND (cardinality($3::text[]) = 0 OR kind = ANY($3::text[]))
       AND ($4::timestamptz IS NULL OR (updated_at, id) < ($4::timestamptz, $5::uuid))
+      AND ($7::text = '' OR strpos(lower(content), lower($7)) > 0
+           OR strpos(lower(summary),lower($7)) > 0)
+      AND ($8::text IS NULL OR
+           (CASE WHEN trust <> 'untrusted' AND provenance->>'kind' = ANY($9::text[])
+              AND jsonb_typeof(provenance->'ref') = 'string'
+              AND (provenance->>'ref') COLLATE "C" ~ $10::text
+              AND (provenance->>'kind' <> 'user' OR provenance->>'ref' = 'user:' || $11::uuid::text)
+            THEN tier ELSE 'tentative' END) = $8)
     ORDER BY updated_at DESC, id DESC
     LIMIT $6
 """
@@ -336,6 +369,36 @@ class PostgresMemoryStore:
         )
 
     @tenant_query
+    async def browse(self, ctx: TenantContext, filters: MemoryBrowse) -> list[MemoryItem]:
+        before_at, before_id = filters.before or (None, None)
+        async with self._database.tenant_transaction(ctx) as conn:
+            if filters.scope is not None:
+                scope = await conn.fetchrow(_SCOPE, filters.scope)
+                if (
+                    scope is None
+                    or scope["owner_kind"] != "user"
+                    or scope["owner_id"] != ctx.user_id
+                ):
+                    raise MemoryNotFound
+            rows = await conn.fetch(
+                _BROWSE,
+                ctx.user_id,
+                filters.status,
+                filters.kind,
+                filters.scope,
+                filters.since,
+                before_at,
+                before_id,
+                filters.text,
+                filters.limit,
+                filters.at,
+                filters.tier,
+                list(REUSABLE_ORIGIN_KINDS),
+                ORIGIN_REF_PATTERN,
+            )
+        return [_item(row) for row in rows]
+
+    @tenant_query
     async def list_items(
         self,
         ctx: TenantContext,
@@ -343,17 +406,30 @@ class PostgresMemoryStore:
         *,
         kinds: tuple[MemoryKind, ...] = (),
         status: MemoryStatus = "active",
+        tier: MemoryTier | None = None,
+        text: str = "",
         before: tuple[datetime, UUID] | None = None,
         limit: int = 50,
     ) -> list[MemoryItem]:
-        if not 1 <= limit <= 201 or status == "deleted":
+        if not 1 <= limit <= 201 or status == "deleted" or len(text) > 200 or "\x00" in text:
             raise InvalidMemory
         before_at, before_id = before if before is not None else (None, None)
         async with self._database.tenant_transaction(ctx) as conn:
             if await conn.fetchrow(_SCOPE, scope_id) is None:
                 raise MemoryNotFound
             rows = await conn.fetch(
-                _LIST, scope_id, status, list(kinds), before_at, before_id, limit
+                _LIST,
+                scope_id,
+                status,
+                list(kinds),
+                before_at,
+                before_id,
+                limit,
+                text,
+                tier,
+                list(REUSABLE_ORIGIN_KINDS),
+                ORIGIN_REF_PATTERN,
+                ctx.user_id,
             )
         return [_item(row) for row in rows]
 
@@ -409,11 +485,19 @@ class PostgresMemoryStore:
 
     @tenant_query
     async def retract(
-        self, ctx: TenantContext, memory_id: UUID, now: datetime, *, work: UnitOfWork | None = None
+        self,
+        ctx: TenantContext,
+        memory_id: UUID,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+        expected_version: int | None = None,
     ) -> MemoryItem:
         async with self._database.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._database, ctx)
             current = await self._writable(conn, ctx, memory_id)
+            if expected_version is not None and current.version != expected_version:
+                raise MemoryConflict(current.version)
             await conn.execute(_DROP_EMBEDDINGS, memory_id)
             item = await self._save(conn, current, tombstone(current), now)
             await self._record_edit(conn, ctx, item, "forget", current, now)
@@ -422,11 +506,19 @@ class PostgresMemoryStore:
 
     @tenant_query
     async def feedback(
-        self, ctx: TenantContext, memory_id: UUID, signal: Signal, now: datetime
+        self,
+        ctx: TenantContext,
+        memory_id: UUID,
+        signal: Signal,
+        now: datetime,
+        *,
+        expected_version: int | None = None,
     ) -> MemoryItem:
         async with self._database.unit_of_work(ctx, None) as unit:
             conn = unit.connection_for(self._database, ctx)
             current = await self._writable(conn, ctx, memory_id)
+            if expected_version is not None and current.version != expected_version:
+                raise MemoryConflict(current.version)
             if signal == "useful":
                 changed = replace(current, feedback=current.feedback + 1)
             elif signal == "wrong":
@@ -434,15 +526,10 @@ class PostgresMemoryStore:
             else:
                 changed = replace(current, valid_until=now)
             item = await self._save(conn, current, changed, now)
-            if signal != "useful":
-                await self._record_edit(
-                    conn,
-                    ctx,
-                    item,
-                    "archive" if signal == "wrong" else "expire",
-                    current,
-                    now,
-                )
+            operation: LineageOperation = (
+                "reinforce" if signal == "useful" else "archive" if signal == "wrong" else "expire"
+            )
+            await self._record_edit(conn, ctx, item, operation, current, now)
             await self._events.append(
                 ctx, memory_event(ctx, item, "memory.feedback", signal=signal), uow=unit
             )

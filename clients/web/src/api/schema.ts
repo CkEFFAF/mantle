@@ -1507,6 +1507,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/memory/browse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Browse Memory */
+        post: operations["browse_memory_v1_memory_browse_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/memory/lineage/{lineage_id}/undo": {
         parameters: {
             query?: never;
@@ -2727,6 +2744,32 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** BrowseBody */
+        BrowseBody: {
+            /** Cursor */
+            cursor?: string | null;
+            kind?: components["schemas"]["MemoryKind"] | null;
+            /**
+             * Limit
+             * @default 40
+             */
+            limit: number;
+            /** Scope */
+            scope?: string | null;
+            /** @default active */
+            status: components["schemas"]["MemoryStatus"];
+            /**
+             * Text
+             * @default
+             */
+            text: string;
+            tier?: components["schemas"]["MemoryTier"] | null;
+            /**
+             * Weekly
+             * @default false
+             */
+            weekly: boolean;
+        };
         /** Budget */
         Budget: {
             /** Budget */
@@ -3667,12 +3710,16 @@ export interface components {
         };
         /** FeaturesResponse */
         FeaturesResponse: {
+            /** Memory */
+            memory?: boolean | null;
             /** Workspace */
             workspace: boolean;
         };
         /** FeedbackBody */
         FeedbackBody: {
             signal: components["schemas"]["Signal"];
+            /** Version */
+            version?: number | null;
         };
         /** FolderGrantBody */
         FolderGrantBody: {
@@ -4263,6 +4310,7 @@ export interface components {
             kind: components["schemas"]["MemoryKind"];
             /** Last Used At */
             last_used_at: string | null;
+            latest_use?: components["schemas"]["MemoryUse"] | null;
             /**
              * Lineage
              * @default []
@@ -4409,6 +4457,24 @@ export interface components {
         MemoryStatus: "active" | "superseded" | "expired" | "archived" | "deleted";
         /** @enum {string} */
         MemoryTier: "confirmed" | "observed" | "tentative";
+        /** MemoryUse */
+        MemoryUse: {
+            block: components["schemas"]["ContextBlock"];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /** Score */
+            score: number | null;
+            /** Tokens */
+            tokens: number;
+        };
         /** MessageReply */
         MessageReply: {
             /** Author Id */
@@ -13290,6 +13356,8 @@ export interface operations {
                 scope: string;
                 kind?: components["schemas"]["MemoryKind"][] | null;
                 status?: "active" | "superseded" | "archived";
+                tier?: components["schemas"]["MemoryTier"] | null;
+                q?: string;
                 cursor?: string | null;
                 limit?: number;
             };
@@ -13384,6 +13452,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MemoryReply"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not allowed to change this memory */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Memory or scope unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The memory changed since it was read */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid memory or recall request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Memory storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    browse_memory_v1_memory_browse_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BrowseBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryPage"];
                 };
             };
             /** @description Authentication required */
@@ -13830,7 +13976,9 @@ export interface operations {
     };
     retract_memory_v1_memory__memory_id__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                version?: number | null;
+            };
             header?: never;
             path: {
                 memory_id: string;
@@ -14066,7 +14214,9 @@ export interface operations {
     };
     retract_memory_v1_memory__memory_id__retract_post: {
         parameters: {
-            query?: never;
+            query?: {
+                version?: number | null;
+            };
             header?: never;
             path: {
                 memory_id: string;

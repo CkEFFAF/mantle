@@ -68,8 +68,10 @@ _EPISODE = """
 _ACTIVE_SCOPE = "SELECT 1 FROM public.scopes WHERE id = $1 AND status = 'active'"
 _LIST_LINEAGE = """
     SELECT l.* FROM public.memory_lineage AS l JOIN public.memory_items AS m
-      ON (m.id, m.owner_id, m.owner_kind) = (l.memory_id, l.owner_id, l.owner_kind)
-    WHERE m.id = $1 ORDER BY l.created_at DESC, l.id DESC LIMIT $2
+      ON (m.owner_id, m.owner_kind) = (l.owner_id, l.owner_kind)
+    WHERE m.id = $1 AND (l.memory_id = m.id OR
+      (l.op IN ('supersede', 'undo') AND l.after->'replacement'->>'id' = m.id::text))
+    ORDER BY l.created_at DESC, l.id DESC LIMIT $2
 """
 _LOCK_LINEAGES: dict[UndoTarget, str] = {
     "change": """

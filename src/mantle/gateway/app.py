@@ -85,6 +85,7 @@ class HealthResponse(BaseModel):
 
 class FeaturesResponse(BaseModel):
     workspace: bool
+    memory: bool | None = None
 
 
 class _SliderMailer:
@@ -224,9 +225,16 @@ def create_app(
 
     if "m1" in config.features:
 
-        @api.get("/features", summary="Discover available client workspaces")
+        @api.get(
+            "/features",
+            summary="Discover available client workspaces",
+            response_model_exclude_none=True,
+        )
         async def features() -> FeaturesResponse:
-            return FeaturesResponse(workspace="m2" in config.features)
+            return FeaturesResponse(
+                workspace="m2" in config.features,
+                memory=True if {"m2", "m3"} <= config.features else None,
+            )
 
     @api.get(
         "/ready",
@@ -288,7 +296,9 @@ def create_app(
                 context.install(app)
             install_supervision(app, clock=clock, ids=next_id)
             install_realtime(app, config)
-        install_web(app, config.web_dir, workspace="m2" in config.features)
+        install_web(
+            app, config.web_dir, workspace="m2" in config.features, memory="m3" in config.features
+        )
     return app
 
 

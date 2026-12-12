@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { QueryStatus } from '../../ui/workspace'
 import shared from '../../ui/workspace.module.css'
 import { useViewer } from '../auth/viewer'
+import { WeeklyNotice } from '../memory/weekly'
 import { TaskPanel } from '../tasks/page'
 import { ProviderCards } from '../usage/cards'
 import { BotAvatar, useWorkbench } from './layout'
@@ -23,6 +24,7 @@ export function HomeWorkspace() {
         <h1>{t('m2.welcome', { name: profile.username })}</h1>
         <button type="button" className={shared.primary} onClick={() => openNew()}>{t('m2.start')}</button>
       </div>
+      <WeeklyNotice user={profile.user_id} />
       <div className={styles.panelBody}>
         <h2>{t('m2.latest')}</h2>
         <QueryStatus {...recent} />

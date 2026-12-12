@@ -43,6 +43,7 @@ async def test_workspace_deep_links_are_served_only_with_m2_enabled(tmp_path: Pa
     app = create_app(Settings(features=features, web_dir=tmp_path))
     async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
         assert (await client.get("/v1/features")).json() == {"workspace": True}
+        assert (await client.get("/memory")).status_code == 404
         entity = "01937fc9-2900-7000-8000-000000000001"
         for path in (
             f"/c/{entity}",
@@ -70,3 +71,12 @@ async def test_workspace_deep_links_are_served_only_with_m2_enabled(tmp_path: Pa
             assert nonce is not None
             assert f'<meta name="mantle-style-nonce" nonce="{nonce[1]}">' in response.text
             assert "'unsafe-inline'" not in policy
+
+
+async def test_memory_deep_link_requires_m3(tmp_path: Path) -> None:
+    (tmp_path / "index.html").write_text("<head></head>", encoding="utf-8")
+    app = create_app(Settings(features=frozenset({"m1", "m2", "m3"}), web_dir=tmp_path))
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        assert (await client.get("/v1/features")).json() == {"workspace": True, "memory": True}
+        assert (await client.get("/memory")).status_code == 200
+        assert (await client.get("/memory/review")).status_code == 200

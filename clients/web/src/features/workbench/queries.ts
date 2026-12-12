@@ -64,3 +64,21 @@ export const runsQuery = (user: string, task: string) => queryOptions({
     signal, params: { path: { task_id: task } },
   })),
 })
+
+export function projectOptions(user: string) {
+  return queryOptions({
+    queryKey: [...m2Key(user), 'projects'],
+    queryFn: async ({ signal }) => {
+      const all: components['schemas']['ScopeReply'][] = []
+      let cursor: string | undefined
+      do {
+        const page: components['schemas']['ScopePage'] = responseData(await api.GET('/v1/scopes', {
+          signal, params: { query: { parent: `user:${user}`, cursor, limit: 100 } },
+        }))
+        all.push(...page.items.filter((scope) => scope.kind === 'project' && scope.status === 'active'))
+        cursor = page.next_cursor ?? undefined
+      } while (cursor)
+      return all
+    },
+  })
+}

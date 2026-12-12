@@ -251,6 +251,8 @@ async def test_writer_routes_a_leased_batch_and_resolves_a_question(
     superseded = next(
         line for line in await writer.lineage(ALICE, CONFIRMED) if line.operation == "supersede"
     )
+    assert await writer.lineage(ALICE, replacement.id) == (superseded,)
+    assert await writer.lineage(BOB, replacement.id) == ()
     assert await writer.undo(BOB, superseded.id, clock.now()) == "not_found"
     async with episode_db.tenant_transaction(ALICE) as evidence_edit:
         await evidence_edit.fetchval(

@@ -88,6 +88,11 @@ class MemoryItem:
     episode_id: UUID | None = None
     statement_at: datetime | None = None
 
+    def visible_tier(self, reader: UUID) -> MemoryTier:
+        if content_trust(self.trust, self.provenance, reader=reader) == "untrusted":
+            return "tentative"
+        return self.tier
+
 
 @dataclass(frozen=True, slots=True)
 class MemoryDraft:
@@ -293,7 +298,28 @@ def memory_event(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class MemoryBrowse:
+    # Classify already-stale records consistently while the maintenance job is pending.
+    at: datetime | None = None
+    text: str = ""
+    status: MemoryStatus = "active"
+    kind: MemoryKind | None = None
+    tier: MemoryTier | None = None
+    scope: str | None = None
+    since: datetime | None = None
+    before: tuple[datetime, UUID] | None = None
+    limit: int = 50
+
+    def __post_init__(self) -> None:
+        if not 1 <= self.limit <= 101 or len(self.text) > 200 or "\x00" in self.text:
+            raise InvalidMemory
+
+
 class MemoryStore(Protocol):
+    async def browse(self, ctx: TenantContext, filters: MemoryBrowse) -> list[MemoryItem]:
+        """Browser view across the user's own scopes, excluding group and global records."""
+
     async def remember(
         self,
         ctx: TenantContext,
@@ -315,6 +341,8 @@ class MemoryStore(Protocol):
         *,
         kinds: tuple[MemoryKind, ...] = (),
         status: MemoryStatus = "active",
+        tier: MemoryTier | None = None,
+        text: str = "",
         before: tuple[datetime, UUID] | None = None,
         limit: int = 50,
     ) -> list[MemoryItem]: ...
@@ -331,11 +359,23 @@ class MemoryStore(Protocol):
     ) -> MemoryItem: ...
 
     async def retract(
-        self, ctx: TenantContext, memory_id: UUID, now: datetime, *, work: UnitOfWork | None = None
+        self,
+        ctx: TenantContext,
+        memory_id: UUID,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+        expected_version: int | None = None,
     ) -> MemoryItem: ...
 
     async def feedback(
-        self, ctx: TenantContext, memory_id: UUID, signal: Signal, now: datetime
+        self,
+        ctx: TenantContext,
+        memory_id: UUID,
+        signal: Signal,
+        now: datetime,
+        *,
+        expected_version: int | None = None,
     ) -> MemoryItem: ...
 
     async def store_embedding(
