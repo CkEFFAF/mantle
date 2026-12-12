@@ -34,6 +34,9 @@ _WORKSPACE_PATHS = (
     "/settings/providers",
     "/settings/models",
     "/usage",
+    "/experiments",
+    "/experiments/compare/{ids}",
+    "/experiments/{experiment_id:uuid}",
 )
 _BUILD_ASSET = re.compile(r"[^/]+-[A-Za-z0-9_-]{8,}\.[a-zA-Z0-9]+")
 _CSP = "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
@@ -48,7 +51,12 @@ class BuildAssets(StaticFiles):
 
 
 def install_web(
-    app: FastAPI, configured: Path | None, *, workspace: bool = False, memory: bool = False
+    app: FastAPI,
+    configured: Path | None,
+    *,
+    workspace: bool = False,
+    memory: bool = False,
+    layouts: bool = False,
 ) -> None:
     directory = (configured if configured is not None else Path("clients/web/dist")).resolve()
     index = (directory / "index.html").resolve()
@@ -73,6 +81,8 @@ def install_web(
         )
 
     paths = _APP_PATHS + (_WORKSPACE_PATHS if workspace else ())
+    if layouts and workspace:
+        paths += ("/workspace", "/p/{panel}")
     if memory and workspace:
         paths += ("/memory", "/memory/review", "/imports", "/imports/{job_id}")
     for path in paths:

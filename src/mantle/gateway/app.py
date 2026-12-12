@@ -45,6 +45,7 @@ from .routes import (
     experiments,
     groups,
     imports,
+    layouts,
     login,
     memory,
     mfa,
@@ -88,6 +89,7 @@ class HealthResponse(BaseModel):
 class FeaturesResponse(BaseModel):
     workspace: bool
     memory: bool | None = None
+    layouts: bool | None = None
 
 
 class _SliderMailer:
@@ -236,6 +238,7 @@ def create_app(
             return FeaturesResponse(
                 workspace="m2" in config.features,
                 memory=True if {"m2", "m3"} <= config.features else None,
+                layouts=True if {"m2", "m4"} <= config.features else None,
             )
 
     @api.get(
@@ -298,10 +301,16 @@ def create_app(
                 evaluations.install(app)
                 imports.install(app, config.storage_path)
                 context.install(app)
+            if "m4" in config.features:
+                layouts.install(app, clock=clock, ids=next_id)
             install_supervision(app, clock=clock, ids=next_id)
             install_realtime(app, config)
         install_web(
-            app, config.web_dir, workspace="m2" in config.features, memory="m3" in config.features
+            app,
+            config.web_dir,
+            workspace="m2" in config.features,
+            memory="m3" in config.features,
+            layouts="m4" in config.features,
         )
     return app
 

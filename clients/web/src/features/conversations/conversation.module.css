@@ -120,3 +120,6 @@
   .chat { block-size: calc(100dvh - 124px); min-block-size: 340px; }
   .messageStack { max-inline-size: 87%; }
 }
+
+.docked { height: 100%; min-width: 0; }
+.docked .chat { height: 100%; min-height: 250px; border: 0; border-radius: 0; }

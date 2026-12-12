@@ -42,12 +42,12 @@ mantle.finish()`}</code></pre>
   </div>
 }
 
-export function ExperimentsPage() {
+export function ExperimentsPage({ initialProject = '' }: { initialProject?: string }) {
   const { t, i18n } = useTranslation()
   const { profile } = useViewer()
   const query = useQueryClient()
   const navigate = useNavigate()
-  const [project, setProject] = useState('')
+  const [project, setProject] = useState(initialProject)
   const [status, setStatus] = useState<ExperimentStatus | ''>('')
   const [selected, setSelected] = useState<string[]>([])
   const projects = useQuery(projectsQuery(profile.user_id))
@@ -71,6 +71,8 @@ export function ExperimentsPage() {
         <div className={styles.toolbar}>
           <label>{t('experiments.project')}<select value={project} onChange={(event) => setProject(event.target.value)}>
             <option value="">{t('experiments.allProjects')}</option>
+            {project && !projects.data?.some((entry) => entry.project === project)
+              && <option value={project}>{project}</option>}
             {projects.data?.map((entry) => <option key={entry.project} value={entry.project}>
               {entry.project} ({entry.experiments})
             </option>)}

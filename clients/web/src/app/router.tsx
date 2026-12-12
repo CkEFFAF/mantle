@@ -36,6 +36,7 @@ function Home() {
   if (current.data?.pending) return <Navigate to="/login" replace />
   if (current.data) {
     if (invitationAfterLogin()) return <Navigate to="/devices/share" replace />
+    if (features.data?.layouts) return <Navigate to="/workspace" replace />
     if (features.data?.workspace) return <HomeWorkspace />
     if (features.data) return <Navigate to="/devices" replace />
     return <div>
@@ -55,6 +56,12 @@ function Home() {
   )
 }
 
+function workspaceSearch(search: Record<string, unknown>): { scope?: string; open?: string } {
+  const text = (key: string) => search[key] === undefined ? undefined
+    : typeof search[key] === 'string' && search[key].length <= 1024 && search[key].length ? search[key] : 'invalid'
+  return { scope: text('scope'), open: text('open') }
+}
+
 const root = createRootRoute({ component: Shell })
 const authPages = () => import('../features/auth/pages')
 const workspace = createRoute({
@@ -72,6 +79,14 @@ const routeTree = root.addChildren([
   workspace.addChildren([
     workbench.addChildren([
       createRoute({ getParentRoute: () => workbench, path: '/', component: Home }),
+      createRoute({
+        getParentRoute: () => workbench, path: '/workspace', validateSearch: workspaceSearch,
+        component: lazyRouteComponent(() => import('../features/layouts/page'), 'WorkspacePage'),
+      }),
+      createRoute({
+        getParentRoute: () => workbench, path: '/p/$panel', validateSearch: workspaceSearch,
+        component: lazyRouteComponent(() => import('../features/layouts/page'), 'StandalonePage'),
+      }),
       createRoute({
         getParentRoute: () => workbench, path: '/c/$conversationId',
         component: lazyRouteComponent(() => import('../features/conversations/page'), 'ConversationPage'),

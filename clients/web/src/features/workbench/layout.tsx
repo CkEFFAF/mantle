@@ -21,9 +21,10 @@ import styles from './workbench.module.css'
 export type ChatDraft = { text: string; replyTo?: string; key?: string }
 type WorkspaceState = {
   connection: Connection
+  watchChat: (id: string) => () => void
   drafts: Record<string, ChatDraft>
   changeDraft: (id: string, update: (draft: ChatDraft) => ChatDraft) => void
-  openNew: (botId?: string) => void
+  openNew: (botId?: string, project?: string) => void
 }
 const workspaceContext = createContext<WorkspaceState | null>(null)
 const emptyDraft: ChatDraft = { text: '' }
@@ -42,12 +43,13 @@ export function BotAvatar({ bot, large = false }: { bot?: Bot; large?: boolean }
   </span>
 }
 
-function WorkbenchNav() {
+export function WorkbenchNav() {
   const features = useQuery(workspaceFeatures)
   const { t } = useTranslation()
   return <nav className={styles.rail} aria-label={t('workspace.navigation')}>
     <Link to="/" aria-label="Mantle" className={styles.logo}>M</Link>
-    <Link to="/" activeOptions={{ exact: true }}><LayoutGrid />{t('m2.overview')}</Link>
+    {features.data?.layouts ? <Link to="/workspace"><LayoutGrid />{t('layouts.workspace')}</Link>
+      : <Link to="/" activeOptions={{ exact: true }}><LayoutGrid />{t('m2.overview')}</Link>}
     <Link to="/tasks"><Activity />{t('m2.tasks')}</Link>
     <Link to="/experiments"><FlaskConical />{t('experiments.nav')}</Link>
     {features.data?.memory && <Link to="/memory"><BookOpen />{t('memory.nav')}</Link>}
@@ -118,7 +120,7 @@ function WorkspaceSidebar() {
   </aside>
 }
 
-function NewConversationDialog({ initialBot, onClose }: { initialBot?: string; onClose: () => void }) {
+function NewConversationDialog({ initialBot, project, onClose }: { initialBot?: string; project?: string; onClose: () => void }) {
   const { t } = useTranslation()
   const { profile } = useViewer()
   const query = useQueryClient()
@@ -152,7 +154,7 @@ function NewConversationDialog({ initialBot, onClose }: { initialBot?: string; o
           <Input label={t('m2.optionalTitle')} name="title" maxLength={200} />
           <QueryStatus {...projects} />
           {projects.data && projects.data.length > 0 && <label className={shared.field}>{t('m2.project')}
-            <select name="project"><option value="">{t('m2.noProject')}</option>
+            <select name="project" defaultValue={project}><option value="">{t('m2.noProject')}</option>
               {projects.data.map((project) => <option key={project.id} value={project.id}>{project.title ?? project.id}</option>)}
             </select>
           </label>}
@@ -183,8 +185,14 @@ function Workbench({ children }: { children: ReactNode }) {
     const { [id]: discarded, ...remaining } = current
     return discarded ? remaining : current
   }), [])
-  const connection = useWorkbenchEvents(profile.user_id, selected, discardDraft)
-  const [newChat, setNewChat] = useState<{ initialBot?: string } | null>(null)
+  const [watched, setWatched] = useState<string[]>([])
+  const watchChat = useCallback((id: string) => {
+    setWatched((ids) => [...ids, id])
+    return () => setWatched((ids) => ids.filter((_, index) => index !== ids.indexOf(id)))
+  }, [])
+  const connection = useWorkbenchEvents(profile.user_id, watched, discardDraft)
+  const panels = /^\/(?:workspace\/?$|p\/)/.test(path)
+  const [newChat, setNewChat] = useState<{ initialBot?: string; project?: string } | null>(null)
   const signOut = useSignOut()
   const logout = useAction()
 
@@ -196,8 +204,8 @@ function Workbench({ children }: { children: ReactNode }) {
     : path.includes('/providers') ? 'providers' : path.includes('/models') ? 'models'
       : path.startsWith('/bots') ? 'bots' : 'overview'
 
-  return <workspaceContext.Provider value={{ connection, drafts, changeDraft, openNew: (initialBot) => setNewChat({ initialBot }) }}>
-    <div className={styles.workspace} data-mantle-workspace data-home={path === '/' || undefined}>
+  return <workspaceContext.Provider value={{ connection, watchChat, drafts, changeDraft, openNew: (initialBot, project) => setNewChat({ initialBot, project }) }}>
+    {panels ? <div data-mantle-workspace>{children}</div> : <div className={styles.workspace} data-mantle-workspace data-home={path === '/' || undefined}>
       <WorkbenchNav />
       <WorkspaceSidebar />
       <div className={styles.body}>
@@ -219,8 +227,8 @@ function Workbench({ children }: { children: ReactNode }) {
         <ActionError error={logout.error} />
         {children}
       </div>
-    </div>
-    {newChat && <NewConversationDialog initialBot={newChat.initialBot} onClose={() => setNewChat(null)} />}
+    </div>}
+    {newChat && <NewConversationDialog {...newChat} onClose={() => setNewChat(null)} />}
   </workspaceContext.Provider>
 }
 
