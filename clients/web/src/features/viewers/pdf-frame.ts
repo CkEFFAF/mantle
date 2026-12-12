@@ -62,7 +62,9 @@ async function start(port: MessagePort, size: number) {
   const loading = getDocument({
     worker: parser, range, rangeChunkSize: 65536, disableAutoFetch: true, disableStream: true,
     BinaryDataFactory: LocalResources, cMapPacked: true, useWorkerFetch: false, useWasm: false,
-    enableXfa: false, maxImageSize: 32_000_000,
+    // Use packaged standard fonts, then the browser's generic glyph fallback.
+    // Do not probe platform-specific aliases for missing unembedded fonts.
+    useSystemFonts: false, enableXfa: false, maxImageSize: 32_000_000,
   })
   try {
     pdf = await loading.promise
