@@ -177,7 +177,7 @@ def score_writer(cases: Iterable[WriterCase], replay: Iterable[WriterReplay]) ->
     )
 
 
-_T = TypeVar("_T", bound=_Record)
+_T = TypeVar("_T", bound=BaseModel)
 
 
 def read_records(path: Path, schema: type[_T]) -> tuple[_T, ...]:
