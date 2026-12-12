@@ -161,7 +161,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | 编号 | 内容 | 规格 | 状态 |
 | --- | --- | --- | --- |
 | M3-01 | 来源与信任级别贯穿事件、消息、记忆、记录 | [m13](specs/modules/m13-trust.md) | ✅ PR #49，迁移 0036 |
-| M3-02 | 本地嵌入工作进程（Qwen3-Embedding-0.6B，bge-m3 对照）、网关 `embed()`、后台嵌入；设备供应商与 `model.complete` 设备操作；写入模型选型 | [m14](specs/modules/m14-memory-quality.md) §4.5、[m02](specs/modules/m02-context-compiler.md) §4.6 | 🔶 [本地链路与托管回退](development/m3-embedding-selection.md)已实现，[写入器回放](development/m3-writer-evaluation.md)已有通过门槛的 8B 配置。嵌入对照及同配置下的更小模型复测待完成 |
+| M3-02 | 本地嵌入工作进程（Qwen3-Embedding-0.6B，bge-m3 对照）、网关 `embed()`、后台嵌入；设备供应商与 `model.complete` 设备操作；写入模型选型 | [m14](specs/modules/m14-memory-quality.md) §4.5、[m02](specs/modules/m02-context-compiler.md) §4.6 | 🔶 [本地链路与托管回退](development/m3-embedding-selection.md)已实现，[写入器同输入对照](development/m3-writer-evaluation.md#m3-02-写入模型对照)已完成。1.7B、4B、8B 中仅 8B 达标。中英个人集上的嵌入对照待完成 |
 | M3-03 | 情节：切分、摘要、嵌入；M2 摘要转换为情节（迁移 0037） | [m02 §4.1](specs/modules/m02-context-compiler.md#41-情节) | ✅ PR #53，迁移 0037。完整本地代理会话与导入触发见 M3-07、M3-08 |
 | M3-04 | 上下文编译器：三块、评分、相关度下限、`recall` 工具扩展、token 计数校准、上下文追踪（迁移 0038）、不可信定界 | m02 §4.3–§4.5、m13 §4 | ✅ PR #55，迁移 0038 |
 | M3-05 | 写入器：对记忆的操作、层级、谱系与撤销、询问（迁移 0039）、不可信证据规则 | m02 §4.2、m14 §4.1–§4.4 | ✅ PR #56，迁移 0039 |

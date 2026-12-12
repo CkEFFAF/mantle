@@ -14,6 +14,7 @@ from mantle.core.tenancy import TenantContext
 from mantle.core.trust import TrustLevel, origin
 from mantle.evals.writer import (
     Operation,
+    WriterMetrics,
     WriterReplay,
     read_records,
     read_writer_cases,
@@ -241,30 +242,54 @@ def _clean(database: DatabaseUrls, owners: list[UUID]) -> None:
             conn.execute(query, (owners,))
 
 
-@pytest.mark.integration
-async def test_recorded_writer_quality(migrated_database: DatabaseUrls) -> None:
+async def _measure(
+    database: DatabaseUrls, recordings: tuple[Recording, ...]
+) -> tuple[WriterMetrics, tuple[str, ...]]:
     cases = read_writer_cases(CASES)
-    recordings = read_records(RECORDING, Recording)
     assert [row.id for row in recordings] == [case.id for case in cases]
-    db = await Database.open(migrated_database.app, min_size=1, max_size=2)
+    db = await Database.open(database.app, min_size=1, max_size=2)
     try:
         replay = [
-            await _replay(db, snapshot(case), recording)
-            for case, recording in zip(cases, recordings, strict=True)
+            await _replay(db, snapshot(case), row)
+            for case, row in zip(cases, recordings, strict=True)
         ]
         metrics = score_writer(cases, replay)
-        print(asdict(metrics))
-        assert metrics.meets_operation_thresholds, metrics
-        # These scenario checks are independent of aggregate precision. A model
-        # cannot pass by keeping quiet about a change or dropping every question.
+        # A model cannot pass by keeping quiet about a change or dropping every question.
+        missed = []
         for case, result in zip(cases, replay, strict=True):
             checks_change = any(
                 op.action == "supersede"
                 and (op.kind in ("fact", "preference") or op.disposition == "ask")
                 for op in case.expected
             )
-            if checks_change or not case.expected:
-                assert result.operations == case.expected, case.id
+            if (checks_change or not case.expected) and result.operations != case.expected:
+                missed.append(case.id)
+        return metrics, tuple(missed)
     finally:
         await db.close()
-        _clean(migrated_database, [fixture_id(case.id) for case in cases])
+        _clean(database, [fixture_id(case.id) for case in cases])
+
+
+@pytest.mark.integration
+async def test_recorded_writer_quality(migrated_database: DatabaseUrls) -> None:
+    metrics, missed = await _measure(migrated_database, read_records(RECORDING, Recording))
+    print(asdict(metrics))
+    assert metrics.meets_operation_thresholds, metrics
+    assert not missed, missed
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("model", ("1.7b", "4b"))
+async def test_smaller_writer_recordings(migrated_database: DatabaseUrls, model: str) -> None:
+    """Compare rejected candidates without changing the selected writer's release gates."""
+    source = RECORDING.with_name(f"writer-comparison-{model}.jsonl")
+    rows = read_records(source, Recording)
+    reference = read_records(RECORDING, Recording)
+    for row, baseline in zip(rows, reference, strict=True):
+        assert (row.id, row.request_sha256) == (baseline.id, baseline.request_sha256)
+        for text in row.meanings.keys() & baseline.meanings.keys():
+            assert row.meanings[text] == baseline.meanings[text], row.id
+    metrics, missed = await _measure(migrated_database, rows)
+    qualifies = metrics.meets_operation_thresholds and not missed
+    print(model, asdict(metrics), {"scenario_misses": missed, "qualifies": qualifies})
+    assert metrics.wrong_confirmed_replacements == 0
