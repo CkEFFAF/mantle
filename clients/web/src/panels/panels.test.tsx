@@ -24,7 +24,7 @@ function definition(key: string) {
 
 describe('first-party panel SDK', () => {
   it('round trips compatible layouts and only accepts declared arguments', () => {
-    expect(fixedPanels).toEqual(['overview', 'tasks', 'experiments', 'memory', 'devices', 'files', 'documents', 'records', 'usage'])
+    expect(fixedPanels).toEqual(['overview', 'tasks', 'experiments', 'memory', 'devices', 'library', 'files', 'documents', 'records', 'usage'])
     expect(quickPanels).toEqual(fixedPanels)
     for (const name of ['chat', 'files', 'documents', 'records']) {
       const key = name + ':' + id

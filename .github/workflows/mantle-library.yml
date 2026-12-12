@@ -1,0 +1,55 @@
+name: Library storage
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/mantle-library.yml'
+      - 'src/mantle/files/**'
+      - 'src/mantle/substrate/library*.py'
+      - 'src/mantle/gateway/routes/library.py'
+      - 'tests/unit/test_library.py'
+      - 'tests/integration/library_transfer.py'
+      - 'bench/budgets.json'
+      - 'uv.lock'
+
+permissions:
+  contents: read
+
+jobs:
+  minio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.10.9"
+          python-version: "3.12"
+          enable-cache: true
+      - name: Build isolated MinIO from a pinned Go module
+        run: |
+          mkdir "$RUNNER_TEMP/minio-test"
+          cd "$RUNNER_TEMP/minio-test"
+          CGO_ENABLED=0 GOBIN="$PWD" go install github.com/minio/minio@v0.0.0-20251015172955-9e49d5e7a648
+          printf '%s\n' 'FROM scratch' 'COPY minio /minio' 'ENTRYPOINT ["/minio"]' > Dockerfile
+          docker build -t mantle-minio-test .
+      - name: Run the shared object storage contract
+        run: |
+          export MINIO_ROOT_USER=$(openssl rand -hex 10)
+          export MINIO_ROOT_PASSWORD=$(openssl rand -hex 24)
+          echo "::add-mask::$MINIO_ROOT_USER"
+          echo "::add-mask::$MINIO_ROOT_PASSWORD"
+          export MANTLE_TEST_MINIO_PORT=19020
+          docker run --detach --rm --name library-test -p 127.0.0.1:19020:9000 \
+            --env MINIO_ROOT_USER --env MINIO_ROOT_PASSWORD --env MINIO_BROWSER=off \
+            --tmpfs /tmp --tmpfs /data:rw,size=4g mantle-minio-test server /data
+          trap 'docker stop library-test' EXIT
+          curl --fail --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:19020/minio/health/ready
+          uv run --locked pytest -q tests/unit/test_library.py -k blob_backend_contract
+      - name: Measure authenticated transfers over loopback with local storage
+        env:
+          MANTLE_REQUIRE_DATABASE_TESTS: "1"
+        run: uv run --locked pytest -q -s tests/integration/library_transfer.py

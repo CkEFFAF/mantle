@@ -5,7 +5,7 @@ import type { components } from '../api/schema'
 import type { Bot, Conversation } from '../features/workbench/queries'
 
 const panelSizes = ['glance', 'docked', 'full'] as const
-const permissions = ['records.read', 'notes.write', 'devices.read', 'files', 'events',
+const permissions = ['records.read', 'notes.write', 'devices.read', 'files', 'library.read', 'library.write', 'events',
   'session', 'pin', 'open', 'memory.read'] as const
 export type PanelSize = typeof panelSizes[number]
 export type Capability = typeof permissions[number]

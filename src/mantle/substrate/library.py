@@ -1,0 +1,391 @@
+"""PostgreSQL library metadata. Content moves outside the publish transaction."""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import datetime
+from uuid import UUID
+
+import asyncpg
+
+from mantle.core.protocol import Clock
+from mantle.core.tenancy import TenantContext
+
+from .database import Connection, Database, DatabaseUnitOfWork
+from .events import PostgresEventLog
+from .events_protocol import EventDraft
+from .jobs import PostgresJobQueue
+from .jobs_protocol import JobDraft
+from .library_protocol import (
+    Blob,
+    Conflict,
+    Duplicate,
+    FileVersion,
+    Item,
+    LibraryUnit,
+    Missing,
+    Upload,
+)
+from .protocol import UnitOfWork
+from .registry import tenant_query
+
+_LIST = """
+    SELECT i.* FROM public.library_items i
+    WHERE i.owner_id=$1 AND i.scope_id=$2 AND ($3::uuid IS NULL OR i.id>$3)
+      AND ((NOT $4::boolean AND i.deleted_at IS NULL AND i.parent_id IS NOT DISTINCT FROM $5::uuid)
+        OR ($4 AND i.trash_root=i.id))
+      AND ($6::text='' OR strpos(lower(i.name),lower($6))>0 OR EXISTS(
+          SELECT 1 FROM public.file_versions v JOIN public.blobs b
+            ON b.owner_id=v.owner_id AND b.sha256=v.blob_sha256
+          WHERE v.owner_id=i.owner_id AND v.item_id=i.id AND v.id=i.current_version_id
+            AND strpos(lower(b.extracted_text),lower($6))>0))
+    ORDER BY i.id LIMIT $7
+"""
+_INSERT = """
+    INSERT INTO public.library_items
+    (owner_kind,owner_id,id,scope_id,parent_id,name,kind,url,current_version_id,tags,trust,
+      provenance,version,created_at,updated_at)
+    VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,1,$12,$12)
+"""
+_UPDATE = """
+    UPDATE public.library_items SET parent_id=$3,name=$4,tags=$5,current_version_id=$6,
+        version=version+1,updated_at=$7,deleted_at=$8,trash_root=$9
+    WHERE owner_id=$1 AND id=$2 AND version=$10 RETURNING id
+"""
+_TRASH = """
+    WITH RECURSIVE children(id) AS (
+        SELECT id FROM public.library_items WHERE owner_id=$1 AND parent_id=$2 AND deleted_at IS NULL
+        UNION
+        SELECT i.id FROM public.library_items i JOIN children c ON i.parent_id=c.id
+        WHERE i.owner_id=$1 AND i.deleted_at IS NULL
+    )
+    UPDATE public.library_items SET trash_root=$2,deleted_at=$3,updated_at=$3,version=version+1
+      WHERE owner_id=$1 AND id IN (SELECT id FROM children)
+"""
+_RESTORE = """
+    UPDATE public.library_items SET trash_root=NULL,deleted_at=NULL,updated_at=$3,version=version+1
+      WHERE owner_id=$1 AND trash_root=$2 AND id<>$2
+"""
+_VERSIONS = """
+    SELECT v.id,v.item_id,v.blob_sha256,v.author,v.message,v.created_at,b.size,b.media_type
+    FROM public.file_versions v JOIN public.blobs b
+      ON v.owner_id=b.owner_id AND v.blob_sha256=b.sha256
+    WHERE v.owner_id=$1 AND v.item_id=$2 AND ($3::uuid IS NULL OR v.id<$3)
+      AND ($4::uuid IS NULL OR v.id=$4)
+    ORDER BY v.id DESC LIMIT $5
+"""
+_MANIFEST = """
+    INSERT INTO public.upload_sessions
+      (owner_kind,owner_id,id,scope_id,parent_id,name,size,part_size,expected_sha256,received,
+       item_id,expected_version,expires_at,prepared_sha256,completed_id)
+    VALUES('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+    ON CONFLICT (owner_id,id) DO UPDATE SET
+      received=EXCLUDED.received,prepared_sha256=EXCLUDED.prepared_sha256,
+      completed_id=EXCLUDED.completed_id,expires_at=EXCLUDED.expires_at
+"""
+_PURGE = """
+    WITH doomed AS (
+        SELECT id FROM public.library_items WHERE owner_id=$1 AND deleted_at<=$2
+    ), counts AS (
+        SELECT blob_sha256, count(*) AS n FROM public.file_versions
+        WHERE owner_id=$1 AND item_id IN (SELECT id FROM doomed) GROUP BY blob_sha256
+    ), adjusted AS (
+        UPDATE public.blobs b SET refcount=b.refcount-c.n,
+          zero_since=CASE WHEN b.refcount=c.n THEN $3::timestamptz ELSE NULL END
+        FROM counts c WHERE b.owner_id=$1 AND b.sha256=c.blob_sha256
+    ), removed AS (
+        DELETE FROM public.library_items WHERE owner_id=$1 AND id IN (SELECT id FROM doomed) RETURNING id
+    )
+    SELECT count(*) FROM removed
+"""
+
+
+def _item(row: asyncpg.Record) -> Item:
+    data = dict(row)
+    del data["owner_id"], data["owner_kind"]
+    data["tags"] = tuple(data["tags"])
+    return Item(**data)
+
+
+class PostgresLibraryStore:
+    def __init__(self, db: Database, clock: Clock) -> None:
+        self.db = db
+        self.clock = clock
+        self.events = PostgresEventLog(db, clock)
+        self.queue = PostgresJobQueue(db)
+
+    @tenant_query
+    @asynccontextmanager
+    async def transaction(
+        self, ctx: TenantContext, *, write: bool = False, work: UnitOfWork | None = None
+    ) -> AsyncIterator[LibraryUnit]:
+        async with self.db.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self.db, ctx)
+            if write:
+                await conn.fetchval(
+                    "SELECT pg_advisory_xact_lock(hashtextextended('library:' || $1::text,0))",
+                    str(ctx.user_id),
+                )
+            try:
+                yield PostgresLibraryUnit(self, conn, unit, ctx)
+            except asyncpg.UniqueViolationError:
+                raise Duplicate from None
+            except asyncpg.ForeignKeyViolationError:
+                raise Conflict from None
+
+
+class PostgresLibraryUnit:
+    def __init__(
+        self,
+        store: PostgresLibraryStore,
+        conn: Connection,
+        unit: DatabaseUnitOfWork,
+        ctx: TenantContext,
+    ) -> None:
+        self.store = store
+        self.conn = conn
+        self.work = unit
+        self.ctx = ctx
+        self.user = ctx.user_id
+
+    @tenant_query
+    async def scope(self, scope: str) -> None:
+        if scope == f"user:{self.user}":
+            # A new account can enter through a library link before opening the scope browser.
+            await self.conn.execute(
+                """
+                INSERT INTO public.scopes (id,owner_kind,owner_id,kind,created_at,updated_at)
+                VALUES ($1,'user',$2,'user',$3,$3) ON CONFLICT (id) DO NOTHING
+            """,
+                scope,
+                self.user,
+                self.store.clock.now(),
+            )
+        found = await self.conn.fetchval(
+            """
+            SELECT id FROM public.scopes WHERE owner_kind='user' AND owner_id=$1
+              AND id=$2 AND status='active' AND kind IN ('user','project','agent') FOR SHARE
+        """,
+            self.user,
+            scope,
+        )
+        if found is None:
+            raise Missing
+
+    @tenant_query
+    async def items(
+        self,
+        scope: str,
+        parent: UUID | None,
+        trash: bool,
+        after: UUID | None,
+        limit: int,
+        search: str,
+    ) -> list[Item]:
+        return [
+            _item(r)
+            for r in await self.conn.fetch(
+                _LIST, self.user, scope, after, trash, parent, search, limit
+            )
+        ]
+
+    @tenant_query
+    async def item(self, key: UUID) -> Item:
+        row = await self.conn.fetchrow(
+            "SELECT * FROM public.library_items WHERE owner_id=$1 AND id=$2", self.user, key
+        )
+        if row is None:
+            raise Missing
+        return _item(row)
+
+    @tenant_query
+    async def save(self, row: Item, event: EventDraft) -> None:
+        if row.version == 1:
+            await self.conn.execute(
+                _INSERT,
+                self.user,
+                row.id,
+                row.scope_id,
+                row.parent_id,
+                row.name,
+                row.kind,
+                row.url,
+                row.current_version_id,
+                row.tags,
+                row.trust,
+                row.provenance,
+                row.created_at,
+            )
+        else:
+            updated = await self.conn.fetchval(
+                _UPDATE,
+                self.user,
+                row.id,
+                row.parent_id,
+                row.name,
+                row.tags,
+                row.current_version_id,
+                row.updated_at,
+                row.deleted_at,
+                row.trash_root,
+                row.version - 1,
+            )
+            if updated is None:
+                raise Conflict
+            if row.kind == "folder":
+                if row.deleted_at is not None:
+                    await self.conn.execute(_TRASH, self.user, row.id, row.updated_at)
+                elif event.payload.get("restored"):
+                    await self.conn.execute(_RESTORE, self.user, row.id, row.updated_at)
+        await self.store.events.append(self.ctx, event, uow=self.work)
+
+    @tenant_query
+    async def versions(self, key: UUID, before: UUID | None, limit: int) -> list[FileVersion]:
+        rows = await self.conn.fetch(_VERSIONS, self.user, key, before, None, limit)
+        return [FileVersion(**dict(r)) for r in rows]
+
+    @tenant_query
+    async def version(self, key: UUID, version: UUID) -> FileVersion:
+        row = await self.conn.fetchrow(_VERSIONS, self.user, key, None, version, 1)
+        if row is None:
+            raise Missing
+        return FileVersion(**dict(row))
+
+    @tenant_query
+    async def append(self, row: FileVersion) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO public.file_versions(owner_kind,owner_id,item_id,id,blob_sha256,author,message,created_at)
+            VALUES ('user',$1,$2,$3,$4,$5,$6,$7)
+        """,
+            self.user,
+            row.item_id,
+            row.id,
+            row.blob_sha256,
+            row.author,
+            row.message,
+            row.created_at,
+        )
+        await self.conn.execute(
+            """
+            UPDATE public.blobs SET refcount=refcount+1,zero_since=NULL WHERE owner_id=$1 AND sha256=$2
+        """,
+            self.user,
+            row.blob_sha256,
+        )
+
+    @tenant_query
+    async def blob(self, sha: str) -> Blob | None:
+        row = await self.conn.fetchrow(
+            """
+            SELECT sha256,size,media_type,storage_key,refcount,zero_since,preview,extracted_text IS NOT NULL AS extracted
+            FROM public.blobs WHERE owner_id=$1 AND sha256=$2
+        """,
+            self.user,
+            sha,
+        )
+        return Blob(**dict(row)) if row else None
+
+    @tenant_query
+    async def reserve(self, row: Blob, now: datetime) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO public.blobs(owner_kind,owner_id,sha256,size,media_type,storage_key,created_at,zero_since)
+            VALUES('user',$1,$2,$3,$4,$5,$6,$6)
+            ON CONFLICT (owner_id,sha256) DO UPDATE SET zero_since=EXCLUDED.zero_since
+            WHERE public.blobs.refcount=0
+        """,
+            self.user,
+            row.sha256,
+            row.size,
+            row.media_type,
+            row.storage_key,
+            now,
+        )
+
+    @tenant_query
+    async def usage(self, now: datetime) -> tuple[int, int]:
+        row = await self.conn.fetchrow(
+            """
+            SELECT (SELECT coalesce(sum(size),0) FROM public.blobs WHERE owner_id=$1 AND refcount>0) stored,
+            (SELECT coalesce(sum(size),0) FROM public.upload_sessions
+             WHERE owner_id=$1 AND expires_at>$2 AND completed_id IS NULL) pending
+        """,
+            self.user,
+            now,
+        )
+        assert row is not None
+        return int(row["stored"]), int(row["pending"])
+
+    @tenant_query
+    async def upload(self, key: UUID) -> Upload:
+        row = await self.conn.fetchrow(
+            "SELECT * FROM public.upload_sessions WHERE owner_id=$1 AND id=$2", self.user, key
+        )
+        if row is None:
+            raise Missing
+        data = dict(row)
+        del data["owner_id"], data["owner_kind"]
+        return Upload(**data)
+
+    @tenant_query
+    async def manifest(self, row: Upload) -> None:
+        await self.conn.execute(
+            _MANIFEST,
+            self.user,
+            row.id,
+            row.scope_id,
+            row.parent_id,
+            row.name,
+            row.size,
+            row.part_size,
+            row.expected_sha256,
+            row.received,
+            row.item_id,
+            row.expected_version,
+            row.expires_at,
+            row.prepared_sha256,
+            row.completed_id,
+        )
+
+    @tenant_query
+    async def enqueue(self, draft: JobDraft, now: datetime) -> None:
+        await self.store.queue.enqueue(draft, now, work=self.work)
+
+    @tenant_query
+    async def cache(self, sha: str, text: str, preview: bool) -> None:
+        await self.conn.execute(
+            """
+            UPDATE public.blobs SET preview=CASE WHEN $4 THEN $3 ELSE preview END,
+                extracted_text=CASE WHEN $4 THEN extracted_text ELSE $3 END
+            WHERE owner_id=$1 AND sha256=$2 AND refcount>0
+        """,
+            self.user,
+            sha,
+            text,
+            preview,
+        )
+
+    @tenant_query
+    async def purge(self, cutoff: datetime, now: datetime) -> int:
+        return int(await self.conn.fetchval(_PURGE, self.user, cutoff, now))
+
+    @tenant_query
+    async def expired(self, now: datetime) -> list[UUID]:
+        rows = await self.conn.fetch(
+            "DELETE FROM public.upload_sessions WHERE owner_id=$1 AND expires_at<=$2 RETURNING id",
+            self.user,
+            now,
+        )
+        return [r["id"] for r in rows]
+
+    @tenant_query
+    async def unreferenced(self, cutoff: datetime) -> list[Blob]:
+        rows = await self.conn.fetch(
+            """
+            DELETE FROM public.blobs WHERE owner_id=$1 AND refcount=0 AND zero_since<=$2
+            RETURNING sha256,size,media_type,storage_key,refcount,zero_since
+        """,
+            self.user,
+            cutoff,
+        )
+        return [Blob(**dict(r)) for r in rows]

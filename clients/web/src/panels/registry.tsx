@@ -1,4 +1,4 @@
-import { Activity, BookOpen, ChartNoAxesColumn, FileText, FlaskConical, FolderOpen, Laptop, LayoutGrid, MessageCircle, Table2 } from 'lucide-react'
+import { Activity, BookOpen, ChartNoAxesColumn, FileText, FlaskConical, FolderOpen, Laptop, LayoutGrid, LibraryBig, MessageCircle, Table2 } from 'lucide-react'
 import { lazy } from 'react'
 import { createRegistry } from './contract'
 import type { PanelDefinition, PanelProps } from './contract'
@@ -42,6 +42,10 @@ const definitions: PanelDefinition[] = [
   {
     id: 'devices', title: 'layouts.devices', icon: Laptop, params: 'none', sizes: standard,
     capabilities: ['devices.read'], quick: true, component: () => <div className={styles.devices}><Devices /></div>,
+  },
+  {
+    id: 'library', title: 'library.title', icon: LibraryBig, params: 'none', sizes: standard,
+    capabilities: ['library.read', 'library.write', 'events'], quick: true, component: lazy(() => import('./library')),
   },
   {
     id: 'files', title: 'panels.files', icon: FolderOpen, params: 'optional-uuid', sizes: standard,

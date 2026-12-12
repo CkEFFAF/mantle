@@ -42,5 +42,9 @@
     "records.read": 50,
     "records.write": 100
   },
+  "library": {
+    "list_1000_ms": 300,
+    "transfer_cpu_percent_at_100_MBps": 5
+  },
   "max_regression_percent": 10
 }

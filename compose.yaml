@@ -44,6 +44,12 @@ services:
       MANTLE_DATABASE_URL: postgresql://mantle_app:${MANTLE_APP_PASSWORD}@postgres:5432/mantle
       MANTLE_SECRETS_DIR: /run/mantle-secrets
       MANTLE_STORAGE_PATH: /var/lib/mantle/storage
+      MANTLE_LIBRARY_QUOTA_BYTES:
+      MANTLE_S3_ENDPOINT:
+      MANTLE_S3_BUCKET:
+      MANTLE_S3_REGION:
+      MANTLE_S3_ACCESS_KEY:
+      MANTLE_S3_SECRET_KEY:
       MANTLE_HOST: 0.0.0.0
       MANTLE_FEATURES: ${MANTLE_FEATURES:-}
       MANTLE_PUBLIC_URL: ${MANTLE_PUBLIC_URL:-}
@@ -85,6 +91,12 @@ services:
       - storage:/var/lib/mantle/storage
     environment:
       MANTLE_STORAGE_PATH: /var/lib/mantle/storage
+      MANTLE_LIBRARY_QUOTA_BYTES:
+      MANTLE_S3_ENDPOINT:
+      MANTLE_S3_BUCKET:
+      MANTLE_S3_REGION:
+      MANTLE_S3_ACCESS_KEY:
+      MANTLE_S3_SECRET_KEY:
       MANTLE_FEATURES: ${MANTLE_FEATURES:-}
       MANTLE_DATABASE_URL: postgresql://mantle_app:${MANTLE_APP_PASSWORD}@postgres:5432/mantle
 

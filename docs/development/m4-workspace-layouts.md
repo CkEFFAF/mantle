@@ -2,11 +2,11 @@
 
 ## 启用与入口
 
-使用同一提交构建网关和 Web 客户端。先将迁移升级到 `0041c`，再启动新版本。Compose 的 `migrate` 服务执行 `alembic upgrade head`。直接运行时应先配置迁移连接，再执行 `uv run --locked alembic upgrade head`。
+使用同一提交构建网关和 Web 客户端。先将数据库升级到当前迁移头（布局表始于 `0041c`），再启动新版本。Compose 的 `migrate` 服务执行 `alembic upgrade head`。直接运行时应先配置迁移连接，再执行 `uv run --locked alembic upgrade head`。
 
 网关设置 `MANTLE_FEATURES=m1,m2,m3,m4`。仅布局需要 m1、m2 和 m4。m3 控制记忆面板。可用 `GET /v1/features` 核对 `layouts`。未开启 m4 时保留原首页，布局 API 及独立面板入口均关闭。
 
-登录后打开 `/workspace`。左栏列出个人工作区、活跃项目及个人机器人。首次使用时，会按机器人角色和最近会话组合至多三个标签组。Lab 优先显示实验和设备，Research 或 Writing 在启用 m3 时优先显示记忆。M4-02 已接入[面板 SDK](m4-panel-sdk.md)。资料库和查看器分别由 M4-03 与 M4-05 提供。
+登录后打开 `/workspace`。左栏列出个人工作区、活跃项目及个人机器人。首次使用时，会按机器人角色和最近会话组合至多三个标签组。Lab 优先显示实验和设备，Research 或 Writing 在启用 m3 时优先显示记忆。M4-02 已接入[面板 SDK](m4-panel-sdk.md)。M4-03 已接入[资料库](m4-library.md)。查看器由 M4-05 提供。
 
 ## 操作
 

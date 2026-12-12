@@ -1,0 +1,211 @@
+"""Transactional, owner-isolated fake for the library contract."""
+
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from copy import deepcopy
+from dataclasses import dataclass, field, replace
+from datetime import datetime
+from uuid import UUID
+
+from mantle.core.tenancy import TenantContext
+
+from .events_protocol import EventDraft
+from .jobs_protocol import JobDraft
+from .library_protocol import (
+    Blob,
+    Conflict,
+    Duplicate,
+    FileVersion,
+    Item,
+    LibraryUnit,
+    Missing,
+    Upload,
+)
+from .protocol import InvalidUnitOfWork, UnitOfWork
+
+
+@dataclass
+class FakeLibraryUnit:
+    scopes: set[str]
+    rows: dict[UUID, Item] = field(default_factory=dict)
+    history: dict[tuple[UUID, UUID], FileVersion] = field(default_factory=dict)
+    objects: dict[str, Blob] = field(default_factory=dict)
+    sessions: dict[UUID, Upload] = field(default_factory=dict)
+    text: dict[str, str] = field(default_factory=dict)
+    jobs: dict[str, JobDraft] = field(default_factory=dict)
+    events: list[EventDraft] = field(default_factory=list)
+
+    async def scope(self, scope: str) -> None:
+        if scope not in self.scopes:
+            raise Missing
+
+    async def items(
+        self,
+        scope: str,
+        parent: UUID | None,
+        trash: bool,
+        after: UUID | None,
+        limit: int,
+        search: str,
+    ) -> list[Item]:
+        result = []
+        for row in sorted(self.rows.values(), key=lambda x: x.id):
+            if row.scope_id != scope or (after and row.id <= after):
+                continue
+            if trash:
+                if row.trash_root != row.id:
+                    continue
+            elif row.deleted_at or row.parent_id != parent:
+                continue
+            body = ""
+            if row.current_version_id:
+                revision = self.history[row.id, row.current_version_id]
+                body = self.text.get(revision.blob_sha256, "")
+            if search.lower() in row.name.lower() or search.lower() in body.lower():
+                result.append(row)
+        return result[:limit]
+
+    async def item(self, key: UUID) -> Item:
+        if key not in self.rows:
+            raise Missing
+        return self.rows[key]
+
+    async def save(self, row: Item, event: EventDraft) -> None:
+        await self.scope(row.scope_id)
+        old = self.rows.get(row.id)
+        if (old.version + 1 if old else 1) != row.version:
+            raise Conflict
+        if not row.deleted_at and any(
+            entry.id != row.id
+            and not entry.deleted_at
+            and (entry.scope_id, entry.parent_id, entry.name)
+            == (row.scope_id, row.parent_id, row.name)
+            for entry in self.rows.values()
+        ):
+            raise Duplicate
+        self.rows[row.id] = row
+        self.events.append(event)
+        if row.kind == "folder" and (row.deleted_at or (old and old.deleted_at)):
+            affected = {row.id}
+            while affected:
+                children = [
+                    child
+                    for child in self.rows.values()
+                    if child.parent_id in affected
+                    and (
+                        (row.deleted_at and child.deleted_at is None)
+                        or (not row.deleted_at and child.trash_root == row.id)
+                    )
+                ]
+                for child in children:
+                    self.rows[child.id] = replace(
+                        child,
+                        deleted_at=row.deleted_at,
+                        trash_root=row.trash_root,
+                        updated_at=row.updated_at,
+                        version=child.version + 1,
+                    )
+                affected = {child.id for child in children}
+
+    async def versions(self, key: UUID, before: UUID | None, limit: int) -> list[FileVersion]:
+        return sorted(
+            [
+                v
+                for v in self.history.values()
+                if v.item_id == key and (before is None or v.id < before)
+            ],
+            key=lambda x: x.id,
+            reverse=True,
+        )[:limit]
+
+    async def version(self, key: UUID, version: UUID) -> FileVersion:
+        if (key, version) not in self.history:
+            raise Missing
+        return self.history[key, version]
+
+    async def append(self, row: FileVersion) -> None:
+        await self.item(row.item_id)
+        blob = self.objects.get(row.blob_sha256)
+        if not blob:
+            raise Missing
+        self.history[row.item_id, row.id] = row
+        self.objects[blob.sha256] = replace(blob, refcount=blob.refcount + 1, zero_since=None)
+
+    async def blob(self, sha: str) -> Blob | None:
+        return self.objects.get(sha)
+
+    async def reserve(self, row: Blob, now: datetime) -> None:
+        current = self.objects.get(row.sha256)
+        if not current or not current.refcount:
+            self.objects[row.sha256] = replace(row, zero_since=now)
+
+    async def usage(self, now: datetime) -> tuple[int, int]:
+        return sum(b.size for b in self.objects.values() if b.refcount), sum(
+            r.size for r in self.sessions.values() if not r.completed_id and r.expires_at > now
+        )
+
+    async def upload(self, key: UUID) -> Upload:
+        if key not in self.sessions:
+            raise Missing
+        return self.sessions[key]
+
+    async def manifest(self, row: Upload) -> None:
+        await self.scope(row.scope_id)
+        self.sessions[row.id] = row
+
+    async def enqueue(self, draft: JobDraft, now: datetime) -> None:
+        self.jobs.setdefault(draft.idempotency_key, draft)
+
+    async def cache(self, sha: str, text: str, preview: bool) -> None:
+        blob = self.objects.get(sha)
+        if blob and blob.refcount:
+            if preview:
+                self.objects[sha] = replace(blob, preview=text)
+            else:
+                self.text[sha] = text
+                self.objects[sha] = replace(blob, extracted=True)
+
+    async def purge(self, cutoff: datetime, now: datetime) -> int:
+        doomed = {r.id for r in self.rows.values() if r.deleted_at and r.deleted_at <= cutoff}
+        for key, rev in list(self.history.items()):
+            if rev.item_id in doomed:
+                del self.history[key]
+                blob = self.objects[rev.blob_sha256]
+                self.objects[blob.sha256] = replace(
+                    blob, refcount=blob.refcount - 1, zero_since=now if blob.refcount == 1 else None
+                )
+        for item in doomed:
+            del self.rows[item]
+        return len(doomed)
+
+    async def expired(self, now: datetime) -> list[UUID]:
+        expired = [r.id for r in self.sessions.values() if r.expires_at <= now]
+        for key in expired:
+            del self.sessions[key]
+        return expired
+
+    async def unreferenced(self, cutoff: datetime) -> list[Blob]:
+        stale = [b for b in self.objects.values() if b.zero_since and b.zero_since <= cutoff]
+        for blob in stale:
+            del self.objects[blob.sha256]
+            self.text.pop(blob.sha256, None)
+        return stale
+
+
+class FakeLibraryStore:
+    def __init__(self) -> None:
+        self.data: dict[UUID, FakeLibraryUnit] = {}
+        self.lock = asyncio.Lock()
+
+    @asynccontextmanager
+    async def transaction(
+        self, ctx: TenantContext, *, write: bool = False, work: UnitOfWork | None = None
+    ) -> AsyncIterator[LibraryUnit]:
+        if work is not None:
+            raise InvalidUnitOfWork
+        async with self.lock:
+            unit = deepcopy(self.data.get(ctx.user_id, FakeLibraryUnit({f"user:{ctx.user_id}"})))
+            yield unit
+            if write:
+                self.data[ctx.user_id] = unit

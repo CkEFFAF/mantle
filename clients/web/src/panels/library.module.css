@@ -1,0 +1,106 @@
+.library {
+  padding: clamp(14px, 3cqw, 30px);
+  max-width: 980px;
+  margin-inline: auto;
+  color: var(--ink);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.library h2 { margin: 0 0 3px; font-size: 21px; }
+.library h3 { font-size: 14px; display: flex; align-items: center; gap: 6px; margin: 6px 0; }
+.library small, .library p { color: var(--muted); }
+.library small { display: block; font-size: 12px; line-height: 1.65; }
+.library svg { width: 16px; height: 16px; flex: none; }
+.library :is(button, a), .box input, .tools input {
+  font: inherit;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  padding: 7px 11px;
+  min-height: 36px;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.library :is(button, a) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  text-decoration: none;
+}
+.library button:disabled { opacity: .56; cursor: default; }
+.library :is(button:enabled, a):hover { background: var(--subtle); }
+.library .quiet, .row a { background: transparent; border-color: transparent; color: var(--muted); }
+.library .primary { background: var(--primary); color: white; border-color: var(--primary); }
+.library .primary:enabled:hover { background: #314da9; }
+.library .danger, .library [role=alert] { color: var(--danger); }
+.heading, .actions, .tools, .row, .crumbs, .version, .tools form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+.heading, .actions, .tools, .version { flex-wrap: wrap; }
+.heading, .tools { justify-content: space-between; margin-bottom: 18px; }
+.tools { margin: 20px 0 10px; }
+.tools form { flex: 1; max-width: 330px; }
+.tools input { width: 100%; flex: 1; background: var(--canvas); }
+.tools button, .row a, .row .quiet { padding: 8px; flex: none; }
+.crumbs strong { font-size: 15px; }
+.box { display: grid; gap: 12px; background: var(--canvas); padding: 16px; border: 1px solid var(--border); border-radius: 12px; margin-top: 14px; }
+.box label { display: grid; gap: 5px; min-width: 0; font-weight: 500; }
+.box progress { width: 100%; accent-color: var(--primary); }
+.rows { margin: 0 0 12px; padding: 0; list-style: none; }
+.rows li { border-bottom: 1px solid var(--border); }
+.rows li[data-active=true] { background: var(--canvas); border-radius: 12px; border-bottom-color: transparent; }
+.row { padding: 7px 3px; }
+.row .name {
+  padding: 6px 5px;
+  text-align: start;
+  flex: 1;
+  justify-content: start;
+  gap: 12px;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+}
+.name > span:last-child { min-width: 0; }
+.name strong { display: block; overflow-wrap: anywhere; }
+.glyph, .tag { display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
+.glyph {
+  width: 36px; height: 40px;
+  flex: none; border-radius: 10px;
+  background: var(--sidebar);
+  color: light-dark(#3957c1, #b3c2ff);
+}
+.glyph svg { width: 21px; height: 21px; }
+.glyph[data-kind=folder] { background: light-dark(#fff2d5, #533815); color: light-dark(#915000, #ffce73); }
+.glyph[data-kind=link], .tag { color: var(--success); background: color-mix(in srgb, var(--success) 10%, var(--surface)); }
+.details { padding: 4px 14px 14px; }
+.tag { border-radius: 7px; padding: 4px 7px; font-size: 12px; }
+.history { padding-top: 10px; margin-top: 12px; border-top: 1px solid var(--border); }
+.version { padding-block: 8px; font-size: 13px; }
+.version > div { flex: 1 1 130px; }
+.library .notice { color: var(--success); }
+.empty {
+  margin-top: 14px;
+  padding: 46px 14px;
+  background: var(--canvas);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-card);
+  text-align: center;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+}
+.empty svg { height: 30px; width: 30px; color: var(--muted); margin-bottom: 4px; }
+@container (max-width: 540px) {
+  .tools form { flex-basis: 100%; max-width: none; }
+  .row, .actions { gap: 5px; }
+  .row .name { gap: 8px; }
+  .actions button { padding: 7px 9px; font-size: 13px; }
+  .details { padding-inline: 9px; }
+  .glyph { width: 30px; height: 34px; }
+}

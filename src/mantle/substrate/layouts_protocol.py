@@ -60,6 +60,7 @@ class PanelTargets:
             "devices",
             "memory",
             "files",
+            "library",
             "documents",
             "records",
         ):

@@ -120,6 +120,12 @@ class _ScopePayload(_UserPayload):
     kind: str = Field(max_length=32, pattern=r"^[a-z]+$")
 
 
+class _LibraryPayload(_UserPayload):
+    item_id: UUID
+    restored: bool | None = None
+    version: int = Field(ge=1)
+
+
 class _RecordPayload(_UserPayload):
     record_id: UUID
     type: str = Field(max_length=64, pattern=r"^[a-z][a-z0-9_.]*$")
@@ -274,6 +280,9 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "group.member_removed": _GroupPayload,
         "scope.created": _ScopePayload,
         "scope.updated": _ScopePayload,
+        "library.item_created": _LibraryPayload,
+        "library.item_updated": _LibraryPayload,
+        "library.item_deleted": _LibraryPayload,
         "record.created": _RecordPayload,
         "record.updated": _RecordPayload,
         "record.deleted": _RecordPayload,

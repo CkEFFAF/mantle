@@ -42,6 +42,7 @@ from mantle.substrate.idempotency import PostgresIdempotencyStore
 from mantle.substrate.idempotency_protocol import IdempotencyScope, StoredResponse
 from mantle.substrate.imports import PostgresImportStore
 from mantle.substrate.layouts import PostgresLayoutStore
+from mantle.substrate.library import PostgresLibraryStore, PostgresLibraryUnit
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_writer import PostgresMemoryWriterStore
 from mantle.substrate.nightly import PostgresNightStore
@@ -173,6 +174,29 @@ TENANT_IMPORT_QUERIES = {
         "apply",
         "fail",
         "undo_batch",
+    )
+}
+# Exercised by the two-owner storage contract in test_library.py.
+TENANT_LIBRARY_QUERIES = {"PostgresLibraryStore.transaction"} | {
+    f"PostgresLibraryUnit.{name}"
+    for name in (
+        "scope",
+        "items",
+        "item",
+        "save",
+        "versions",
+        "version",
+        "append",
+        "blob",
+        "reserve",
+        "usage",
+        "upload",
+        "manifest",
+        "enqueue",
+        "cache",
+        "purge",
+        "expired",
+        "unreferenced",
     )
 }
 TENANT_LAYOUT_QUERIES = {
@@ -365,6 +389,8 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresContextTraceStore,
             PostgresEvaluationStore,
             PostgresLayoutStore,
+            PostgresLibraryStore,
+            PostgresLibraryUnit,
             PostgresImportStore,
             PostgresNightStore,
             PostgresRefStore,
@@ -417,6 +443,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_MEMORY_QUERIES
         | TENANT_EVALUATION_QUERIES
         | TENANT_LAYOUT_QUERIES
+        | TENANT_LIBRARY_QUERIES
         | TENANT_IMPORT_QUERIES
         | {"PostgresNightStore.step", "PostgresNightStore.expire_questions"}
         | TENANT_EPISODE_QUERIES

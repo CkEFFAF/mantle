@@ -7,6 +7,7 @@ import { experimentsEn, experimentsZh } from './experiments'
 import { m2En, m2Zh } from './m2'
 import { importsEn, importsZh } from './imports'
 import { panelsEn, panelsZh } from './panels'
+import { libraryEn, libraryZh } from './library'
 import { layoutsEn, layoutsZh } from './layouts'
 import { memoryEn, memoryZh } from './memory'
 import { securityEn, securityZh, workspaceEn, workspaceZh } from './workspace'
@@ -24,6 +25,7 @@ const en = {
   imports: importsEn,
   layouts: layoutsEn,
   panels: panelsEn,
+  library: libraryEn,
   experiments: experimentsEn,
   retry: 'Retry',
   errors: {
@@ -39,6 +41,8 @@ const en = {
     locked: 'Sign-in is temporarily locked.',
     forbidden: 'Your account or this instance’s policy disallows this action.',
     mfa_required: 'Complete two-factor authentication to continue.',
+    upload_changed: 'This file differs from the partial upload. Cancel it before starting over.',
+    quota_exceeded: 'Your library storage limit has been reached.',
     already_exists: 'This item already exists.',
     state_conflict: 'The item changed. Refresh and try again.',
     version_conflict: 'The item changed. Refresh and try again.',
@@ -57,6 +61,7 @@ const zh = {
   imports: importsZh,
   layouts: layoutsZh,
   panels: panelsZh,
+  library: libraryZh,
   experiments: experimentsZh,
   retry: '重试',
   errors: {
@@ -72,6 +77,8 @@ const zh = {
     locked: '登录暂时锁定。',
     forbidden: '当前账户或实例策略不允许此操作。',
     mfa_required: '请先完成二次验证。',
+    upload_changed: '文件与已上传的分块不一致，请取消本次上传后重新开始。',
+    quota_exceeded: '资料库剩余空间不足，请检查未完成的上传及历史版本。',
     already_exists: '该项目已存在。',
     state_conflict: '该项目已发生变化，请刷新后重试。',
     version_conflict: '该项目已发生变化，请刷新后重试。',
