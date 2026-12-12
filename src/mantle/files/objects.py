@@ -5,6 +5,7 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -154,7 +155,21 @@ class LocalBlobs:
     def _put(self, user: UUID, file: Prepared) -> None:
         target = self.root / object_key(user, file.sha256)
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.replace(file.path, target)
+        try:
+            # On Windows rename publishes only if the key is absent. Replacing the
+            # winner can fail with a sharing violation while another worker opens it.
+            os.rename(file.path, target)
+        except (FileExistsError, PermissionError):
+            # Only reuse a regular file with the exact verified bytes.
+            existing = target.lstat()
+            if not stat.S_ISREG(existing.st_mode) or existing.st_size != file.size:
+                raise
+            with target.open("rb") as handle:
+                if (
+                    not os.path.samestat(existing, os.fstat(handle.fileno()))
+                    or hashlib.file_digest(handle, "sha256").hexdigest() != file.sha256
+                ):
+                    raise
         if os.name == "posix":
             descriptor = os.open(target.parent, os.O_RDONLY)
             try:

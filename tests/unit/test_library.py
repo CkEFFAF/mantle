@@ -1,5 +1,6 @@
 """Byte ranges, file policy, local storage and optional loopback MinIO contract."""
 
+import asyncio
 import os
 import secrets
 from hashlib import sha256
@@ -14,7 +15,7 @@ from mantle.core.fakes import FakeClock
 from mantle.core.ids import UUID7Source
 from mantle.core.settings import Settings
 from mantle.core.tenancy import TenantContext
-from mantle.files.objects import LocalBlobs, Prepared, S3Blobs, Staging, backend, sniff
+from mantle.files.objects import LocalBlobs, Prepared, S3Blobs, Staging, backend, object_key, sniff
 from mantle.files.service import Library, byte_range, filename, link_url
 from mantle.gateway.routes.library import put_part
 from mantle.substrate.library_fakes import FakeLibraryStore
@@ -197,3 +198,57 @@ async def test_blob_backend_contract(kind: str, tmp_path: Path):
             for row in store.client.list_objects_v2(Bucket=store.bucket).get("Contents", []):
                 store.client.delete_object(Bucket=store.bucket, Key=row["Key"])
             store.client.delete_bucket(Bucket=store.bucket)
+
+
+@pytest.mark.parametrize("refusal", [FileExistsError, PermissionError])
+@pytest.mark.parametrize("winner", [b"same", b"diff", b"longer", None])
+async def test_local_publish_recovers_only_a_verified_concurrent_winner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, winner: bytes | None, refusal: type[OSError]
+):
+    store = LocalBlobs(tmp_path)
+    user = UUID(int=1)
+    data = b"same"
+    digest = sha256(data).hexdigest()
+    target = tmp_path / object_key(user, digest)
+    staged = tmp_path / "pending"
+    staged.write_bytes(data)
+    prepared = Prepared(staged, digest, "text/plain", len(data))
+
+    def race(source: Path, destination: Path) -> None:
+        assert source == staged and destination == target
+        if winner is not None:
+            target.write_bytes(winner)
+        raise refusal("Concurrent publication denied")
+
+    monkeypatch.setattr(os, "rename", race)
+    if winner == data:
+        await store.put(user, prepared)
+    else:
+        with pytest.raises(OSError):
+            await store.put(user, prepared)
+    if winner is not None:
+        assert target.read_bytes() == winner
+    else:
+        assert not target.exists()
+
+
+async def test_simultaneous_local_publication_preserves_open_reader(tmp_path: Path):
+    store = LocalBlobs(tmp_path)
+    user = UUID(int=1)
+    data = b"immutable object"
+    digest = sha256(data).hexdigest()
+
+    async def publish(n: int) -> None:
+        staged = tmp_path / f"upload-{n}"
+        staged.write_bytes(data)
+        try:
+            await store.put(user, Prepared(staged, digest, "text/plain", len(data)))
+        finally:
+            staged.unlink(missing_ok=True)
+
+    await asyncio.gather(*(publish(n) for n in range(8)))
+    target = tmp_path / object_key(user, digest)
+    with target.open("rb") as reader:
+        await publish(8)
+        assert reader.read() == data
+    assert target.read_bytes() == data

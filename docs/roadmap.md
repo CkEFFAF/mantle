@@ -179,7 +179,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | --- | --- | --- | --- |
 | M4-01 | 布局系统、分割、标签组、保存布局、独立链接 | [m07](specs/modules/m07-workspace-ui.md) | ✅ PR #66 · [使用说明](development/m4-workspace-layouts.md) · [复核](development/review-m4-01-layouts.md) · 迁移 0041c |
 | M4-02 | 面板契约与 SDK；首方面板迁移 | m07、[m05](specs/modules/m05-plugin-system.md) | ✅ PR #67 · [使用与接入](development/m4-panel-sdk.md) · 无新增迁移 |
-| M4-03 | blob、资料库条目、文件版本；对象存储 | [m24](specs/modules/m24-library.md) | ✅ PR #68 · [配置与验收](development/m4-library.md) · 迁移 0041d · 上传 CPU 未达标，参考机待测 |
+| M4-03 | blob、资料库条目、文件版本；对象存储 | [m24](specs/modules/m24-library.md) | ✅ PR #68 · #70 修复 Windows 并发去重 · [配置与验收](development/m4-library.md) · 迁移 0041d · 上传 CPU 未达标，参考机待测 |
 | M4-04 | 设备文件服务：列表、范围读取、搜索、写回 | [m19](specs/modules/m19-files-documents.md) | ✅ PR #69 · [使用与验证](development/m4-device-files.md) · 无新增迁移 |
 | M4-05 | 查看器：文本、代码、Markdown、日志、PDF、图片、表格、笔记本 | m19 | ⬜ |
 | M4-06 | 编辑与协同文档（Yjs） | m19、[m12](specs/modules/m12-offline-sync.md) | ⬜ |

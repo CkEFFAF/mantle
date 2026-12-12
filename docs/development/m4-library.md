@@ -23,6 +23,8 @@
 
 未设置 S3 时，最终文件放在 `blobs/<owner_id>/<前两位>/<sha256>`。S3 对象使用相同的键。切换后端前应暂停写入和清理作业，复制并校验已有对象，再一并更改网关与 worker 的配置。修改环境变量不会搬迁已有数据。
 
+本地存储按属主和 SHA-256 确定目标路径。Windows 上多个请求同时提交相同内容时，先完成的请求发布对象。后续请求遇到文件已存在或拒绝替换，会核对目标是否为普通文件、文件句柄是否仍指向同一对象、大小和 SHA-256 是否一致。验证失败时保留失败状态，不发布新版本。每个成功的版本仍单独计入引用。
+
 两种后端都需要可持久化的共享暂存目录 `library-parts/`。为分块和组装中的完整临时文件留足磁盘空间。反向代理的请求体上限应能容纳 8 MiB 的分块，完成请求的超时应覆盖组装、校验及对象上传。禁止将暂存路径和存储桶直接提供给浏览器。
 
 ## API 与故障恢复
@@ -38,7 +40,7 @@
 
 发布纯文本版本后，`library.extract_text` 读取前 1 MiB，`library.preview` 读取前 4 KiB。缓存按属主和哈希复用，来源标记为 `untrusted`。`library.purge_trash` 在删除满 30 天后释放版本引用。`library.gc_blobs` 清理过期会话、残留分块和零引用满 24 小时的对象。作业按属主和到期后的下一个 UTC 零点合并，实际物理删除取决于 worker 运行情况。
 
-- `uv run --locked pytest -q tests/unit/test_library.py` 验证文件名、链接、媒体识别、存储失败和本地对象读写。GitHub 的 [MinIO 检查](../../.github/workflows/mantle-library.yml)另起隔离容器，用同一契约测试 S3 后端。
+- `uv run --locked pytest -q tests/unit/test_library.py` 验证文件名、链接、媒体识别、存储失败和本地对象读写。并发用例覆盖八路写入同一对象、已有读者持有文件、同大小异内容和目标缺失。GitHub 的 [MinIO 检查](../../.github/workflows/mantle-library.yml)另起隔离容器，用同一契约测试 S3 后端。
 - 使用隔离的 PostgreSQL 测试库运行 `uv run --locked pytest -q -s tests/integration/test_library.py`。覆盖续传、去重、范围下载、权限隔离、版本与清理。开发机上 1,000 条列表查询一次实测为 15.2 ms，目标为 300 ms。上传的 CPU 开销仍高于目标，测量方法见下文。
 - 在 `clients/web` 执行 `npm run e2e:m2 -- --grep library`，验证移动端连续丢失分块和完成回执时仍只上传一次内容，以及删除确认、恢复和无障碍检查。
 
