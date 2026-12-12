@@ -197,7 +197,7 @@ def test_repeated_external_claim_with_different_citations_has_one_result() -> No
     report = replace(SOURCE, role="tool", trust="untrusted")
     repeated = replace(report, message_id=OTHER)
     add = _proposal(kind="fact", scope="project")
-    (decision,) = decide_writes(
+    decisions = decide_writes(
         (add, add.model_copy(update={"evidence_ids": (OTHER,)})),
         episode=episode,
         evidence=(report, repeated),
@@ -205,15 +205,16 @@ def test_repeated_external_claim_with_different_citations_has_one_result() -> No
         user_id=USER,
         model_trust="internal",
     )
-    assert decision.kind == "result" and decision.tier == "tentative"
-    assert decision.proposal.evidence_ids == (MESSAGE,)
+    assert [
+        (decision.kind, decision.tier, decision.proposal.evidence_ids) for decision in decisions
+    ] == [("result", "tentative", (MESSAGE,))]
 
 
 def test_direct_user_statement_takes_precedence_over_a_repeated_inference() -> None:
     episode = replace(SUMMARY, message_ids=(MESSAGE, OTHER))
     inference = replace(SOURCE, message_id=OTHER, role="assistant", trust="internal")
     statement = _proposal(scope="project")
-    (decision,) = decide_writes(
+    decisions = decide_writes(
         (statement.model_copy(update={"evidence_ids": (OTHER,)}), statement),
         episode=episode,
         evidence=(SOURCE, inference),
@@ -221,14 +222,16 @@ def test_direct_user_statement_takes_precedence_over_a_repeated_inference() -> N
         user_id=USER,
         model_trust="internal",
     )
-    assert decision.tier == "confirmed" and decision.proposal.evidence_ids == (MESSAGE,)
+    assert [(decision.tier, decision.proposal.evidence_ids) for decision in decisions] == [
+        ("confirmed", (MESSAGE,))
+    ]
 
 
 def test_repeated_statements_at_the_same_tier_use_the_latest_evidence() -> None:
     episode = replace(SUMMARY, message_ids=(MESSAGE, OTHER))
     later = replace(SOURCE, message_id=OTHER, at=AT + timedelta(seconds=1))
     proposal = _proposal()
-    (decision,) = decide_writes(
+    decisions = decide_writes(
         (proposal, proposal.model_copy(update={"evidence_ids": (OTHER,)})),
         episode=episode,
         evidence=(SOURCE, later),
@@ -236,7 +239,9 @@ def test_repeated_statements_at_the_same_tier_use_the_latest_evidence() -> None:
         user_id=USER,
         model_trust="internal",
     )
-    assert decision.tier == "confirmed" and decision.proposal.evidence_ids == (OTHER,)
+    assert [(decision.tier, decision.proposal.evidence_ids) for decision in decisions] == [
+        ("confirmed", (OTHER,))
+    ]
 
 
 def test_writer_keeps_an_attributed_excerpt_of_its_latest_long_message() -> None:
