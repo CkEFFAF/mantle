@@ -31,7 +31,7 @@ dependencies = [
     "uvicorn>=0.35,<1",
     "uvloop>=0.21,<1; sys_platform != 'win32' and platform_python_implementation == 'CPython'",
     "webauthn>=3,<4",
-    "websockets>=14,<17",
+    "websockets>=17.4,<18",
 ]
 
 [project.scripts]
