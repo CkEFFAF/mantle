@@ -8,12 +8,19 @@ from contextlib import suppress
 from datetime import timedelta
 from uuid import UUID
 
+from mantle_protocol.model_completion import LocalCompletionRequest, LocalMessage
+
 from mantle.auth.principal import background_principal, with_memberships
 from mantle.core.clock import SystemClock
+from mantle.core.ids import UUID7Source
 from mantle.core.protocol import Clock
 from mantle.core.settings import Settings
+from mantle.core.tenancy import TenantContext
 from mantle.evals.personal import run_personal
+from mantle.importer.service import ImportService
 from mantle.models.embedding import EmbeddingGateway, EmbeddingUnavailable, LocalEmbedder
+from mantle.models.local_completion import LocalCandidate, LocalCompletion
+from mantle.models.protocol import ProviderUnavailable
 from mantle.ops.jobs import JobRescheduled, Worker
 from mantle.ops.timers import MAINTAIN_EVENTS, PURGE_AUTH, PURGE_CONTEXT, Timers
 from mantle.ops.worker import run_worker, wait_for_work
@@ -25,6 +32,8 @@ from mantle.substrate.evaluations import PostgresEvaluationStore
 from mantle.substrate.evaluations_protocol import EVAL_RUN
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.groups import PostgresGroupStore
+from mantle.substrate.imports import PostgresImportStore
+from mantle.substrate.imports_protocol import PARSE, UNDO, WRITE
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job
 from mantle.substrate.memory import PostgresMemoryStore
@@ -77,6 +86,58 @@ def register_memory_embeddings(
             await memory.store_embedding(
                 ctx, memory_id, vector, clock.now(), expected_content=item.content
             )
+
+
+def import_worker(database: Database, config: Settings, clock: Clock) -> Worker:
+    queue = PostgresJobQueue(database, kinds=(PARSE, WRITE, UNDO))
+    worker = Worker(queue, clock, execution_seconds=1800)
+    ids = UUID7Source(clock)
+    store = PostgresImportStore(
+        database, PostgresEventLog(database, clock), ids, config.embedding_model
+    )
+
+    async def no_devices(_ctx: TenantContext, _run: UUID | None) -> list[LocalCandidate]:
+        return []
+
+    local = LocalCompletion(
+        no_devices, cpu_url=config.local_model_url, cpu_model=config.local_model
+    )
+
+    @worker.job_handler(PARSE)
+    @worker.job_handler(WRITE)
+    @worker.job_handler(UNDO)
+    async def handle(job: Job) -> None:
+        if job.owner_id is None:
+            raise ValueError("Import jobs require an owner")
+        ctx = background_principal(job.owner_id).tenant()
+        candidates = await local.candidates(ctx, None)
+
+        async def generate(prompt: str, transcript: str) -> str:
+            request = LocalCompletionRequest(
+                messages=[
+                    LocalMessage(role="system", content=prompt),
+                    LocalMessage(role="user", content=transcript),
+                ],
+                response_format="json_object",
+                max_output_tokens=2048,
+            )
+            try:
+                return (await candidates[0].invoke(request)).content
+            except ProviderUnavailable:
+                raise ValueError("Local model unavailable") from None
+
+        service = ImportService(
+            store, config.storage_path, clock, ids, generate if candidates else None
+        )
+        await service.run(ctx, job)
+
+    return worker
+
+
+async def _imports(worker: Worker, stop: asyncio.Event) -> None:
+    while not stop.is_set():
+        if not await worker.run_once():
+            await wait_for_work(stop, 1)
 
 
 async def _run(config: Settings) -> None:
@@ -149,9 +210,14 @@ async def _run(config: Settings) -> None:
                     await retention.purge(clock.now())
 
             try:
-                await run_worker(
-                    worker, Timers(queue, clock, context_enabled=context_enabled), stop
-                )
+                async with asyncio.TaskGroup() as group:
+                    if context_enabled:
+                        group.create_task(_imports(import_worker(database, config, clock), stop))
+                    group.create_task(
+                        run_worker(
+                            worker, Timers(queue, clock, context_enabled=context_enabled), stop
+                        )
+                    )
             except* CONNECTION_ERRORS:
                 _LOGGER.warning("Job worker lost the PostgreSQL connection")
         finally:

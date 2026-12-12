@@ -203,7 +203,7 @@ function Workbench({ children }: { children: ReactNode }) {
       <div className={styles.body}>
         <header className={styles.topbar}>
           <div className={styles.titleGroup}>
-            <strong>{/^\/memory\/?$/.test(path) ? t('memory.nav') : t(`m2.${label}`)}</strong>
+            <strong>{path.startsWith('/imports') ? t('imports.title') : /^\/memory\/?$/.test(path) ? t('memory.nav') : t(`m2.${label}`)}</strong>
             <span className={styles.connection} data-state={connection} role="status">{t(`m2.connection.${connection}`)}</span>
           </div>
           <div className={styles.topActions}>

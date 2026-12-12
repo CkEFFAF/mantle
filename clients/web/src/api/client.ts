@@ -12,7 +12,9 @@ export function setCsrf(value: string | null, userId = csrf?.userId ?? null): vo
 
 async function fetchWithCsrfRefresh(request: Request): Promise<Response> {
   const bound = csrf
-  const canReplay = bound?.userId != null && request.headers.get('X-CSRF-Token') === bound.token
+  // Cloning a streaming multipart upload could buffer the entire archive for a retry.
+  const upload = request.headers.get('Content-Type')?.startsWith('multipart/form-data')
+  const canReplay = !upload && bound?.userId != null && request.headers.get('X-CSRF-Token') === bound.token
   const replay = canReplay ? request.clone() : null
   const result = await fetch(request)
   if (replay === null || bound === null || result.status !== 403

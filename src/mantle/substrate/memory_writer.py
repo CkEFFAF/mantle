@@ -345,6 +345,15 @@ class PostgresMemoryWriterStore:
                 if locked is None:
                     return "conflict"
                 item = _item(locked)
+                # Per-change/episode undo must not discard other archives' evidence.
+                if item.provenance.get("kind") == "import" and await conn.fetchval(
+                    """SELECT EXISTS (SELECT 1 FROM public.import_memory_sources
+                       WHERE owner_id=$1 AND memory_id=$2 AND job_id::text<>$3)""",
+                    item.owner.id,
+                    item.id,
+                    item.provenance.get("import_job_id"),
+                ):
+                    return "conflict"
                 current[item.id] = item
             expected_states = current.copy()
             # Validate the whole revision chain before writing. Restores increase the

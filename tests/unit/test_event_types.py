@@ -69,6 +69,8 @@ def test_m26_event_types_have_closed_json_schemas() -> None:
         "memory.retracted",
         "memory.feedback",
         "episode.closed",
+        "import.created",
+        "import.status_changed",
         "ref.created",
         "ref.pinned",
         "ref.unpinned",

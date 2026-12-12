@@ -109,6 +109,14 @@ const routeTree = root.addChildren([
         component: lazyRouteComponent(() => import('../features/experiments/compare'), 'ComparePage'),
       }),
       createRoute({
+        getParentRoute: () => workbench, path: '/imports',
+        component: lazyRouteComponent(() => import('../features/imports/page'), 'ImportHome'),
+      }),
+      createRoute({
+        getParentRoute: () => workbench, path: '/imports/$jobId',
+        component: lazyRouteComponent(() => import('../features/imports/page'), 'ImportDetail'),
+      }),
+      createRoute({
         getParentRoute: () => workbench, path: '/memory/review',
         component: () => <Navigate to="/memory" search={{ view: 'review' }} replace />,
       }),
