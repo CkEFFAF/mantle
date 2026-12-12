@@ -5,12 +5,13 @@ import os
 import subprocess
 import sys
 from itertools import count
+from pathlib import Path
 
 ids = count(100)
 servers: list[dict[str, object]] = []
 
 
-def use_mantle_tools() -> str:
+def use_mantle_tools(*, remember: bool = False) -> str:
     """Start the MCP server Mantle handed us and call one tool, as a real agent would."""
     if not servers:
         return "no-mcp"
@@ -32,13 +33,17 @@ def use_mantle_tools() -> str:
 
     ask(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})
     tools = ask(2, "tools/list", {})["result"]["tools"]  # type: ignore[index]
-    called = ask(3, "tools/call", {"name": "memory.recall", "arguments": {"query": "split"}})
+    name = "memory.remember" if remember else "memory.recall"
+    arguments = (
+        {"kind": "fact", "content": "Validation uses split B."} if remember else {"query": "split"}
+    )
+    called = ask(3, "tools/call", {"name": name, "arguments": arguments})
     process.stdin.close()
     process.wait(5)
     result = called["result"]
     return (
         f"tools={','.join(t['name'] for t in tools)} "  # type: ignore[index, union-attr]
-        f"recall={result['content'][0]['text']} error={result['isError']}"  # type: ignore[index]
+        f"{name.split('.')[1]}={result['content'][0]['text']} error={result['isError']}"  # type: ignore[index]
     )
 
 
@@ -75,13 +80,17 @@ for line in sys.stdin:
                 "jsonrpc": "2.0",
                 "id": message["id"],
                 "result": {
-                    "protocolVersion": 1,
+                    "protocolVersion": 2 if "--bad-version" in sys.argv else 1,
                     "agentCapabilities": {"loadSession": True},
                     "authMethods": [],
                 },
             }
         )
     elif method == "session/load":
+        if params["sessionId"] == "missing":
+            send({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -1, "message": "Gone"}})
+            continue
+        servers[:] = params.get("mcpServers") or []
         update(
             params["sessionId"],
             {
@@ -96,8 +105,21 @@ for line in sys.stdin:
     elif method == "session/prompt":
         session = params["sessionId"]
         prompt = params["prompt"][0]["text"]
-        if prompt.startswith("mcp|"):
-            text = use_mantle_tools()
+        if prompt.endswith("inspect-brief"):
+            handoff = Path(".mantle/context.md")
+            content = handoff.read_text(encoding="utf-8") if handoff.exists() else None
+            inspection = json.dumps({"prompt": prompt, "file": content, "mcp": bool(servers)})
+            update(
+                session,
+                {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": inspection},
+                },
+            )
+            send({"jsonrpc": "2.0", "id": message["id"], "result": {"stopReason": "end_turn"}})
+            continue
+        if prompt.startswith("mcp|") or prompt.endswith("mcp|remember"):
+            text = use_mantle_tools(remember=prompt.endswith("mcp|remember"))
             update(
                 session,
                 {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}},

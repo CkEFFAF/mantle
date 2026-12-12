@@ -70,6 +70,7 @@ _RECONNECT_TRACKED = 4096
 _TOUCH_EVERY = 10.0
 INVOKE_FEATURE = "invoke.v1"
 CALL_FEATURE = "call.v1"
+BRIEF_FEATURE = "brief.v1"
 CANCEL_OP = "invoke.cancel"
 MAX_CALLS = 8
 """Tool calls a device may have in flight at once."""
@@ -318,6 +319,8 @@ class DeviceLinks:
                 features = frozenset(hello.p.features)
                 if self.on_call is None or INVOKE_FEATURE not in features:
                     features = features.difference({CALL_FEATURE})
+                if CALL_FEATURE not in features or "acp" not in features:
+                    features = features.difference({BRIEF_FEATURE})
                 session = _Session(wire, store, link, identity, features=features)
                 previous = self._active.get(device_id)
                 self._active[device_id] = session
@@ -331,7 +334,7 @@ class DeviceLinks:
                         version=version,
                         features=[
                             feature
-                            for feature in (INVOKE_FEATURE, CALL_FEATURE)
+                            for feature in (INVOKE_FEATURE, CALL_FEATURE, BRIEF_FEATURE)
                             if feature in session.features
                         ],
                         heartbeat_s=self._heartbeat_s,
@@ -392,6 +395,17 @@ class DeviceLinks:
             or INVOKE_FEATURE not in session.features
         ):
             raise DeviceUnavailable("The device is not online")
+        if op == "agent.run" and ("brief" in args or "fallback_brief" in args):
+            if BRIEF_FEATURE not in session.features or lease_epoch is None or lease_epoch < 0:
+                raise DeviceUnavailable("The device cannot receive a session brief")
+            if (
+                self._clock.now() >= session.identity.expires_at
+                or not await session.store.current_link(session.link)
+            ):
+                await self._close_stale(session)
+                raise DeviceUnavailable("The connection is no longer current")
+            if self._active.get(device_id) is not session:
+                raise DeviceUnavailable("The connection was replaced")
         pending = _Pending(
             asyncio.get_running_loop().create_future(),
             listener,

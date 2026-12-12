@@ -29,7 +29,8 @@ from mantle_protocol.model_completion import (
 )
 from pydantic import ValidationError
 
-from .acp import AgentError, available_agents, configured_agents, run_agent
+from .acp import AgentError, agent_settings, available_agents, run_agent
+from .brief import BriefUnavailable
 from .errors import DeviceError
 from .local_model import LocalModel
 from .mcp import ToolRelay
@@ -42,7 +43,7 @@ MAX_LIST = 1000
 MAX_LINE = 4000
 TAIL = 16 * 1024
 MAX_TIMEOUT = 24 * 3600
-FEATURES = ("invoke.v1", "call.v1", "files", "shell", "acp")
+FEATURES = ("invoke.v1", "call.v1", "brief.v1", "files", "shell", "acp")
 
 type Emit = Callable[[str, str], Awaitable[None]]
 type ToolCall = Callable[[str, dict[str, Any]], Awaitable[tuple[bool, str]]]
@@ -291,9 +292,24 @@ class Operations:
         if not cwd.is_dir():
             raise OperationError("validation_failed", "The working folder does not exist")
         name = str(args.get("agent", ""))
-        command = configured_agents(self.directory).get(name)
-        if command is None:
+        settings = agent_settings(self.directory).get(name)
+        if settings is None:
             raise OperationError("not_found", f"No agent named {name} on this device")
+        command, mcp = settings
+        brief = args.get("brief", "")
+        fallback_brief = args.get("fallback_brief")
+        if "brief" in args or "fallback_brief" in args:
+            if call is None or not granted_root:
+                raise OperationError("forbidden", "No approved session for this brief")
+            if (
+                any(
+                    not isinstance(part, str) or len(part.encode()) > 32_768
+                    for part in (brief, fallback_brief)
+                    if part is not None
+                )
+                or brief is None
+            ):
+                raise OperationError("validation_failed", "Invalid session brief")
         prompt = args.get("prompt")
         if not isinstance(prompt, str) or not prompt.strip():
             raise OperationError("validation_failed", "A prompt is required")
@@ -302,7 +318,7 @@ class Operations:
         try:
             async with AsyncExitStack() as stack:
                 servers: list[dict[str, object]] = []
-                if call is not None:
+                if mcp and call is not None:
                     relay = await stack.enter_async_context(ToolRelay(call))
                     servers.append(relay.server_spec())
                 return await run_agent(
@@ -315,7 +331,12 @@ class Operations:
                     fallback_prompt=fallback if isinstance(fallback, str) else None,
                     timeout=min(float(args.get("timeout_s", 3600)), MAX_TIMEOUT),
                     mcp_servers=servers,
+                    brief=brief,
+                    fallback_brief=fallback_brief,
+                    via_file=not mcp,
                 )
+        except BriefUnavailable:
+            raise OperationError("forbidden", "The agent context file is unavailable") from None
         except AgentError as error:
             raise OperationError(
                 "device_unavailable"

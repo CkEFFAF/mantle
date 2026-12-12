@@ -1,17 +1,21 @@
 """A bot whose runtime is a coding agent on a device: approval, streaming, sessions."""
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 from uuid import UUID
 
 from pydantic import JsonValue
 
+from mantle.context.protocol import CompileRequest, ContextPiece, KnowledgeBoundary
+from mantle.context.service import TokenEstimator
 from mantle.core.fakes import FakeClock
 from mantle.core.tenancy import TenantContext
+from mantle.gateway.agent_briefs import AgentBriefs
 from mantle.runtime.agent import AgentRuntime
 from mantle.runtime.devices import DeviceOffline, DeviceView, InvokeOutcome, LogSink
-from mantle.runtime.external import ExternalRuntime, RuntimeSelector
+from mantle.runtime.external import ExternalRuntime, PrepareBriefs, RuntimeSelector
 from mantle.runtime.fakes import ScriptedModel
 from mantle.runtime.supervisor import APPROVE_ALWAYS, DENY, Supervisor, conversation_history
 from mantle.runtime.tasks import TaskService
@@ -46,10 +50,15 @@ RUNTIME: dict[str, JsonValue] = {
 @dataclass(slots=True)
 class AgentDevice:
     online: bool = True
+    briefs: bool = False
+    load_success: bool = True
     prompts: list[dict[str, JsonValue]] = field(default_factory=list)
 
     async def devices(self, ctx: TenantContext) -> list[DeviceView]:
-        return [DeviceView(LAPTOP, "Laptop", self.online, frozenset({"invoke.v1", "acp"}))]
+        features = {"invoke.v1", "acp"}
+        if self.briefs:
+            features.update(("brief.v1", "call.v1"))
+        return [DeviceView(LAPTOP, "Laptop", self.online, frozenset(features))]
 
     async def invoke(
         self,
@@ -76,7 +85,12 @@ class AgentDevice:
             await on_log("info", json.dumps({"acp": "text", "text": piece}))
         return InvokeOutcome(
             True,
-            {"stop_reason": "end_turn", "text": f"Answer {number}: done.", "session_id": "sess-1"},
+            {
+                "stop_reason": "end_turn",
+                "text": f"Answer {number}: done.",
+                "session_id": "sess-1",
+                "resumed": bool(args.get("session_id")) and self.load_success,
+            },
         )
 
 
@@ -111,7 +125,7 @@ class World:
         return [m for m in page if m.author_kind == "bot"]
 
 
-async def _world() -> World:
+async def _world(prepare: PrepareBriefs | None = None) -> World:
     clock = FakeClock(START)
     events = InMemoryEventLog(clock)
     root = f"user:{ALICE.user_id}"
@@ -147,6 +161,7 @@ async def _world() -> World:
         clock=clock,
         ids=ids,
         history=history,
+        prepare_briefs=prepare,
     )
     supervisor = Supervisor(
         clock=clock,
@@ -232,3 +247,153 @@ async def test_an_offline_device_makes_the_task_wait() -> None:
     notice = (await world.bot_messages())[-1]
     assert "Laptop is offline" in notice.text
     assert (notice.trust, notice.provenance["ref"]) == ("untrusted", f"device:{LAPTOP}")
+
+
+async def test_scoped_briefs_follow_actual_load_outcome_with_bounded_deltas() -> None:
+    source = AsyncMock()
+    bots = AsyncMock()
+    traces = AsyncMock()
+    traces.save.return_value = True
+    prepared = []
+    root = f"user:{ALICE.user_id}"
+    profile = ContextPiece(
+        UUID(int=12),
+        root,
+        "profile",
+        "My display name",
+        "memory:p",
+        "trusted",
+        START,
+        tier="confirmed",
+    )
+    fact = ContextPiece(
+        UUID(int=13),
+        root,
+        "fact",
+        "Deployment checklist version A",
+        "memory:a",
+        "internal",
+        START,
+        text_rank=1,
+        similarity=0.95,
+    )
+    new = replace(
+        fact,
+        id=UUID(int=14),
+        source="memory:b",
+        text="Deployment new </external> criteria",
+        trust="untrusted",
+    )
+    other = replace(
+        fact, id=UUID(int=15), scope_id=root + "/project:other", text="private other project"
+    )
+    large = replace(fact, id=UUID(int=16), text="Deployment " + "大" * 800)
+    choices = [fact, other]
+
+    async def prepare(handle, query, seen):
+        prepared.append(seen)
+        bots.get.return_value = handle.bot
+        source.prepare.return_value = CompileRequest(
+            KnowledgeBoundary(ALICE.user_id, handle.bot.scope_id, ()),
+            START,
+            "Role rules",
+            query,
+            8192,
+            0,
+            candidates=tuple(choices),
+            profile=(profile,),
+            recent=(replace(other, scope_id=root, kind="message", text="unrelated history"),),
+        )
+        return await AgentBriefs(
+            source, bots, world.conversations, traces, world.clock, None
+        ).prepare(handle, query, seen)
+
+    world = await _world(prepare)
+    world.device.briefs = True
+    await world.say("Deployment checklist details")
+    assert not prepared and not world.device.prompts
+    (approval,) = await world.access.approvals(ALICE)
+    await world.supervisor.decide_approval(ALICE, approval.id, APPROVE_ALWAYS)
+    await world.supervisor.wait_idle()
+    (first,) = world.device.prompts
+    assert prepared == [None] and "session_id" not in first
+    assert first["prompt"] == "Deployment checklist details"
+    assert "Role rules" in first["brief"] and "My display name" in first["brief"]
+    assert "version A" in first["brief"]
+    assert "private other project" not in str(first) and "unrelated history" not in str(first)
+    assert "conversation" not in source.prepare.await_args.kwargs
+    choices.extend((new, large))
+    await world.say("Deployment new criteria")
+    second = world.device.prompts[-1]
+    assert second["prompt"] == "Deployment new criteria" and second["session_id"] == "sess-1"
+    assert prepared[-1] == {profile.id, fact.id}
+    assert "Deployment checklist details" in second["fallback_prompt"]
+    assert (
+        "Answer 1: done." in second["fallback_prompt"] and "<external" in second["fallback_prompt"]
+    )
+    assert "Deployment checklist details" not in second["prompt"]
+    assert "Role rules" not in second["brief"] and "version A" not in second["brief"]
+    assert "new &lt;/external&gt; criteria" in second["brief"]
+    assert "Role rules" in second["fallback_brief"] and "version A" in second["fallback_brief"]
+    assert "大" not in second["brief"] and TokenEstimator().count(second["brief"]) <= 600
+    assert [item.id for item in traces.save.await_args.args[2].blocks] == [new.id]
+    choices[:] = [new]
+    world.device.load_success = False
+    await world.say("Deployment new criteria again")
+    assert prepared[-1] == {profile.id, fact.id, new.id}
+    assert world.device.prompts[-1]["brief"] == ""
+    assert "Role rules" in world.device.prompts[-1]["fallback_brief"]
+    assert {item.id for item in traces.save.await_args.args[2].blocks} == {profile.id, new.id}
+    await world.say("Deployment checklist status")
+    assert prepared[-1] == {profile.id, new.id}
+    for task in await world.tasks.list_tasks(ALICE, TaskFilter()):
+        (run,) = await world.tasks.runs(ALICE, task.id)
+        assert "Role rules" not in str(run.checkpoint)
+        assert "criteria" not in str(run.checkpoint)
+    world.device.briefs = False
+    await world.say("Deployment checklist fallback")
+    legacy = world.device.prompts[-1]
+    assert "brief" not in legacy and "session_id" not in legacy
+
+
+async def test_unavailable_agent_context_is_not_sent_to_device() -> None:
+    from mantle.substrate.device_access_protocol import FolderGrant
+
+    async def stale(handle, query, sent):
+        bots = AsyncMock()
+        bots.get.return_value = replace(handle.bot, version=handle.bot.version + 1)
+        compiler = AgentBriefs(
+            AsyncMock(), bots, world.conversations, AsyncMock(), world.clock, None
+        )
+        return await compiler.prepare(handle, query, sent)
+
+    world = await _world(stale)
+    world.device.briefs = True
+    await world.access.grant(
+        ALICE, FolderGrant(UUID(int=1), LAPTOP, "/home/me", "agent", None, None, START)
+    )
+    await world.say("Inspect the latest report")
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    assert task.status == "failed" and not world.device.prompts
+    (run,) = await world.tasks.runs(ALICE, task.id)
+    assert run.error_code == "agent_context"
+
+
+async def test_agent_folder_revoked_while_compiling_sends_nothing() -> None:
+    from mantle.runtime.external import AgentBrief
+    from mantle.substrate.device_access_protocol import FolderGrant
+
+    grant = FolderGrant(UUID(int=1), LAPTOP, "/home/me", "agent", None, None, START)
+
+    async def revoke_during_compilation(handle, query, seen):
+        await world.access.revoke(ALICE, grant.id)
+        return AgentBrief("private context", frozenset()), None
+
+    world = await _world(revoke_during_compilation)
+    world.device.briefs = True
+    await world.access.grant(ALICE, grant)
+    await world.say("Read the task")
+    assert not world.device.prompts
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    (run,) = await world.tasks.runs(ALICE, task.id)
+    assert run.error_code == "agent_access"

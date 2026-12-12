@@ -37,6 +37,7 @@ M1 表见 m26 §2.2（`devices`、`device_enrollment_tokens`、`capability_ads`�
 | D→S | `result`（M5） | 对应 `invoke` 的 `re`，负载为 `ok`、成功时的可选 `data` 或失败时的 `error` |
 | D→S | `progress`（M5） | 对应 `invoke` 的 `re`，负载为 `percent`（0–100）与可选 `message` |
 | D→S | `log`（M5） | 对应 `invoke` 的 `re`，负载为 `ts`、`level`（`debug`、`info`、`warning`、`error`）与 `message` |
+| S→D | `agent.run` 简报（M3，特性 `brief.v1`） | 需要同时协商 `invoke.v1`、`call.v1` 和设备声明的 `acp`。仅运行时携带租约代次的调用能传 `brief` 和 `fallback_brief`。使用授权目录编译前预检，编译后重新核对目录并消费单次许可，发送前检查连接和有效期。设备核对 ACP 协议版本，按实际加载结果选择一份简报，返回 `resumed`。代理模式由设备本地配置决定。 |
 | D→S | `call`（M3，特性 `call.v1`） | 对应正在运行的 `invoke` 的 `re`，负载为 `tool`（如 `memory.recall`）与 `args`；启用 M2、M3 且设备协商 `invoke.v1` 和 `call.v1` 才开放。只接受授权 ACP 运行发出的 `agent.run`，运行租约代次由网关从调用上下文取得。设备、连接与运行都须有效，工具目录与实际调用使用相同校验。返回结果前复核机器人版本，授权变更时丢弃旧结果。`memory.remember` 与机器人版本和运行租约校验在同一事务，提交前重新检查有效期。每个连接最多 8 个并发，调用结束、超时、取消或连接断开时取消未完请求 |
 | S→D | `call_result`（M3，特性 `call.v1`） | 对应 `call` 的 `re`，负载为 `ok`、成功时的 `content`（按 UTF-8 编码计不超过 64 KiB，外部内容保留转义和完整定界符）或失败时的 `error` |
 

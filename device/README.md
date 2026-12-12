@@ -21,3 +21,16 @@ The [packaging directory](packaging/) contains a systemd user unit, a launchd ag
 ## M3 local model
 
 To offer an on-device Ollama or llama.cpp model, set `MANTLE_DEVICE_LOCAL_MODEL_URL` to a numeric loopback address such as `http://127.0.0.1:11434`. Set `MANTLE_DEVICE_LOCAL_MODEL` to a model installed on the device, such as `qwen3:4b`. Restart the device client to advertise `model.complete` for the owner's background summary and memory jobs.
+
+
+## Local agents and session context
+
+When both sides negotiate `brief.v1`, the first turn includes a scoped Mantle brief. A resumed ACP session gets only newly recalled items. A failed load starts a fresh session with a full brief and recent task context.
+
+For an adapter that does not support MCP, opt in on this device with the following command. Replace the sample name and command with your adapter.
+
+```sh
+mantle device agent add --no-mcp local-adapter -- my-acp-command
+```
+
+This mode gives the agent a temporary `.mantle/context.md` inside its approved working directory. The file can contain private memory. Use a private workspace and keep that path out of version control. Mantle refuses an existing file or a redirected folder and removes its own file after the agent exits. An interrupted device process can leave a file behind. Inspect it before reusing the directory. Other agents keep the inline brief and their scoped MCP tools.

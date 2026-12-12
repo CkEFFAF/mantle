@@ -10,15 +10,16 @@ folder grant of class ``agent``; without one the bot asks the owner first.
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import suppress
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
 from pydantic import JsonValue
 
 from mantle.core.protocol import Clock, IdSource, JsonObject
-from mantle.core.trust import RefId, origin
+from mantle.core.trust import RefId, external_text, origin
 from mantle.substrate.device_access_protocol import (
     ApprovalDraft,
     ApprovalUse,
@@ -36,7 +37,7 @@ from mantle.substrate.tasks_protocol import (
     Transition,
 )
 
-from .agent import AgentRuntime, History, RunEvent, RunHandle, tainted_sources
+from .agent import AgentRuntime, History, RunEvent, RunHandle, RunPromptUnavailable, tainted_sources
 from .devices import DeviceBridge, DeviceOffline, InvokeOutcome
 from .model import Message
 from .tasks import TaskService
@@ -45,6 +46,44 @@ AGENT_TIMEOUT_S = 3600.0
 _SESSION = "acp_session"
 _PENDING_SESSION = "acp_pending_session"
 _DONE = object()
+_SENT = "acp_sent_ids"
+_BOT_VERSION = "acp_bot_version"
+_MAX_SENT = 1024
+
+
+@dataclass(frozen=True, slots=True)
+class AgentBrief:
+    text: str
+    ids: frozenset[UUID]
+    tainted_by: tuple[RefId, ...] = ()
+    report_use: Callable[[str], Awaitable[None]] | None = None
+
+
+type PrepareBriefs = Callable[
+    [RunHandle, str, frozenset[UUID] | None], Awaitable[tuple[AgentBrief, AgentBrief | None]]
+]
+
+
+@dataclass(frozen=True, slots=True)
+class _Session:
+    id: str
+    sent: frozenset[UUID]
+    task_id: UUID
+
+
+def _resume(checkpoint: JsonObject, version: int, briefed: bool, task_id: UUID) -> _Session | None:
+    session = checkpoint.get(_SESSION)
+    if not isinstance(session, str) or not session or len(session) > 1024:
+        return None
+    if checkpoint.get(_BOT_VERSION) != version or (_SENT in checkpoint) != briefed:
+        return None
+    sent = checkpoint.get(_SENT, [])
+    if not isinstance(sent, list) or len(sent) >= _MAX_SENT:
+        return None
+    try:
+        return _Session(session, frozenset(UUID(str(item)) for item in sent), task_id)
+    except ValueError:
+        return None
 
 
 def is_external(handle: RunHandle) -> bool:
@@ -62,6 +101,7 @@ class ExternalRuntime:
         clock: Clock,
         ids: IdSource,
         history: History,
+        prepare_briefs: PrepareBriefs | None = None,
     ) -> None:
         self._bridge = bridge
         self._access = access
@@ -70,16 +110,26 @@ class ExternalRuntime:
         self._clock = clock
         self._ids = ids
         self._history = history
+        self._prepare_briefs = prepare_briefs
 
     async def _end(self, handle: RunHandle, change: Transition) -> None:
         with suppress(RunNotFound, TaskConflict, TaskNotFound):
             await self._service.move(handle.tenant, handle.task.id, change, lease=handle.run)
 
     async def _save_sources(
-        self, handle: RunHandle, sources: set[RefId], *, continuing_session: str | None = None
+        self,
+        handle: RunHandle,
+        sources: set[RefId],
+        *,
+        continuing_session: str | None = None,
+        user_message: str | None = None,
     ) -> None:
         run = handle.run
         checkpoint = dict(run.checkpoint)
+        checkpoint["acp_active_version"] = handle.bot.version
+        checkpoint.pop("acp_user_message", None)
+        if user_message is not None:
+            checkpoint["acp_user_message"] = user_message
         checkpoint.pop(_PENDING_SESSION, None)
         if continuing_session is not None:
             checkpoint[_PENDING_SESSION] = continuing_session
@@ -92,16 +142,17 @@ class ExternalRuntime:
             tainted_by=sources,
         )
 
-    async def _session(self, handle: RunHandle) -> str | None:
+    async def _session(self, handle: RunHandle, briefed: bool) -> _Session | None:
         """The ACP session to continue: this task's, else the latest one of this bot in the
         same conversation, so a chat with a local agent keeps one agent session."""
-        found = handle.run.checkpoint.get(_SESSION)
-        if isinstance(found, str):
-            return found
+        if _SESSION in handle.run.checkpoint:
+            return _resume(handle.run.checkpoint, handle.bot.version, briefed, handle.task.id)
         ctx, task = handle.tenant, handle.task
         candidates = [task.id]
         if task.conversation_id is not None:
-            others = await self._tasks.list_tasks(ctx, TaskFilter(bot_id=task.bot_id), limit=20)
+            others = await self._tasks.list_tasks(
+                ctx, TaskFilter(bot_id=task.bot_id, conversation_id=task.conversation_id), limit=20
+            )
             candidates += [
                 other.id
                 for other in others
@@ -109,15 +160,21 @@ class ExternalRuntime:
             ]
         for task_id in candidates:
             for run in reversed(await self._tasks.runs(ctx, task_id)):
-                earlier = run.checkpoint.get(_SESSION)
-                if isinstance(earlier, str):
-                    return earlier
+                if _SESSION in run.checkpoint:
+                    return _resume(run.checkpoint, handle.bot.version, briefed, task_id)
         return None
 
-    async def _prompt(self, handle: RunHandle, continuing: bool) -> tuple[str, set[RefId]]:
+    @staticmethod
+    def _prompt(
+        handle: RunHandle,
+        turns: list[Message],
+        continuing: bool,
+        *,
+        briefed: bool = False,
+        fallback: bool = False,
+    ) -> tuple[str, set[RefId], str | None]:
         task = handle.task
-        turns = await self._history(handle.tenant, task)
-        if continuing:
+        if continuing or (briefed and not fallback):
             # The agent remembers its session: send what the user said after its last reply.
             fresh: list[Message] = []
             for turn in reversed(turns):
@@ -125,20 +182,51 @@ class ExternalRuntime:
                     break
                 if turn.role == "user":
                     fresh.append(turn)
+            if not fresh and briefed:
+                latest = next((turn for turn in reversed(turns) if turn.role == "user"), None)
+                if latest is not None:
+                    fresh.append(latest)
             if fresh:
-                return "\n\n".join(turn.content for turn in reversed(fresh)), tainted_sources(
-                    fresh, f"run:{handle.run.id}"
+                current = fresh[0]
+                ref = (
+                    current.references[0]
+                    if current.references and current.trust == "trusted"
+                    else ""
+                )
+                message_id = ref.removeprefix("message:") if ref.startswith("message:") else None
+                return (
+                    "\n\n".join(
+                        external_text(turn.content, turn.trust, f"run:{handle.run.id}")
+                        if briefed
+                        else turn.content
+                        for turn in reversed(fresh)
+                    ),
+                    tainted_sources(fresh, f"run:{handle.run.id}"),
+                    message_id,
                 )
         recent = [t for t in turns[-12:] if t.role in ("user", "assistant")]
         sources = tainted_sources(recent, f"run:{handle.run.id}")
+        if briefed and fallback and recent:
+            history = "\n".join(
+                f"{'User' if t.role == 'user' else 'You'}: "
+                + external_text(t.content, t.trust, f"run:{handle.run.id}")
+                for t in recent
+            )
+            return f"Recent task conversation:\n{history}", sources, None
+        if briefed:
+            recent = []
         source_message = task.created_by.get("message_id")
         if isinstance(source_message, str) and task.created_by.get("trust") != "trusted":
             sources.add(f"message:{source_message}")
         context = "\n".join(f"{'User' if t.role == 'user' else 'You'}: {t.content}" for t in recent)
         request = task.title if not task.description else f"{task.title}\n\n{task.description}"
         if context:
-            return f"{request}\n\nRecent conversation:\n{context}", sources
-        return request, sources
+            return f"{request}\n\nRecent conversation:\n{context}", sources, None
+        if briefed and (sources or task.created_by.get("id") != str(handle.tenant.user_id)):
+            source = f"task:{task.id}"
+            sources.add(source)
+            request = external_text(request, "untrusted", source)
+        return request, sources, None
 
     async def execute(self, handle: RunHandle) -> AsyncGenerator[RunEvent, None]:
         ctx, bot = handle.tenant, handle.bot
@@ -165,13 +253,9 @@ class ExternalRuntime:
             await self._end(handle, Transition("waiting", "device", reason))
             return
         fingerprint = operation_fingerprint({"agent": agent, "cwd": cwd})
+        approval_use = ApprovalUse(handle.task.id, "agent.run", fingerprint)
         root = await self._access.use(
-            ctx,
-            device_id,
-            "agent",
-            cwd,
-            bot.id,
-            ApprovalUse(handle.task.id, "agent.run", fingerprint),
+            ctx, device_id, "agent", cwd, bot.id, approval_use, consume=False
         )
         if root is None:
             approval = await self._access.request(
@@ -204,8 +288,21 @@ class ExternalRuntime:
             )
             await self._end(handle, Transition("waiting", "approval", question[:500]))
             return
-        session = await self._session(handle)
-        prompt, sources = await self._prompt(handle, session is not None)
+        briefed = self._prepare_briefs is not None and {"brief.v1", "call.v1"} <= device.features
+        saved = await self._session(handle, briefed)
+        session = saved.id if saved is not None else None
+        turns = await self._history(handle.tenant, handle.task)
+        if (
+            briefed
+            and handle.task.created_by.get("message_id")
+            and not any(turn.role == "user" for turn in turns)
+        ):
+            yield RunEvent("error", "The agent request is no longer available", {"code": "context"})
+            await self._end(handle, Transition("failed", error_code="agent_context"))
+            return
+        prompt, sources, request_id = self._prompt(
+            handle, turns, session is not None, briefed=briefed
+        )
         args: dict[str, JsonValue] = {
             "agent": agent,
             "cwd": cwd,
@@ -213,13 +310,57 @@ class ExternalRuntime:
             "prompt": prompt,
             "timeout_s": AGENT_TIMEOUT_S,
         }
-        if session is not None:
-            args["session_id"] = session
-            args["fallback_prompt"], additional = await self._prompt(handle, False)
+        if saved is not None:
+            args["session_id"] = saved.id
+            fallback_turns = turns
+            if briefed and saved.task_id != handle.task.id:
+                prior = await self._tasks.get(ctx, saved.task_id)
+                if (
+                    prior is not None
+                    and prior.bot_id == bot.id
+                    and prior.conversation_id == handle.task.conversation_id
+                    and prior.scope_id == handle.task.scope_id
+                ):
+                    fallback_turns = [*await self._history(ctx, prior), *turns]
+            args["fallback_prompt"], additional, _ = self._prompt(
+                handle, fallback_turns, False, briefed=briefed, fallback=True
+            )
             sources.update(additional)
+        initial = delta = None
+        if briefed and self._prepare_briefs is not None:
+            try:
+                initial, delta = await self._prepare_briefs(
+                    handle, prompt, saved.sent if saved is not None else None
+                )
+            except RunPromptUnavailable:
+                yield RunEvent("error", "The agent context is unavailable", {"code": "context"})
+                await self._end(handle, Transition("failed", error_code="agent_context"))
+                return
+            sources.update(initial.tainted_by)
+            if delta is not None:
+                args["brief"] = delta.text
+                args["fallback_brief"] = initial.text
+                sources.update(delta.tainted_by)
+            else:
+                args["brief"] = initial.text
         sources.add(device_ref)
         provenance = origin("agent", f"run:{handle.run.id}", bot_id=bot.id)
-        await self._save_sources(handle, sources, continuing_session=session)
+        await self._save_sources(
+            handle,
+            sources,
+            continuing_session=session,
+            user_message=request_id if briefed else None,
+        )
+        # Compilation and embedding can outlive a grant. Consume a single-use
+        # authorization only after the run has been fenced and the request is ready.
+        live_root = await self._access.use(ctx, device_id, "agent", cwd, bot.id, approval_use)
+        if live_root is None:
+            yield RunEvent(
+                "error", "The agent folder is no longer authorized", {"code": "forbidden"}
+            )
+            await self._end(handle, Transition("failed", error_code="agent_access"))
+            return
+        args["allowed_root"] = live_root
         updates: asyncio.Queue[Any] = asyncio.Queue()
 
         async def relay(level: str, message: str) -> None:
@@ -271,9 +412,31 @@ class ExternalRuntime:
         data = outcome.data if isinstance(outcome.data, dict) else {}
         text = str(data.get("text") or "").strip() or "(The agent finished without a reply.)"
         session_id = data.get("session_id")
-        if isinstance(session_id, str):
-            checkpoint: JsonObject = {**handle.run.checkpoint, _SESSION: session_id}
+        if isinstance(session_id, str) and 0 < len(session_id) <= 1024:
+            checkpoint: JsonObject = {
+                **handle.run.checkpoint,
+                _SESSION: session_id,
+                _BOT_VERSION: bot.version,
+            }
             checkpoint.pop(_PENDING_SESSION, None)
+            checkpoint.pop(_SENT, None)
+            checkpoint.pop("acp_user_message", None)
+            checkpoint.pop("acp_active_version", None)
+            if initial is not None:
+                if (
+                    saved is not None
+                    and delta is not None
+                    and session_id == saved.id
+                    and data.get("resumed") is True
+                ):
+                    sent = saved.sent | delta.ids
+                    used = delta
+                else:
+                    sent = initial.ids
+                    used = initial
+                checkpoint[_SENT] = [str(item) for item in sorted(sent)]
+                if used.report_use is not None:
+                    await used.report_use(text)
             with suppress(RunNotFound):
                 await self._tasks.checkpoint(
                     ctx, handle.run.id, checkpoint, None, fence=(handle.run, self._clock.now())

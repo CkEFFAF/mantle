@@ -15,7 +15,7 @@ import os
 import shutil
 import sys
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
 from itertools import count
 from pathlib import Path
@@ -23,6 +23,7 @@ from typing import Any
 
 import psutil
 
+from .brief import brief_prompt
 from .errors import DeviceError
 from .storage import _read, atomic_write
 
@@ -49,20 +50,29 @@ def _agents_file(directory: Path) -> Path:
     return directory / "agents.json"
 
 
-def configured_agents(directory: Path) -> dict[str, list[str]]:
+def agent_settings(directory: Path) -> dict[str, tuple[list[str], bool]]:
     try:
         raw = json.loads(_read(_agents_file(directory), 64 * 1024))
     except (DeviceError, OSError, ValueError):
         raw = {}
-    found = dict(KNOWN_AGENTS)
+    found = {name: (command, True) for name, command in KNOWN_AGENTS.items()}
     if isinstance(raw, dict):
-        for name, command in raw.items():
+        for name, settings in raw.items():
+            mcp = True
+            command = settings
+            if isinstance(settings, dict) and settings.get("mcp") is False:
+                command = settings.get("command")
+                mcp = False
             if isinstance(command, list) and command and all(isinstance(c, str) for c in command):
-                found[str(name)] = command
+                found[str(name)] = (command, mcp)
     return found
 
 
-def set_agent(directory: Path, name: str, command: list[str] | None) -> None:
+def configured_agents(directory: Path) -> dict[str, list[str]]:
+    return {name: command for name, (command, _) in agent_settings(directory).items()}
+
+
+def set_agent(directory: Path, name: str, command: list[str] | None, *, mcp: bool = True) -> None:
     try:
         raw = json.loads(_read(_agents_file(directory), 64 * 1024))
     except (DeviceError, OSError, ValueError):
@@ -71,7 +81,7 @@ def set_agent(directory: Path, name: str, command: list[str] | None) -> None:
     if command is None:
         current.pop(name, None)
     else:
-        current[name] = command
+        current[name] = command if mcp else {"command": command, "mcp": False}
     atomic_write(_agents_file(directory), json.dumps(current, indent=2).encode("utf-8"))
 
 
@@ -232,6 +242,9 @@ async def run_agent(
     *,
     session_id: str | None = None,
     fallback_prompt: str | None = None,
+    brief: str = "",
+    fallback_brief: str | None = None,
+    via_file: bool = False,
     timeout: float = 3600,
     mcp_servers: list[dict[str, object]] | None = None,
 ) -> dict[str, object]:
@@ -252,6 +265,7 @@ async def run_agent(
     client = _Client(process, inside, emit)
     reader = asyncio.create_task(client.read())
     session = session_id
+    handoff = ExitStack()
     try:
         async with asyncio.timeout(timeout):
             started = await client.request(
@@ -265,7 +279,13 @@ async def run_agent(
                     "clientInfo": {"name": "mantle", "title": "Mantle", "version": "0.1.0"},
                 },
             )
-            can_load = bool(((started or {}).get("agentCapabilities") or {}).get("loadSession"))
+            if (
+                not isinstance(started, dict)
+                or type(started.get("protocolVersion")) is not int
+                or started["protocolVersion"] != PROTOCOL_VERSION
+            ):
+                raise AgentError("agent_error", "The agent does not support this ACP version")
+            can_load = bool((started.get("agentCapabilities") or {}).get("loadSession"))
             if session and can_load:
                 client.replaying = True
                 try:
@@ -278,6 +298,7 @@ async def run_agent(
                 client.replaying = False
             else:
                 session = None
+            resumed = session is not None
             if session is None:
                 opened = await client.request(
                     "session/new", {"cwd": str(cwd), "mcpServers": servers}
@@ -287,10 +308,15 @@ async def run_agent(
                     raise AgentError("agent_error", "The agent did not return a session id")
                 if fallback_prompt is not None:
                     prompt = fallback_prompt
+                if fallback_brief is not None:
+                    brief = fallback_brief
             try:
+                content = handoff.enter_context(
+                    brief_prompt(cwd, inside, prompt, brief, via_file=via_file)
+                )
                 finished = await client.request(
                     "session/prompt",
-                    {"sessionId": session, "prompt": [{"type": "text", "text": prompt}]},
+                    {"sessionId": session, "prompt": [{"type": "text", "text": content}]},
                 )
             except asyncio.CancelledError:
                 with suppress(TimeoutError, OSError, AgentError):
@@ -315,12 +341,17 @@ async def run_agent(
             with suppress(TimeoutError):
                 await asyncio.wait_for(process.wait(), 5)
         finally:
-            reader.cancel()
-            await asyncio.gather(reader, return_exceptions=True)
+            try:
+                reader.cancel()
+                await asyncio.gather(reader, return_exceptions=True)
+            finally:
+                # On Windows a live agent may still hold a read handle.
+                handoff.close()
     reply = "".join(client.text)
     return {
         "stop_reason": (finished or {}).get("stopReason", "end_turn"),
         "text": reply[-MAX_TEXT:],
         "session_id": session,
+        "resumed": resumed,
         "tool_calls": client.tool_calls,
     }

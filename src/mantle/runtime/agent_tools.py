@@ -4,11 +4,12 @@ A Claude, Codex or Gemini session run by a local agent bot (F-02) reaches these 
 an MCP server the device client starts for that session. Calls travel over the device's
 authenticated link as ``call`` frames tied to the running invoke, so the agent never holds a
 credential. A call is served only while that run is running on that device for that bot, and
-it runs with ``untrusted`` trust: what the agent asks to remember is stored as untrusted.
+agent claims remain untrusted. A direct user request can be saved from the original message.
 """
 
 import asyncio
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from uuid import UUID
@@ -19,6 +20,7 @@ from mantle.core.protocol import Clock
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import TrustLevel, external_text
 from mantle.substrate.bots_protocol import BotStore
+from mantle.substrate.conversations_protocol import ConversationStore
 from mantle.substrate.tasks_protocol import TaskStore, owns_run_lease
 
 from .supervisor import RunTransaction
@@ -32,6 +34,10 @@ AGENT_TOOLS = (
     "experiments.get",
 )
 MAX_CONTENT = 65_536
+_REMEMBER = re.compile(
+    r"^(?:(?:请|帮我)?记住|(?:please\s+)?remember\b(?:\s+that\b)?)[\s,，:：]*",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,12 +59,55 @@ class AgentToolCalls:
         bots: BotStore,
         clock: Clock,
         transaction: RunTransaction,
+        conversations: ConversationStore | None = None,
     ) -> None:
         self._registry = registry
         self._tasks = tasks
         self._bots = bots
         self._clock = clock
         self._transaction = transaction
+        self._conversations = conversations
+
+    async def _remember_context(
+        self, context: ToolContext, args: Mapping[str, JsonValue]
+    ) -> ToolContext:
+        # Derive the observed statement from a live, trusted user message. An
+        # agent cannot assert that it was instructed to remember arbitrary text.
+        checkpoint = context.run.checkpoint
+        reference = checkpoint.get("acp_user_message")
+        if (
+            self._conversations is None
+            or not isinstance(reference, str)
+            or context.task.conversation_id is None
+            or context.work is None
+            or checkpoint.get("acp_active_version") != context.bot.version
+            or args.get("project") not in (None, context.task.scope_id)
+        ):
+            return context
+        try:
+            message_id = UUID(reference)
+        except ValueError:
+            return context
+        row = await self._conversations.get_message(context.tenant, message_id, work=context.work)
+        if (
+            row is None
+            or row.status != "complete"
+            or row.edited_at is not None
+            or row.task_id != context.task.id
+            or row.conversation_id != context.task.conversation_id
+            or row.author_kind != "user"
+            or row.author_id != context.tenant.user_id
+            or row.trust_for(context.tenant.user_id) != "trusted"
+        ):
+            return context
+        text = row.text.strip()
+        match = _REMEMBER.match(text)
+        if match is None:
+            return context
+        statement = text[match.end() :].strip()
+        if statement and args.get("content") in (statement, text):
+            return replace(context, trust="internal")
+        return context
 
     def catalog(self) -> list[dict[str, JsonValue]]:
         """The tools an agent may call, as MCP tool definitions."""
@@ -88,6 +137,7 @@ class AgentToolCalls:
         if (
             bot is None
             or bot.status != "active"
+            or run.checkpoint.get("acp_active_version", bot.version) != bot.version
             or task is None
             or task.bot_id != bot.id
             or not owns_run_lease(run, run, self._clock.now())
@@ -114,7 +164,10 @@ class AgentToolCalls:
                             ctx, run, self._clock.now(), work=work
                         ):
                             raise ToolError("The operation is no longer running")
-                        result = await tool.handler(replace(context, work=work), args)
+                        write_context = await self._remember_context(
+                            replace(context, work=work), args
+                        )
+                        result = await tool.handler(write_context, args)
                         # The lease can expire while the write is waiting for other locks.
                         if not await self._tasks.check_lease(
                             ctx, run, self._clock.now(), work=work

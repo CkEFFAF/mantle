@@ -68,6 +68,7 @@ from .storage import Configuration, Enrollment, PreviousCredential, _read, atomi
 _REFRESH_SECONDS = 86400
 CANCEL_OP = "invoke.cancel"
 CALL_FEATURE = "call.v1"
+BRIEF_FEATURE = "brief.v1"
 
 
 class _Reconnect(Exception):
@@ -91,6 +92,7 @@ class _Wire:
         self._last = -1
         self._sending = asyncio.Lock()
         self.calls_allowed = False
+        self.briefs_allowed = False
         self.calls: dict[int, asyncio.Future[CallResultPayload]] = {}
 
     async def call(self, invoke_id: int, tool: str, args: dict[str, object]) -> tuple[bool, str]:
@@ -328,6 +330,12 @@ async def _invoke(wire: _Wire, operations: Operations, frame: InvokeFrame) -> No
         return await wire.call(frame.id, tool, args)
 
     try:
+        if (
+            frame.p.op == "agent.run"
+            and ("brief" in frame.p.args or "fallback_brief" in frame.p.args)
+            and not wire.briefs_allowed
+        ):
+            raise OperationError("forbidden", "Session briefs were not negotiated")
         data = await operations.run(
             frame.p.op,
             dict(frame.p.args),
@@ -385,6 +393,7 @@ async def run_device(
                             wire, enrolled, key, operations.features()
                         )
                         wire.calls_allowed = CALL_FEATURE in granted
+                        wire.briefs_allowed = wire.calls_allowed and BRIEF_FEATURE in granted
                         accepted = True
                         enrolled = _activate_saved(config, enrolled)
                         delay = 1

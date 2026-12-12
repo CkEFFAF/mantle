@@ -78,8 +78,11 @@ async def task_db(migrated_database: DatabaseUrls) -> AsyncIterator[Database]:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             for statement in (
                 "DELETE FROM public.steering_messages WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.messages WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.memory_items WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.runs WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.tasks WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.conversations WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.bots WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.events WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.scopes WHERE owner_id = ANY(%s::uuid[])",
@@ -338,3 +341,96 @@ async def test_agent_memory_write_rolls_back_when_the_lease_expires(
     assert [(item.scope_id, item.trust) for item in writes] == [(bot.scope_id, "untrusted")]
     assert await memory.get(ALICE, memory_id) is None
     assert not await events.list(ALICE, types={"memory.written"})
+
+
+@pytest.mark.integration
+async def test_agent_observation_requires_the_same_users_current_explicit_request(
+    task_db: Database,
+) -> None:
+    from mantle.runtime.agent_tools import AgentToolCalls
+    from mantle.runtime.core_tools import build_core_tools
+    from mantle.runtime.tools import ToolRegistry
+    from mantle.substrate.conversations import PostgresConversationStore
+    from mantle.substrate.conversations_protocol import ConversationDraft, MessageDraft
+    from mantle.substrate.memory import PostgresMemoryStore
+    from mantle.substrate.records import PostgresRecordStore
+    from mantle.substrate.refs import PostgresRefStore
+
+    clock = FakeClock(SystemClock().now())
+    events = PostgresEventLog(task_db, clock)
+    tasks, bots = PostgresTaskStore(task_db, events), PostgresBotStore(task_db, events)
+    conversations = PostgresConversationStore(task_db, events)
+    world = World(tasks, bots, events, clock)
+    bot_id = await world.bot(ALICE, "local")
+    device, chat, task_id, message_id = (world.id() for _ in range(4))
+    runtime = {"kind": "acp", "device_id": str(device), "agent": "adapter", "cwd": "/work"}
+    bot = await bots.update(ALICE, bot_id, BotChanges(runtime=runtime), None, clock.now())
+    await conversations.create(
+        ALICE,
+        ConversationDraft(chat, "direct", f"user:{ALICE.user_id}", None, (bot_id,)),
+        clock.now(),
+    )
+    await tasks.create(
+        ALICE, TaskDraft(task_id, bot_id, "Remember", CREATOR, conversation_id=chat), clock.now()
+    )
+    claim = "My weekly budget is six hours."
+    prompt = "Remember that " + claim
+    await conversations.post(
+        ALICE,
+        MessageDraft(
+            message_id,
+            chat,
+            "user",
+            ALICE.user_id,
+            "user",
+            [{"type": "text", "text": prompt}],
+            prompt,
+            task_id=task_id,
+        ),
+        clock.now(),
+    )
+    (run,) = await TaskService(tasks, clock, world.id).fill(ALICE, bot_id)
+    lease = await tasks.claim_run(ALICE, run.id, clock.now())
+    assert lease is not None
+    await tasks.checkpoint(
+        ALICE,
+        run.id,
+        {"acp_active_version": bot.version, "acp_user_message": str(message_id)},
+        None,
+        fence=(lease, clock.now()),
+    )
+    memory = PostgresMemoryStore(task_db, events)
+    original, other = world.id(), world.id()
+    ids = iter((original, other))
+    tools = build_core_tools(
+        memory=memory,
+        records=PostgresRecordStore(task_db, events),
+        refs=PostgresRefStore(task_db, events),
+        tasks=tasks,
+        clock=clock,
+        ids=lambda: next(ids),
+    )
+    calls = AgentToolCalls(
+        ToolRegistry(tools), tasks, bots, clock, task_db.unit_of_work, conversations
+    )
+    for text in (claim, "My weekly budget is ten hours."):
+        response = await calls.call(
+            ALICE,
+            device,
+            run.id,
+            lease.lease_epoch,
+            "memory.remember",
+            {"kind": "fact", "content": text},
+        )
+        assert response.ok
+    observation, assertion = await memory.get(ALICE, original), await memory.get(ALICE, other)
+    assert observation is not None and (observation.tier, observation.trust) == (
+        "observed",
+        "internal",
+    )
+    assert assertion is not None and (assertion.tier, assertion.trust) == ("tentative", "untrusted")
+    await bots.update(
+        ALICE, bot_id, BotChanges(instructions="Different instructions"), None, clock.now()
+    )
+    stale = await calls.call(ALICE, device, run.id, lease.lease_epoch, "mantle.tools", {})
+    assert not stale.ok and not stale.content
