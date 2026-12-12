@@ -45,6 +45,7 @@ class DeviceBridge(Protocol):
         run_id: UUID,
         timeout_s: float,
         on_log: LogSink | None = None,
+        lease_epoch: int | None = None,
     ) -> InvokeOutcome:
         """Raises ``DeviceOffline`` when the device cannot be reached."""
         raise NotImplementedError

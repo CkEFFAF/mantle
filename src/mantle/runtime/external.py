@@ -235,6 +235,7 @@ class ExternalRuntime:
                     run_id=handle.run.id,
                     timeout_s=AGENT_TIMEOUT_S + 60,
                     on_log=relay,
+                    lease_epoch=handle.run.lease_epoch,
                 )
             finally:
                 await updates.put(_DONE)

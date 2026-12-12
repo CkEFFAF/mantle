@@ -233,6 +233,7 @@ async def run_agent(
     session_id: str | None = None,
     fallback_prompt: str | None = None,
     timeout: float = 3600,
+    mcp_servers: list[dict[str, object]] | None = None,
 ) -> dict[str, object]:
     """Run one prompt turn and return the stop reason, the reply text and the session id."""
     if shutil.which(command[0]) is None:
@@ -247,6 +248,7 @@ async def run_agent(
         env=dict(os.environ),
         start_new_session=sys.platform != "win32",
     )
+    servers = list(mcp_servers or [])
     client = _Client(process, inside, emit)
     reader = asyncio.create_task(client.read())
     session = session_id
@@ -268,7 +270,8 @@ async def run_agent(
                 client.replaying = True
                 try:
                     await client.request(
-                        "session/load", {"sessionId": session, "cwd": str(cwd), "mcpServers": []}
+                        "session/load",
+                        {"sessionId": session, "cwd": str(cwd), "mcpServers": servers},
                     )
                 except AgentError:
                     session = None
@@ -276,7 +279,9 @@ async def run_agent(
             else:
                 session = None
             if session is None:
-                opened = await client.request("session/new", {"cwd": str(cwd), "mcpServers": []})
+                opened = await client.request(
+                    "session/new", {"cwd": str(cwd), "mcpServers": servers}
+                )
                 session = (opened or {}).get("sessionId")
                 if not isinstance(session, str) or not session:
                     raise AgentError("agent_error", "The agent did not return a session id")

@@ -97,7 +97,7 @@ def build_core_tools(
             authority_bot_id=call.bot.id,
         )
         try:
-            item = await memory.remember(call.tenant, draft, clock.now())
+            item = await memory.remember(call.tenant, draft, clock.now(), work=call.work)
         except InvalidMemory:
             raise ToolError("The memory is not valid") from None
         return ToolResult(f"Remembered as {item.id}.")
@@ -110,7 +110,7 @@ def build_core_tools(
         if project is not None and not call.readable(str(project)):
             raise ToolError("The bot cannot read that project")
         targets = (
-            [(str(project), True)]
+            [(str(project), str(project) != f"user:{call.tenant.user_id}")]
             if project is not None
             else [
                 (f"user:{call.tenant.user_id}", False),
@@ -128,7 +128,7 @@ def build_core_tools(
             except (InvalidRecord, RecordNotFound):
                 continue
         found.sort(key=lambda record: record.updated_at, reverse=True)
-        visible = found[:limit]
+        visible = [record for record in found if call.readable(record.scope_id)][:limit]
         lines = [
             f"- {r.id} [{r.type}] {r.title} (version {r.version}, scope {r.scope_id})"
             for r in visible

@@ -1305,7 +1305,7 @@ dev = [
 
 [[package]]
 name = "mantle-protocol"
-version = "0.1.1"
+version = "0.1.2"
 source = { directory = "packages/mantle-protocol" }
 dependencies = [
     { name = "msgpack" },

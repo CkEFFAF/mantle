@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
+from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -32,6 +32,7 @@ from pydantic import ValidationError
 from .acp import AgentError, available_agents, configured_agents, run_agent
 from .errors import DeviceError
 from .local_model import LocalModel
+from .mcp import ToolRelay
 from .storage import _read, atomic_write
 
 MAX_READ = 512 * 1024
@@ -41,9 +42,10 @@ MAX_LIST = 1000
 MAX_LINE = 4000
 TAIL = 16 * 1024
 MAX_TIMEOUT = 24 * 3600
-FEATURES = ("invoke.v1", "files", "shell", "acp")
+FEATURES = ("invoke.v1", "call.v1", "files", "shell", "acp")
 
 type Emit = Callable[[str, str], Awaitable[None]]
+type ToolCall = Callable[[str, dict[str, Any]], Awaitable[tuple[bool, str]]]
 """Send a log line: ``(level, message)``."""
 
 
@@ -124,14 +126,24 @@ class Operations:
                 raise OperationError("forbidden", "The path is outside the granted folder")
         return target
 
-    async def run(self, op: str, args: dict[str, Any], emit: Emit) -> object:
+    async def run(
+        self, op: str, args: dict[str, Any], emit: Emit, call: ToolCall | None = None
+    ) -> object:
+        if op == "agent.run":
+            try:
+                return await self.agent(args, emit, call)
+            except FileNotFoundError:
+                raise OperationError("not_found", "No such file or folder") from None
+            except PermissionError:
+                raise OperationError(
+                    "forbidden", "The device user cannot access that path"
+                ) from None
         handler = {
             "system.info": self.info,
             "files.list": self.list_files,
             "files.read": self.read_file,
             "files.write": self.write_file,
             "shell.exec": self.execute,
-            "agent.run": self.agent,
             MODEL_COMPLETE: self.complete_model,
         }.get(op)
         if handler is None:
@@ -273,7 +285,7 @@ class Operations:
         del self._staged[identity]
         return {"path": str(path), "written": offset}
 
-    async def agent(self, args: dict[str, Any], emit: Emit) -> object:
+    async def agent(self, args: dict[str, Any], emit: Emit, call: ToolCall | None = None) -> object:
         granted_root = args.get("allowed_root")
         cwd = self._inside(args.get("cwd"), granted_root=granted_root)
         if not cwd.is_dir():
@@ -288,16 +300,22 @@ class Operations:
         session = args.get("session_id")
         fallback = args.get("fallback_prompt")
         try:
-            return await run_agent(
-                command,
-                cwd,
-                prompt,
-                lambda raw: self._inside(raw, must_exist=False, granted_root=granted_root),
-                emit,
-                session_id=session if isinstance(session, str) else None,
-                fallback_prompt=fallback if isinstance(fallback, str) else None,
-                timeout=min(float(args.get("timeout_s", 3600)), MAX_TIMEOUT),
-            )
+            async with AsyncExitStack() as stack:
+                servers: list[dict[str, object]] = []
+                if call is not None:
+                    relay = await stack.enter_async_context(ToolRelay(call))
+                    servers.append(relay.server_spec())
+                return await run_agent(
+                    command,
+                    cwd,
+                    prompt,
+                    lambda raw: self._inside(raw, must_exist=False, granted_root=granted_root),
+                    emit,
+                    session_id=session if isinstance(session, str) else None,
+                    fallback_prompt=fallback if isinstance(fallback, str) else None,
+                    timeout=min(float(args.get("timeout_s", 3600)), MAX_TIMEOUT),
+                    mcp_servers=servers,
+                )
         except AgentError as error:
             raise OperationError(
                 "device_unavailable"

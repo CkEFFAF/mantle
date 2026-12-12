@@ -190,3 +190,105 @@ async def test_an_acp_agent_runs_in_an_allowed_folder(ops: Operations, tmp_path:
     with pytest.raises(OperationError) as missing:
         await ops.run("agent.run", {"agent": "nope", "cwd": str(work), "prompt": "x"}, collect)
     assert missing.value.code == "not_found"
+
+
+async def test_agents_reach_mantle_tools_through_the_session_mcp_server(
+    ops: Operations, tmp_path: Path
+) -> None:
+    from mantle_device.acp import set_agent
+
+    fake = Path(__file__).with_name("fake_acp_agent.py")
+    set_agent(ops.directory, "fake", [sys.executable, str(fake)])
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    async def gateway(tool: str, args: dict[str, object]) -> tuple[bool, str]:
+        calls.append((tool, args))
+        if tool == "mantle.tools":
+            return True, '[{"name": "memory.recall", "description": "Recall", "inputSchema": {}}]'
+        return True, "Use the VG150 split"
+
+    async def quiet(level: str, message: str) -> None:
+        return None
+
+    work = tmp_path / "work"
+    # Running MCP must not import a package with the same name from the project.
+    shadow = work / "mantle_device"
+    shadow.mkdir()
+    (shadow / "__init__.py").write_text("raise AssertionError('project shadow')")
+    result = await ops.run(
+        "agent.run", {"agent": "fake", "cwd": str(work), "prompt": "mcp|x"}, quiet, gateway
+    )
+    assert result["text"] == "tools=memory.recall recall=Use the VG150 split error=False"  # type: ignore[index]
+    assert calls == [("mantle.tools", {}), ("memory.recall", {"query": "split"})]
+
+    # Without a gateway that takes tool calls, the agent gets no MCP server.
+    plain = await ops.run(
+        "agent.run", {"agent": "fake", "cwd": str(work), "prompt": "mcp|x"}, quiet
+    )
+    assert plain["text"] == "no-mcp"  # type: ignore[index]
+
+
+async def test_the_relay_refuses_a_wrong_token() -> None:
+    import asyncio
+    import json
+
+    from mantle_device.mcp import ToolRelay
+
+    async def never(tool: str, args: dict[str, object]) -> tuple[bool, str]:
+        raise AssertionError("must not be called")
+
+    async with ToolRelay(never) as relay:
+        reader, writer = await asyncio.open_connection("127.0.0.1", relay.port)
+        writer.write(json.dumps({"token": "guess", "tool": "memory.recall"}).encode() + b"\n")
+        await writer.drain()
+        assert await reader.readline() == b""
+        writer.close()
+
+
+async def test_relay_shutdown_drops_idle_clients_and_cancels_inflight_calls() -> None:
+    import json
+
+    from mantle_device.mcp import ToolRelay
+
+    entered = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def wait_for_gateway(tool: str, args: dict[str, object]) -> tuple[bool, str]:
+        entered.set()
+        try:
+            await asyncio.Future[None]()
+        finally:
+            stopped.set()
+        raise AssertionError
+
+    async with asyncio.timeout(5):
+        async with ToolRelay(wait_for_gateway) as relay:
+            idle, idle_writer = await asyncio.open_connection("127.0.0.1", relay.port)
+            busy, busy_writer = await asyncio.open_connection("127.0.0.1", relay.port)
+            request = json.dumps({"token": relay.token, "tool": "memory.recall"}).encode()
+            busy_writer.write(request + b"\n")
+            await busy_writer.drain()
+            await entered.wait()
+        assert stopped.is_set()
+        assert await busy.read() == b""
+        assert await idle.read() == b""
+        for writer in (busy_writer, idle_writer):
+            writer.close()
+            await writer.wait_closed()
+
+
+async def test_device_discards_waiters_on_invalid_calls_and_cancelled_sends() -> None:
+    from unittest.mock import AsyncMock
+
+    from mantle_device.connection import _Wire
+
+    socket = AsyncMock()
+    wire = _Wire(socket)
+    wire.calls_allowed = True
+    with pytest.raises(ValueError):
+        await wire.call(1, "!", {})
+    assert not wire.calls
+    socket.send.side_effect = asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        await wire.call(1, "memory.recall", {})
+    assert not wire.calls
