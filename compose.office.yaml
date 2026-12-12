@@ -1,0 +1,59 @@
+# Include this overlay for local PDF rendering. Add --profile office for CODE.
+services:
+  mantle-server:
+    environment:
+      MANTLE_OFFICE_PREVIEW_ENABLED: "true"
+      MANTLE_OFFICE_URL: ${MANTLE_OFFICE_URL:-}
+
+  mantle-worker:
+    environment:
+      MANTLE_OFFICE_PREVIEW_ENABLED: "true"
+    networks: [default, office-preview]
+    depends_on:
+      office-preview:
+        condition: service_started
+
+  office-preview:
+    image: gotenberg/gotenberg:9.8.0@sha256:5467aaf0bb2a8b296b589a388bc7fd2a0b245fd71e63a64bb42baba63cbf3914
+    networks: [office-preview]
+    mem_limit: 1g
+    cpus: 2
+    pids_limit: 256
+    environment:
+      API_DISABLE_DOWNLOAD_FROM: "true"
+      WEBHOOK_DISABLE: "true"
+      CHROMIUM_DISABLE_ROUTES: "true"
+      PDF_DISABLE_ROUTES: "true"
+      PDF_DISABLE_STAGES: "true"
+      LIBREOFFICE_DENY_PRIVATE_IPS: "true"
+      LIBREOFFICE_DENY_PUBLIC_IPS: "true"
+      LIBREOFFICE_ENABLE_MACROS: "false"
+
+  collabora:
+    profiles: [office]
+    image: collabora/code:26.04.4.2.1@sha256:4e983196eb9878f339cc506c38c21f1cc3473bca3d6de883c5de08f9c0cc3a6c
+    networks: [office-editor]
+    ports:
+      - "127.0.0.1:${MANTLE_OFFICE_PORT:-9980}:9980"
+    environment:
+      aliasgroup1: ${MANTLE_OFFICE_WOPI_HOST:-https://mantle.example.test:443}
+      server_name: ${MANTLE_OFFICE_HOST:-office.example.test}
+      extra_params: --o:ssl.enable=false --o:ssl.termination=true --o:logging.level=warning
+    volumes:
+      - type: bind
+        source: ./data/office/proof_key
+        target: /etc/coolwsd/proof_key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./data/office/proof_key.pub
+        target: /etc/coolwsd/proof_key.pub
+        read_only: true
+        bind:
+          create_host_path: false
+
+networks:
+  office-preview:
+    internal: true
+  office-editor: {}

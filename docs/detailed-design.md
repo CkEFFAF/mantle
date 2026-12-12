@@ -176,6 +176,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0041d | `blobs`、`library_items`、`file_versions`、`upload_sessions` | M4-03 |
 | 0041e | `documents`、`document_updates` | M4-06 |
 | 0041f | `comments` | M4-07 |
+| 0041g | `office_locks`、`office_handles`、`office_previews` | M4-08 |
 | 待分配 | `action_log` | M4-11 |
 | 0042 | `templates` | M4-12 |
 | 0043 | 扩展 F-01 的 `approvals` | M5-01 |
@@ -436,7 +437,8 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 设备文件 | `GET /v1/devices/{id}/files?path=&cursor=&limit=`、`GET …/files/stat?path=&hash=true`、`GET …/files/content?path=&offset=&length=&version=`、`POST …/files/search`、`PUT …/files/content?path=&base_hash=`。写回需 `files.write`、`X-Mantle-Confirm: files.write` 和原文件 SHA-256。见[设备文件](development/m4-device-files.md)。 |
 | 文档 | `POST /v1/documents`、`GET /v1/documents/{id}`、WS 频道 `document:<id>`、`POST /v1/documents/{id}/snapshot` |
 | 评论 | `GET /v1/comments?target=`、`POST /v1/comments`、`PATCH /v1/comments/{id}`、`POST /v1/comments/{id}/resolve|accept|reject`、`DELETE /v1/comments/{id}?version=` |
-| WOPI | `GET /wopi/files/{id}`、`GET/POST /wopi/files/{id}/contents`、`POST /wopi/files/{id}`（锁）；令牌为短期、绑定文件与用户的 `access_token` 查询参数 |
+| 办公文件 | `GET /v1/office` 查询能力、`POST /v1/library/{id}/office` 创建仅浏览器可发起的会话、`POST/GET …/office/preview` 请求并查询 PDF、`GET …/office/preview/content` 按版本读分段。见[选型与配置](development/m4-office-editor.md)。 |
+| WOPI | `GET /wopi/files/{id}`、`GET/POST /wopi/files/{id}/contents`、`POST /wopi/files/{id}`（锁）；短期 `access_token` 绑定文件、用户、会话、打开记录和读写方式，回调另验编辑器签名 |
 | 布局与模板 | `/v1/layouts[/{id}]`、`/v1/templates[/{id}]`、`POST /v1/templates/{id}/instantiate` |
 | 动作日志 | `GET /v1/actions?scope=&actor=`、`POST /v1/actions/{id}/undo` |
 | 交接 | `POST /v1/handoffs`（`{refs, summary, to_bot?|to_device?}`）→ 新任务或布局链接 |
@@ -521,7 +523,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `library.gc_blobs` / `library.purge_trash` | background | 有待清理内容时按属主与 UTC 到期日合并排队 | M4 |
 | `document.compact` | background | 每 200 条更新或 5 分钟 | M4 |
 | `comment.suggest` | interactive | 用户在协同文档或当前资料库文本上明确指定机器人。只传引用、前后各 32 字符内的上下文及提问，按根评论去重 | M4 |
-| `office.convert_pdf` | background | 无编辑器时的预览 | M4 |
+| `office.convert_pdf` | background | 首次请求预览时按文件版本去重，可在未启用 Collabora 时独立运行 | M4 |
 | `attention.digest` | background | 早间与离开后返回 | M5 |
 | `trigger.tick` | interactive | 计时器轮每 5 s（单实例选主） | M5 |
 | `workflow.wake` | interactive | 节点 `wake_at` | M5 |

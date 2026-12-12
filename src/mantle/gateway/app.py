@@ -53,6 +53,7 @@ from .routes import (
     login,
     memory,
     mfa,
+    office,
     passkeys,
     providers,
     records,
@@ -310,6 +311,7 @@ def create_app(
                 library.install(app, config, clock, next_id)
                 app.include_router(documents.router)
                 app.include_router(comments.router)
+                office.install(app, config, clock)
                 app.include_router(device_files.router)
             install_supervision(app, clock=clock, ids=next_id)
             install_realtime(app, config)
@@ -319,6 +321,7 @@ def create_app(
             workspace="m2" in config.features,
             memory="m3" in config.features,
             layouts="m4" in config.features,
+            office_url=config.office_url if {"m2", "m4"} <= config.features else None,
         )
     return app
 

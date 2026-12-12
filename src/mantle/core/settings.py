@@ -55,6 +55,8 @@ class Settings(BaseSettings):
     port: int = 8000
     web_dir: Path | None = None
     public_url: str | None = None
+    office_url: str | None = None
+    office_preview_enabled: bool = False
     device_endpoint: str | None = None
     device_auth: Literal["mtls", "challenge"] = "mtls"
     device_host: str = "127.0.0.1"
@@ -122,7 +124,7 @@ class Settings(BaseSettings):
             return frozenset(feature for item in value.split(",") if (feature := item.strip()))
         return value
 
-    @field_validator("public_url")
+    @field_validator("public_url", "office_url")
     @classmethod
     def validate_public_url(cls, value: str | None) -> str | None:
         if value in (None, ""):
@@ -148,6 +150,17 @@ class Settings(BaseSettings):
             if origin.scheme != "http" or origin.hostname not in ("localhost", "127.0.0.1", "::1"):
                 raise ValueError("MANTLE_PUBLIC_URL requires HTTPS except on loopback")
         return value.rstrip("/")
+
+    @model_validator(mode="after")
+    def validate_editor(self) -> "Settings":
+        # Session cookies are scoped to a hostname, regardless of port.
+        if self.office_url and (
+            not self.public_url
+            or (urlsplit(self.office_url).hostname or "").rstrip(".")
+            == (urlsplit(self.public_url).hostname or "").rstrip(".")
+        ):
+            raise ValueError("Office requires a separate hostname")
+        return self
 
     @field_validator("database_url")
     @classmethod

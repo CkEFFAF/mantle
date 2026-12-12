@@ -8,7 +8,7 @@ import ui from './viewer.module.css'
 
 const Viewer = lazy(() => import('./viewer'))
 
-class Boundary extends Component<{ children: ReactNode; fallback: ReactNode }> {
+export class Boundary extends Component<{ children: ReactNode; fallback: ReactNode }> {
   state = { failed: false }
   static getDerivedStateFromError() { return { failed: true } }
   render() { return this.state.failed ? this.props.fallback : this.props.children }

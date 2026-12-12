@@ -17,10 +17,10 @@
 | M1 阶段 C Web 与收尾 | ✅ 完成（PR #15、#16） |
 | M2 | 🔶 旅程 7 与模拟供应商对账已验证，[退出验收](development/m2-exit.md)跟踪性能、真实对账与评审 |
 | M3 | 🔶 已落地来源与信任、后台模型链路、情节、编译器与写入器。本地代理已接入共享记忆，Web 记忆面板已接通。[历史导入](development/m3-knowledge-import.md)和只读旧库导出已接通。[夜间维护](development/m3-nightly-maintenance.md)已通过单用户 1 万条压测。[Octopus 合成迁移演练](development/m3-octopus-migration.md)通过。真实迁移与个人评估仍待验收 |
-| M4 | 🔶 [工作区布局](development/m4-workspace-layouts.md)、[首方面板 SDK](development/m4-panel-sdk.md)、[资料库](development/m4-library.md)、[设备文件服务](development/m4-device-files.md)、[多格式查看器](development/m4-file-viewers.md)、[协同文档](development/m4-collaborative-documents.md)与[选区评论](development/m4-comments.md)已接通（7/13），下一项为 M4-08 办公编辑器。Word 修订旅程待验收 |
+| M4 | 🔶 [工作区布局](development/m4-workspace-layouts.md)、[首方面板 SDK](development/m4-panel-sdk.md)、[资料库](development/m4-library.md)、[设备文件服务](development/m4-device-files.md)、[多格式查看器](development/m4-file-viewers.md)、[协同文档](development/m4-collaborative-documents.md)、[选区评论](development/m4-comments.md)与[办公文件编辑](development/m4-office-editor.md)已接通（8/13）。下一项为 M4-09 命令面板与全局搜索。真实编辑器与 Word 修订旅程待验收 |
 | M5–M7 | ⬜ 未开始 |
 
-后续工作从 `main` 开分支，数据库迁移头为 `0041f`。M1 的退出门槛见 §2。
+后续工作从 `main` 开分支，数据库迁移头为 `0041g`。M1 的退出门槛见 §2。
 
 ---
 
@@ -183,8 +183,8 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | M4-04 | 设备文件服务：列表、范围读取、搜索、写回 | [m19](specs/modules/m19-files-documents.md) | ✅ PR #69 · [使用与验证](development/m4-device-files.md) · 无新增迁移 |
 | M4-05 | 查看器：文本、代码、Markdown、日志、PDF、图片、表格、笔记本 | m19 | ✅ PR #71 · [使用与验证](development/m4-file-viewers.md) · [合并复核](development/review-m4-05-viewers.md) · 无新增迁移 |
 | M4-06 | 编辑与协同文档（Yjs） | m19、[m12](specs/modules/m12-offline-sync.md) | ✅ PR #72 · [使用与验证](development/m4-collaborative-documents.md) · [合并复核](development/review-m4-06-documents.md) · 迁移 0041e · 跨机性能待测 |
-| M4-07 | 评论、锚点、建议 | m19 | ✅ PR #73 · [使用与验证](development/m4-comments.md) · [合并复核](development/review-m4-07-comments.md) · 迁移 0041f · Word 修订依赖 M4-08 |
-| M4-08 | 办公编辑器（WOPI）选型与集成 | m19 | ⬜ |
+| M4-07 | 评论、锚点、建议 | m19 | ✅ PR #73 · [使用与验证](development/m4-comments.md) · [合并复核](development/review-m4-07-comments.md) · 迁移 0041f · Word 修订旅程待验收 |
+| M4-08 | 办公编辑器（WOPI）选型与集成 | m19 | ✅ PR #74 · [使用与配置](development/m4-office-editor.md) · [合并复核](development/review-m4-08-office.md) · 迁移 0041g · 真实容器及旅程 6 待验收 |
 | M4-09 | 命令面板与全局搜索 | m25 §25.2 | ⬜ |
 | M4-10 | 注意力与收件箱（迁移号待分配） | m25 §25.3 | ⬜ |
 | M4-11 | 动作日志与撤销（迁移号待分配） | m25 §25.4 | ⬜ |
@@ -285,7 +285,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 
 ## 6. 迁移编号分配
 
-`0001` 至 `0041f` 已合并。后续迁移计划见[详细设计](detailed-design.md) §4.1。新增迁移按合并顺序取下一个可用数字，合并时写回实际编号。`SCHEMA_HEAD`（`mantle.core.roles`）随每个迁移更新。
+`0001` 至 `0041g` 已合并。后续迁移计划见[详细设计](detailed-design.md) §4.1。新增迁移按合并顺序取下一个可用数字，合并时写回实际编号。`SCHEMA_HEAD`（`mantle.core.roles`）随每个迁移更新。
 
 | 编号 | 内容 | 工作项 |
 | --- | --- | --- |
@@ -337,6 +337,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | 0041d | 个人资料库条目、文件版本、按属主去重的对象及上传会话 | M4-03 |
 | 0041e | 与资料库文件一一对应的协同文档及其增量更新 | M4-06 |
 | 0041f | 私有文件评论、选区锚点、建议及设备写回恢复记录 | M4-07 |
+| 0041g | 办公编辑锁、短期打开记录与按文件版本缓存的 PDF | M4-08 |
 
 ---
 
@@ -371,5 +372,5 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | D8 | 设备 CA | 实例生成 Ed25519 CA，密钥在密钥目录；吊销以数据库为准 | B-02 开工前 |
 | Q1 | 中文分词 | M2 默认使用 PostgreSQL 逐字短语检索。[三方基准](development/m2-cjk-search.md) | M2-07 已定 |
 | Q2 | 嵌入模型 | Qwen3-Embedding-0.6B 本地运行，bge-m3 对照，在中英个人集上确认 | M3-02 |
-| Q3 | 办公编辑器 | OnlyOffice 或 Collabora，看许可与性能 | M4-08 |
+| Q3 | 办公编辑器 | [Collabora Online（WOPI）](development/m4-office-editor.md)，可选 Compose profile `office` | M4-08 |
 | Q4 | 每用户静态加密与服务端搜索的取舍 | M7 决定 | M7-07 |

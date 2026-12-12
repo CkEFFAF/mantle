@@ -26,6 +26,9 @@ from .library_protocol import (
     Item,
     LibraryUnit,
     Missing,
+    OfficeHandle,
+    OfficeLock,
+    OfficePreview,
     Upload,
 )
 from .protocol import UnitOfWork
@@ -88,9 +91,14 @@ _MANIFEST = """
 _PURGE = """
     WITH doomed AS (
         SELECT id FROM public.library_items WHERE owner_id=$1 AND deleted_at<=$2
+    ), refs AS (
+        SELECT blob_sha256 FROM public.file_versions
+        WHERE owner_id=$1 AND item_id IN (SELECT id FROM doomed)
+        UNION ALL
+        SELECT pdf_sha FROM public.office_previews WHERE owner_id=$1 AND pdf_sha IS NOT NULL
+            AND item_id IN (SELECT id FROM doomed)
     ), counts AS (
-        SELECT blob_sha256, count(*) AS n FROM public.file_versions
-        WHERE owner_id=$1 AND item_id IN (SELECT id FROM doomed) GROUP BY blob_sha256
+        SELECT blob_sha256,count(*) AS n FROM refs GROUP BY blob_sha256
     ), adjusted AS (
         UPDATE public.blobs b SET refcount=b.refcount-c.n,
           zero_since=CASE WHEN b.refcount=c.n THEN $3::timestamptz ELSE NULL END
@@ -155,6 +163,135 @@ class PostgresLibraryUnit:
         self.work = unit
         self.ctx = ctx
         self.user = ctx.user_id
+
+    @tenant_query
+    async def office_lock(self, key: UUID) -> OfficeLock | None:
+        record = await self.conn.fetchrow(
+            "SELECT value,until FROM public.office_locks WHERE owner_id=$1 AND item_id=$2",
+            self.user,
+            key,
+        )
+        return OfficeLock(**dict(record)) if record else None
+
+    @tenant_query
+    async def set_office_lock(self, key: UUID, row: OfficeLock | None) -> None:
+        if not row:
+            await self.conn.execute(
+                "DELETE FROM public.office_locks WHERE owner_id=$1 AND item_id=$2", self.user, key
+            )
+            return
+        await self.conn.execute(
+            """
+            INSERT INTO public.office_locks(owner_kind,owner_id,item_id,value,until)
+            VALUES ('user',$1,$2,$3,$4)
+            ON CONFLICT (owner_id,item_id) DO UPDATE SET value=excluded.value,until=excluded.until
+        """,
+            self.user,
+            key,
+            row.value,
+            row.until,
+        )
+
+    @tenant_query
+    async def office_locked(self, key: UUID, now: datetime) -> bool:
+        return bool(
+            await self.conn.fetchval(
+                """
+            WITH RECURSIVE ancestors(id) AS (
+                SELECT item_id FROM public.office_locks WHERE owner_id=$1 AND until>$3
+                UNION
+                SELECT i.parent_id FROM public.library_items i JOIN ancestors a ON a.id=i.id
+                  WHERE i.owner_id=$1 AND i.parent_id IS NOT NULL
+            )
+            SELECT EXISTS(SELECT 1 FROM ancestors WHERE id=$2)
+        """,
+                self.user,
+                key,
+                now,
+            )
+        )
+
+    @tenant_query
+    async def office_handle(self, key: UUID) -> OfficeHandle:
+        record = await self.conn.fetchrow(
+            """
+            SELECT id,item_id,version_id,expires_at FROM public.office_handles
+            WHERE owner_id=$1 AND id=$2
+        """,
+            self.user,
+            key,
+        )
+        if not record:
+            raise Missing
+        return OfficeHandle(**dict(record))
+
+    @tenant_query
+    async def save_office_handle(self, row: OfficeHandle, now: datetime) -> None:
+        if row.expires_at <= now:
+            raise Missing
+        await self.conn.execute(
+            "DELETE FROM public.office_handles WHERE owner_id=$1 AND expires_at<=$2", self.user, now
+        )
+        updated = await self.conn.fetchval(
+            """
+            INSERT INTO public.office_handles(owner_kind,owner_id,id,item_id,version_id,expires_at)
+            VALUES ('user',$1,$2,$3,$4,$5)
+            ON CONFLICT (owner_id,id) DO UPDATE SET version_id=excluded.version_id
+              WHERE office_handles.item_id=excluded.item_id AND office_handles.expires_at=excluded.expires_at
+            RETURNING id
+        """,
+            self.user,
+            row.id,
+            row.item_id,
+            row.version_id,
+            row.expires_at,
+        )
+        if not updated:
+            raise Conflict
+
+    @tenant_query
+    async def office_preview(self, key: UUID, version: UUID) -> OfficePreview | None:
+        record = await self.conn.fetchrow(
+            """
+            SELECT item_id,version_id,attempt,state,updated_at,pdf_sha FROM public.office_previews
+            WHERE owner_id=$1 AND item_id=$2 AND version_id=$3
+        """,
+            self.user,
+            key,
+            version,
+        )
+        return OfficePreview(**dict(record)) if record else None
+
+    @tenant_query
+    async def save_office_preview(self, row: OfficePreview) -> None:
+        changed = await self.conn.fetchval(
+            """
+            INSERT INTO public.office_previews(owner_kind,owner_id,item_id,version_id,attempt,state,updated_at,pdf_sha)
+            VALUES ('user',$1,$2,$3,$4,$5,$6,$7)
+            ON CONFLICT (owner_id,item_id,version_id) DO UPDATE SET attempt=excluded.attempt,
+                state=excluded.state, updated_at=excluded.updated_at, pdf_sha=excluded.pdf_sha
+              WHERE office_previews.state<>'ready' AND (excluded.state='pending' OR
+                (office_previews.attempt=excluded.attempt AND office_previews.state='pending'))
+            RETURNING attempt
+        """,
+            self.user,
+            row.item_id,
+            row.version_id,
+            row.attempt,
+            row.state,
+            row.updated_at,
+            row.pdf_sha,
+        )
+        if not changed:
+            raise Conflict
+        if row.pdf_sha:
+            await self.conn.execute(
+                """
+                UPDATE public.blobs SET refcount=refcount+1,zero_since=NULL WHERE owner_id=$1 AND sha256=$2
+            """,
+                self.user,
+                row.pdf_sha,
+            )
 
     @tenant_query
     async def comment(self, key: UUID) -> Comment:

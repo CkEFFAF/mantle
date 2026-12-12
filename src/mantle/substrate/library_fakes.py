@@ -23,6 +23,9 @@ from .library_protocol import (
     Item,
     LibraryUnit,
     Missing,
+    OfficeHandle,
+    OfficeLock,
+    OfficePreview,
     Upload,
 )
 from .protocol import InvalidUnitOfWork, UnitOfWork
@@ -43,6 +46,71 @@ class FakeLibraryUnit:
     docs: dict[UUID, Document] = field(default_factory=dict)
 
     annotations: dict[UUID, Comment] = field(default_factory=dict)
+
+    locks: dict[UUID, OfficeLock] = field(default_factory=dict)
+    handles: dict[UUID, OfficeHandle] = field(default_factory=dict)
+    conversions: dict[tuple[UUID, UUID], OfficePreview] = field(default_factory=dict)
+
+    async def office_lock(self, key: UUID) -> OfficeLock | None:
+        return self.locks.get(key)
+
+    async def set_office_lock(self, key: UUID, row: OfficeLock | None) -> None:
+        if row is None:
+            self.locks.pop(key, None)
+        elif key not in self.rows:
+            raise Conflict
+        else:
+            self.locks[key] = row
+
+    async def office_locked(self, key: UUID, now: datetime) -> bool:
+        active = {item for item, lock in self.locks.items() if lock.until > now}
+        while active:
+            if key in active:
+                return True
+            active = {parent for item in active if (parent := self.rows[item].parent_id)}
+        return False
+
+    async def office_handle(self, key: UUID) -> OfficeHandle:
+        if key not in self.handles:
+            raise Missing
+        return self.handles[key]
+
+    async def save_office_handle(self, row: OfficeHandle, now: datetime) -> None:
+        if row.expires_at <= now:
+            raise Missing
+        self.handles = {k: v for k, v in self.handles.items() if v.expires_at > now}
+        old = self.handles.get(row.id)
+        if (row.item_id, row.version_id) not in self.history or (
+            old and (old.item_id != row.item_id or old.expires_at != row.expires_at)
+        ):
+            raise Conflict
+        self.handles[row.id] = row
+
+    async def office_preview(self, key: UUID, version: UUID) -> OfficePreview | None:
+        return self.conversions.get((key, version))
+
+    async def save_office_preview(self, row: OfficePreview) -> None:
+        key = (row.item_id, row.version_id)
+        old = self.conversions.get(key)
+        if (
+            key not in self.history
+            or bool(row.pdf_sha) != (row.state == "ready")
+            or (
+                old
+                and (
+                    old.state == "ready"
+                    or row.state != "pending"
+                    and (old.attempt != row.attempt or old.state != "pending")
+                )
+            )
+        ):
+            raise Conflict
+        if row.pdf_sha:
+            if row.pdf_sha not in self.objects:
+                raise Conflict
+            blob = self.objects[row.pdf_sha]
+            self.objects[row.pdf_sha] = replace(blob, refcount=blob.refcount + 1, zero_since=None)
+        self.conversions[key] = row
 
     async def comment(self, key: UUID) -> Comment:
         if key not in self.annotations:
@@ -305,8 +373,20 @@ class FakeLibraryUnit:
                 self.objects[blob.sha256] = replace(
                     blob, refcount=blob.refcount - 1, zero_since=now if blob.refcount == 1 else None
                 )
+        self.handles = {k: v for k, v in self.handles.items() if v.item_id not in doomed}
+        for pair, preview in list(self.conversions.items()):
+            if preview.item_id in doomed:
+                del self.conversions[pair]
+                if preview.pdf_sha:
+                    blob = self.objects[preview.pdf_sha]
+                    self.objects[preview.pdf_sha] = replace(
+                        blob,
+                        refcount=blob.refcount - 1,
+                        zero_since=now if blob.refcount == 1 else None,
+                    )
         self.annotations = {k: c for k, c in self.annotations.items() if c.item_id not in doomed}
         for item in doomed:
+            self.locks.pop(item, None)
             self.docs.pop(item, None)
             del self.rows[item]
         return len(doomed)

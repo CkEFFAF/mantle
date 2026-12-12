@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next'
 import { api } from '../api/client'
 import { requireOk, responseData } from '../api/result'
 import { useViewer } from '../features/auth/viewer'
+import { OfficeButton, officeFile } from '../features/viewers/office'
 import { PreviewButton } from '../features/viewers/preview'
 import { useAction } from '../ui/use-action'
 import { ActionError, formatTime, QueryStatus } from '../ui/workspace'
@@ -58,7 +59,9 @@ function HistoryList({ row, refresh }: { row: LibraryItem; refresh: () => Promis
         {revision.id === row.current_version_id
           ? <span className={styles.tag}><Check />{t('library.current')}</span>
           : collaborative(row) ? null : <button disabled={change.busy} onClick={() => void change.action(() => revert(revision.id))}>{t('library.revert')}</button>}
-        <PreviewButton compact target={{ item: row.id, name: row.name, revision: revision.id, size: revision.size, collaborative: collaborative(row), scope: row.scope_id }} />
+        {officeFile(row.name) && !row.name.toLowerCase().endsWith('.xlsx')
+          ? <OfficeButton item={row.id} name={row.name} revision={revision.id} />
+          : <PreviewButton compact target={{ item: row.id, name: row.name, revision: revision.id, size: revision.size, collaborative: collaborative(row), scope: row.scope_id }} />}
         <a href={downloadUrl(row.id, revision.id)} download aria-label={t('library.downloadVersion')}><Download /></a>
       </div>)}
     {versions.hasNextPage && <button disabled={versions.isFetchingNextPage}
@@ -251,7 +254,9 @@ export default function Library({ panel, workspace }: PanelProps) {
               </span>
             </button>
             {!trash && row.kind === 'file' && row.current_version_id &&
-              <PreviewButton compact className={styles.quiet} target={{ item: row.id, name: row.name, revision: row.current_version_id, collaborative: collaborative(row), scope: row.scope_id }} />}
+              (officeFile(row.name) && !row.name.toLowerCase().endsWith('.xlsx')
+                ? <OfficeButton className={styles.quiet} item={row.id} name={row.name} revision={row.current_version_id} refresh={refresh} />
+                : <PreviewButton compact className={styles.quiet} target={{ item: row.id, name: row.name, revision: row.current_version_id, collaborative: collaborative(row), scope: row.scope_id }} />)}
             {trash ? <button onClick={() => void action.action(() => restore(row))} disabled={locked}><RotateCcw />{t('library.restore')}</button>
               : row.kind === 'file' ? <a href={downloadUrl(row.id)} download aria-label={t('library.download', { name: row.name })}><Download /></a>
               : row.kind === 'link' && row.url ? <a href={row.url} target="_blank" rel="noopener noreferrer" aria-label={t('library.visit', { name: row.name })}><ChevronRight /></a>
@@ -263,6 +268,8 @@ export default function Library({ panel, workspace }: PanelProps) {
             <div className={styles.actions}>
               {trash ? <button disabled={locked} onClick={() => void action.action(() => restore(row, true))}>{t('library.toRoot')}</button>
                 : <>
+                  {row.current_version_id && row.name.toLowerCase().endsWith('.xlsx') && !collaborative(row)
+                    && <OfficeButton expanded item={row.id} name={row.name} revision={row.current_version_id} refresh={refresh} />}
                   {collaborative(row) && <Link to="/d/$documentId" params={{ documentId: row.id }}><Pencil />{t('documents.open')}</Link>}
                   {row.kind === 'file' && !collaborative(row) && <button disabled={locked} onClick={() => choose(row)}><Upload />{t('library.newVersion')}</button>}
                   <button disabled={locked} onClick={() => setEdit(row)}><Pencil />{t('library.rename')}</button>

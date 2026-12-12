@@ -20,7 +20,8 @@ PURGE = "library.purge_trash"
 GC = "library.gc_blobs"
 COMPACT = "document.compact"
 SNAPSHOT = "document.snapshot"
-LIBRARY_JOBS = (EXTRACT, PREVIEW, PURGE, GC, COMPACT, SNAPSHOT)
+CONVERT = "office.convert_pdf"
+LIBRARY_JOBS = (EXTRACT, PREVIEW, PURGE, GC, COMPACT, SNAPSHOT, CONVERT)
 type DocumentFormat = Literal["markdown", "richtext"]
 type Kind = Literal["file", "folder", "link"]
 
@@ -160,8 +161,53 @@ class Comment:
     updated_at: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class OfficeLock:
+    value: str = field(repr=False)
+    until: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class OfficeHandle:
+    id: UUID
+    item_id: UUID
+    version_id: UUID
+    expires_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class OfficePreview:
+    item_id: UUID
+    version_id: UUID
+    attempt: UUID
+    state: Literal["pending", "ready", "failed"]
+    updated_at: datetime
+    pdf_sha: str | None = None
+
+
 class LibraryUnit(Protocol):
     """Bound to one user for its entire lifetime. Writes take a per-owner lock."""
+
+    async def office_lock(self, key: UUID) -> OfficeLock | None:
+        """Read a lock including its expiry."""
+
+    async def set_office_lock(self, key: UUID, row: OfficeLock | None) -> None:
+        """Replace or release a lock inside the owner write transaction."""
+
+    async def office_locked(self, key: UUID, now: datetime) -> bool:
+        """Return whether the item or a descendant has a live editor lock."""
+
+    async def office_handle(self, key: UUID) -> OfficeHandle:
+        """Look up the expected version for this editing session."""
+
+    async def save_office_handle(self, row: OfficeHandle, now: datetime) -> None:
+        """Open a session or advance its version without extending its expiry."""
+
+    async def office_preview(self, key: UUID, version: UUID) -> OfficePreview | None:
+        """Read the status of a version-specific conversion."""
+
+    async def save_office_preview(self, row: OfficePreview) -> None:
+        """Keep an immutable reference to a successfully converted PDF."""
 
     async def comment(self, key: UUID) -> Comment:
         """Return an owned comment or raise Missing."""

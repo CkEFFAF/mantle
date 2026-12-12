@@ -40,6 +40,8 @@ jobs:
           done
       - name: Initialize and validate the Compose key files
         run: uv run --locked mantle-admin init-secrets
+      - name: Validate the optional Office stack
+        run: docker compose -f compose.yaml -f compose.office.yaml --profile office config --quiet
       - name: Start PostgreSQL, gateway and worker
         run: docker compose up --build --wait --wait-timeout 90
       - name: API contract

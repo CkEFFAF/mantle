@@ -7,7 +7,7 @@ const WINDOW = 4 * 1024 * 1024
 
 export type PreviewTarget = { name: string } & (
   | { device: string; path: string }
-  | { item: string; revision: string; size?: number; collaborative?: boolean; scope?: string }
+  | { item: string; revision: string; size?: number; officePdf?: boolean; collaborative?: boolean; scope?: string }
 )
 
 export type Snapshot = { target: PreviewTarget; size: number; version: string; prefix?: Uint8Array }
@@ -25,7 +25,7 @@ function validSize(size: number) {
 
 async function libraryRange(target: Extract<PreviewTarget, { item: string }>, start: number, end: number,
     signal: AbortSignal, expected?: number) {
-  const result = await api.GET('/v1/library/{item_id}/content', {
+  const result = await api.GET(target.officePdf ? '/v1/library/{item_id}/office/preview/content' : '/v1/library/{item_id}/content', {
     signal, parseAs: 'arrayBuffer',
     params: { path: { item_id: target.item }, query: { version: target.revision },
       header: { Range: 'bytes=' + start + '-' + (end - 1) } },
