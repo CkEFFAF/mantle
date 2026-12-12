@@ -1,8 +1,8 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
-import { Activity, Blocks, BookOpen, Bot as BotIcon, Cable, ChartNoAxesColumn, FlaskConical, LayoutGrid, Laptop, LogOut, Plus, Settings2 } from 'lucide-react'
-import { createContext, use, useCallback, useState } from 'react'
+import { Activity, Blocks, BookOpen, Bot as BotIcon, Cable, ChartNoAxesColumn, FlaskConical, LayoutGrid, Laptop, LogOut, Plus, Search, Settings2 } from 'lucide-react'
+import { createContext, use, useCallback, useEffect, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
@@ -19,6 +19,7 @@ import type { Connection } from '../../realtime/socket'
 import { createNoteDrafts } from '../../panels/drafts'
 import { createPanelEvents } from '../../panels/events'
 import type { PanelEvents } from '../../panels/events'
+import Palette from './palette'
 import styles from './workbench.module.css'
 
 export type ChatDraft = { text: string; replyTo?: string; key?: string }
@@ -29,6 +30,7 @@ type WorkspaceState = {
   noteDrafts: ReturnType<typeof createNoteDrafts>
   drafts: Record<string, ChatDraft>
   changeDraft: (id: string, update: (draft: ChatDraft) => ChatDraft) => void
+  search: () => void
   openNew: (botId?: string, project?: string, prompt?: string) => void
 }
 const workspaceContext = createContext<WorkspaceState | null>(null)
@@ -48,11 +50,21 @@ export function BotAvatar({ bot, large = false }: { bot?: Bot; large?: boolean }
   </span>
 }
 
+export function SearchTrigger() {
+  const { search } = useWorkbench()
+  const { t } = useTranslation()
+  return <button type="button" className={styles.searchTrigger} onClick={search} aria-haspopup="dialog"
+    aria-label={t('commands.title')} aria-keyshortcuts="Control+k Meta+k" title={t('commands.title') + ' · Ctrl / ⌘ K'}>
+    <Search size={18} /><span>{t('commands.button')}</span>
+  </button>
+}
+
 export function WorkbenchNav() {
   const features = useQuery(workspaceFeatures)
   const { t } = useTranslation()
   return <nav className={styles.rail} aria-label={t('workspace.navigation')}>
     <Link to="/" aria-label="Mantle" className={styles.logo}>M</Link>
+    {features.data?.layouts && <SearchTrigger />}
     {features.data?.layouts ? <Link to="/workspace"><LayoutGrid />{t('layouts.workspace')}</Link>
       : <Link to="/" activeOptions={{ exact: true }}><LayoutGrid />{t('m2.overview')}</Link>}
     <Link to="/tasks"><Activity />{t('m2.tasks')}</Link>
@@ -208,6 +220,22 @@ function Workbench({ children }: { children: ReactNode }) {
   const connection = useWorkbenchEvents(profile.user_id, watched, discardDraft, panelEvents.publish)
   const panels = /^\/(?:(?:workspace|library)\/?$|(?:files|p|d)\/)/.test(path)
   const [newChat, setNewChat] = useState<NewChat | null>(null)
+  const [searching, setSearching] = useState(false)
+  const features = useQuery(workspaceFeatures)
+  const enabled = !!features.data?.layouts
+  useEffect(() => {
+    if (!enabled) return
+    function open(event: KeyboardEvent) {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k' || event.shiftKey
+        || event.altKey || event.isComposing || event.repeat || event.defaultPrevented) return
+      if (!searching && document.querySelector('[role="dialog"], [role="alertdialog"]')) return
+      event.preventDefault()
+      setSearching((current) => !current)
+    }
+    window.addEventListener('keydown', open)
+    return () => window.removeEventListener('keydown', open)
+  }, [enabled, searching])
+  useEffect(() => { setSearching(false) }, [path])
   const signOut = useSignOut()
   const logout = useAction()
 
@@ -219,7 +247,7 @@ function Workbench({ children }: { children: ReactNode }) {
     : path.includes('/providers') ? 'providers' : path.includes('/models') ? 'models'
       : path.startsWith('/bots') ? 'bots' : 'overview'
 
-  return <workspaceContext.Provider value={{ connection, panelEvents, noteDrafts, watchChat, drafts, changeDraft, openNew: (initialBot, project, prompt) => setNewChat({ initialBot, project, prompt }) }}>
+  return <workspaceContext.Provider value={{ connection, panelEvents, noteDrafts, watchChat, drafts, changeDraft, search: () => setSearching(true), openNew: (initialBot, project, prompt) => setNewChat({ initialBot, project, prompt }) }}>
     {panels ? <div data-mantle-workspace>{children}</div> : <div className={styles.workspace} data-mantle-workspace data-home={path === '/' || undefined}>
       <WorkbenchNav />
       <WorkspaceSidebar />
@@ -243,6 +271,7 @@ function Workbench({ children }: { children: ReactNode }) {
         {children}
       </div>
     </div>}
+    {enabled && searching && <Palette close={() => setSearching(false)} newChat={() => setNewChat({})} memory={!!features.data?.memory} />}
     {newChat && <NewConversationDialog {...newChat} onClose={() => setNewChat(null)} />}
   </workspaceContext.Provider>
 }

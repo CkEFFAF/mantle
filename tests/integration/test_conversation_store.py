@@ -237,6 +237,7 @@ async def test_messages_page_backwards_and_change_safely(world: World) -> None:
 
     hits = await world.store.search(ALICE, "vector database")
     assert {m.id for m in hits} == set(ids[1:])
+    assert {m.search_scope for m in hits} == {root}
     assert await world.store.search(BOB, "vector database") == []
     redacted = await world.store.redact(ALICE, ids[1], now)
     assert (redacted.status, redacted.content, redacted.text) == ("redacted", [], "")

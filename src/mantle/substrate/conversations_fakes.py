@@ -553,7 +553,7 @@ class InMemoryConversationStore:
     async def search(self, ctx: TenantContext, text: str, *, limit: int = 20) -> list[Message]:
         words = [word.lower() for word in text.split() if word]
         found = [
-            m
+            replace(m, search_scope=self._conversations[m.conversation_id][1].scope_id)
             for owner, m in self._messages.values()
             if owner == ctx.user_id
             and m.status != "redacted"

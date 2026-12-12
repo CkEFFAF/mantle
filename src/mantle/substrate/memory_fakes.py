@@ -362,7 +362,9 @@ class InMemoryMemoryStore:
                     )
         return results
 
-    async def search(self, ctx: TenantContext, text: str, *, limit: int = 20) -> list[MemoryItem]:
+    async def search(
+        self, ctx: TenantContext, text: str, *, limit: int = 20, at: datetime | None = None
+    ) -> list[MemoryItem]:
         if not text.strip() or len(text) > 500 or not 1 <= limit <= 100:
             raise InvalidMemory
         wanted = tokens(text)
@@ -371,6 +373,7 @@ class InMemoryMemoryStore:
             for item in self._items.values()
             if item.status == "active"
             and readable(ctx, item.owner)
+            and (at is None or item.valid_until is None or item.valid_until > at)
             and wanted
             and wanted <= tokens(f"{item.summary or ''} {item.content}")
         ]

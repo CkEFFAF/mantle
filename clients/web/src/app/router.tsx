@@ -56,6 +56,11 @@ function Home() {
   )
 }
 
+function focusSearch(search: Record<string, unknown>): { focus?: string } {
+  return typeof search.focus === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(search.focus)
+    ? { focus: search.focus.toLowerCase() } : {}
+}
+
 function workspaceSearch(search: Record<string, unknown>): { scope?: string; open?: string } {
   const text = (key: string) => search[key] === undefined ? undefined
     : typeof search[key] === 'string' && search[key].length <= 1024 && search[key].length ? search[key] : 'invalid'
@@ -92,7 +97,7 @@ const routeTree = root.addChildren([
         component: lazyRouteComponent(() => import('../features/documents/page'), 'DocumentPage'),
       }),
       createRoute({
-        getParentRoute: () => workbench, path: '/library', validateSearch: workspaceSearch,
+        getParentRoute: () => workbench, path: '/library', validateSearch: (query) => ({ ...workspaceSearch(query), ...focusSearch(query) }),
         component: lazyRouteComponent(() => import('../features/layouts/page'), 'LibraryPage'),
       }),
       createRoute({
@@ -100,11 +105,11 @@ const routeTree = root.addChildren([
         component: lazyRouteComponent(() => import('../features/layouts/page'), 'StandalonePage'),
       }),
       createRoute({
-        getParentRoute: () => workbench, path: '/c/$conversationId',
+        getParentRoute: () => workbench, path: '/c/$conversationId', validateSearch: focusSearch,
         component: lazyRouteComponent(() => import('../features/conversations/page'), 'ConversationPage'),
       }),
       createRoute({
-        getParentRoute: () => workbench, path: '/tasks',
+        getParentRoute: () => workbench, path: '/tasks', validateSearch: focusSearch,
         component: lazyRouteComponent(() => import('../features/tasks/page'), 'TasksPage'),
       }),
       createRoute({
@@ -149,8 +154,8 @@ const routeTree = root.addChildren([
       }),
       createRoute({
         getParentRoute: () => workbench, path: '/memory',
-        validateSearch: (search): { view?: 'weekly' | 'review' | 'evaluation' } =>
-          search.view === 'weekly' || search.view === 'review' || search.view === 'evaluation' ? { view: search.view } : {},
+        validateSearch: (search): { view?: 'weekly' | 'review' | 'evaluation'; focus?: string } =>
+          search.view === 'weekly' || search.view === 'review' || search.view === 'evaluation' ? { view: search.view } : focusSearch(search),
         component: lazyRouteComponent(() => import('../features/memory/page'), 'MemoryPage'),
       }),
       createRoute({

@@ -228,6 +228,12 @@ async def test_conversation_http_journey(
             hits = await owner.get("/v1/search", params={"q": "向量", "kinds": "message"})
             assert [h["id"] for h in hits.json()["items"]] == [message["id"]]
             assert hits.json()["items"][0]["conversation_id"] == chat["id"]
+            assert hits.json()["items"][0]["scope_id"] == chat["scope_id"]
+            assert hits.json()["items"][0]["trust"] == message["trust"]
+            token_hits = await owner.get("/v1/search?q=vector&kinds=message", headers=root_token)
+            assert token_hits.status_code == 401
+            assert (await owner.get("/v1/search?q=vector&kinds=file")).status_code == 422
+            assert (await owner.get("/v1/search?q=向量")).json()["items"] == []
 
             edit_path = f"/v1/messages/{message['id']}"
             edited = await owner.patch(

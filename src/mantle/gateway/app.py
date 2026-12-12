@@ -292,7 +292,7 @@ def create_app(
             records.install(app, clock=clock, ids=next_id)
             memory.install(app, clock=clock, ids=next_id)
             refs.install(app, clock=clock, ids=next_id)
-            search.install(app, clock=clock)
+            search.install(app, clock=clock, expanded="m4" in config.features)
             providers.install(app, clock=clock, ids=next_id)
             usage.install(app, clock=clock, ids=next_id)
             routing.install(app, clock=clock)

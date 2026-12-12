@@ -96,8 +96,8 @@ const views = { all: BookOpen, review: CheckCheck, weekly: CalendarDays, evaluat
 
 export function MemoryPage() {
   const navigate = useNavigate({ from: '/memory' })
-  const { view = 'all' } = useSearch({ from: '/workspace/m2/memory' })
-  return <MemoryPanel view={view} change={(key) => void navigate({ search: key === 'all' ? {} : { view: key } })} />
+  const { view = 'all', focus } = useSearch({ from: '/workspace/m2/memory' })
+  return <MemoryPanel focus={focus} view={view} change={(key) => void navigate({ search: key === 'all' ? {} : { view: key } })} />
 }
 
 type View = keyof typeof views
@@ -107,7 +107,7 @@ export function DockedMemory({ scope }: { scope?: string }) {
   return <MemoryPanel view={view} change={setView} initialScope={scope} />
 }
 
-function MemoryPanel({ view, change, initialScope }: { view: View; change: (key: View) => void; initialScope?: string }) {
+function MemoryPanel({ view, change, initialScope, focus }: { focus?: string; view: View; change: (key: View) => void; initialScope?: string }) {
   const { t } = useTranslation()
   const user = useViewer().profile.user_id
   const projects = useQuery(projectOptions(user))
@@ -150,7 +150,7 @@ function MemoryPanel({ view, change, initialScope }: { view: View; change: (key:
         </button>
       })}
     </div>
-    {view === 'all' && <div className={styles.filters}>
+    {!focus && view === 'all' && <div className={styles.filters}>
       <label className={styles.search}>
         <Search />
         <input aria-label={t('memory.search')} placeholder={t('memory.search')} value={query}
@@ -184,7 +184,8 @@ function MemoryPanel({ view, change, initialScope }: { view: View; change: (key:
       <QueryStatus {...questions} />
       {!questions.isError && questions.data?.map((question) => <Review key={question.id} user={user} question={question} />)}
       {questions.data?.length === 0 && <div className={styles.empty}><CheckCheck /><p>{t('memory.noQuestions')}</p></div>}
-    </div> : <Browser key={JSON.stringify(filters)} user={user} scopes={scopes} filters={filters} edit={edit} />}
+    </div> : focus ? <MemoryDetail key={focus} id={focus} user={user} scopes={scopes} edit={edit} back={() => change('all')} />
+      : <Browser key={JSON.stringify(filters)} user={user} scopes={scopes} filters={filters} edit={edit} />}
     {editor && <Editor user={user} item={editor === 'new' ? undefined : editor} scopes={scopes}
       scope={view === 'all' ? scope : null} close={() => edit(null)} />}
   </section>

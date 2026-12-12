@@ -38,6 +38,10 @@ docker compose down
 
 数据库升级至 `0041g` 后，设置 `MANTLE_FEATURES=m1,m2,m3,m4` 并重新构建及启动服务。登录后进入 `/workspace`，可按项目或机器人保存布局。点击面板标签上的箭头可在新窗口独立打开。文件、文档与记录表格可从右侧栏或「面板」打开。详见[工作区布局](docs/development/m4-workspace-layouts.md)和[面板使用与 SDK](docs/development/m4-panel-sdk.md)。
 
+### 命令面板与搜索
+
+在工作区按 `Ctrl+K` 或 `⌘K`，手机上点「搜索」。直接输入关键词可查会话消息、记录、记忆和资料库文件等。输入 `>` 选择动作，`@` 查机器人和同组成员，`#` 查任务，`/` 查资料库路径。按方向键选择，回车打开。设备文件仍在对应设备的「文件」面板里搜索。详见[快捷键与搜索范围](docs/development/m4-command-search.md)。
+
 ### 资料库
 
 登录后打开 `/library`，也可以在工作区右侧选择「资料库」。支持分块续传、文件夹和链接、按版本下载、恢复旧版本和 30 天回收站。默认存储在本地，可改用私有 S3 存储桶。网关和 worker 需要共享暂存目录。详见[配置与验收说明](docs/development/m4-library.md)。
