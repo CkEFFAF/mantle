@@ -55,6 +55,7 @@ _INSERT = f"""
 """
 _LIST = f"SELECT {_COLUMNS} FROM public.bots ORDER BY name, id"
 _GET = f"SELECT {_COLUMNS} FROM public.bots WHERE id = $1"
+_GET_FOR_SHARE = f"SELECT {_COLUMNS} FROM public.bots WHERE id = $1 FOR SHARE"
 _UPDATE = f"""
     UPDATE public.bots SET
       name = $3, avatar_color = $4, instructions = $5, projects = $6, model_profiles = $7,
@@ -179,9 +180,12 @@ class PostgresBotStore:
             return [_bot(row) for row in await conn.fetch(_LIST)]
 
     @tenant_query
-    async def get(self, ctx: TenantContext, bot_id: UUID) -> Bot | None:
-        async with self._database.tenant_transaction(ctx) as conn:
-            row = await conn.fetchrow(_GET, bot_id)
+    async def get(
+        self, ctx: TenantContext, bot_id: UUID, *, work: UnitOfWork | None = None
+    ) -> Bot | None:
+        async with self._database.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            row = await conn.fetchrow(_GET if work is None else _GET_FOR_SHARE, bot_id)
         return None if row is None else _bot(row)
 
     @tenant_query

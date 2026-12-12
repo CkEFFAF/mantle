@@ -117,7 +117,7 @@ HTTP：`GET /v1/episodes?scope=&q=`、`GET /v1/episodes/{id}`、`GET /v1/runs/{i
 ### 4.7 本地代理（F-02 运行时）
 
 - 上下文输入：新开 ACP 会话时，编译器生成稳定块与召回块，放在首条提示前（“Context from Mantle”）。同一会话后续提示只带增量：本会话尚未发送的召回条目，≤ 600 token；已发送 id 与 ACP 会话 id 一起存于运行检查点。
-- 工具：`session/new` 传入一个 MCP 服务器（设备客户端为该会话启动的 stdio 进程），提供 `memory.recall`、`memory.remember`、`records.query`、`experiments.list`、`experiments.get`。调用经本地管道到设备客户端，再经设备已认证的连接（新帧 `call`，带 `run_id`）到网关。网关只接受该设备上该运行的调用仍活跃时的请求，并按机器人知识边界检查。不向代理提供任何令牌（代理能读到自己的环境与文件）。
+- 工具：`session/new` 传入一个 MCP 服务器（设备客户端为该会话启动的 stdio 进程），提供 `memory.recall`、`memory.remember`、`records.query`、`experiments.list`、`experiments.get`。调用经本地回环中继（每个会话一个随机令牌，会话结束即关闭）到设备客户端，再经设备已认证的连接（`call` 帧，`re` 指向正在运行的 `agent.run` 调用）到网关。网关按运行租约、启用中的机器人与当前设备连接核对后以 `untrusted` 信任执行；`mantle.tools` 返回可用工具目录。网关未声明 `call.v1` 时设备不向代理提供 MCP 服务器。网关只接受该设备上该运行的调用仍活跃时的请求，并按机器人知识边界检查。代理只获得本次回环中继的临时凭据，无法获得 Mantle 账户或设备凭据。会话关闭时中继关闭所有客户端并取消未完成调用。显式查询个人根仅匹配根本身，记录结果逐条检查机器人知识边界。
 - 记忆输出：设备已把代理的文本、工具调用和计划作为日志行流回；运行时保存为运行记录，会话结束或空闲 30 分钟切为情节，交给写入器。
 - 信任：用户提示 `trusted`；可观察的动作（写入的文件、命令与退出码、测试结果）`internal`；代理自由文本 `untrusted`。代理调用 `memory.remember` 写 `tentative`，若用户本轮提示要求记住则为 `observed`。
 - 不支持 MCP 的代理：设备客户端把简报写到工作目录的 `.mantle/context.md` 并提示代理读取；此时没有记忆工具。

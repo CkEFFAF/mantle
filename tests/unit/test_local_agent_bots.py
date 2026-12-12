@@ -61,10 +61,12 @@ class AgentDevice:
         run_id: UUID,
         timeout_s: float,
         on_log: LogSink | None = None,
+        lease_epoch: int | None = None,
     ) -> InvokeOutcome:
         if not self.online:
             raise DeviceOffline
         assert op == "agent.run" and on_log is not None
+        assert lease_epoch is not None
         self.prompts.append(args)
         number = len(self.prompts)
         await on_log(
