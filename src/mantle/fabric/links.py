@@ -14,6 +14,9 @@ from cryptography import x509
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from mantle_protocol import (
+    CallFrame,
+    CallResultFrame,
+    CallResultPayload,
     ChallengeFrame,
     ChallengePayload,
     CloseCode,
@@ -66,7 +69,15 @@ _RECONNECT_WINDOW = 60
 _RECONNECT_TRACKED = 4096
 _TOUCH_EVERY = 10.0
 INVOKE_FEATURE = "invoke.v1"
+CALL_FEATURE = "call.v1"
 CANCEL_OP = "invoke.cancel"
+MAX_CALLS = 8
+"""Tool calls a device may have in flight at once."""
+
+type CallHandler = Callable[
+    [UUID, UUID, UUID, int, str, dict[str, JsonValue]], Awaitable[CallResultPayload]
+]
+"""(owner, device, run, lease epoch, tool, arguments) → result, for calls made during a running invoke."""
 
 
 class DeviceUnavailable(Exception):
@@ -88,6 +99,15 @@ type InvokeListener = Callable[[InvokeEvent], Awaitable[None]]
 class _Pending:
     result: "asyncio.Future[ResultPayload]"
     listener: InvokeListener | None
+    run_id: UUID
+    agent_epoch: int | None
+    calls: set[asyncio.Task[None]] = field(default_factory=set)
+
+    def stop_calls(self) -> None:
+        self.agent_epoch = None
+        for task in self.calls:
+            if not task.cancelling():
+                task.cancel()
 
 
 async def _quietly(work: Awaitable[None]) -> None:
@@ -169,6 +189,7 @@ class _Session:
     features: frozenset[str] = frozenset()
     pending: dict[int, _Pending] = field(default_factory=dict)
     touched: float = 0.0
+    calls: set["asyncio.Task[None]"] = field(default_factory=set)
 
 
 class DeviceLinks:
@@ -185,6 +206,8 @@ class DeviceLinks:
         self._hooks: set[asyncio.Task[None]] = set()
         self.on_online: Callable[[UUID, UUID], Awaitable[None]] | None = None
         """Called with (owner, device) when a device that offers invocation connects."""
+        self.on_call: CallHandler | None = None
+        """Serves tool calls a device makes for the operation it is running."""
 
     def _timestamp(self) -> int:
         return int(self._clock.now().timestamp() * 1000)
@@ -292,9 +315,10 @@ class DeviceLinks:
             async with self._attach_locks[device_id.int % len(self._attach_locks)]:
                 if not await store.change_link(link, "attach", self._clock.now()):
                     raise CertificateError("Device registration is unavailable")
-                session = _Session(
-                    wire, store, link, identity, features=frozenset(hello.p.features)
-                )
+                features = frozenset(hello.p.features)
+                if self.on_call is None or INVOKE_FEATURE not in features:
+                    features = features.difference({CALL_FEATURE})
+                session = _Session(wire, store, link, identity, features=features)
                 previous = self._active.get(device_id)
                 self._active[device_id] = session
             if previous is not None:
@@ -305,7 +329,11 @@ class DeviceLinks:
                     re=hello.id,
                     p=WelcomePayload(
                         version=version,
-                        features=[INVOKE_FEATURE] if INVOKE_FEATURE in hello.p.features else [],
+                        features=[
+                            feature
+                            for feature in (INVOKE_FEATURE, CALL_FEATURE)
+                            if feature in session.features
+                        ],
                         heartbeat_s=self._heartbeat_s,
                         server_time=self._timestamp(),
                     ),
@@ -330,6 +358,8 @@ class DeviceLinks:
                     if not pending.result.done():
                         pending.result.set_exception(DeviceUnavailable("The device disconnected"))
                 session.pending.clear()
+                for call in session.calls:
+                    call.cancel()
                 device_id = session.link.device_id
                 if self._active.get(device_id) is session:
                     del self._active[device_id]
@@ -350,7 +380,7 @@ class DeviceLinks:
         args: dict[str, JsonValue],
         *,
         run_id: UUID,
-        lease_epoch: int = 0,
+        lease_epoch: int | None = None,
         timeout_s: float = 600,
         listener: InvokeListener | None = None,
     ) -> ResultPayload:
@@ -362,7 +392,12 @@ class DeviceLinks:
             or INVOKE_FEATURE not in session.features
         ):
             raise DeviceUnavailable("The device is not online")
-        pending = _Pending(asyncio.get_running_loop().create_future(), listener)
+        pending = _Pending(
+            asyncio.get_running_loop().create_future(),
+            listener,
+            run_id,
+            lease_epoch if op == "agent.run" else None,
+        )
         frame_id = -1
 
         def track(number: int) -> None:
@@ -374,7 +409,9 @@ class DeviceLinks:
             await session.wire.send(
                 InvokeFrame(
                     id=0,
-                    p=InvokePayload(op=op, args=args, run_id=str(run_id), lease_epoch=lease_epoch),
+                    p=InvokePayload(
+                        op=op, args=args, run_id=str(run_id), lease_epoch=lease_epoch or 0
+                    ),
                 ),
                 on_id=track,
             )
@@ -382,10 +419,14 @@ class DeviceLinks:
         except SocketClosed:
             raise DeviceUnavailable("The device disconnected") from None
         except (TimeoutError, asyncio.CancelledError):
+            pending.stop_calls()
             await self._cancel(session, frame_id, run_id)
             raise
         finally:
             session.pending.pop(frame_id, None)
+            pending.stop_calls()
+            if pending.calls:
+                await asyncio.gather(*pending.calls, return_exceptions=True)
 
     async def _cancel(self, session: _Session, invoke_id: int, run_id: UUID) -> None:
         try:
@@ -405,6 +446,7 @@ class DeviceLinks:
         if pending is None or pending.result.done():
             return  # A late answer to a cancelled or timed-out invocation.
         if isinstance(frame, ResultFrame):
+            pending.stop_calls()
             pending.result.set_result(frame.p)
             return
         if pending.listener is None:
@@ -418,6 +460,63 @@ class DeviceLinks:
         try:
             await pending.listener(event)
         except Exception:  # noqa: BLE001 - a listener must not break the device session.
+            pass
+
+    async def _call(self, session: _Session, frame: CallFrame) -> None:
+        """Serve a tool call in the background; refusals answer at once."""
+        pending = session.pending.get(frame.re)
+        handler = self.on_call
+        if (
+            pending is None
+            or pending.result.done()
+            or handler is None
+            or CALL_FEATURE not in session.features
+        ):
+            await self._answer(session, frame.id, "No running operation can take tool calls")
+            return
+        epoch = pending.agent_epoch
+        if epoch is None or self._active.get(session.link.device_id) is not session:
+            await self._answer(session, frame.id, "The operation is no longer running")
+            return
+        if len(session.calls) >= MAX_CALLS:
+            await self._answer(session, frame.id, "Too many tool calls at once")
+            return
+        owner = session.identity.owner_id
+        device = session.link.device_id
+        run_id = pending.run_id
+
+        async def serve() -> None:
+            try:
+                if (
+                    self._clock.now() >= session.identity.expires_at
+                    or not await session.store.current_link(session.link)
+                ):
+                    await self._close_stale(session)
+                    return
+                if pending.agent_epoch is None or self._active.get(device) is not session:
+                    return
+                result = await handler(
+                    owner, device, run_id, epoch, frame.p.tool, dict(frame.p.args)
+                )
+            except Exception:  # noqa: BLE001 - one failed call must not end the session.
+                result = CallResultPayload(ok=False, error="The tool failed")
+            try:
+                if pending.agent_epoch is not None and self._active.get(device) is session:
+                    await session.wire.send(CallResultFrame(id=0, re=frame.id, p=result))
+            except SocketClosed:
+                pass
+
+        task = asyncio.create_task(serve())
+        pending.calls.add(task)
+        task.add_done_callback(pending.calls.discard)
+        session.calls.add(task)
+        task.add_done_callback(session.calls.discard)
+
+    async def _answer(self, session: _Session, call_id: int, error: str) -> None:
+        payload = CallResultPayload(ok=False, error=error)
+        try:
+            await session.wire.send(CallResultFrame(id=0, re=call_id, p=payload))
+        except SocketClosed:
             pass
 
     async def refresh(self, device_id: UUID) -> None:
@@ -472,11 +571,15 @@ class DeviceLinks:
                 await self._reply(session, frame)
                 if monotonic() - session.touched < _TOUCH_EVERY:
                     continue
+            if isinstance(frame, CallFrame):
+                await self._call(session, frame)
+                if monotonic() - session.touched < _TOUCH_EVERY:
+                    continue
             if not await session.store.change_link(session.link, "touch", self._clock.now()):
                 await self._close_stale(session)
                 return
             session.touched = monotonic()
-            if isinstance(frame, (ResultFrame, ProgressFrame, LogFrame)):
+            if isinstance(frame, (ResultFrame, ProgressFrame, LogFrame, CallFrame)):
                 continue
             if isinstance(frame, PingFrame):
                 await wire.send(PongFrame(id=0, re=frame.id, p=frame.p))

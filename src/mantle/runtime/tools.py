@@ -12,6 +12,7 @@ from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId, TrustLevel
 from mantle.substrate.bots_protocol import Bot
 from mantle.substrate.context_protocol import RecallSelection
+from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.tasks_protocol import Run, Task
 
 from .model import ToolDef
@@ -91,6 +92,7 @@ class ToolContext:
     task: Task
     run: Run
     trust: TrustLevel = "internal"
+    work: UnitOfWork | None = field(default=None, repr=False)
 
     def readable(self, scope_id: str) -> bool:
         """The bot's knowledge boundary: its own scope, its projects and the user root."""
@@ -200,6 +202,9 @@ class ToolRegistry:
         if tool.name in self._tools:
             raise ValueError("A tool with this name is already registered")
         self._tools[tool.name] = tool
+
+    def get(self, name: str) -> Tool | None:
+        return self._tools.get(name)
 
     def for_bot(self, bot: Bot) -> list[Tool]:
         """The bot's tools that its permission class allows, in a stable order."""

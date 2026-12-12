@@ -37,6 +37,8 @@ M1 表见 m26 §2.2（`devices`、`device_enrollment_tokens`、`capability_ads`�
 | D→S | `result`（M5） | 对应 `invoke` 的 `re`，负载为 `ok`、成功时的可选 `data` 或失败时的 `error` |
 | D→S | `progress`（M5） | 对应 `invoke` 的 `re`，负载为 `percent`（0–100）与可选 `message` |
 | D→S | `log`（M5） | 对应 `invoke` 的 `re`，负载为 `ts`、`level`（`debug`、`info`、`warning`、`error`）与 `message` |
+| D→S | `call`（M3，特性 `call.v1`） | 对应正在运行的 `invoke` 的 `re`，负载为 `tool`（如 `memory.recall`）与 `args`；启用 M2、M3 且设备协商 `invoke.v1` 和 `call.v1` 才开放。只接受授权 ACP 运行发出的 `agent.run`，运行租约代次由网关从调用上下文取得。设备、连接与运行都须有效，工具目录与实际调用使用相同校验。返回结果前复核机器人版本，授权变更时丢弃旧结果。`memory.remember` 与机器人版本和运行租约校验在同一事务，提交前重新检查有效期。每个连接最多 8 个并发，调用结束、超时、取消或连接断开时取消未完请求 |
+| S→D | `call_result`（M3，特性 `call.v1`） | 对应 `call` 的 `re`，负载为 `ok`、成功时的 `content`（按 UTF-8 编码计不超过 64 KiB，外部内容保留转义和完整定界符）或失败时的 `error` |
 
 关闭码：4400 帧格式错误；4401 身份无效或已撤销；4406 版本不兼容；4408 心跳超时；4409 被同一设备的新连接替换；4429 重连过频。
 

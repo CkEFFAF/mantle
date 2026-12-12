@@ -9,7 +9,8 @@ from http import HTTPStatus
 from uuid import UUID
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from mantle_protocol import MAX_FRAME_BYTES
+from mantle_protocol import MAX_FRAME_BYTES, CallResultPayload
+from pydantic import JsonValue
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request as UpgradeRequest
@@ -20,6 +21,7 @@ from mantle.core.device_pki import DeviceAuthority
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.settings import Settings
 from mantle.fabric.links import DeviceLinks, DeviceSocket, SocketClosed
+from mantle.runtime.agent_tools import AgentToolCalls
 from mantle.substrate.database import CONNECTION_ERRORS
 from mantle.substrate.devices import PostgresDeviceRegistry, device_link_notifications
 from mantle.substrate.events import PostgresEventLog
@@ -164,6 +166,31 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
             await _supervisor(app, database).resume_waiting(tenant, "device", device_id)
 
     links.on_online = resume
+
+    async def call(
+        owner: UUID,
+        device_id: UUID,
+        run_id: UUID,
+        epoch: int,
+        tool: str,
+        args: dict[str, JsonValue],
+    ) -> CallResultPayload:
+        database = await app.state.databases.get()
+        if database is None or getattr(app.state, "supervision_clock", None) is None:
+            return CallResultPayload(ok=False, error="Mantle is not ready for tool calls")
+        from .supervision import _supervisor
+
+        _supervisor(app, database)  # Builds the tool registry once per process.
+        calls: AgentToolCalls = app.state.agent_tool_calls
+        outcome = await calls.call(
+            background_principal(owner).tenant(), device_id, run_id, epoch, tool, args
+        )
+        if outcome.ok:
+            return CallResultPayload(ok=True, content=outcome.content)
+        return CallResultPayload(ok=False, error=outcome.error or "The tool failed")
+
+    if {"m2", "m3"} <= config.features:
+        links.on_call = call
 
     async def native(socket: ServerConnection) -> None:
         tls = socket.transport.get_extra_info("ssl_object")

@@ -87,7 +87,12 @@ async def _world(
     root = f"user:{ALICE.user_id}"
     bot_scope = f"{root}/agent:helper"
     scopes = InMemoryScopeStore(
-        events, [_scope(root, "user", None), _scope(bot_scope, "agent", root)]
+        events,
+        [
+            _scope(root, "user", None),
+            _scope(bot_scope, "agent", root),
+            _scope(f"{root}/project:private", "project", root),
+        ],
     )
     bots = InMemoryBotStore(events)
     bot_id = ids()
@@ -334,3 +339,21 @@ def test_argument_checks_cover_the_supported_schema() -> None:
     )
     assert "must be one of" in (check_arguments(schema, {"n": 1, "mode": "c"}) or "")
     assert check_arguments({"type": "number"}, float("nan")) == "arguments must be number"
+
+
+async def test_record_queries_at_the_user_root_do_not_include_private_children() -> None:
+    root = f"user:{ALICE.user_id}"
+    world = await _world([_reply("", ("records.query", {"project": root})), _reply("Done")])
+    for i, (scope, title) in enumerate(
+        (
+            (root, "Personal note"),
+            (f"{root}/project:private", "Private note"),
+            (world.handle.bot.scope_id, "Agent note"),
+        )
+    ):
+        await world.records.create(
+            ALICE, RecordDraft(UUID(int=3405 + i), scope, "note", {"text": title}), START
+        )
+    results = [event.text for event in await _run(world) if event.kind == "tool_result"]
+    assert len(results) == 1 and "Personal note" in results[0]
+    assert "Private note" not in results[0] and "Agent note" not in results[0]

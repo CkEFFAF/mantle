@@ -160,6 +160,30 @@ class LogPayload(_WireModel):
     message: DisplayText
 
 
+ToolName = Annotated[str, Field(max_length=64, pattern=r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$")]
+
+
+class CallPayload(_WireModel):
+    """A tool call a device makes for the operation it is running (``re`` = that invoke)."""
+
+    tool: ToolName
+    args: dict[str, JsonValue]
+
+
+class CallResultPayload(_WireModel):
+    ok: bool
+    content: Annotated[str, Field(max_length=65536)] = ""
+    error: DisplayText | None = None
+
+    @model_validator(mode="after")
+    def validate_outcome(self) -> Self:
+        if len(self.content.encode()) > 65_536 or (not self.ok and self.content):
+            raise ValueError("Invalid call result content")
+        if self.ok == (self.error is not None):
+            raise ValueError("A call result has content when it succeeds and an error otherwise")
+        return self
+
+
 class _Envelope(_WireModel):
     id: Uint64
     re: Uint64 | None = None
@@ -256,6 +280,16 @@ class LogFrame(_ReplyEnvelope):
     p: LogPayload
 
 
+class CallFrame(_ReplyEnvelope):
+    t: Literal["call"] = "call"
+    p: CallPayload
+
+
+class CallResultFrame(_ReplyEnvelope):
+    t: Literal["call_result"] = "call_result"
+    p: CallResultPayload
+
+
 Frame = Annotated[
     HelloFrame
     | WelcomeFrame
@@ -272,6 +306,8 @@ Frame = Annotated[
     | InvokeFrame
     | ResultFrame
     | ProgressFrame
-    | LogFrame,
+    | LogFrame
+    | CallFrame
+    | CallResultFrame,
     Field(discriminator="t"),
 ]

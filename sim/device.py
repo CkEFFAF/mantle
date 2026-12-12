@@ -11,6 +11,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from mantle_protocol import (
     VERSION,
+    CallFrame,
+    CallPayload,
+    CallResultFrame,
+    CallResultPayload,
     ChallengeFrame,
     CloseCode,
     Frame,
@@ -171,7 +175,10 @@ class SimulatedPeer:
         self._on_invoke = on_invoke
         self._sending = asyncio.Lock()
         self._jobs: set[asyncio.Task[None]] = set()
+        self._calls: dict[int, asyncio.Future[CallResultPayload]] = {}
         self.invokes: list[InvokePayload] = []
+        self.invoke_ids: list[int] = []
+        self.granted: frozenset[str] = frozenset()
 
     async def _get(self) -> Frame:
         raw = await self._socket.recv()
@@ -212,6 +219,7 @@ class SimulatedPeer:
             first = await self._get()
         if not isinstance(first, WelcomeFrame) or first.re != hello.id:
             raise ProtocolError(CloseCode.INVALID_IDENTITY, "Simulated device was not welcomed")
+        self.granted = frozenset(first.p.features)
         self._reader = asyncio.create_task(self._read())
 
     async def _read(self) -> None:
@@ -222,8 +230,12 @@ class SimulatedPeer:
             elif isinstance(frame, PongFrame) and frame.re is not None:
                 if (future := self._pings.get(frame.re)) is not None and not future.done():
                     future.set_result(perf_counter())
+            elif isinstance(frame, CallResultFrame):
+                if (answer := self._calls.get(frame.re)) is not None and not answer.done():
+                    answer.set_result(frame.p)
             elif isinstance(frame, InvokeFrame) and self._on_invoke is not None:
                 self.invokes.append(frame.p)
+                self.invoke_ids.append(frame.id)
                 job = asyncio.create_task(self._answer(frame))
                 self._jobs.add(job)
                 job.add_done_callback(self._jobs.discard)
@@ -239,6 +251,22 @@ class SimulatedPeer:
             payload = LogPayload(ts=int(time() * 1000), level="info", message=line)
             await self._send(LogFrame(id=0, re=frame.id, p=payload))
         await self._send(ResultFrame(id=0, re=frame.id, p=result))
+
+    async def call(
+        self, invoke_id: int, tool: str, args: dict[str, JsonValue]
+    ) -> CallResultPayload:
+        """Make a tool call for a running invocation and wait for the gateway's answer."""
+        ticket = next(self._ids)
+        answer: asyncio.Future[CallResultPayload] = asyncio.get_running_loop().create_future()
+        self._calls[ticket] = answer
+        try:
+            await self._send(
+                CallFrame(id=ticket, re=invoke_id, p=CallPayload(tool=tool, args=args))
+            )
+            async with asyncio.timeout(10):
+                return await answer
+        finally:
+            del self._calls[ticket]
 
     async def heartbeat(self) -> float:
         if self._reader is None:

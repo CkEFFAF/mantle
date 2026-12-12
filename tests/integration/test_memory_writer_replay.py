@@ -258,11 +258,12 @@ async def test_recorded_writer_quality(migrated_database: DatabaseUrls) -> None:
         # These scenario checks are independent of aggregate precision. A model
         # cannot pass by keeping quiet about a change or dropping every question.
         for case, result in zip(cases, replay, strict=True):
-            if any(
-                op.action == "supersede" and op.kind in ("fact", "preference")
-                or op.action == "supersede" and op.disposition == "ask"
+            checks_change = any(
+                op.action == "supersede"
+                and (op.kind in ("fact", "preference") or op.disposition == "ask")
                 for op in case.expected
-            ) or not case.expected:
+            )
+            if checks_change or not case.expected:
                 assert result.operations == case.expected, case.id
     finally:
         await db.close()
