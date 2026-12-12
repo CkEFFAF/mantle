@@ -59,8 +59,12 @@ def build_core_tools(
     clock: Clock,
     ids: IdSource,
     embed_query: Callable[[TenantContext, str], Awaitable[Embedding | None]] | None = None,
+    context_recall: Callable[[ToolContext, Mapping[str, JsonValue]], Awaitable[ToolResult]]
+    | None = None,
 ) -> list[Tool]:
     async def recall(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        if context_recall is not None:
+            return await context_recall(call, args)
         scopes = (call.bot.scope_id, *call.bot.projects, f"user:{call.tenant.user_id}")
         limit = int(cast(int, args.get("limit", 5)))
         try:
@@ -237,16 +241,31 @@ def build_core_tools(
             question += "\n" + "\n".join(f"- {option}" for option in options)
         return ToolResult("Waiting for the user's answer.", question=question)
 
+    recall_fields: dict[str, JsonValue] = {
+        "query": {"type": "string", "minLength": 1, "maxLength": 2000},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 20},
+    }
+    if context_recall is not None:
+        recall_fields.update(
+            {
+                "scope": {"type": "string", "minLength": 1, "maxLength": 1024},
+                "kinds": {
+                    "type": "array",
+                    "uniqueItems": True,
+                    "items": {"type": "string", "enum": [*_MEMORY_KINDS, "episode"]},
+                },
+                "since": {"type": "string", "description": "Inclusive timestamp with a time zone"},
+                "until": {"type": "string", "description": "Exclusive timestamp with a time zone"},
+                "include_archived": {"type": "boolean"},
+            }
+        )
     return [
         Tool(
             "memory.recall",
             "Find what is remembered about a question in the bot's scopes and the user's.",
             {
                 "type": "object",
-                "properties": {
-                    "query": {"type": "string", "minLength": 1, "maxLength": 2000},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 20},
-                },
+                "properties": recall_fields,
                 "required": ["query"],
                 "additionalProperties": False,
             },

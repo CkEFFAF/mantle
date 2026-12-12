@@ -19,7 +19,7 @@ from pydantic import JsonValue
 
 from mantle.core.protocol import Clock, JsonObject
 from mantle.core.tenancy import TenantContext
-from mantle.core.trust import RefId, TrustLevel, derive, known_origin, origin
+from mantle.core.trust import RefId, TrustLevel, derive, external_text, known_origin, origin
 from mantle.substrate.bots_protocol import Bot
 from mantle.substrate.tasks_protocol import (
     Run,
@@ -38,6 +38,7 @@ from .model import (
     ModelCaller,
     ModelReply,
     ModelUnavailable,
+    ToolDef,
     UsageLimitHit,
 )
 from .tasks import TaskService
@@ -57,6 +58,9 @@ type EventKind = Literal[
 ]
 type History = Callable[[TenantContext, Task], Awaitable[list[Message]]]
 type SteeringMessage = Callable[[TenantContext, UUID], Awaitable[Message | None]]
+type RefitRunPrompt = Callable[
+    [tuple[Message, ...], tuple[Message, ...]], Awaitable[tuple[Message, ...]]
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +89,23 @@ class RunHandle:
     run: Run
     instructions: str = ""
     """The role template's instructions; the bot's own are added after them."""
+
+
+@dataclass(frozen=True, slots=True)
+class RunPrompt:
+    messages: tuple[Message, ...]
+    tainted_by: tuple[RefId, ...] = ()
+    max_output_tokens: int | None = None
+    report_use: Callable[[str], Awaitable[None]] | None = None
+    refit: RefitRunPrompt | None = None
+    minimum_context_tokens: int | None = None
+
+
+class RunPromptUnavailable(ValueError):
+    """The requested run cannot be fitted to its model or its source is unavailable."""
+
+
+type PrepareRunPrompt = Callable[[RunHandle, str, tuple[ToolDef, ...]], Awaitable[RunPrompt]]
 
 
 class _Stopped(Exception):
@@ -146,6 +167,7 @@ class AgentRuntime:
         history: History = _no_history,
         steering_message: SteeringMessage = _no_steering,
         siblings: History = _no_history,
+        prepare_prompt: PrepareRunPrompt | None = None,
         limits: Limits | None = None,
     ) -> None:
         self._model = model
@@ -156,6 +178,7 @@ class AgentRuntime:
         self._history = history
         self._steering_message = steering_message
         self._siblings = siblings
+        self._prepare_prompt = prepare_prompt
         self._limits = limits or Limits()
         self._cancelled: set[UUID] = set()
 
@@ -197,10 +220,13 @@ class AgentRuntime:
             if steering.message_id is not None:
                 message = await self._steering_message(ctx, steering.message_id)
                 if message is not None and message.content:
-                    messages.append(
-                        replace(
-                            message, content=f"(Added while you were working) {message.content}"
+                    content = message.content
+                    if self._prepare_prompt is not None:
+                        content = external_text(
+                            content, message.trust, f"message:{steering.message_id}"
                         )
+                    messages.append(
+                        replace(message, content=f"(Added while you were working) {content}")
                     )
         tainted.update(tainted_sources(messages, f"run:{run.id}"))
         try:
@@ -261,13 +287,36 @@ class AgentRuntime:
         tools = {tool.name: tool for tool in self._registry.for_bot(bot)}
         definitions = tuple(tool.definition() for tool in tools.values())
         request = task.title if not task.description else f"{task.title}\n\n{task.description}"
-        history = await self._history(ctx, task)
-        siblings = await self._siblings(ctx, task)
-        messages = [Message("system", _system_prompt(handle, siblings))]
         run_ref = f"run:{run.id}"
         provenance = origin("bot", run_ref, bot_id=bot.id)
         tainted = set(run.tainted_by)
-        tainted.update(tainted_sources(siblings, run_ref))
+        output_tokens = None
+        minimum_context_tokens = None
+        report_use = None
+        refit = None
+        if self._prepare_prompt is None:
+            history = await self._history(ctx, task)
+            siblings = await self._siblings(ctx, task)
+            messages = [Message("system", _system_prompt(handle, siblings))]
+            messages.extend(history or [Message("user", request)])
+            tainted.update(tainted_sources(siblings, run_ref))
+        else:
+            try:
+                prompt = await self._prepare_prompt(handle, request, definitions)
+            except RunPromptUnavailable:
+                yield RunEvent(
+                    "error",
+                    "Context could not be prepared for this run",
+                    {"code": "context_unavailable"},
+                )
+                await self._end(handle, Transition("failed", error_code="context_unavailable"))
+                return
+            messages = list(prompt.messages)
+            tainted.update(prompt.tainted_by)
+            output_tokens = prompt.max_output_tokens
+            minimum_context_tokens = prompt.minimum_context_tokens
+            report_use = prompt.report_use
+            refit = prompt.refit
         # Routing copies the first user turn into the task, which outlives the chat page.
         source_message = task.created_by.get("message_id")
         if isinstance(source_message, str) and task.created_by.get("trust") != "trusted":
@@ -276,19 +325,43 @@ class AgentRuntime:
         completed = (
             [item for item in saved if isinstance(item, str)] if isinstance(saved, list) else []
         )
+        summaries_only = self._prepare_prompt is not None
+        older_checkpoint = (
+            summaries_only and run.checkpoint.get("tool_result_summaries_only") is not True
+        )
+        if completed and older_checkpoint:
+            completed = ["Earlier tools completed. Check current state before repeating any write."]
         prior = completed.copy()
         in_flight = run.checkpoint.get("in_flight_tool")
         if isinstance(in_flight, str):
+            if older_checkpoint:
+                in_flight = "An earlier tool"
             prior.append(
                 f"{in_flight} was interrupted before its outcome was saved. "
                 "Check the current state before repeating any write."
             )
+        previous_tools: tuple[Message, ...] = ()
         if prior:
-            messages.append(Message("assistant", "Previous tool results:\n" + "\n".join(prior)))
-            if run.checkpoint.get("tool_results_classified") is not True:
+            prior_text = "Previous tool results:\n" + "\n".join(prior)
+            classified = run.checkpoint.get("tool_results_classified") is True
+            if not classified:
                 tainted.add(run_ref)
-        messages.extend(history or [Message("user", request)])
+            prior_message = Message("assistant", prior_text)
+            if self._prepare_prompt is None:
+                messages.insert(1, prior_message)
+            else:
+                prior_message = replace(
+                    prior_message, content=external_text(prior_text, "untrusted", run_ref)
+                )
+                tainted.add(run_ref)
+                if refit is None:
+                    messages.insert(max(0, len(messages) - 1), prior_message)
+                else:
+                    previous_tools = (prior_message,)
+        prefix_count = len(messages)
         checkpoint: JsonObject = {"completed_tools": [*completed], "tool_results_classified": True}
+        if summaries_only:
+            checkpoint["tool_result_summaries_only"] = True
         failures: dict[str, int] = {}
         for turn in range(limits.max_turns):
             checkpoint["turn"] = turn
@@ -299,15 +372,29 @@ class AgentRuntime:
             await self._safe_point(handle, messages, checkpoint, tainted, progress)
             turn_refs = tuple(sorted(tainted))
             trust: TrustLevel = "untrusted" if turn_refs else "internal"
+            outgoing = tuple(messages)
+            if refit is not None:
+                try:
+                    outgoing = await refit(previous_tools, tuple(messages[prefix_count:]))
+                except RunPromptUnavailable:
+                    yield RunEvent(
+                        "error",
+                        "Context cannot fit the model window",
+                        {"code": "context_unavailable"},
+                    )
+                    await self._end(handle, Transition("failed", error_code="context_unavailable"))
+                    return
             call = ModelCall(
                 profile="chat",
-                messages=tuple(messages),
+                messages=outgoing,
                 tools=definitions,
                 bot_profiles=bot.model_profiles,
                 bot_id=bot.id,
                 scope_id=task.scope_id or bot.scope_id,
                 task_id=task.id,
                 run_id=run.id,
+                max_output_tokens=output_tokens,
+                minimum_context_tokens=minimum_context_tokens,
                 conversation_id=task.conversation_id,
             )
             reply: ModelReply | None = None
@@ -339,8 +426,13 @@ class AgentRuntime:
             calls = reply.tool_calls
             steering: list[Message] = []
             await self._safe_point(handle, steering, checkpoint, tainted)
+            if report_use is not None and reply.content:
+                await report_use(reply.content)
+            replayed = reply.content
+            if self._prepare_prompt is not None and replayed:
+                replayed = external_text(replayed, trust, turn_refs[0] if turn_refs else run_ref)
             messages.append(
-                Message("assistant", reply.content, calls, trust=trust, references=turn_refs)
+                Message("assistant", replayed, calls, trust=trust, references=turn_refs)
             )
             yield RunEvent(
                 "message", reply.content, {"model": reply.model, "turn": turn}, trust, provenance
@@ -354,7 +446,10 @@ class AgentRuntime:
                 yield RunEvent("done", data={"status": "done"})
                 return
             for index, ref in enumerate(calls):
-                checkpoint["in_flight_tool"] = ref.name[:200]
+                label = (
+                    ref.name[:200] if not summaries_only or ref.name in tools else "Unknown tool"
+                )
+                checkpoint["in_flight_tool"] = label
                 await self._safe_point(handle, steering, checkpoint, tainted)
                 yield RunEvent(
                     "tool_call",
@@ -368,8 +463,13 @@ class AgentRuntime:
                 else:
                     result = await self._call_tool(handle, tools, ref, trust)
                 content = result.content[: limits.result_chars]
-                clean = content[:2000].replace("\x00", "\ufffd").encode("utf-8", "replace").decode()
-                completed = [*completed[-7:], f"{ref.name[:200]}: {clean}"]
+                if summaries_only:
+                    outcome = "completed" if result.ok else "failed"
+                else:
+                    outcome = (
+                        content[:2000].replace("\x00", "\ufffd").encode("utf-8", "replace").decode()
+                    )
+                completed = [*completed[-7:], f"{label}: {outcome}"]
                 checkpoint["completed_tools"] = [*completed]
                 checkpoint.pop("in_flight_tool", None)
                 candidate = known_origin(
@@ -378,7 +478,14 @@ class AgentRuntime:
                 tool_source = candidate or origin("tool", run_ref)
                 refs = result.references or (str(tool_source["ref"]),)
                 observation = Message(
-                    "tool", content, tool_call_id=ref.id, trust=result.trust, references=refs
+                    "tool",
+                    content
+                    if self._prepare_prompt is None
+                    else external_text(content, result.trust, refs[0] if refs else run_ref),
+                    tool_call_id=ref.id,
+                    trust=result.trust,
+                    references=refs,
+                    recall=result.recall,
                 )
                 tainted.update(tainted_sources((observation,), run_ref))
                 await self._safe_point(handle, steering, checkpoint, tainted)

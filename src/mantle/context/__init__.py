@@ -1,1 +1,1 @@
-"""Mantle context package."""
+"""Context compilation for model and local-agent prompts."""

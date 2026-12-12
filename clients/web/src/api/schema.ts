@@ -629,6 +629,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/context/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Context */
+        post: operations["preview_context_v1_context_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/conversations": {
         parameters: {
             query?: never;
@@ -2000,6 +2017,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/runs/{run_id}/context": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Run Context */
+        get: operations["run_context_v1_runs__run_id__context_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/runs/{run_id}/interrupt": {
         parameters: {
             query?: never;
@@ -2671,6 +2705,8 @@ export interface components {
         CapabilityHealth: "ok" | "degraded" | "unavailable";
         /** CatalogCapabilities */
         CatalogCapabilities: {
+            /** Context Window */
+            context_window?: number | null;
             hosted_fallback?: components["schemas"]["HostedPricing"] | null;
             /**
              * Json
@@ -2724,6 +2760,25 @@ export interface components {
             /** Option Id */
             option_id: string;
         };
+        /** CompiledContext */
+        CompiledContext: {
+            /** Included */
+            included: components["schemas"]["ContextTraceItem"][];
+            /** Messages */
+            messages: components["schemas"]["CompiledMessage"][];
+            /** Prefix Hash */
+            prefix_hash: string;
+            /** Tainted By */
+            tainted_by: components["schemas"]["RefId"][];
+            /** Tokens */
+            tokens: number;
+        };
+        /** CompiledMessage */
+        CompiledMessage: {
+            role: components["schemas"]["Role"];
+            /** Text */
+            text: string;
+        };
         /** ConfirmReset */
         ConfirmReset: {
             /** Code */
@@ -2745,6 +2800,42 @@ export interface components {
             approve: boolean;
             /** Grantee Id */
             grantee_id?: string | null;
+        };
+        /** @enum {string} */
+        ContextBlock: "stable" | "recalled" | "conversation";
+        ContextKind: components["schemas"]["MemoryKind"] | ("episode" | "pin" | "plugin" | "message");
+        /** ContextTrace */
+        ContextTrace: {
+            /** Blocks */
+            blocks: components["schemas"]["ContextTraceItem"][];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Prefix Hash */
+            prefix_hash: string;
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /** Tokens */
+            tokens: number;
+        };
+        /** ContextTraceItem */
+        ContextTraceItem: {
+            block: components["schemas"]["ContextBlock"];
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            kind: components["schemas"]["ContextKind"];
+            /** Score */
+            score?: number | null;
+            /** Tokens */
+            tokens: number;
         };
         /** @enum {string} */
         ConversationKind: "direct" | "project" | "group";
@@ -4416,6 +4507,18 @@ export interface components {
         };
         /** @enum {string} */
         Preset: "view" | "use" | "full";
+        /** PreviewContext */
+        PreviewContext: {
+            /**
+             * Bot Id
+             * Format: uuid
+             */
+            bot_id: string;
+            /** Conversation Id */
+            conversation_id?: string | null;
+            /** Query */
+            query: string;
+        };
         /** ProfileBody */
         ProfileBody: {
             /** Bindings */
@@ -4579,6 +4682,7 @@ export interface components {
              */
             code: string;
         };
+        RefId: string;
         /** @enum {string} */
         RefKind: "record" | "memory" | "scope" | "url";
         /** RefReply */
@@ -4736,6 +4840,8 @@ export interface components {
             /** Projects */
             projects?: string[];
         };
+        /** @enum {string} */
+        Role: "system" | "user" | "assistant";
         /** RunReply */
         RunReply: {
             /** Attempt */
@@ -8506,6 +8612,75 @@ export interface operations {
                 };
             };
             /** @description Bot storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    preview_context_v1_context_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewContext"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompiledContext"];
+                };
+            };
+            /** @description A browser session is required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Session or CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Bot or conversation unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid context or budget exceeded */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Context storage unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -16029,6 +16204,73 @@ export interface operations {
                 };
             };
             /** @description Task storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    run_context_v1_runs__run_id__context_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContextTrace"];
+                };
+            };
+            /** @description A browser session is required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Session or CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Bot or conversation unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid context or budget exceeded */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Context storage unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;

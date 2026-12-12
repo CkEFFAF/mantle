@@ -287,6 +287,25 @@ def _call(minutes: int = 0, **changes: object) -> UsageEntry:
     return replace(entry, **changes)  # type: ignore[arg-type]
 
 
+async def test_prompt_calibration_is_private_and_uses_closed_period(stores: Stores) -> None:
+    usage = stores.usage
+    window = HOUR, HOUR + timedelta(weeks=1)
+    for sample in range(12):
+        await usage.record(
+            ALICE_CTX, _call(prompt_adapter="openai", prompt_bytes=150 + sample * 10)
+        )
+        await usage.record(BOB_CTX, _call(prompt_adapter="openai", prompt_bytes=500))
+        await usage.record(ALICE_CTX, _call(ts=window[1], prompt_adapter="openai", prompt_bytes=90))
+    await usage.record(ALICE_CTX, _call(-1, prompt_adapter="openai", prompt_bytes=90))
+    await usage.record(ALICE_CTX, _call(prompt_adapter="deepseek", prompt_bytes=100))
+    await usage.record(ALICE_CTX, _call(outcome="error"))
+
+    assert await usage.prompt_calibration(ALICE_CTX, *window) == {"openai": 1.7}
+    assert await usage.prompt_calibration(BOB_CTX, *window) == {"openai": 5.0}
+    with pytest.raises(InvalidUsage, match="prompt size"):
+        _call(outcome="error", prompt_adapter="openai", prompt_bytes=120)
+
+
 async def test_records_roll_up_into_hourly_totals(stores: Stores) -> None:
     usage = stores.usage
     await usage.record(ALICE_CTX, _call())

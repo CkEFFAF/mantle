@@ -9,7 +9,7 @@
 ## 2. 数据模型
 
 - **0020**（M2-04，已合并）`memory_items`、`memory_embeddings`：种类 `fact|preference|decision|procedure|result|todo|profile`，`trust`、`provenance`、`status`、`superseded_by`、`valid_until`、`last_used_at`、`use_count`、`feedback`、`version`。
-- **0038**（M3-05）：
+- **0039**（M3-05）：
   - `memory_items` 增加 `tier` ∈ `confirmed|observed|tentative`（存量：`trust = 'trusted'` → `confirmed`，其余 → `observed`）、`status` 增加 `expired`、`episode_id`（复合外键到 `episodes`）。
   - `memory_lineage`：`id`、`owner_*`、`memory_id`、`op` ∈ `add|reinforce|update|supersede|expire|promote|demote|archive|edit|forget|undo`、`before jsonb`、`after jsonb`、`actor jsonb`（写入器、机器人、用户、导入、维护作业）、`episode_id`、`evidence jsonb`、`undone_by`、`created_at`。
   - `memory_questions`：`id`、`owner_*`、`new_memory_id`、`existing_memory_id`、`reason`、`status` ∈ `open|answered|expired`、`answer` ∈ `use_new|keep_old|keep_both`、`message_id`、`created_at`、`answered_at`。

@@ -245,6 +245,7 @@ class RouterCaller:
             sticky_key=None if call.run_id is None else str(call.run_id),
             layers=(profile_layer(call.bot_profiles),),
             background=call.background,
+            minimum_context_tokens=call.minimum_context_tokens,
         )
         try:
             async for delta in self._router.stream(ctx, route):

@@ -97,6 +97,8 @@ class UsageEntry:
     latency_ms: int | None = None
     first_token_ms: int | None = None
     request_id: str | None = None
+    prompt_adapter: str | None = None
+    prompt_bytes: int | None = None
 
     def __post_init__(self) -> None:
         counts = (self.input_tokens, self.cached_tokens, self.output_tokens, self.reasoning_tokens)
@@ -109,6 +111,16 @@ class UsageEntry:
             or self.ts.utcoffset() is None
         ):
             raise InvalidUsage("Invalid usage record")
+        if (self.prompt_adapter is None) != (self.prompt_bytes is None) or (
+            self.prompt_bytes is not None
+            and (
+                not 0 < self.prompt_bytes <= 2_147_483_647
+                or not 1 <= len(self.prompt_adapter or "") <= 64
+                or self.input_tokens == 0
+                or self.outcome != "ok"
+            )
+        ):
+            raise InvalidUsage("Invalid prompt size sample")
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,6 +216,12 @@ def limit_event(ctx: TenantContext, limit_id: UUID, event_type: str) -> EventDra
 class UsageStore(Protocol):
     async def record(self, ctx: TenantContext, entry: UsageEntry) -> None:
         """Store the call and add it to its hourly bucket in one transaction."""
+        ...
+
+    async def prompt_calibration(
+        self, ctx: TenantContext, start: datetime, end: datetime
+    ) -> dict[str, float]:
+        """Return the lower-quintile bytes per token for adapters with at least 12 samples."""
         ...
 
     async def totals(

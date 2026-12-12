@@ -139,6 +139,50 @@ async def test_without_a_profile_every_enabled_model_is_a_binding(world: World) 
     assert none.value.attempts == ()
 
 
+async def test_context_windows_follow_bindings_and_fence_undersized_routes(world: World) -> None:
+    chat = _entry(OPENAI, "sim-chat")
+    small = _entry(OPENAI, "sim-unavailable")
+    world.catalog[:] = [
+        replace(chat, info={**chat.info, "context_window": 128_000}),
+        replace(small, info={**small.info, "context_window": 1024}),
+    ]
+    await _profile(world, "chat", (OPENAI, "sim-chat"))
+    assert await world.router.context_budget(ALICE, {}, tools=True) == ((128_000,), 3.0)
+    (current,) = await world.routing.profiles(ALICE)
+    await world.routing.put(
+        ALICE,
+        "chat",
+        [{"account_id": str(OPENAI), "model": name} for name in ("sim-unavailable", "sim-chat")],
+        current.version,
+        world.clock.now(),
+    )
+    routed = await world.router.complete(ALICE, _route(minimum_context_tokens=128_000))
+    assert routed.model == "sim-chat"
+    assert routed.attempts[0].outcome == "context_window"
+    assert world.opened == [OPENAI]
+
+
+async def test_compiled_prompt_usage_updates_the_next_weeks_context_budget(world: World) -> None:
+    await _profile(world, "chat", (OPENAI, "sim-chat"))
+    route = _route(minimum_context_tokens=4096)
+    request = replace(route.request, messages=(ModelMessage("user", "A B C D E F G H"),))
+    route = replace(route, request=request)
+    for _ in range(12):
+        call = await world.router.complete(ALICE, route)
+    measured = len(request.messages[0].content.encode()) / call.response.input_tokens
+    assert measured < 3
+    assert await world.router.context_budget(ALICE, {}, tools=False) == ((4096,), 3.0)
+    world.clock.advance(timedelta(weeks=1))
+    assert await world.router.context_budget(ALICE, {}, tools=False) == ((4096,), max(1, measured))
+    assert await world.router.context_budget(TenantContext(UUID(int=3)), {}, tools=False) == (
+        (4096,),
+        3.0,
+    )
+    world.clock.advance(timedelta(weeks=1))
+    assert await world.router.context_budget(ALICE, {}, tools=False) == ((4096,), 3.0)
+    assert world.opened == [OPENAI] * 12
+
+
 async def test_background_models_prefer_devices_and_fall_back_to_cpu(
     world: World,
     monkeypatch: pytest.MonkeyPatch,

@@ -1,30 +1,39 @@
 """Compose the supervisor, the agent runtime and the task service for this process."""
 
 import asyncio
+import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from dataclasses import asdict, replace
 from uuid import UUID
 
 from fastapi import FastAPI, Request
 
 from mantle.auth.principal import background_principal
+from mantle.context.protocol import CompileRequest, ContextBudgetExceeded, KnowledgeBoundary
+from mantle.context.scoring import referenced_pieces
+from mantle.context.service import ContextCompiler, TokenEstimator
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.settings import Settings
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import RefId, TrustLevel, external_text
 from mantle.ops.jobs import Worker
-from mantle.runtime.agent import AgentRuntime
+from mantle.runtime.agent import AgentRuntime, RunHandle, RunPrompt, RunPromptUnavailable
 from mantle.runtime.agent_tools import AgentToolCalls
 from mantle.runtime.core_tools import build_core_tools
 from mantle.runtime.devices import build_device_tools
 from mantle.runtime.experiment_tools import build_experiment_tools
 from mantle.runtime.external import ExternalRuntime, RuntimeSelector
-from mantle.runtime.model import Message
+from mantle.runtime.model import Message, ToolDef
 from mantle.runtime.supervisor import Supervisor, conversation_history, model_message
 from mantle.runtime.tasks import TaskService
 from mantle.runtime.tools import ToolRegistry
 from mantle.substrate.bots import PostgresBotStore, PostgresTemplateStore
 from mantle.substrate.bots_protocol import Bot, TemplateNotFound
+from mantle.substrate.context_protocol import ContextPiece, ContextTrace, ContextTraceItem
+from mantle.substrate.context_source import PostgresContextSource
+from mantle.substrate.context_traces import PostgresContextTraceStore
 from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.database import CONNECTION_ERRORS, Database
 from mantle.substrate.device_access import PostgresDeviceAccessStore
@@ -37,10 +46,18 @@ from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_protocol import Embedding
 from mantle.substrate.records import PostgresRecordStore
 from mantle.substrate.refs import PostgresRefStore
+from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.tasks import PostgresSupervisionWork, PostgresTaskStore
 from mantle.substrate.tasks_protocol import Task, TaskFilter
 
 from .authentication import identity_database
+from .context_compilation import (
+    CONTEXT_OUTPUT_TOKENS,
+    ContextCompilation,
+    bot_instructions,
+    tool_token_cost,
+)
+from .context_recall import ContextRecall, recall_excerpt, render_recall
 from .device_work import LinkBridge
 from .model_router import RouterCaller, process_router, query_embedding
 from .readiness import DatabaseProvider
@@ -56,6 +73,12 @@ async def supervisor(request: Request) -> Supervisor:
     return _supervisor(request.app, await identity_database(request))
 
 
+def context_tool_definitions(app: FastAPI, database: Database, bot: Bot) -> tuple[ToolDef, ...]:
+    _supervisor(app, database)
+    registry: ToolRegistry = app.state.supervision_tools
+    return tuple(tool.definition() for tool in registry.for_bot(bot))
+
+
 def _supervisor(app: FastAPI, database: Database) -> Supervisor:
     found: Supervisor | None = getattr(app.state, "supervisor", None)
     if found is not None:
@@ -63,6 +86,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
     clock: Clock = app.state.supervision_clock
     ids: IdSource = app.state.supervision_ids
     events = PostgresEventLog(database, clock)
+    bot_store = PostgresBotStore(database, events)
     tasks = PostgresTaskStore(database, events, close_episodes=app.state.local_background_models)
     conversations = PostgresConversationStore(database, events)
     templates = PostgresTemplateStore(database)
@@ -73,22 +97,32 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
     access = PostgresDeviceAccessStore(database)
     devices = LinkBridge(lambda: getattr(app.state, "device_links", None), database, clock)
     router = process_router(app, database)
+    records = PostgresRecordStore(database, events)
+    refs = PostgresRefStore(database, events)
+    memory = PostgresMemoryStore(database, events, embedding_model=app.state.embedding_model)
 
     async def embed_query(ctx: TenantContext, text: str) -> Embedding | None:
         return await query_embedding(router, ctx, text)
 
+    context_source = PostgresContextSource(database)
+    context_recall = (
+        ContextRecall(
+            context_source, bot_store, clock, None if app.state.embedder is None else embed_query
+        )
+        if app.state.local_background_models
+        else None
+    )
     registry = ToolRegistry(
         [
             *build_core_tools(
-                memory=PostgresMemoryStore(
-                    database, events, embedding_model=app.state.embedding_model
-                ),
-                records=PostgresRecordStore(database, events),
-                refs=PostgresRefStore(database, events),
+                memory=memory,
+                records=records,
+                refs=refs,
                 tasks=tasks,
                 clock=clock,
                 ids=ids,
                 embed_query=None if app.state.embedder is None else embed_query,
+                context_recall=context_recall,
             ),
             *build_device_tools(bridge=devices, access=access, clock=clock, ids=ids),
             *build_experiment_tools(PostgresExperimentStore(database)),
@@ -128,6 +162,280 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
             return ""
 
     caller = RouterCaller(router)
+    compilation = ContextCompilation(
+        source=context_source,
+        conversations=conversations,
+        memory=memory,
+        refs=refs,
+        records=records,
+        scopes=PostgresScopeStore(database, events),
+        clock=clock,
+    )
+    traces = PostgresContextTraceStore(database)
+
+    async def prepare_prompt(
+        handle: RunHandle, query: str, tools: tuple[ToolDef, ...]
+    ) -> RunPrompt:
+        ctx, bot, task = handle.tenant, handle.bot, handle.task
+        conversation = None
+        boundary = KnowledgeBoundary(ctx.user_id, bot.scope_id, tuple(bot.projects))
+        if task.conversation_id is not None:
+            conversation = await conversations.get(ctx, task.conversation_id)
+            if conversation is None or not boundary.proximity(conversation.scope_id):
+                raise RunPromptUnavailable
+        source: RefId = f"task:{task.id}"
+        trust: TrustLevel = (
+            "trusted" if task.created_by.get("id") == str(ctx.user_id) else "untrusted"
+        )
+        message_id: UUID | None = None
+        before_at = None
+        linked = task.created_by.get("message_id")
+        current_message = None
+        if conversation is not None:
+            assigned = await conversations.messages(ctx, conversation.id, limit=32, task_id=task.id)
+            current_message = next(
+                (
+                    item
+                    for item in reversed(assigned)
+                    if item.author_kind == "user" and item.status == "complete" and item.text
+                ),
+                None,
+            )
+        if current_message is None and isinstance(linked, str):
+            try:
+                linked_id = UUID(linked)
+            except ValueError:
+                raise RunPromptUnavailable from None
+            current_message = await conversations.get_message(ctx, linked_id)
+            if (
+                current_message is None
+                or current_message.status != "complete"
+                or current_message.conversation_id != task.conversation_id
+            ):
+                raise RunPromptUnavailable
+        if current_message is not None:
+            message_id = current_message.id
+            query, trust, source = (
+                current_message.text,
+                current_message.trust_for(ctx.user_id),
+                f"message:{current_message.id}",
+            )
+            before_at = current_message.created_at
+        windows, bytes_per_token = await router.context_budget(
+            ctx, bot.model_profiles, tools=bool(tools)
+        )
+        estimator = TokenEstimator(bytes_per_token)
+        compiler = ContextCompiler(estimator)
+        tool_tokens = tool_token_cost(estimator, tools)
+        embedding = None
+        if app.state.embedder is not None and query.strip():
+            embedding = await embed_query(ctx, query[:2000])
+        selected_scope = task.scope_id or ""
+
+        async def assemble(allowed_bot: Bot) -> CompileRequest:
+            if conversation is not None and not KnowledgeBoundary(
+                ctx.user_id, allowed_bot.scope_id, tuple(allowed_bot.projects)
+            ).proximity(conversation.scope_id):
+                raise RunPromptUnavailable
+            return await compilation.prepare(
+                ctx,
+                allowed_bot,
+                query=query,
+                instructions=bot_instructions(bot, handle.instructions),
+                window_tokens=windows[-1],
+                output_tokens=CONTEXT_OUTPUT_TOKENS,
+                tool_tokens=tool_tokens,
+                conversation=conversation,
+                scope_id=task.scope_id,
+                task_id=task.id,
+                before_message=message_id,
+                before_at=before_at,
+                task_scope=selected_scope
+                if selected_scope.rsplit("/", 1)[-1].startswith("task:")
+                else None,
+                embedding=embedding,
+                query_trust=trust,
+                query_source=source,
+            )
+
+        prepared = await assemble(bot)
+        try:
+            result, window = compiler.fit(prepared, windows)
+        except ContextBudgetExceeded:
+            raise RunPromptUnavailable from None
+        trace = ContextTrace(
+            handle.run.id, result.included, result.prefix_hash, result.tokens, clock.now()
+        )
+        if not await traces.save(ctx, handle.run, trace):
+            raise RunPromptUnavailable
+        included = {
+            item.id for item in result.included if item.kind not in ("message", "pin", "plugin")
+        }
+        sources = {
+            piece.id: piece
+            for piece in (
+                *prepared.profile,
+                *prepared.pins,
+                *prepared.candidates,
+                *prepared.earlier,
+            )
+            if piece.id in included
+        }
+
+        async def report(reply: str) -> None:
+            used = referenced_pieces(tuple(sources.values()), reply)
+            await traces.mark_used(ctx, handle.run, used, clock.now())
+
+        initial = tuple(Message(message.role, message.text) for message in result.messages)
+        initially_included = {item.id for item in result.included}
+        originals = {
+            piece.id: piece
+            for piece in (
+                *prepared.candidates,
+                *prepared.pins,
+                *prepared.profile,
+                *prepared.earlier,
+                *prepared.recent,
+            )
+            if piece.id in initially_included
+        }
+
+        def retained(pieces: tuple[ContextPiece, ...]) -> tuple[ContextPiece, ...]:
+            return tuple(
+                piece
+                for piece in pieces
+                if (initial_piece := originals.get(piece.id)) is not None
+                and (piece.kind, piece.scope_id, piece.text, piece.trust, piece.source)
+                == (
+                    initial_piece.kind,
+                    initial_piece.scope_id,
+                    initial_piece.text,
+                    initial_piece.trust,
+                    initial_piece.source,
+                )
+            )
+
+        async def refit(
+            previous: tuple[Message, ...], suffix: tuple[Message, ...]
+        ) -> tuple[Message, ...]:
+            nonlocal sources
+            if not previous and not suffix:
+                return initial
+            if message_id is not None:
+                updated = await conversations.get_message(ctx, message_id)
+                if updated is None or updated.status != "complete" or updated.text != query:
+                    raise RunPromptUnavailable
+            current_bot = await bot_store.get(ctx, bot.id)
+            if current_bot is None:
+                raise RunPromptUnavailable
+            refreshed = await assemble(current_bot)
+            profile, pins, candidates, earlier, recent = (
+                retained(pieces)
+                for pieces in (
+                    refreshed.profile,
+                    refreshed.pins,
+                    refreshed.candidates,
+                    refreshed.earlier,
+                    refreshed.recent,
+                )
+            )
+            available = {
+                piece.id: piece for piece in (*profile, *pins, *candidates, *earlier, *recent)
+            }
+            withdrew = not originals.keys() <= available.keys()
+            explicit: dict[UUID, ContextPiece] = {}
+            replay = []
+            for message in suffix:
+                if message.recall is not None and context_recall is not None:
+                    live = (
+                        await context_recall.refresh(ctx, refreshed.boundary, message.recall)
+                        if "memory.recall" in current_bot.tools
+                        else replace(message.recall, pieces=())
+                    )
+                    withdrew |= len(live.pieces) != len(message.recall.pieces)
+                    result = render_recall(live)
+                    explicit.update(
+                        (piece.id, replace(piece, text=recall_excerpt(piece)))
+                        for piece in live.pieces
+                    )
+                    source_ref = (result.references or message.references or (source,))[0]
+                    message = replace(
+                        message,
+                        content=external_text(result.content, result.trust, source_ref),
+                    )
+                replay.append(message)
+            if withdrew:
+                # Messages anywhere in the suffix can repeat evidence that is no longer visible.
+                previous = ()
+                replay = [
+                    replace(
+                        message,
+                        content="Earlier tool output was withheld."
+                        if message.role == "tool"
+                        else "",
+                        tool_calls=tuple(
+                            replace(call, arguments="{}") for call in message.tool_calls
+                        ),
+                    )
+                    if message.recall is None and message.role != "user"
+                    else message
+                    for message in replay
+                ]
+            extra = sum(
+                estimator.count(message.content)
+                + sum(
+                    estimator.count(json.dumps(asdict(call), ensure_ascii=False))
+                    for call in message.tool_calls
+                )
+                for message in (*previous, *replay)
+            )
+            try:
+                adjusted = compiler.compile(
+                    replace(
+                        refreshed,
+                        window_tokens=window,
+                        tool_tokens=refreshed.tool_tokens + extra,
+                        profile=profile,
+                        pins=pins,
+                        candidates=candidates,
+                        earlier=earlier,
+                        recent=recent,
+                    )
+                )
+            except ContextBudgetExceeded:
+                raise RunPromptUnavailable from None
+            messages = tuple(Message(message.role, message.text) for message in adjusted.messages)
+            sources = {
+                item.id: available[item.id]
+                for item in adjusted.included
+                if item.kind not in ("message", "pin", "plugin")
+            }
+            traced = tuple(
+                ContextTraceItem(piece.id, piece.kind, "recalled", estimator.count(piece.text))
+                for piece in explicit.values()
+                if piece.id not in sources
+            )
+            sources.update(explicit)
+            snapshot = ContextTrace(
+                handle.run.id,
+                (*adjusted.included, *traced),
+                adjusted.prefix_hash,
+                adjusted.tokens + extra,
+                clock.now(),
+            )
+            if not await traces.save(ctx, handle.run, snapshot):
+                raise RunPromptUnavailable
+            return (*messages[:-1], *previous, messages[-1], *replay)
+
+        return RunPrompt(
+            initial,
+            result.tainted_by,
+            CONTEXT_OUTPUT_TOKENS,
+            report,
+            refit,
+            window,
+        )
+
     runtime = AgentRuntime(
         model=caller,
         tasks=tasks,
@@ -137,6 +445,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         history=history,
         steering_message=steering_message,
         siblings=siblings,
+        prepare_prompt=prepare_prompt if app.state.local_background_models else None,
     )
     external = ExternalRuntime(
         bridge=devices,
@@ -152,7 +461,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         ids=ids,
         tasks=tasks,
         service=service,
-        bots=PostgresBotStore(database, events),
+        bots=bot_store,
         conversations=conversations,
         runtime=RuntimeSelector(runtime, external),
         model=caller,
@@ -162,6 +471,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         access=access,
     )
     app.state.supervisor = found
+    app.state.supervision_tools = registry
     app.state.supervised_service = service
     return found
 

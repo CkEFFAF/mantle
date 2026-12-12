@@ -12,6 +12,7 @@ from pydantic import JsonValue
 
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId, TrustLevel
+from mantle.substrate.context_protocol import RecallSelection
 
 type Role = Literal["system", "user", "assistant", "tool"]
 
@@ -31,6 +32,7 @@ class Message:
     tool_call_id: str | None = None
     trust: TrustLevel = "trusted"
     references: tuple[RefId, ...] = ()
+    recall: RecallSelection | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +56,7 @@ class ModelCall:
     conversation_id: UUID | None = None
     background: bool = False
     response_format: Literal["text", "json_object"] | None = None
+    minimum_context_tokens: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
