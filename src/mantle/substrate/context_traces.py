@@ -34,17 +34,26 @@ _SAVE = """
     FOR NO KEY UPDATE
     ON CONFLICT (owner_id, run_id) DO UPDATE SET blocks = EXCLUDED.blocks,
       prefix_hash = EXCLUDED.prefix_hash, tokens = EXCLUDED.tokens, created_at = EXCLUDED.created_at
-    RETURNING run_id
+    RETURNING recalled_item_ids
+"""
+_RECALLED = """
+    UPDATE public.memory_items SET recalled_runs = recalled_runs + 1
+    WHERE owner_id=$1 AND owner_kind='user' AND id=ANY($2::uuid[]) AND status='active'
+"""
+_ACK_RECALL = """
+    UPDATE public.context_traces SET recalled_item_ids = recalled_item_ids || $3::uuid[]
+    WHERE owner_id=$1 AND run_id=$2
 """
 _LOCK_USAGE = """
-    SELECT c.blocks, c.used_item_ids FROM public.context_traces AS c JOIN public.runs AS r
+    SELECT c.blocks, c.used_item_ids, c.recalled_item_ids FROM public.context_traces AS c JOIN public.runs AS r
       ON (c.owner_kind, c.owner_id, c.run_id) = (r.owner_kind, r.owner_id, r.id)
     WHERE r.owner_id = $1 AND r.id = $2 AND r.lease_epoch = $3
       AND r.status = 'running' AND (r.lease_expires_at IS NULL OR r.lease_expires_at > $4)
     FOR NO KEY UPDATE OF r, c
 """
 _MARK_MEMORIES = """
-    UPDATE public.memory_items SET use_count = use_count + 1, last_used_at = GREATEST(last_used_at, $3)
+    UPDATE public.memory_items SET use_count = use_count + 1, last_used_at = GREATEST(last_used_at, $3),
+      used_runs = used_runs + CASE WHEN id = ANY($4::uuid[]) THEN 1 ELSE 0 END
     WHERE owner_id = $1 AND owner_kind = 'user' AND id = ANY($2::uuid[])
       AND status IN ('active', 'archived')
 """
@@ -108,7 +117,20 @@ class PostgresContextTraceStore:
                 trace.created_at,
                 run.lease_expires_at is not None,
             )
-        return saved is not None
+            if saved is None:
+                return False
+            # The upsert has locked this run, including previously acknowledged blocks.
+            recalled = {
+                piece.id
+                for piece in trace.blocks
+                if piece.block == "recalled"
+                and piece.kind not in ("episode", "message", "pin", "plugin")
+            }
+            fresh = sorted(recalled.difference(saved))
+            if fresh:
+                await conn.execute(_RECALLED, ctx.user_id, fresh)
+                await conn.execute(_ACK_RECALL, ctx.user_id, run.id, fresh)
+        return True
 
     @tenant_query
     async def mark_used(
@@ -131,7 +153,9 @@ class PostgresContextTraceStore:
             )
             episode_ids = sorted({item.id for item in pieces if item.kind == "episode"})
             if memory_ids:
-                await conn.execute(_MARK_MEMORIES, ctx.user_id, memory_ids, now)
+                await conn.execute(
+                    _MARK_MEMORIES, ctx.user_id, memory_ids, now, row["recalled_item_ids"]
+                )
             if episode_ids:
                 await conn.execute(_MARK_EPISODES, ctx.user_id, episode_ids, now)
             if memory_ids or episode_ids:

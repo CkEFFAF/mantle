@@ -80,6 +80,7 @@ from .auth_protocol import (
 from .database import Connection, Database, DatabaseUnitOfWork
 from .events import PostgresEventLog
 from .events_protocol import EventDraft, account_event, management_event
+from .nightly_protocol import PAGE, Night
 from .protocol import InvalidUnitOfWork, UnitOfWork, validate_scope_limit
 from .registry import tenant_query
 
@@ -2015,3 +2016,42 @@ class PostgresManagementStore:
             )
             await self._audit(unit, actor, "password.reset_link_issued", {"user_id": str(user_id)})
             return user.email
+
+
+class PostgresNightSchedule:
+    """Use PostgreSQL's account time zones, including non-integral UTC offsets."""
+
+    def __init__(self, database: Database):
+        self._database = database
+
+    async def due(
+        self, hour: datetime, after: UUID | None, catch_up: bool
+    ) -> list[tuple[Night, datetime]]:
+        async with self._database.unscoped_transaction() as conn:
+            rows = await conn.fetch(
+                """
+                WITH slots AS (
+                    SELECT id,coalesce(time_zone,'UTC') AS zone,
+                      ($1::timestamptz AT TIME ZONE coalesce(time_zone,'UTC'))::date AS day
+                    FROM auth.users WHERE status='active' AND ($2::uuid IS NULL OR id>$2)
+                ), due AS (
+                    SELECT id,day,(day + TIME '03:00') AT TIME ZONE zone AS at FROM slots
+                )
+                SELECT id,day,at FROM due
+                  WHERE at < $1::timestamptz+interval '1 hour' AND ($3 OR at >= $1)
+                  ORDER BY id LIMIT $4
+            """,
+                hour,
+                after,
+                catch_up,
+                PAGE,
+            )
+        return [(Night(row["id"], row["day"]), row["at"]) for row in rows]
+
+    async def active(self, user: UUID) -> bool:
+        async with self._database.unscoped_transaction() as conn:
+            return bool(
+                await conn.fetchval(
+                    "SELECT 1 FROM auth.users WHERE id=$1 AND status='active'", user
+                )
+            )

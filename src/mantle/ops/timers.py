@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 
 from mantle.core.protocol import Clock
 from mantle.substrate.jobs_protocol import JobDraft, JobQueue
+from mantle.substrate.nightly_protocol import SCHEDULE
 
 PURGE_AUTH = "auth.purge_expired"
 MAINTAIN_EVENTS = "events.maintain_partitions"
@@ -17,7 +18,9 @@ class Timers:
         self._queue = queue
         self._clock = clock
         self._last_slots: dict[str, int] = {}
-        self._intervals = _INTERVALS | ({PURGE_CONTEXT: 24 * 60 * 60} if context_enabled else {})
+        self._intervals = _INTERVALS | (
+            {PURGE_CONTEXT: 24 * 60 * 60, SCHEDULE: 60 * 60} if context_enabled else {}
+        )
 
     async def tick(self) -> None:
         now = self._clock.now()
@@ -27,6 +30,11 @@ class Timers:
             if previous is not None and previous >= slot:
                 continue
             start = datetime.fromtimestamp(slot * period, UTC)
-            draft = JobDraft("background", kind, start, f"timer:{kind}:{slot}")
+            payload = {}
+            if kind == SCHEDULE:
+                payload["hour"] = start.isoformat().replace("+00:00", "Z")
+                if previous is None or previous + 1 < slot:
+                    payload["catch_up"] = "yes"
+            draft = JobDraft("background", kind, start, f"timer:{kind}:{slot}", payload=payload)
             await self._queue.enqueue(draft, now)
             self._last_slots[kind] = slot

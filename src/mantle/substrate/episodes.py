@@ -40,7 +40,9 @@ _EPISODE = """
     id, owner_kind, owner_id, scope_id, source_kind, source_id, started_at, ended_at, title,
     summary, message_ids, trust, provenance, status, last_used_at, created_at, updated_at
 """
-_GET = f"SELECT {_EPISODE} FROM public.episodes WHERE id = $1 AND status = 'active'"
+_GET = (
+    f"SELECT {_EPISODE} FROM public.episodes WHERE id = $1 AND (status = 'active' OR $2::boolean)"
+)
 _PAGE = f"""
     WITH grants(pattern, allowed) AS (
       SELECT pg_catalog.unnest($6::text[]), true
@@ -151,7 +153,7 @@ _INSERT = """
 _EMBED = """
     INSERT INTO public.episode_embeddings (owner_kind, owner_id, episode_id, model, dim, embedding, created_at)
     SELECT owner_kind, owner_id, id, $2, $3, $4::text::public.vector, $5
-    FROM public.episodes WHERE id = $1 AND owner_id = $6 AND status = 'active' FOR KEY SHARE
+    FROM public.episodes WHERE id = $1 AND owner_id = $6 AND status IN ('active','archived') FOR KEY SHARE
     ON CONFLICT (owner_id, episode_id, model) DO UPDATE SET dim = EXCLUDED.dim,
       embedding = EXCLUDED.embedding, created_at = EXCLUDED.created_at
     RETURNING episode_id
@@ -454,9 +456,11 @@ class PostgresEpisodeStore:
         return built
 
     @tenant_query
-    async def get(self, ctx: TenantContext, episode_id: UUID) -> Episode | None:
+    async def get(
+        self, ctx: TenantContext, episode_id: UUID, *, include_archived: bool = False
+    ) -> Episode | None:
         async with self._database.tenant_transaction(ctx) as conn:
-            row = await conn.fetchrow(_GET, episode_id)
+            row = await conn.fetchrow(_GET, episode_id, include_archived)
             return None if row is None else _episode(row)
 
     @tenant_query

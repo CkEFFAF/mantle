@@ -114,7 +114,10 @@ _UPDATE = """
     SET content = $2, summary = $3, kind = $4, importance = $5, valid_until = $6,
         status = $7, feedback = $8, version = version + 1, updated_at = $9,
         trust = $10, provenance = $11, tier = $12, episode_id = $13,
-        superseded_by = $14, confidence = $15, statement_at = $16
+        superseded_by = $14, confidence = $15, statement_at = $16,
+        recalled_runs = CASE WHEN content = $2 THEN recalled_runs ELSE 0 END,
+        used_runs = CASE WHEN content = $2 THEN used_runs ELSE 0 END,
+        nightly_demoted = CASE WHEN content = $2 THEN nightly_demoted ELSE false END
     WHERE id = $1
     RETURNING id, owner_kind, owner_id, scope_id, kind, content, summary, importance,
       confidence, trust, provenance, status, superseded_by, authority_bot_id, valid_until,
@@ -582,7 +585,7 @@ class PostgresMemoryStore:
         async with self._database.tenant_transaction(ctx) as conn:
             current = await self._writable(conn, ctx, memory_id)
             if expected_content is not None and (
-                current.status != "active" or current.content != expected_content
+                current.status not in ("active", "archived") or current.content != expected_content
             ):
                 return
             await conn.execute(

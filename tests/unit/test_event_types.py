@@ -65,6 +65,7 @@ def test_m26_event_types_have_closed_json_schemas() -> None:
         "record.unlinked",
         "memory.created",
         "memory.updated",
+        "memory.maintained",
         "memory.written",
         "memory.retracted",
         "memory.feedback",

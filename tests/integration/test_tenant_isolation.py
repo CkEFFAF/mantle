@@ -43,6 +43,7 @@ from mantle.substrate.idempotency_protocol import IdempotencyScope, StoredRespon
 from mantle.substrate.imports import PostgresImportStore
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_writer import PostgresMemoryWriterStore
+from mantle.substrate.nightly import PostgresNightStore
 from mantle.substrate.protocol import MissingTenantContext, Owner, ScopeRepository
 from mantle.substrate.providers import PostgresProviderStore
 from mantle.substrate.records import PostgresRecordStore
@@ -350,6 +351,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresContextTraceStore,
             PostgresEvaluationStore,
             PostgresImportStore,
+            PostgresNightStore,
             PostgresRefStore,
             PostgresProviderStore,
             PostgresUsageStore,
@@ -400,6 +402,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_MEMORY_QUERIES
         | TENANT_EVALUATION_QUERIES
         | TENANT_IMPORT_QUERIES
+        | {"PostgresNightStore.step", "PostgresNightStore.expire_questions"}
         | TENANT_EPISODE_QUERIES
         | TENANT_MEMORY_WRITER_QUERIES
         | TENANT_CONTEXT_QUERIES
@@ -636,6 +639,18 @@ def test_catalog_pins_non_tenant_policies(migrated_database: DatabaseUrls) -> No
             fragment in using
             for fragment in ("owner_kind", "owner_id", "import_job_id", "import_jobs", "undoing")
         )
+    purge = guarded["memory_items"][2]
+    assert all(
+        part in purge
+        for part in (
+            "status",
+            "'deleted'",
+            "'[deleted]'",
+            "updated_at",
+            "statement_timestamp()",
+            "30 days",
+        )
+    )
     policies = [row for row in policies if row[1] != "import_delete"]
     assert all(mode == "PERMISSIVE" for *_, mode in policies)
     assert {

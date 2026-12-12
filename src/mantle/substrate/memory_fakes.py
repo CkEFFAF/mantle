@@ -312,7 +312,7 @@ class InMemoryMemoryStore:
     ) -> None:
         current = self._writable(ctx, memory_id)
         if expected_content is not None and (
-            current.status != "active" or current.content != expected_content
+            current.status not in ("active", "archived") or current.content != expected_content
         ):
             return
         self._embeddings[(memory_id, embedding.model)] = embedding

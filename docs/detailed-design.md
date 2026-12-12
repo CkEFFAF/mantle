@@ -170,6 +170,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0039 | `memory_items.tier`、`expired` 状态、`episode_id`；`memory_lineage`、`memory_questions` | M3-05 |
 | 0040 | `eval_cases`、`eval_runs` | M3-10 |
 | 0041 | `import_jobs`、`import_memory_sources`、`conversations.provenance`，派生对象及笔记版本的来源索引和撤销权限 | M3-08 |
+| 0041a | `memory_nights`、`memory_items` 的召回与使用计数、`context_traces.recalled_item_ids`、过期墓碑清除权限 | M3-09 |
 | 待分配 | `documents`、`document_updates` | M4-06 |
 | 待分配 | `comments` | M4-07 |
 | 待分配 | `layouts` | M4-01 |
@@ -509,7 +510,8 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `notification.deliver` | interactive | 通知（渠道投递，M5） | M2/M5 |
 | `episode.close` | background | 会话空闲 30 分钟、原生运行结束、ACP 会话结束或空闲 30 分钟、导入批次完成 | M3 |
 | `memory.write` | background | 情节关闭（每情节一次） | M3 |
-| `memory.nightly` | background | 每用户每晚（用户时区 03:00） | M3 |
+| `memory.schedule` | background | 每个 UTC 整点按页投递该小时到期的个人维护与询问过期作业。启动或漏过整点时补投当地当日已到期的作业 | M3 |
+| `memory.nightly` | background | 每位活跃用户当地时间 03:00，未设置时区时按 UTC。按属主与当地日期去重，分页事务和进度见 [M3-09](development/m3-nightly-maintenance.md) | M3 |
 | `memory.expire_questions` / `context.purge_traces` | background | 每日 | M3 |
 | `import.parse` / `import.write` / `import.undo` | background | 导入流程 | M3 |
 | `eval.run` | background | 手动、每晚（个人集）、每周（公开基线） | M3 |
@@ -831,7 +833,7 @@ M3 依赖 M2 的记忆、会话、运行；M4 依赖 M2 的引用与会话、M1 
 | m01 §2.2、§2.3 | 群组迁移 0018，记录 0019，记忆 0020；成员关系函数由 `mantle_maintenance` 持有，成员与群组只能经函数修改（§4.2） |
 | m06 | 分页参数统一 `cursor`（D-6）；新增授权操作见 §5 |
 | m13 §2 | 信任级别沿用三级枚举和 `provenance`（D-3）。`runs.tainted_by` 随 0028 建立，M3-01 复用该列 |
-| m02、m13、m14、m28 | 已按 M3 重新设计更新（2026-12-10）；迁移 0037–0041 见 §4.1 |
+| m02、m13、m14、m28 | 已按 M3 重新设计更新（2026-12-10）；迁移 0037–0041a 见 §4.1 |
 | m20 §2 | 会话相关表为 0029，使用 0023 的全文索引函数。会话存储位于 `mantle.substrate.conversations` |
 | m22 §2 | 任务与运行为 0028，路由作业过滤与运行回收为 0030 |
 | m25 §25.3、§25.4、§25.6 | 通知与动作日志迁移号待分配。模板为 0042，通知渠道为 0046 |
