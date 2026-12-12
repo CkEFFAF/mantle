@@ -28,5 +28,9 @@ async def run_personal(
     for case in page.cases:
         query = RecallQuery((case.scope_id,), case.query, descendants=False, limit=5, touch=False)
         hits = await memory.recall(ctx, query, page.run.started_at)
-        metrics = metrics.observe(case, any(hit.item.id == case.memory_id for hit in hits))
+        metrics = metrics.observe(
+            case,
+            any(hit.item.id == case.memory_id for hit in hits),
+            independent=case.id in page.independent_ids,
+        )
     await evaluations.advance(ctx, page, metrics, clock.now())

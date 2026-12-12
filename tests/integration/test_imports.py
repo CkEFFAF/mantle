@@ -253,6 +253,10 @@ async def import_browser(
         AsyncClient(transport=transport, base_url=origin) as client,
         AsyncClient(transport=transport, base_url=origin) as other,
     ):
+        # The gateway opens a separate pool in the background during lifespan startup.
+        async with asyncio.timeout(10):
+            while await app.state.databases.get() is None:
+                await asyncio.sleep(0.01)
         yield ImportBrowser(client, other, login, drain, password, config)
 
 

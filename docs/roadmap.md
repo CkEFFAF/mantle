@@ -19,7 +19,7 @@
 | M3 | 🔶 已落地来源与信任、后台模型链路、情节、编译器与写入器。本地代理已接入共享记忆，Web 记忆面板已接通。[历史导入](development/m3-knowledge-import.md)和只读旧库导出已接通。[夜间维护](development/m3-nightly-maintenance.md)已通过单用户 1 万条压测。仍需完整评估与真实迁移 |
 | M4–M7 | ⬜ 未开始 |
 
-后续工作从 `main` 开分支，数据库迁移头为 `0041a`。M1 的退出门槛见 §2。
+后续工作从 `main` 开分支，数据库迁移头为 `0041b`。M1 的退出门槛见 §2。
 
 ---
 
@@ -169,7 +169,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | M3-07 | 本地代理共享记忆：会话简报与增量、设备 MCP 服务器与 `call` 帧、代理会话转情节 | m02 §4.7 | ✅ PR #57、#58。M3-03 已接入代理会话转情节。跨设备实机验证另行记录 |
 | M3-08 | 导入：导入包、ChatGPT/Claude/Octopus 配方、样本运行、导入模式写入器、撤销（迁移 0041） | [m28](specs/modules/m28-knowledge-import.md) | 🔶 [文件导入、单账号只读导出、试导入与撤销](development/m3-knowledge-import.md)已接通，迁移 0041。[复核](development/review-m3-08-knowledge-import.md)中的问题已修复。合成旅程 5 和 20 万消息压测通过。独立记忆服务与手写来源核验随 M3-11 演练 |
 | M3-09 | 夜间维护：过期、合并、晋级与降级、归档、重新嵌入、清除 | [m14 §4.3](specs/modules/m14-memory-quality.md#43-夜间维护) | ✅ [按用户本地时间调度、断点续跑与撤销](development/m3-nightly-maintenance.md)，迁移 0041a。[合并前复核](development/review-m3-09-nightly.md)中的候选过滤问题已修复。合成 1 万条维护耗时 64.50 秒 |
-| M3-10 | 评估：场景、写入器集、个人集（自动收集）、LongMemEval 基线、对 Octopus 的 token 重放（迁移 0040） | m14 §4.6 | 🔶 [写入器与场景评估](development/m3-writer-evaluation.md)已接入实际模型录制及数据库回放。[个人用例、定时评估与在线指标](development/m3-personal-evaluations.md)已接入（0040）。[合并前复核](development/review-m3-10-personal-evaluations.md)发现的重试耗尽后无法重新运行问题已修复。仍需 100 条独立个人查询验收、LongMemEval 基线和 Octopus 对照 |
+| M3-10 | 评估：场景、写入器集、个人集（自动收集）、LongMemEval 基线、对 Octopus 的 token 重放（迁移 0040、0041b） | m14 §4.6 | 🔶 [写入器与场景评估](development/m3-writer-evaluation.md)已接入实际模型录制及数据库回放。[个人用例、定时评估与在线指标](development/m3-personal-evaluations.md)已接入（0040）。[合并前复核](development/review-m3-10-personal-evaluations.md)发现的重试耗尽后无法重新运行问题已修复。[公开检索基线与本地盲评工具](development/m3-evaluation-baselines.md)已接通，迁移 0041b。[复核记录](development/review-m3-10-baselines.md)。LongMemEval 子集 Recall@5 为 68.46%。**待验收**，100 条真实手写查询、50 个已导入 Octopus 会话的原生提示回放及 50 轮人工盲评 |
 | M3-11 | Octopus 数据迁移演练与正式迁移 | m28 | ⬜ |
 
 ### M4 工作区与文档
@@ -284,7 +284,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 
 ## 6. 迁移编号分配
 
-`0001` 至 `0041a` 已合并。后续迁移计划见[详细设计](detailed-design.md) §4.1。新增迁移按合并顺序取下一个可用数字，合并时写回实际编号。`SCHEMA_HEAD`（`mantle.core.roles`）随每个迁移更新。
+`0001` 至 `0041b` 已合并。后续迁移计划见[详细设计](detailed-design.md) §4.1。新增迁移按合并顺序取下一个可用数字，合并时写回实际编号。`SCHEMA_HEAD`（`mantle.core.roles`）随每个迁移更新。
 
 | 编号 | 内容 | 工作项 |
 | --- | --- | --- |
@@ -331,6 +331,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | 0040 | 个人评估用例、运行记录和来源清理 | M3-10 |
 | 0041 | 导入任务、共享记忆来源、会话来源、撤销索引和删除策略 | M3-08 |
 | 0041a | 夜间维护进度、按运行去重的记忆召回和使用计数、墓碑清除条件 | M3-09 |
+| 0041b | 全局公开检索评估的按周唯一索引、写入策略和租约校验 | M3-10 |
 
 ---
 

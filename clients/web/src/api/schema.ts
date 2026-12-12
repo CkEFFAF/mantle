@@ -3889,6 +3889,16 @@ export interface components {
              */
             hits: number;
             /**
+             * Independent
+             * @default 0
+             */
+            independent: number;
+            /**
+             * Independent Hits
+             * @default 0
+             */
+            independent_hits: number;
+            /**
              * Negative
              * @default 0
              */

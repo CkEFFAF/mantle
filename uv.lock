@@ -1329,6 +1329,9 @@ embed = [
     { name = "onnxruntime" },
     { name = "tokenizers" },
 ]
+eval = [
+    { name = "tokenizers" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -1366,12 +1369,13 @@ requires-dist = [
     { name = "referencing", specifier = ">=0.35,<1" },
     { name = "sqlalchemy", specifier = ">=2,<3" },
     { name = "tokenizers", marker = "extra == 'embed'", specifier = ">=0.21,<1" },
+    { name = "tokenizers", marker = "extra == 'eval'", specifier = ">=0.21,<1" },
     { name = "uvicorn", specifier = ">=0.35,<1" },
     { name = "uvloop", marker = "platform_python_implementation == 'CPython' and sys_platform != 'win32'", specifier = ">=0.21,<1" },
     { name = "webauthn", specifier = ">=3,<4" },
     { name = "websockets", specifier = ">=14,<17" },
 ]
-provides-extras = ["embed"]
+provides-extras = ["eval", "embed"]
 
 [package.metadata.requires-dev]
 dev = [

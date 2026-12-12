@@ -1,14 +1,14 @@
 """Personal recall regressions. A rejected memory is a separate negative control."""
 
 import re
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime, timedelta
 from typing import Literal, Protocol
 from uuid import UUID
 
 from mantle.core.tenancy import TenantContext
 
-from .jobs_protocol import JobDraft
+from .jobs_protocol import Job, JobDraft
 from .protocol import UnitOfWork
 
 EVAL_RUN = "eval.run"
@@ -48,13 +48,21 @@ class EvaluationMetrics:
     negative: int = 0
     false_hits: int = 0
 
-    def observe(self, case: EvaluationCase, matches: bool) -> "EvaluationMetrics":
+    independent: int = 0
+    independent_hits: int = 0
+
+    def observe(
+        self, case: EvaluationCase, matches: bool, *, independent: bool = False
+    ) -> "EvaluationMetrics":
         if case.created_from == "feedback":
-            return EvaluationMetrics(
-                self.positive, self.hits, self.negative + 1, self.false_hits + matches
-            )
-        return EvaluationMetrics(
-            self.positive + 1, self.hits + matches, self.negative, self.false_hits
+            return replace(self, negative=self.negative + 1, false_hits=self.false_hits + matches)
+        count = case.created_from == "user" and independent
+        return replace(
+            self,
+            positive=self.positive + 1,
+            hits=self.hits + matches,
+            independent=self.independent + count,
+            independent_hits=self.independent_hits + (count and matches),
         )
 
 
@@ -73,6 +81,7 @@ class EvaluationPage:
     cursor: UUID | None
     cases: tuple[EvaluationCase, ...]
     more: bool
+    independent_ids: frozenset[UUID] = frozenset()
 
 
 def evaluation_job(
@@ -154,3 +163,55 @@ class EvaluationStore(Protocol):
     async def advance(
         self, ctx: TenantContext, page: EvaluationPage, metrics: EvaluationMetrics, now: datetime
     ) -> bool: ...
+
+
+def scheduled_week(now: datetime) -> date:
+    shifted = now.astimezone(UTC) - timedelta(hours=3)
+    return shifted.date() - timedelta(days=shifted.weekday())
+
+
+def weekly_job(day: date) -> JobDraft:
+    if day.weekday() != 0:
+        raise ValueError("A benchmark week begins on Monday")
+    slot = day.isoformat()
+    return JobDraft(
+        "background",
+        EVAL_RUN,
+        datetime(day.year, day.month, day.day, 3, tzinfo=UTC),
+        f"eval:public:{slot}",
+        payload={"week": slot},
+        priority=-1,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class WeeklyScore:
+    id: UUID
+    week: date
+    started_at: datetime
+    ended_at: datetime
+    recall_ppm: int
+    previous_ppm: int
+    hits: int
+    complete: int
+
+    def matches(self, job: Job) -> bool:
+        slot = weekly_job(self.week)
+        return (
+            job.kind == EVAL_RUN
+            and job.owner_id is None
+            and job.payload == slot.payload
+            and job.idempotency_key == slot.idempotency_key
+            and job.lane == slot.lane
+            and slot.run_after <= self.started_at <= self.ended_at
+            and 0 <= self.complete <= self.hits <= 120
+            and 0 <= self.recall_ppm <= 1_000_000
+            and 0 <= self.previous_ppm <= 1_000_000
+            and self.complete * 1_000_000 - 60
+            <= self.recall_ppm * 120
+            <= self.hits * 1_000_000 + 60
+        )
+
+
+class WeeklyStore(Protocol):
+    async def record(self, job: Job, result: WeeklyScore) -> bool: ...

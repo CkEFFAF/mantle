@@ -76,7 +76,9 @@ async function downloadCases(user: string, signal: AbortSignal) {
 
 function Result({ run }: { run: Run }) {
   const { i18n, t } = useTranslation()
-  const { hits, positive, false_hits, negative } = run.metrics
+  const { hits, positive, false_hits, negative, independent = 0, independent_hits = 0 } = run.metrics
+  const ready = independent >= 100
+  const passed = independent_hits * 5 >= independent * 4
   const rate = new Intl.NumberFormat(i18n.language, { style: 'percent', maximumFractionDigits: 1 })
   return <li className={styles.score}>
     <div>{t(`memory.eval.${run.trigger}`)}<br /><small>{formatDate(run.started_at, i18n.language)}</small></div>
@@ -89,6 +91,12 @@ function Result({ run }: { run: Run }) {
         <strong>{negative ? rate.format(false_hits / negative) : '—'}</strong>
         {negative > 0 && <span>{false_hits} / {negative}</span>}
       </div>
+      {independent > 0 && <div className={styles.manualScore}>
+        <span>{t('memory.eval.independent', { total: independent, rate: rate.format(independent_hits / independent) })}</span>
+        <span>{ready
+          ? t(passed ? 'memory.eval.met' : 'memory.eval.below')
+          : t('memory.eval.remaining', { remaining: 100 - independent })}</span>
+      </div>}
     </>}
   </li>
 }

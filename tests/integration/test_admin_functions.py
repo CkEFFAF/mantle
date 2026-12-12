@@ -56,6 +56,7 @@ APP_ADMIN_FUNCTIONS = {
     "maintain_event_partitions",
     "purge_completed_jobs",
     "purge_context_traces",
+    "record_longmemeval",
     "registration_policy",
     "record_schema",
     "retire_account_tokens",

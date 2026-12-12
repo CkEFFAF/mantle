@@ -1,0 +1,11 @@
+services:
+  mantle-worker:
+    environment:
+      MANTLE_LONGMEMEVAL_PATH: /bench/longmemeval_s_cleaned.json
+    volumes:
+      - type: bind
+        source: ./data/evals/longmemeval_s_cleaned.json
+        target: /bench/longmemeval_s_cleaned.json
+        read_only: true
+        bind:
+          create_host_path: false

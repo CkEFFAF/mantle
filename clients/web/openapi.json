@@ -3408,6 +3408,16 @@
             "title": "Hits",
             "type": "integer"
           },
+          "independent": {
+            "default": 0,
+            "title": "Independent",
+            "type": "integer"
+          },
+          "independent_hits": {
+            "default": 0,
+            "title": "Independent Hits",
+            "type": "integer"
+          },
           "negative": {
             "default": 0,
             "title": "Negative",

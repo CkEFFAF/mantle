@@ -150,7 +150,9 @@ async def test_contract_cross_owner_and_duplicate_batches(stores: Stores) -> Non
     assert not replayed
     (result,) = await repo.runs(ME)
     assert result.ended_at == now
-    assert result.metrics == EvaluationMetrics(BATCH_SIZE + 1, BATCH_SIZE + 1)
+    assert result.metrics == EvaluationMetrics(
+        BATCH_SIZE + 1, BATCH_SIZE + 1, independent=1, independent_hits=1
+    )
     current = await memory.get(ME, TARGET)
     assert current and current.use_count == 0 and current.last_used_at is None
     removed = await repo.remove(ME, UUID(int=1))
@@ -231,6 +233,10 @@ async def test_evaluation_http_and_atomic_case_lifecycle(
         AsyncClient(transport=transport, base_url=address) as owner,
         AsyncClient(transport=transport, base_url=address) as other,
     ):
+        # The gateway opens a separate pool in the background during lifespan startup.
+        async with asyncio.timeout(10):
+            while await app.state.databases.get() is None:
+                await asyncio.sleep(0.01)
         assert (await owner.get(path)).status_code == 401
         assert (await owner.get(runs)).status_code == 401
         assert (await owner.get("/v1/evals/signals")).status_code == 401
@@ -334,6 +340,8 @@ async def test_evaluation_http_and_atomic_case_lifecycle(
             "hits": 0,
             "negative": 1,
             "false_hits": 0,
+            "independent": 0,
+            "independent_hits": 0,
         }
         assert (await other.get(runs)).json() == []
         line = (await owner.get(f"/v1/memory/{TARGET}")).json()["lineage"][0]["id"]
@@ -345,3 +353,25 @@ async def test_evaluation_http_and_atomic_case_lifecycle(
         forget = await owner.delete(f"/v1/memory/{TARGET}", headers=headers)
         assert forget.status_code == 200
         assert not (await owner.get(path)).json()["items"]
+
+
+async def test_manual_queries_count_once_across_five_batches(stores: Stores) -> None:
+    now = stores.clock.now()
+    repo, queue = stores.evaluations, stores.queue
+    await stores.scopes.create(ME, ROOT, "project", "recall", None, now)
+    body = "Chart " + " ".join(f"id{i}" for i in range(80))
+    await stores.memory.remember(ME, MemoryDraft(TARGET, ROOT, "fact", body), now)
+    for i in range(102):
+        query = f"id{i}" if i < 100 else "   ID0  "
+        added = await repo.add(ME, UUID(int=90000 + i), TARGET, query, now)
+        assert added
+    started = await repo.start(ME, RUN, now)
+    assert started
+    for _ in range(5):
+        (job,) = await queue.claim("background", 1, 30, now)
+        await run_personal(repo, stores.memory, job, ME, stores.clock)
+        completed = await queue.complete(job, now)
+        assert completed
+    (result,) = await repo.runs(ME)
+    assert result.ended_at == now
+    assert result.metrics == EvaluationMetrics(102, 82, independent=100, independent_hits=80)
