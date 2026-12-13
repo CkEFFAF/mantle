@@ -24,6 +24,7 @@ from .usage_protocol import (
     UsageEntry,
     UsageLimit,
     UsageTotal,
+    WorkflowBudget,
     limit_event,
 )
 
@@ -57,6 +58,7 @@ def _matches(entry: UsageEntry, target: dict[str, str]) -> bool:
 class InMemoryUsageStore:
     def __init__(self, events: InMemoryEventLog) -> None:
         self._events = events
+        self.workflows: dict[tuple[UUID, UUID], WorkflowBudget] = {}
         self._entries: list[tuple[UUID, UsageEntry]] = []
         self._windows: dict[tuple[UUID, UUID, str, str], QuotaWindow] = {}
         self._limits: dict[UUID, tuple[UUID, UsageLimit]] = {}
@@ -125,8 +127,23 @@ class InMemoryUsageStore:
             if owner == ctx.user_id and start <= _hour(entry.ts) < end
         ]
 
+    async def workflow_budget(self, ctx: TenantContext, task_id: UUID) -> WorkflowBudget | None:
+        return self.workflows.get((ctx.user_id, task_id))
+
+    def _balance(self, ctx: TenantContext, run_id: UUID, remaining: int) -> None:
+        for key, value in self.workflows.items():
+            if key[0] == ctx.user_id and value.id == run_id:
+                self.workflows[key] = WorkflowBudget(run_id, max(0, remaining))
+
+    async def block_workflow_budget(self, ctx: TenantContext, run_id: UUID) -> None:
+        self._balance(ctx, run_id, 0)
+
     async def record(self, ctx: TenantContext, entry: UsageEntry) -> None:
         self._entries.append((ctx.user_id, entry))
+        if entry.task_id and (budget := await self.workflow_budget(ctx, entry.task_id)):
+            self._balance(
+                ctx, budget.id, budget.remaining - entry.input_tokens - entry.output_tokens
+            )
 
     async def prompt_calibration(
         self, ctx: TenantContext, start: datetime, end: datetime

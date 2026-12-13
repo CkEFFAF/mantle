@@ -565,6 +565,42 @@
         "title": "ApprovalDecision",
         "type": "object"
       },
+      "ApprovalNode": {
+        "additionalProperties": false,
+        "properties": {
+          "bot_id": {
+            "format": "uuid",
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/NodeId"
+          },
+          "kind": {
+            "const": "approval",
+            "title": "Kind",
+            "type": "string"
+          },
+          "summary": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Summary",
+            "type": "string"
+          },
+          "timeout_seconds": {
+            "$ref": "#/components/schemas/Seconds",
+            "default": 86400
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "bot_id",
+          "summary"
+        ],
+        "title": "ApprovalNode",
+        "type": "object"
+      },
       "ApprovalReply": {
         "properties": {
           "action": {
@@ -1280,6 +1316,82 @@
           "updated_at"
         ],
         "title": "BotReply",
+        "type": "object"
+      },
+      "BranchNode-Input": {
+        "additionalProperties": false,
+        "properties": {
+          "condition": {
+            "$ref": "#/components/schemas/mantle__automation__graph__Predicate"
+          },
+          "id": {
+            "$ref": "#/components/schemas/NodeId"
+          },
+          "if_false": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowNode-Input"
+            },
+            "title": "If False",
+            "type": "array"
+          },
+          "if_true": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowNode-Input"
+            },
+            "title": "If True",
+            "type": "array"
+          },
+          "kind": {
+            "const": "branch",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "condition",
+          "if_true"
+        ],
+        "title": "BranchNode",
+        "type": "object"
+      },
+      "BranchNode-Output": {
+        "additionalProperties": false,
+        "properties": {
+          "condition": {
+            "$ref": "#/components/schemas/Predicate-Output"
+          },
+          "id": {
+            "$ref": "#/components/schemas/NodeId"
+          },
+          "if_false": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowNode-Output"
+            },
+            "title": "If False",
+            "type": "array"
+          },
+          "if_true": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowNode-Output"
+            },
+            "title": "If True",
+            "type": "array"
+          },
+          "kind": {
+            "const": "branch",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "condition",
+          "if_true"
+        ],
+        "title": "BranchNode",
         "type": "object"
       },
       "BrowseBody": {
@@ -6961,6 +7073,25 @@
         "title": "JobHealth",
         "type": "object"
       },
+      "JoinNode": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/NodeId"
+          },
+          "kind": {
+            "const": "join",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind"
+        ],
+        "title": "JoinNode",
+        "type": "object"
+      },
       "JsonObject-Output": {
         "additionalProperties": {
           "$ref": "#/components/schemas/JsonValue"
@@ -6978,6 +7109,11 @@
           "bot",
           "user"
         ],
+        "type": "string"
+      },
+      "Label": {
+        "maxLength": 120,
+        "minLength": 1,
         "type": "string"
       },
       "LayoutBody": {
@@ -7915,6 +8051,116 @@
         "title": "LoginRequest",
         "type": "object"
       },
+      "LoopNode-Input": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowNode-Input"
+            },
+            "minItems": 1,
+            "title": "Body",
+            "type": "array"
+          },
+          "id": {
+            "$ref": "#/components/schemas/NodeId"
+          },
+          "kind": {
+            "const": "loop",
+            "title": "Kind",
+            "type": "string"
+          },
+          "max_iterations": {
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Max Iterations",
+            "type": "integer"
+          },
+          "metric": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Metric"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "until": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/mantle__automation__graph__Predicate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "max_iterations",
+          "body"
+        ],
+        "title": "LoopNode",
+        "type": "object"
+      },
+      "LoopNode-Output": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowNode-Output"
+            },
+            "minItems": 1,
+            "title": "Body",
+            "type": "array"
+          },
+          "id": {
+            "$ref": "#/components/schemas/NodeId"
+          },
+          "kind": {
+            "const": "loop",
+            "title": "Kind",
+            "type": "string"
+          },
+          "max_iterations": {
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Max Iterations",
+            "type": "integer"
+          },
+          "metric": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Metric"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "until": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Predicate-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "max_iterations",
+          "body"
+        ],
+        "title": "LoopNode",
+        "type": "object"
+      },
       "ManagedUser": {
         "properties": {
           "approved_at": {
@@ -8805,6 +9051,42 @@
         ],
         "type": "string"
       },
+      "Metric": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "$ref": "#/components/schemas/Label"
+          },
+          "op": {
+            "enum": [
+              "gte",
+              "lte",
+              "gt",
+              "lt",
+              "eq"
+            ],
+            "title": "Op",
+            "type": "string"
+          },
+          "record_id": {
+            "format": "uuid",
+            "title": "Record Id",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "number"
+          }
+        },
+        "required": [
+          "record_id",
+          "field",
+          "op",
+          "value"
+        ],
+        "title": "Metric",
+        "type": "object"
+      },
       "MetricKeyReply": {
         "properties": {
           "key": {
@@ -8999,6 +9281,10 @@
         ],
         "type": "string"
       },
+      "NodeId": {
+        "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,47}$",
+        "type": "string"
+      },
       "Notice": {
         "additionalProperties": false,
         "properties": {
@@ -9109,7 +9395,8 @@
           "message.question",
           "approval.requested",
           "memory.question",
-          "trigger.disabled"
+          "trigger.disabled",
+          "workflow.notice"
         ],
         "type": "string"
       },
@@ -9210,6 +9497,18 @@
               }
             ],
             "title": "Trigger Id"
+          },
+          "workflow_step_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow Step Id"
           }
         },
         "title": "NoticeSource",
@@ -9281,6 +9580,32 @@
           "unread_count"
         ],
         "title": "NotificationPage",
+        "type": "object"
+      },
+      "NotifyNode": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/NodeId"
+          },
+          "kind": {
+            "const": "notify",
+            "title": "Kind",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "text"
+        ],
+        "title": "NotifyNode",
         "type": "object"
       },
       "OfficeLaunch": {
@@ -9523,6 +9848,70 @@
           "summary"
         ],
         "title": "Packet",
+        "type": "object"
+      },
+      "ParallelNode-Input": {
+        "additionalProperties": false,
+        "properties": {
+          "branches": {
+            "items": {
+              "items": {
+                "$ref": "#/components/schemas/WorkflowNode-Input"
+              },
+              "type": "array"
+            },
+            "maxItems": 12,
+            "minItems": 2,
+            "title": "Branches",
+            "type": "array"
+          },
+          "id": {
+            "$ref": "#/components/schemas/NodeId"
+          },
+          "kind": {
+            "const": "parallel",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "branches"
+        ],
+        "title": "ParallelNode",
+        "type": "object"
+      },
+      "ParallelNode-Output": {
+        "additionalProperties": false,
+        "properties": {
+          "branches": {
+            "items": {
+              "items": {
+                "$ref": "#/components/schemas/WorkflowNode-Output"
+              },
+              "type": "array"
+            },
+            "maxItems": 12,
+            "minItems": 2,
+            "title": "Branches",
+            "type": "array"
+          },
+          "id": {
+            "$ref": "#/components/schemas/NodeId"
+          },
+          "kind": {
+            "const": "parallel",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "branches"
+        ],
+        "title": "ParallelNode",
         "type": "object"
       },
       "PasskeyLoginRequest": {
@@ -9972,43 +10361,10 @@
         "title": "PostMessage",
         "type": "object"
       },
-      "Predicate": {
-        "additionalProperties": false,
-        "properties": {
-          "op": {
-            "$ref": "#/components/schemas/Operator"
-          },
-          "path": {
-            "items": {
-              "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$",
-              "type": "string"
-            },
-            "maxItems": 6,
-            "minItems": 1,
-            "title": "Path",
-            "type": "array"
-          },
-          "value": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Scalar"
-              },
-              {
-                "items": {
-                  "$ref": "#/components/schemas/Scalar"
-                },
-                "type": "array"
-              }
-            ],
-            "title": "Value"
-          }
-        },
-        "required": [
-          "path",
-          "op"
-        ],
-        "title": "Predicate",
-        "type": "object"
+      "Predicate-Output": {
+        "maxLength": 512,
+        "minLength": 1,
+        "type": "string"
       },
       "Preferences": {
         "additionalProperties": false,
@@ -10282,7 +10638,7 @@
           },
           "where": {
             "items": {
-              "$ref": "#/components/schemas/Predicate"
+              "$ref": "#/components/schemas/mantle__substrate__records_protocol__Predicate"
             },
             "maxItems": 16,
             "title": "Where",
@@ -10450,6 +10806,25 @@
           "mantle"
         ],
         "type": "string"
+      },
+      "RecordField": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "$ref": "#/components/schemas/Label"
+          },
+          "record_id": {
+            "format": "uuid",
+            "title": "Record Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "record_id",
+          "field"
+        ],
+        "title": "RecordField",
+        "type": "object"
       },
       "RecordPage": {
         "properties": {
@@ -11352,7 +11727,7 @@
             "type": "string"
           },
           "status": {
-            "$ref": "#/components/schemas/RunStatus"
+            "$ref": "#/components/schemas/mantle__substrate__tasks_protocol__RunStatus"
           },
           "summary": {
             "anyOf": [
@@ -11392,18 +11767,6 @@
         ],
         "title": "RunReply",
         "type": "object"
-      },
-      "RunStatus": {
-        "enum": [
-          "running",
-          "waiting",
-          "paused",
-          "done",
-          "failed",
-          "cancelled",
-          "lost"
-        ],
-        "type": "string"
       },
       "SampleTitle": {
         "additionalProperties": false,
@@ -11713,6 +12076,11 @@
         "title": "SearchReply",
         "type": "object"
       },
+      "Seconds": {
+        "maximum": 31622400.0,
+        "minimum": 1.0,
+        "type": "integer"
+      },
       "Selection": {
         "discriminator": {
           "mapping": {
@@ -11887,6 +12255,41 @@
         "title": "StartEvaluation",
         "type": "object"
       },
+      "StartWorkflow": {
+        "additionalProperties": false,
+        "properties": {
+          "inputs": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Inputs",
+            "type": "object"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "title": "StartWorkflow",
+        "type": "object"
+      },
+      "StepStatus": {
+        "enum": [
+          "waiting",
+          "done",
+          "failed",
+          "cancelled"
+        ],
+        "type": "string"
+      },
       "StepUpRequest": {
         "additionalProperties": false,
         "properties": {
@@ -11922,6 +12325,48 @@
           }
         },
         "title": "StepUpRequest",
+        "type": "object"
+      },
+      "StopRules": {
+        "additionalProperties": false,
+        "properties": {
+          "deadline": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline"
+          },
+          "max_tokens": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1000000000000.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Tokens"
+          },
+          "metric": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Metric"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "StopRules",
         "type": "object"
       },
       "SummaryKind": {
@@ -12085,6 +12530,35 @@
         "title": "Target",
         "type": "object"
       },
+      "TaskNode": {
+        "additionalProperties": false,
+        "properties": {
+          "bot_id": {
+            "format": "uuid",
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/NodeId"
+          },
+          "kind": {
+            "const": "task",
+            "title": "Kind",
+            "type": "string"
+          },
+          "task_template": {
+            "$ref": "#/components/schemas/TriggerTemplate"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "bot_id",
+          "task_template"
+        ],
+        "title": "TaskNode",
+        "type": "object"
+      },
       "TaskReply": {
         "properties": {
           "bot_id": {
@@ -12205,6 +12679,18 @@
               }
             ],
             "title": "Waiting Reason"
+          },
+          "workflow_run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow Run Id"
           }
         },
         "required": [
@@ -12546,6 +13032,35 @@
           "grants"
         ],
         "title": "TokenReply",
+        "type": "object"
+      },
+      "ToolNode": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "$ref": "#/components/schemas/RecordField"
+          },
+          "id": {
+            "$ref": "#/components/schemas/NodeId"
+          },
+          "kind": {
+            "const": "tool",
+            "title": "Kind",
+            "type": "string"
+          },
+          "tool": {
+            "const": "records.get",
+            "title": "Tool",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "tool",
+          "args"
+        ],
+        "title": "ToolNode",
         "type": "object"
       },
       "TotpConfirmationReply": {
@@ -13924,6 +14439,75 @@
         "title": "VisualAttempt",
         "type": "object"
       },
+      "WaitNode": {
+        "additionalProperties": false,
+        "properties": {
+          "condition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Predicate-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/NodeId"
+          },
+          "kind": {
+            "const": "wait",
+            "title": "Kind",
+            "type": "string"
+          },
+          "metric": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Metric"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "seconds": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Seconds"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "signal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NodeId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "timeout_seconds": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Seconds"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind"
+        ],
+        "title": "WaitNode",
+        "type": "object"
+      },
       "WaitingOn": {
         "enum": [
           "user",
@@ -14113,6 +14697,626 @@
         ],
         "type": "string"
       },
+      "WorkflowChanges": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "graph": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkflowGraph-Input"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Label"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "title": "WorkflowChanges",
+        "type": "object"
+      },
+      "WorkflowDefinition": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "graph": {
+            "$ref": "#/components/schemas/WorkflowGraph-Input"
+          },
+          "name": {
+            "$ref": "#/components/schemas/Label"
+          }
+        },
+        "required": [
+          "name",
+          "graph"
+        ],
+        "title": "WorkflowDefinition",
+        "type": "object"
+      },
+      "WorkflowGraph-Input": {
+        "additionalProperties": false,
+        "properties": {
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowNode-Input"
+            },
+            "maxItems": 128,
+            "minItems": 1,
+            "title": "Nodes",
+            "type": "array"
+          },
+          "stop": {
+            "$ref": "#/components/schemas/StopRules"
+          }
+        },
+        "required": [
+          "nodes"
+        ],
+        "title": "WorkflowGraph",
+        "type": "object"
+      },
+      "WorkflowGraph-Output": {
+        "additionalProperties": false,
+        "properties": {
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowNode-Output"
+            },
+            "maxItems": 128,
+            "minItems": 1,
+            "title": "Nodes",
+            "type": "array"
+          },
+          "stop": {
+            "$ref": "#/components/schemas/StopRules"
+          }
+        },
+        "required": [
+          "nodes"
+        ],
+        "title": "WorkflowGraph",
+        "type": "object"
+      },
+      "WorkflowInfo": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "name",
+          "enabled",
+          "source",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "WorkflowInfo",
+        "type": "object"
+      },
+      "WorkflowNode-Input": {
+        "discriminator": {
+          "mapping": {
+            "approval": "#/components/schemas/ApprovalNode",
+            "branch": "#/components/schemas/BranchNode-Input",
+            "join": "#/components/schemas/JoinNode",
+            "loop": "#/components/schemas/LoopNode-Input",
+            "notify": "#/components/schemas/NotifyNode",
+            "parallel": "#/components/schemas/ParallelNode-Input",
+            "task": "#/components/schemas/TaskNode",
+            "tool": "#/components/schemas/ToolNode",
+            "wait": "#/components/schemas/WaitNode"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/TaskNode"
+          },
+          {
+            "$ref": "#/components/schemas/ToolNode"
+          },
+          {
+            "$ref": "#/components/schemas/WaitNode"
+          },
+          {
+            "$ref": "#/components/schemas/ApprovalNode"
+          },
+          {
+            "$ref": "#/components/schemas/NotifyNode"
+          },
+          {
+            "$ref": "#/components/schemas/BranchNode-Input"
+          },
+          {
+            "$ref": "#/components/schemas/ParallelNode-Input"
+          },
+          {
+            "$ref": "#/components/schemas/JoinNode"
+          },
+          {
+            "$ref": "#/components/schemas/LoopNode-Input"
+          }
+        ]
+      },
+      "WorkflowNode-Output": {
+        "discriminator": {
+          "mapping": {
+            "approval": "#/components/schemas/ApprovalNode",
+            "branch": "#/components/schemas/BranchNode-Output",
+            "join": "#/components/schemas/JoinNode",
+            "loop": "#/components/schemas/LoopNode-Output",
+            "notify": "#/components/schemas/NotifyNode",
+            "parallel": "#/components/schemas/ParallelNode-Output",
+            "task": "#/components/schemas/TaskNode",
+            "tool": "#/components/schemas/ToolNode",
+            "wait": "#/components/schemas/WaitNode"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/TaskNode"
+          },
+          {
+            "$ref": "#/components/schemas/ToolNode"
+          },
+          {
+            "$ref": "#/components/schemas/WaitNode"
+          },
+          {
+            "$ref": "#/components/schemas/ApprovalNode"
+          },
+          {
+            "$ref": "#/components/schemas/NotifyNode"
+          },
+          {
+            "$ref": "#/components/schemas/BranchNode-Output"
+          },
+          {
+            "$ref": "#/components/schemas/ParallelNode-Output"
+          },
+          {
+            "$ref": "#/components/schemas/JoinNode"
+          },
+          {
+            "$ref": "#/components/schemas/LoopNode-Output"
+          }
+        ]
+      },
+      "WorkflowRef": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "version"
+        ],
+        "title": "WorkflowRef",
+        "type": "object"
+      },
+      "WorkflowReply": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "graph": {
+            "$ref": "#/components/schemas/WorkflowGraph-Output"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "name",
+          "enabled",
+          "source",
+          "created_at",
+          "updated_at",
+          "graph"
+        ],
+        "title": "WorkflowReply",
+        "type": "object"
+      },
+      "WorkflowRunInfo": {
+        "properties": {
+          "active_nodes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Active Nodes",
+            "type": "array"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/mantle__substrate__workflows_protocol__RunStatus"
+          },
+          "stop": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Stop",
+            "type": "object"
+          },
+          "wake_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wake At"
+          },
+          "workflow_id": {
+            "format": "uuid",
+            "title": "Workflow Id",
+            "type": "string"
+          },
+          "workflow_version": {
+            "title": "Workflow Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "workflow_id",
+          "workflow_version",
+          "status",
+          "revision",
+          "active_nodes",
+          "started_at",
+          "ended_at",
+          "wake_at",
+          "stop"
+        ],
+        "title": "WorkflowRunInfo",
+        "type": "object"
+      },
+      "WorkflowRunReply": {
+        "properties": {
+          "active_nodes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Active Nodes",
+            "type": "array"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/mantle__substrate__workflows_protocol__RunStatus"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowStepReply"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "stop": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Stop",
+            "type": "object"
+          },
+          "wake_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wake At"
+          },
+          "workflow_id": {
+            "format": "uuid",
+            "title": "Workflow Id",
+            "type": "string"
+          },
+          "workflow_version": {
+            "title": "Workflow Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "workflow_id",
+          "workflow_version",
+          "status",
+          "revision",
+          "active_nodes",
+          "started_at",
+          "ended_at",
+          "wake_at",
+          "stop",
+          "steps"
+        ],
+        "title": "WorkflowRunReply",
+        "type": "object"
+      },
+      "WorkflowSignal": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "maximum": 512.0,
+            "minimum": 1.0,
+            "title": "Attempt",
+            "type": "integer"
+          },
+          "name": {
+            "$ref": "#/components/schemas/NodeId"
+          },
+          "node_id": {
+            "$ref": "#/components/schemas/NodeId"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/mantle__core__protocol__JsonObject__2"
+          }
+        },
+        "required": [
+          "node_id",
+          "attempt",
+          "name"
+        ],
+        "title": "WorkflowSignal",
+        "type": "object"
+      },
+      "WorkflowStepReply": {
+        "properties": {
+          "approval_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Id"
+          },
+          "attempt": {
+            "title": "Attempt",
+            "type": "integer"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "node_id": {
+            "title": "Node Id",
+            "type": "string"
+          },
+          "ordinal": {
+            "title": "Ordinal",
+            "type": "integer"
+          },
+          "output": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Output",
+            "type": "object"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/StepStatus"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "wake_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wake At"
+          }
+        },
+        "required": [
+          "id",
+          "node_id",
+          "attempt",
+          "ordinal",
+          "kind",
+          "status",
+          "started_at",
+          "ended_at",
+          "wake_at",
+          "task_id",
+          "approval_id",
+          "output"
+        ],
+        "title": "WorkflowStepReply",
+        "type": "object"
+      },
       "WriteAction": {
         "enum": [
           "add",
@@ -14280,6 +15484,11 @@
         ],
         "title": "_RegistrationResponse",
         "type": "object"
+      },
+      "mantle__automation__graph__Predicate": {
+        "maxLength": 512,
+        "minLength": 1,
+        "type": "string"
       },
       "mantle__core__protocol__JsonObject__1": {
         "additionalProperties": {
@@ -14489,6 +15698,66 @@
         ],
         "title": "Preview",
         "type": "object"
+      },
+      "mantle__substrate__records_protocol__Predicate": {
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "$ref": "#/components/schemas/Operator"
+          },
+          "path": {
+            "items": {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            "maxItems": 6,
+            "minItems": 1,
+            "title": "Path",
+            "type": "array"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Scalar"
+              },
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Scalar"
+                },
+                "type": "array"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "path",
+          "op"
+        ],
+        "title": "Predicate",
+        "type": "object"
+      },
+      "mantle__substrate__tasks_protocol__RunStatus": {
+        "enum": [
+          "running",
+          "waiting",
+          "paused",
+          "done",
+          "failed",
+          "cancelled",
+          "lost"
+        ],
+        "type": "string"
+      },
+      "mantle__substrate__workflows_protocol__RunStatus": {
+        "enum": [
+          "running",
+          "waiting",
+          "done",
+          "failed",
+          "cancelled"
+        ],
+        "type": "string"
       }
     }
   },
@@ -40925,6 +42194,906 @@
           "usage"
         ],
         "x-mantle-idempotent": false
+      }
+    },
+    "/v1/workflow-runs/{run_id}": {
+      "get": {
+        "operationId": "get_workflow_run_v1_workflow_runs__run_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowRunReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Workflow Run",
+        "tags": [
+          "workflows"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/workflow-runs/{run_id}/cancel": {
+      "post": {
+        "operationId": "cancel_workflow_run_v1_workflow_runs__run_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowRunInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Cancel Workflow Run",
+        "tags": [
+          "workflows"
+        ],
+        "x-mantle-idempotent": false,
+        "x-mantle-step-up": true
+      }
+    },
+    "/v1/workflow-runs/{run_id}/signal": {
+      "post": {
+        "operationId": "signal_workflow_v1_workflow_runs__run_id__signal_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowSignal"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowRunInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Signal Workflow",
+        "tags": [
+          "workflows"
+        ],
+        "x-mantle-idempotent": true,
+        "x-mantle-step-up": true
+      }
+    },
+    "/v1/workflows": {
+      "get": {
+        "operationId": "list_workflows_v1_workflows_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/WorkflowInfo"
+                  },
+                  "title": "Response List Workflows V1 Workflows Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "List Workflows",
+        "tags": [
+          "workflows"
+        ],
+        "x-mantle-idempotent": false
+      },
+      "post": {
+        "operationId": "create_workflow_v1_workflows_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowDefinition"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowRef"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Create Workflow",
+        "tags": [
+          "workflows"
+        ],
+        "x-mantle-idempotent": true,
+        "x-mantle-step-up": true
+      }
+    },
+    "/v1/workflows/{workflow_id}": {
+      "delete": {
+        "operationId": "delete_workflow_v1_workflows__workflow_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workflow_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workflow Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Delete Workflow",
+        "tags": [
+          "workflows"
+        ],
+        "x-mantle-idempotent": false,
+        "x-mantle-step-up": true
+      },
+      "get": {
+        "operationId": "get_workflow_v1_workflows__workflow_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workflow_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workflow Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Workflow",
+        "tags": [
+          "workflows"
+        ],
+        "x-mantle-idempotent": false
+      },
+      "patch": {
+        "operationId": "change_workflow_v1_workflows__workflow_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workflow_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workflow Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowChanges"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Change Workflow",
+        "tags": [
+          "workflows"
+        ],
+        "x-mantle-idempotent": false,
+        "x-mantle-step-up": true
+      }
+    },
+    "/v1/workflows/{workflow_id}/runs": {
+      "post": {
+        "operationId": "start_workflow_v1_workflows__workflow_id__runs_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workflow_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workflow Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartWorkflow"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowRunInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Start Workflow",
+        "tags": [
+          "workflows"
+        ],
+        "x-mantle-idempotent": true,
+        "x-mantle-step-up": true
       }
     }
   }

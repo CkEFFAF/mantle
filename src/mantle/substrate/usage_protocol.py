@@ -213,7 +213,21 @@ def limit_event(ctx: TenantContext, limit_id: UUID, event_type: str) -> EventDra
     )
 
 
+@dataclass(frozen=True, slots=True)
+class WorkflowBudget:
+    id: UUID
+    remaining: int
+
+
 class UsageStore(Protocol):
+    async def workflow_budget(self, ctx: TenantContext, task_id: UUID) -> WorkflowBudget | None:
+        """Read the shared run balance, or zero when the run is closed."""
+        ...
+
+    async def block_workflow_budget(self, ctx: TenantContext, run_id: UUID) -> None:
+        """Persist a rejected estimate so the next wake also cancels pending steps."""
+        ...
+
     async def record(self, ctx: TenantContext, entry: UsageEntry) -> None:
         """Store the call and add it to its hourly bucket in one transaction."""
         ...

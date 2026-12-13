@@ -60,6 +60,10 @@ def matches(condition: str, event: Event, bot_id: UUID) -> bool:
         "bot": event.payload.get("bot_id"),
         "self": str(bot_id),
     }
+    return evaluate(condition, data)
+
+
+def evaluate(condition: str, data: JsonObject) -> bool:
     try:
         result = compile_condition(condition).evaluate(
             {key: json_to_cel(value) for key, value in data.items()}

@@ -143,6 +143,7 @@ ignore_imports = [
     "mantle.** -> mantle.substrate.auth_protocol",
     "mantle.** -> mantle.substrate.events_protocol",
     "mantle.** -> mantle.substrate.triggers_protocol",
+    "mantle.** -> mantle.substrate.workflows_protocol",
     "mantle.** -> mantle.substrate.idempotency_protocol",
     "mantle.** -> mantle.substrate.devices_protocol",
     "mantle.** -> mantle.substrate.shares_protocol",

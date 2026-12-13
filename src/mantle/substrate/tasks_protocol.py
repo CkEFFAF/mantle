@@ -93,12 +93,13 @@ class Task:
     updated_at: datetime
     has_device_job: bool = False
     trigger_id: UUID | None = None
+    workflow_run_id: UUID | None = None
 
     @property
     def untrusted_handoff(self) -> bool:
         """Copied and automated requests can carry untrusted external text."""
         return (
-            self.created_by.get("source") in ("handoff", "trigger")
+            self.created_by.get("source") in ("handoff", "trigger", "workflow")
             and self.created_by.get("trust") == "untrusted"
         )
 
@@ -161,6 +162,7 @@ class TaskDraft:
     parent_id: UUID | None = None
     device_job: JsonObject | None = field(default=None, repr=False)
     trigger_id: UUID | None = None
+    workflow_run_id: UUID | None = None
 
     def __post_init__(self) -> None:
         if not 1 <= len(self.title) <= 200 or not -100 <= self.priority <= 100:

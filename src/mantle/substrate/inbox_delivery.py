@@ -14,7 +14,7 @@ async def schedule_notice(
     db: Database,
     unit: DatabaseUnitOfWork,
     now: datetime,
-    source: Literal["message", "task", "approval", "memory", "trigger"],
+    source: Literal["message", "task", "approval", "memory", "trigger", "workflow"],
     target: UUID,
     event_id: int | None = None,
     *,
@@ -24,7 +24,9 @@ async def schedule_notice(
     waiting_on: str | None = None,
     transition_version: int | None = None,
 ) -> None:
-    if not db.inbox_enabled:
+    # A notify node is an explicit durable delivery request. Keep it queued
+    # while the inbox consumer is offline, just like other pending work.
+    if not db.inbox_enabled and source != "workflow":
         return
     tenant = unit.tenant
     if tenant is None:

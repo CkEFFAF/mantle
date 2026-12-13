@@ -93,6 +93,7 @@ _DECIDE = f"""
     UPDATE public.approvals SET status = $2, remember = $3, decided_at = $4, decided_via = 'ui',
       invocation = CASE WHEN $2 = 'approved' THEN invocation END
     WHERE id = $1 AND status = 'pending' AND (expires_at IS NULL OR expires_at > $4)
+      AND (NOT $3 OR op <> 'workflow.approve')
     RETURNING {_APPROVAL}
 """
 _EXPIRE = f"""

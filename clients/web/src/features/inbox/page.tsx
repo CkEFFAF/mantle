@@ -24,7 +24,7 @@ const priority = ['urgent', 'high', 'normal', 'low']
 const icons = {
   'task.done': CircleCheck, 'task.failed': CircleAlert, 'task.waiting': BellRing,
   'message.question': MessageCircleQuestion, 'approval.requested': ShieldCheck, 'memory.question': ListChecks,
-  'trigger.disabled': ShieldCheck,
+  'trigger.disabled': ShieldCheck, 'workflow.notice': ListChecks,
 }
 
 function Destination({ row }: { row: Notice }) {
@@ -73,13 +73,15 @@ function Entry({ row, view, label, user }: { row: Notice; view: View; label: str
         </h3>
         <time dateTime={row.updated_at}>{formatTime(row.updated_at, i18n.language, zone)}</time>
       </div>
+      {(row.kind === 'workflow.notice' || row.kind === 'trigger.disabled') && row.body &&
+        <p className={styles.noticeBody}>{row.body}</p>}
       <div className={styles.meta}>
         <span>{label}</span>
         {row.count > 1 && <span className={styles.count}>{t('inbox.merged', { count: row.count })}</span>}
         {view === 'later' && row.snoozed_until && <span>{t('inbox.until', { time: formatTime(row.snoozed_until, i18n.language, zone) })}</span>}
       </div>
       <div className={styles.actions}>
-        {!row.kind.startsWith('task.') && !handled && <button aria-expanded={open} className={styles.review}
+        {['message.question', 'approval.requested', 'memory.question'].includes(row.kind) && !handled && <button aria-expanded={open} className={styles.review}
           onClick={() => expand(!open)}>{t(open ? 'inbox.close' : 'inbox.act')} <ChevronDown size={14} /></button>}
         {handled && <span role="status">{t('inbox.handled')}</span>}
         <Destination row={row} />
@@ -122,6 +124,7 @@ export function InboxPage() {
     const name = bots.data?.find((bot) => bot.id === row.source.bot_id)?.name
     if (name) return name
     if (row.source.bot_id) return t('inbox.bot') + ' · ' + row.source.bot_id.slice(-8)
+    if (row.source.workflow_step_id) return t('inbox.workflow')
     if (row.source.trigger_id) return t('inbox.trigger')
     if (row.source.question_id) return t('inbox.memory')
     if (row.source.approval_id) return t('inbox.device')

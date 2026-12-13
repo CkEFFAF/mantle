@@ -32,6 +32,7 @@ _LABELS: dict[NoticeKind, tuple[Priority, str]] = {
     "message.question": ("high", "Choose a task"),
     "approval.requested": ("high", "Device approval needed"),
     "memory.question": ("normal", "Review a memory conflict"),
+    "workflow.notice": ("normal", "Workflow update"),
     "trigger.disabled": ("high", "Trigger disabled after five failures"),
 }
 
@@ -121,6 +122,7 @@ class Attention:
         bots: BotStore,
         conversations: ConversationStore,
         access: DeviceAccessStore,
+        workflow_text: str | None = None,
     ) -> bool:
         """True means the store already completed the job in the delivery transaction."""
         if job.owner_id != ctx.user_id or job.kind != DELIVER:
@@ -191,6 +193,11 @@ class Attention:
                 conversation_id=message.conversation_id,
                 event_id=event_id,
             )
+        elif entity == "workflow":
+            if not workflow_text:
+                return False
+            kind = "workflow.notice"
+            source = NoticeSource(workflow_step_id=target, event_id=event_id)
         elif entity == "trigger":
             kind = "trigger.disabled"
             source = NoticeSource(trigger_id=target, event_id=event_id)
@@ -215,7 +222,7 @@ class Attention:
             kind=kind,
             priority=priority,
             title=title,
-            body=f"Trigger {target}" if entity == "trigger" else "",
+            body=f"Trigger {target}" if entity == "trigger" else (workflow_text or ""),
             source=source,
         )
         bot = await bots.get(ctx, source.bot_id) if source.bot_id else None

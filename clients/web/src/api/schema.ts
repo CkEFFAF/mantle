@@ -3514,6 +3514,111 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workflow-runs/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Workflow Run */
+        get: operations["get_workflow_run_v1_workflow_runs__run_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workflow-runs/{run_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Workflow Run */
+        post: operations["cancel_workflow_run_v1_workflow_runs__run_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workflow-runs/{run_id}/signal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Signal Workflow */
+        post: operations["signal_workflow_v1_workflow_runs__run_id__signal_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workflows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Workflows */
+        get: operations["list_workflows_v1_workflows_get"];
+        put?: never;
+        /** Create Workflow */
+        post: operations["create_workflow_v1_workflows_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workflows/{workflow_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Workflow */
+        get: operations["get_workflow_v1_workflows__workflow_id__get"];
+        put?: never;
+        post?: never;
+        /** Delete Workflow */
+        delete: operations["delete_workflow_v1_workflows__workflow_id__delete"];
+        options?: never;
+        head?: never;
+        /** Change Workflow */
+        patch: operations["change_workflow_v1_workflows__workflow_id__patch"];
+        trace?: never;
+    };
+    "/v1/workflows/{workflow_id}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start Workflow */
+        post: operations["start_workflow_v1_workflows__workflow_id__runs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -3733,6 +3838,24 @@ export interface components {
              * @enum {string}
              */
             decision: "once" | "always" | "deny";
+        };
+        /** ApprovalNode */
+        ApprovalNode: {
+            /**
+             * Bot Id
+             * Format: uuid
+             */
+            bot_id: string;
+            id: components["schemas"]["NodeId"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "approval";
+            /** Summary */
+            summary: string;
+            /** @default 86400 */
+            timeout_seconds: components["schemas"]["Seconds"];
         };
         /** ApprovalReply */
         ApprovalReply: {
@@ -3965,6 +4088,34 @@ export interface components {
             updated_at: string;
             /** Version */
             version: number;
+        };
+        /** BranchNode */
+        "BranchNode-Input": {
+            condition: components["schemas"]["mantle__automation__graph__Predicate"];
+            id: components["schemas"]["NodeId"];
+            /** If False */
+            if_false?: components["schemas"]["WorkflowNode-Input"][];
+            /** If True */
+            if_true: components["schemas"]["WorkflowNode-Input"][];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "branch";
+        };
+        /** BranchNode */
+        "BranchNode-Output": {
+            condition: components["schemas"]["Predicate-Output"];
+            id: components["schemas"]["NodeId"];
+            /** If False */
+            if_false?: components["schemas"]["WorkflowNode-Output"][];
+            /** If True */
+            if_true: components["schemas"]["WorkflowNode-Output"][];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "branch";
         };
         /** BrowseBody */
         BrowseBody: {
@@ -6071,12 +6222,22 @@ export interface components {
              */
             running: number;
         };
+        /** JoinNode */
+        JoinNode: {
+            id: components["schemas"]["NodeId"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "join";
+        };
         "JsonObject-Output": {
             [key: string]: components["schemas"]["JsonValue"];
         };
         JsonValue: unknown;
         /** @enum {string} */
         Kind: "record" | "memory" | "message" | "file" | "task" | "bot" | "user";
+        Label: string;
         /** LayoutBody */
         LayoutBody: {
             /** Scope Id */
@@ -6374,6 +6535,36 @@ export interface components {
             password: string;
             /** Slider */
             slider?: components["schemas"]["VisualAttempt"] | components["schemas"]["EmailAttempt"] | null;
+        };
+        /** LoopNode */
+        "LoopNode-Input": {
+            /** Body */
+            body: components["schemas"]["WorkflowNode-Input"][];
+            id: components["schemas"]["NodeId"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "loop";
+            /** Max Iterations */
+            max_iterations: number;
+            metric?: components["schemas"]["Metric"] | null;
+            until?: components["schemas"]["mantle__automation__graph__Predicate"] | null;
+        };
+        /** LoopNode */
+        "LoopNode-Output": {
+            /** Body */
+            body: components["schemas"]["WorkflowNode-Output"][];
+            id: components["schemas"]["NodeId"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "loop";
+            /** Max Iterations */
+            max_iterations: number;
+            metric?: components["schemas"]["Metric"] | null;
+            until?: components["schemas"]["Predicate-Output"] | null;
         };
         /** ManagedUser */
         ManagedUser: {
@@ -6705,6 +6896,22 @@ export interface components {
         };
         /** @enum {string} */
         MessageStatus: "streaming" | "complete" | "failed" | "redacted";
+        /** Metric */
+        Metric: {
+            field: components["schemas"]["Label"];
+            /**
+             * Op
+             * @enum {string}
+             */
+            op: "gte" | "lte" | "gt" | "lt" | "eq";
+            /**
+             * Record Id
+             * Format: uuid
+             */
+            record_id: string;
+            /** Value */
+            value: number;
+        };
         /** MetricKeyReply */
         MetricKeyReply: {
             /** Key */
@@ -6779,6 +6986,7 @@ export interface components {
         };
         /** @enum {string} */
         NightPolicy: "quiet" | "normal" | "urgent_only";
+        NodeId: string;
         /** Notice */
         Notice: {
             /** Body */
@@ -6819,7 +7027,7 @@ export interface components {
             updated_at: string;
         };
         /** @enum {string} */
-        NoticeKind: "task.waiting" | "task.failed" | "task.done" | "message.question" | "approval.requested" | "memory.question" | "trigger.disabled";
+        NoticeKind: "task.waiting" | "task.failed" | "task.done" | "message.question" | "approval.requested" | "memory.question" | "trigger.disabled" | "workflow.notice";
         /** NoticeSource */
         NoticeSource: {
             /** Approval Id */
@@ -6838,6 +7046,8 @@ export interface components {
             task_id?: string | null;
             /** Trigger Id */
             trigger_id?: string | null;
+            /** Workflow Step Id */
+            workflow_step_id?: string | null;
         };
         /** NotificationAction */
         NotificationAction: {
@@ -6853,6 +7063,17 @@ export interface components {
             next_cursor?: string | null;
             /** Unread Count */
             unread_count: number;
+        };
+        /** NotifyNode */
+        NotifyNode: {
+            id: components["schemas"]["NodeId"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "notify";
+            /** Text */
+            text: string;
         };
         /** OfficeLaunch */
         OfficeLaunch: {
@@ -6933,6 +7154,28 @@ export interface components {
             to_bot?: string | null;
             /** To Device */
             to_device?: string | null;
+        };
+        /** ParallelNode */
+        "ParallelNode-Input": {
+            /** Branches */
+            branches: components["schemas"]["WorkflowNode-Input"][][];
+            id: components["schemas"]["NodeId"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "parallel";
+        };
+        /** ParallelNode */
+        "ParallelNode-Output": {
+            /** Branches */
+            branches: components["schemas"]["WorkflowNode-Output"][][];
+            id: components["schemas"]["NodeId"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "parallel";
         };
         /** PasskeyLoginRequest */
         PasskeyLoginRequest: {
@@ -7085,14 +7328,7 @@ export interface components {
             /** Thread Id */
             thread_id?: string | null;
         };
-        /** Predicate */
-        Predicate: {
-            op: components["schemas"]["Operator"];
-            /** Path */
-            path: string[];
-            /** Value */
-            value?: components["schemas"]["Scalar"] | components["schemas"]["Scalar"][];
-        };
+        "Predicate-Output": string;
         /** Preferences */
         Preferences: {
             /**
@@ -7203,7 +7439,7 @@ export interface components {
             /** Types */
             types?: string[];
             /** Where */
-            where?: components["schemas"]["Predicate"][];
+            where?: components["schemas"]["mantle__substrate__records_protocol__Predicate"][];
         };
         /** QuietHours */
         QuietHours: {
@@ -7269,6 +7505,15 @@ export interface components {
         };
         /** @enum {string} */
         RecipeName: "chatgpt" | "claude" | "octopus" | "mantle";
+        /** RecordField */
+        RecordField: {
+            field: components["schemas"]["Label"];
+            /**
+             * Record Id
+             * Format: uuid
+             */
+            record_id: string;
+        };
         /** RecordPage */
         RecordPage: {
             /** Items */
@@ -7626,7 +7871,7 @@ export interface components {
              * Format: date-time
              */
             started_at: string;
-            status: components["schemas"]["RunStatus"];
+            status: components["schemas"]["mantle__substrate__tasks_protocol__RunStatus"];
             /** Summary */
             summary: string | null;
             /**
@@ -7640,8 +7885,6 @@ export interface components {
              */
             task_id: string;
         };
-        /** @enum {string} */
-        RunStatus: "running" | "waiting" | "paused" | "done" | "failed" | "cancelled" | "lost";
         /** SampleTitle */
         SampleTitle: {
             /**
@@ -7753,6 +7996,7 @@ export interface components {
             /** Timed Out */
             timed_out?: components["schemas"]["Kind"][];
         };
+        Seconds: number;
         Selection: components["schemas"]["TextSelection"] | components["schemas"]["YSelection"] | components["schemas"]["PdfSelection"] | components["schemas"]["CellSelection"];
         /** SeriesReply */
         SeriesReply: {
@@ -7823,12 +8067,31 @@ export interface components {
              */
             suite: "personal";
         };
+        /** StartWorkflow */
+        StartWorkflow: {
+            /** Inputs */
+            inputs?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+            /** Version */
+            version?: number | null;
+        };
+        /** @enum {string} */
+        StepStatus: "waiting" | "done" | "failed" | "cancelled";
         /** StepUpRequest */
         StepUpRequest: {
             /** Code */
             code?: string | null;
             /** Password */
             password?: string | null;
+        };
+        /** StopRules */
+        StopRules: {
+            /** Deadline */
+            deadline?: string | null;
+            /** Max Tokens */
+            max_tokens?: number | null;
+            metric?: components["schemas"]["Metric"] | null;
         };
         /** @enum {string} */
         SummaryKind: "idle" | "manual" | "rolling";
@@ -7888,6 +8151,21 @@ export interface components {
             /** Project */
             project?: string | null;
         };
+        /** TaskNode */
+        TaskNode: {
+            /**
+             * Bot Id
+             * Format: uuid
+             */
+            bot_id: string;
+            id: components["schemas"]["NodeId"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "task";
+            task_template: components["schemas"]["TriggerTemplate"];
+        };
         /** TaskReply */
         TaskReply: {
             /**
@@ -7939,6 +8217,8 @@ export interface components {
             waiting_on: components["schemas"]["WaitingOn"] | null;
             /** Waiting Reason */
             waiting_reason: string | null;
+            /** Workflow Run Id */
+            workflow_run_id?: string | null;
         };
         /** @enum {string} */
         TaskStatus: "queued" | "running" | "waiting" | "paused" | "done" | "failed" | "cancelled";
@@ -8053,6 +8333,21 @@ export interface components {
             prefix: string;
             /** Revoked At */
             revoked_at: string | null;
+        };
+        /** ToolNode */
+        ToolNode: {
+            args: components["schemas"]["RecordField"];
+            id: components["schemas"]["NodeId"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "tool";
+            /**
+             * Tool
+             * @constant
+             */
+            tool: "records.get";
         };
         /** TotpConfirmationReply */
         TotpConfirmationReply: {
@@ -8468,6 +8763,20 @@ export interface components {
             /** X */
             x: number;
         };
+        /** WaitNode */
+        WaitNode: {
+            condition?: components["schemas"]["Predicate-Output"] | null;
+            id: components["schemas"]["NodeId"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "wait";
+            metric?: components["schemas"]["Metric"] | null;
+            seconds?: components["schemas"]["Seconds"] | null;
+            signal?: components["schemas"]["NodeId"] | null;
+            timeout_seconds?: components["schemas"]["Seconds"] | null;
+        };
         /** @enum {string} */
         WaitingOn: "user" | "approval" | "device" | "quota" | "schedule" | "dependency";
         /** WindowCard */
@@ -8521,6 +8830,212 @@ export interface components {
         WindowStatus: "ok" | "near" | "limited";
         /** @enum {string} */
         WindowUnit: "usd" | "cny" | "tokens" | "requests" | "percent";
+        /** WorkflowChanges */
+        WorkflowChanges: {
+            /** Enabled */
+            enabled?: boolean | null;
+            graph?: components["schemas"]["WorkflowGraph-Input"] | null;
+            name?: components["schemas"]["Label"] | null;
+            /** Version */
+            version: number;
+        };
+        /** WorkflowDefinition */
+        WorkflowDefinition: {
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            graph: components["schemas"]["WorkflowGraph-Input"];
+            name: components["schemas"]["Label"];
+        };
+        /** WorkflowGraph */
+        "WorkflowGraph-Input": {
+            /** Nodes */
+            nodes: components["schemas"]["WorkflowNode-Input"][];
+            stop?: components["schemas"]["StopRules"];
+        };
+        /** WorkflowGraph */
+        "WorkflowGraph-Output": {
+            /** Nodes */
+            nodes: components["schemas"]["WorkflowNode-Output"][];
+            stop?: components["schemas"]["StopRules"];
+        };
+        /** WorkflowInfo */
+        WorkflowInfo: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Enabled */
+            enabled: boolean;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Source */
+            source: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Version */
+            version: number;
+        };
+        "WorkflowNode-Input": components["schemas"]["TaskNode"] | components["schemas"]["ToolNode"] | components["schemas"]["WaitNode"] | components["schemas"]["ApprovalNode"] | components["schemas"]["NotifyNode"] | components["schemas"]["BranchNode-Input"] | components["schemas"]["ParallelNode-Input"] | components["schemas"]["JoinNode"] | components["schemas"]["LoopNode-Input"];
+        "WorkflowNode-Output": components["schemas"]["TaskNode"] | components["schemas"]["ToolNode"] | components["schemas"]["WaitNode"] | components["schemas"]["ApprovalNode"] | components["schemas"]["NotifyNode"] | components["schemas"]["BranchNode-Output"] | components["schemas"]["ParallelNode-Output"] | components["schemas"]["JoinNode"] | components["schemas"]["LoopNode-Output"];
+        /** WorkflowRef */
+        WorkflowRef: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Version */
+            version: number;
+        };
+        /** WorkflowReply */
+        WorkflowReply: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Enabled */
+            enabled: boolean;
+            graph: components["schemas"]["WorkflowGraph-Output"];
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Source */
+            source: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Version */
+            version: number;
+        };
+        /** WorkflowRunInfo */
+        WorkflowRunInfo: {
+            /** Active Nodes */
+            active_nodes: string[];
+            /** Ended At */
+            ended_at: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Revision */
+            revision: number;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            status: components["schemas"]["mantle__substrate__workflows_protocol__RunStatus"];
+            /** Stop */
+            stop: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+            /** Wake At */
+            wake_at: string | null;
+            /**
+             * Workflow Id
+             * Format: uuid
+             */
+            workflow_id: string;
+            /** Workflow Version */
+            workflow_version: number;
+        };
+        /** WorkflowRunReply */
+        WorkflowRunReply: {
+            /** Active Nodes */
+            active_nodes: string[];
+            /** Ended At */
+            ended_at: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Revision */
+            revision: number;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            status: components["schemas"]["mantle__substrate__workflows_protocol__RunStatus"];
+            /** Steps */
+            steps: components["schemas"]["WorkflowStepReply"][];
+            /** Stop */
+            stop: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+            /** Wake At */
+            wake_at: string | null;
+            /**
+             * Workflow Id
+             * Format: uuid
+             */
+            workflow_id: string;
+            /** Workflow Version */
+            workflow_version: number;
+        };
+        /** WorkflowSignal */
+        WorkflowSignal: {
+            /** Attempt */
+            attempt: number;
+            name: components["schemas"]["NodeId"];
+            node_id: components["schemas"]["NodeId"];
+            payload?: components["schemas"]["mantle__core__protocol__JsonObject__2"];
+        };
+        /** WorkflowStepReply */
+        WorkflowStepReply: {
+            /** Approval Id */
+            approval_id: string | null;
+            /** Attempt */
+            attempt: number;
+            /** Ended At */
+            ended_at: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Node Id */
+            node_id: string;
+            /** Ordinal */
+            ordinal: number;
+            /** Output */
+            output: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            status: components["schemas"]["StepStatus"];
+            /** Task Id */
+            task_id: string | null;
+            /** Wake At */
+            wake_at: string | null;
+        };
         /** @enum {string} */
         WriteAction: "add" | "reinforce" | "update" | "supersede" | "expire";
         /** YSelection */
@@ -8576,6 +9091,7 @@ export interface components {
             attestationObject: string;
             clientDataJSON: components["schemas"]["_ClientData"];
         };
+        mantle__automation__graph__Predicate: string;
         mantle__core__protocol__JsonObject__1: {
             [key: string]: components["schemas"]["JsonValue"];
         };
@@ -8630,6 +9146,18 @@ export interface components {
             sample: components["schemas"]["SampleTitle"][];
             totals: components["schemas"]["ImportStats"];
         };
+        /** Predicate */
+        mantle__substrate__records_protocol__Predicate: {
+            op: components["schemas"]["Operator"];
+            /** Path */
+            path: string[];
+            /** Value */
+            value?: components["schemas"]["Scalar"] | components["schemas"]["Scalar"][];
+        };
+        /** @enum {string} */
+        mantle__substrate__tasks_protocol__RunStatus: "running" | "waiting" | "paused" | "done" | "failed" | "cancelled" | "lost";
+        /** @enum {string} */
+        mantle__substrate__workflows_protocol__RunStatus: "running" | "waiting" | "done" | "failed" | "cancelled";
     };
     responses: never;
     parameters: never;
@@ -28917,6 +29445,705 @@ export interface operations {
                 };
             };
             /** @description Usage storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_workflow_run_v1_workflow_runs__run_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowRunReply"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    cancel_workflow_run_v1_workflow_runs__run_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowRunInfo"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    signal_workflow_v1_workflow_runs__run_id__signal_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkflowSignal"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowRunInfo"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_workflows_v1_workflows_get: {
+        parameters: {
+            query?: {
+                after?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowInfo"][];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_workflow_v1_workflows_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkflowDefinition"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowRef"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_workflow_v1_workflows__workflow_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workflow_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowReply"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_workflow_v1_workflows__workflow_id__delete: {
+        parameters: {
+            query: {
+                version: number;
+            };
+            header?: never;
+            path: {
+                workflow_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    change_workflow_v1_workflows__workflow_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workflow_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkflowChanges"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowReply"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    start_workflow_v1_workflows__workflow_id__runs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workflow_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartWorkflow"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowRunInfo"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;

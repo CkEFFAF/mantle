@@ -72,6 +72,7 @@ _LIVE = {
     "task": """SELECT 1 FROM public.tasks WHERE owner_id=$1 AND id=$2 AND status=$3
         AND waiting_on IS NOT DISTINCT FROM $4::text AND waiting_on IS DISTINCT FROM 'approval'
         AND transition_version=$5""",
+    "workflow": "SELECT 1 FROM public.workflow_steps WHERE owner_id=$1 AND id=$2 AND kind='notify' AND status='done'",
     "trigger": "SELECT 1 FROM public.triggers WHERE owner_id=$1 AND id=$2 AND NOT enabled AND failure_streak>=5 AND deleted_at IS NULL",
     "approval": "SELECT 1 FROM public.approvals WHERE owner_id=$1 AND id=$2 AND status='pending'",
     "message": """

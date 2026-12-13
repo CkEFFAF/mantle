@@ -31,7 +31,7 @@ from mantle.models.protocol import ModelMessage, ModelRequest, ProviderUnavailab
 from mantle.substrate.events_fakes import InMemoryEventLog
 from mantle.substrate.routing_fakes import InMemoryRoutingStore
 from mantle.substrate.usage_fakes import InMemoryUsageStore
-from mantle.substrate.usage_protocol import LimitDraft, QuotaWindow, UsageEntry
+from mantle.substrate.usage_protocol import LimitDraft, QuotaWindow, UsageEntry, WorkflowBudget
 from sim.provider import app as provider_app
 
 ALICE = TenantContext(UUID(int=2801))
@@ -440,6 +440,53 @@ async def test_quota_holds_until_completed_call_usage_is_committed(
     assert second is not None
     with pytest.raises(LimitReached):
         await second
+
+
+async def test_workflow_reserves_across_sibling_tasks_before_opening_provider(
+    world: World, monkeypatch
+) -> None:
+    await _profile(world, "chat", (OPENAI, "sim-chat"))
+    run = UUID(int=400)
+    a, b = UUID(int=401), UUID(int=402)
+    for task in (a, b):
+        world.usage.workflows[ALICE.user_id, task] = WorkflowBudget(run, 1500)
+    original = world.router._open
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    @asynccontextmanager
+    async def slow(ctx, account):
+        async with original(ctx, account) as adapter:
+            entered.set()
+            await resume.wait()
+            yield adapter
+
+    monkeypatch.setattr(world.router, "_open", slow)
+    first = asyncio.create_task(
+        world.router.complete(ALICE, _route(attribution=Attribution(task_id=a)))
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        with pytest.raises(LimitReached) as rejected:
+            await world.router.complete(ALICE, _route(attribution=Attribution(task_id=b)))
+        assert rejected.value.limit_id == run
+        assert (await world.usage.workflow_budget(ALICE, a)).remaining == 0
+    finally:
+        resume.set()
+        await first
+    assert world.opened == [OPENAI]
+    assert not world.router._reserved
+
+
+async def test_workflow_rejects_first_call_when_remaining_tokens_are_insufficient(
+    world: World,
+) -> None:
+    await _profile(world, "chat", (OPENAI, "sim-chat"))
+    task = UUID(int=405)
+    world.usage.workflows[ALICE.user_id, task] = WorkflowBudget(UUID(int=404), 10)
+    with pytest.raises(LimitReached):
+        await world.router.complete(ALICE, _route(attribution=Attribution(task_id=task)))
+    assert not world.opened
+    assert not world.router._reserved
 
 
 async def test_sticky_keys_reuse_the_binding_that_worked(world: World) -> None:
