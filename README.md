@@ -96,6 +96,10 @@ docker compose down
 
 启用 M3 后从记忆面板进入 `/imports`，先预览并试导入少量会话。支持 ChatGPT、Claude 和 Mantle 导入包。Octopus 旧库可按账号只读导出，在已完成的任务页[核对旧库记忆](docs/development/m3-octopus-migration.md)。配置方式、格式、撤销规则和验证范围见[知识导入说明](docs/development/m3-knowledge-import.md)。
 
+### 备份与恢复
+
+`mantle-admin backup create --to <目录>` 以只读的 `mantle_backup` 角色转储数据库，按内容去重复制存储文件，并用备份口令加密秘密目录；`mantle-admin restore --from <目录>` 在新引导的空数据库上以单个事务恢复。需要 PostgreSQL 16 客户端工具。详见[实例备份与恢复](docs/development/m7-backup-restore.md)。
+
 ### 本地邮件
 
 在 `.env` 中启用示例的 `MANTLE_SMTP_HOST=mailpit`、`MANTLE_SMTP_FROM` 和 `MANTLE_SMTP_SECURITY=plain`，再运行 `docker compose --profile mailpit up --build --wait`。在 `http://127.0.0.1:8025` 查看捕获的邮件。SMTP 端口只在 Compose 网络内可用。

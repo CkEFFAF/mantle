@@ -184,6 +184,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0043a | `tasks.device_job` 加密信封、`devices.job_features`、`runs` 设备所有者复合外键及索引，沿用 0028 的租约字段 | M5-02 |
 | 0044 | `triggers`、`trigger_fires` | M5-03 |
 | 0045 | `workflows`、`workflow_runs`、`workflow_steps` | M5-04 |
+| 0045a | `mantle_backup` 读取 `admin.record_schemas`（备份可读全部表） | M7-05 |
 | 0046 | `notification_channels` | M5-08 |
 | 0047 | `device_links` | M6-03 |
 | 0048 | `agent_installs`、`agent_sessions` | M6-01 |

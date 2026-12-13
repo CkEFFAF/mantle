@@ -1,0 +1,16 @@
+"""Let the read-only backup role read every table pg_dump must copy (M7-05)."""
+
+from alembic import op
+
+revision = "0045a"
+down_revision = "0045"
+branch_labels = None
+depends_on = None
+
+
+def upgrade() -> None:
+    op.execute("GRANT SELECT ON admin.record_schemas TO mantle_backup")
+
+
+def downgrade() -> None:
+    op.execute("REVOKE SELECT ON admin.record_schemas FROM mantle_backup")

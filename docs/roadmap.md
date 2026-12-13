@@ -21,7 +21,7 @@
 | M5 | 🔶 [机器人权限与审批](development/m5-permissions.md)、[设备作业与租约](development/m5-placement.md)、[触发器](development/m5-triggers.md)、[持久工作流](development/m5-workflows.md)、[自然语言审批回复](development/m5-approval-replies.md)已接通（5/9），下一项为 M5-06 唤醒包 |
 | M6–M7 | ⬜ 未开始 |
 
-后续工作从 `main` 开分支，数据库迁移头为 `0045`。M1 的退出门槛见 §2。
+后续工作从 `main` 开分支，数据库迁移头为 `0045a`。M1 的退出门槛见 §2。
 
 ---
 
@@ -226,7 +226,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | M7-02 | Python 与 TypeScript SDK、开发工具 | m17 |
 | M7-03 | 首方插件 Experiments、Papers | m05、[插件规格](mantle/design/experiments-plugin-spec.md) |
 | M7-04 | 公开 API 收口、MCP 服务器、ACP 服务端 | m06 |
-| M7-05 | 备份目的地、备份运行、恢复演练（预留迁移 0052）、导出与导入 | [m16](specs/modules/m16-backup-export.md) |
+| M7-05 | 备份目的地、备份运行、恢复演练（预留迁移 0052）、导出与导入。🔶 [离线备份、校验与恢复](development/m7-backup-restore.md)已实现（迁移 0045a），定时备份、恢复演练与用户导出待完成 | [m16](specs/modules/m16-backup-export.md) |
 | M7-06 | 升级流程、设备客户端分阶段更新、签名 | [m15](specs/modules/m15-upgrades.md) |
 | M7-07 | 每用户数据密钥（可选加密，预留迁移 0053） | m16 |
 | M7-08 | 全面安全评审与修复 | 系统设计 §5 |
