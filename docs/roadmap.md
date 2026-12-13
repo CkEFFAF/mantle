@@ -189,7 +189,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | M4-10 | 注意力与收件箱 | m25 §25.3 | ✅ PR #77 · [使用与范围](development/m4-inbox.md) · [合并复核](development/review-m4-10-inbox.md) · 迁移 0041h · 外部渠道与离开期间摘要归 M5-08 |
 | M4-11 | 动作日志与撤销 | m25 §25.4 | ✅ PR #78 · [使用与边界](development/m4-action-history.md) · [合并复核](development/review-m4-11-actions.md) · 迁移 0041i · 设备本地文件旧版保留策略待定 |
 | M4-12 | 交接、模板库与在场 | m25 §25.5–25.7 | ✅ PR #82 · [操作与范围](development/m4-continuity.md) · [合并复核](development/review-m4-12-continuity.md) · 迁移 0042 · 工作流和记录结构为草稿，执行归 M5，插件扩展归 M7 |
-| M4-13 | 移动视图 | m25 §25.8、m07 | ✅ PR #83 · [移动视图与安装](development/m4-mobile-pwa.md) · [复核](development/review-m4-13-mobile.md) · 无迁移，真机安装待验收，Web Push 归 M5-08 |
+| M4-13 | 移动视图 | m25 §25.8、m07 | ✅ PR #83 · [移动视图与安装](development/m4-mobile-pwa.md) · [复核](development/review-m4-13-mobile.md) · PR #84 [长会话滚动复测](development/m4-thread-performance.md) · 无迁移，真机安装待验收，Web Push 归 M5-08 |
 
 ### M5 自动化
 

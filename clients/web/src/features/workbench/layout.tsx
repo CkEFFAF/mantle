@@ -253,9 +253,9 @@ function Workbench({ children }: { children: ReactNode }) {
   const signOut = useSignOut()
   const logout = useAction()
 
-  function changeDraft(id: string, update: (draft: ChatDraft) => ChatDraft) {
+  const changeDraft = useCallback((id: string, update: (draft: ChatDraft) => ChatDraft) => {
     chatDrafts.setState((current) => ({ [id]: update(current[id] ?? emptyDraft) }))
-  }
+  }, [chatDrafts])
 
   const label = selected ? 'conversations' : path === '/tasks' ? 'tasks' : path === '/usage' ? 'usage'
     : path.includes('/providers') ? 'providers' : path.includes('/models') ? 'models'
