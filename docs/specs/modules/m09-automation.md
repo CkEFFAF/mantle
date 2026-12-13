@@ -33,7 +33,7 @@ class Approvals(Protocol):
     async def decide(self, ctx, approval_id, approve: bool, *, via, remember=False) -> None
 ```
 
-HTTP：`/v1/triggers`（增删改、启停、`POST /{id}/fire` 手动触发、`GET /{id}/fires`）、`POST /v1/hooks/{trigger_id}/{secret}`（Webhook 入口，秘密 HMAC 比较）、`/v1/workflows`、`/v1/workflow-runs`、`/v1/approvals`（列表、`POST /{id}/approve|deny`）。
+HTTP：`/v1/triggers`（增删改、启停、`POST /{id}/fire` 手动触发、`GET /{id}/fires`）、`POST /v1/hooks/{trigger_id}/{secret}`（Webhook 入口，秘密 HMAC 比较）、`/v1/workflows`、`/v1/workflow-runs`、`/v1/approvals`（列表、`POST /reply`、`POST /{id}/approve|deny`）。
 
 ## 4. 行为
 
@@ -65,7 +65,9 @@ M5-01 复用 F-01 的 `DeviceAccessStore` 和 `GET /v1/approvals`。审批人限
 
 - 来源：权限引擎判定 `ask`（m08）或工作流 `approval` 节点。
 - 投递：收件箱 + 通知（m25 §25.3）；卡片显示动作、目标、费用估计、污染来源。
-- 自然语言回复（M5-05）：用户在聊天或外部渠道回复“可以”“不要”“只批准第一个”；分类器（档案 `classify`）映射到具体审批与决定，置信度 < 0.9 时追问确认；含糊回复不执行。
+- 用户可以在聊天审批卡或待审批列表的专用输入框提交“可以”“不要”“只批准第一个”。普通聊天和引用不触发授权，以免将随口答复变成权限决定。外部渠道依赖 M5-08。
+- M5-05 只允许明确的一次性批准或拒绝。完整语句先确定唯一候选，再由 `classify` 对回复和候选数量进行判断。序号和决定都一致且置信度至少 0.9 才执行。缺模型、超时、文本含糊或涉及条件、改参、多项、长期规则时追问，保留原审批按钮。详见[文字审批与验证](../../development/m5-approval-replies.md)。
+- 仅限属主的浏览器会话和有效 CSRF。列表绑定渲染时的有序 ID，分类后再次核对。聊天卡需绑定原机器人消息，在落库事务内锁定并核对会话、卡片和审批。决定来源写 `reply`，审计主体为登录用户。
 - 过期：默认 24 小时（可配置），过期视为拒绝，运行 `waiting` 转为 `failed` 或按工作流分支。
 - “记住此选择”生成自定义权限规则（m08），需二次确认，且不能覆盖污染规则。
 

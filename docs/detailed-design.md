@@ -445,7 +445,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 布局与模板 | `/v1/layouts[/{id}]`、`/v1/templates[/{id}]`、`POST /v1/templates/{id}/instantiate`、`GET /v1/template-instances`、`DELETE /v1/template-instances/{id}` |
 | 动作日志 | [浏览器会话](development/m4-action-history.md)访问 `GET /v1/actions?scope=&actor=&cursor=&limit=`、`POST /v1/actions/{id}/undo`。敏感设置撤销需近期验证。开启 M4 后，直接调用设备命令需 `X-Mantle-Confirm: shell.exec` |
 | 交接 | `POST /v1/handoffs`（`{refs, summary, next_step?, to_bot?|to_device?, layout?}`）→ 新任务或布局链接。`GET/DELETE /v1/handoffs/{id}` 打开或撤销设备交接 |
-| 审批（M5） | `GET /v1/approvals?status=`、`POST /v1/approvals/{id}/approve|deny`（`{remember?}`，`remember` 需 S↑） |
+| 审批（M5） | `GET /v1/approvals?status=`、`POST /v1/approvals/reply`（会话登录、CSRF、一次性决定）、`POST /v1/approvals/{id}/approve|deny`（`{remember?}`，`remember` 需 S↑） |
 | 触发器（M5） | `/v1/triggers[/{id}]`、`POST /v1/triggers/{id}/fire`、`GET /v1/triggers/{id}/fires`、`POST /v1/hooks/{trigger_id}/{secret}`（无会话；秘密常量时间比较；每触发器 60/分钟） |
 | 工作流（M5） | `/v1/workflows[/{id}]`、`POST /v1/workflows/import`、`POST /v1/workflows/{id}/runs`、`GET /v1/workflow-runs/{id}`、`POST /v1/workflow-runs/{id}/cancel|signal` |
 | 通知渠道（M5） | `/v1/notification-channels[/{id}]`、`POST …/{id}/verify` |

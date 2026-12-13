@@ -159,9 +159,14 @@ class InMemoryDeviceAccessStore:
         remember: bool,
         grant_id: UUID,
         now: datetime,
+        *,
+        via_reply: bool = False,
+        reply_message: UUID | None = None,
     ) -> Approval:
         current = await self.get(ctx, approval_id)
-        if current is None or current.status != "pending":
+        if current is None or current.status != "pending" or (via_reply and remember):
+            raise AccessNotFound
+        if reply_message is not None and (not via_reply or current.message_id != reply_message):
             raise AccessNotFound
         if current.review is not None:
             if current.review.expires_at <= now:
@@ -178,7 +183,7 @@ class InMemoryDeviceAccessStore:
                 )
         decided = replace(
             current,
-            decided_via="ui",
+            decided_via="reply" if via_reply else "ui",
             status="approved" if approve else "denied",
             remember=remember,
             decided_at=now,

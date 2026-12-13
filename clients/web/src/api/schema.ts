@@ -318,6 +318,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/approvals/reply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reply To Approvals */
+        post: operations["reply_to_approvals_v1_approvals_reply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/approvals/{approval_id}/approve": {
         parameters: {
             query?: never;
@@ -3915,6 +3932,15 @@ export interface components {
         };
         /** @enum {string} */
         ApprovalStatus: "pending" | "approved" | "denied" | "expired" | "cancelled";
+        /** ApprovalText */
+        ApprovalText: {
+            /** Approval Ids */
+            approval_ids: string[];
+            /** Message Id */
+            message_id?: string | null;
+            /** Text */
+            text: string;
+        };
         /** ApproveBody */
         ApproveBody: {
             /**
@@ -7751,6 +7777,16 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** ReplyOutcome */
+        ReplyOutcome: {
+            /** Approval Id */
+            approval_id?: string | null;
+            /**
+             * Result
+             * @enum {string}
+             */
+            result: "clarify" | "approved" | "denied";
+        };
         /** RequestReset */
         RequestReset: {
             /** Email */
@@ -10884,6 +10920,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApprovalReply"][];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Device, grant or approval unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The device refused or the approval is decided */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The device is offline */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    reply_to_approvals_v1_approvals_reply_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApprovalText"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplyOutcome"];
                 };
             };
             /** @description Authentication required */

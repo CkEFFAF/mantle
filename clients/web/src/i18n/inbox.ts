@@ -1,4 +1,9 @@
 export const inboxZh = {
+  replyChanged: '待审批列表已变化。本次回复未生效，请重新核对。',
+  replyInWords: '用文字回复', replyLabel: '审批回复', sendReply: '提交回复',
+  replyHint: '写下“允许一次”或“拒绝”。提交后，模型识别明确的回复并立即处理本次请求。',
+  replyListHint: '请按下面的编号只选一项，例如“只批准第一个”。提交后，模型识别明确的回复并立即处理该请求。',
+  replyClarify: '尚未处理。请明确要批准或拒绝哪一项，或直接使用审批按钮。',
   allScopes: '机器人可读的全部范围', approvals: '待审批', botApproval: '机器人操作等待审批', caughtUp: '没有待审批的操作', allow: '允许…',
   scope: '授权范围', expires: '有效期至', estimate: '预计用量', confirmRule: '验证并保存规则',
   external: '本次运行读过以下不可信内容，请核对操作。只能批准本次请求。',
@@ -29,6 +34,11 @@ export const inboxZh = {
 }
 
 export const inboxEn = {
+  replyChanged: 'The approval list changed. Your reply was not applied. Review the updated list.',
+  replyInWords: 'Reply in words', replyLabel: 'Approval reply', sendReply: 'Submit reply',
+  replyHint: 'Write “Allow once” or “Deny”. A model checks your reply. A clear decision takes effect immediately.',
+  replyListHint: 'Choose one numbered request below, for example “Approve only the first one”. A model checks your reply. A clear decision takes effect immediately.',
+  replyClarify: 'Nothing changed. Specify one request to allow or deny, or use its approval buttons.',
   allScopes: 'All scopes available to this bot', approvals: 'Pending approvals', botApproval: 'Bot approval needed', caughtUp: 'No approvals pending', allow: 'Allow…',
   scope: 'Scope', expires: 'Expires', estimate: 'Estimate', confirmRule: 'Verify and save rule',
   external: 'This run read the following untrusted content. Check the action carefully. Only one-time approval is available.',

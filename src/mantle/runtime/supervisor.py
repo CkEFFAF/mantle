@@ -600,6 +600,49 @@ class Supervisor:
                 resumed += 1
         return resumed
 
+    async def approval_card(self, ctx: TenantContext, approval: Approval, message_id: UUID) -> bool:
+        """Only the original, still-open bot question may receive a chat approval."""
+        if approval.message_id != message_id:
+            return False
+        card = await self._conversations.get_message(ctx, message_id)
+        if not card or (
+            card.status != "complete"
+            or card.author_kind != "bot"
+            or card.author_id != approval.bot_id
+            or card.provenance.get("approval") != str(approval.id)
+            or not any(
+                block.get("type") == "choice"
+                and block.get("question_id") == str(approval.id)
+                and not block.get("answered")
+                for block in card.content
+            )
+        ):
+            return False
+        chat = await self._conversations.get(ctx, card.conversation_id)
+        return chat is not None and chat.archived_at is None
+
+    async def classify_approval(
+        self, ctx: TenantContext, bot_id: UUID, prompt: str, text: str
+    ) -> str:
+        bot = await self._bots.get(ctx, bot_id)
+        if not bot:
+            return ""
+        call = ModelCall(
+            profile="classify",
+            messages=(ModelMessage("system", prompt), ModelMessage("user", text)),
+            bot_profiles=bot.model_profiles,
+            bot_id=bot.id,
+            max_output_tokens=100,
+            response_format="json_object",
+        )
+        answer = ""
+        async for piece in self._model.stream(ctx, call):
+            if piece.kind == "done" and piece.reply is not None:
+                if piece.reply.tool_calls or answer:
+                    return ""
+                answer = piece.reply.content
+        return answer
+
     async def decide_approval(
         self,
         ctx: TenantContext,
@@ -607,6 +650,7 @@ class Supervisor:
         decision: str,
         *,
         message_id: UUID | None = None,
+        via_reply: bool = False,
     ) -> Approval | None:
         """Record the owner's decision, tell the bot in the chat and resume its task."""
         if self._access is None or decision not in (APPROVE_ONCE, APPROVE_ALWAYS, DENY):
@@ -627,6 +671,8 @@ class Supervisor:
                 decision == APPROVE_ALWAYS,
                 self._ids(),
                 self._clock.now(),
+                via_reply=via_reply,
+                reply_message=message_id if via_reply else None,
             )
         except AccessNotFound:
             return None

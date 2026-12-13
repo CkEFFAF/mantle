@@ -89,11 +89,33 @@ _LIST = f"""
     ORDER BY created_at DESC, id DESC LIMIT $2
 """
 _GET = f"SELECT {_APPROVAL} FROM public.approvals WHERE id = $1"
+# A chat card can be withdrawn or archived while the classifier runs. Take
+# the conversation lock first, matching the message store's redaction order.
+_OPEN_CHAT = """
+    SELECT id FROM public.conversations WHERE archived_at IS NULL AND id=(
+        SELECT conversation_id FROM public.messages WHERE id=$1
+    ) FOR SHARE
+"""
+_OPEN_CARD = """
+    SELECT author_id FROM public.messages
+    WHERE id=$1 AND conversation_id=$2 AND status='complete' AND author_kind='bot'
+      AND provenance->>'approval'=$3 AND content->0->>'type'='choice'
+      AND content->0->>'question_id'=$3 AND content->0->>'answered' IS NULL
+      AND content->0->'options' @> pg_catalog.jsonb_build_array(
+          pg_catalog.jsonb_build_object('id',$4::text))
+    FOR SHARE
+"""
+_LOCK_REPLY = """
+    SELECT id FROM public.approvals WHERE id=$1 AND status='pending'
+      AND ($2::uuid IS NULL OR (message_id=$2 AND bot_id=$3))
+    FOR UPDATE
+"""
 _DECIDE = f"""
-    UPDATE public.approvals SET status = $2, remember = $3, decided_at = $4, decided_via = 'ui',
+    UPDATE public.approvals SET status = $2, remember = $3, decided_at = $4,
+      decided_via = CASE WHEN $5::boolean THEN 'reply' ELSE 'ui' END,
       invocation = CASE WHEN $2 = 'approved' THEN invocation END
     WHERE id = $1 AND status = 'pending' AND (expires_at IS NULL OR expires_at > $4)
-      AND (NOT $3 OR op <> 'workflow.approve')
+      AND (NOT $3 OR (NOT $5 AND op <> 'workflow.approve'))
     RETURNING {_APPROVAL}
 """
 _EXPIRE = f"""
@@ -182,6 +204,7 @@ def _aad(ctx: TenantContext, run_id: UUID, approval_id: UUID) -> bytes:
 class PostgresDeviceAccessStore:
     def __init__(self, database: Database, clock: Clock | None = None) -> None:
         self._database = database
+        self._clock = clock
         self._events = PostgresEventLog(database, clock or SystemClock())
 
     @tenant_query
@@ -343,11 +366,29 @@ class PostgresDeviceAccessStore:
         remember: bool,
         grant_id: UUID,
         now: datetime,
+        *,
+        via_reply: bool = False,
+        reply_message: UUID | None = None,
     ) -> Approval:
         async with self._database.unit_of_work(ctx) as unit:
             conn = unit.connection_for(self._database, ctx)
+            author: UUID | None = None
+            if reply_message is not None:
+                chat = await conn.fetchval(_OPEN_CHAT, reply_message)
+                if not via_reply or chat is None:
+                    raise AccessNotFound
+                author = await conn.fetchval(
+                    _OPEN_CARD, reply_message, chat, str(approval_id), "once" if approve else "deny"
+                )
+                if author is None:
+                    raise AccessNotFound
+            if via_reply:
+                if not await conn.fetchval(_LOCK_REPLY, approval_id, reply_message, author):
+                    raise AccessNotFound
+                if self._clock:
+                    now = self._clock.now()
             row = await conn.fetchrow(
-                _DECIDE, approval_id, "approved" if approve else "denied", remember, now
+                _DECIDE, approval_id, "approved" if approve else "denied", remember, now, via_reply
             )
             if row is None:
                 raise AccessNotFound
@@ -454,7 +495,7 @@ async def record_approval(
         if pending
         else (
             EventActor("user", ctx.user_id, "session")
-            if approval.decided_via == "ui"
+            if approval.decided_via in ("ui", "reply")
             else EventActor("system", None, "internal")
         )
     )

@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { CheckCheck, ShieldCheck } from 'lucide-react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
 import { responseData } from '../../api/result'
@@ -10,12 +11,14 @@ import { workspaceFeatures } from '../auth/features'
 import { useViewer, viewerKey } from '../auth/viewer'
 import { botsQuery } from '../workbench/queries'
 import { Approval } from './approval'
+import { ApprovalReply } from './reply'
 import styles from './inbox.module.css'
 
 export function ApprovalsPage() {
   const { t } = useTranslation()
   const { profile } = useViewer()
   const user = profile.user_id
+  const [stale, setStale] = useState(false)
   const features = useQuery(workspaceFeatures)
   const bots = useQuery(botsQuery(user))
   const cache = useQueryClient()
@@ -28,6 +31,11 @@ export function ApprovalsPage() {
     retry: false, gcTime: 0, refetchInterval: 10_000,
   })
   const rows = list.isFetchedAfterMount && list.isSuccess ? list.data : []
+  const ids = rows.map((row) => row.id)
+  function remove(id: string) {
+    setStale(false)
+    cache.setQueryData<typeof rows>(queryKey, (data) => data?.filter((item) => item.id !== id))
+  }
   return <section className={styles.inbox} aria-labelledby="approvals-title">
     <div className={styles.heading}>
       <div><h1 id="approvals-title">{t('inbox.approvals')}</h1>
@@ -36,20 +44,22 @@ export function ApprovalsPage() {
       {features.data?.layouts && <Link to="/inbox" className={shared.button}>{t('inbox.title')}</Link>}
     </div>
     <QueryStatus {...list} />
+    {stale && <p role="status">{t('inbox.replyChanged')}</p>}
     {list.isError && <button className={shared.button} onClick={() => void list.refetch()}>{t('inbox.retry')}</button>}
     {!rows.length && list.isSuccess && list.isFetchedAfterMount && <div className={styles.empty}>
       <CheckCheck size={34} /><p role="status">{t('inbox.caughtUp')}</p>
     </div>}
+    {rows.length > 0 && <ApprovalReply key={ids.join(',')} ids={ids} disabled={list.isFetching} decided={remove} onStale={setStale} />}
     {rows.length > 0 && <div className={styles.list}>
-      {rows.map((row) => <article key={row.id} className={styles.entry}>
+      {rows.map((row, index) => <article key={row.id} className={styles.entry}>
         <div className={styles.icon}><ShieldCheck size={19} /></div>
         <div className={styles.content}>
           <div className={styles.summary}>
-            <h2>{bots.data?.find((bot) => bot.id === row.bot_id)?.name ?? t('inbox.bot')}</h2>
+            <h2>{rows.length > 1 && <span>#{index + 1} · </span>}{bots.data?.find((bot) => bot.id === row.bot_id)?.name ?? t('inbox.bot')}</h2>
             {row.task_id && <Link to="/tasks" search={{ focus: row.task_id }}>{t('inbox.open')}</Link>}
           </div>
           <Approval user={user} approval={row} disabled={list.isFetching}
-            done={() => cache.setQueryData<typeof rows>(queryKey, (data) => data?.filter((item) => item.id !== row.id))}
+            done={() => remove(row.id)}
             refresh={() => void list.refetch()} />
         </div>
       </article>)}
