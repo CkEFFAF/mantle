@@ -5,6 +5,8 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from uuid import UUID
 
+import pytest
+
 from mantle.auth.principal import _issue_principal
 from mantle.core.fakes import FakeClock
 from mantle.core.principal import PrincipalKind
@@ -12,6 +14,7 @@ from mantle.core.tenancy import TenantContext
 from mantle.gateway.realtime import (
     QUEUE_SIZE,
     EventHub,
+    PresenceMessage,
     Subscriber,
     _backfill,
     can_read,
@@ -175,3 +178,34 @@ def test_positions_round_trip_and_reject_garbage() -> None:
         except ValueError:
             continue
         raise AssertionError(bad)
+
+
+async def test_presence_has_a_lease_and_no_durable_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
+    hub = EventHub()
+    clock = FakeClock()
+    ch = "conversation:" + str(UUID(int=800))
+    alice = _issue_principal(kind=PrincipalKind.SESSION, user_id=ALICE)
+    first, second = Subscriber(alice, channels={ch}), Subscriber(alice, channels={ch})
+    passive = Subscriber(alice, channels={ch})
+    other = Subscriber(
+        _issue_principal(kind=PrincipalKind.SESSION, user_id=UUID(int=20)), channels={ch}
+    )
+    for peer in (first, second, passive, other):
+        hub.add(peer)
+    state = PresenceMessage(op="presence", ch=ch, activity="typing", cursor=2)
+    hub.heartbeat(first, state, clock.now())
+    assert "seq" not in await first.next_frame()
+    previous = first.visits[ch].expires
+    hub.heartbeat(first, state, clock.now())
+    assert previous.cancelled()
+    await first.next_frame()
+    monkeypatch.setattr("mantle.gateway.realtime.PRESENCE_TTL", 0.02)
+    hub.heartbeat(second, state, clock.now())
+    joined = await first.next_frame()
+    assert len(joined["users"]) == 2
+    left = await asyncio.wait_for(first.next_frame(), 1)
+    assert left["users"] == [{"id": str(ALICE), "activity": "typing", "cursor": 2, "self": True}]
+    assert not second.visits and other.queue.empty() and passive.queue.empty()
+    assert hub.position == EventPosition(0, 0)
+    hub.remove(first)
+    assert not first.visits

@@ -207,7 +207,9 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 raise RunPromptUnavailable
         source: RefId = f"task:{task.id}"
         trust: TrustLevel = (
-            "trusted" if task.created_by.get("id") == str(ctx.user_id) else "untrusted"
+            "trusted"
+            if task.created_by.get("id") == str(ctx.user_id) and not task.untrusted_handoff
+            else "untrusted"
         )
         message_id: UUID | None = None
         before_at = None

@@ -25,7 +25,7 @@ from .bots_protocol import (
     bot_event,
     bot_scope,
 )
-from .database import Database
+from .database import Connection, Database
 from .events import PostgresEventLog
 from .protocol import UnitOfWork
 from .registry import tenant_query
@@ -125,17 +125,29 @@ class PostgresTemplateStore:
         async with self._database.unscoped_transaction() as conn:
             return [_template(row) for row in await conn.fetch(_TEMPLATES)]
 
-    async def template(self, template_id: str, version: int | None = None) -> RoleTemplate:
-        if version is None:
-            for found in await self.templates():
-                if found.id == template_id:
-                    return found
-            raise TemplateNotFound
+    async def template(
+        self, template_id: str, version: int | None = None, *, work: UnitOfWork | None = None
+    ) -> RoleTemplate:
+        # Role definitions are global. Reuse the caller's tenant transaction when
+        # creating a copy so a full pool never waits on a second connection.
+        if work is not None:
+            async with self._database.unit_of_work(work.tenant, work) as unit:
+                conn = unit.connection_for(self._database, work.tenant)
+                return await _resolve_role(conn, template_id, version)
         async with self._database.unscoped_transaction() as conn:
-            row = await conn.fetchrow(_TEMPLATE, template_id, version)
-        if row is None:
-            raise TemplateNotFound
-        return _template(row)
+            return await _resolve_role(conn, template_id, version)
+
+
+async def _resolve_role(conn: Connection, template_id: str, version: int | None) -> RoleTemplate:
+    if version is None:
+        for candidate in await conn.fetch(_TEMPLATES):
+            if candidate["id"] == template_id:
+                return _template(candidate)
+        raise TemplateNotFound
+    row = await conn.fetchrow(_TEMPLATE, template_id, version)
+    if row is None:
+        raise TemplateNotFound
+    return _template(row)
 
 
 class PostgresBotStore:

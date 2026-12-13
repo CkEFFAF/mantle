@@ -1,7 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
-import { Activity, Blocks, BookOpen, Bot as BotIcon, Cable, ChartNoAxesColumn, FlaskConical, History, Inbox, LayoutGrid, Laptop, LogOut, Plus, Search, Settings2 } from 'lucide-react'
+import { Activity, Blocks, BookOpen, Bot as BotIcon, Cable, ChartNoAxesColumn, FlaskConical, History, Inbox, PanelsTopLeft, LayoutGrid, Laptop, LogOut, Plus, Search, Settings2 } from 'lucide-react'
 import { createContext, use, useCallback, useEffect, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -25,6 +25,8 @@ import styles from './workbench.module.css'
 export type ChatDraft = { text: string; replyTo?: string; key?: string }
 type WorkspaceState = {
   connection: Connection
+  presence: ReturnType<typeof useWorkbenchEvents>['presence']
+  typing: (id: string, cursor: number) => void
   panelEvents: PanelEvents
   watchChat: (id: string) => () => void
   noteDrafts: ReturnType<typeof createNoteDrafts>
@@ -86,6 +88,7 @@ export function WorkbenchNav() {
     {features.data?.layouts ? <Link to="/workspace"><LayoutGrid />{t('layouts.workspace')}</Link>
       : <Link to="/" activeOptions={{ exact: true }}><LayoutGrid />{t('m2.overview')}</Link>}
     {features.data?.layouts && <InboxLink />}
+    {features.data?.layouts && <Link to="/templates"><PanelsTopLeft />{t('continuity.nav')}</Link>}
     {features.data?.layouts && <Link to="/actions"><History />{t('actions.nav')}</Link>}
     <Link to="/tasks"><Activity />{t('m2.tasks')}</Link>
     <Link to="/experiments"><FlaskConical />{t('experiments.nav')}</Link>
@@ -242,7 +245,7 @@ function Workbench({ children }: { children: ReactNode }) {
   const [searching, setSearching] = useState(false)
   const features = useQuery(workspaceFeatures)
   const enabled = !!features.data?.layouts
-  const connection = useWorkbenchEvents(profile.user_id, watched, discardDraft, panelEvents.publish, enabled)
+  const { connection, presence, typing } = useWorkbenchEvents(profile.user_id, watched, discardDraft, panelEvents.publish, enabled)
   useEffect(() => {
     if (!enabled) return
     function open(event: KeyboardEvent) {
@@ -267,14 +270,14 @@ function Workbench({ children }: { children: ReactNode }) {
     : path.includes('/providers') ? 'providers' : path.includes('/models') ? 'models'
       : path.startsWith('/bots') ? 'bots' : 'overview'
 
-  return <workspaceContext.Provider value={{ connection, panelEvents, noteDrafts, watchChat, drafts, changeDraft, search: () => setSearching(true), openNew: (initialBot, project, prompt) => setNewChat({ initialBot, project, prompt }) }}>
+  return <workspaceContext.Provider value={{ connection, presence, typing, panelEvents, noteDrafts, watchChat, drafts, changeDraft, search: () => setSearching(true), openNew: (initialBot, project, prompt) => setNewChat({ initialBot, project, prompt }) }}>
     {panels ? <div data-mantle-workspace>{children}</div> : <div className={styles.workspace} data-mantle-workspace data-home={path === '/' || undefined}>
       <WorkbenchNav />
       <WorkspaceSidebar />
       <div className={styles.body}>
         <header className={styles.topbar}>
           <div className={styles.titleGroup}>
-            <strong>{path.startsWith('/actions') ? t('actions.title') : path.startsWith('/inbox') ? t('inbox.title') : path.startsWith('/imports') ? t('imports.title') : /^\/memory\/?$/.test(path) ? t('memory.nav') : t(`m2.${label}`)}</strong>
+            <strong>{path.startsWith('/templates') ? t('continuity.title') : path.startsWith('/actions') ? t('actions.title') : path.startsWith('/inbox') ? t('inbox.title') : path.startsWith('/imports') ? t('imports.title') : /^\/memory\/?$/.test(path) ? t('memory.nav') : t(`m2.${label}`)}</strong>
             <span className={styles.connection} data-state={connection} role="status">{t(`m2.connection.${connection}`)}</span>
           </div>
           <div className={styles.topActions}>

@@ -4,6 +4,7 @@ import { ArrowUp, Check, ChevronRight, CloudUpload, Download, File, Folder, Fold
   MoreHorizontal, Pencil, RefreshCw, RotateCcw, Search, Trash2, Upload } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
+import { HandoffButton } from '../features/continuity/button'
 import { useTranslation } from 'react-i18next'
 import { api } from '../api/client'
 import { requireOk, responseData } from '../api/result'
@@ -88,6 +89,7 @@ function LocatedFile({ id, scope, refresh }: { id: string; scope: string; refres
     {row && row.current_version_id && <>
       <h2>{row.name}</h2>
       <div className={styles.actions}>
+        <HandoffButton source={{ kind: 'file', id, name: row.name }} />
         {collaborative(row) && <Link to="/d/$documentId" params={{ documentId: id }}><Pencil />{t('documents.open')}</Link>}
         {officeFile(row.name) && <OfficeButton expanded item={id} name={row.name} revision={row.current_version_id} refresh={refresh} />}
         {(!officeFile(row.name) || row.name.toLowerCase().endsWith('.xlsx')) &&
@@ -302,6 +304,7 @@ export default function Library({ panel, workspace }: PanelProps) {
                 : <>
                   {row.current_version_id && row.name.toLowerCase().endsWith('.xlsx') && !collaborative(row)
                     && <OfficeButton expanded item={row.id} name={row.name} revision={row.current_version_id} refresh={refresh} />}
+                  {row.kind === 'file' && <HandoffButton source={{ kind: 'file', id: row.id, name: row.name }} />}
                   {collaborative(row) && <Link to="/d/$documentId" params={{ documentId: row.id }}><Pencil />{t('documents.open')}</Link>}
                   {row.kind === 'file' && !collaborative(row) && <button disabled={locked} onClick={() => choose(row)}><Upload />{t('library.newVersion')}</button>}
                   <button disabled={locked} onClick={() => setEdit(row)}><Pencil />{t('library.rename')}</button>

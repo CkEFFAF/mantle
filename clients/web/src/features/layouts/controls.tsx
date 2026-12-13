@@ -11,6 +11,7 @@ import { useAction } from '../../ui/use-action'
 import { ActionError, Input } from '../../ui/workspace'
 import shared from '../../ui/workspace.module.css'
 import { useViewer } from '../auth/viewer'
+import { HandoffButton } from '../continuity/button'
 import { useWorkbench } from '../workbench/layout'
 import work from '../workbench/workbench.module.css'
 import { canAdd, changed, deleteLayout, layoutsQuery, saveLayout } from './data'
@@ -200,6 +201,7 @@ export function Toolbar({ ctx, store, layouts, fallback, mobile, palette, showPa
           <SlidersHorizontal size={15} />
         </button>
       </>}
+      <HandoffButton className={styles.control} tree={tree} scope={ctx.scope} />
       <button className={styles.primary} onClick={() => showPalette(true)}><Plus size={15} />{t('layouts.add')}</button>
     </div>
     {palette && <Palette store={store} ctx={ctx} close={() => showPalette(false)} mobile={mobile} />}

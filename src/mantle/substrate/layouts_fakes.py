@@ -52,6 +52,18 @@ class InMemoryLayoutStore:
         except KeyError:
             raise LayoutUnavailable from None
 
+    def check_targets(self, user: UUID, draft: LayoutDraft) -> None:
+        targets = validate_layout(draft)
+        self._scope(user, draft.scope_id)
+        if any((user, draft.scope_id, chat) not in self.chats for chat in targets.chats):
+            raise LayoutUnavailable
+        if any((user, device) not in self.devices for device in targets.devices):
+            raise LayoutUnavailable
+        for record in targets.records:
+            kind = self.records.get((user, draft.scope_id or f"user:{user}", record))
+            if kind is None or (record in targets.documents and kind != "note"):
+                raise LayoutUnavailable
+
     async def save(
         self,
         ctx: TenantContext,
@@ -64,21 +76,12 @@ class InMemoryLayoutStore:
     ) -> Layout:
         if work is not None:
             raise InvalidUnitOfWork
-        targets = validate_layout(draft)
         user = ctx.user_id
         if expected is not None:
             old = await self.get(ctx, layout_id)
             if old.version != expected or old.scope_id != draft.scope_id:
                 raise LayoutConflict
-        self._scope(user, draft.scope_id)
-        if any((user, draft.scope_id, chat) not in self.chats for chat in targets.chats):
-            raise LayoutUnavailable
-        if any((user, device) not in self.devices for device in targets.devices):
-            raise LayoutUnavailable
-        for record in targets.records:
-            kind = self.records.get((user, draft.scope_id or f"user:{user}", record))
-            if kind is None or (record in targets.documents and kind != "note"):
-                raise LayoutUnavailable
+        self.check_targets(user, draft)
         siblings = [
             row
             for (owner, key), row in self._rows.items()

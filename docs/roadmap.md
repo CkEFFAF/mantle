@@ -17,10 +17,10 @@
 | M1 阶段 C Web 与收尾 | ✅ 完成（PR #15、#16） |
 | M2 | 🔶 旅程 7 与模拟供应商对账已验证，[退出验收](development/m2-exit.md)跟踪性能、真实对账与评审 |
 | M3 | 🔶 已落地来源与信任、后台模型链路、情节、编译器与写入器。本地代理已接入共享记忆，Web 记忆面板已接通。[历史导入](development/m3-knowledge-import.md)和只读旧库导出已接通。[夜间维护](development/m3-nightly-maintenance.md)已通过单用户 1 万条压测。[Octopus 合成迁移演练](development/m3-octopus-migration.md)通过。真实迁移与个人评估仍待验收 |
-| M4 | 🔶 [工作区布局](development/m4-workspace-layouts.md)、[首方面板 SDK](development/m4-panel-sdk.md)、[资料库](development/m4-library.md)、[设备文件服务](development/m4-device-files.md)、[多格式查看器](development/m4-file-viewers.md)、[协同文档](development/m4-collaborative-documents.md)、[选区评论](development/m4-comments.md)、[办公文件编辑](development/m4-office-editor.md)、[命令面板和全局搜索](development/m4-command-search.md)、[收件箱](development/m4-inbox.md)与[动作日志](development/m4-action-history.md)已接通（11/13）。下一项为 M4-12 交接、模板库与在场。设备索引与本地文件旧版保留策略待定，真实编辑器与 Word 修订旅程待验收 |
+| M4 | 🔶 [工作区布局](development/m4-workspace-layouts.md)、[首方面板 SDK](development/m4-panel-sdk.md)、[资料库](development/m4-library.md)、[设备文件服务](development/m4-device-files.md)、[多格式查看器](development/m4-file-viewers.md)、[协同文档](development/m4-collaborative-documents.md)、[选区评论](development/m4-comments.md)、[办公文件编辑](development/m4-office-editor.md)、[命令面板和全局搜索](development/m4-command-search.md)、[收件箱](development/m4-inbox.md)、[动作日志](development/m4-action-history.md)及[交接、模板库与在场](development/m4-continuity.md)已接通（12/13）。下一项为 M4-13 移动视图。设备索引与本地文件旧版保留策略待定，真实编辑器与 Word 修订旅程待验收 |
 | M5–M7 | ⬜ 未开始 |
 
-后续工作从 `main` 开分支，数据库迁移头为 `0041i`。M1 的退出门槛见 §2。
+后续工作从 `main` 开分支，数据库迁移头为 `0042`。M1 的退出门槛见 §2。
 
 ---
 
@@ -188,7 +188,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | M4-09 | 命令面板与全局搜索 | m25 §25.2 | ✅ PR #76 · [使用与范围](development/m4-command-search.md) · [合并复核](development/review-m4-09-command-search.md) · 无新增迁移 · 设备路径索引策略待定 |
 | M4-10 | 注意力与收件箱 | m25 §25.3 | ✅ PR #77 · [使用与范围](development/m4-inbox.md) · [合并复核](development/review-m4-10-inbox.md) · 迁移 0041h · 外部渠道与离开期间摘要归 M5-08 |
 | M4-11 | 动作日志与撤销 | m25 §25.4 | ✅ PR #78 · [使用与边界](development/m4-action-history.md) · [合并复核](development/review-m4-11-actions.md) · 迁移 0041i · 设备本地文件旧版保留策略待定 |
-| M4-12 | 交接、模板库（预留迁移 0042）、在场 | m25 §25.5–25.7 | ⬜ |
+| M4-12 | 交接、模板库与在场 | m25 §25.5–25.7 | ✅ PR #82 · [操作与范围](development/m4-continuity.md) · [合并复核](development/review-m4-12-continuity.md) · 迁移 0042 · 工作流和记录结构为草稿，执行归 M5，插件扩展归 M7 |
 | M4-13 | 移动视图 | m25 §25.8、m07 | ⬜ |
 
 ### M5 自动化
@@ -211,9 +211,9 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | --- | --- | --- |
 | M6-01 | 外部代理：适配器目录、发现、ACP/CLI/终端三级、隔离、交付、提权 | [m10](specs/modules/m10-external-agents.md) |
 | M6-02 | 设备侧 MCP 服务器 | m10、m06 |
-| M6-03 | 设备图与中继、SSH 链路（预留迁移 0042） | [m11](specs/modules/m11-private-networks.md) |
+| M6-03 | 设备图与中继、SSH 链路（预留迁移 0047） | [m11](specs/modules/m11-private-networks.md) |
 | M6-04 | 设备离线：本地缓存、outbox、纪元围栏 | m12 |
-| M6-05 | 文件传输服务（预留迁移 0044） | [m23](specs/modules/m23-file-transfer.md) |
+| M6-05 | 文件传输服务（预留迁移 0049） | [m23](specs/modules/m23-file-transfer.md) |
 | M6-06 | 共享设备访客沙箱 | m26、m04 |
 | M6-07 | 代理视图（TensorBoard、Jupyter 经路径打开） | m11 |
 
@@ -221,13 +221,13 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 
 | 编号 | 内容 | 规格 |
 | --- | --- | --- |
-| M7-01 | 插件清单 v2、宿主、沙箱、权限（预留迁移 0046） | m05、[m17](specs/modules/m17-plugin-sdk.md) |
+| M7-01 | 插件清单 v2、宿主、沙箱、权限（预留迁移 0051） | m05、[m17](specs/modules/m17-plugin-sdk.md) |
 | M7-02 | Python 与 TypeScript SDK、开发工具 | m17 |
 | M7-03 | 首方插件 Experiments、Papers | m05、[插件规格](mantle/design/experiments-plugin-spec.md) |
 | M7-04 | 公开 API 收口、MCP 服务器、ACP 服务端 | m06 |
-| M7-05 | 备份目的地、备份运行、恢复演练（预留迁移 0047）、导出与导入 | [m16](specs/modules/m16-backup-export.md) |
+| M7-05 | 备份目的地、备份运行、恢复演练（预留迁移 0052）、导出与导入 | [m16](specs/modules/m16-backup-export.md) |
 | M7-06 | 升级流程、设备客户端分阶段更新、签名 | [m15](specs/modules/m15-upgrades.md) |
-| M7-07 | 每用户数据密钥（可选加密，预留迁移 0048） | m16 |
+| M7-07 | 每用户数据密钥（可选加密，预留迁移 0053） | m16 |
 | M7-08 | 全面安全评审与修复 | 系统设计 §5 |
 | M7-09 | 1.0 发布 | m30 |
 
@@ -285,7 +285,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 
 ## 6. 迁移编号分配
 
-`0001` 至 `0041i` 已合并。后续迁移计划见[详细设计](detailed-design.md) §4.1。新增迁移按合并顺序取下一个可用数字，合并时写回实际编号。`SCHEMA_HEAD`（`mantle.core.roles`）随每个迁移更新。
+`0001` 至 `0042` 已合并。后续迁移计划见[详细设计](detailed-design.md) §4.1。新增迁移按合并顺序取下一个可用数字，合并时写回实际编号。`SCHEMA_HEAD`（`mantle.core.roles`）随每个迁移更新。
 
 | 编号 | 内容 | 工作项 |
 | --- | --- | --- |
@@ -340,6 +340,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | 0041g | 办公编辑锁、短期打开记录与按文件版本缓存的 PDF | M4-08 |
 | 0041h | 通知、个人通知设置与任务状态转换版本 | M4-10 |
 | 0041i | 个人动作日志、逆操作与范围内置顶修订号 | M4-11 |
+| 0042 | 全局与个人模板、个人副本和可撤销的设备交接 | M4-12 |
 
 ---
 

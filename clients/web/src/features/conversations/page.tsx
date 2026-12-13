@@ -13,6 +13,7 @@ import { ActionError, QueryStatus } from '../../ui/workspace'
 import shared from '../../ui/workspace.module.css'
 import { useViewer } from '../auth/viewer'
 import { TaskPanel } from '../tasks/page'
+import { HandoffButton } from '../continuity/button'
 import { BotAvatar, useWorkbench } from '../workbench/layout'
 import type { ChatDraft } from '../workbench/layout'
 import { botsQuery, conversationList, conversationQuery, messageKey, messagesQuery, summariesQuery, tasksQuery } from '../workbench/queries'
@@ -62,8 +63,11 @@ function EarlierMessage({ conversation, target }: { conversation: string; target
 export function ConversationView({ id, docked = false, focus }: { id: string; docked?: boolean; focus?: string }) {
   const { t } = useTranslation()
   const { profile } = useViewer()
-  const { connection, drafts, changeDraft, watchChat } = useWorkbench()
+  const { connection, presence, drafts, changeDraft, watchChat } = useWorkbench()
   useEffect(() => watchChat(id), [watchChat, id])
+  const here = presence[id]
+  const others = here?.users.filter((peer) => !peer.self) ?? []
+  const typing = others.find((peer) => peer.activity === 'typing')
   const user = profile.user_id
   const query = useQueryClient()
   const retryRead = (count: number, error: unknown) => !accessLost(error) && count < 2
@@ -194,10 +198,15 @@ export function ConversationView({ id, docked = false, focus }: { id: string; do
           <BotAvatar bot={botList[0]} />
           <div>
             <h1>{conversation.title || t('m2.unnamed')}</h1>
-            {botList.length > 0 && <span>{botList.map((bot) => bot.name).join(' · ')}</span>}
+            {botList.length > 0 && <span>{botList.map((bot) => {
+              const stage = here?.bots.find((active) => active.id === bot.id)?.stage
+              return stage ? bot.name + ' · ' + t('continuity.stages.' + stage) : bot.name
+            }).join(' · ')}</span>}
+            {others.length > 0 && <span style={{ display: 'block' }}>{typing ? t('continuity.typing', { cursor: typing.cursor ?? 0 }) : t('continuity.here', { count: others.length })}</span>}
           </div>
         </div>
         <div className={work.buttonRow}>
+          {!archived && <HandoffButton className={work.iconButton} source={{ kind: 'conversation', id, name: conversation.title || t('m2.unnamed') }} />}
           <button type="button" className={work.iconButton} aria-label={t('m2.chat.summary')}
             title={t('m2.chat.summary')} aria-expanded={showSummary} onClick={() => setShowSummary(!showSummary)}>
             <ScrollText size={17} />

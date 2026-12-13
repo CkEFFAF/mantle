@@ -134,7 +134,10 @@ def tainted_sources(messages: Iterable[Message], fallback: RefId) -> set[RefId]:
 def _system_prompt(handle: RunHandle, siblings: list[Message]) -> str:
     bot, task = handle.bot, handle.task
     work = f"Current task: {task.title}"
-    if task.description:
+    if task.untrusted_handoff:
+        # The request belongs only in the attributed user block, never in system instructions.
+        work = ""
+    elif task.description:
         work += f"\n{task.description}"
     others = (
         "Other work of yours in progress (do not redo it):\n"
@@ -290,6 +293,9 @@ class AgentRuntime:
         run_ref = f"run:{run.id}"
         provenance = origin("bot", run_ref, bot_id=bot.id)
         tainted = set(run.tainted_by)
+        task_ref = f"task:{task.id}"
+        if task.untrusted_handoff:
+            tainted.add(task_ref)
         output_tokens = None
         minimum_context_tokens = None
         report_use = None
@@ -298,7 +304,18 @@ class AgentRuntime:
             history = await self._history(ctx, task)
             siblings = await self._siblings(ctx, task)
             messages = [Message("system", _system_prompt(handle, siblings))]
-            messages.extend(history or [Message("user", request)])
+            if task.untrusted_handoff:
+                messages.append(
+                    Message(
+                        "user",
+                        external_text(request, "untrusted", task_ref),
+                        trust="untrusted",
+                        references=(task_ref,),
+                    )
+                )
+                messages.extend(history)
+            else:
+                messages.extend(history or [Message("user", request)])
             tainted.update(tainted_sources(siblings, run_ref))
         else:
             try:

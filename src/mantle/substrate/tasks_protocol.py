@@ -91,6 +91,14 @@ class Task:
     created_at: datetime
     updated_at: datetime
 
+    @property
+    def untrusted_handoff(self) -> bool:
+        """A copied excerpt has no independently verified original author."""
+        return (
+            self.created_by.get("source") == "handoff"
+            and self.created_by.get("trust") == "untrusted"
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class Run:

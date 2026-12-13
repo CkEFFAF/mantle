@@ -4,6 +4,10 @@ import { ArrowUpRight, Folder, House, LogOut, Plus } from 'lucide-react'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useStore } from 'zustand'
+import { api } from '../../api/client'
+import { responseData } from '../../api/result'
+import { Incoming } from '../continuity/incoming'
+import type { Handoff } from '../continuity/incoming'
 import { useAction } from '../../ui/use-action'
 import { ActionError, QueryStatus } from '../../ui/workspace'
 import { workspaceFeatures } from '../auth/features'
@@ -17,7 +21,7 @@ import type { Saved } from './data'
 import { Grid } from './grid'
 import { allowed as panelAllowed, inContext, Panel, PanelIcon, Unavailable, useLabel, usePanelAccess, usePanelChanges } from './panels'
 import type { Context } from './panels'
-import { preset, tabs } from './tree'
+import { firstGroup, isTree, preset, tabs } from './tree'
 import styles from './layouts.module.css'
 
 type Project = { id: string; title?: string | null }
@@ -102,12 +106,20 @@ function Solo({ ctx, id }: { ctx: Context; id: string }) {
   </div>
 }
 
-function Desktop({ ctx, layouts, open, mobile }: { ctx: Context; layouts: Saved[]; open?: string; mobile: boolean }) {
+type Resume = { handoff?: Handoff; layout?: string }
+
+function Desktop({ ctx, layouts, open, mobile, handoff, layout }: Resume & { ctx: Context; layouts: Saved[]; open?: string; mobile: boolean }) {
   const { profile } = useViewer()
   const [fallback] = useState(() => preset(ctx.scope ? ctx.bots.map((bot) => bot.role) : [],
     ctx.chats[0] ? 'chat:' + ctx.chats[0].id : undefined, ctx.memory))
-  const [store] = useState(() => workspaceStore('mantle:layout:' + profile.user_id + ':' + (ctx.scope ?? 'home'),
-    fallback, layouts, mobile))
+  const [store] = useState(() => {
+    const workspace = workspaceStore('mantle:layout:' + profile.user_id + ':' + (ctx.scope ?? 'home'),
+      fallback, layouts, mobile || !!handoff)
+    const tree = handoff?.packet.layout?.tree
+    if (isTree(tree)) workspace.setState({ tree, saved: undefined, focus: firstGroup(tree).active })
+    if (layout) workspace.getState().load(layouts.find((item) => item.id === layout))
+    return workspace
+  })
   const tree = useStore(store, (state) => state.tree)
   const [palette, showPalette] = useState(false)
   const navigate = useNavigate()
@@ -122,6 +134,7 @@ function Desktop({ ctx, layouts, open, mobile }: { ctx: Context; layouts: Saved[
   if (open && waiting) return waiting
   if (open && !allowed) return <Unavailable />
   return <div className={styles.desktop}>
+    {handoff && <Incoming handoff={handoff} />}
     <Toolbar ctx={resolved} store={store} layouts={layouts} fallback={fallback}
       mobile={mobile} palette={palette} showPalette={showPalette} />
     <Grid store={store} ctx={resolved} mobile={mobile} add={() => showPalette(true)} />
@@ -129,7 +142,7 @@ function Desktop({ ctx, layouts, open, mobile }: { ctx: Context; layouts: Saved[
   </div>
 }
 
-function Board({ directory, open }: { directory: Directory; open?: string }) {
+function Board({ directory, open, handoff, layout }: Resume & { directory: Directory; open?: string }) {
   const { profile } = useViewer()
   const { ctx } = directory
   const query = useQuery(layoutsQuery(profile.user_id, ctx.scope))
@@ -138,12 +151,13 @@ function Board({ directory, open }: { directory: Directory; open?: string }) {
     <WorkbenchNav />
     {mobile ? <MobileContexts {...directory} /> : <Sidebar {...directory} />}
     {query.data && query.isFetchedAfterMount && !query.isError
-      ? <Desktop key={mobile ? 'mobile' : 'desktop'} ctx={ctx} layouts={query.data} open={open} mobile={mobile} />
+      ? layout && !query.data.some((row) => row.id === layout) ? <Unavailable />
+        : <Desktop key={mobile ? 'mobile' : 'desktop'} ctx={ctx} layouts={query.data} open={open} mobile={mobile} handoff={handoff} layout={layout} />
       : <QueryStatus {...query} />}
   </div>
 }
 
-function DirectoryPage({ scope, panel, open }: { scope?: string; panel?: string; open?: string }) {
+function DirectoryPage({ scope, panel, open, handoff, layout }: Resume & { scope?: string; panel?: string; open?: string }) {
   const { t } = useTranslation()
   const user = useViewer().profile.user_id
   const features = useQuery(workspaceFeatures)
@@ -165,12 +179,27 @@ function DirectoryPage({ scope, panel, open }: { scope?: string; panel?: string;
     chats: conversations.data.filter((chat) => inContext(chat, scope, bot)),
   }
   if (panel) return <Solo ctx={ctx} id={panel} />
-  return <Board key={scope ?? "home"} directory={{ ctx, bots: bots.data, projects: projects.data }} open={open} />
+  return <Board key={JSON.stringify([scope, handoff?.id, layout])} handoff={handoff} layout={layout} directory={{ ctx, bots: bots.data, projects: projects.data }} open={open} />
 }
 
 export function WorkspacePage() {
   const search = useSearch({ from: '/workspace/m2/workspace' })
-  return <DirectoryPage scope={search.scope} open={search.open} />
+  const user = useViewer().profile.user_id
+  const packet = useQuery({
+    queryKey: ['viewer', user, 'handoff', search.handoff], enabled: !!search.handoff, retry: false, gcTime: 0,
+    queryFn: async ({ signal }) => responseData(await api.GET('/v1/handoffs/{handoff_id}', {
+      params: { path: { handoff_id: search.handoff ?? '' } }, signal,
+    })),
+  })
+  if (search.handoff) {
+    if (!packet.data || !packet.isFetchedAfterMount || packet.isError) return <div className={styles.center}>
+      <QueryStatus {...packet} /><Link to="/workspace" search={{}}>Mantle</Link>
+    </div>
+    const layout = packet.data.packet.layout
+    if (layout && !isTree(layout.tree)) return <Unavailable />
+    return <DirectoryPage scope={layout?.scope_id ?? undefined} handoff={packet.data} />
+  }
+  return <DirectoryPage scope={search.scope} open={search.open} layout={search.layout} />
 }
 
 export function DeviceFilesPage() {

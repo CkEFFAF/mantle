@@ -220,12 +220,14 @@ class ExternalRuntime:
             sources.add(f"message:{source_message}")
         context = "\n".join(f"{'User' if t.role == 'user' else 'You'}: {t.content}" for t in recent)
         request = task.title if not task.description else f"{task.title}\n\n{task.description}"
-        if context:
-            return f"{request}\n\nRecent conversation:\n{context}", sources, None
-        if briefed and (sources or task.created_by.get("id") != str(handle.tenant.user_id)):
+        if task.untrusted_handoff or (
+            briefed and (sources or task.created_by.get("id") != str(handle.tenant.user_id))
+        ):
             source = f"task:{task.id}"
             sources.add(source)
             request = external_text(request, "untrusted", source)
+        if context:
+            return f"{request}\n\nRecent conversation:\n{context}", sources, None
         return request, sources, None
 
     async def execute(self, handle: RunHandle) -> AsyncGenerator[RunEvent, None]:
@@ -343,6 +345,8 @@ class ExternalRuntime:
                 sources.update(delta.tainted_by)
             else:
                 args["brief"] = initial.text
+        if handle.task.untrusted_handoff:
+            sources.add(f"task:{handle.task.id}")
         sources.add(device_ref)
         provenance = origin("agent", f"run:{handle.run.id}", bot_id=bot.id)
         await self._save_sources(

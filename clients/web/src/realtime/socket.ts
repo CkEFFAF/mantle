@@ -1,3 +1,6 @@
+import { presenceQueue, readPresence } from './presence'
+import type { Activity, Presence } from './presence'
+
 export type Connection = 'connecting' | 'live' | 'offline'
 export type EventFrame = {
   channel: string
@@ -25,6 +28,7 @@ function parse(event: MessageEvent): Record<string, unknown> | null {
 }
 
 export function connectEvents(callbacks: {
+  presence?: (channel: string, state: Presence) => void
   event: (frame: EventFrame) => void
   refresh: (channel: string) => void
   revoke: (channel: string) => void
@@ -38,6 +42,9 @@ export function connectEvents(callbacks: {
   let retry: ReturnType<typeof setTimeout> | undefined
   let attempt = 0
   let closed = false
+  const presence = presenceQueue((frame) => {
+    if (socket?.readyState === WebSocket.OPEN) socket.send(frame)
+  })
 
   function subscriptions(op: 'subscribe' | 'unsubscribe', names: Iterable<string>) {
     if (socket?.readyState !== WebSocket.OPEN) return
@@ -60,12 +67,18 @@ export function connectEvents(callbacks: {
       const frame = parse(event)
       const channel = frame?.ch
       if (!frame || typeof channel !== 'string' || !channels.has(channel)) return
+      if (frame.type === 'presence') {
+        const state = readPresence({ users: frame.users, bots: frame.bots })
+        if (state) callbacks.presence?.(channel, state)
+        return
+      }
       if (frame.op === 'subscribed') {
         if (typeof frame.seq === 'string' && !cursors.has(channel)) cursors.set(channel, frame.seq)
         callbacks.refresh(channel)
         return
       }
       if (frame.op === 'revoked') {
+        presence.forget(channel)
         channels.delete(channel)
         cursors.delete(channel)
         callbacks.revoke(channel)
@@ -91,6 +104,7 @@ export function connectEvents(callbacks: {
     }
     client.onclose = ({ code }) => {
       if (socket !== client || closed) return
+      presence.clear()
       callbacks.status('offline')
       if (code === 4401) return
       const delay = Math.min(1_000 * 2 ** attempt, 12_000)
@@ -102,17 +116,26 @@ export function connectEvents(callbacks: {
   callbacks.status('connecting')
   open()
   return {
+    heartbeat(ch: string, activity: Activity, cursor?: number) {
+      if (channels.has(ch) && socket?.readyState === WebSocket.OPEN) {
+        presence.update(ch, activity, cursor)
+      }
+    },
     setChannels(names: string[]) {
       const next = new Set(names)
       const removed = [...channels].filter((name) => !next.has(name))
       const added = [...next].filter((name) => !channels.has(name))
       channels = next
       subscriptions('unsubscribe', removed)
-      for (const channel of removed) cursors.delete(channel)
+      for (const channel of removed) {
+        presence.forget(channel)
+        cursors.delete(channel)
+      }
       subscriptions('subscribe', added)
     },
     close() {
       closed = true
+      presence.clear()
       clearTimeout(retry)
       if (socket) {
         socket.onclose = null

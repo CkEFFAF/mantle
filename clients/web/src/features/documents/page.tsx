@@ -14,6 +14,7 @@ import { ActionError, QueryStatus } from '../../ui/workspace'
 import { useViewer } from '../auth/viewer'
 import ReviewSpace from '../comments/space'
 import { collaborate } from './sync'
+import { HandoffButton } from '../continuity/button'
 import type { Progress } from './sync'
 import ui from './documents.module.css'
 
@@ -54,6 +55,7 @@ function Session({ entry, user }: { entry: Entry; user: string }) {
       <span className={ui.presence} title={t('documents.peers', { count: state?.peers ?? 1 })}>
         <Users size={16} />{state?.peers ?? 1}
       </span>
+      <HandoffButton source={{ kind: 'file', id, name: entry.name }} />
       <Link to="/library" search={{ scope }} aria-label={t('documents.versions')}><Folder size={17} /></Link>
       <button className={ui.primary} disabled={!live || action.busy} onClick={() => void action.action(save)}>
         <Save size={16} />{t('documents.save')}
@@ -62,6 +64,7 @@ function Session({ entry, user }: { entry: Entry; user: string }) {
     <div className={ui.status} data-state={phase} role={error ? 'alert' : 'status'}>
       {live ? <Check size={14} /> : phase === 'offline' ? <CloudOff size={15} /> : null}
       {t('documents.status.' + phase)}
+      {!!state?.editing && <span>{t('continuity.editing', { count: state.editing })}</span>}
       {live && saved !== undefined && state?.seq === saved && <span>{t('documents.saved')}</span>}
       {state && !state.cached && !error && <span>{t('documents.local')}</span>}
       <ActionError error={action.error} />

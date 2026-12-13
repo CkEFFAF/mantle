@@ -5,8 +5,9 @@ import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from 'y-protoc
 import * as sync from 'y-protocols/sync'
 import * as Y from 'yjs'
 
+import { presenceQueue, readPresence } from '../../realtime/presence'
 export type Phase = 'connecting' | 'offline' | 'live' | 'saving' | 'revoked' | 'limit' | 'failed'
-export type Progress = { phase: Phase; peers: number; ready: boolean; cached: boolean; seq: number }
+export type Progress = { phase: Phase; peers: number; editing?: number; ready: boolean; cached: boolean; seq: number }
 
 export const storageKey = (user: string, id: string) => 'mantle:document:v1:' + user + ':' + id
 export function pack(bytes: Uint8Array) {
@@ -47,14 +48,32 @@ export function collaborate(user: string, id: string, doc: Y.Doc, progress: (s: 
   let lastReply = 0
   let waiting = 0
   let phase: Phase = 'connecting'
+  let editing = 0
+  let lastEdit = 0
+  const queue = presenceQueue((frame) => {
+    if (subscribed && socket?.readyState === WebSocket.OPEN) socket.send(frame)
+  })
+  function sendPresence() {
+    if (subscribed && socket?.readyState === WebSocket.OPEN) {
+      queue.update(ch, Date.now() - lastEdit < 12000 ? 'editing' : 'reading')
+    }
+  }
+  function edited(_: Uint8Array, origin: unknown) {
+    if (origin === remote || !received) return
+    const last = lastEdit
+    lastEdit = Date.now()
+    if (lastEdit - last > 1000) sendPresence()
+  }
+  doc.on('update', edited)
 
   function notify(next = phase) {
     if (closed) return
     phase = next
-    progress({ phase, peers: presence.getStates().size, ready, cached: storage?.synced === true, seq })
+    progress({ phase, editing: phase === 'live' || phase === 'saving' ? editing : 0, peers: presence.getStates().size, ready, cached: storage?.synced === true, seq })
   }
   function stop(reason: Phase) {
     stopped = true
+    queue.clear()
     socket?.close()
     window.clearInterval(heartbeat)
     window.clearTimeout(retry)
@@ -101,8 +120,15 @@ export function collaborate(user: string, id: string, doc: Y.Doc, progress: (s: 
       if (message.op === 'error') stop('failed')
       return
     }
+    if (message.type === 'presence') {
+      const here = readPresence(message as { users?: unknown; bots?: unknown })
+      editing = here?.users.filter((peer) => !peer.self && peer.activity === 'editing').length ?? 0
+      notify()
+      return
+    }
     if (message.op === 'subscribed') {
       subscribed = true
+      sendPresence()
       pull()
       announce()
       return
@@ -153,7 +179,7 @@ export function collaborate(user: string, id: string, doc: Y.Doc, progress: (s: 
       lastReply = Date.now()
       heartbeat = window.setInterval(() => {
         if (Date.now() - lastReply > 35000 || !subscribed || (sent !== confirmed && Date.now() - waiting > 15000)) channel.close()
-        else pull()
+        else { pull(); sendPresence() }
       }, 15000)
     }
     channel.onmessage = (event) => {
@@ -164,6 +190,7 @@ export function collaborate(user: string, id: string, doc: Y.Doc, progress: (s: 
       if (channel !== socket || closed || stopped) return
       window.clearInterval(heartbeat)
       subscribed = false
+      queue.clear()
       if (event.code === 4401) { stop('revoked'); return }
       notify('offline')
       retry = window.setTimeout(connect, Math.min(15000, 500 * 2 ** attempts++))
@@ -193,6 +220,8 @@ export function collaborate(user: string, id: string, doc: Y.Doc, progress: (s: 
     presence.setLocalState(null)
     presence.off('update', localPresence)
     closed = true
+    queue.clear()
+    doc.off('update', edited)
     window.clearTimeout(retry)
     window.clearInterval(heartbeat)
     socket?.close()

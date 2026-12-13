@@ -17,7 +17,7 @@ from conftest import DatabaseUrls, psycopg_url
 from httpx2 import AsyncClient
 from pydantic import SecretStr
 from websockets.asyncio.client import ClientConnection, connect
-from websockets.exceptions import InvalidStatus
+from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from mantle.auth.sessions import CSRF_HEADER, SESSION_COOKIE
 from mantle.core.clock import SystemClock
@@ -651,3 +651,97 @@ async def test_library_grant_can_download_but_not_open_live_document(
                 json.dumps({"op": "subscribe", "channels": [{"name": "document:" + key}]})
             )
             assert (await _next(socket, "error"))["code"] == "not_found"
+
+
+@pytest.mark.integration
+async def test_ephemeral_presence_requires_live_subscription(
+    migrated_database: DatabaseUrls, users: None, tmp_path: Path
+) -> None:
+    async with (
+        AsyncClient(trust_env=False) as http,
+        _gateway(migrated_database, tmp_path, documents=True) as server,
+    ):
+        alice, bob = await _login_users(migrated_database, server, http)
+        chat = await alice.post("/v1/conversations", {"title": "Review"})
+        root = f"user:{next(iter(USERS))}"
+        doc = await alice.post(
+            "/v1/documents", {"scope_id": root, "format": "markdown", "name": "Sync"}
+        )
+        for ch in ("conversation:" + chat["id"], "document:" + doc["id"]):
+            join = json.dumps({"op": "subscribe", "channels": [{"name": ch}]})
+            frame = {
+                "op": "presence",
+                "ch": ch,
+                "activity": "typing" if ch.startswith("conversation:") else "editing",
+                "cursor": 9,
+            }
+            async with alice.socket() as one, alice.socket() as two, bob.socket() as foreign:
+                await foreign.send(join)
+                assert (await _next(foreign, "error"))["code"] == "not_found"
+                await one.send(json.dumps(frame))
+                assert (await _next(one, "error"))["code"] == "not_found"
+                for socket in (one, two):
+                    await socket.send(join)
+                    await _next(socket, "subscribed")
+                await one.send(json.dumps({**frame, "user_id": "someone"}))
+                assert (await _next(one, "error"))["code"] == "validation_failed"
+                await one.send(json.dumps(frame))
+                single = await _next(one, "presence")
+                assert "seq" not in single and single["bots"] == []
+                assert single["users"] == [
+                    {
+                        "self": True,
+                        "activity": frame["activity"],
+                        "cursor": 9,
+                        "id": str(next(iter(USERS))),
+                    }
+                ]
+                await two.send(json.dumps({"op": "presence", "ch": ch}))
+                joined = await _next(one, "presence")
+                assert len(joined["users"]) == 2
+                await two.send(json.dumps({"op": "unsubscribe", "channels": [{"name": ch}]}))
+                assert await _next(one, "presence") == single
+                await two.send(json.dumps(frame))
+                assert (await _next(two, "error"))["code"] == "not_found"
+
+
+@pytest.mark.integration
+async def test_logged_out_session_cannot_publish_presence(
+    migrated_database: DatabaseUrls, users: None, tmp_path: Path
+) -> None:
+    async with (
+        AsyncClient(trust_env=False) as http,
+        _gateway(migrated_database, tmp_path, documents=True) as server,
+    ):
+        base, _ = server
+        observer, _ = await _login_users(migrated_database, server, http)
+        sender, _ = await _login_users(migrated_database, server, http)
+        # The dispatcher may publish conversation.created after the POST returns.
+        # Fence that durable event before checking the first frame on either socket.
+        async with observer.socket() as events:
+            await events.send(json.dumps({"op": "subscribe", "channels": [{"name": "user"}]}))
+            await _next(events, "subscribed")
+            chat = await observer.post("/v1/conversations", {"title": "Active workspace"})
+            created = await _next(events, "conversation.created")
+            assert created["data"]["payload"]["conversation_id"] == chat["id"]
+        ch = "conversation:" + chat["id"]
+        join = json.dumps({"op": "subscribe", "channels": [{"name": ch}]})
+        async with observer.socket() as live, sender.socket() as stale:
+            for socket in (live, stale):
+                await socket.send(join)
+                await _next(socket, "subscribed")
+            await live.send(json.dumps({"op": "presence", "ch": ch}))
+            await _next(live, "presence")
+            logged_out = await http.post(
+                base + "/v1/auth/logout",
+                headers={"Cookie": sender.cookie, CSRF_HEADER: sender.csrf},
+            )
+            assert logged_out.status_code == 204
+            await stale.send(json.dumps({"op": "presence", "ch": ch, "activity": "typing"}))
+            with pytest.raises(ConnectionClosed):
+                await asyncio.wait_for(stale.recv(), 5)
+            assert stale.close_code == 4401
+            # A ping on the remaining live socket fences any already queued announcement.
+            await live.send(json.dumps({"op": "ping"}))
+            reply = json.loads(await asyncio.wait_for(live.recv(), 5))
+            assert reply["op"] == "pong"

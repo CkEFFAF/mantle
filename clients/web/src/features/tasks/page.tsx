@@ -14,6 +14,7 @@ import { BotAvatar, useWorkbench } from '../workbench/layout'
 import { botsQuery, m2Key, runsQuery, tasksQuery } from '../workbench/queries'
 import type { Bot, Task, TaskFilter, TaskStatus } from '../workbench/queries'
 import work from '../workbench/workbench.module.css'
+import { HandoffButton } from '../continuity/button'
 import styles from './tasks.module.css'
 
 const statuses = ['queued', 'running', 'waiting', 'paused', 'done', 'failed', 'cancelled'] as const
@@ -84,6 +85,7 @@ function TaskCard({ task, bot, compact }: { task: Task; bot?: Bot; compact?: boo
       {task.status === 'paused' && <button type="button" onClick={() => control('resume')} disabled={action.busy}>{t('m2.task.resume')}</button>}
       {canCancel.has(task.status) && <button type="button" onClick={() => setCancel(!cancel)} disabled={action.busy}
         aria-expanded={cancel}>{t('m2.task.cancel')}</button>}
+      {!compact && <HandoffButton source={{ kind: 'task', id: task.id, name: task.title }} />}
       {!compact && <button type="button" onClick={() => setEditing(!editing)} aria-expanded={editing}>{t('m2.task.rename')}</button>}
       <button type="button" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>{t('m2.task.logs')}</button>
       {task.conversation_id && <Link to="/c/$conversationId" params={{ conversationId: task.conversation_id }}
