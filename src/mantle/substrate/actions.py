@@ -1,16 +1,11 @@
 """Atomic, private activity history. Public summaries never select inverse payloads."""
 
-import base64
-import json
-import secrets
 from collections.abc import Sequence
 from contextvars import ContextVar
 from datetime import datetime
 from uuid import UUID
 
 import asyncpg
-from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
@@ -27,6 +22,7 @@ from .actions_protocol import (
 from .database import Connection, Database
 from .protocol import UnitOfWork
 from .registry import tenant_query
+from .sealed_json import Unavailable, seal, unseal
 
 _UNDO: ContextVar[Connection | None] = ContextVar("undo_connection", default=None)
 _INSERT = """
@@ -81,30 +77,16 @@ def _aad(ctx: TenantContext, row: Action) -> bytes:
 
 def _seal(db: Database, ctx: TenantContext, row: Action, inverse: JsonObject) -> JsonObject | None:
     # Reserve space for the key id, nonce, tag and base64 within the 512 KiB envelope.
-    raw = json.dumps(inverse, ensure_ascii=False, separators=(",", ":")).encode("utf8")
-    if len(raw) > 384 * 1024 - 256:
-        # Older deployments admitted unbounded settings. Never truncate an inverse.
-        return None
-    ring = db.action_keys
-    if ring is None:
-        raise ActionUnavailable
-    kid = ring.active_id
-    nonce = secrets.token_bytes(12)
-    cipher = AESGCM(ring.keys_by_id()[kid].get_secret_value())
-    payload = cipher.encrypt(nonce, raw, _aad(ctx, row))
-    return {"kid": kid, "sealed": base64.b64encode(nonce + payload).decode("ascii")}
+    try:
+        return seal(db.action_keys, inverse, _aad(ctx, row), 384 * 1024 - 256)
+    except Unavailable:
+        raise ActionUnavailable from None
 
 
 def _open(db: Database, ctx: TenantContext, row: Action, inverse: JsonObject) -> JsonObject:
-    if db.action_keys is None:
-        raise ActionUnavailable
     try:
-        key = db.action_keys.keys_by_id()[str(inverse["kid"])]
-        data = base64.b64decode(str(inverse["sealed"]), validate=True)
-        raw = AESGCM(key.get_secret_value()).decrypt(data[:12], data[12:], _aad(ctx, row))
-        result: JsonObject = json.loads(raw)
-        return result
-    except (KeyError, InvalidTag, ValueError):
+        return unseal(db.action_keys, inverse, _aad(ctx, row))
+    except Unavailable:
         raise ActionUnavailable from None
 
 

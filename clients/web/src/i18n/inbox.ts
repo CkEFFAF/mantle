@@ -1,4 +1,10 @@
 export const inboxZh = {
+  allScopes: '机器人可读的全部范围', approvals: '待审批', botApproval: '机器人操作等待审批', caughtUp: '没有待审批的操作', allow: '允许…',
+  scope: '授权范围', expires: '有效期至', estimate: '预计用量', confirmRule: '验证并保存规则',
+  external: '本次运行读过以下不可信内容，请核对操作。只能批准本次请求。',
+  irreversible: '操作无法撤销，请先核对目标和内容。',
+  remember: '同时为此机器人保存规则，允许它在 {{scope}} 及子范围执行 {{category}}。',
+  rememberDevice: '同时为此机器人保存规则，允许它在此设备的 {{scope}} 及子范围执行 {{category}}。文件夹授权仍单独检查。',
   title: '收件箱', unread: '{{count}} 条未读', allRead: '已全部读完',
   view: { inbox: '全部', unread: '未读', later: '稍后', digest: '摘要' },
   empty: { inbox: '暂时没有通知', unread: '没有未读通知', later: '没有稍后提醒', digest: '没有待汇总的通知' },
@@ -23,6 +29,12 @@ export const inboxZh = {
 }
 
 export const inboxEn = {
+  allScopes: 'All scopes available to this bot', approvals: 'Pending approvals', botApproval: 'Bot approval needed', caughtUp: 'No approvals pending', allow: 'Allow…',
+  scope: 'Scope', expires: 'Expires', estimate: 'Estimate', confirmRule: 'Verify and save rule',
+  external: 'This run read the following untrusted content. Check the action carefully. Only one-time approval is available.',
+  irreversible: 'This action cannot be undone. Check its target and contents.',
+  remember: 'Also allow this bot to use {{category}} in {{scope}} and its subscopes.',
+  rememberDevice: 'Also allow this bot to use {{category}} in {{scope}} and its subscopes on this device. Folder permissions still apply.',
   title: 'Inbox', unread: '{{count}} unread', allRead: 'All caught up',
   view: { inbox: 'All', unread: 'Unread', later: 'Later', digest: 'Digest' },
   empty: { inbox: 'No notifications yet', unread: 'No unread notifications', later: 'Nothing snoozed', digest: 'No digest items' },

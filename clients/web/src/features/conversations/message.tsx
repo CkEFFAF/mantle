@@ -9,6 +9,7 @@ import { api } from '../../api/client'
 import { requireOk, responseData } from '../../api/result'
 import { useAction } from '../../ui/use-action'
 import { ActionError, QueryStatus, formatTime } from '../../ui/workspace'
+import { useStepUp } from '../auth/step-up'
 import { useViewer } from '../auth/viewer'
 import { BotAvatar } from '../workbench/layout'
 import { m2Key, messageKey } from '../workbench/queries'
@@ -65,6 +66,7 @@ export function Choice({ message, block, archived, onAnswered }: {
   const { profile } = useViewer()
   const state = useAction()
   const query = useQueryClient()
+  const verify = useStepUp()
   const choices = Array.isArray(block.options) ? block.options.flatMap((option) =>
     typeof option === 'object' && option !== null && !Array.isArray(option)
       && typeof option.id === 'string' && typeof option.label === 'string'
@@ -77,9 +79,9 @@ export function Choice({ message, block, archived, onAnswered }: {
   }
   async function select(option: string) {
     try {
-      requireOk(await api.POST('/v1/messages/{message_id}/choose', {
-        params: { path: { message_id: message.id } }, body: { option_id: option },
-      }))
+      await verify(async (headers) => requireOk(await api.POST('/v1/messages/{message_id}/choose', {
+        params: { path: { message_id: message.id } }, headers, body: { option_id: option },
+      })), option === 'always')
       onAnswered?.()
     } finally {
       await query.invalidateQueries({ queryKey: messageKey(profile.user_id, message.conversation_id) })

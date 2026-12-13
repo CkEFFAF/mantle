@@ -66,6 +66,14 @@
 }
 .entry[data-priority='urgent'] .icon { color: var(--danger); }
 .entry[data-priority='high'] .icon { color: var(--ink); }
+.summary h2 { font-size: 17px; margin-block-end: 12px; }
+.summary a { color: var(--muted); font-size: 14px; }
+.inbox .description, .remember, .inbox .warning { margin-block-end: 14px; font-size: 14px; line-height: 1.55; }
+.description { white-space: pre-wrap; }
+.remember { display: flex; align-items: baseline; gap: 8px; }
+.warning { border-inline-start: 3px solid var(--danger); padding-inline-start: 12px; color: var(--ink); }
+.warning ul { margin-block: 4px; padding-inline-start: 18px; }
+.warning code { font-size: 13px; }
 .summary h3 { font-size: 16px; font-weight: 500; color: var(--muted); }
 .entry[data-unread] h3 { font-weight: 650; color: var(--ink); }
 .dot {

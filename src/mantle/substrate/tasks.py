@@ -15,10 +15,13 @@ from mantle.core.trust import RefId
 
 from .conversations import PostgresConversationStore
 from .database import Connection, Database
+from .device_access import close_run_reviews
+from .device_access_protocol import APPLY_APPROVAL
 from .episodes_protocol import EPISODE_IDLE_SECONDS, EpisodeKind, EpisodeTarget, close_episode_job
 from .events import PostgresEventLog
 from .inbox_delivery import schedule_notice
 from .jobs import PostgresJobQueue
+from .jobs_protocol import JobDraft
 from .protocol import UnitOfWork
 from .registry import tenant_query
 from .tasks_protocol import (
@@ -36,6 +39,7 @@ from .tasks_protocol import (
     TaskFilter,
     TaskNotFound,
     Transition,
+    next_attempt_checkpoint,
     owns_run_lease,
     run_event,
     run_status_after,
@@ -378,7 +382,24 @@ class PostgresTaskStore:
                 )
                 assert ended is not None
                 run = _run(ended)
+                approval_id = run.checkpoint.get("approval_id")
+                if task.waiting_on == "approval" and isinstance(approval_id, str):
+                    # A decision may have arrived before the wait committed.
+                    # Recheck after commit even if this process stops here.
+                    await PostgresJobQueue(self._database).enqueue(
+                        JobDraft(
+                            "interactive",
+                            APPLY_APPROVAL,
+                            now,
+                            f"approval.wait:{approval_id}",
+                            ctx.user_id,
+                            {"approval_id": approval_id},
+                        ),
+                        now,
+                        work=unit,
+                    )
                 if run.status not in ACTIVE_RUN:
+                    await close_run_reviews(self._database, self._events, ctx, unit, run.id, now)
                     if run.status != "done":
                         await PostgresConversationStore(
                             self._database, self._events
@@ -417,7 +438,7 @@ class PostgresTaskStore:
             last = await conn.fetchrow(_LAST_RUN, task.id)
             attempt = 1 if last is None else last["attempt"] + 1
             epoch = 0 if last is None else last["lease_epoch"] + 1
-            checkpoint = {} if last is None else _json(last["checkpoint"])
+            checkpoint = {} if last is None else next_attempt_checkpoint(_json(last["checkpoint"]))
             tainted_by = [] if last is None else last["tainted_by"]
             episode_request = None
             if self._episode_jobs is not None and task.conversation_id is None:

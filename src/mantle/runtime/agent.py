@@ -42,7 +42,10 @@ from .model import (
     UsageLimitHit,
 )
 from .tasks import TaskService
+from .tool_permissions import ToolPermissions
 from .tools import Tool, ToolContext, ToolError, ToolRegistry, ToolResult, check_arguments
+
+type ReadExternal = Callable[[TenantContext, str, tuple[str, ...], str], Awaitable[str]]
 
 type EventKind = Literal[
     "token",
@@ -131,10 +134,10 @@ def tainted_sources(messages: Iterable[Message], fallback: RefId) -> set[RefId]:
     }
 
 
-def _system_prompt(handle: RunHandle, siblings: list[Message]) -> str:
+def _system_prompt(handle: RunHandle, siblings: list[Message], *, omit_task: bool = False) -> str:
     bot, task = handle.bot, handle.task
     work = f"Current task: {task.title}"
-    if task.untrusted_handoff:
+    if task.untrusted_handoff or omit_task:
         # The request belongs only in the attributed user block, never in system instructions.
         work = ""
     elif task.description:
@@ -172,7 +175,11 @@ class AgentRuntime:
         siblings: History = _no_history,
         prepare_prompt: PrepareRunPrompt | None = None,
         limits: Limits | None = None,
+        permissions: ToolPermissions | None = None,
+        read_external: ReadExternal | None = None,
     ) -> None:
+        self._permissions = permissions
+        self._read_external = read_external
         self._model = model
         self._tasks = tasks
         self._service = service
@@ -224,7 +231,14 @@ class AgentRuntime:
                 message = await self._steering_message(ctx, steering.message_id)
                 if message is not None and message.content:
                     content = message.content
-                    if self._prepare_prompt is not None:
+                    if self._read_external is not None and message.trust == "untrusted":
+                        content = await self._read_external(
+                            ctx,
+                            content,
+                            (*message.references, *message.external_sources),
+                            "Extract relevant facts.",
+                        )
+                    if self._prepare_prompt is not None or self._read_external is not None:
                         content = external_text(
                             content, message.trust, f"message:{steering.message_id}"
                         )
@@ -251,7 +265,12 @@ class AgentRuntime:
             )
 
     async def _call_tool(
-        self, handle: RunHandle, tools: dict[str, Tool], call: CallRef, trust: TrustLevel
+        self,
+        handle: RunHandle,
+        tools: dict[str, Tool],
+        call: CallRef,
+        trust: TrustLevel,
+        tainted: set[RefId],
     ) -> ToolResult:
         tool = tools.get(call.name)
         if tool is None:
@@ -264,8 +283,22 @@ class AgentRuntime:
             return ToolResult("The arguments must be a JSON object.", ok=False)
         if problem := check_arguments(tool.parameters, args):
             return ToolResult(f"Invalid arguments: {problem}.", ok=False)
-        context = ToolContext(handle.tenant, handle.bot, handle.task, handle.run, trust)
+        context = ToolContext(
+            handle.tenant,
+            handle.bot,
+            handle.task,
+            handle.run,
+            trust,
+            tainted_by=tuple(sorted(tainted)),
+            invocation={"name": call.name, "arguments": call.arguments}
+            if self._permissions
+            else None,
+        )
         try:
+            if self._permissions is not None:
+                pending = await self._permissions.before(context, tool, args)
+                if pending is not None:
+                    return pending
             return await asyncio.wait_for(tool.handler(context, args), tool.timeout_s)
         except TimeoutError:
             return ToolResult(f"{call.name} timed out.", ok=False)
@@ -303,8 +336,40 @@ class AgentRuntime:
         if self._prepare_prompt is None:
             history = await self._history(ctx, task)
             siblings = await self._siblings(ctx, task)
-            messages = [Message("system", _system_prompt(handle, siblings))]
-            if task.untrusted_handoff:
+            untrusted_task = task.untrusted_handoff or (
+                self._read_external is not None
+                and task.created_by.get("message_id") is not None
+                and task.created_by.get("trust") != "trusted"
+            )
+            if self._read_external is not None:
+                for index, item in enumerate(history):
+                    if item.trust == "untrusted":
+                        text = await self._read_external(
+                            ctx,
+                            item.content,
+                            (*item.references, *item.external_sources),
+                            "Extract relevant facts.",
+                        )
+                        history[index] = replace(
+                            item,
+                            content=external_text(
+                                text, item.trust, (item.references or (run_ref,))[0]
+                            ),
+                        )
+                if untrusted_task:
+                    request = await self._read_external(
+                        ctx,
+                        request,
+                        (task_ref, *(tag for item in history for tag in item.external_sources)),
+                        "Extract relevant facts.",
+                    )
+            safe_siblings = [
+                s for s in siblings if self._read_external is None or s.trust != "untrusted"
+            ]
+            messages = [
+                Message("system", _system_prompt(handle, safe_siblings, omit_task=untrusted_task))
+            ]
+            if untrusted_task:
                 messages.append(
                     Message(
                         "user",
@@ -342,7 +407,7 @@ class AgentRuntime:
         completed = (
             [item for item in saved if isinstance(item, str)] if isinstance(saved, list) else []
         )
-        summaries_only = self._prepare_prompt is not None
+        summaries_only = self._prepare_prompt is not None or self._read_external is not None
         older_checkpoint = (
             summaries_only and run.checkpoint.get("tool_result_summaries_only") is not True
         )
@@ -379,6 +444,9 @@ class AgentRuntime:
         checkpoint: JsonObject = {"completed_tools": [*completed], "tool_results_classified": True}
         if summaries_only:
             checkpoint["tool_result_summaries_only"] = True
+        resume = run.checkpoint.get("approval_id") if run.checkpoint.get("native_pending") else None
+        if isinstance(resume, str):
+            checkpoint.update({"approval_id": resume, "native_pending": True})
         failures: dict[str, int] = {}
         for turn in range(limits.max_turns):
             checkpoint["turn"] = turn
@@ -416,11 +484,39 @@ class AgentRuntime:
             )
             reply: ModelReply | None = None
             try:
-                async for piece in self._model.stream(ctx, call):
-                    if piece.kind == "done":
-                        reply = piece.reply
-                    else:
-                        yield RunEvent(piece.kind, piece.text, trust=trust, provenance=provenance)
+                if isinstance(resume, str):
+                    # No second model prediction is needed to reproduce the approved call.
+                    # The private input is taken once under the active lease, then normal
+                    # validation and live policy checks run again before any side effect.
+                    pending = (
+                        await self._permissions.resume(
+                            ToolContext(ctx, bot, task, run), UUID(resume)
+                        )
+                        if self._permissions
+                        else None
+                    )
+                    if pending is None:
+                        yield RunEvent(
+                            "error",
+                            "The approved operation is no longer available.",
+                            {"code": "approval_unavailable"},
+                        )
+                        await self._end(
+                            handle, Transition("failed", error_code="approval_unavailable")
+                        )
+                        return
+                    resume = None
+                    checkpoint.pop("approval_id")
+                    checkpoint.pop("native_pending")
+                    reply = ModelReply("", (pending,), "approval")
+                else:
+                    async for piece in self._model.stream(ctx, call):
+                        if piece.kind == "done":
+                            reply = piece.reply
+                        else:
+                            yield RunEvent(
+                                piece.kind, piece.text, trust=trust, provenance=provenance
+                            )
             except ModelUnavailable:
                 yield RunEvent("error", "No model could answer", {"code": "model_unavailable"})
                 await self._end(
@@ -478,15 +574,31 @@ class AgentRuntime:
                 if index >= limits.max_tool_calls:
                     result = ToolResult("Too many tool calls in one turn; skipped.", ok=False)
                 else:
-                    result = await self._call_tool(handle, tools, ref, trust)
+                    result = await self._call_tool(handle, tools, ref, trust, tainted)
                 content = result.content[: limits.result_chars]
+                if (
+                    self._read_external is not None
+                    and result.trust == "untrusted"
+                    and not result.question
+                ):
+                    content = await self._read_external(
+                        ctx,
+                        content,
+                        result.isolation_sources(),
+                        "Extract facts relevant to the requested tool operation.",
+                    )
                 if summaries_only:
                     outcome = "completed" if result.ok else "failed"
                 else:
                     outcome = (
                         content[:2000].replace("\x00", "\ufffd").encode("utf-8", "replace").decode()
                     )
-                completed = [*completed[-7:], f"{label}: {outcome}"]
+                if result.approval_id is not None:
+                    checkpoint["approval_id"] = str(result.approval_id)
+                    if self._permissions is not None:
+                        checkpoint["native_pending"] = True
+                else:
+                    completed = [*completed[-7:], f"{label}: {outcome}"]
                 checkpoint["completed_tools"] = [*completed]
                 checkpoint.pop("in_flight_tool", None)
                 candidate = known_origin(
@@ -497,7 +609,7 @@ class AgentRuntime:
                 observation = Message(
                     "tool",
                     content
-                    if self._prepare_prompt is None
+                    if not summaries_only
                     else external_text(content, result.trust, refs[0] if refs else run_ref),
                     tool_call_id=ref.id,
                     trust=result.trust,

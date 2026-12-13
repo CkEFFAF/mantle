@@ -178,6 +178,9 @@ async def test_state_machine_moves_task_and_run_together(world: World) -> None:
     )
     assert resumed.waiting_on is None
 
+    await world.tasks.checkpoint(
+        ALICE, run.id, {"native_pending": True, "approval_id": str(UUID(int=123)), "turn": 1}, None
+    )
     paused = await service.pause(ALICE, task_id)
     assert paused.status == "paused"
     first = await world.tasks.get_run(ALICE, run.id)
@@ -185,6 +188,7 @@ async def test_state_machine_moves_task_and_run_together(world: World) -> None:
     again = await service.resume(ALICE, task_id)
     assert again.status == "running"  # Resumed into the queue and started at once.
     runs = await world.tasks.runs(ALICE, task_id)
+    assert runs[1].checkpoint == {"turn": 1}
     assert [(r.attempt, r.lease_epoch, r.status) for r in runs] == [
         (1, 0, "paused"),
         (2, 1, "running"),
@@ -262,7 +266,13 @@ async def test_run_lease_has_one_owner_and_fences_an_expired_attempt(world: Worl
     await world.tasks.checkpoint(
         ALICE, run.id, {"turn": 1}, None, fence=(lease, world.clock.now()), tainted_by=(source,)
     )
-    await world.tasks.checkpoint(ALICE, run.id, {"turn": 2}, None, fence=(lease, world.clock.now()))
+    await world.tasks.checkpoint(
+        ALICE,
+        run.id,
+        {"turn": 2, "native_pending": True, "approval_id": str(UUID(int=124))},
+        None,
+        fence=(lease, world.clock.now()),
+    )
     world.clock.advance(timedelta(seconds=31))
     with pytest.raises(RunNotFound):
         await world.tasks.transition(

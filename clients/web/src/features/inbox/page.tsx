@@ -9,6 +9,7 @@ import type { components } from '../../api/schema'
 import { useAction } from '../../ui/use-action'
 import { ActionError, formatTime, QueryStatus } from '../../ui/workspace'
 import shared from '../../ui/workspace.module.css'
+import { workspaceFeatures } from '../auth/features'
 import { useViewer } from '../auth/viewer'
 import { botsQuery, m2Key } from '../workbench/queries'
 import { Actions } from './actions'
@@ -66,7 +67,8 @@ function Entry({ row, view, label, user }: { row: Notice; view: View; label: str
     <div className={styles.content}>
       <div className={styles.summary}>
         <h3>{!row.read_at && <span className={styles.dot} role="img" aria-label={t('inbox.new')} />}
-          {t(`inbox.kind.${row.kind.replace('.', '_')}`)}
+          {row.kind === 'approval.requested' && row.title === 'Bot approval needed'
+            ? t('inbox.botApproval') : t(`inbox.kind.${row.kind.replace('.', '_')}`)}
         </h3>
         <time dateTime={row.updated_at}>{formatTime(row.updated_at, i18n.language, zone)}</time>
       </div>
@@ -103,6 +105,7 @@ export function InboxPage() {
   const [source, groupBySource] = useState(false)
   const state = useAction()
   const bots = useQuery(botsQuery(user))
+  const features = useQuery(workspaceFeatures)
   const feed = useInfiniteQuery({
     queryKey: [...m2Key(user), 'inbox', 'list', view], retry: false, refetchInterval: 30_000,
     initialPageParam: undefined as string | undefined,
@@ -144,9 +147,12 @@ export function InboxPage() {
       <div><h1 id="inbox-title">{t('inbox.title')}</h1>
         {count !== undefined && <span role="status">{count ? t('inbox.unread', { count }) : t('inbox.allRead')}</span>}
       </div>
+      <div>
+      {features.data?.approvals && <Link className={shared.button} to="/approvals"><ShieldCheck size={16} />{t('inbox.approvals')}</Link>}
       <button className={shared.button} onClick={() => showSettings(true)} aria-haspopup="dialog">
         <Settings2 size={16} />{t('inbox.settings')}
       </button>
+      </div>
     </div>
     <div className={styles.tabs}>
       {views.map((tab) => <button key={tab} aria-pressed={tab === view}

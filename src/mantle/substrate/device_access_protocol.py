@@ -17,11 +17,16 @@ from uuid import UUID
 
 from pydantic import JsonValue
 
+from mantle.core.permissions import PermissionRule, Policy
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.substrate.tasks_protocol import Run
 
 type OpClass = Literal["files.read", "files.write", "shell", "agent"]
-type ApprovalStatus = Literal["pending", "approved", "denied"]
+type ApprovalStatus = Literal["pending", "approved", "denied", "expired", "cancelled"]
+type ApprovalClass = OpClass | Literal["permission"]
+EXPIRE_APPROVAL = "approval.expire"
+APPLY_APPROVAL = "approval.apply"
 OP_CLASSES: dict[str, OpClass] = {
     "files.list": "files.read",
     "files.read": "files.read",
@@ -74,6 +79,9 @@ class ApprovalUse:
     task_id: UUID
     op: str
     fingerprint: str
+    explicit: bool = False
+    run_id: UUID | None = None
+    at: datetime | None = None
 
 
 def operation_fingerprint(args: Mapping[str, JsonValue]) -> str:
@@ -82,14 +90,63 @@ def operation_fingerprint(args: Mapping[str, JsonValue]) -> str:
 
 
 @dataclass(frozen=True, slots=True)
+class Review:
+    action: JsonObject
+    summary: str
+    expires_at: datetime
+    tainted_by: tuple[str, ...] = ()
+    estimate: JsonObject | None = None
+
+    def remember(self, mode: JsonObject) -> JsonObject:
+        """Add an explicit, narrow rule without replacing a limit or denial."""
+        if (
+            self.tainted_by
+            or self.action.get("irreversible")
+            or self.action.get("multiple_scopes")
+            or not self.action.get("scope")
+        ):
+            raise AccessNotFound
+        try:
+            parsed = Policy.model_validate(mode)
+            addition = PermissionRule.model_validate(
+                {
+                    "class": self.action["class"],
+                    "scope": self.action["scope"],
+                    "device": self.action.get("device"),
+                    "decision": "allow",
+                }
+            )
+        except (ValueError, KeyError):
+            raise AccessNotFound from None
+        rules = list(parsed.rules)
+        for rule in parsed.rules:
+            if rule.action_class != addition.action_class:
+                continue
+            if rule.device is not None and rule.device != addition.device:
+                continue
+            if rule.scope and not (str(addition.scope) + "/").startswith(rule.scope + "/"):
+                continue
+            if rule.limit is not None or rule.decision == "deny":
+                raise AccessNotFound
+            if (rule.scope, rule.device) == (addition.scope, addition.device):
+                rules.remove(rule)
+        if len(rules) >= 100:
+            raise AccessNotFound
+        updated = parsed.model_copy(update={"rules": (*rules, addition)})
+        if len(updated.model_dump_json(by_alias=True, exclude_none=True).encode()) > 65536:
+            raise AccessNotFound
+        return updated.model_dump(mode="json", by_alias=True, exclude_none=True)
+
+
+@dataclass(frozen=True, slots=True)
 class Approval:
     id: UUID
-    device_id: UUID
+    device_id: UUID | None
     bot_id: UUID
     task_id: UUID | None
     run_id: UUID | None
     op: str
-    op_class: OpClass
+    op_class: ApprovalClass
     path: str
     detail: JsonObject
     status: ApprovalStatus
@@ -97,22 +154,27 @@ class Approval:
     message_id: UUID | None
     created_at: datetime
     decided_at: datetime | None
+    review: Review | None = None
+    decided_via: str | None = None
+    consumed_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class ApprovalDraft:
     id: UUID
-    device_id: UUID
+    device_id: UUID | None
     bot_id: UUID
     op: str
     path: str
     task_id: UUID | None = None
     run_id: UUID | None = None
     detail: JsonObject = field(default_factory=dict)
+    review: Review | None = None
+    invocation: JsonObject | None = field(default=None, repr=False)
 
     @property
-    def op_class(self) -> OpClass:
-        return OP_CLASSES[self.op]
+    def op_class(self) -> ApprovalClass:
+        return "permission" if self.op == "tool.execute" else OP_CLASSES[self.op]
 
 
 class DeviceAccessStore(Protocol):
@@ -153,6 +215,20 @@ class DeviceAccessStore(Protocol):
         ...
 
     async def get(self, ctx: TenantContext, approval_id: UUID) -> Approval | None: ...
+
+    async def take_invocation(
+        self, ctx: TenantContext, run: Run, approval_id: UUID, now: datetime
+    ) -> JsonObject | None:
+        """Take a native call once. The approval ledger and HTTP responses never include arguments."""
+        ...
+
+    async def consume_review(self, ctx: TenantContext, bot_id: UUID, use: ApprovalUse) -> bool:
+        """Spend a matching non-device review once, without creating a folder grant."""
+        ...
+
+    async def expire(self, ctx: TenantContext, approval_id: UUID, now: datetime) -> Approval | None:
+        """Close a due review or return its current state for reconciliation."""
+        ...
 
     async def decide(
         self,

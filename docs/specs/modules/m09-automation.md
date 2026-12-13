@@ -10,11 +10,11 @@
 
 | 迁移 | 表 | 关键列 |
 | --- | --- | --- |
-| 0030 | `approvals` | `id`、`owner_*`、`bot_id`、`run_id`、`action jsonb`（m08 `ActionRequest` 快照）、`summary`、`tainted_by`、`status`（`pending|approved|denied|expired|cancelled`）、`decided_by`、`decided_via`（`ui|reply|rule`）、`expires_at`、`remember jsonb`（“以后同类自动允许”生成的规则） |
-| 0031 | `triggers` | `id`、`owner_*`、`bot_id`、`name`、`kind`（`schedule|event|absence|webhook|manual`）、`spec jsonb`、`task_template jsonb`、`enabled`、`next_fire_at`、`last_fired_at`、`last_result`、`fire_count`、`version` |
-| 0031 | `trigger_fires` | `trigger_id`、`owner_id`、`fired_at`、`dedupe_key`（唯一）、`task_id`、`outcome` |
-| 0032 | `workflows`、`workflow_runs`、`workflow_steps` | 定义（`graph jsonb`、版本）；运行（状态、输入、当前节点集合、变量 `jsonb`）；步骤（节点 id、尝试、状态、输入、输出、开始结束、`wake_at`） |
-| 0033 | `leases` | 若 `runs` 上的租约列不足以支撑工作流步骤与设备作业，独立租约表（`resource`、`holder`、`epoch`、`expires_at`）；M5-02 决定 |
+| 0033、0043 | `approvals` | 复用 F-01，增加 `action`、`summary`、`estimate`、`tainted_by`、`expires_at`、`decided_via`、`consumed_at` 和加密 `invocation`。通过复合外键绑定属主与运行。 |
+| 0044（预留） | `triggers` | `id`、`owner_*`、`bot_id`、`name`、`kind`（`schedule|event|absence|webhook|manual`）、`spec jsonb`、`task_template jsonb`、`enabled`、`next_fire_at`、`last_fired_at`、`last_result`、`fire_count`、`version` |
+| 0044（预留） | `trigger_fires` | `trigger_id`、`owner_id`、`fired_at`、`dedupe_key`（唯一）、`task_id`、`outcome` |
+| 0045（预留） | `workflows`、`workflow_runs`、`workflow_steps` | 定义（`graph jsonb`、版本）；运行（状态、输入、当前节点集合、变量 `jsonb`）；步骤（节点 id、尝试、状态、输入、输出、开始结束、`wake_at`） |
+| 待定 | `leases` | 若 `runs` 上的租约列不足以支撑工作流步骤与设备作业，独立租约表（`resource`、`holder`、`epoch`、`expires_at`）；M5-02 决定 |
 
 ## 3. 接口
 
@@ -55,6 +55,8 @@ HTTP：`/v1/triggers`（增删改、启停、`POST /{id}/fire` 手动触发、`G
 - 导入转换器（M5-09）：从 n8n、GitHub Actions 风格 YAML 的子集转换为图；不支持的节点列出并拒绝整体导入。
 
 ### 4.3 审批
+
+M5-01 复用 F-01 的 `DeviceAccessStore` 和 `GET /v1/approvals`。审批人限属主，`decided_via` 记录来源，`remember` 延用布尔列，实际规则写入 `bots.permission_mode`。`POST /v1/approvals/{id}/approve` 的 `remember: true` 和旧 `decide`、会话选择中的永久授权均要求近期二次验证。单次批准绑定机器人、任务、运行、目标和参数，消费时重新检查有效期。拒绝、过期、取消均关闭通知。详见[操作与回滚](../../development/m5-permissions.md)。
 
 - 来源：权限引擎判定 `ask`（m08）或工作流 `approval` 节点。
 - 投递：收件箱 + 通知（m25 §25.3）；卡片显示动作、目标、费用估计、污染来源。

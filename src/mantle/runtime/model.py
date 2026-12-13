@@ -33,6 +33,7 @@ class Message:
     trust: TrustLevel = "trusted"
     references: tuple[RefId, ...] = ()
     recall: RecallSelection | None = None
+    external_sources: tuple[RefId, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

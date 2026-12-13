@@ -21,6 +21,7 @@ from mantle.runtime.devices import (
 )
 from mantle.runtime.fakes import ScriptedModel
 from mantle.runtime.model import CallRef, ModelReply
+from mantle.runtime.permissions import PermissionEngine
 from mantle.runtime.supervisor import (
     APPROVE_ALWAYS,
     APPROVE_ONCE,
@@ -29,6 +30,7 @@ from mantle.runtime.supervisor import (
     conversation_history,
 )
 from mantle.runtime.tasks import TaskService
+from mantle.runtime.tool_permissions import ToolPermissions
 from mantle.runtime.tools import ToolContext, ToolRegistry
 from mantle.substrate.bots_fakes import InMemoryBotStore, sample_template
 from mantle.substrate.bots_protocol import BotDraft
@@ -133,7 +135,7 @@ def _call(name: str, args: dict[str, object]) -> ModelReply:
 RUN_TESTS = {"device": "Laptop", "command": "pytest -q", "cwd": "/home/me/project"}
 
 
-async def _world(replies: list[ModelReply | None]) -> World:
+async def _world(replies: list[ModelReply | None], *, m5: bool = False) -> World:
     clock = FakeClock(START)
     events = InMemoryEventLog(clock)
     root = f"user:{ALICE.user_id}"
@@ -151,7 +153,12 @@ async def _world(replies: list[ModelReply | None]) -> World:
     def owns(ctx: TenantContext, thing: UUID) -> bool:
         return ctx == ALICE and thing in (LAPTOP, BOT)
 
-    access = InMemoryDeviceAccessStore(owns)
+    access = InMemoryDeviceAccessStore(owns, bots)
+    gate = (
+        ToolPermissions(PermissionEngine(bots, events, clock), access, clock, ids, 60)
+        if m5
+        else None
+    )
     bridge = FakeBridge()
     service = TaskService(tasks, clock, ids)
     model = ScriptedModel(replies)
@@ -160,12 +167,18 @@ async def _world(replies: list[ModelReply | None]) -> World:
         bridge.intents.append((call.bot.id, device, op, len(bridge.calls)))
 
     runtime = AgentRuntime(
+        permissions=gate,
         model=model,
         tasks=tasks,
         service=service,
         registry=ToolRegistry(
             build_device_tools(
-                bridge=bridge, access=access, clock=clock, ids=ids, before_effect=record
+                bridge=bridge,
+                access=access,
+                clock=clock,
+                ids=ids,
+                before_effect=record,
+                permissions=gate,
             )
         ),
         clock=clock,
@@ -339,3 +352,49 @@ async def test_granted_reads_run_at_once_and_offline_devices_fail_softly() -> No
     await offline.supervisor.wait_idle()
     assert offline.bridge.calls == []
     assert (await offline.bot_messages())[-1].text == "The laptop is offline."
+
+
+async def test_m5_existing_grant_cannot_answer_a_policy_question() -> None:
+    changed = {**RUN_TESTS, "timeout_s": 5}
+    world = await _world(
+        [
+            _call("device.run", RUN_TESTS),
+            _call("device.run", changed),
+            ModelReply("Done", (), "sim"),
+        ],
+        m5=True,
+    )
+    await world.access.grant(
+        ALICE, FolderGrant(UUID(int=1), LAPTOP, "/home", "shell", BOT, None, START)
+    )
+    message = await world.say("Run the tests")
+    await world.supervisor.handle(ALICE, world.conversation, message)
+    await world.supervisor.wait_idle()
+    (first,) = await world.access.approvals(ALICE)
+    assert first.review and first.review.action["class"] == "device.exec"
+    assert not world.bridge.calls
+    assert await world.supervisor.decide_approval(ALICE, first.id, APPROVE_ONCE)
+    await world.supervisor.wait_idle()
+    (second,) = await world.access.approvals(ALICE)
+    assert second.review and second.id != first.id and len(world.bridge.calls) == 1
+    assert first.detail["fingerprint"] != second.detail["fingerprint"]
+    await world.supervisor.reconcile_approval(ALICE, first.id)
+    assert len(world.bridge.calls) == 1
+    assert await world.supervisor.decide_approval(ALICE, second.id, APPROVE_ONCE)
+    await world.supervisor.wait_idle()
+    assert len(world.bridge.calls) == 2 and world.bridge.calls[1][1]["timeout_s"] == 5
+    assert not await world.access.approvals(ALICE)
+
+
+async def test_m5_expiration_fails_only_the_waiting_run() -> None:
+    world = await _world([_call("device.run", RUN_TESTS)], m5=True)
+    message = await world.say("Run the tests")
+    await world.supervisor.handle(ALICE, world.conversation, message)
+    await world.supervisor.wait_idle()
+    (pending,) = await world.access.approvals(ALICE)
+    world.clock.advance(timedelta(seconds=60))
+    assert not await world.supervisor.decide_approval(ALICE, pending.id, APPROVE_ONCE)
+    await world.supervisor.reconcile_approval(ALICE, pending.id)
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    assert task.status == "failed" and not world.bridge.calls
+    assert not await world.access.approvals(ALICE)

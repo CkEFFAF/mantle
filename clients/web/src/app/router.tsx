@@ -119,6 +119,10 @@ const routeTree = root.addChildren([
         component: lazyRouteComponent(() => import('../features/actions/page'), 'ActionHistoryPage'),
       }),
       createRoute({
+        getParentRoute: () => workbench, path: '/approvals',
+        component: lazyRouteComponent(() => import('../features/inbox/approvals'), 'ApprovalsPage'),
+      }),
+      createRoute({
         getParentRoute: () => workbench, path: '/inbox',
         component: lazyRouteComponent(() => import('../features/inbox/page'), 'InboxPage'),
       }),

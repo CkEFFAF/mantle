@@ -23,7 +23,9 @@ from mantle.substrate.bots_protocol import BotStore
 from mantle.substrate.conversations_protocol import ConversationStore
 from mantle.substrate.tasks_protocol import TaskStore, owns_run_lease
 
+from .agent import ReadExternal
 from .supervisor import RunTransaction
+from .tool_permissions import ToolPermissions
 from .tools import ToolContext, ToolError, ToolRegistry, check_arguments
 
 AGENT_TOOLS = (
@@ -60,6 +62,8 @@ class AgentToolCalls:
         clock: Clock,
         transaction: RunTransaction,
         conversations: ConversationStore | None = None,
+        permissions: ToolPermissions | None = None,
+        read_external: ReadExternal | None = None,
     ) -> None:
         self._registry = registry
         self._tasks = tasks
@@ -67,6 +71,8 @@ class AgentToolCalls:
         self._clock = clock
         self._transaction = transaction
         self._conversations = conversations
+        self._permissions = permissions
+        self._read_external = read_external
 
     async def _remember_context(
         self, context: ToolContext, args: Mapping[str, JsonValue]
@@ -155,6 +161,8 @@ class AgentToolCalls:
         context = ToolContext(ctx, bot, task, run, trust="untrusted")
         try:
             async with asyncio.timeout(tool.timeout_s):
+                if self._permissions is not None:
+                    await self._permissions.before(context, tool, args, interactive=False)
                 if name == "memory.remember":
                     async with self._transaction(ctx) as work:
                         locked = await self._bots.get(ctx, bot.id, work=work)
@@ -175,6 +183,14 @@ class AgentToolCalls:
                             raise ToolError("The operation is no longer running")
                 else:
                     result = await tool.handler(context, args)
+                if self._read_external and result.trust == "untrusted" and result.question is None:
+                    content = await self._read_external(
+                        ctx,
+                        result.content,
+                        result.isolation_sources(),
+                        "Extract facts relevant to the requested tool operation.",
+                    )
+                    result = replace(result, content=content)
         except ToolError as error:
             return refused(str(error)[:4096] or "The tool failed")
         except TimeoutError:

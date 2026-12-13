@@ -1,7 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
-import { Activity, Blocks, BookOpen, Bot as BotIcon, Cable, ChartNoAxesColumn, FlaskConical, History, PanelsTopLeft, LayoutGrid, Laptop, LogOut, Plus, Search, Settings2 } from 'lucide-react'
+import { Activity, Blocks, BookOpen, Bot as BotIcon, Cable, ChartNoAxesColumn, FlaskConical, History, PanelsTopLeft, LayoutGrid, Laptop, LogOut, Plus, Search, Settings2, ShieldCheck } from 'lucide-react'
 import { createContext, use, useCallback, useEffect, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -78,6 +78,7 @@ export function WorkbenchNav() {
     {features.data?.layouts ? <Link to="/workspace"><LayoutGrid />{t('layouts.workspace')}</Link>
       : <Link to="/" activeOptions={{ exact: true }}><LayoutGrid />{t('m2.overview')}</Link>}
     {features.data?.layouts && <InboxLink user={profile.user_id} />}
+    {features.data?.approvals && !features.data.layouts && <Link to="/approvals"><ShieldCheck />{t('inbox.approvals')}</Link>}
     {features.data?.layouts && <Link to="/templates"><PanelsTopLeft />{t('continuity.nav')}</Link>}
     {features.data?.layouts && <Link to="/actions"><History />{t('actions.nav')}</Link>}
     <Link to="/tasks"><Activity />{t('m2.tasks')}</Link>
@@ -269,7 +270,7 @@ function Workbench({ children }: { children: ReactNode }) {
         <header className={styles.topbar}>
           <div className={styles.titleGroup}>
             {mobile && path === '/' ? <span className={styles.brand}>Mantle</span>
-              : <strong>{path.startsWith('/templates') ? t('continuity.title') : path.startsWith('/actions') ? t('actions.title') : path.startsWith('/inbox') ? t('inbox.title') : path.startsWith('/imports') ? t('imports.title') : /^\/memory\/?$/.test(path) ? t('memory.nav') : t(`m2.${label}`)}</strong>}
+              : <strong>{path.startsWith('/templates') ? t('continuity.title') : path.startsWith('/actions') ? t('actions.title') : path.startsWith('/approvals') ? t('inbox.approvals') : path.startsWith('/inbox') ? t('inbox.title') : path.startsWith('/imports') ? t('imports.title') : /^\/memory\/?$/.test(path) ? t('memory.nav') : t(`m2.${label}`)}</strong>}
             <span className={styles.connection} data-state={connection} role="status">{t(`m2.connection.${connection}`)}</span>
           </div>
           {mobile ? <div className={styles.mobileTools}><SearchTrigger /><MobileMenu /></div>

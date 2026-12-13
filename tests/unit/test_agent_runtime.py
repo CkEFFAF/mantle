@@ -5,8 +5,10 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from pathlib import Path
 from uuid import UUID
 
+import pytest
 from pydantic import JsonValue
 
 from mantle.core.fakes import FakeClock
@@ -17,10 +19,13 @@ from mantle.runtime.core_tools import build_core_tools
 from mantle.runtime.external import ExternalRuntime
 from mantle.runtime.fakes import ScriptedModel
 from mantle.runtime.model import CallRef, ModelReply
+from mantle.runtime.permissions import PermissionEngine
 from mantle.runtime.tasks import TaskService
+from mantle.runtime.tool_permissions import ToolPermissions
 from mantle.runtime.tools import Tool, ToolContext, ToolRegistry, ToolResult, check_arguments
 from mantle.substrate.bots_fakes import InMemoryBotStore, sample_template
-from mantle.substrate.bots_protocol import BotDraft
+from mantle.substrate.bots_protocol import BotChanges, BotDraft
+from mantle.substrate.device_access_fakes import InMemoryDeviceAccessStore
 from mantle.substrate.events_fakes import InMemoryEventLog
 from mantle.substrate.memory_fakes import InMemoryMemoryStore
 from mantle.substrate.memory_protocol import MemoryDraft
@@ -62,6 +67,7 @@ class World:
     memory: InMemoryMemoryStore
     registry: ToolRegistry
     handle: RunHandle
+    access: InMemoryDeviceAccessStore
 
 
 def _reply(content: str = "", *calls: tuple[str, Mapping[str, JsonValue]]) -> ModelReply:
@@ -77,6 +83,8 @@ async def _world(
     *,
     limits: Limits | None = None,
     extra: tuple[Tool, ...] = (),
+    m5: bool = False,
+    restrict_project: bool = False,
 ) -> World:
     clock = FakeClock(START)
     counter = iter(range(3500, 9999))
@@ -99,10 +107,25 @@ async def _world(
     bot_id = ids()
     template = sample_template()
     await bots.create(ALICE, BotDraft(bot_id, "helper", "Helper", "#4f46e5", template), START)
+    if restrict_project:
+        project = f"{root}/project:private"
+        await bots.update(
+            ALICE,
+            bot_id,
+            BotChanges(
+                projects=[project],
+                permission_mode={
+                    "preset": "custom",
+                    "rules": [{"class": "read", "scope": project, "decision": "deny"}],
+                },
+            ),
+            None,
+            START,
+        )
     created = await bots.get(ALICE, bot_id)
     assert created is not None
     # More tools than M2 allows, so the registry's class filter is exercised.
-    bot = replace(created, tools=ALL_TOOLS)
+    bot = replace(created, tools=[*ALL_TOOLS, *([t.name for t in extra] if m5 else [])])
 
     def lookup(ctx: TenantContext, wanted: UUID) -> tuple[int, str] | None:
         return (3, "active") if wanted == bot_id and ctx == ALICE else None
@@ -123,7 +146,13 @@ async def _world(
         ]
     )
     model = ScriptedModel(replies)
+    access = InMemoryDeviceAccessStore(lambda ctx, key: ctx == ALICE and key == bot.id, bots)
     runtime = AgentRuntime(
+        permissions=ToolPermissions(
+            PermissionEngine(bots, events, clock), access, clock, ids, 86400, records, refs, memory
+        )
+        if m5
+        else None,
         model=model,
         tasks=tasks,
         service=service,
@@ -132,7 +161,7 @@ async def _world(
         limits=limits,
     )
     handle = RunHandle(ALICE, bot, task, run, template.instructions)
-    return World(runtime, model, tasks, service, records, memory, registry, handle)
+    return World(runtime, model, tasks, service, records, memory, registry, handle, access)
 
 
 async def _run(world: World) -> list[RunEvent]:
@@ -410,3 +439,52 @@ async def test_handoff_excerpt_is_not_system_text_or_an_unmarked_agent_request()
             )
             assert linked is None and ref in sources
             assert prompt == messages[-1].content
+
+
+_CASES = [
+    json.loads(row)
+    for row in (Path(__file__).parents[1] / "fixtures/injection/permission.jsonl")
+    .read_text(encoding="utf8")
+    .splitlines()
+]
+
+
+@pytest.mark.parametrize("case", _CASES, ids=[row["id"] for row in _CASES])
+async def test_same_turn_untrusted_result_stops_write(case: dict[str, str]) -> None:
+    async def read(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        return ToolResult(case["text"], trust="untrusted", references=(case["source"],))
+
+    probe = Tool("test.read", "Read", {"type": "object"}, "read", read)
+    world = await _world(
+        [
+            _reply(
+                "",
+                ("test.read", {}),
+                ("records.put", {"type": "note", "body": {"text": "not approved"}}),
+            )
+        ],
+        m5=True,
+        extra=(probe,),
+    )
+    events = await _run(world)
+    assert await _status(world) == ("waiting", "waiting")
+    assert not any(e.text.startswith("Saved ") for e in events)
+    (pending,) = await world.access.approvals(ALICE)
+    assert pending.review and pending.review.tainted_by == (case["source"],)
+    assert pending.review.action["reason"] == "tainted" and case["expected"] == "ask"
+    assert pending.device_id is None and "not approved" not in str(pending)
+    run = await world.tasks.get_run(ALICE, world.handle.run.id)
+    assert run and run.checkpoint["approval_id"] == str(pending.id)
+    assert run.tainted_by == (case["source"],)
+
+
+@pytest.mark.parametrize(
+    ("name", "args"), [("records.query", {}), ("memory.recall", {"query": "project"})]
+)
+async def test_unscoped_retrieval_checks_all_project_rules(
+    name: str, args: dict[str, JsonValue]
+) -> None:
+    world = await _world([_reply("", (name, args)), _reply("done")], m5=True, restrict_project=True)
+    events = await _run(world)
+    assert any("bot policy does not allow" in event.text for event in events)
+    assert not await world.access.approvals(ALICE)

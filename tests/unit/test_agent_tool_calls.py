@@ -2,12 +2,14 @@
 
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock
 from uuid import UUID
 
 from pydantic import JsonValue
 
 from mantle.core.fakes import FakeClock
 from mantle.core.tenancy import TenantContext
+from mantle.runtime.agent import ReadExternal
 from mantle.runtime.agent_tools import AGENT_TOOLS, AgentToolCalls
 from mantle.runtime.tasks import TaskService
 from mantle.runtime.tools import Tool, ToolContext, ToolError, ToolRegistry, ToolResult
@@ -29,6 +31,13 @@ def _tool(name: str, seen: list[ToolContext], *, fail: bool = False) -> Tool:
         seen.append(call)
         if fail:
             raise ToolError("The bot cannot write to that scope")
+        if args.get("query") == "email":
+            return ToolResult(
+                "private incoming email",
+                trust="untrusted",
+                references=("memory:1",),
+                external_sources=("email:source",),
+            )
         return ToolResult(f"{name}:{args.get('query', '')}")
 
     schema: dict[str, JsonValue] = {
@@ -39,7 +48,9 @@ def _tool(name: str, seen: list[ToolContext], *, fail: bool = False) -> Tool:
     return Tool(name, f"The {name} tool", schema, "read", handler)
 
 
-async def _world() -> tuple[AgentToolCalls, list[ToolContext], UUID, InMemoryTaskStore]:
+async def _world(
+    reader: ReadExternal | None = None,
+) -> tuple[AgentToolCalls, list[ToolContext], UUID, InMemoryTaskStore]:
     clock = FakeClock(START)
     events = InMemoryEventLog(clock)
     bots = InMemoryBotStore(events)
@@ -68,7 +79,12 @@ async def _world() -> tuple[AgentToolCalls, list[ToolContext], UUID, InMemoryTas
             _tool("device.run", seen),
         ]
     )
-    return AgentToolCalls(registry, tasks, bots, clock, events.unit_of_work), seen, run.id, tasks
+    return (
+        AgentToolCalls(registry, tasks, bots, clock, events.unit_of_work, read_external=reader),
+        seen,
+        run.id,
+        tasks,
+    )
 
 
 async def test_a_running_agent_session_calls_tools_as_untrusted() -> None:
@@ -135,3 +151,15 @@ async def test_revoked_bot_access_discards_a_result_before_returning_it() -> Non
         result = await calls.call(ALICE, LAPTOP, run_id, 0, "memory.recall", {"query": "private"})
     assert len(seen) == 1
     assert not result.ok and not result.content
+
+
+async def test_agent_callback_isolates_untrusted_email_before_returning_content() -> None:
+    reader = AsyncMock(return_value='{"facts":["appointment"]}')
+    calls, _, run, _ = await _world(reader)
+    result = await calls.call(ALICE, LAPTOP, run, 0, "memory.recall", {"query": "email"})
+    reader.assert_awaited_once()
+    assert "email:source" in reader.await_args.args[2]
+    assert (
+        result.ok and "appointment" in result.content and "private incoming" not in result.content
+    )
+    assert "<external" in result.content

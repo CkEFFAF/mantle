@@ -21,6 +21,7 @@ from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.device_access_protocol import (
     AccessNotFound,
     Approval,
+    ApprovalClass,
     ApprovalStatus,
     FolderGrant,
     InvalidPath,
@@ -32,7 +33,7 @@ from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_protocol import EventActor, EventDraft
 from mantle.substrate.protocol import Owner
 
-from .authentication import BrowserPrincipal, identity_database
+from .authentication import BrowserPrincipal, identity_database, require_step_up
 
 router = APIRouter(tags=["device work"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -188,11 +189,11 @@ class FolderGrantReply(BaseModel):
 
 class ApprovalReply(BaseModel):
     id: UUID
-    device_id: UUID
+    device_id: UUID | None
     bot_id: UUID
     task_id: UUID | None
     op: str
-    op_class: OpClass
+    op_class: ApprovalClass
     path: str
     detail: dict[str, JsonValue]
     status: ApprovalStatus
@@ -200,6 +201,19 @@ class ApprovalReply(BaseModel):
     message_id: UUID | None
     created_at: datetime
     decided_at: datetime | None
+    run_id: UUID | None = None
+    action: dict[str, JsonValue] | None = None
+    summary: str | None = None
+    estimate: dict[str, JsonValue] | None = None
+    tainted_by: list[str] = Field(default_factory=list)
+    expires_at: datetime | None = None
+    decided_via: str | None = None
+
+
+class ApproveBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    remember: bool = False
 
 
 class ApprovalDecision(BaseModel):
@@ -229,7 +243,14 @@ def approval_reply(approval: Approval) -> ApprovalReply:
         op=approval.op,
         op_class=approval.op_class,
         path=approval.path,
-        detail=approval.detail,
+        detail=approval.detail if approval.review is None else {},
+        run_id=approval.run_id,
+        action=approval.review.action if approval.review else None,
+        summary=approval.review.summary if approval.review else None,
+        estimate=approval.review.estimate if approval.review else None,
+        tainted_by=list(approval.review.tainted_by) if approval.review else [],
+        expires_at=approval.review.expires_at if approval.review else None,
+        decided_via=approval.decided_via,
         status=approval.status,
         remember=approval.remember,
         message_id=approval.message_id,
@@ -448,6 +469,10 @@ async def decide(
     """Approve once, approve for the folder, or deny; the waiting task then resumes."""
     from .supervision import supervisor
 
+    if body.decision == "always":
+        await require_step_up(request, principal)
+    if request.app.state.action_permissions:
+        await _lookup(request, principal, approval_id)
     decided = await (await supervisor(request)).decide_approval(
         principal.tenant(), approval_id, body.decision
     )
@@ -457,7 +482,43 @@ async def decide(
             "This approval is unavailable or already decided",
             status_code=409,
         )
+    request.app.state.supervision_run_wake.set()
     return approval_reply(decided)
+
+
+async def _lookup(request: Request, principal: BrowserPrincipal, approval_id: UUID) -> Approval:
+    if not request.app.state.action_permissions:
+        _missing("Approval unavailable")
+    item = await PostgresDeviceAccessStore(await identity_database(request)).get(
+        principal.tenant(), approval_id
+    )
+    if item is None:
+        _missing("Approval unavailable")
+    return item
+
+
+@router.post("/v1/approvals/{approval_id}/approve", openapi_extra=_PLAIN, responses=_ERRORS)
+async def approve(
+    approval_id: UUID,
+    request: Request,
+    principal: BrowserPrincipal,
+    body: ApproveBody | None = None,
+) -> ApprovalReply:
+    if not request.app.state.action_permissions:
+        _missing("Approval unavailable")
+    return await decide(
+        approval_id,
+        ApprovalDecision(decision="always" if body is not None and body.remember else "once"),
+        request,
+        principal,
+    )
+
+
+@router.post("/v1/approvals/{approval_id}/deny", openapi_extra=_PLAIN, responses=_ERRORS)
+async def deny(approval_id: UUID, request: Request, principal: BrowserPrincipal) -> ApprovalReply:
+    if not request.app.state.action_permissions:
+        _missing("Approval unavailable")
+    return await decide(approval_id, ApprovalDecision(decision="deny"), request, principal)
 
 
 def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:

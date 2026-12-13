@@ -405,6 +405,25 @@
         "title": "Action",
         "type": "object"
       },
+      "ActionClass": {
+        "enum": [
+          "read",
+          "record.write",
+          "memory.write",
+          "files.write",
+          "device.exec",
+          "job.launch",
+          "job.move",
+          "trigger.create",
+          "agent.elevate",
+          "external.send",
+          "spend",
+          "delete",
+          "share.outside_project",
+          "device.share"
+        ],
+        "type": "string"
+      },
       "ActionPage": {
         "properties": {
           "items": {
@@ -516,6 +535,17 @@
         "title": "AnswerMemoryQuestion",
         "type": "object"
       },
+      "ApprovalClass": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/OpClass"
+          },
+          {
+            "const": "permission",
+            "type": "string"
+          }
+        ]
+      },
       "ApprovalDecision": {
         "additionalProperties": false,
         "properties": {
@@ -537,6 +567,20 @@
       },
       "ApprovalReply": {
         "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action"
+          },
           "bot_id": {
             "format": "uuid",
             "title": "Bot Id",
@@ -559,6 +603,17 @@
             ],
             "title": "Decided At"
           },
+          "decided_via": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided Via"
+          },
           "detail": {
             "additionalProperties": {
               "$ref": "#/components/schemas/JsonValue"
@@ -567,9 +622,42 @@
             "type": "object"
           },
           "device_id": {
-            "format": "uuid",
-            "title": "Device Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Id"
+          },
+          "estimate": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimate"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
           },
           "id": {
             "format": "uuid",
@@ -593,7 +681,7 @@
             "type": "string"
           },
           "op_class": {
-            "$ref": "#/components/schemas/OpClass"
+            "$ref": "#/components/schemas/ApprovalClass"
           },
           "path": {
             "title": "Path",
@@ -603,8 +691,38 @@
             "title": "Remember",
             "type": "boolean"
           },
+          "run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
           "status": {
             "$ref": "#/components/schemas/ApprovalStatus"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "tainted_by": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tainted By",
+            "type": "array"
           },
           "task_id": {
             "anyOf": [
@@ -641,9 +759,65 @@
         "enum": [
           "pending",
           "approved",
-          "denied"
+          "denied",
+          "expired",
+          "cancelled"
         ],
         "type": "string"
+      },
+      "ApproveBody": {
+        "additionalProperties": false,
+        "properties": {
+          "remember": {
+            "default": false,
+            "title": "Remember",
+            "type": "boolean"
+          }
+        },
+        "title": "ApproveBody",
+        "type": "object"
+      },
+      "AutopilotLimits": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed_devices": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Allowed Devices",
+            "type": "array"
+          },
+          "gpu_hours_per_day": {
+            "$ref": "#/components/schemas/Quantity"
+          },
+          "quiet_hours": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "$ref": "#/components/schemas/Hour"
+              },
+              {
+                "$ref": "#/components/schemas/Hour"
+              }
+            ],
+            "title": "Quiet Hours",
+            "type": "array"
+          },
+          "usd_per_day": {
+            "$ref": "#/components/schemas/Quantity"
+          }
+        },
+        "required": [
+          "gpu_hours_per_day",
+          "usd_per_day",
+          "allowed_devices",
+          "quiet_hours"
+        ],
+        "title": "AutopilotLimits",
+        "type": "object"
       },
       "Balance": {
         "properties": {
@@ -5143,6 +5317,17 @@
       },
       "FeaturesResponse": {
         "properties": {
+          "approvals": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approvals"
+          },
           "layouts": {
             "anyOf": [
               {
@@ -5824,6 +6009,10 @@
         "title": "HostedSettingsReply",
         "type": "object"
       },
+      "Hour": {
+        "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+        "type": "string"
+      },
       "ImportChoice": {
         "additionalProperties": false,
         "properties": {
@@ -5916,7 +6105,7 @@
           "preview": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/Preview"
+                "$ref": "#/components/schemas/mantle__substrate__imports_protocol__Preview"
               },
               {
                 "type": "null"
@@ -6836,6 +7025,32 @@
           "expires_at"
         ],
         "title": "LibraryUploadReply",
+        "type": "object"
+      },
+      "Limit": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "$ref": "#/components/schemas/Quantity"
+          },
+          "per": {
+            "enum": [
+              "action",
+              "day"
+            ],
+            "title": "Per",
+            "type": "string"
+          },
+          "unit": {
+            "$ref": "#/components/schemas/Unit"
+          }
+        },
+        "required": [
+          "unit",
+          "per",
+          "amount"
+        ],
+        "title": "Limit",
         "type": "object"
       },
       "LimitAction": {
@@ -9071,6 +9286,16 @@
       "PermissionMode": {
         "additionalProperties": false,
         "properties": {
+          "limits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutopilotLimits"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "preset": {
             "enum": [
               "ask_every_time",
@@ -9082,6 +9307,7 @@
             "type": "string"
           },
           "rules": {
+            "default": [],
             "items": {
               "$ref": "#/components/schemas/PermissionRule"
             },
@@ -9096,8 +9322,8 @@
           }
         },
         "required": [
-          "version",
-          "preset"
+          "preset",
+          "version"
         ],
         "title": "PermissionMode",
         "type": "object"
@@ -9106,18 +9332,10 @@
         "additionalProperties": false,
         "properties": {
           "class": {
-            "pattern": "^[a-z][a-z0-9_.]{0,63}$",
-            "title": "Class",
-            "type": "string"
+            "$ref": "#/components/schemas/ActionClass"
           },
           "decision": {
-            "enum": [
-              "allow",
-              "ask",
-              "deny"
-            ],
-            "title": "Decision",
-            "type": "string"
+            "$ref": "#/components/schemas/Verdict"
           },
           "device": {
             "anyOf": [
@@ -9130,6 +9348,16 @@
               }
             ],
             "title": "Device"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Limit"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "scope": {
             "anyOf": [
@@ -9416,70 +9644,6 @@
         ],
         "type": "string"
       },
-      "Preview": {
-        "additionalProperties": false,
-        "properties": {
-          "estimated_seconds": {
-            "title": "Estimated Seconds",
-            "type": "integer"
-          },
-          "first": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "First"
-          },
-          "last": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Last"
-          },
-          "projects": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Projects",
-            "type": "array"
-          },
-          "recipe": {
-            "$ref": "#/components/schemas/RecipeName"
-          },
-          "sample": {
-            "items": {
-              "$ref": "#/components/schemas/SampleTitle"
-            },
-            "title": "Sample",
-            "type": "array"
-          },
-          "totals": {
-            "$ref": "#/components/schemas/ImportStats"
-          }
-        },
-        "required": [
-          "recipe",
-          "totals",
-          "first",
-          "last",
-          "sample",
-          "projects",
-          "estimated_seconds"
-        ],
-        "title": "Preview",
-        "type": "object"
-      },
       "PreviewContext": {
         "additionalProperties": false,
         "properties": {
@@ -9644,6 +9808,10 @@
         ],
         "title": "ProjectReply",
         "type": "object"
+      },
+      "Quantity": {
+        "minimum": 0.0,
+        "type": "number"
       },
       "QueryBody": {
         "additionalProperties": false,
@@ -12054,6 +12222,13 @@
         ],
         "type": "string"
       },
+      "Unit": {
+        "enum": [
+          "usd",
+          "gpu_hours"
+        ],
+        "type": "string"
+      },
       "UpdateAccount": {
         "additionalProperties": false,
         "properties": {
@@ -12882,6 +13057,14 @@
         "title": "ValidationError",
         "type": "object"
       },
+      "Verdict": {
+        "enum": [
+          "allow",
+          "ask",
+          "deny"
+        ],
+        "type": "string"
+      },
       "VerifyEmailRequest": {
         "additionalProperties": false,
         "properties": {
@@ -13350,6 +13533,40 @@
         },
         "type": "object"
       },
+      "mantle__gateway__routes__bots__Preview": {
+        "properties": {
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "result": {
+            "$ref": "#/components/schemas/Verdict"
+          },
+          "rule": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rule"
+          },
+          "tainted": {
+            "title": "Tainted",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "result",
+          "reason",
+          "rule",
+          "tainted"
+        ],
+        "title": "Preview",
+        "type": "object"
+      },
       "mantle__gateway__routes__memory__UpdateBody": {
         "additionalProperties": false,
         "properties": {
@@ -13446,6 +13663,70 @@
           "version"
         ],
         "title": "UpdateBody",
+        "type": "object"
+      },
+      "mantle__substrate__imports_protocol__Preview": {
+        "additionalProperties": false,
+        "properties": {
+          "estimated_seconds": {
+            "title": "Estimated Seconds",
+            "type": "integer"
+          },
+          "first": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First"
+          },
+          "last": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last"
+          },
+          "projects": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Projects",
+            "type": "array"
+          },
+          "recipe": {
+            "$ref": "#/components/schemas/RecipeName"
+          },
+          "sample": {
+            "items": {
+              "$ref": "#/components/schemas/SampleTitle"
+            },
+            "title": "Sample",
+            "type": "array"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/ImportStats"
+          }
+        },
+        "required": [
+          "recipe",
+          "totals",
+          "first",
+          "last",
+          "sample",
+          "projects",
+          "estimated_seconds"
+        ],
+        "title": "Preview",
         "type": "object"
       }
     }
@@ -15715,6 +15996,117 @@
         "x-mantle-idempotent": false
       }
     },
+    "/v1/approvals/{approval_id}/approve": {
+      "post": {
+        "operationId": "approve_v1_approvals__approval_id__approve_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "approval_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Approval Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ApproveBody"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device, grant or approval unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The device refused or the approval is decided"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The device is offline"
+          }
+        },
+        "summary": "Approve",
+        "tags": [
+          "device work"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
     "/v1/approvals/{approval_id}/decide": {
       "post": {
         "description": "Approve once, approve for the folder, or deny; the waiting task then resumes.",
@@ -15814,6 +16206,100 @@
           }
         },
         "summary": "Decide",
+        "tags": [
+          "device work"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/approvals/{approval_id}/deny": {
+      "post": {
+        "operationId": "deny_v1_approvals__approval_id__deny_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "approval_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Approval Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device, grant or approval unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The device refused or the approval is decided"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The device is offline"
+          }
+        },
+        "summary": "Deny",
         "tags": [
           "device work"
         ],
@@ -17357,6 +17843,221 @@
           }
         },
         "summary": "Set Permission Mode",
+        "tags": [
+          "bots"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/bots/{bot_id}/permissions/preview": {
+      "get": {
+        "description": "Explain the live policy without creating a permission or consuming an approval.",
+        "operationId": "preview_permission_v1_bots__bot_id__permissions_preview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Bot Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "action",
+            "required": true,
+            "schema": {
+              "enum": [
+                "read",
+                "record.write",
+                "memory.write",
+                "files.write",
+                "device.exec",
+                "job.launch",
+                "job.move",
+                "trigger.create",
+                "agent.elevate",
+                "external.send",
+                "spend",
+                "delete",
+                "share.outside_project",
+                "device.share"
+              ],
+              "title": "Action",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 1024,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Scope"
+            }
+          },
+          {
+            "in": "query",
+            "name": "device",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Device"
+            }
+          },
+          {
+            "in": "query",
+            "name": "run_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Run Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "irreversible",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Irreversible",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "unit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Unit"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Unit"
+            }
+          },
+          {
+            "in": "query",
+            "name": "amount",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Amount"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/mantle__gateway__routes__bots__Preview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication or recent confirmation required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Permission or CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bot unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Slug taken or the bot changed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid bot"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bot storage unavailable"
+          }
+        },
+        "summary": "Preview Permission",
         "tags": [
           "bots"
         ],

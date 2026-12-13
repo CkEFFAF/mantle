@@ -52,7 +52,9 @@ EXPLICIT, REVOKED, PRIVATE_NOTE, PRIVATE_PIN, URL_PIN = (UUID(int=78_155 + i) fo
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("m5", [False, True])
 async def test_preview_and_native_task_share_the_context_boundary(
+    m5: bool,
     migrated_database: DatabaseUrls,
     group_db: Database,
     tmp_path: Path,
@@ -69,7 +71,7 @@ async def test_preview_and_native_task_share_the_context_boundary(
             database_pool_min_size=1,
             database_pool_max_size=3,
             secrets_dir=secrets,
-            features=frozenset({"m1", "m2", "m3"}),
+            features=frozenset({"m1", "m2", "m3"} | ({"m5"} if m5 else set())),
             public_url=address,
             password_kdf=PasswordKdfSettings(time_cost=1, memory_cost_kib=8),
         )
@@ -106,7 +108,10 @@ async def test_preview_and_native_task_share_the_context_boundary(
                 "context-test",
                 "Context Test",
                 "#345678",
-                replace(sample_template(), tools=["memory.recall", "ask_user"]),
+                replace(
+                    sample_template(),
+                    tools=["memory.recall", "ask_user", *(["memory.remember"] if m5 else [])],
+                ),
                 instructions="Use project evidence.",
             ),
             clock.now(),
@@ -273,7 +278,7 @@ async def test_preview_and_native_task_share_the_context_boundary(
             task = await owner.post(
                 "/v1/tasks",
                 json={"bot_id": str(BOT_ID), "title": "Nebula"},
-                headers={**headers, "Idempotency-Key": str(UUID(int=78_140))},
+                headers={**headers, "Idempotency-Key": str(UUID(int=78_140 + 1000 * int(m5)))},
             )
             assert task.status_code == 201, task.text
             async with asyncio.timeout(10):
@@ -319,8 +324,15 @@ async def test_preview_and_native_task_share_the_context_boundary(
                 respond.set()
                 after_recall = await calls.get()
                 assert after_recall.messages[-1].role == "tool"
-                assert str(VISIBLE) in after_recall.messages[-1].content
-                assert str(EXPLICIT) in after_recall.messages[-1].content
+                if m5:
+                    assert after_recall.messages[-1].content == "Earlier tool output was withheld."
+                    assert all(
+                        "Stratified validation" not in part.content
+                        for part in after_recall.messages
+                    )
+                else:
+                    assert str(VISIBLE) in after_recall.messages[-1].content
+                    assert str(EXPLICIT) in after_recall.messages[-1].content
                 assert str(REVOKED) not in after_recall.messages[-1].content
                 assert "another project" not in after_recall.messages[-1].content
                 assert all(withdrawn_text not in entry.content for entry in after_recall.messages)
@@ -347,6 +359,72 @@ async def test_preview_and_native_task_share_the_context_boundary(
             used = await memory.get(ctx, VISIBLE)
             assert used is not None and used.use_count == 1 and used.last_used_at is not None
             used = await memory.get(ctx, EXPLICIT)
+            if m5:
+                assert used is not None and used.use_count == 0
+                # Task, policy, approval, job and exact continuation all use real stores.
+                # Only the two chat responses are simulated. The model never re-issues the write.
+                saved_text = "One specifically approved preference"
+                calls_seen = []
+
+                async def remember(
+                    _client: RouterCaller, tenant: TenantContext, request: ModelCall
+                ) -> AsyncIterator[ModelPiece]:
+                    if request.profile != "chat":
+                        raise LocalModelUnavailable
+                    calls_seen.append(request)
+                    if len(calls_seen) == 1:
+                        action = CallRef(
+                            "save",
+                            "memory.remember",
+                            json.dumps({"kind": "preference", "content": saved_text}),
+                        )
+                        yield ModelPiece("done", reply=ModelReply("", (action,), "test"))
+                    else:
+                        yield ModelPiece("done", reply=ModelReply("Done", (), "test"))
+
+                monkeypatch.setattr(RouterCaller, "stream", remember)
+                start = await owner.post(
+                    "/v1/tasks",
+                    json={"bot_id": str(BOT_ID), "title": "Nebula"},
+                    headers={**headers, "Idempotency-Key": str(UUID(int=79_141))},
+                )
+                assert start.status_code == 201, start.text
+                async with asyncio.timeout(12):
+                    while True:
+                        pending = await owner.get("/v1/approvals")
+                        if pending.json():
+                            break
+                        await asyncio.sleep(0.05)
+                    (item,) = pending.json()
+                    assert item["action"]["class"] == "memory.write"
+                    assert item["tainted_by"] and saved_text not in pending.text
+                    approved = await owner.post(
+                        "/v1/approvals/" + item["id"] + "/approve", headers=headers
+                    )
+                    assert approved.status_code == 200, approved.text
+                    while True:
+                        async with group_db.tenant_transaction(ctx) as conn:
+                            status = await conn.fetchval(
+                                "SELECT status FROM public.runs WHERE id=$1", UUID(item["run_id"])
+                            )
+                        if status in ("failed", "done", "cancelled"):
+                            break
+                        await asyncio.sleep(0.05)
+                    assert status == "done" and len(calls_seen) == 2
+                    assert calls_seen[1].messages[-1].role == "tool"
+                    async with group_db.tenant_transaction(ctx) as conn:
+                        assert (
+                            await conn.fetchval(
+                                "SELECT count(*) FROM public.memory_items WHERE content=$1",
+                                saved_text,
+                            )
+                            == 1
+                        )
+                        assert await conn.fetchval(
+                            "SELECT consumed_at IS NOT NULL AND invocation IS NULL FROM public.approvals WHERE id=$1",
+                            UUID(item["id"]),
+                        )
+                return
             assert used is not None and used.use_count == 1 and used.last_used_at is not None
             detail = f"/v1/memory/{VISIBLE}"
             use = (await owner.get(detail)).json()["latest_use"]
@@ -448,6 +526,10 @@ async def test_preview_and_native_task_share_the_context_boundary(
             cleanup.execute("DELETE FROM public.episodes WHERE owner_id = %s", (OWNER,))
             cleanup.execute("DELETE FROM public.summaries WHERE owner_id = %s", (OWNER,))
             cleanup.execute("DELETE FROM public.messages WHERE owner_id = %s", (OWNER,))
+            cleanup.execute(
+                "DELETE FROM public.memory_items WHERE owner_id = %s AND content = %s",
+                (OWNER, "One specifically approved preference"),
+            )
             cleanup.execute("DELETE FROM public.runs WHERE bot_id = %s", (BOT_ID,))
             cleanup.execute("DELETE FROM public.tasks WHERE bot_id = %s", (BOT_ID,))
             cleanup.execute("DELETE FROM public.conversations WHERE owner_id = %s", (OWNER,))

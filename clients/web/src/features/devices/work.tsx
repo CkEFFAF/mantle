@@ -9,6 +9,8 @@ import { useAction } from '../../ui/use-action'
 import { ActionError, Input, QueryStatus, Section, formatTime } from '../../ui/workspace'
 import styles from '../../ui/workspace.module.css'
 import { useViewer, viewerKey } from '../auth/viewer'
+import { useStepUp } from '../auth/step-up'
+import { Approval } from '../inbox/approval'
 import { workspaceFeatures } from '../auth/features'
 import { PreviewButton } from '../viewers/preview'
 import { botsQuery } from '../workbench/queries'
@@ -326,6 +328,7 @@ function BotAccess({ deviceId }: { deviceId: string }) {
   const { profile } = useViewer()
   const cache = useQueryClient()
   const action = useAction()
+  const verify = useStepUp()
   const grantsKey = [...viewerKey(profile.user_id), 'devices', deviceId, 'folder-grants']
   const approvalsKey = [...viewerKey(profile.user_id), 'approvals']
   const grants = useQuery({
@@ -350,7 +353,10 @@ function BotAccess({ deviceId }: { deviceId: string }) {
 
   return <Section title={t('devices.work.access')}>
     <p className={styles.meta}>{t('devices.work.accessHint')}</p>
-    {pending.length > 0 && <ul className={styles.list}>{pending.map((approval) => <li key={approval.id} className={styles.row}>
+    {pending.length > 0 && <ul className={styles.list}>{pending.map((approval) => approval.action
+      ? <li key={approval.id}><Approval approval={approval} user={profile.user_id} disabled={approvals.isFetching}
+          done={refresh} refresh={refresh} /></li>
+      : <li key={approval.id} className={styles.row}>
       <span><strong>{botName(approval.bot_id)}</strong> · {approval.op} · <code>{approval.path}</code>
         {typeof approval.detail.description === 'string' && <span className={styles.meta}> · {approval.detail.description}</span>}
         {typeof approval.detail.agent === 'string' && <span className={styles.meta}> · {approval.detail.agent}</span>}
@@ -358,9 +364,9 @@ function BotAccess({ deviceId }: { deviceId: string }) {
       <span className={styles.actions}>{(['once', 'always', 'deny'] as const).map((decision) => <button key={decision}
         type="button" className={decision === 'deny' ? styles.danger : styles.button} disabled={action.busy}
         onClick={() => { void action.action(async () => {
-          responseData(await api.POST('/v1/approvals/{approval_id}/decide', {
-            params: { path: { approval_id: approval.id } }, body: { decision },
-          }))
+          await verify(async (headers) => responseData(await api.POST('/v1/approvals/{approval_id}/decide', {
+            params: { path: { approval_id: approval.id } }, headers, body: { decision },
+          })), decision === 'always')
           refresh()
         }) }}>{t(`devices.work.decide.${decision}`)}</button>)}</span>
     </li>)}</ul>}

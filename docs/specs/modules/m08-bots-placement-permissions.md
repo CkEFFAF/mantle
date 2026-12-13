@@ -15,7 +15,7 @@
 
 角色模板放 `admin.role_templates`（全局，经函数读取）：`id`、`version`、`name`、`sidebar`、`default_home_capabilities`、`publishes`、`default_permission_mode`、`instructions`（Markdown）、`tools`。
 
-**0030 `approvals`**、`permission_rules`（如权限规则复杂到 jsonb 不便查询时拆表；M5 决定，默认保存在 `bots.permission_mode`）。
+**0033、0043 `approvals`**。M5-01 扩展 F-01 的审批表，权限规则留在 `bots.permission_mode`。实际操作和启用方式见[权限模式与审批](../../development/m5-permissions.md)。
 
 ## 3. 接口
 
@@ -49,11 +49,13 @@ HTTP：`/v1/bots`（列表、创建、修改、暂停）、`GET /v1/role-templat
 规则形式：`{class, scope?, device?, limit?: {unit, per, amount}, decision}`。判定：最具体的规则胜出（有 device 的胜过无 device 的；有 scope 的胜过无 scope 的；更深的 scope 胜过更浅的）；无规则时用预设默认值。叠加约束（任何一个都可以把结果收紧，不能放宽）：
 
 1. 污染规则（m13）：会话被污染时，高风险类别强制 `ask`；
-2. 不可逆动作：至少 `ask`，除非用户显式在自定义规则中允许；
+2. 不可逆动作按详细设计 §9.2 至少 `ask`，显式拒绝保持 `deny`。
 3. 用量限额（m27）；
 4. 设备本地策略（设备端最终裁决）。
 
-每次判定写 `permission.decided` 事件（类别、结果、规则、是否污染）。
+执行前写 `permission.decided`（类别、结果、规则、是否污染）。同等具体时采用更严格的决定。跨范围读取覆盖所有实际查询范围和子范围的规则边界，取其中最严格的决定。背景预装上下文仅纳入获准的内容。预览只解释，不触发审批或消耗授权。
+
+每个机器人最多 100 条规则。启动作业、支出缺少可信估算时需要询问，日限额缺少服务端用量时拒绝。安静时段以 UTC 判定，`quiet` 缺省采用 22:00 至 08:00，外发暂不执行。渠道调度属于 M5-08。
 
 ### 4.2 放置
 
@@ -80,7 +82,7 @@ HTTP：`/v1/bots`（列表、创建、修改、暂停）、`GET /v1/role-templat
 
 ## 6. 性能
 
-权限判定 < 2 ms（规则缓存，失效经 `NOTIFY`）；放置决策 p95 < 50 ms。
+权限规则计算 p95 < 2 ms。只缓存按内容解析的规则，执行前读取最新机器人，版本变化则停止。放置决策 p95 < 50 ms。
 
 ## 7. 测试与验收
 

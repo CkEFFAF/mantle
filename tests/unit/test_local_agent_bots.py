@@ -17,8 +17,16 @@ from mantle.runtime.agent import AgentRuntime
 from mantle.runtime.devices import DeviceOffline, DeviceView, InvokeOutcome, LogSink
 from mantle.runtime.external import ExternalRuntime, PrepareBriefs, RuntimeSelector
 from mantle.runtime.fakes import ScriptedModel
-from mantle.runtime.supervisor import APPROVE_ALWAYS, DENY, Supervisor, conversation_history
+from mantle.runtime.permissions import PermissionEngine
+from mantle.runtime.supervisor import (
+    APPROVE_ALWAYS,
+    APPROVE_ONCE,
+    DENY,
+    Supervisor,
+    conversation_history,
+)
 from mantle.runtime.tasks import TaskService
+from mantle.runtime.tool_permissions import ToolPermissions
 from mantle.runtime.tools import ToolRegistry
 from mantle.substrate.bots_fakes import InMemoryBotStore, sample_template
 from mantle.substrate.bots_protocol import BotChanges, BotDraft
@@ -34,6 +42,7 @@ from mantle.substrate.device_access_fakes import InMemoryDeviceAccessStore
 from mantle.substrate.events_fakes import InMemoryEventLog
 from mantle.substrate.tasks_fakes import InMemoryTaskStore
 from mantle.substrate.tasks_protocol import TaskFilter
+from mantle.trust.reader import QuarantinedReader
 
 ALICE = TenantContext(UUID(int=4601))
 BOT = UUID(int=4610)
@@ -125,7 +134,7 @@ class World:
         return [m for m in page if m.author_kind == "bot"]
 
 
-async def _world(prepare: PrepareBriefs | None = None) -> World:
+async def _world(prepare: PrepareBriefs | None = None, *, m5: bool = False) -> World:
     clock = FakeClock(START)
     events = InMemoryEventLog(clock)
     root = f"user:{ALICE.user_id}"
@@ -162,6 +171,9 @@ async def _world(prepare: PrepareBriefs | None = None) -> World:
         ids=ids,
         history=history,
         prepare_briefs=prepare,
+        permissions=ToolPermissions(PermissionEngine(bots, events, clock), access, clock, ids, 10)
+        if m5
+        else None,
     )
     supervisor = Supervisor(
         clock=clock,
@@ -397,3 +409,95 @@ async def test_agent_folder_revoked_while_compiling_sends_nothing() -> None:
     (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
     (run,) = await world.tasks.runs(ALICE, task.id)
     assert run.error_code == "agent_access"
+
+
+async def test_agent_authorization_expires_during_brief_compilation() -> None:
+    from mantle.runtime.external import AgentBrief
+
+    async def slow(handle, query, seen):
+        world.clock.advance(timedelta(seconds=10))
+        return AgentBrief("private context", frozenset()), None
+
+    world = await _world(slow, m5=True)
+    world.device.briefs = True
+    await world.say("Read the task")
+    (approval,) = await world.access.approvals(ALICE)
+    assert await world.supervisor.decide_approval(ALICE, approval.id, APPROVE_ONCE)
+    await world.supervisor.wait_idle()
+    assert not world.device.prompts
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    (run,) = await world.tasks.runs(ALICE, task.id)
+    assert run.error_code == "agent_access"
+
+
+async def test_agent_brief_filters_scope_before_extraction_and_transmission() -> None:
+    source, bots, traces = AsyncMock(), AsyncMock(), AsyncMock()
+    root = f"user:{ALICE.user_id}"
+    extract = AsyncMock(return_value='{"facts":["bounded finding"]}')
+
+    async def prepare(handle, query, sent):
+        bot = replace(
+            handle.bot,
+            permission_mode={
+                "preset": "custom",
+                "rules": [
+                    {"class": "read", "scope": root, "decision": "deny"},
+                    {"class": "read", "scope": handle.bot.scope_id, "decision": "allow"},
+                ],
+            },
+        )
+        bots.get.return_value = bot
+        forbidden = ContextPiece(
+            UUID(int=33),
+            root,
+            "profile",
+            "hidden profile",
+            "memory:p",
+            "trusted",
+            START,
+            tier="confirmed",
+        )
+        item = ContextPiece(
+            UUID(int=34),
+            bot.scope_id,
+            "fact",
+            "Private external checklist",
+            "memory:f",
+            "untrusted",
+            START,
+            text_rank=1,
+            similarity=0.94,
+            external_sources=("email:source",),
+        )
+        source.prepare.return_value = CompileRequest(
+            KnowledgeBoundary(ALICE.user_id, bot.scope_id, ()),
+            START,
+            "Role rules",
+            query,
+            8192,
+            0,
+            candidates=(item,),
+            profile=(forbidden,),
+        )
+        provider = AgentBriefs(
+            source,
+            bots,
+            world.conversations,
+            traces,
+            world.clock,
+            None,
+            QuarantinedReader(extract, TokenEstimator().count),
+        )
+        return await provider.prepare(replace(handle, bot=bot), query, sent)
+
+    world = await _world(prepare, m5=True)
+    world.device.briefs = True
+    await world.say("Show the checklist")
+    (pending,) = await world.access.approvals(ALICE)
+    await world.supervisor.decide_approval(ALICE, pending.id, APPROVE_ONCE)
+    await world.supervisor.wait_idle()
+    extract.assert_awaited_once()
+    assert "hidden profile" not in str(extract.call_args)
+    (prompt,) = world.device.prompts
+    assert "bounded finding" in prompt["brief"]
+    assert "hidden profile" not in prompt["brief"] and "Private external" not in prompt["brief"]
