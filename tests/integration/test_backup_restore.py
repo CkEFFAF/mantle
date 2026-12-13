@@ -108,3 +108,7 @@ def test_backup_restores_into_a_new_instance(
     finally:
         with psycopg.connect(admin, autocommit=True) as connection:
             connection.execute(f'DROP DATABASE IF EXISTS "{TARGET}" WITH (FORCE)')
+            # The test database is shared: leave it as this test found it.
+            connection.execute(
+                "DELETE FROM public.scopes WHERE id = 'user:00000000-0000-0000-0000-00000000bac0'"
+            )
