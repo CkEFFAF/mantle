@@ -7,7 +7,7 @@
 | 版本 | 内容 |
 | --- | --- |
 | M1 | 协议 v4 帧与会话、设备连接服务、在线状态、库存上报与刷新、能力广告推导、设备 API、设备客户端（登记、连接、库存、服务模式） |
-| M5 | `compute.job`、`shell.exec` 能力调用与作业运行记录、取消、对账；放置引擎接入（m08） |
+| M5 | `compute.job`、`shell.exec` 能力调用与作业运行记录、取消、对账；[放置引擎接入](../../development/m5-placement.md)（m08） |
 | M6 | `files.*`（m19）、`agent.*`（m10）、`relay`（m11）、离线 outbox（m12）、传输（m23） |
 
 ## 2. 数据模型
@@ -91,6 +91,7 @@ class ConnectionHub(Protocol):                 # mantle.fabric.hub
 - 在线状态：收到 `welcome` 后 `online`；连续 3 次心跳间隔没有任何帧 → `offline`（4408）；状态变化写 `device.online`/`device.offline` 事件并推送 `devices` 频道。
 - 库存：完整上报时整体替换；差量上报按类别替换；哈希相同则只更新时间戳；变化写 `device.inventory_changed`。
 - 上报的哈希覆盖合并后的完整库存和排除列表。设备记录、库存和能力广告在同一事务中更新，旧连接无法覆盖新连接的报告。接口按设备属主返回库存和事件。
+- M5-02 使用现有帧的 `re` 关联调用、进度和结果。双方协商 `jobs.v1` 且调用带正纪元才能执行 `compute.job`。仅有 CPU 的设备通过协商提供默认询问的计算能力。显式广告中的拒绝和不可用状态优先。`shell.exec` 只接受指定设备的作业。只回传作业进度、退出码、超时与耗时，旧版 F-01 交互命令仍可返回输出。原始参数、标准输出、错误输出均不进入审计。取消沿用 `invoke.cancel`。过期响应只写 `outbox.fenced` 的标识及纪元，持久离线回执归 m12。
 - 能力推导（M1 规则）：有 NVIDIA/AMD GPU → `compute.job{gpu, vram_gb, cuda|rocm}`；有 Docker/Podman → 属性 `containers`；有 Slurm → `scheduler.slurm`；总是 → `files.read`、`shell.exec`（策略默认 `ask`）；有桌面会话 → `desktop.view`；检测到适配器目录中的代理 → `agent.acp|agent.cli`（M6 起启用）。设备本地策略只能收紧。
 - 撤销与授权变更立即推送到连接服务（进程内回调，多进程时经 `NOTIFY`）。
 - 连接记录保存当前连接 ID；替换后，旧连接无法再更新在线状态或续期。跨进程通知由接收进程复查登记和连接状态后处理。

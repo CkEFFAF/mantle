@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator, Callable, Collection
 from contextlib import asynccontextmanager
+from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta
 from uuid import UUID
@@ -43,6 +44,7 @@ class InMemoryTaskStore:
         self._events = events
         self._bots = bots
         self._tasks: dict[UUID, tuple[UUID, Task]] = {}
+        self._device_jobs: dict[UUID, JsonObject] = {}
         self._runs: dict[UUID, tuple[UUID, Run]] = {}
         self._steering: dict[UUID, tuple[UUID, Steering, bool]] = {}
 
@@ -89,15 +91,22 @@ class InMemoryTaskStore:
             version=1,
             created_at=now,
             updated_at=now,
+            has_device_job=draft.device_job is not None,
         )
         async with self._work(ctx, work) as unit:
             await self._events.append(ctx, task_event(ctx, task, "task.created"), uow=unit)
             self._tasks[task.id] = (ctx.user_id, task)
+            if draft.device_job is not None:
+                self._device_jobs[task.id] = deepcopy(draft.device_job)
             unit.undo.append(lambda: self._drop(task.id))
         return task
 
     def _drop(self, task_id: UUID) -> None:
         self._tasks.pop(task_id, None)
+        self._device_jobs.pop(task_id, None)
+
+    async def device_job(self, ctx: TenantContext, task_id: UUID) -> JsonObject | None:
+        return deepcopy(self._device_jobs.get(task_id)) if self._mine(ctx, task_id) else None
 
     async def get(
         self,
@@ -309,7 +318,13 @@ class InMemoryTaskStore:
         return None if found is None or found[0] != ctx.user_id else found[1]
 
     async def claim_run(
-        self, ctx: TenantContext, run_id: UUID, now: datetime, *, epoch: int | None = None
+        self,
+        ctx: TenantContext,
+        run_id: UUID,
+        now: datetime,
+        *,
+        epoch: int | None = None,
+        device_id: UUID | None = None,
     ) -> Run | None:
         run = await self.get_run(ctx, run_id)
         if (
@@ -319,7 +334,12 @@ class InMemoryTaskStore:
             or (epoch is not None and run.lease_epoch != epoch)
         ):
             return None
-        claimed = replace(run, lease_expires_at=now + timedelta(seconds=RUN_LEASE_SECONDS))
+        claimed = replace(
+            run,
+            device_id=device_id,
+            lease_epoch=run.lease_epoch + int(device_id is not None),
+            lease_expires_at=now + timedelta(seconds=RUN_LEASE_SECONDS),
+        )
         self._runs[run_id] = (ctx.user_id, claimed)
         return claimed
 

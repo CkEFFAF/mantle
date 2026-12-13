@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from uuid import UUID
 
@@ -154,6 +154,60 @@ class ToolPermissions:
             now,
         )
         return Check(use, review)
+
+    async def job(
+        self,
+        call: ToolContext,
+        device: UUID,
+        op: str,
+        args: Mapping[str, JsonValue],
+        step: int,
+        steps: int,
+        previous: UUID | None,
+        uncertain: bool,
+    ) -> Check:
+        scope = call.task.scope_id or call.bot.scope_id
+        moving = previous is not None and previous != device
+        execution = args.get("container") or "host process"
+        summary = f"{op} · {execution} · step {step + 1}/{steps} · {device} · SHA256 {operation_fingerprint(args)[:12]}"
+        if moving:
+            summary += f" · moving from {previous}"
+        if uncertain:
+            summary += " · prior outcome unknown, retry may duplicate side effects"
+        category: ActionClass = "job.launch" if op == "compute.job" else "device.exec"
+        extra: list[ActionClass] = []
+        if category == "job.launch":
+            extra.append("device.exec")
+        if moving:
+            extra.append("job.move")
+        explicit = uncertain
+        for action in extra:
+            decision = await self._engine.decide(
+                call.tenant,
+                ActionRequest(
+                    call.bot.id, call.run.id, action, scope, device, tainted_by=call.run.tainted_by
+                ),
+                version=call.bot.version,
+            )
+            if decision.result == "deny":
+                raise ToolError("Device job blocked by policy")
+            explicit |= decision.result == "ask"
+        check = await self._check(
+            call,
+            category,
+            scope,
+            device,
+            op,
+            {
+                "step": step,
+                "args": dict(args),
+                "previous": str(previous) if moving else None,
+                "retry": uncertain,
+            },
+            summary,
+            irreversible=uncertain,
+        )
+        return Check(replace(check.use, explicit=explicit or check.use.explicit), check.review)
 
     async def device(
         self,

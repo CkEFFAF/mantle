@@ -13,6 +13,8 @@ from mantle.core.protocol import Clock, IdSource
 from mantle.core.tenancy import TenantContext
 from mantle.fabric.links import DeviceLinks, DeviceUnavailable, InvokeEvent
 from mantle.runtime.devices import DeviceOffline, DeviceView, InvokeOutcome, LogSink
+from mantle.runtime.placement import Candidate
+from mantle.runtime.protocol import ProgressSink
 from mantle.runtime.transfer import TransferFailed, copy_file
 from mantle.substrate.actions import device_action
 from mantle.substrate.actions_protocol import ActionUnavailable
@@ -29,9 +31,12 @@ from mantle.substrate.device_access_protocol import (
     normal_path,
 )
 from mantle.substrate.devices import PostgresDeviceRegistry
+from mantle.substrate.devices_protocol import CapabilityAd
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_protocol import EventActor, EventDraft
 from mantle.substrate.protocol import Owner
+from mantle.substrate.tasks import PostgresTaskStore
+from mantle.substrate.tasks_protocol import owns_run_lease
 
 from .authentication import BrowserPrincipal, identity_database, require_step_up
 
@@ -57,7 +62,34 @@ class LinkBridge:
         self, links: Callable[[], DeviceLinks | None], database: Database, clock: Clock
     ) -> None:
         self._find_links = links
-        self._registry = PostgresDeviceRegistry(database, PostgresEventLog(database, clock))
+        self._clock = clock
+        events = PostgresEventLog(database, clock)
+        self._registry = PostgresDeviceRegistry(database, events)
+        self._tasks = PostgresTaskStore(database, events)
+        self._events = events
+
+    async def candidates(self, ctx: TenantContext, ids: tuple[UUID, ...]) -> tuple[Candidate, ...]:
+        links = self._find_links()
+        found = []
+        now = self._clock.now()
+        for option in await self._registry.placement_options(ctx, ids, now):
+            local = links.online(ctx.user_id, option.id) if links else None
+            features = option.live_features if local is None else local
+            ads = option.ads
+            if "jobs.v1" in features and not any(ad.capability == "compute.job" for ad in ads):
+                ads.append(CapabilityAd("compute.job", 1, {}, {"mode": "ask"}, "ok", now))
+            found.append(
+                Candidate(
+                    option.id,
+                    ctx.user_id,
+                    bool(features),
+                    features,
+                    tuple(ads),
+                    option.labels,
+                    remote=local is None and bool(features),
+                )
+            )
+        return tuple(found)
 
     async def devices(self, ctx: TenantContext) -> list[DeviceView]:
         found = await self._registry.list_devices(ctx, limit=100)
@@ -82,14 +114,55 @@ class LinkBridge:
         run_id: UUID,
         timeout_s: float,
         on_log: LogSink | None = None,
+        on_progress: ProgressSink | None = None,
         lease_epoch: int | None = None,
     ) -> InvokeOutcome:
         links = self._find_links()
         if links is None:
             raise DeviceOffline
 
+        fenced = False
+
+        async def current(*, reply: bool = False) -> bool:
+            nonlocal fenced
+            if fenced:
+                return False
+            if lease_epoch is None:
+                return True
+            run = await self._tasks.get_run(ctx, run_id)
+            valid = (
+                run is not None
+                and run.lease_epoch == lease_epoch
+                and run.lease_expires_at is not None
+                and run.device_id in (None, device_id)
+                and owns_run_lease(run, run, self._clock.now())
+            )
+            if not valid and reply:
+                fenced = True
+                await self._events.append(
+                    ctx,
+                    EventDraft(
+                        Owner.user(ctx.user_id),
+                        EventActor("system", None, "internal"),
+                        "outbox.fenced",
+                        {
+                            "user_id": str(ctx.user_id),
+                            "run_id": str(run_id),
+                            "device_id": str(device_id),
+                            "lease_epoch": lease_epoch,
+                        },
+                    ),
+                )
+            return valid
+
+        if not await current():
+            raise DeviceOffline
+
         async def listen(event: InvokeEvent) -> None:
-            if on_log is not None and event.message:
+            if event.kind == "progress" and on_progress and event.percent is not None:
+                if await current(reply=True):
+                    await on_progress(event.percent)
+            elif on_log is not None and event.message and await current(reply=True):
                 await on_log(event.level or "info", event.message)
 
         try:
@@ -107,6 +180,8 @@ class LinkBridge:
             raise DeviceOffline from None
         except TimeoutError:
             return InvokeOutcome(False, None, "timeout", "The device did not answer in time")
+        if not await current(reply=True):
+            raise DeviceOffline
         if result.ok:
             return InvokeOutcome(True, result.data)
         error = result.error

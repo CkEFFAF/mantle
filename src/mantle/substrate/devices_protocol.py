@@ -57,6 +57,7 @@ class DeviceLink:
     device_id: UUID
     connection_id: UUID
     serial: str
+    job_features: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

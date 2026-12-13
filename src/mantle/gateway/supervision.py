@@ -6,6 +6,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict, replace
+from datetime import timedelta
 from uuid import UUID
 
 from fastapi import FastAPI, Request
@@ -22,6 +23,7 @@ from mantle.ops.jobs import Worker
 from mantle.runtime.agent import AgentRuntime, RunHandle, RunPrompt, RunPromptUnavailable
 from mantle.runtime.agent_tools import AgentToolCalls
 from mantle.runtime.core_tools import build_core_tools
+from mantle.runtime.device_jobs import DeviceJobs
 from mantle.runtime.devices import build_device_tools
 from mantle.runtime.experiment_tools import build_experiment_tools
 from mantle.runtime.external import ExternalRuntime, RuntimeSelector
@@ -46,14 +48,14 @@ from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_protocol import StreamEvent
 from mantle.substrate.experiments import PostgresExperimentStore
 from mantle.substrate.jobs import PostgresJobQueue
-from mantle.substrate.jobs_protocol import Job
+from mantle.substrate.jobs_protocol import Job, JobDraft
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_protocol import Embedding
 from mantle.substrate.records import PostgresRecordStore
 from mantle.substrate.refs import PostgresRefStore
 from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.tasks import PostgresSupervisionWork, PostgresTaskStore
-from mantle.substrate.tasks_protocol import Task, TaskFilter
+from mantle.substrate.tasks_protocol import DEVICE_RECHECK, Task, TaskFilter
 
 from .agent_briefs import AgentBriefs
 from .authentication import identity_database
@@ -562,6 +564,11 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         execute=execute,
         transaction=lambda ctx: database.unit_of_work(ctx, None),
         access=access,
+        device_jobs=DeviceJobs(
+            tasks, service, bot_store, devices, devices.candidates, access, permissions, clock, ids
+        )
+        if permissions
+        else None,
     )
     app.state.supervisor = found
     app.state.supervision_tools = registry
@@ -573,8 +580,32 @@ def _routing_worker(app: FastAPI, database: Database) -> Worker:
     clock: Clock = app.state.supervision_clock
     conversations = PostgresConversationStore(database, PostgresEventLog(database, clock))
     worker = Worker(
-        PostgresJobQueue(database, kinds=(ROUTE_MESSAGE, EXPIRE_APPROVAL, APPLY_APPROVAL)), clock
+        PostgresJobQueue(
+            database, kinds=(ROUTE_MESSAGE, EXPIRE_APPROVAL, APPLY_APPROVAL, DEVICE_RECHECK)
+        ),
+        clock,
     )
+
+    @worker.job_handler(DEVICE_RECHECK)
+    async def recheck_device(job: Job) -> None:
+        if job.owner_id is None:
+            raise ValueError("Device waits require a tenant")
+        ctx = background_principal(job.owner_id).tenant()
+        if not await _supervisor(app, database).resume_device_job(
+            ctx, UUID(job.payload["run_id"]), int(job.payload["epoch"])
+        ):
+            now = clock.now()
+            await PostgresJobQueue(database).enqueue(
+                JobDraft(
+                    "background",
+                    DEVICE_RECHECK,
+                    now + timedelta(seconds=15),
+                    f"device.recheck:job:{job.id}",
+                    job.owner_id,
+                    job.payload,
+                ),
+                now,
+            )
 
     @worker.job_handler(EXPIRE_APPROVAL)
     @worker.job_handler(APPLY_APPROVAL)

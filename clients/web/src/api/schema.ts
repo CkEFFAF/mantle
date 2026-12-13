@@ -703,6 +703,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/bots/{bot_id}/placement": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set Placement */
+        put: operations["set_placement_v1_bots__bot_id__placement_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/bots/{bot_id}/resume": {
         parameters: {
             query?: never;
@@ -3695,6 +3712,7 @@ export interface components {
              */
             remember: boolean;
         };
+        Argv: components["schemas"]["Text"][];
         /** AutopilotLimits */
         AutopilotLimits: {
             /** Allowed Devices */
@@ -3794,6 +3812,8 @@ export interface components {
         };
         /** BotReply */
         BotReply: {
+            /** Allowed Devices */
+            allowed_devices?: string[];
             /** Avatar Color */
             avatar_color: string;
             /**
@@ -3801,6 +3821,8 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** Home Device */
+            home_device?: string | null;
             /**
              * Id
              * Format: uuid
@@ -4420,6 +4442,7 @@ export interface components {
              * @default
              */
             description: string;
+            device_job?: components["schemas"]["DeviceJob"] | null;
             /** Parent Id */
             parent_id?: string | null;
             /**
@@ -4682,6 +4705,47 @@ export interface components {
             logs?: string[];
             /** Ok */
             ok: boolean;
+        };
+        /**
+         * DeviceJob
+         * @description An immutable, owner-submitted plan. Each step is a complete argv, never shell text.
+         */
+        DeviceJob: {
+            /** Container */
+            container?: ("docker" | "podman") | null;
+            cwd: components["schemas"]["Text"];
+            /**
+             * Data Devices
+             * @default []
+             */
+            data_devices: string[];
+            /** Deadline */
+            deadline?: string | null;
+            /** Device Id */
+            device_id?: string | null;
+            /** Environment */
+            environment?: string | null;
+            /** Gpu */
+            gpu?: ("nvidia" | "amd") | null;
+            image?: components["schemas"]["Image"] | null;
+            op: components["schemas"]["Op"];
+            /**
+             * Return Home
+             * @default false
+             */
+            return_home: boolean;
+            /** Steps */
+            steps: components["schemas"]["Argv"][];
+            /**
+             * Timeout S
+             * @default 600
+             */
+            timeout_s: number;
+            /**
+             * Vram Gb
+             * @default 0
+             */
+            vram_gb: number;
         };
         /** DevicePage */
         DevicePage: {
@@ -5589,6 +5653,7 @@ export interface components {
             version: number;
         };
         Hour: string;
+        Image: string;
         /** ImportChoice */
         ImportChoice: {
             /** Exclude */
@@ -6648,6 +6713,8 @@ export interface components {
             preview: boolean;
         };
         /** @enum {string} */
+        Op: "shell.exec" | "compute.job";
+        /** @enum {string} */
         OpClass: "files.read" | "files.write" | "shell" | "agent";
         /** OpenCodeGoCard */
         OpenCodeGoCard: {
@@ -6816,6 +6883,15 @@ export interface components {
             /** Position */
             position: number;
             ref: components["schemas"]["RefReply"];
+        };
+        /** PlacementSettings */
+        PlacementSettings: {
+            /** Allowed Devices */
+            allowed_devices: string[];
+            /** Home Device */
+            home_device: string | null;
+            /** Version */
+            version: number;
         };
         /** PointBody */
         PointBody: {
@@ -7369,6 +7445,8 @@ export interface components {
              * Format: uuid
              */
             bot_id: string;
+            /** Device Id */
+            device_id?: string | null;
             /** Ended At */
             ended_at: string | null;
             /** Error Code */
@@ -7378,6 +7456,11 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /**
+             * Lease Epoch
+             * @default 0
+             */
+            lease_epoch: number;
             /**
              * Started At
              * Format: date-time
@@ -7662,6 +7745,11 @@ export interface components {
             /** Description */
             description: string;
             /**
+             * Has Device Job
+             * @default false
+             */
+            has_device_job: boolean;
+            /**
              * Id
              * Format: uuid
              */
@@ -7745,6 +7833,7 @@ export interface components {
             /** Next Cursor */
             next_cursor: string | null;
         };
+        Text: string;
         /** TextSelection */
         TextSelection: {
             /**
@@ -11561,6 +11650,86 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["mantle__gateway__routes__bots__Preview"];
+                };
+            };
+            /** @description Authentication or recent confirmation required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Permission or CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Bot unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Slug taken or the bot changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid bot */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Bot storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    set_placement_v1_bots__bot_id__placement_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlacementSettings"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BotReply"];
                 };
             };
             /** @description Authentication or recent confirmation required */

@@ -25,7 +25,7 @@ from mantle_protocol.model_completion import (
 )
 from pydantic import ValidationError
 
-from . import files
+from . import files, jobs
 from .acp import AgentError, agent_settings, available_agents, run_agent
 from .brief import BriefUnavailable
 from .files import OperationError, allowed_roots
@@ -38,7 +38,7 @@ set_allowed = files.set_allowed
 MAX_LINE = 4000
 TAIL = 16 * 1024
 MAX_TIMEOUT = 24 * 3600
-FEATURES = ("invoke.v1", "call.v1", "brief.v1", "files", "files.v2", "shell", "acp")
+FEATURES = ("invoke.v1", "call.v1", "brief.v1", "files", "files.v2", "shell", "acp", "jobs.v1")
 
 type Emit = Callable[[str, str], Awaitable[None]]
 type ToolCall = Callable[[str, dict[str, Any]], Awaitable[tuple[bool, str]]]
@@ -107,6 +107,7 @@ class Operations:
         handler = {
             "system.info": self.info,
             "shell.exec": self.execute,
+            "compute.job": self.compute,
             MODEL_COMPLETE: self.complete_model,
         }.get(op)
         if handler is None:
@@ -207,6 +208,28 @@ class Operations:
                 str(error),
             ) from None
 
+    async def compute(self, args: dict[str, Any], emit: Emit) -> object:
+        if not isinstance(args.get("allowed_root"), str):
+            raise OperationError("forbidden", "Compute jobs need a granted folder")
+        cwd = self._inside(args.get("cwd"), granted_root=args["allowed_root"])
+        step = jobs.command(args, cwd)
+        try:
+            result = await self.execute(
+                {
+                    "cwd": str(cwd),
+                    "argv": step.argv,
+                    "timeout_s": args.get("timeout_s", 600),
+                    "allowed_root": args["allowed_root"],
+                },
+                emit,
+            )
+        except BaseException:
+            await step.cleanup()
+            raise
+        if isinstance(result, dict) and result.get("timed_out"):
+            await step.cleanup()
+        return result
+
     async def execute(self, args: dict[str, Any], emit: Emit) -> object:
         cwd = self._inside(args.get("cwd"), granted_root=args.get("allowed_root"))
         if not cwd.is_dir():
@@ -242,30 +265,47 @@ async def stream_process(
     async def pump(name: str, stream: asyncio.StreamReader | None) -> None:
         if stream is None:
             return
-        while line := await stream.readline():
-            tail = tails[name]
-            tail.extend(line)
+        # readline() fails on unbroken lines longer than the reader limit. Keep
+        # only a bounded prefix for the wire and a rolling tail for the result.
+        prefix = bytearray()
+        tail = tails[name]
+        while chunk := await stream.read(16384):
+            tail.extend(chunk)
             del tail[:-TAIL]
-            text = line.decode("utf-8", "replace").rstrip("\r\n")[:MAX_LINE]
-            if text:
-                await emit("error" if name == "stderr" else "info", text)
+            for part in chunk.splitlines(keepends=True):
+                prefix.extend(part[: 4 * MAX_LINE - len(prefix)])
+                if part.endswith((b"\n", b"\r")):
+                    text = prefix.decode("utf-8", "replace").rstrip("\r\n")[:MAX_LINE]
+                    if text:
+                        await emit("error" if name == "stderr" else "info", text)
+                    prefix.clear()
+        if prefix:
+            await emit(
+                "error" if name == "stderr" else "info",
+                prefix.decode("utf-8", "replace")[:MAX_LINE],
+            )
 
     timed_out = False
+    readers = [
+        asyncio.create_task(pump("stdout", process.stdout)),
+        asyncio.create_task(pump("stderr", process.stderr)),
+    ]
+    complete = False
     try:
-        await asyncio.wait_for(
-            asyncio.gather(
-                pump("stdout", process.stdout), pump("stderr", process.stderr), process.wait()
-            ),
-            timeout,
-        )
+        async with asyncio.timeout(timeout):
+            await asyncio.gather(*readers)
+            await process.wait()
+            complete = True
     except TimeoutError:
         timed_out = True
-        _stop(process)
-        await process.wait()
-    except asyncio.CancelledError:
-        _stop(process)
-        await process.wait()
-        raise
+    finally:
+        if not complete:
+            for reader in readers:
+                reader.cancel()
+            await asyncio.gather(*readers, return_exceptions=True)
+            await _stop(process)
+            # A full pipe can otherwise keep wait() blocked even after kill.
+            await asyncio.wait_for(process.communicate(), 5)
     return {
         "exit_code": process.returncode,
         "timed_out": timed_out,
@@ -275,13 +315,31 @@ async def stream_process(
     }
 
 
-def _stop(process: asyncio.subprocess.Process) -> None:
-    if process.returncode is not None:
-        return
+async def _stop(process: asyncio.subprocess.Process) -> None:
+    if sys.platform == "win32" and process.returncode is None:
+        try:
+            killer = await asyncio.create_subprocess_exec(
+                str(
+                    Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe"
+                ),
+                "/PID",
+                str(process.pid),
+                "/T",
+                "/F",
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            try:
+                await asyncio.wait_for(killer.wait(), 5)
+            except TimeoutError:
+                killer.kill()
+                await killer.wait()
+        except OSError:
+            pass
     try:
         if sys.platform != "win32":
             os.killpg(process.pid, 9)
-        else:
+        elif process.returncode is None:
             process.kill()
     except ProcessLookupError:
         pass

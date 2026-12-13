@@ -296,3 +296,120 @@ async def test_cancellation_closes_reviews_and_rejects_old_lease(access_db: Data
         await access.request(ALICE, _review(4610), NOW)
     with pytest.raises(AccessNotFound):
         await access.decide(ALICE, item.id, True, False, UUID(int=4611), NOW)
+
+
+@pytest.mark.integration
+async def test_device_placement_and_epoch_are_tenant_scoped(access_db: Database) -> None:
+    from mantle.substrate.devices import PostgresDeviceRegistry
+    from mantle.substrate.tasks_protocol import DEVICE_RECHECK, RunNotFound
+
+    events = PostgresEventLog(access_db, SystemClock())
+    registry = PostgresDeviceRegistry(access_db, events)
+    tasks = PostgresTaskStore(access_db, events)
+    assert await registry.placement_options(BOB, (LAPTOP,), NOW) == []
+    [option] = await registry.placement_options(ALICE, (LAPTOP,), NOW)
+    assert option.id == LAPTOP and not option.ads and not option.live_features
+    assert await registry.placement_options(ALICE, (LAPTOP,), NOW + timedelta(days=31)) == []
+    plan = {"op": "compute.job", "cwd": "/project", "steps": [["private-argument"]]}
+    draft = TaskDraft(UUID(int=4540), BOT, "Device work", {}, device_job=plan)
+    task = await tasks.create(ALICE, draft, NOW)
+    assert task.has_device_job and "private-argument" not in repr(task) + repr(draft)
+    assert await tasks.device_job(ALICE, task.id) == plan
+    assert await tasks.device_job(BOB, task.id) is None
+    async with access_db.tenant_transaction(ALICE) as conn:
+        stored = await conn.fetchval("SELECT device_job FROM public.tasks WHERE id=$1", task.id)
+        assert set(stored) == {"kid", "sealed"} and "private-argument" not in str(stored)
+    saved = access_db.action_keys
+    access_db.action_keys = KeyRing(SecretBytes(secrets.token_bytes(32)), {})
+    assert await tasks.device_job(ALICE, task.id) is None
+    access_db.action_keys = saved
+    run = await tasks.start_next(ALICE, BOT, UUID(int=4541), NOW, user_limit=3)
+    assert run and await tasks.claim_run(BOB, run.id, NOW, device_id=LAPTOP) is None
+    assert await tasks.claim_run(ALICE, run.id, NOW, device_id=UUID(int=112)) is None
+    wins = await asyncio.gather(
+        *(tasks.claim_run(ALICE, run.id, NOW, epoch=0, device_id=LAPTOP) for _ in range(2))
+    )
+    assert wins.count(None) == 1
+    first = next(x for x in wins if x)
+    assert first.lease_epoch == 1 and first.device_id == LAPTOP
+    assert not await tasks.renew_run(ALICE, replace(first, device_id=None), NOW)
+    with pytest.raises(RunNotFound):
+        await tasks.checkpoint(ALICE, run.id, {}, None, fence=(replace(first, device_id=None), NOW))
+    await tasks.transition(
+        ALICE, task.id, Transition("waiting", "device", "offline"), None, NOW, lease=first
+    )
+    from mantle.substrate.jobs import PostgresJobQueue
+
+    queue = PostgresJobQueue(access_db, kinds=(DEVICE_RECHECK,))
+    assert not await queue.claim("background", 1, 30, NOW)
+    [job] = await queue.claim("background", 1, 30, NOW + timedelta(seconds=16))
+    assert job.owner_id == ALICE.user_id and job.payload == {"run_id": str(run.id), "epoch": "1"}
+    await tasks.transition(ALICE, task.id, Transition("running"), None, NOW)
+    second = await tasks.claim_run(ALICE, run.id, NOW, device_id=LAPTOP)
+    assert second and second.lease_epoch > first.lease_epoch
+    with pytest.raises(RunNotFound):
+        await tasks.checkpoint(ALICE, run.id, {"late": True}, None, fence=(first, NOW))
+    assert not await tasks.renew_run(ALICE, first, NOW)
+    await tasks.transition(ALICE, task.id, Transition("done"), None, NOW, lease=second)
+
+
+@pytest.mark.integration
+async def test_late_device_messages_are_fenced_once_without_payload(access_db: Database) -> None:
+    from mantle_protocol import ResultPayload
+
+    from mantle.core.fakes import FakeClock
+    from mantle.fabric.links import InvokeEvent
+    from mantle.gateway.device_work import LinkBridge
+    from mantle.runtime.protocol import DeviceOffline
+    from mantle.substrate.devices import PostgresDeviceRegistry
+    from mantle.substrate.devices_protocol import DeviceLink
+
+    clock = FakeClock(NOW)
+    events = PostgresEventLog(access_db, clock)
+    store = PostgresTaskStore(access_db, events)
+    registry = PostgresDeviceRegistry(access_db, events)
+    link = DeviceLink(LAPTOP, UUID(int=8910), "f01", ("jobs.v1", "invoke.v1"))
+    assert await registry.change_link(link, "attach", NOW)
+    [remote] = await LinkBridge(lambda: None, access_db, clock).candidates(ALICE, (LAPTOP,))
+    assert remote.remote and remote.online and "jobs.v1" in remote.features
+    [stale] = await registry.placement_options(ALICE, (LAPTOP,), NOW + timedelta(seconds=76))
+    assert not stale.live_features
+    assert await registry.change_link(link, "detach", NOW)
+    task = await store.create(ALICE, TaskDraft(UUID(int=8911), BOT, "Device", {}), NOW)
+    run = await store.start_next(ALICE, BOT, UUID(int=8912), NOW, user_limit=3)
+    assert run
+    first = await store.claim_run(ALICE, run.id, NOW, epoch=run.lease_epoch, device_id=LAPTOP)
+    assert first
+    observed = []
+
+    class LateDevice:
+        async def invoke(self, *args, listener, **kwargs):
+            await listener(InvokeEvent("progress", None, percent=10))
+            await store.transition(ALICE, task.id, Transition("cancelled"), None, NOW)
+            await listener(InvokeEvent("progress", None, percent=80))
+            await listener(InvokeEvent("log", "untrusted text"))
+            return ResultPayload(ok=True, data="untrusted text")
+
+    async def progress(value):
+        observed.append(value)
+
+    async def log(level, value):
+        observed.append(value)
+
+    bridge = LinkBridge(lambda: LateDevice(), access_db, clock)
+    with pytest.raises(DeviceOffline):
+        await bridge.invoke(
+            ALICE,
+            LAPTOP,
+            "compute.job",
+            {},
+            run_id=first.id,
+            lease_epoch=first.lease_epoch,
+            on_log=log,
+            on_progress=progress,
+            timeout_s=5,
+        )
+    assert observed == [10]
+    [event] = await events.list(ALICE, types={"outbox.fenced"})
+    assert "untrusted text" not in repr(event) and event.payload["lease_epoch"] == first.lease_epoch
+    assert (await store.get_run(ALICE, run.id)).status == "cancelled"

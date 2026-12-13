@@ -32,6 +32,7 @@ OP_CLASSES: dict[str, OpClass] = {
     "files.read": "files.read",
     "files.write": "files.write",
     "shell.exec": "shell",
+    "compute.job": "shell",
     "agent.run": "agent",
 }
 

@@ -181,6 +181,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0041i | `action_log`、`pin_revisions` | M4-11 |
 | 0042 | `templates`、`template_instances`、`device_handoffs` | M4-12 |
 | 0043 | 扩展 F-01 的 `approvals` | M5-01 |
+| 0043a | `tasks.device_job` 加密信封、`devices.job_features`、`runs` 设备所有者复合外键及索引，沿用 0028 的租约字段 | M5-02 |
 | 0044 | `triggers`、`trigger_fires` | M5-03 |
 | 0045 | `workflows`、`workflow_runs`、`workflow_steps` | M5-04 |
 | 0046 | `notification_channels` | M5-08 |
@@ -531,6 +532,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `trigger.tick` | interactive | 计时器轮每 5 s（单实例选主） | M5 |
 | `workflow.wake` | interactive | 节点 `wake_at` | M5 |
 | `approval.expire` | background | 每分钟 | M5 |
+| `device.recheck` | background | 进入设备等待时在同一事务排队，15 秒后按运行和纪元重查，退出等待即停止 | M5-02 |
 | `transfer.cleanup` | background | 每日 | M6 |
 | `backup.run` / `backup.verify` / `backup.prune` | background | 每日 03:00 / 每周 / 每日 | M7 |
 | `export.build` / `account.delete` | background | 手动 / 冷静期满 | M7 |
@@ -620,6 +622,8 @@ M2 未接入权限引擎时，原生机器人的工具集合只包含 `read`、`
 4. 连续 5 次失败 → 停用并通知。
 
 ### 7.6 放置与设备作业（M5）
+
+M5-02 的入口为 `PUT /v1/bots/{id}/placement` 和带 `device_job` 的 `POST /v1/tasks`，均要求本人近期验证。详见[接口与恢复语义](development/m5-placement.md)。设备运行只保存步骤游标。未确认的外部效果需要重新审批。跨网关通过已验证连接写入的功能标志选择持有连接的网关。
 
 1. 运行需要设备能力时，放置引擎（m08 §4.2）选出设备 → `runs.device_id`、`lease_epoch += 1`。
 2. 网关经设备连接发送 `invoke{op, args, run_id, lease_epoch}`；设备端执行（`compute.job` 在容器或子进程中，`shell.exec` 按本地策略）。

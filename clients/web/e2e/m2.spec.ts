@@ -60,7 +60,7 @@ async function installWorkspace(page: Page) {
   const messages = [structuredClone(question)]
   const tasks: Schemas['TaskReply'][] = ['Review sources', 'Measure latency', 'Write report'].map((title, index) => ({
     ...base, id: id(10 + index), bot_id: botId, scope_id: `user:${user}`, conversation_id: chatId,
-    title, description: '', status: 'running', progress: { percent: 35 }, priority: 0,
+    title, description: '', status: 'running', has_device_job: false, progress: { percent: 35 }, priority: 0,
     waiting_on: null, waiting_reason: null, parent_id: null,
   }))
   const sends: { key: string | undefined; text: string }[] = []

@@ -433,3 +433,121 @@ async def test_incompatible_acp_version_cannot_receive_the_brief(
     with pytest.raises(OperationError, match="ACP version"):
         await ops.run("agent.run", args, _quiet, gateway)
     assert not (cwd / ".mantle").exists()
+
+
+async def test_compute_job_executes_only_an_approved_argv(ops: Operations, tmp_path: Path) -> None:
+    root = str(tmp_path / "work")
+    args = {"cwd": root, "argv": [sys.executable, "-c", "print(41+1)"], "allowed_root": root}
+    assert "jobs.v1" in ops.features()
+    result = await ops.run("compute.job", args, _quiet)
+    assert result["exit_code"] == 0 and result["stdout_tail"].strip() == "42"
+    for change in (
+        {"allowed_root": None},
+        {"allowed_root": str(tmp_path / "elsewhere")},
+        {"argv": []},
+        {"command": "ignored"},
+        {"env": {"ANY": "x"}},
+        {"timeout_s": 0},
+        {"container": "docker", "image": "example:latest"},
+        {"container": "other"},
+        {"image": "example@sha256:" + "0" * 64},
+    ):
+        with pytest.raises(OperationError):
+            await ops.run("compute.job", {**args, **change}, _quiet)
+
+
+def test_container_jobs_never_fall_back_or_pull(
+    ops: Operations, tmp_path: Path, monkeypatch
+) -> None:
+    from mantle_device import jobs
+
+    root = tmp_path / "work"
+    args = {
+        "argv": ["program", "--privileged"],
+        "image": "art/test@sha256:" + "a" * 64,
+        "container": "podman",
+    }
+    monkeypatch.setattr(jobs.shutil, "which", lambda name: None)
+    with pytest.raises(OperationError):
+        jobs.command(args, root)
+    monkeypatch.setattr(jobs.shutil, "which", lambda name: str(tmp_path / name))
+    with pytest.raises(OperationError):
+        jobs.command(args, root / "extra,option")
+    step = jobs.command(args, root)
+    assert step.argv[-3:] == [args["image"], *args["argv"]]
+    assert "--network=none" in step.argv and "--pull=never" in step.argv
+    assert "--cap-drop=ALL" in step.argv and "--memory=2g" in step.argv
+    assert step.name and step.name in step.argv
+
+
+async def test_compute_job_large_lines_and_broken_stream(ops: Operations, tmp_path: Path) -> None:
+    root = tmp_path / "work"
+    args = {
+        "cwd": str(root),
+        "allowed_root": str(root),
+        "argv": [sys.executable, "-c", "print('x'*200000+'end')"],
+    }
+    messages = []
+
+    async def capture(level, message):
+        messages.append(message)
+
+    result = await ops.run("compute.job", args, capture)
+    assert result["exit_code"] == 0 and result["stdout_tail"].strip().endswith("end")
+    assert len(messages) == 1 and len(messages[0]) == 4000
+
+    async def disconnected(level, message):
+        raise ConnectionError
+
+    code = "import time,pathlib; print('started',flush=True); time.sleep(1); pathlib.Path('orphan').touch()"
+    with pytest.raises(ConnectionError):
+        await asyncio.wait_for(
+            ops.run("compute.job", {**args, "argv": [sys.executable, "-c", code]}, disconnected), 5
+        )
+    await asyncio.sleep(1.2)
+    assert not (root / "orphan").exists()
+
+
+@pytest.mark.parametrize(
+    ("enabled", "epoch", "allowed"), [(False, 1, False), (True, 0, False), (True, 1, True)]
+)
+async def test_compute_requires_negotiation_and_lease(
+    ops: Operations, tmp_path: Path, enabled, epoch, allowed
+) -> None:
+    from mantle_device.connection import _invoke
+    from mantle_protocol import InvokeFrame, InvokePayload, ProgressFrame, ResultFrame
+
+    sent = []
+
+    class Wire:
+        jobs_v1 = enabled
+
+        async def send(self, frame):
+            sent.append(frame)
+
+    root = tmp_path / "work"
+    argv = [
+        sys.executable,
+        "-c",
+        "import pathlib; pathlib.Path('ran').touch(); print('private-output')",
+    ]
+    args = {"cwd": str(root), "allowed_root": str(root), "argv": argv}
+    frame = InvokeFrame(
+        id=37,
+        p=InvokePayload(
+            op="compute.job",
+            args=args,
+            run_id="01900000-0000-7000-8000-000000000777",
+            lease_epoch=epoch,
+        ),
+    )
+    await _invoke(Wire(), ops, frame)
+    assert (root / "ran").exists() == allowed
+    assert all(item.re == 37 for item in sent)
+    assert isinstance(sent[-1], ResultFrame) and sent[-1].p.ok == allowed
+    assert "private-output" not in str(sent)
+    if allowed:
+        assert [f.p.percent for f in sent if isinstance(f, ProgressFrame)] == [0, 100]
+        assert sent[-1].p.data["exit_code"] == 0
+    else:
+        assert len(sent) == 1

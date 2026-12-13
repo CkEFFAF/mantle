@@ -69,7 +69,14 @@ class World:
 
 @pytest.fixture
 async def task_db(migrated_database: DatabaseUrls) -> AsyncIterator[Database]:
+    import secrets
+
+    from pydantic import SecretBytes
+
+    from mantle.core.secrets import KeyRing
+
     db = await Database.open(migrated_database.app, min_size=1, max_size=2)
+    db.action_keys = KeyRing(SecretBytes(secrets.token_bytes(32)), {})
     try:
         yield db
     finally:
@@ -125,6 +132,23 @@ async def test_tasks_need_one_of_the_callers_bots(world: World) -> None:
     listed = await world.tasks.list_tasks(ALICE, TaskFilter(bot_id=mine, status="queued"))
     assert [t.id for t in listed] == [task_id]
     assert await world.tasks.list_tasks(BOB, TaskFilter()) == []
+
+
+async def test_job_descriptor_is_private_immutable_and_tenant_scoped(world: World) -> None:
+    bot = await world.bot(ALICE, "runner")
+    descriptor = {"op": "compute.job", "cwd": "/work", "steps": [["program", "private-argument"]]}
+    task = await world.tasks.create(
+        ALICE, TaskDraft(world.id(), bot, "job", CREATOR, device_job=descriptor), world.clock.now()
+    )
+    assert task.has_device_job and "private-argument" not in repr(task)
+    descriptor["cwd"] = "/changed"
+    plan = await world.tasks.device_job(ALICE, task.id)
+    assert plan and plan["cwd"] == "/work"
+    plan.clear()
+    assert await world.tasks.device_job(ALICE, task.id)
+    assert await world.tasks.device_job(BOB, task.id) is None
+    plain = await world.task(ALICE, bot, "plain")
+    assert await world.tasks.device_job(ALICE, plain) is None
 
 
 async def test_concurrency_limits_queue_extra_tasks_by_priority(world: World) -> None:

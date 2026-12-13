@@ -103,6 +103,15 @@ class BotReply(BaseModel):
     created_at: datetime
     updated_at: datetime
     runtime: dict[str, JsonValue] = Field(default_factory=_native_runtime)
+    home_device: UUID | None = None
+    allowed_devices: list[UUID] = Field(default_factory=list)
+
+
+class PlacementSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: int = Field(ge=1)
+    home_device: UUID | None
+    allowed_devices: list[UUID] = Field(max_length=32)
 
 
 class NativeRuntime(BaseModel):
@@ -200,6 +209,8 @@ def _reply(bot: Bot) -> BotReply:
         version=bot.version,
         created_at=bot.created_at,
         updated_at=bot.updated_at,
+        home_device=bot.home_device,
+        allowed_devices=bot.allowed_devices,
     )
 
 
@@ -451,6 +462,40 @@ async def preview_permission(
     return Preview(
         result=decision.result, reason=decision.reason, rule=decision.rule, tainted=bool(sources)
     )
+
+
+@router.put("/v1/bots/{bot_id}/placement", openapi_extra=_READ, responses=_ERRORS)
+async def set_placement(
+    bot_id: UUID,
+    body: PlacementSettings,
+    request: Request,
+    principal: RecentPrincipal,
+    found: Found,
+) -> BotReply:
+    if not request.app.state.action_permissions:
+        _not_found()
+    tenant = principal.tenant()
+    ids = tuple(
+        dict.fromkeys(key for key in (body.home_device, *body.allowed_devices) if key is not None)
+    )
+    if len(set(body.allowed_devices)) != len(body.allowed_devices):
+        raise MantleError(ErrorCode.VALIDATION_FAILED, "Duplicate device", status_code=422)
+    if ids and len(await found.devices.placement_options(tenant, ids, found.clock.now())) != len(
+        ids
+    ):
+        _not_found()
+    try:
+        bot = await found.bots.update(
+            tenant,
+            bot_id,
+            BotChanges(home_device=body.home_device, allowed_devices=tuple(body.allowed_devices)),
+            body.version,
+            found.clock.now(),
+            clear_home=body.home_device is None,
+        )
+    except (BotNotFound, BotConflict) as error:
+        _fail(error)
+    return _reply(bot)
 
 
 @router.put("/v1/bots/{bot_id}/permission-mode", openapi_extra=_READ, responses=_ERRORS)

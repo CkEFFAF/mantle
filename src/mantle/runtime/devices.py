@@ -156,6 +156,9 @@ def build_device_tools(
                 op,
                 {**args, "allowed_root": root},
                 run_id=call.run.id,
+                lease_epoch=call.run.lease_epoch
+                if permissions and call.run.lease_expires_at
+                else None,
                 timeout_s=timeout_s,
             )
         except DeviceOffline:

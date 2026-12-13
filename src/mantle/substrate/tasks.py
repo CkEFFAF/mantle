@@ -24,10 +24,13 @@ from .jobs import PostgresJobQueue
 from .jobs_protocol import JobDraft
 from .protocol import UnitOfWork
 from .registry import tenant_query
+from .sealed_json import Unavailable, seal, unseal
 from .tasks_protocol import (
     ACTIVE_RUN,
+    DEVICE_RECHECK,
     RUN_LEASE_SECONDS,
     TRANSITIONS,
+    InvalidTask,
     Run,
     RunNotFound,
     Steering,
@@ -48,14 +51,14 @@ from .tasks_protocol import (
 
 _TASK = """id, bot_id, scope_id, conversation_id, title, description, status, waiting_on,
       waiting_reason, progress, priority, parent_id, created_by, version, created_at,
-      updated_at"""
+      updated_at, (device_job IS NOT NULL) AS has_device_job"""
 _RUN = """id, task_id, bot_id, attempt, status, lease_epoch, checkpoint, summary, error_code,
-      started_at, ended_at, lease_expires_at, tainted_by"""
+      started_at, ended_at, lease_expires_at, tainted_by, device_id"""
 _INSERT = f"""
     INSERT INTO public.tasks (
       id, owner_kind, owner_id, bot_id, scope_id, conversation_id, title, description,
-      priority, parent_id, created_by, created_at, updated_at
-    ) VALUES ($1, 'user', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11)
+      priority, parent_id, created_by, created_at, updated_at,device_job
+    ) VALUES ($1, 'user', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $12)
     RETURNING {_TASK}
 """
 _GET = f"SELECT {_TASK} FROM public.tasks WHERE id = $1"
@@ -138,14 +141,18 @@ _LOCK_RUN = f"SELECT {_RUN} FROM public.runs WHERE id = $1 FOR NO KEY UPDATE"
 _LOCK_TASK_ID = "SELECT id FROM public.tasks WHERE id = $1 FOR NO KEY UPDATE"
 _RUN_TASK_ID = "SELECT task_id FROM public.runs WHERE id = $1"
 _CLAIM_RUN = f"""
-    UPDATE public.runs SET lease_expires_at = $2
+    UPDATE public.runs SET lease_expires_at = $2, device_id=$4,
+      lease_epoch=lease_epoch+CASE WHEN $4::uuid IS NULL THEN 0 ELSE 1 END
     WHERE id = $1 AND status = 'running' AND lease_expires_at IS NULL
       AND ($3::integer IS NULL OR lease_epoch = $3)
+      AND ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM public.devices d WHERE d.id=$4
+           AND d.revoked_at IS NULL AND d.cert_expires_at>$5))
     RETURNING {_RUN}
 """
 _RENEW_RUN = """
     UPDATE public.runs SET lease_expires_at = $4
     WHERE id = $1 AND lease_epoch = $2 AND status = 'running' AND lease_expires_at > $3
+      AND device_id IS NOT DISTINCT FROM $5::uuid
     RETURNING id
 """
 _STEER = """
@@ -184,6 +191,7 @@ def _task(row: asyncpg.Record) -> Task:
         version=row["version"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+        has_device_job=row["has_device_job"],
     )
 
 
@@ -195,6 +203,7 @@ def _run(row: asyncpg.Record) -> Run:
         attempt=row["attempt"],
         status=row["status"],
         lease_epoch=row["lease_epoch"],
+        device_id=row["device_id"],
         checkpoint=_json(row["checkpoint"]),
         summary=row["summary"],
         error_code=row["error_code"],
@@ -228,6 +237,10 @@ class PostgresSupervisionWork:
         return [(row["owner_id"], row["bot_id"]) for row in rows]
 
 
+def _job_aad(ctx: TenantContext, task_id: UUID) -> bytes:
+    return b"mantle:device-job:v1:" + ctx.user_id.bytes + task_id.bytes
+
+
 class PostgresTaskStore:
     def __init__(
         self, database: Database, events: PostgresEventLog, *, close_episodes: bool = False
@@ -237,9 +250,32 @@ class PostgresTaskStore:
         self._episode_jobs = PostgresJobQueue(database) if close_episodes else None
 
     @tenant_query
+    async def device_job(self, ctx: TenantContext, task_id: UUID) -> JsonObject | None:
+        async with self._database.tenant_transaction(ctx) as conn:
+            envelope = await conn.fetchval(
+                "SELECT device_job FROM public.tasks WHERE id=$1", task_id
+            )
+        if envelope is None:
+            return None
+        try:
+            return unseal(self._database.action_keys, _json(envelope), _job_aad(ctx, task_id))
+        except Unavailable:
+            return None
+
+    @tenant_query
     async def create(
         self, ctx: TenantContext, draft: TaskDraft, now: datetime, *, work: UnitOfWork | None = None
     ) -> Task:
+        envelope = None
+        if draft.device_job is not None:
+            try:
+                envelope = seal(
+                    self._database.action_keys, draft.device_job, _job_aad(ctx, draft.id), 49152
+                )
+            except Unavailable:
+                raise InvalidTask("Job encryption unavailable") from None
+            if envelope is None:
+                raise InvalidTask("Device job too large")
         async with self._database.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._database, ctx)
             try:
@@ -257,6 +293,7 @@ class PostgresTaskStore:
                         draft.parent_id,
                         draft.created_by,
                         now,
+                        envelope,
                     )
             except asyncpg.ForeignKeyViolationError:
                 raise TaskNotFound from None
@@ -382,6 +419,19 @@ class PostgresTaskStore:
                 )
                 assert ended is not None
                 run = _run(ended)
+                if task.has_device_job and task.waiting_on == "device":
+                    await PostgresJobQueue(self._database).enqueue(
+                        JobDraft(
+                            "background",
+                            DEVICE_RECHECK,
+                            now + timedelta(seconds=15),
+                            f"device.recheck:{run.id}:{task.version}",
+                            ctx.user_id,
+                            {"run_id": str(run.id), "epoch": str(run.lease_epoch)},
+                        ),
+                        now,
+                        work=unit,
+                    )
                 approval_id = run.checkpoint.get("approval_id")
                 if task.waiting_on == "approval" and isinstance(approval_id, str):
                     # A decision may have arrived before the wait committed.
@@ -506,11 +556,22 @@ class PostgresTaskStore:
 
     @tenant_query
     async def claim_run(
-        self, ctx: TenantContext, run_id: UUID, now: datetime, *, epoch: int | None = None
+        self,
+        ctx: TenantContext,
+        run_id: UUID,
+        now: datetime,
+        *,
+        epoch: int | None = None,
+        device_id: UUID | None = None,
     ) -> Run | None:
         async with self._database.tenant_transaction(ctx) as conn:
             row = await conn.fetchrow(
-                _CLAIM_RUN, run_id, now + timedelta(seconds=RUN_LEASE_SECONDS), epoch
+                _CLAIM_RUN,
+                run_id,
+                now + timedelta(seconds=RUN_LEASE_SECONDS),
+                epoch,
+                device_id,
+                now,
             )
         return None if row is None else _run(row)
 
@@ -524,6 +585,7 @@ class PostgresTaskStore:
                     run.lease_epoch,
                     now,
                     now + timedelta(seconds=RUN_LEASE_SECONDS),
+                    run.device_id,
                 )
                 is not None
             )

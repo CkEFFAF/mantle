@@ -11,11 +11,15 @@ from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.grants import GrantOperation
 from mantle.core.principal import Principal
 from mantle.core.protocol import Clock, IdSource
+from mantle.runtime.placement import DeviceJob
 from mantle.runtime.tasks import TaskService
+from mantle.substrate.bots import PostgresBotStore
+from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.tasks import PostgresTaskStore
 from mantle.substrate.tasks_protocol import (
+    InvalidTask,
     Run,
     RunNotFound,
     RunStatus,
@@ -29,7 +33,7 @@ from mantle.substrate.tasks_protocol import (
     WaitingOn,
 )
 
-from ..authentication import BrowserPrincipal, identity_database, require_grant
+from ..authentication import BrowserPrincipal, identity_database, require_grant, require_step_up
 from ..idempotency import IdempotentRequest, WriteResponse
 from ..supervision import supervisor
 
@@ -65,6 +69,7 @@ class TaskReply(BaseModel):
     version: int
     created_at: datetime
     updated_at: datetime
+    has_device_job: bool = False
 
 
 class RunReply(BaseModel):
@@ -78,6 +83,8 @@ class RunReply(BaseModel):
     started_at: datetime
     ended_at: datetime | None
     tainted_by: tuple[str, ...] = ()
+    device_id: UUID | None = None
+    lease_epoch: int = 0
 
 
 class CreateTask(BaseModel):
@@ -89,6 +96,7 @@ class CreateTask(BaseModel):
     scope_id: ScopeId | None = None
     priority: int = Field(default=0, ge=-100, le=100)
     parent_id: UUID | None = None
+    device_job: DeviceJob | None = Field(default=None, repr=False)
 
 
 class UpdateTask(BaseModel):
@@ -117,6 +125,7 @@ def _task(task: Task) -> TaskReply:
         version=task.version,
         created_at=task.created_at,
         updated_at=task.updated_at,
+        has_device_job=task.has_device_job,
     )
 
 
@@ -132,6 +141,8 @@ def _run(run: Run) -> RunReply:
         started_at=run.started_at,
         ended_at=run.ended_at,
         tainted_by=run.tainted_by,
+        device_id=run.device_id,
+        lease_epoch=run.lease_epoch,
     )
 
 
@@ -210,8 +221,39 @@ async def create_task(
 ) -> Response:
     tenant = principal.tenant()
     ids: IdSource = request.app.state.task_ids
+    if body.device_job is not None:
+        if not request.app.state.action_permissions:
+            raise MantleError(ErrorCode.NOT_FOUND, "Device jobs are disabled", status_code=404)
+        await require_step_up(request, principal)
 
     async def create(work: UnitOfWork | None) -> WriteResponse:
+        spec = body.device_job
+        if spec is not None:
+            db = await identity_database(request)
+            events = PostgresEventLog(db, found.clock)
+            bot = await PostgresBotStore(db, events).get(tenant, body.bot_id, work=work)
+            if bot is None or (spec.deadline and spec.deadline <= found.clock.now()):
+                raise MantleError(
+                    ErrorCode.VALIDATION_FAILED, "Bot or deadline unavailable", status_code=422
+                )
+            targets = set(spec.targets(bot))
+            if (
+                not targets
+                or spec.device_id
+                and spec.eligible_ids(bot)
+                and spec.device_id not in spec.eligible_ids(bot)
+                or not set(spec.data_devices).issubset(targets)
+            ):
+                raise MantleError(
+                    ErrorCode.VALIDATION_FAILED, "No valid device placement", status_code=422
+                )
+            devices = await PostgresDeviceRegistry(db, events).placement_options(
+                tenant, tuple(spec.data_devices or targets), found.clock.now(), work=work
+            )
+            if not devices:
+                raise MantleError(
+                    ErrorCode.VALIDATION_FAILED, "Device unavailable", status_code=422
+                )
         draft = TaskDraft(
             ids(),
             body.bot_id,
@@ -222,9 +264,14 @@ async def create_task(
             None,
             body.priority,
             body.parent_id,
+            device_job=None if spec is None else spec.model_dump(mode="json"),
         )
         try:
             task = await found.store.create(tenant, draft, found.clock.now(), work=work)
+        except InvalidTask:
+            raise MantleError(
+                ErrorCode.VALIDATION_FAILED, "Device plan unavailable", status_code=422
+            ) from None
         except TaskNotFound:
             raise MantleError(
                 ErrorCode.VALIDATION_FAILED,
@@ -233,7 +280,11 @@ async def create_task(
             ) from None
         return WriteResponse(201, _task(task).model_dump(mode="json"))
 
-    response = await idem.execute(tenant, body.model_dump(mode="json"), create)
+    response = await idem.execute(
+        tenant,
+        body.model_dump(mode="json", exclude={"device_job"} if body.device_job is None else set()),
+        create,
+    )
     if response.status_code == 201:
         if getattr(request.app.state, "run_bots", True):
             request.app.state.supervision_run_wake.set()
