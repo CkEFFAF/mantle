@@ -3,7 +3,7 @@
   gap: var(--space-4);
   min-inline-size: 0;
 }
-.page { gap: var(--space-5); }
+.page { gap: var(--space-5); overflow-wrap: anywhere; }
 .page h1, .section h2, .page p, .section p { margin: 0; }
 .page h1 { font-size: clamp(25px, 3.4vw, 35px); line-height: 1.2; }
 .section {

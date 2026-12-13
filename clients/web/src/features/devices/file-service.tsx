@@ -1,7 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import { useQuery } from '@tanstack/react-query'
 import { FileText, FolderOpen, Search, X } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
 import { errorCode } from '../../api/errors'
@@ -119,6 +119,9 @@ export function FileInspector({ deviceId, path, canWrite, close, saved }: {
   const [confirm, ask] = useState<'save' | 'close' | null>(null)
   const [conflict, setConflict] = useState(false)
   const action = useAction()
+  useEffect(() => {
+    if (!canWrite && confirm === 'save') ask(null)
+  }, [canWrite, confirm])
   const dirty = !!replacement || (!!draft && draft.text !== draft.initial)
   const stat = useQuery({
     queryKey: [...viewerKey(profile.user_id), 'device-stat', deviceId, path],
@@ -151,7 +154,7 @@ export function FileInspector({ deviceId, path, canWrite, close, saved }: {
   }
 
   async function save() {
-    if (!entry?.content_hash || !dirty || conflict) return
+    if (!canWrite || !entry?.content_hash || !dirty || conflict) return
     const content = replacement ? await replacement.arrayBuffer() : draft && textBytes(draft).buffer
     if (!content || content.byteLength > WINDOW) {
       ask(null)
@@ -204,8 +207,8 @@ export function FileInspector({ deviceId, path, canWrite, close, saved }: {
           </label>}
           {replacement && <p>{t('devices.files.chosen', { name: replacement.name })}</p>}
           {conflict && <p role="alert" className={styles.error}>{t('devices.files.conflict')}</p>}
-          {!confirm && dirty && !conflict && <button className={styles.primary} onClick={() => ask('save')}>{t('devices.files.save')}</button>}
-          {confirm && <div className={ui.confirm}>
+          {canWrite && !confirm && dirty && !conflict && <button className={styles.primary} onClick={() => ask('save')}>{t('devices.files.save')}</button>}
+          {confirm && (canWrite || confirm === 'close') && <div className={ui.confirm}>
             <strong>{t(confirm === 'save' ? 'devices.files.confirm' : 'devices.files.discard', { name: entry.name })}</strong>
             <div className={styles.actions}>
               <button className={styles.button} disabled={action.busy} onClick={() => ask(null)}>{t('workspace.cancel')}</button>

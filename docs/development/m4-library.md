@@ -42,7 +42,7 @@
 
 - `uv run --locked pytest -q tests/unit/test_library.py` 验证文件名、链接、媒体识别、存储失败和本地对象读写。并发用例覆盖八路写入同一对象、已有读者持有文件、同大小异内容和目标缺失。GitHub 的 [MinIO 检查](../../.github/workflows/mantle-library.yml)另起隔离容器，用同一契约测试 S3 后端。
 - 使用隔离的 PostgreSQL 测试库运行 `uv run --locked pytest -q -s tests/integration/test_library.py`。覆盖续传、去重、范围下载、权限隔离、版本与清理。开发机上 1,000 条列表查询一次实测为 15.2 ms，目标为 300 ms。上传的 CPU 开销仍高于目标，测量方法见下文。
-- 在 `clients/web` 执行 `npm run e2e:m2 -- --grep library`，验证移动端连续丢失分块和完成回执时仍只上传一次内容，以及删除确认、恢复和无障碍检查。
+- 在 `clients/web` 执行 `npm run e2e:m2 -- --grep library`，验证桌面连续丢失分块和完成回执时仍只上传一次内容，以及删除确认、恢复和无障碍检查。[M4-13](m4-mobile-pwa.md) 加入窄屏只读检查，包括将待确认的删除从宽屏切换到窄屏。
 
 ### 传输测量
 

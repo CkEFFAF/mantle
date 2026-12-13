@@ -15,6 +15,7 @@ import { useAction } from '../ui/use-action'
 import { ActionError, formatTime, QueryStatus } from '../ui/workspace'
 import { authorize, panelKey } from './api'
 import type { PanelProps } from './contract'
+import { isMobile, useMobile } from '../ui/mobile'
 import { uploadFile } from './library-upload'
 import type { LibraryItem } from './library-upload'
 import { usePanel, usePanelEvents } from './sdk'
@@ -30,6 +31,7 @@ const downloadUrl = (id: string, version?: string) => '/v1/library/' + encodeURI
 function HistoryList({ row, refresh }: { row: LibraryItem; refresh: () => Promise<void> }) {
   const { t } = useTranslation()
   const panel = usePanel()
+  const readOnly = useMobile()
   const user = useViewer().profile.user_id
   const change = useAction()
   const versions = useInfiniteQuery({
@@ -42,6 +44,7 @@ function HistoryList({ row, refresh }: { row: LibraryItem; refresh: () => Promis
   })
   async function revert(revision: string) {
     if (!await panel.confirm({ title: t('library.revert'), description: t('library.revertHint') })) return
+    if (isMobile()) return
     responseData(await api.POST('/v1/library/{item_id}/versions/{revision}/restore', {
       params: { path: { item_id: row.id, revision } }, body: { version: row.version },
     }))
@@ -59,7 +62,7 @@ function HistoryList({ row, refresh }: { row: LibraryItem; refresh: () => Promis
         </div>
         {revision.id === row.current_version_id
           ? <span className={styles.tag}><Check />{t('library.current')}</span>
-          : collaborative(row) ? null : <button disabled={change.busy} onClick={() => void change.action(() => revert(revision.id))}>{t('library.revert')}</button>}
+          : readOnly || collaborative(row) ? null : <button disabled={change.busy} onClick={() => void change.action(() => revert(revision.id))}>{t('library.revert')}</button>}
         {officeFile(row.name) && !row.name.toLowerCase().endsWith('.xlsx')
           ? <OfficeButton item={row.id} name={row.name} revision={revision.id} versionTime={formatTime(revision.created_at, panel.locale)} />
           : <PreviewButton compact target={{ item: row.id, name: row.name, revision: revision.id, size: revision.size, collaborative: collaborative(row), scope: row.scope_id }} />}
@@ -73,6 +76,7 @@ function HistoryList({ row, refresh }: { row: LibraryItem; refresh: () => Promis
 function LocatedFile({ id, scope, refresh }: { id: string; scope: string; refresh: () => Promise<void> }) {
   const { t } = useTranslation()
   const user = useViewer().profile.user_id
+  const readOnly = useMobile()
   const file = useQuery({
     queryKey: [...panelKey(user, scope), 'library', 'focus', id], retry: false, gcTime: 0,
     queryFn: async ({ signal }) => responseData(await api.GET('/v1/library/{item_id}', {
@@ -88,9 +92,10 @@ function LocatedFile({ id, scope, refresh }: { id: string; scope: string; refres
     {file.isSuccess && file.isFetchedAfterMount && !row && <p role="alert">{t('commands.missing')}</p>}
     {row && row.current_version_id && <>
       <h2>{row.name}</h2>
+      {readOnly && <p className={styles.notice}>{t('mobile.readOnly')}</p>}
       <div className={styles.actions}>
         <HandoffButton source={{ kind: 'file', id, name: row.name }} />
-        {collaborative(row) && <Link to="/d/$documentId" params={{ documentId: id }}><Pencil />{t('documents.open')}</Link>}
+        {collaborative(row) && <Link to="/d/$documentId" params={{ documentId: id }}><Pencil />{t(readOnly ? 'mobile.openDocument' : 'documents.open')}</Link>}
         {officeFile(row.name) && <OfficeButton expanded item={id} name={row.name} revision={row.current_version_id} refresh={refresh} />}
         {(!officeFile(row.name) || row.name.toLowerCase().endsWith('.xlsx')) &&
           <PreviewButton target={{ item: id, name: row.name, revision: row.current_version_id, collaborative: collaborative(row), scope }} />}
@@ -104,6 +109,7 @@ function LocatedFile({ id, scope, refresh }: { id: string; scope: string; refres
 export default function Library({ panel, workspace }: PanelProps) {
   const { t } = useTranslation()
   authorize(panel, 'library.read')
+  const readOnly = useMobile()
   authorize(panel, 'library.write')
   const user = useViewer().profile.user_id
   const client = useQueryClient()
@@ -127,6 +133,12 @@ export default function Library({ panel, workspace }: PanelProps) {
   const refresh = () => client.invalidateQueries({ queryKey: key })
   usePanelEvents((event) => { if (event.type.startsWith('library.')) void refresh() })
   useEffect(() => () => controller.current?.abort(), [])
+  useEffect(() => {
+    if (readOnly) {
+      controller.current?.abort()
+      move(null)
+    }
+  }, [readOnly])
   const result = useInfiniteQuery({
     queryKey: [...key, 'items', parent, trash, query], enabled: !focus,
     initialPageParam: undefined as string | undefined,
@@ -138,6 +150,10 @@ export default function Library({ panel, workspace }: PanelProps) {
   const rows = result.data?.pages.flatMap((page) => page.items) ?? []
 
   function navigate(folders: LibraryItem[], deleted = false) {
+    // A narrow viewer may browse away from a paused desktop upload. Release
+    // the file handle here. Reselecting it in the original directory resumes
+    // the session keyed by scope, parent, revision and file metadata.
+    track(null)
     setPath(folders); showTrash(deleted); select(null); setEdit(null); notify(''); type(''); search('')
     action.setError(null)
   }
@@ -146,6 +162,7 @@ export default function Library({ panel, workspace }: PanelProps) {
     input.current?.click()
   }
   function upload(file: File, revision: LibraryItem | null) {
+    if (isMobile()) return
     void action.action(async () => {
       const abort = new AbortController()
       controller.current = abort
@@ -168,7 +185,7 @@ export default function Library({ panel, workspace }: PanelProps) {
   }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!edit) return
+    if (readOnly || !edit) return
     const data = new FormData(event.currentTarget)
     const name = String(data.get('name') ?? '').trim()
     const tags = String(data.get('tags') ?? '').split(/[,，]/).map((tag) => tag.trim()).filter(Boolean)
@@ -187,6 +204,7 @@ export default function Library({ panel, workspace }: PanelProps) {
   }
   async function remove(row: LibraryItem) {
     if (!await panel.confirm({ title: t('library.remove'), description: t('library.removeHint', { name: row.name }) })) return
+    if (isMobile()) return
     requireOk(await api.DELETE('/v1/library/{item_id}', { params: { path: { item_id: row.id }, query: { version: row.version } } }))
     select(null)
     await refresh()
@@ -203,7 +221,7 @@ export default function Library({ panel, workspace }: PanelProps) {
     await refresh()
   }
   if (focus) return <LocatedFile key={focus} id={focus} scope={scope} refresh={refresh} />
-  const locked = action.busy || !!transfer
+  const locked = action.busy || (!readOnly && !!transfer)
   const original = typeof edit === 'object' ? edit : null
   return <div className={styles.library}>
     <header className={styles.heading}>
@@ -212,17 +230,18 @@ export default function Library({ panel, workspace }: PanelProps) {
         <Trash2 />{t(trash ? 'library.back' : 'library.trash')}
       </button>
     </header>
-    <input hidden ref={input} type="file" aria-label={t('library.upload')} onChange={(event) => {
+    {readOnly ? <p className={styles.notice}>{t('mobile.readOnly')}</p>
+      : <input hidden ref={input} type="file" aria-label={t('library.upload')} onChange={(event) => {
       const file = event.currentTarget.files?.[0]
       event.currentTarget.value = ''
       if (file) upload(file, target.current)
-    }} />
-    {!trash && !moving && !transfer && <div className={styles.actions}>
+    }} />}
+    {!readOnly && !trash && !moving && !transfer && <div className={styles.actions}>
       <button className={styles.primary} disabled={locked} onClick={() => choose(null)}><Upload />{t('library.upload')}</button>
       <button disabled={locked} onClick={() => setEdit('folder')}><FolderPlus />{t('library.newFolder')}</button>
       <button disabled={locked} onClick={() => setEdit('link')}><Link2 />{t('library.newLink')}</button>
     </div>}
-    {transfer && <div className={styles.box}>
+    {!readOnly && transfer && <div className={styles.box}>
       <strong>{transfer.file.name}</strong>
       <progress max={100} value={transfer.percent} aria-label={t('library.progress')} />
       <div className={styles.actions}>
@@ -235,7 +254,7 @@ export default function Library({ panel, workspace }: PanelProps) {
             })}>{t('m2.cancel')}</button></>}
       </div>
     </div>}
-    {edit && <form key={original?.id ?? String(edit)} className={styles.box} onSubmit={(event) => void submit(event)}>
+    {!readOnly && edit && <form key={original?.id ?? String(edit)} className={styles.box} onSubmit={(event) => void submit(event)}>
       <label>{t('library.name')}<input name="name" required maxLength={255} defaultValue={original?.name} /></label>
       {edit === 'link' && <label>{t('library.url')}<input name="url" type="url" required maxLength={2048} placeholder="https://" /></label>}
       <label>{t('library.tags')}<input name="tags" defaultValue={original?.tags.join(', ')} placeholder={t('library.tagHint')} /></label>
@@ -245,7 +264,7 @@ export default function Library({ panel, workspace }: PanelProps) {
       </div>
     </form>}
     {trash && <p>{t('library.trashHint')}</p>}
-    {moving && <div className={styles.box}>
+    {!readOnly && moving && <div className={styles.box}>
       <strong>{t('library.moving', { name: moving.name })}</strong>
       <div className={styles.actions}>
         <button className={styles.primary} disabled={locked || moving.parent_id === parent}
@@ -271,7 +290,7 @@ export default function Library({ panel, workspace }: PanelProps) {
     {result.isSuccess && !rows.length && <div className={styles.empty}>
       {trash ? <Trash2 /> : query ? <Search /> : <CloudUpload />}
       <strong>{t(query ? 'panels.noMatch' : trash ? 'library.noTrash' : 'library.empty')}</strong>
-      {!trash && !query && <small>{t('library.emptyHint')}</small>}
+      {!readOnly && !trash && !query && <small>{t('library.emptyHint')}</small>}
     </div>}
     <ul className={styles.rows}>
       {rows.map((row) => {
@@ -291,7 +310,7 @@ export default function Library({ panel, workspace }: PanelProps) {
               (officeFile(row.name) && !row.name.toLowerCase().endsWith('.xlsx')
                 ? <OfficeButton className={styles.quiet} item={row.id} name={row.name} revision={row.current_version_id} refresh={refresh} />
                 : <PreviewButton compact className={styles.quiet} target={{ item: row.id, name: row.name, revision: row.current_version_id, collaborative: collaborative(row), scope: row.scope_id }} />)}
-            {trash ? <button onClick={() => void action.action(() => restore(row))} disabled={locked}><RotateCcw />{t('library.restore')}</button>
+            {trash ? !readOnly && <button onClick={() => void action.action(() => restore(row))} disabled={locked}><RotateCcw />{t('library.restore')}</button>
               : row.kind === 'file' ? <a href={downloadUrl(row.id)} download aria-label={t('library.download', { name: row.name })}><Download /></a>
               : row.kind === 'link' && row.url ? <a href={row.url} target="_blank" rel="noopener noreferrer" aria-label={t('library.visit', { name: row.name })}><ChevronRight /></a>
               : null}
@@ -300,17 +319,19 @@ export default function Library({ panel, workspace }: PanelProps) {
           </div>
           {active && <div className={styles.details}>
             <div className={styles.actions}>
-              {trash ? <button disabled={locked} onClick={() => void action.action(() => restore(row, true))}>{t('library.toRoot')}</button>
+              {trash ? !readOnly && <button disabled={locked} onClick={() => void action.action(() => restore(row, true))}>{t('library.toRoot')}</button>
                 : <>
                   {row.current_version_id && row.name.toLowerCase().endsWith('.xlsx') && !collaborative(row)
                     && <OfficeButton expanded item={row.id} name={row.name} revision={row.current_version_id} refresh={refresh} />}
                   {row.kind === 'file' && <HandoffButton source={{ kind: 'file', id: row.id, name: row.name }} />}
-                  {collaborative(row) && <Link to="/d/$documentId" params={{ documentId: row.id }}><Pencil />{t('documents.open')}</Link>}
-                  {row.kind === 'file' && !collaborative(row) && <button disabled={locked} onClick={() => choose(row)}><Upload />{t('library.newVersion')}</button>}
-                  <button disabled={locked} onClick={() => setEdit(row)}><Pencil />{t('library.rename')}</button>
-                  <button disabled={locked} onClick={() => { setEdit(null); select(null); move(row) }}>{t('library.move')}</button>
-                  <button className={styles.danger} disabled={locked} onClick={() => void action.action(() => remove(row))}>
-                    <Trash2 />{t('library.remove')}</button>
+                  {collaborative(row) && <Link to="/d/$documentId" params={{ documentId: row.id }}><Pencil />{t(readOnly ? 'mobile.openDocument' : 'documents.open')}</Link>}
+                  {!readOnly && <>
+                    {row.kind === 'file' && !collaborative(row) && <button disabled={locked} onClick={() => choose(row)}><Upload />{t('library.newVersion')}</button>}
+                    <button disabled={locked} onClick={() => setEdit(row)}><Pencil />{t('library.rename')}</button>
+                    <button disabled={locked} onClick={() => { setEdit(null); select(null); move(row) }}>{t('library.move')}</button>
+                    <button className={styles.danger} disabled={locked} onClick={() => void action.action(() => remove(row))}>
+                      <Trash2 />{t('library.remove')}</button>
+                  </>}
                 </>}
             </div>
             {!trash && row.kind === 'file' && <HistoryList row={row} refresh={refresh} />}

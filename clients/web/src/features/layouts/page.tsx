@@ -1,13 +1,15 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { ArrowUpRight, Folder, House, LogOut, Plus } from 'lucide-react'
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useStore } from 'zustand'
 import { api } from '../../api/client'
 import { responseData } from '../../api/result'
 import { Incoming } from '../continuity/incoming'
 import type { Handoff } from '../continuity/incoming'
+import { useMobile } from '../../ui/mobile'
+import { MobileMenu } from '../workbench/mobile-menu'
 import { useAction } from '../../ui/use-action'
 import { ActionError, QueryStatus } from '../../ui/workspace'
 import { workspaceFeatures } from '../auth/features'
@@ -27,13 +29,6 @@ import styles from './layouts.module.css'
 type Project = { id: string; title?: string | null }
 type Directory = { ctx: Context; bots: Bot[]; projects: Project[] }
 const projectName = (project: Project) => project.title || project.id.split(':').at(-1) || project.id
-
-function onResize(notify: () => void) {
-  const mobile = window.matchMedia('(max-width: 680px)')
-  mobile.addEventListener('change', notify)
-  return () => mobile.removeEventListener('change', notify)
-}
-const isMobile = () => window.matchMedia('(max-width: 680px)').matches
 
 function Account() {
   const { t } = useTranslation()
@@ -82,12 +77,15 @@ function Sidebar({ ctx, bots, projects }: Directory) {
 function MobileContexts({ ctx, bots, projects }: Directory) {
   const { t } = useTranslation()
   const navigate = useNavigate()
-  return <select className={styles.mobile} value={ctx.scope ?? ''} aria-label={t('layouts.context')}
-    onChange={(event) => void navigate({ to: '/workspace', search: { scope: event.target.value || undefined } })}>
-    <option value="">{t('layouts.personal')}</option>
-    {projects.map((project) => <option key={project.id} value={project.id}>{projectName(project)}</option>)}
-    {bots.map((bot) => <option key={bot.id} value={bot.scope_id}>{bot.name}</option>)}
-  </select>
+  return <div className={styles.mobileTools}>
+    <select className={styles.mobile} value={ctx.scope ?? ''} aria-label={t('layouts.context')}
+      onChange={(event) => void navigate({ to: '/workspace', search: { scope: event.target.value || undefined } })}>
+      <option value="">{t('layouts.personal')}</option>
+      {projects.map((project) => <option key={project.id} value={project.id}>{projectName(project)}</option>)}
+      {bots.map((bot) => <option key={bot.id} value={bot.scope_id}>{bot.name}</option>)}
+    </select>
+    <SearchTrigger /><MobileMenu />
+  </div>
 }
 
 function Solo({ ctx, id }: { ctx: Context; id: string }) {
@@ -146,7 +144,7 @@ function Board({ directory, open, handoff, layout }: Resume & { directory: Direc
   const { profile } = useViewer()
   const { ctx } = directory
   const query = useQuery(layoutsQuery(profile.user_id, ctx.scope))
-  const mobile = useSyncExternalStore(onResize, isMobile)
+  const mobile = useMobile()
   return <div className={styles.shell}>
     <WorkbenchNav />
     {mobile ? <MobileContexts {...directory} /> : <Sidebar {...directory} />}
@@ -178,7 +176,7 @@ function DirectoryPage({ scope, panel, open, handoff, layout }: Resume & { scope
     bots: bot ? [bot] : scope ? bots.data.filter((item) => item.projects.includes(scope)) : bots.data,
     chats: conversations.data.filter((chat) => inContext(chat, scope, bot)),
   }
-  if (panel) return <Solo ctx={ctx} id={panel} />
+  if (panel) return <Solo key={scope ?? ''} ctx={ctx} id={panel} />
   return <Board key={JSON.stringify([scope, handoff?.id, layout])} handoff={handoff} layout={layout} directory={{ ctx, bots: bots.data, projects: projects.data }} open={open} />
 }
 

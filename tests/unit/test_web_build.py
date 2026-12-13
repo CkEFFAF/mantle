@@ -144,3 +144,38 @@ async def test_office_uses_exact_frame_and_form_origins_only_when_configured(
             if configured is None:
                 denied = await client.get("/wopi/files/01937fc9-2900-7000-8000-000000000001")
                 assert denied.status_code == 404
+
+
+async def test_pwa_serves_only_the_m4_install_files_from_the_build_root(tmp_path: Path) -> None:
+    (tmp_path / "index.html").write_text("<head></head>", encoding="utf-8")
+    files = {
+        "manifest.webmanifest": "application/manifest+json",
+        "mantle.svg": "image/svg+xml",
+        "mantle-192.png": "image/png",
+        "mantle-512.png": "image/png",
+        "sw.js": "text/javascript",
+    }
+    for name in [*files, "other.js", "sw.js.map"]:
+        (tmp_path / name).write_bytes(b"fixture")
+    for enabled in (False, True):
+        features = {"m1", "m2", "m4"} if enabled else {"m1", "m2"}
+        app = create_app(Settings(features=frozenset(features), web_dir=tmp_path))
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+            for name, mime in files.items():
+                response = await client.get("/" + name)
+                if not enabled:
+                    assert response.status_code == 404
+                    continue
+                assert response.status_code == 200
+                assert response.content == b"fixture"
+                assert response.headers["content-type"].split(";")[0] == mime
+                assert response.headers["cache-control"] == "no-cache"
+                assert response.headers["x-content-type-options"] == "nosniff"
+                head = await client.head("/" + name)
+                assert head.status_code == 200 and not head.content
+                assert "/" + name not in app.openapi()["paths"]
+            for path in ("/other.js", "/sw.js.map", "/sw.js/extra", "/v1/missing"):
+                assert (await client.get(path)).status_code == 404
+            if enabled:
+                (tmp_path / "sw.js").unlink()
+                assert (await client.get("/sw.js")).status_code == 404

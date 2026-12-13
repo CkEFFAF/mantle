@@ -2,6 +2,7 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { useQuery } from '@tanstack/react-query'
 import { Eye, FilePenLine, FileText, X } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { useMobile } from '../../ui/mobile'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
 import { responseData } from '../../api/result'
@@ -125,6 +126,7 @@ export function OfficeButton({ item, name, revision, refresh, className, expande
   const { t } = useTranslation()
   const [file, setFile] = useState<FileRef>()
   const [editing, edit] = useState(false)
+  const readOnly = useMobile()
   function toggle(open: boolean) {
     if (open) setFile({ item, name, revision })
     else if (!editing || window.confirm(t('viewer.officeClose'))) {
@@ -152,8 +154,9 @@ export function OfficeButton({ item, name, revision, refresh, className, expande
           </div>
           <Dialog.Close className={ui.close} aria-label={t('viewer.close')}><X size={18} /></Dialog.Close>
         </div>
-        {editing ? <Editor file={file} back={() => edit(false)} />
-          : <Choices file={file} canEdit={!!refresh} edit={() => edit(true)} />}
+        {editing && readOnly && <p role="status">{t('mobile.readOnly')}</p>}
+        {editing ? <div className={ui.editorHost} hidden={readOnly} inert={readOnly}><Editor file={file} back={() => edit(false)} /></div>
+          : <Choices file={file} canEdit={!readOnly && !!refresh} edit={() => edit(true)} />}
       </Dialog.Content>
     </Dialog.Portal>}
   </Dialog.Root>

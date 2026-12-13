@@ -1362,7 +1362,7 @@ test.describe('Chinese panel SDK', () => {
   })
 })
 
-test('library resumes lost part and completion replies, then confirms trash and restores on mobile', async ({ page }) => {
+test('library stays read-only on mobile, resumes lost replies and confirms desktop deletion and restore', async ({ page }) => {
   await installLayouts(page)
   const buffer = Buffer.from('sample')
   const row: Schemas['LibraryReply'] = {
@@ -1431,9 +1431,21 @@ test('library resumes lost part and completion replies, then confirms trash and 
   await page.goto('/library')
   const library = page.locator('[data-panel="library"]')
   await expect(library).toContainText('This folder is empty')
+  await expect(library).toContainText('Files are read-only')
+  await expect(library.locator('input[type=file]')).toHaveCount(0)
+  await expect(library.getByRole('button', { name: /Upload|New folder|New link/ })).toHaveCount(0)
+  expect(calls.start).toBe(0)
+  await page.setViewportSize({ width: 1280, height: 850 })
   await library.locator('input[type=file]').setInputFiles({ name: row.name, mimeType: 'text/plain', buffer })
   const resume = library.getByRole('button', { name: 'Resume upload' })
-  await resume.click()
+  await expect(resume).toBeVisible()
+  await page.setViewportSize({ width: 375, height: 812 })
+  await library.getByRole('button', { name: 'Trash', exact: true }).click()
+  await expect(library).toContainText('Trash is empty')
+  await page.setViewportSize({ width: 1280, height: 850 })
+  await expect(resume).toHaveCount(0)
+  await library.getByRole('button', { name: 'Back to library' }).click()
+  await library.locator('input[type=file]').setInputFiles({ name: row.name, mimeType: 'text/plain', buffer })
   await expect.poll(() => calls.complete).toBe(1)
   await resume.click()
   const manage = library.getByRole('button', { name: /Manage.*resume/ })
@@ -1446,15 +1458,31 @@ test('library resumes lost part and completion replies, then confirms trash and 
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   expect(calls.remove).toBe(0)
   await remove.click()
+  await page.setViewportSize({ width: 375, height: 812 })
+  await expect(remove).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Confirm', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(manage).toBeVisible()
+  expect(calls.remove).toBe(0)
+  await page.setViewportSize({ width: 1280, height: 850 })
+  await remove.click()
   await dialog.getByRole('button', { name: 'Confirm', exact: true }).click()
   await expect(manage).toHaveCount(0)
   await library.getByRole('button', { name: 'Trash', exact: true }).click()
+  await page.setViewportSize({ width: 375, height: 812 })
+  await expect(library).toContainText(row.name)
+  await expect(library.getByRole('button', { name: 'Restore', exact: true })).toHaveCount(0)
+  await page.setViewportSize({ width: 1280, height: 850 })
   await library.getByRole('button', { name: 'Restore', exact: true }).click()
   await expect(library).toContainText('Trash is empty')
   await library.getByRole('button', { name: 'Back to library' }).click()
   await expect(manage).toBeVisible()
   expect(calls.remove).toBe(1)
   expect(calls.restore).toBe(1)
+  await page.setViewportSize({ width: 375, height: 812 })
+  await expect(manage).toBeVisible()
+  await manage.click()
+  await expect(remove).toHaveCount(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
   const scan = await new AxeBuilder({ page }).analyze()
   expect(scan.violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([])
@@ -1520,6 +1548,17 @@ test('device files page, search and confirm a versioned edit without losing conf
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
   await page.screenshot({ path: testInfo.outputPath('device-files.png') })
   const dialog = page.getByRole('dialog')
+  await expect(page.locator('input[type=file]')).toHaveCount(0)
+  await page.getByRole('button', { name: /results.txt/ }).click()
+  await expect(dialog).toContainText(hash)
+  await expect(dialog.getByRole('button', { name: 'Edit text' })).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Read text' }).click()
+  await expect(dialog.getByRole('textbox')).toHaveAttribute('readonly', '')
+  await expect(dialog.getByRole('textbox')).toHaveValue('hello\n')
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  expect(writes).toBe(0)
+  await page.setViewportSize({ width: 1280, height: 850 })
   for (let attempt = 0; attempt <= 1; attempt++) {
     await page.getByRole('button', { name: /results.txt/ }).click()
     await expect(dialog).toContainText(hash)
@@ -1529,6 +1568,15 @@ test('device files page, search and confirm a versioned edit without losing conf
     await text.fill('updated\n')
     await dialog.getByRole('button', { name: 'Save changes' }).click()
     expect(writes).toBe(attempt)
+    if (attempt === 0) {
+      await page.setViewportSize({ width: 375, height: 812 })
+      await expect(dialog.getByRole('button', { name: 'Replace file' })).toHaveCount(0)
+      await expect(text).toHaveAttribute('readonly', '')
+      await expect(text).toHaveValue('updated\n')
+      expect(writes).toBe(0)
+      await page.setViewportSize({ width: 1280, height: 850 })
+      await dialog.getByRole('button', { name: 'Save changes' }).click()
+    }
     await dialog.getByRole('button', { name: 'Replace file' }).click()
     if (attempt === 0) {
       await expect(dialog.getByRole('alert')).toContainText('file changed')
@@ -1798,8 +1846,8 @@ test('office rejects a same-host editor on another port before posting', async (
 
 test('office keeps previews available after conversion errors and on small screens', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 })
-  const { open, dialog, ranges } = await viewerLibrary(page, { 'deck.odp': Buffer.from('source') })
-  await page.route('**/v1/office', (route) => route.fulfill({ json: { editor: false, preview: true } }))
+  const { open, close, dialog, ranges } = await viewerLibrary(page, { 'deck.odp': Buffer.from('source') })
+  await page.route('**/v1/office', (route) => route.fulfill({ json: { editor: true, preview: true } }))
   let attempts = 0
   await page.route('**/v1/library/**/office/preview', (route) => {
     expect(route.request().postDataJSON().retry).toBe(attempts > 0)
@@ -1815,6 +1863,16 @@ test('office keeps previews available after conversion errors and on small scree
   expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
   expect(ranges).toEqual([])
   await page.screenshot({ path: testInfo.outputPath('office-mobile.png') })
+  await page.setViewportSize({ width: 1280, height: 850 })
+  await expect(dialog.getByRole('button', { name: 'Edit online' })).toBeVisible()
+  await close()
+  attempts = 0
+  await page.route('**/v1/office', (route) => route.fulfill({ json: { editor: false, preview: true } }))
+  await open('deck.odp')
+  await expect(dialog.getByRole('alert')).toContainText('Could not create a PDF')
+  await expect(dialog.getByRole('button', { name: 'Edit online' })).toHaveCount(0)
+  await dialog.getByRole('button', { name: /retry/i }).click()
+  await expect.poll(() => attempts).toBe(2)
 })
 
 test('viewer reads PDF pages using local worker and displays raster images', async ({ page }, testInfo) => {
@@ -2443,6 +2501,10 @@ test('action history filters, paginates and undoes one confirmed change', async 
   await page.getByRole('combobox', { name: 'Scope' }).selectOption('')
   const file = log.filter({ hasText: 'File updated' })
   await expect(file.getByRole('link')).toHaveAttribute('href', '/library?focus=' + id(103))
+  await page.setViewportSize({ width: 375, height: 812 })
+  await expect(file).toContainText('Files are read-only')
+  await expect(file.getByRole('button', { name: 'Undo' })).toHaveCount(0)
+  await page.setViewportSize({ width: 1280, height: 850 })
   await file.getByRole('button', { name: 'Undo' }).click()
   await page.getByRole('button', { name: 'Cancel' }).click()
   expect(writes).toEqual([])
@@ -2605,4 +2667,241 @@ test('editing a bot template keeps the pinned role until explicitly upgraded', a
     await expect(page.getByRole('heading', { name: 'Plan ' + version })).toBeVisible()
     expect(row.body.version).toBe(version)
   }
+})
+
+test.describe('mobile workbench', () => {
+  test.use({ viewport: { width: 360, height: 800 }, hasTouch: true, isMobile: true, locale: 'en-US' })
+
+  test('keeps chats, task controls, unread notices and devices within reach', async ({ page }, testInfo) => {
+    await installInbox(page)
+    const device = { id: id(504), name: 'Workshop'.repeat(12), shared_by: id(99), permissions: { 'device.view': true }, status: 'offline' }
+    await page.route('**/v1/devices**', (route) => {
+      const path = new URL(route.request().url()).pathname
+      return route.fulfill({ json: path.endsWith('/capabilities') ? [] :
+        path.endsWith(device.id) ? device : { items: [device], next_cursor: null } })
+    })
+    await page.goto('/')
+    const tabs = page.locator('[data-mobile-tabs]')
+    const links = tabs.getByRole('link')
+    await expect(links).toHaveCount(4)
+    await expect(links.nth(2)).toHaveAccessibleName('Inbox 4 unread')
+    const check = async (active: number) => {
+      await expect(links.nth(active)).toHaveAttribute('aria-current', 'page')
+      await expect(tabs.locator('[aria-current=page]')).toHaveCount(1)
+      for (const tab of await links.all()) await expect(tab).toBeInViewport({ ratio: 1 })
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    }
+    await check(0)
+    const chat = page.getByRole('link', { name: 'Research planning' })
+    await expect(chat).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath('mobile-chats.png') })
+    await chat.click()
+    const composer = page.getByRole('textbox', { name: 'Message your bot or start a task' })
+    await expect(composer).toBeInViewport()
+    await check(0)
+    await composer.fill('Unsent draft')
+    await links.nth(1).click()
+    const task = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Review sources' }) })
+    await task.getByRole('button', { name: 'Pause', exact: true }).click()
+    await expect(task.getByText('Paused', { exact: true })).toBeVisible()
+    await task.getByRole('button', { name: 'Resume', exact: true }).click()
+    await expect(task.getByText('Queued', { exact: true })).toBeVisible()
+    await check(1)
+    await links.nth(2).click()
+    await expect(page.getByText('Device approval needed')).toBeVisible()
+    await check(2)
+    await links.nth(3).click()
+    const deviceLink = page.getByRole('link', { name: device.name })
+    await expect(deviceLink).toBeVisible()
+    await check(3)
+    await deviceLink.click()
+    await expect(page.getByRole('heading', { level: 1, name: device.name })).toBeVisible()
+    await check(3)
+    await links.nth(0).click()
+    await chat.click()
+    await expect(composer).toHaveValue('Unsent draft')
+    await check(0)
+    await page.getByRole('button', { name: 'Send', exact: true }).click()
+    await expect(page.getByRole('button', { name: 'Retry sending' })).toBeEnabled()
+    const endpoint = '/v1/conversations/' + chatId + '/messages'
+    let release!: () => void
+    const deferred = new Promise<void>((resolve) => { release = resolve })
+    await page.route('**' + endpoint, async (route) => {
+      await deferred
+      await route.fallback()
+    }, { times: 1 })
+    const sent = page.waitForRequest((request) => request.url().endsWith(endpoint) && request.method() === 'POST')
+    const delivered = page.waitForResponse((reply) => reply.url().endsWith(endpoint) && reply.status() === 201)
+    await page.getByRole('button', { name: 'Retry sending' }).click()
+    await sent
+    await links.nth(3).click()
+    await expect(composer).toHaveCount(0)
+    release()
+    await delivered
+    await links.nth(0).click()
+    await chat.click()
+    await expect(composer).toBeEmpty()
+    await expect(page.getByText('Unsent draft', { exact: true })).toBeVisible()
+    const scan = await new AxeBuilder({ page }).analyze()
+    expect(scan.violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([])
+  })
+
+  test('installs only on request and preserves access to secondary pages', async ({ page }, testInfo) => {
+    await installLayouts(page)
+    await page.goto('/')
+    const menu = page.getByRole('button', { name: 'More tools' })
+    await expect(menu).toBeVisible()
+    await expect(page.locator('link[rel=manifest]')).toHaveCount(1)
+    const manifest = await page.request.get('/manifest.webmanifest')
+    expect(await manifest.json()).toMatchObject({ name: 'Mantle', start_url: '/', display: 'standalone' })
+    await menu.click()
+    const dialog = page.getByRole('dialog', { name: 'More tools' })
+    await expect(dialog).toContainText('Add to Home Screen')
+    const offer = () => page.evaluate(() => {
+      const event = Object.assign(new Event('beforeinstallprompt', { cancelable: true }), {
+        prompt: async () => { document.body.dataset.prompts = String(Number(document.body.dataset.prompts ?? 0) + 1) },
+      })
+      return window.dispatchEvent(event)
+    })
+    expect(await offer()).toBe(false)
+    const install = dialog.getByRole('button', { name: 'Install Mantle' })
+    await expect(install).toBeVisible()
+    await expect(page.locator('body')).not.toHaveAttribute('data-prompts')
+    await page.screenshot({ path: testInfo.outputPath('mobile-menu.png') })
+    await install.click()
+    await expect(page.locator('body')).toHaveAttribute('data-prompts', '1')
+    await expect(dialog).toContainText('Add to Home Screen')
+    await expect(install).toHaveCount(0)
+    await offer()
+    await install.click()
+    await page.evaluate(() => window.dispatchEvent(new Event('appinstalled')))
+    await expect(dialog).toContainText('Mantle is installed')
+    await expect(install).toHaveCount(0)
+    await dialog.locator('a[href="/workspace"]').click()
+    await expect(dialog).toHaveCount(0)
+    await expect(page.locator('[data-panel]')).toHaveCount(1)
+    await expect(page.getByRole('button', { name: 'Save layout' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Global search' })).toBeVisible()
+    await menu.click()
+    await dialog.locator('a[href="/library"]').click()
+    await expect(page).toHaveURL(/\/library$/)
+    await expect(page.locator('[data-mobile-tabs] a')).toHaveCount(4)
+  })
+})
+
+test('the worker serves an offline retry only for shell navigations and never caches user data', async ({ page, context }) => {
+  await installLayouts(page)
+  await page.goto('/inbox')
+  await expect(page.locator('link[rel=manifest]')).toHaveCount(1)
+  // Dev mode doesn't register workers on a developer's origin. Use this test's isolated context.
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.register('/sw.js', { scope: '/' })
+    await navigator.serviceWorker.ready
+  })
+  await page.reload()
+  await expect(page.locator('[data-mantle-workspace]')).toBeVisible()
+  expect(await page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true)
+  await page.unrouteAll({ behavior: 'wait' })
+  await context.route('**/v1/notifications', (route) => route.fulfill({ status: 401, body: 'Sign in' }))
+  await context.route('**/workspace', (route) => {
+    if (route.request().serviceWorker()) return route.abort('internetdisconnected')
+    return route.continue()
+  })
+  const denied = await page.evaluate(async () => {
+    const reply = await fetch('/v1/notifications')
+    return [reply.status, await reply.text()]
+  })
+  expect(denied).toEqual([401, 'Sign in'])
+  const response = await page.goto('/workspace')
+  expect(response?.fromServiceWorker()).toBe(true)
+  expect(response?.status()).toBe(503)
+  expect(response?.headers()['cache-control']).toBe('no-store')
+  await expect(page.getByRole('link', { name: 'Retry' })).toHaveCSS('background-color', 'rgb(62, 92, 201)')
+  await expect(page.getByRole('link', { name: 'Retry' })).toBeVisible()
+  expect(await page.evaluate(() => caches.keys())).toEqual([])
+  await context.route('**/workspace', (route) => route.fulfill({ status: 403, body: 'Forbidden' }))
+  await page.getByRole('link', { name: 'Retry' }).click()
+  await expect(page.locator('body')).toHaveText('Forbidden')
+})
+
+test('narrowing a device upload aborts the transfer before commit', async ({ page }) => {
+  await installLayouts(page)
+  const owned = { id: id(301), name: 'Studio', status: 'online', revoked_at: null }
+  const modes: string[] = []
+  await page.route('**/v1/devices**', async (route) => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (!path.endsWith('/invoke')) {
+      return route.fulfill({ json: path.endsWith(owned.id) ? owned : { items: [owned], next_cursor: null } })
+    }
+    const { op, args } = request.postDataJSON() as { op: string; args: { mode: string } }
+    if (op === 'system.info') return route.fulfill({ json: { ok: true, data: { allowed: ['/work'] } } })
+    if (op === 'files.list') return route.fulfill({ json: { ok: true, data: { path: '/work', entries: [] } } })
+    expect(op).toBe('files.write')
+    modes.push(args.mode)
+    if (args.mode === 'stage') await page.setViewportSize({ width: 375, height: 812 })
+    return route.fulfill({ json: { ok: true, data: {} } })
+  })
+  await page.goto('/files/' + owned.id)
+  await page.locator('input[type=file]').setInputFiles({ name: 'draft.txt', mimeType: 'text/plain', buffer: Buffer.from('test') })
+  await expect.poll(() => modes).toEqual(['stage', 'abort'])
+  await expect(page.locator('input[type=file]')).toHaveCount(0)
+})
+
+test('account changes on refocus rebind mobile tabs without the previous draft', async ({ page }) => {
+  await page.clock.install()
+  await installLayouts(page)
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.goto('/c/' + chatId)
+  const input = page.getByRole('textbox', { name: 'Message your bot or start a task' })
+  await input.fill('Private draft')
+  const next = id(3001)
+  let refreshes = 0
+  await page.route('**/v1/auth/session', (route) => {
+    refreshes++
+    return route.fulfill({ json: { csrf_token: 'new-session', user_id: next, mfa_pending: false } })
+  })
+  await page.route('**/v1/me', (route) => route.fulfill({ json: {
+    user_id: next, username: 'Morgan', is_admin: false, mfa_enabled: false, time_zone: 'UTC', email_verified_at: now,
+  } }))
+  await page.clock.fastForward(31_000)
+  await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')))
+  await expect.poll(() => refreshes).toBeGreaterThan(0)
+  await expect(input).toHaveValue('')
+  await page.getByRole('button', { name: 'More tools' }).click()
+  await expect(page.getByRole('dialog')).toContainText('Morgan')
+})
+
+test('a paused library transfer cannot follow a search result into another project', async ({ page }) => {
+  await installLayouts(page)
+  const item = { ...base, id: id(609), name: 'result.md', scope_id: labScope, kind: 'file', parent_id: null,
+    tags: [], current_version_id: id(610), deleted_at: null, url: null, provenance: {}, trust: 'untrusted' }
+  const starts: string[] = []
+  await page.route('**/v1/library?**', (route) => route.fulfill({ json: { items: [], next_cursor: null } }))
+  await page.route('**/v1/library/**', (route) => route.fulfill({ json: route.request().url().includes('/versions')
+    ? { items: [], next_cursor: null } : item }))
+  await page.route('**/v1/uploads', (route) => {
+    starts.push((route.request().postDataJSON() as { scope_id: string }).scope_id)
+    return route.abort('connectionreset')
+  })
+  await page.route('**/v1/search?**', (route) => route.fulfill({ json: { partial: false, items: [
+    { id: item.id, kind: 'file', title: item.name, scope_id: labScope, path: '/result.md', snippet: '', updated_at: now },
+  ] } }))
+  await page.goto('/library')
+  await page.locator('input[type=file]').setInputFiles({ name: 'private.txt', mimeType: 'text/plain', buffer: Buffer.from('test') })
+  const resume = page.getByRole('button', { name: 'Resume upload' })
+  await expect(resume).toBeVisible()
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.getByRole('button', { name: 'Global search' }).click()
+  const search = page.getByRole('dialog', { name: 'Global search' })
+  await search.getByRole('combobox').fill('/result')
+  await search.getByRole('option').click()
+  await expect(page.getByRole('heading', { name: item.name })).toBeVisible()
+  await page.getByRole('link', { name: 'Back to list' }).click()
+  await expect(page.locator('[data-panel=library]')).toContainText('Vision')
+  await page.setViewportSize({ width: 1280, height: 850 })
+  await expect(page.getByRole('button', { name: 'Upload file' })).toBeVisible()
+  await expect(resume).toHaveCount(0)
+  await expect(page.getByText('private.txt')).toHaveCount(0)
+  expect(starts).toEqual(['user:' + user])
 })

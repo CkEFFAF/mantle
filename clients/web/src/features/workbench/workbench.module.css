@@ -214,6 +214,41 @@
     border-inline-end: 0;
   }
   .body { flex: 1; }
+  .workspace[data-mobile] { min-block-size: var(--mobile-height); padding-block-end: 0; }
+  .workspace[data-mobile] .topbar {
+    padding: 4px 8px 4px 16px;
+    background: var(--surface);
+    flex-wrap: nowrap;
+  }
+  .workspace[data-mobile] .titleGroup { min-width: 0; }
+  .workspace[data-mobile] .titleGroup strong {
+    font-size: 20px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+  }
+  .brand { font: 600 24px/1 var(--display-font); }
+  .mobileTools { display: flex; flex: none; }
+  .mobileTools button { width: 44px; height: 44px; }
+  .workspace[data-mobile][data-home] .body { flex: none; }
+  .workspace[data-mobile][data-home] .sidebar {
+    background: transparent;
+    border: 0;
+    padding: 0 16px;
+  }
+  .workspace[data-mobile] .sideTitle { padding: 4px 0 0; }
+  .workspace[data-mobile] .sideTitle h2 { font-size: 17px; color: var(--ink); }
+  .workspace[data-mobile] .iconButton { width: 44px; height: 44px; color: light-dark(var(--primary), #a9bcff); }
+  .workspace[data-mobile] .sideList {
+    padding: 4px;
+    margin: 0 0 10px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+  }
+  .workspace[data-mobile] .sideList li + li { margin: 0; border-top: 1px solid var(--border); }
+  .workspace[data-mobile] .sideList a:not(.iconButton), .workspace[data-mobile] .botOpen { min-height: 54px; font-size: 15px; }
+  .workspace[data-mobile] .avatar { inline-size: 34px; block-size: 34px; }
   .topbar { padding-inline: var(--space-2); }
   .topbar .profile { display: none; }
   .topActions button { padding-inline: var(--space-2); }
@@ -239,22 +274,4 @@
 @media (max-width: 680px) {
   .searchTrigger:not(.rail *) span { display: none; }
   .rail .searchTrigger { min-block-size: 47px; min-inline-size: 0; overflow-wrap: anywhere; }
-}
-
-.inboxLink { position: relative; }
-.inboxLink span {
-  position: absolute;
-  inset-block-start: 0;
-  inset-inline-end: 0;
-  min-inline-size: 15px;
-  padding-inline: 3px;
-  border-radius: 10px;
-  background: var(--primary);
-  color: white;
-  font-weight: 650;
-  line-height: 15px;
-}
-@media (max-width: 680px) {
-  .rail:has(.inboxLink) { overflow-x: auto; align-items: stretch; scroll-snap-type: x proximity; }
-  .rail:has(.inboxLink) :is(a, .searchTrigger) { flex: 1 0 min(59px, calc((100% - 5 * var(--space-1)) / 6)); scroll-snap-align: start; }
 }

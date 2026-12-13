@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Pause, Radio } from 'lucide-react'
 import { lazy, useEffect, useId, useRef, useState } from 'react'
+import { useMobile } from '../../ui/mobile'
 import { useTranslation } from 'react-i18next'
 import { errorCode } from '../../api/errors'
 import { useViewer } from '../auth/viewer'
@@ -168,6 +169,7 @@ export default function Viewer({ target, reload }: { target: PreviewTarget; relo
   const { t, i18n } = useTranslation()
   const id = useId()
   const [size, setSize] = useState<number>()
+  const readOnly = useMobile()
   const client = useQueryClient()
   const user = useViewer().profile.user_id
   const file = useQuery({
@@ -180,7 +182,7 @@ export default function Viewer({ target, reload }: { target: PreviewTarget; relo
   const kind = format(target.name)
   const Component = kind === 'pdf' ? Pdf : ['image', 'table', 'notebook'].includes(kind) ? Binary : Text
   const text = ['log', 'markdown', 'code', 'text'].includes(kind)
-  const enabled = (text ? file.data.size <= 1048576 : kind === 'pdf' || kind === 'table')
+  const enabled = !readOnly && (text ? file.data.size <= 1048576 : kind === 'pdf' || kind === 'table')
     && file.data.size > 0 && !('item' in target && target.collaborative)
   const content = <>
     <div className={ui.workspace}>

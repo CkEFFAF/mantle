@@ -1,10 +1,11 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
-import { Activity, Blocks, BookOpen, Bot as BotIcon, Cable, ChartNoAxesColumn, FlaskConical, History, Inbox, PanelsTopLeft, LayoutGrid, Laptop, LogOut, Plus, Search, Settings2 } from 'lucide-react'
+import { Activity, Blocks, BookOpen, Bot as BotIcon, Cable, ChartNoAxesColumn, FlaskConical, History, PanelsTopLeft, LayoutGrid, Laptop, LogOut, Plus, Search, Settings2 } from 'lucide-react'
 import { createContext, use, useCallback, useEffect, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useStore } from 'zustand'
 import { api } from '../../api/client'
 import { responseData } from '../../api/result'
 import { workspaceFeatures } from '../auth/features'
@@ -12,17 +13,21 @@ import { useAction } from '../../ui/use-action'
 import { ActionError, Input, QueryStatus } from '../../ui/workspace'
 import shared from '../../ui/workspace.module.css'
 import { useOptionalViewer, useSignOut, useViewer } from '../auth/viewer'
-import { botsQuery, conversationList, m2Key, projectOptions } from './queries'
+import { botsQuery, conversationList, projectOptions } from './queries'
 import type { Bot, Conversation } from './queries'
 import { useWorkbenchEvents } from './realtime'
 import type { Connection } from '../../realtime/socket'
 import { createNoteDrafts } from '../../panels/drafts'
 import { createPanelEvents } from '../../panels/events'
 import type { PanelEvents } from '../../panels/events'
+import { useMobile } from '../../ui/mobile'
+import type { ChatDraft } from '../auth/viewer'
+import { InboxLink } from './mobile-tabs'
+import { MobileMenu } from './mobile-menu'
 import Palette from './palette'
 import styles from './workbench.module.css'
 
-export type ChatDraft = { text: string; replyTo?: string; key?: string }
+export type { ChatDraft } from '../auth/viewer'
 type WorkspaceState = {
   connection: Connection
   presence: ReturnType<typeof useWorkbenchEvents>['presence']
@@ -61,33 +66,18 @@ export function SearchTrigger() {
   </button>
 }
 
-function InboxLink() {
-  const { t } = useTranslation()
-  const { profile } = useViewer()
-  const unread = useQuery({
-    queryKey: [...m2Key(profile.user_id), 'inbox', 'badge'],
-    queryFn: async ({ signal }) => responseData(await api.GET('/v1/notifications', {
-      params: { query: { view: 'unread', limit: 1 } }, signal,
-    })).unread_count,
-    retry: false,
-    refetchInterval: 30_000,
-  })
-  const count = unread.data ?? 0
-  return <Link to="/inbox" className={styles.inboxLink}>
-    <Inbox />{t('inbox.title')}
-    {count > 0 && <span aria-label={t('inbox.unread', { count })} role="img">{count > 99 ? '99+' : count}</span>}
-  </Link>
-}
-
 export function WorkbenchNav() {
+  const { profile } = useViewer()
+  const mobile = useMobile()
   const features = useQuery(workspaceFeatures)
   const { t } = useTranslation()
+  if (mobile && features.data?.layouts) return null
   return <nav className={styles.rail} aria-label={t('workspace.navigation')}>
     <Link to="/" aria-label="Mantle" className={styles.logo}>M</Link>
     {features.data?.layouts && <SearchTrigger />}
     {features.data?.layouts ? <Link to="/workspace"><LayoutGrid />{t('layouts.workspace')}</Link>
       : <Link to="/" activeOptions={{ exact: true }}><LayoutGrid />{t('m2.overview')}</Link>}
-    {features.data?.layouts && <InboxLink />}
+    {features.data?.layouts && <InboxLink user={profile.user_id} />}
     {features.data?.layouts && <Link to="/templates"><PanelsTopLeft />{t('continuity.nav')}</Link>}
     {features.data?.layouts && <Link to="/actions"><History />{t('actions.nav')}</Link>}
     <Link to="/tasks"><Activity />{t('m2.tasks')}</Link>
@@ -225,14 +215,14 @@ function NewConversationDialog({ initialBot, project, prompt, onClose }: NewChat
 
 function Workbench({ children }: { children: ReactNode }) {
   const { t } = useTranslation()
-  const { profile } = useViewer()
+  const { profile, chatDrafts } = useViewer()
   const path = useRouterState({ select: ({ location }) => location.pathname })
   const selected = /^\/c\/([^/]+)\/?$/.exec(path)?.[1] ?? null
-  const [drafts, setDrafts] = useState<Record<string, ChatDraft>>({})
-  const discardDraft = useCallback((id: string) => setDrafts((current) => {
+  const drafts = useStore(chatDrafts)
+  const discardDraft = useCallback((id: string) => chatDrafts.setState((current) => {
     const { [id]: discarded, ...remaining } = current
     return discarded ? remaining : current
-  }), [])
+  }, true), [chatDrafts])
   const [watched, setWatched] = useState<string[]>([])
   const watchChat = useCallback((id: string) => {
     setWatched((ids) => [...ids, id])
@@ -245,6 +235,7 @@ function Workbench({ children }: { children: ReactNode }) {
   const [searching, setSearching] = useState(false)
   const features = useQuery(workspaceFeatures)
   const enabled = !!features.data?.layouts
+  const mobile = useMobile() && enabled
   const { connection, presence, typing } = useWorkbenchEvents(profile.user_id, watched, discardDraft, panelEvents.publish, enabled)
   useEffect(() => {
     if (!enabled) return
@@ -263,7 +254,7 @@ function Workbench({ children }: { children: ReactNode }) {
   const logout = useAction()
 
   function changeDraft(id: string, update: (draft: ChatDraft) => ChatDraft) {
-    setDrafts((current) => ({ ...current, [id]: update(current[id] ?? emptyDraft) }))
+    chatDrafts.setState((current) => ({ [id]: update(current[id] ?? emptyDraft) }))
   }
 
   const label = selected ? 'conversations' : path === '/tasks' ? 'tasks' : path === '/usage' ? 'usage'
@@ -271,24 +262,26 @@ function Workbench({ children }: { children: ReactNode }) {
       : path.startsWith('/bots') ? 'bots' : 'overview'
 
   return <workspaceContext.Provider value={{ connection, presence, typing, panelEvents, noteDrafts, watchChat, drafts, changeDraft, search: () => setSearching(true), openNew: (initialBot, project, prompt) => setNewChat({ initialBot, project, prompt }) }}>
-    {panels ? <div data-mantle-workspace>{children}</div> : <div className={styles.workspace} data-mantle-workspace data-home={path === '/' || undefined}>
+    {panels ? <div data-mantle-workspace>{children}</div> : <div className={styles.workspace} data-mobile={mobile || undefined} data-mantle-workspace data-home={path === '/' || undefined}>
       <WorkbenchNav />
-      <WorkspaceSidebar />
+      {(!mobile || path === '/') && <WorkspaceSidebar />}
       <div className={styles.body}>
         <header className={styles.topbar}>
           <div className={styles.titleGroup}>
-            <strong>{path.startsWith('/templates') ? t('continuity.title') : path.startsWith('/actions') ? t('actions.title') : path.startsWith('/inbox') ? t('inbox.title') : path.startsWith('/imports') ? t('imports.title') : /^\/memory\/?$/.test(path) ? t('memory.nav') : t(`m2.${label}`)}</strong>
+            {mobile && path === '/' ? <span className={styles.brand}>Mantle</span>
+              : <strong>{path.startsWith('/templates') ? t('continuity.title') : path.startsWith('/actions') ? t('actions.title') : path.startsWith('/inbox') ? t('inbox.title') : path.startsWith('/imports') ? t('imports.title') : /^\/memory\/?$/.test(path) ? t('memory.nav') : t(`m2.${label}`)}</strong>}
             <span className={styles.connection} data-state={connection} role="status">{t(`m2.connection.${connection}`)}</span>
           </div>
-          <div className={styles.topActions}>
-            <button type="button" className={shared.primary} onClick={() => setNewChat({})}>
-              <Plus size={16} />{t('m2.newConversation')}
-            </button>
-            <Link to="/settings/security" className={styles.profile}>{profile.username}</Link>
-            {profile.is_admin && <Link to="/admin" className={styles.profile}>{t('admin.title')}</Link>}
-            <button type="button" className={styles.iconButton} aria-label={t('auth.logout')} disabled={logout.busy}
-              onClick={() => { void logout.action(signOut) }}><LogOut size={17} /></button>
-          </div>
+          {mobile ? <div className={styles.mobileTools}><SearchTrigger /><MobileMenu /></div>
+            : <div className={styles.topActions}>
+              <button type="button" className={shared.primary} onClick={() => setNewChat({})}>
+                <Plus size={16} />{t('m2.newConversation')}
+              </button>
+              <Link to="/settings/security" className={styles.profile}>{profile.username}</Link>
+              {profile.is_admin && <Link to="/admin" className={styles.profile}>{t('admin.title')}</Link>}
+              <button type="button" className={styles.iconButton} aria-label={t('auth.logout')} disabled={logout.busy}
+                onClick={() => { void logout.action(signOut) }}><LogOut size={17} /></button>
+            </div>}
         </header>
         <ActionError error={logout.error} />
         {children}

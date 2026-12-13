@@ -117,7 +117,7 @@
   .taskSide { display: none; }
 }
 @media (max-width: 680px) {
-  .chat { block-size: calc(100dvh - 124px); min-block-size: 340px; }
+  .chat { block-size: calc(var(--mobile-height, 100dvh - 60px) - 64px); min-block-size: 340px; }
   .messageStack { max-inline-size: 87%; }
 }
 

@@ -12,6 +12,7 @@ import { useViewer, viewerKey } from '../auth/viewer'
 import { workspaceFeatures } from '../auth/features'
 import { PreviewButton } from '../viewers/preview'
 import { botsQuery } from '../workbench/queries'
+import { isMobile, useMobile } from '../../ui/mobile'
 import { FileInspector, FileSearch, readDeviceFile } from './file-service'
 import ui from './files.module.css'
 
@@ -94,6 +95,7 @@ export function DeviceFiles({ deviceId, shared }: {
   deviceId: string; shared?: { roots: string[]; write: boolean | string[] }
 }) {
   const features = useQuery(workspaceFeatures)
+  const readOnly = useMobile() && (!features.isSuccess || !!features.data.layouts)
   const [file, inspect] = useState<string | null>(null)
   const { t, i18n } = useTranslation()
   const { profile } = useViewer()
@@ -129,7 +131,7 @@ export function DeviceFiles({ deviceId, shared }: {
   const first = listing.data?.pages[0]
   const entries = listing.data?.pages.flatMap((page) => page.entries) ?? []
   const devices = useQuery({
-    enabled: !shared && copying !== null,
+    enabled: !readOnly && !shared && copying !== null,
     queryKey: [...viewerKey(profile.user_id), 'devices', 'owned-online'],
     queryFn: async ({ signal }) => responseData(await api.GET('/v1/devices', { params: { query: { limit: 100 } }, signal }))
       .items.filter((device) => !('shared_by' in device)),
@@ -179,18 +181,23 @@ export function DeviceFiles({ deviceId, shared }: {
   }
 
   function upload(file: File) {
-    if (!current) return
+    if (readOnly || !current) return
     void action.action(async () => {
       const target = join(current, file.name)
       const transfer_id = crypto.randomUUID()
       let offset = 0
+      const checkWidth = () => {
+        if (features.data?.layouts && isMobile()) throw new Error(t('mobile.readOnly'))
+      }
       try {
         do {
           const chunk = new Uint8Array(await file.slice(offset, offset + CHUNK).arrayBuffer())
+          checkWidth()
           await invoke(deviceId, 'files.write', { path: target, data: toBase64(chunk), mode: 'stage', transfer_id, offset })
           offset += chunk.length
           setNotice(t('devices.work.progress', { done: size(offset, i18n.language), total: size(file.size, i18n.language) }))
         } while (offset < file.size)
+        checkWidth()
         await invoke(deviceId, 'files.write', { path: target, mode: 'commit', transfer_id, offset })
       } catch (error) {
         await invoke(deviceId, 'files.write', { path: target, mode: 'abort', transfer_id }).catch(() => undefined)
@@ -203,7 +210,7 @@ export function DeviceFiles({ deviceId, shared }: {
 
   function copy(event: FormEvent<HTMLFormElement>, name: string) {
     event.preventDefault()
-    if (!current) return
+    if (readOnly || !current) return
     const fields = new FormData(event.currentTarget)
     const to = String(fields.get('to_device') ?? '')
     const path = String(fields.get('to_path') ?? '').trim()
@@ -219,6 +226,7 @@ export function DeviceFiles({ deviceId, shared }: {
   }
 
   return <Section title={t('devices.work.files')}>
+    {readOnly && <p className={styles.meta}>{t('mobile.readOnly')}</p>}
     {!shared && <QueryStatus {...info} />}
     {!shared && info.data && allowed.length === 0 && <p className={styles.meta}>{t('devices.work.noFolders')}</p>}
     {allowed.length > 0 && <p className={styles.meta}>{t('devices.work.allowed')}: {allowed.map((root) => <button
@@ -234,7 +242,7 @@ export function DeviceFiles({ deviceId, shared }: {
         <button type="button" className={styles.button} disabled={allowed.includes(current) || parent(current) === current}
           onClick={() => browse(parent(current))}>{t('devices.work.up')}</button>
         <button type="button" className={styles.button} disabled={listing.isFetching} onClick={() => { void listing.refetch() }}>{t('m2.refresh')}</button>
-        {!shared && <label className={styles.button}>{t('devices.work.upload')}
+        {!readOnly && !shared && <label className={styles.button}>{t('devices.work.upload')}
           <input type="file" hidden disabled={action.busy} onChange={(event) => {
             const file = event.target.files?.[0]
             event.target.value = ''
@@ -253,9 +261,9 @@ export function DeviceFiles({ deviceId, shared }: {
             {v2 && <PreviewButton className={styles.button} target={{ device: deviceId, name: entry.name, path: join(current, entry.name) }} />}
             {v2 && <button type="button" className={styles.button} onClick={() => inspect(join(current, entry.name))}>{t('devices.files.details')}</button>}
             <button type="button" className={styles.button} disabled={action.busy} onClick={() => download(entry)}>{t('devices.work.download')}</button>
-            {!shared && <button type="button" className={styles.button} onClick={() => setCopying(copying === entry.name ? null : entry.name)}>{t('devices.work.copyTo')}</button>}
+            {!readOnly && !shared && <button type="button" className={styles.button} onClick={() => setCopying(copying === entry.name ? null : entry.name)}>{t('devices.work.copyTo')}</button>}
           </span>}
-          {!shared && copying === entry.name && <form className={styles.form} onSubmit={(event) => copy(event, entry.name)}>
+          {!readOnly && !shared && copying === entry.name && <form className={styles.form} onSubmit={(event) => copy(event, entry.name)}>
             <label>{t('devices.work.targetDevice')}<select name="to_device" defaultValue={deviceId}>
               {devices.data?.map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}
             </select></label>
@@ -269,7 +277,7 @@ export function DeviceFiles({ deviceId, shared }: {
       {listing.hasNextPage && <button type="button" className={styles.button} disabled={listing.isFetching}
         onClick={() => void listing.fetchNextPage()}>{t('workspace.more')}</button>}
       {!v2 && first?.truncated && <p className={styles.meta}>{t('devices.work.truncated')}</p>}
-      {v2 && file && <FileInspector key={file} deviceId={deviceId} path={file} canWrite={canEdit(file, shared?.write ?? true)}
+      {v2 && file && <FileInspector key={file} deviceId={deviceId} path={file} canWrite={!readOnly && canEdit(file, shared?.write ?? true)}
         close={() => inspect(null)} saved={() => {
           inspect(null)
           setNotice(t('devices.files.saved'))

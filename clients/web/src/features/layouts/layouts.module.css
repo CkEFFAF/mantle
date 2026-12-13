@@ -261,10 +261,13 @@
   .control svg:not(:only-child) { display: none; }
 }
 @media (max-width: 680px) {
-  .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); padding-bottom: 60px; }
+  .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);  }
   .desktop, .desktop:lang(en) { grid-template-columns: minmax(0, 1fr); }
   .toolbar h1 { display: none; }
-  .mobile { margin: 7px 10px 0; max-width: calc(100% - 20px); }
+  .shell, .solo { height: var(--mobile-height, 100dvh); }
+  .mobileTools { display: flex; padding-inline: 10px; align-items: center; gap: 4px; }
+  .mobile { flex: 1; min-width: 0; max-width: none; height: 40px; }
+  .mobileTools button { flex: none; width: 44px; height: 44px; }
   .controls { margin-left: 0; justify-content: space-between; width: 100%; }
   .controls select { max-width: 58%; }
   .tabs { padding-inline: 3px; }

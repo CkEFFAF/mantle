@@ -1,6 +1,11 @@
 import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate, Outlet, useRouterState } from '@tanstack/react-router'
-import { createContext, use } from 'react'
+import { createContext, use, useEffect, useState } from 'react'
+import { createStore } from 'zustand/vanilla'
+import type { StoreApi } from 'zustand/vanilla'
+import { preparePwa } from '../../app/pwa'
+import { useMobile } from '../../ui/mobile'
+import { MobileTabs } from '../workbench/mobile-tabs'
 import { useTranslation } from 'react-i18next'
 import { api, setCsrf } from '../../api/client'
 import { errorCode } from '../../api/errors'
@@ -13,7 +18,10 @@ import { isWorkbenchPath, workspaceFeatures } from './features'
 import { browserSession } from './session'
 import { StepUpProvider } from './step-up'
 
+export type ChatDraft = { text: string; replyTo?: string; key?: string }
+
 type Viewer = {
+  chatDrafts: StoreApi<Record<string, ChatDraft>>
   profile: components['schemas']['AccountProfile']
   mfa: components['schemas']['MfaMethodsReply']
 }
@@ -31,10 +39,16 @@ export function useOptionalViewer() {
 
 export const viewerKey = (id: string) => ['viewer', id] as const
 
+class AccountChanged extends Error {}
+
 function profileOptions(userId: string) {
   return queryOptions({
     queryKey: [...viewerKey(userId), 'profile'],
-    queryFn: async ({ signal }) => responseData(await api.GET('/v1/me', { signal })),
+    queryFn: async ({ signal }) => {
+      const data = responseData(await api.GET('/v1/me', { signal }))
+      if (data.user_id !== userId) throw new AccountChanged()
+      return data
+    },
     staleTime: 30_000,
     retry: false,
   })
@@ -64,7 +78,10 @@ export function ViewerOutlet() {
   const session = useQuery(browserSession)
   const path = useRouterState({ select: ({ location }) => location.pathname })
   const immersive = isWorkbenchPath(path)
-  const features = useQuery({ ...workspaceFeatures, enabled: immersive && session.data != null && !session.data.pending })
+  const mobile = useMobile()
+  const features = useQuery({ ...workspaceFeatures, enabled: (immersive || mobile) && session.data != null && !session.data.pending })
+  const layouts = !!features.data?.workspace && !!features.data.layouts
+  useEffect(() => { if (layouts && session.data && !session.data.pending) preparePwa() }, [layouts, session.data])
   if (path === '/' && (session.data == null || session.data.pending || features.data?.workspace !== true)) {
     return <Outlet />
   }
@@ -74,7 +91,7 @@ export function ViewerOutlet() {
   if (immersive && !features.data?.workspace) return <Navigate to="/" replace />
   if (/^\/(?:(?:workspace|library|inbox|actions|templates)\/?$|(?:files|p|d)\/)/.test(path) && !features.data?.layouts) return <Navigate to="/" replace />
   if (/^\/(?:memory(?:\/review)?|imports(?:\/[^/]+)?)\/?$/.test(path) && !features.data?.memory) return <Navigate to="/" replace />
-  return <Workspace key={session.data.id} userId={session.data.id} immersive={immersive} path={path} />
+  return <Workspace key={session.data.id} userId={session.data.id} immersive={immersive} mobile={mobile && layouts} path={path} />
 }
 
 export function useSignOut() {
@@ -87,14 +104,33 @@ export function useSignOut() {
   }
 }
 
-function Workspace({ userId, immersive, path }: { userId: string; immersive: boolean; path: string }) {
+function Workspace({ userId, immersive, mobile, path }: { userId: string; immersive: boolean; mobile: boolean; path: string }) {
+  // Devices are outside the workbench. Keep the same in-memory store for this
+  // viewer so late send receipts can still clear the matching draft.
+  const [chatDrafts] = useState(() => createStore<Record<string, ChatDraft>>(() => ({})))
   const { t } = useTranslation()
-  const profile = useQuery(profileOptions(userId))
-  const mfa = useQuery(mfaOptions(userId))
+  const query = useQueryClient()
+  const [changed, setChanged] = useState(false)
+  const profile = useQuery({ ...profileOptions(userId), enabled: !changed })
+  const mfa = useQuery({ ...mfaOptions(userId), enabled: !changed })
   const clearSession = useClearSession()
   const signOut = useSignOut()
   const logout = useAction()
 
+  // A second tab may have replaced the session while this one was hidden.
+  // Stop rendering old drafts and notifications before reading the new session.
+  const mismatch = profile.error instanceof AccountChanged
+  useEffect(() => {
+    if (changed || !mismatch) return
+    setChanged(true)
+    setCsrf(null)
+    chatDrafts.setState({}, true)
+    query.removeQueries({ queryKey: ['viewer'] })
+    void query.invalidateQueries({ queryKey: browserSession.queryKey })
+  }, [changed, mismatch, query, chatDrafts])
+  if (changed || mismatch) {
+    return <button className={styles.button} onClick={() => window.location.reload()}>{t('workspace.reload')}</button>
+  }
   if (errorCode(profile.error) === 'unauthenticated' || errorCode(mfa.error) === 'unauthenticated') {
     return <button type="button" className={styles.button} onClick={() => { void clearSession() }}>{t('auth.login')}</button>
   }
@@ -106,12 +142,12 @@ function Workspace({ userId, immersive, path }: { userId: string; immersive: boo
   }
 
   return (
-    <viewerContext.Provider value={{ profile: profile.data, mfa: mfa.data }}>
+    <viewerContext.Provider value={{ profile: profile.data, mfa: mfa.data, chatDrafts }}>
       <StepUpProvider>
         {immersive ? <Outlet /> : <div className={styles.page}>
           <div className={styles.row}>
-            <nav className={styles.actions} aria-label={t('workspace.navigation')}>
-              {!mfa.data.setup_required && <Link to="/devices">{t('devices.title')}</Link>}
+            <nav className={styles.actions} aria-label={t(mobile ? 'm2.account' : 'workspace.navigation')}>
+              {!mobile && !mfa.data.setup_required && <Link to="/devices">{t('devices.title')}</Link>}
               <Link to="/settings/security">{t('security.title')}</Link>
               {profile.data.is_admin && !mfa.data.setup_required && <Link to="/admin">{t('admin.title')}</Link>}
             </nav>
@@ -125,6 +161,7 @@ function Workspace({ userId, immersive, path }: { userId: string; immersive: boo
           <ActionError error={logout.error} />
           <Outlet />
         </div>}
+        {mobile && !mfa.data.setup_required && <MobileTabs user={userId} />}
       </StepUpProvider>
     </viewerContext.Provider>
   )
