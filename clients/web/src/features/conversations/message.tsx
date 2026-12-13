@@ -11,6 +11,7 @@ import { useAction } from '../../ui/use-action'
 import { ActionError, QueryStatus, formatTime } from '../../ui/workspace'
 import { useStepUp } from '../auth/step-up'
 import { useViewer } from '../auth/viewer'
+import { ApprovalReply } from '../inbox/reply'
 import { BotAvatar } from '../workbench/layout'
 import { m2Key, messageKey } from '../workbench/queries'
 import type { Bot, ChatMessage } from '../workbench/queries'
@@ -72,6 +73,8 @@ export function Choice({ message, block, archived, onAnswered }: {
       && typeof option.id === 'string' && typeof option.label === 'string'
       ? [{ id: option.id, label: option.label }] : []) : []
   const answered = textValue(block.answered)
+  const approval = message.author_kind === 'bot' && choices.some((o) => o.id === 'once')
+    && choices.some((o) => o.id === 'deny') && textValue(block.question_id)
   const memoryQuestion = block.memory_question === 'open' || block.memory_question === 'closed'
   const closed = block.memory_question === 'closed' && !answered
   const memoryLabels: Record<string, string> = {
@@ -101,6 +104,9 @@ export function Choice({ message, block, archived, onAnswered }: {
       data-selected={answered === option.id || undefined} onClick={() => { void state.action(() => select(option.id)) }}>
       {(memoryQuestion ? memoryLabels[option.id] : undefined) ?? option.label}{answered === option.id && <small>{t('m2.selected')}</small>}
     </button>)}
+    {approval && !answered && !archived && !closed &&
+      <ApprovalReply key={approval} ids={[approval]} disabled={state.busy}
+        card={{ message: message.id, conversation: message.conversation_id }} decided={() => onAnswered?.()} />}
     <ActionError error={state.error} />
   </div>
 }

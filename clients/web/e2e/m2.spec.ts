@@ -3046,3 +3046,81 @@ test('M5 approvals show sources and require deliberate consent on mobile', async
   await expect(page.getByText('No approvals pending')).toBeVisible()
   expect(decisions).toEqual(['approve', 'deny'])
 })
+
+test('numbered approval replies ask on ambiguity and apply only the chosen request', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 375, height: 812 })
+  await installInbox(page)
+  await page.route('**/v1/features', (route) => route.fulfill({ json: { workspace: true, layouts: true, approvals: true } }))
+  const rows: Schemas['ApprovalReply'][] = [961, 962].map((n) => ({
+    id: id(n), device_id: null, bot_id: botId, op: 'tool.execute', op_class: 'permission',
+    path: 'project:paper', action: { class: 'memory.write', operation: 'memory.remember' },
+    summary: n === 961 ? 'Remember the deadline' : 'Save a note', tainted_by: [], detail: {},
+    expires_at: '2030-04-08T10:30:00Z', status: 'pending', created_at: now, task_id: id(11),
+    decided_at: null, remember: false, message_id: null,
+  }))
+  const attempts: string[] = []
+  await page.route('**/v1/approvals**', (route) => {
+    const request = route.request()
+    if (request.method() === 'GET') return route.fulfill({ json: rows })
+    expect(request.url()).toMatch(/\/approvals\/reply$/)
+    expect(request.headers()['x-csrf-token']).toBe('fixture-csrf')
+    const body = request.postDataJSON() as Schemas['ApprovalText']
+    attempts.push(body.text)
+    if (body.text === 'Deny') {
+      expect(body.approval_ids).toEqual([id(962)])
+      rows.shift()
+      return route.fulfill({ status: 409, json: { error: { code: 'state_conflict' } } })
+    }
+    expect(body.approval_ids).toEqual([id(961), id(962)])
+    if (body.text === 'yes') return route.fulfill({ json: { result: 'clarify', approval_id: null } })
+    rows.shift()
+    return route.fulfill({ json: { result: 'approved', approval_id: id(961) } })
+  })
+  await page.goto('/approvals')
+  await page.getByText('Reply in words').click()
+  const input = page.getByLabel('Approval reply')
+  const submit = page.getByRole('button', { name: 'Submit reply' })
+  await expect(submit).toBeDisabled()
+  await input.fill('yes')
+  await submit.click()
+  await expect(page.getByText(/Nothing changed/)).toBeVisible()
+  await expect(page.getByRole('article')).toHaveCount(2)
+  await expect(page.getByRole('heading', { name: '#1 · Researcher' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '#2 · Researcher' })).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
+  await page.screenshot({ path: testInfo.outputPath('approval-reply.png'), fullPage: true })
+  await input.fill('Approve only the first one')
+  await submit.click()
+  await expect(page.getByRole('article')).toHaveCount(1)
+  await expect(page.getByText('Save a note')).toBeVisible()
+  await expect(page.getByText('Remember the deadline')).toHaveCount(0)
+  await page.getByText('Reply in words').click()
+  await input.fill('Deny')
+  await submit.click()
+  await expect(page.getByText('No approvals pending')).toBeVisible()
+  await expect(page.getByText(/Your reply was not applied/)).toBeVisible()
+  expect(attempts).toEqual(['yes', 'Approve only the first one', 'Deny'])
+})
+
+test('a chat approval reply stays bound to the bot question and avoids ordinary messaging', async ({ page }) => {
+  await installInbox(page)
+  await page.route('**/v1/features', (route) => route.fulfill({ json: { workspace: true, layouts: true, approvals: true } }))
+  const card: Message = { ...question, content: [{ type: 'choice', question_id: id(963), prompt: 'Publish report?',
+    options: [{ id: 'once', label: 'Allow once' }, { id: 'deny', label: 'Deny' }], answered: null }] }
+  await page.route('**/v1/conversations/' + chatId + '/messages?**', (route) => route.fulfill({ json: [card] }))
+  const replies: string[] = []
+  await page.route('**/v1/approvals/reply', (route) => {
+    const body = route.request().postDataJSON() as Schemas['ApprovalText']
+    expect(body).toEqual({ approval_ids: [id(963)], message_id: card.id, text: 'Deny' })
+    replies.push(body.text)
+    card.content = card.content.map((item) => ({ ...item, answered: 'deny' }))
+    return route.fulfill({ json: { result: 'denied', approval_id: id(963) } })
+  })
+  await page.goto('/c/' + chatId)
+  await page.getByText('Reply in words').click()
+  await page.getByLabel('Approval reply').fill('Deny')
+  await page.getByRole('button', { name: 'Submit reply' }).click()
+  await expect(page.getByText('Reply in words')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /Allow once/ })).toBeDisabled()
+  expect(replies).toEqual(['Deny'])
+})

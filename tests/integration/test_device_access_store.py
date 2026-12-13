@@ -140,6 +140,23 @@ async def test_grants_cover_folders_and_counted_grants_run_out(store: DeviceAcce
     assert not await store.use(ALICE, LAPTOP, "shell", "/work/project", BOT)
 
 
+async def test_text_reply_is_once_only_and_cannot_create_a_standing_grant(
+    store: DeviceAccessStore,
+) -> None:
+    draft = ApprovalDraft(UUID(int=4801), LAPTOP, BOT, "files.read", "/work")
+    asked = await store.request(ALICE, draft, NOW)
+    with pytest.raises(AccessNotFound):
+        await store.decide(BOB, asked.id, True, False, UUID(int=4802), NOW, via_reply=True)
+    with pytest.raises(AccessNotFound):
+        await store.decide(ALICE, asked.id, True, True, UUID(int=4802), NOW, via_reply=True)
+    assert await store.grants(ALICE, LAPTOP) == []
+    denied = await store.decide(ALICE, asked.id, False, False, UUID(int=4803), NOW, via_reply=True)
+    assert denied.decided_via == "reply" and denied.status == "denied" and not denied.remember
+    assert await store.grants(ALICE, LAPTOP) == []
+    with pytest.raises(AccessNotFound):
+        await store.decide(ALICE, asked.id, True, False, UUID(int=4804), NOW, via_reply=True)
+
+
 async def test_approvals_are_decided_once_and_grant_the_folder(store: DeviceAccessStore) -> None:
     use = ApprovalUse(UUID(int=40), "shell.exec", "approved arguments")
     detail = {"fingerprint": use.fingerprint}

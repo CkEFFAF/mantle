@@ -239,6 +239,9 @@ class DeviceAccessStore(Protocol):
         remember: bool,
         grant_id: UUID,
         now: datetime,
+        *,
+        via_reply: bool = False,
+        reply_message: UUID | None = None,
     ) -> Approval:
         """Decide a pending approval once. Approving grants one use, or a standing grant
         for the folder when ``remember``. A decided approval raises ``AccessNotFound``."""

@@ -8,6 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
+from mantle.automation.approval_replies import interpret
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.tenancy import TenantContext
@@ -285,6 +286,19 @@ class ApprovalReply(BaseModel):
     decided_via: str | None = None
 
 
+class ApprovalText(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
+    approval_ids: list[UUID] = Field(min_length=1, max_length=200)
+    message_id: UUID | None = None
+
+
+class ReplyOutcome(BaseModel):
+    result: Literal["clarify", "approved", "denied"]
+    approval_id: UUID | None = None
+
+
 class ApproveBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -535,6 +549,71 @@ async def list_approvals(
     response.headers["Cache-Control"] = "no-store"
     found = await access.approvals(principal.tenant(), status=status, limit=limit)
     return [approval_reply(a) for a in found]
+
+
+@router.post("/v1/approvals/reply", openapi_extra=_PLAIN, responses=_ERRORS)
+async def reply_to_approvals(
+    body: ApprovalText,
+    request: Request,
+    response: Response,
+    principal: BrowserPrincipal,
+    access: Access,
+) -> ReplyOutcome:
+    from .supervision import supervisor
+
+    if not request.app.state.action_permissions:
+        _missing("Approval unavailable")
+    response.headers["Cache-Control"] = "no-store"
+    ctx = principal.tenant()
+    ids = body.approval_ids
+    if len(set(ids)) != len(ids) or (body.message_id and len(ids) != 1):
+        raise MantleError(
+            ErrorCode.VALIDATION_FAILED, "Invalid approval selection", status_code=422
+        )
+    service = await supervisor(request)
+
+    def conflict() -> NoReturn:
+        raise MantleError(
+            ErrorCode.STATE_CONFLICT, "The approval selection changed", status_code=409
+        )
+
+    async def selected() -> list[Approval]:
+        if body.message_id is not None:
+            item = await access.get(ctx, ids[0])
+            if item is None or not await service.approval_card(ctx, item, body.message_id):
+                _missing("Approval unavailable")
+            if item.status != "pending":
+                conflict()
+            items = [item]
+        else:
+            # The list form refers to the exact page the owner saw. Never rebase
+            # an ordinal onto new requests that arrived during classification.
+            items = await access.approvals(ctx, status="pending", limit=200)
+            current = [row.id for row in items]
+            if not set(ids).issubset(current):
+                _missing("Approval unavailable")
+            if current != ids:
+                conflict()
+        return items
+
+    options = await selected()
+    intent = await interpret(
+        body.text,
+        options,
+        lambda bot, prompt, text: service.classify_approval(ctx, bot, prompt, text),
+    )
+    if intent is None:
+        return ReplyOutcome(result="clarify")
+    target = (await selected())[intent.target - 1]
+    decided = await service.decide_approval(
+        ctx, target.id, intent.decision, message_id=body.message_id, via_reply=True
+    )
+    if decided is None:
+        conflict()
+    request.app.state.supervision_run_wake.set()
+    return ReplyOutcome(
+        result="approved" if decided.status == "approved" else "denied", approval_id=decided.id
+    )
 
 
 @router.post("/v1/approvals/{approval_id}/decide", openapi_extra=_PLAIN, responses=_ERRORS)
