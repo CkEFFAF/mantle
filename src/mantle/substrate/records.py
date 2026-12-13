@@ -11,6 +11,7 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import content_trust, derive
 
+from .actions import bot_origin, record_action
 from .database import Connection, Database
 from .events import PostgresEventLog
 from .protocol import Owner, OwnerKind, UnitOfWork
@@ -314,6 +315,25 @@ class PostgresRecordStore:
                 record.trust,
                 record.provenance,
             )
+            # A project mirrors its scope and cannot be edited independently.
+            if record.type != PROJECT_TYPE:
+                bot, run = bot_origin(provenance)
+                await record_action(
+                    self._database,
+                    conn,
+                    ctx,
+                    "record.update",
+                    record.id,
+                    record.scope_id,
+                    now,
+                    owner=record.owner.id,
+                    before=current.version,
+                    after=record.version,
+                    inverse={},
+                    actor="bot" if bot else "user",
+                    bot_id=bot,
+                    run_id=run,
+                )
             await self._events.append(ctx, record_event(ctx, record, "record.updated"), uow=unit)
             return record
 

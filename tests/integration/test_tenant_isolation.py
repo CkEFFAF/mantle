@@ -23,6 +23,7 @@ from conftest import (
 import mantle.substrate.repository as repositories
 from mantle.core.clock import SystemClock
 from mantle.core.tenancy import TenantContext
+from mantle.substrate.actions import PostgresActionStore
 from mantle.substrate.auth import PostgresTokenStore
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.context_source import PostgresContextSource
@@ -410,6 +411,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresLayoutStore,
             PostgresLibraryStore,
             PostgresDirectory,
+            PostgresActionStore,
             PostgresInboxStore,
             PostgresLibraryUnit,
             PostgresImportStore,
@@ -466,6 +468,11 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_LAYOUT_QUERIES
         | TENANT_LIBRARY_QUERIES
         | {"PostgresDirectory.lookup"}  # test_search_directory.py
+        | {  # test_actions.py
+            "PostgresActionStore.add",
+            "PostgresActionStore.page",
+            "PostgresActionStore.undo",
+        }
         | {  # test_inbox.py
             "PostgresInboxStore.deliver",
             "PostgresInboxStore.page",

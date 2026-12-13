@@ -8,7 +8,9 @@ from uuid import UUID
 import asyncpg
 from asyncpg.pool import PoolConnectionProxy
 
+from mantle.core.protocol import IdSource
 from mantle.core.roles import APP_ROLE, SCHEMA_HEAD
+from mantle.core.secrets import KeyRing
 from mantle.core.tenancy import TenantContext
 
 from .protocol import InvalidUnitOfWork, UnitOfWork, require_tenant
@@ -113,6 +115,8 @@ class Database:
     def __init__(self, pool: asyncpg.Pool) -> None:
         self._pool = pool
         self.inbox_enabled = False
+        self.action_ids: IdSource | None = None
+        self.action_keys: KeyRing | None = None
 
     @classmethod
     async def open(

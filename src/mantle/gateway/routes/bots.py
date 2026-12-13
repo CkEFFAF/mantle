@@ -1,6 +1,7 @@
 """Role templates and personal bots (M2-13, m08)."""
 
 import hashlib
+import json
 from datetime import datetime
 from typing import Annotated, Literal, NoReturn
 from uuid import UUID
@@ -233,13 +234,25 @@ def _invalid(message: str) -> NoReturn:
     raise MantleError(ErrorCode.VALIDATION_FAILED, message, status_code=422) from None
 
 
+def _bounded(value: JsonObject | None) -> JsonObject | None:
+    if (
+        value is not None
+        and len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf8"))
+        > 64 * 1024
+    ):
+        _invalid("Bot settings exceed 64 KiB")
+    return value
+
+
 def _profiles(profiles: dict[str, list[BindingBody]] | None) -> JsonObject | None:
     if profiles is None:
         return None
-    return {
-        name: [binding.model_dump(mode="json") for binding in bindings]
-        for name, bindings in profiles.items()
-    }
+    return _bounded(
+        {
+            name: [binding.model_dump(mode="json") for binding in bindings]
+            for name, bindings in profiles.items()
+        }
+    )
 
 
 def _color(slug: str) -> str:
@@ -392,7 +405,7 @@ async def update_bot(
         instructions=body.instructions,
         projects=None if projects is None else tuple(projects),
         model_profiles=_profiles(body.model_profiles),
-        notify=body.notify,
+        notify=_bounded(body.notify),
         max_concurrent_runs=body.max_concurrent_runs,
         night_policy=body.night_policy,
         runtime=runtime,
@@ -409,7 +422,9 @@ async def set_permission_mode(
         "preset": body.preset,
         "rules": [rule.model_dump(mode="json", by_alias=True) for rule in body.rules],
     }
-    return await _update(found, principal, bot_id, BotChanges(permission_mode=mode), body.version)
+    return await _update(
+        found, principal, bot_id, BotChanges(permission_mode=_bounded(mode)), body.version
+    )
 
 
 @router.post("/v1/bots/{bot_id}/pause", openapi_extra=_READ, responses=_ERRORS)

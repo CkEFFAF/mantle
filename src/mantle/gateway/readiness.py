@@ -6,6 +6,8 @@ from contextlib import suppress
 from pathlib import Path
 from tempfile import TemporaryFile
 
+from mantle.core.protocol import IdSource
+from mantle.core.secrets import KeyRing
 from mantle.core.settings import Settings
 from mantle.substrate.database import CONNECTION_ERRORS, Database, WrongDatabaseRole
 
@@ -50,6 +52,8 @@ class DatabaseProvider:
     def __init__(self, settings: Settings, *, now: Callable[[], float] = time.monotonic) -> None:
         self._settings = settings
         self._database: Database | None = None
+        self.action_ids: IdSource | None = None
+        self.action_keys: KeyRing | None = None
         self._attempt: asyncio.Task[None] | None = None
         self._retry = _Retry(now)
         self._closing = False
@@ -77,6 +81,8 @@ class DatabaseProvider:
                 )
                 if {"m2", "m4"} <= self._settings.features:
                     self._database.inbox_enabled = True
+                    self._database.action_ids = self.action_ids
+                    self._database.action_keys = self.action_keys
         except WrongDatabaseRole:
             self._retry.fail()
             _LOGGER.error("MANTLE_DATABASE_URL must connect as the mantle_app role")

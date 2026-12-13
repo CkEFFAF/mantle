@@ -50,6 +50,7 @@ async def test_workspace_deep_links_are_served_only_with_m2_enabled(tmp_path: Pa
             "/v1/layouts",
             "/library",
             "/inbox",
+            "/actions",
             "/v1/library",
             "/v1/uploads",
             "/files/01937fc9-2900-7000-8000-000000000001",
@@ -110,6 +111,7 @@ async def test_layout_deep_links_without_memory(tmp_path: Path) -> None:
             "/p/chat%3A123",
             "/library",
             "/inbox",
+            "/actions",
             "/files/01937fc9-2900-7000-8000-000000000001",
         ):
             assert (await client.get(path)).status_code == 200

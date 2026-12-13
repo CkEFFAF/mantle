@@ -359,6 +359,7 @@ async def _run(config: Settings) -> None:
                 async with asyncio.TaskGroup() as group:
                     if {"m2", "m4"} <= config.features:
                         database.inbox_enabled = True
+                        database.action_ids = UUID7Source(clock)
                         group.create_task(_background(inbox_worker(database, clock), stop))
                         group.create_task(
                             _background(library_worker(database, config, clock), stop)

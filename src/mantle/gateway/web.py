@@ -94,6 +94,7 @@ def install_web(
             "/d/{document_id:uuid}",
             "/library",
             "/inbox",
+            "/actions",
             "/files/{device_id:uuid}",
         )
     if memory and workspace:

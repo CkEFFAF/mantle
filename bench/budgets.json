@@ -57,6 +57,9 @@
     "p95_ms": 250,
     "navigation_ms": 100
   },
+  "actions": {
+    "list_p95_ms": 250
+  },
   "inbox": {
     "list_p95_ms": 250
   },

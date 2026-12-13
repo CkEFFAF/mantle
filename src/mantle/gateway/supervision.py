@@ -28,7 +28,9 @@ from mantle.runtime.external import ExternalRuntime, RuntimeSelector
 from mantle.runtime.model import Message, ToolDef
 from mantle.runtime.supervisor import Supervisor, conversation_history, model_message
 from mantle.runtime.tasks import TaskService
-from mantle.runtime.tools import ToolRegistry
+from mantle.runtime.tools import ToolContext, ToolError, ToolRegistry
+from mantle.substrate.actions import device_action
+from mantle.substrate.actions_protocol import ActionUnavailable
 from mantle.substrate.bots import PostgresBotStore, PostgresTemplateStore
 from mantle.substrate.bots_protocol import Bot, TemplateNotFound
 from mantle.substrate.context_protocol import ContextPiece, ContextTrace, ContextTraceItem
@@ -114,6 +116,22 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         if app.state.local_background_models
         else None
     )
+
+    async def record_effect(call: ToolContext, device: UUID, op: str) -> None:
+        try:
+            await device_action(
+                database,
+                call.tenant,
+                device,
+                op,
+                call.run.id,
+                clock.now(),
+                bot=call.bot.id,
+                scope=call.task.scope_id or call.bot.scope_id,
+            )
+        except (*CONNECTION_ERRORS, ActionUnavailable):
+            raise ToolError("Action history unavailable. Device operation was not sent.") from None
+
     registry = ToolRegistry(
         [
             *build_core_tools(
@@ -126,7 +144,9 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 embed_query=None if app.state.embedder is None else embed_query,
                 context_recall=context_recall,
             ),
-            *build_device_tools(bridge=devices, access=access, clock=clock, ids=ids),
+            *build_device_tools(
+                bridge=devices, access=access, clock=clock, ids=ids, before_effect=record_effect
+            ),
             *build_experiment_tools(PostgresExperimentStore(database)),
         ]
     )

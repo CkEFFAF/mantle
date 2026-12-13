@@ -21,6 +21,7 @@ from mantle.core.tenancy import TenantContext
 from mantle.core.trust import origin
 from mantle.memory.nightly import decide
 from mantle.ops.timers import Timers
+from mantle.substrate.actions import PostgresActionStore
 from mantle.substrate.auth import PostgresNightSchedule
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.bots_fakes import sample_template
@@ -78,6 +79,7 @@ async def nightly_db(
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             for sql in (
                 "DELETE FROM admin.jobs WHERE owner_id=ANY(%s::uuid[])",
+                "DELETE FROM public.action_log WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.memory_nights WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.runs WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.tasks WHERE owner_id=ANY(%s::uuid[])",
@@ -175,6 +177,8 @@ async def test_lifecycle_is_scoped_resumable_and_reversible(stores: Stores) -> N
         await repo.step(OTHER, night, now, decide, None)
     with pytest.raises(ValueError):
         await repo.expire_questions(OTHER, night, now)
+    if stores.db:
+        stores.db.action_ids = UUID7Source()
     expired = await repo.expire_questions(ME, night, now)
     assert expired == 0
     done = await repo.step(ME, night, now, decide, None)
@@ -200,6 +204,11 @@ async def test_lifecycle_is_scoped_resumable_and_reversible(stores: Stores) -> N
         undone = await writer.undo(ME, lineage[0].id, now)
         assert undone == "accepted"
         assert (await mem.get(ME, key(6))).tier == "tentative"
+        actions = await PostgresActionStore(db).page(
+            ME, scope=ROOT, actor="writer", before=None, limit=50
+        )
+        promoted = next(row for row in actions if row.target_id == key(6))
+        assert promoted.action == "memory.promote" and promoted.undone_at == now
         async with db.tenant_transaction(OTHER) as conn:
             assert not await conn.fetch(
                 "SELECT * FROM public.memory_nights WHERE owner_id=$1", OWNER

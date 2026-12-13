@@ -1,7 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
-import { Activity, Blocks, BookOpen, Bot as BotIcon, Cable, ChartNoAxesColumn, FlaskConical, Inbox, LayoutGrid, Laptop, LogOut, Plus, Search, Settings2 } from 'lucide-react'
+import { Activity, Blocks, BookOpen, Bot as BotIcon, Cable, ChartNoAxesColumn, FlaskConical, History, Inbox, LayoutGrid, Laptop, LogOut, Plus, Search, Settings2 } from 'lucide-react'
 import { createContext, use, useCallback, useEffect, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -86,6 +86,7 @@ export function WorkbenchNav() {
     {features.data?.layouts ? <Link to="/workspace"><LayoutGrid />{t('layouts.workspace')}</Link>
       : <Link to="/" activeOptions={{ exact: true }}><LayoutGrid />{t('m2.overview')}</Link>}
     {features.data?.layouts && <InboxLink />}
+    {features.data?.layouts && <Link to="/actions"><History />{t('actions.nav')}</Link>}
     <Link to="/tasks"><Activity />{t('m2.tasks')}</Link>
     <Link to="/experiments"><FlaskConical />{t('experiments.nav')}</Link>
     {features.data?.memory && <Link to="/memory"><BookOpen />{t('memory.nav')}</Link>}
@@ -273,7 +274,7 @@ function Workbench({ children }: { children: ReactNode }) {
       <div className={styles.body}>
         <header className={styles.topbar}>
           <div className={styles.titleGroup}>
-            <strong>{path.startsWith('/inbox') ? t('inbox.title') : path.startsWith('/imports') ? t('imports.title') : /^\/memory\/?$/.test(path) ? t('memory.nav') : t(`m2.${label}`)}</strong>
+            <strong>{path.startsWith('/actions') ? t('actions.title') : path.startsWith('/inbox') ? t('inbox.title') : path.startsWith('/imports') ? t('imports.title') : /^\/memory\/?$/.test(path) ? t('memory.nav') : t(`m2.${label}`)}</strong>
             <span className={styles.connection} data-state={connection} role="status">{t(`m2.connection.${connection}`)}</span>
           </div>
           <div className={styles.topActions}>

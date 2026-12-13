@@ -12,6 +12,7 @@ from mantle.core.protocol import IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import origin
 
+from .actions import acknowledge_memory_undo, record_action
 from .conversations import PostgresConversationStore
 from .conversations_protocol import ConversationNotFound, MessageDraft, validate_content
 from .database import Connection, Database, DatabaseUnitOfWork
@@ -43,7 +44,7 @@ from .memory_writer_protocol import (
     WriteDecision,
     WriterCommit,
 )
-from .protocol import Owner
+from .protocol import Owner, UnitOfWork
 from .registry import tenant_query
 from .scopes_protocol import can_write
 
@@ -308,8 +309,10 @@ class PostgresMemoryWriterStore:
         now: datetime,
         *,
         target: UndoTarget = "change",
+        work: UnitOfWork | None = None,
+        require_pending: bool = False,
     ) -> AnswerResult:
-        async with self._database.unit_of_work(ctx) as unit:
+        async with self._database.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._database, ctx)
             rows = await conn.fetch(
                 _LOCK_LINEAGES[target], [ctx.user_id, *ctx.group_write_ids], lineage_id
@@ -325,6 +328,8 @@ class PostgresMemoryWriterStore:
             touched: dict[UUID, MemoryItem] = {}
             for line in visible:
                 if line["undone_by"] is not None:
+                    if require_pending:
+                        return "conflict"
                     continue
                 expected = load_snapshot(line["after"])
                 before = line["before"]
@@ -408,6 +413,7 @@ class PostgresMemoryWriterStore:
                 await conn.execute(
                     _UNDO_LINEAGE, previous.owner.id, previous.owner.kind, step.id, undo_id
                 )
+            await acknowledge_memory_undo(conn, ctx, [step.id for step in steps], now)
         return "accepted"
 
     @staticmethod
@@ -753,6 +759,20 @@ class PostgresMemoryWriterStore:
             now,
             episode_id=episode.id,
             evidence=citations,
+        )
+        await record_action(
+            self._database,
+            conn,
+            ctx,
+            f"memory.{action}",
+            item.id,
+            item.scope_id,
+            now,
+            owner=item.owner.id,
+            before=before.version if before else 0,
+            after=item.version,
+            inverse={"lineage_id": str(lineage_id)},
+            actor="user" if user else "writer",
         )
         event: JsonObject = {
             "user_id": str(ctx.user_id),

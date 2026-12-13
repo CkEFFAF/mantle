@@ -71,6 +71,7 @@ async function invoke(deviceId: string, op: 'system.info' | 'files.list' | 'file
   args: Record<string, unknown>, timeout = 120): Promise<Invoked> {
   const reply = responseData(await api.POST('/v1/devices/{device_id}/invoke', {
     params: { path: { device_id: deviceId } },
+    headers: op === 'shell.exec' ? { 'X-Mantle-Confirm': op } : {},
     body: { op, args: args as Record<string, components['schemas']['JsonValue']>, timeout_s: timeout },
   }))
   if (!reply.ok) throw new Error(reply.error ?? reply.error_code ?? 'The device refused')
@@ -288,6 +289,7 @@ function DeviceCommand({ deviceId }: { deviceId: string }) {
     <form className={styles.form} onSubmit={(event) => {
       event.preventDefault()
       const fields = new FormData(event.currentTarget)
+      if (!window.confirm(t('devices.work.confirmCommand', { command: String(fields.get('command')), cwd: String(fields.get('cwd')) }))) return
       void action.action(async () => {
         const reply = await invoke(deviceId, 'shell.exec', {
           command: String(fields.get('command')), cwd: String(fields.get('cwd')), timeout_s: 600,

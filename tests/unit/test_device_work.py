@@ -29,7 +29,7 @@ from mantle.runtime.supervisor import (
     conversation_history,
 )
 from mantle.runtime.tasks import TaskService
-from mantle.runtime.tools import ToolRegistry
+from mantle.runtime.tools import ToolContext, ToolRegistry
 from mantle.substrate.bots_fakes import InMemoryBotStore, sample_template
 from mantle.substrate.bots_protocol import BotDraft
 from mantle.substrate.conversations_fakes import InMemoryConversationStore
@@ -61,6 +61,7 @@ START = datetime(2026, 12, 10, 12, tzinfo=UTC)
 @dataclass(slots=True)
 class FakeBridge:
     online: bool = True
+    intents: list[tuple[UUID, UUID, str, int]] = field(default_factory=list)
     calls: list[tuple[str, dict[str, JsonValue]]] = field(default_factory=list)
 
     async def devices(self, ctx: TenantContext) -> list[DeviceView]:
@@ -154,12 +155,18 @@ async def _world(replies: list[ModelReply | None]) -> World:
     bridge = FakeBridge()
     service = TaskService(tasks, clock, ids)
     model = ScriptedModel(replies)
+
+    async def record(call: ToolContext, device: UUID, op: str) -> None:
+        bridge.intents.append((call.bot.id, device, op, len(bridge.calls)))
+
     runtime = AgentRuntime(
         model=model,
         tasks=tasks,
         service=service,
         registry=ToolRegistry(
-            build_device_tools(bridge=bridge, access=access, clock=clock, ids=ids)
+            build_device_tools(
+                bridge=bridge, access=access, clock=clock, ids=ids, before_effect=record
+            )
         ),
         clock=clock,
         history=conversation_history(conversations),
@@ -207,6 +214,7 @@ async def test_without_a_grant_the_bot_asks_and_once_means_once() -> None:
     (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
     assert (task.status, task.waiting_on) == ("waiting", "approval")
     assert world.bridge.calls == []  # Nothing ran before the owner decided.
+    assert not world.bridge.intents
     (question,) = await world.bot_messages()
     block = question.content[0]
     assert block["type"] == "choice" and "pytest -q" in str(block["prompt"])
@@ -220,6 +228,7 @@ async def test_without_a_grant_the_bot_asks_and_once_means_once() -> None:
     decided = await world.supervisor.decide_approval(ALICE, pending.id, APPROVE_ONCE)
     assert decided is not None and decided.status == "approved"
     await world.supervisor.wait_idle()
+    assert world.bridge.intents == [(BOT, LAPTOP, "shell.exec", 0)]
     assert world.bridge.calls == [
         (
             "shell.exec",
@@ -300,6 +309,7 @@ async def test_always_grants_the_folder_and_deny_stops_the_attempt() -> None:
     assert decided is not None and decided.status == "denied"
     await denied.supervisor.wait_idle()
     assert denied.bridge.calls == []
+    assert denied.bridge.intents == []
     notices = [m.text for m in await denied.bot_messages()]
     assert any("Denied" in text for text in notices)
 

@@ -11,6 +11,8 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import ContentSource
 
+from .actions import record_action
+from .actions_protocol import ActionConflict
 from .database import Connection, Database
 from .events import PostgresEventLog
 from .protocol import Owner, OwnerKind, UnitOfWork
@@ -56,7 +58,14 @@ _PIN = """
     ON CONFLICT (owner_id, scope_id, ref_id) DO UPDATE SET position = EXCLUDED.position
     RETURNING position, pinned_by, created_at
 """
-_UNPIN = "DELETE FROM public.pins WHERE scope_id = $1 AND ref_id = $2"
+_UNPIN = """DELETE FROM public.pins WHERE scope_id=$1 AND ref_id=$2
+    RETURNING position,pinned_by,created_at"""
+_REVISION = """
+    INSERT INTO public.pin_revisions(owner_kind,owner_id,scope_id,ref_id,version)
+    VALUES ($1,$2,$3,$4,1)
+    ON CONFLICT (owner_id,scope_id,ref_id) DO UPDATE SET version=pin_revisions.version+1
+    RETURNING version
+"""
 _PINS = """
     SELECT r.id, r.owner_kind, r.owner_id, r.scope_id, r.kind, r.target_id, r.snapshot,
       r.created_by, r.created_at, p.position, p.pinned_by, p.created_at AS pinned_at
@@ -79,6 +88,31 @@ def _ref(row: asyncpg.Record) -> Ref:
         created_by=row["created_by"],
         created_at=row["created_at"],
     )
+
+
+async def _lock_pins(
+    conn: Connection, owner: Owner, scope: str, ref: UUID, expected: int | None
+) -> None:
+    # Serialize capacity checks and compare revisions even for a previously removed pin.
+    if not await conn.fetchval(
+        "SELECT true FROM public.scopes WHERE owner_id=$1 AND id=$2 FOR NO KEY UPDATE",
+        owner.id,
+        scope,
+    ):
+        raise RefNotFound
+    if expected is not None:
+        version = await conn.fetchval(
+            "SELECT version FROM public.pin_revisions WHERE owner_id=$1 AND scope_id=$2 AND ref_id=$3",
+            owner.id,
+            scope,
+            ref,
+        )
+        if version != expected:
+            raise ActionConflict(expected, version)
+
+
+def _pin_snapshot(position: int, user: UUID, at: datetime) -> JsonObject:
+    return {"position": position, "pinned_by": str(user), "created_at": at.isoformat()}
 
 
 class PostgresRefStore:
@@ -161,6 +195,8 @@ class PostgresRefStore:
         *,
         work: UnitOfWork | None = None,
         source: ContentSource | None = None,
+        expected: int | None = None,
+        restore: tuple[UUID, datetime] | None = None,
     ) -> Pin:
         if not 0 <= position <= 999:
             raise InvalidRef
@@ -171,13 +207,39 @@ class PostgresRefStore:
             if row is None or _ref(row).owner != owner:
                 raise RefNotFound
             ref = _ref(row)
-            existing = {pin.ref.id for pin in await self._pins(conn, scope_id)}
+            await _lock_pins(conn, owner, scope_id, ref_id, expected)
+            existing = {pin.ref.id: pin for pin in await self._pins(conn, scope_id)}
+            old = existing.get(ref_id)
+            if old is not None and old.position == position:
+                return old
             if ref_id not in existing and len(existing) >= MAX_PINS:
                 raise InvalidRef
             pinned = await conn.fetchrow(
-                _PIN, owner.kind, owner.id, scope_id, ref_id, position, ctx.user_id, now
+                _PIN,
+                owner.kind,
+                owner.id,
+                scope_id,
+                ref_id,
+                position,
+                *(restore or (ctx.user_id, now)),
             )
             assert pinned is not None
+            version = await conn.fetchval(_REVISION, owner.kind, owner.id, scope_id, ref_id)
+            await record_action(
+                self._database,
+                conn,
+                ctx,
+                "ref.pin",
+                ref_id,
+                scope_id,
+                now,
+                owner=owner.id,
+                before=version - 1,
+                after=version,
+                inverse={}
+                if old is None
+                else _pin_snapshot(old.position, old.pinned_by, old.created_at),
+            )
             if ref_id not in existing:
                 await self._events.append(ctx, ref_event(ctx, ref, "ref.pinned", source), uow=unit)
             return Pin(ref, pinned["position"], pinned["pinned_by"], pinned["created_at"])
@@ -191,15 +253,34 @@ class PostgresRefStore:
         *,
         work: UnitOfWork | None = None,
         source: ContentSource | None = None,
+        expected: int | None = None,
     ) -> None:
         async with self._database.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._database, ctx)
-            await self._writable_scope(conn, ctx, scope_id)
+            owner = await self._writable_scope(conn, ctx, scope_id)
+            await _lock_pins(conn, owner, scope_id, ref_id, expected)
             row = await conn.fetchrow(_GET, ref_id)
-            if row is None or await conn.execute(_UNPIN, scope_id, ref_id) == "DELETE 0":
+            removed = await conn.fetchrow(_UNPIN, scope_id, ref_id)
+            if row is None or removed is None:
                 raise RefNotFound
-            await self._events.append(
+            version = await conn.fetchval(_REVISION, owner.kind, owner.id, scope_id, ref_id)
+            event = await self._events.append(
                 ctx, ref_event(ctx, _ref(row), "ref.unpinned", source), uow=unit
+            )
+            await record_action(
+                self._database,
+                conn,
+                ctx,
+                "ref.unpin",
+                ref_id,
+                scope_id,
+                event.ts,
+                owner=owner.id,
+                before=version - 1,
+                after=version,
+                inverse=_pin_snapshot(
+                    removed["position"], removed["pinned_by"], removed["created_at"]
+                ),
             )
 
     @staticmethod

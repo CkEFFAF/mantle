@@ -27,6 +27,7 @@ from mantle.files.device import (
     unavailable,
     validate_path,
 )
+from mantle.substrate.actions import device_action
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_protocol import EventActor, EventDraft
 from mantle.substrate.protocol import Owner
@@ -157,6 +158,10 @@ async def _service(
         if boundary is not None:
             args["allowed_root"] = boundary
         args["service"] = "files.v2"
+        if op == "files.write" and args.get("mode") == "commit":
+            await device_action(
+                await identity_database(request), ctx, device_id, op, run_id, clock.now()
+            )
         try:
             result = await links.invoke(owner, device_id, op, args, run_id=run_id, timeout_s=60)
         except DeviceUnavailable:
