@@ -133,15 +133,50 @@ _STORE_EMBEDDING = """
     DO UPDATE SET dim = EXCLUDED.dim, embedding = EXCLUDED.embedding,
       created_at = EXCLUDED.created_at
 """
-_TEXT_CANDIDATES = """
-    SELECT id FROM public.memory_items
-    WHERE status = 'active' AND (valid_until IS NULL OR valid_until > $4)
-      AND owner_id = ANY($7::uuid[])
-      AND (cardinality($3::text[]) = 0 OR kind = ANY($3::text[]))
-      AND EXISTS (SELECT 1 FROM unnest($1::text[]) AS s(scope)
-                  WHERE scope_id = s.scope OR ($5 AND starts_with(scope_id, s.scope || '/')))
-      AND search @@ public.mantle_search_query($2)
-    ORDER BY pg_catalog.ts_rank_cd(search, public.mantle_search_query($2)) DESC, id
+# RLS prevents pushing @@ into the GIN scan. Probe the tenant's 0038 index for
+# one required lexeme, then apply the original visibility, phrase and rank tests.
+# Never truncate a posting list: broad or ambiguous terms use the exact scan.
+_TEXT_CANDIDATES = r"""
+    WITH query AS MATERIALIZED (
+      SELECT public.mantle_search_query($2) AS text
+    ), lexical AS MATERIALIZED (
+      SELECT q.text, CASE WHEN q.text::text !~ $syntax$[|!*\\]|''$syntax$ THEN (
+        SELECT word[1] FROM pg_catalog.regexp_matches(q.text::text, '''([^'']+)''', 'g') AS word
+        ORDER BY pg_catalog.char_length(word[1]) DESC, word[1] COLLATE "C" LIMIT 1
+      ) END AS term FROM query AS q
+    ), postings AS MATERIALIZED (
+      SELECT p.memory_id, p.owner_id, p.owner_kind
+      FROM lexical AS q
+      CROSS JOIN pg_catalog.unnest($7::uuid[]) AS u(id)
+      CROSS JOIN pg_catalog.unnest(pg_catalog.enum_range(NULL::public.owner_kind)) AS k(kind)
+      CROSS JOIN LATERAL (
+        SELECT memory_id, owner_id, owner_kind FROM public.memory_search_terms
+        WHERE owner_id=u.id AND owner_kind=k.kind AND term=q.term OFFSET 0
+      ) AS p LIMIT 4097
+    ), strategy AS MATERIALIZED (
+      SELECT pg_catalog.numnode(text) > 0 AS searchable,
+        term IS NULL OR (SELECT count(*) FROM postings) > 4096 AS scan FROM lexical
+    ), visible AS NOT MATERIALIZED (
+      SELECT id, owner_id, owner_kind, search FROM public.memory_items
+      WHERE status = 'active' AND (valid_until IS NULL OR valid_until > $4)
+        AND owner_id = ANY($7)
+        AND (cardinality($3::text[]) = 0 OR kind = ANY($3::text[]))
+        AND EXISTS (SELECT 1 FROM unnest($1::text[]) AS s(scope)
+                    WHERE scope_id = s.scope OR ($5 AND starts_with(scope_id, s.scope || '/')))
+    ), matches AS (
+      SELECT m.id, m.search FROM postings AS p
+      CROSS JOIN LATERAL (
+        SELECT id, search FROM visible
+        WHERE (id, owner_id, owner_kind) = (p.memory_id, p.owner_id, p.owner_kind)
+        OFFSET 0
+      ) AS m
+      WHERE NOT (SELECT scan FROM strategy)
+      UNION ALL
+      SELECT id, search FROM visible WHERE (SELECT searchable AND scan FROM strategy)
+    )
+    SELECT m.id FROM matches AS m CROSS JOIN lexical AS q
+    WHERE m.search @@ q.text
+    ORDER BY pg_catalog.ts_rank_cd(m.search, q.text) DESC, m.id
     LIMIT $6
 """
 _VECTOR_CANDIDATES = """

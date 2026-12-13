@@ -105,6 +105,10 @@ def _seed(urls: DatabaseUrls) -> tuple[str, str, list[Embedding]]:
                 ).rowcount
                 == count
             )
+        # A parallel HNSW build reserves maintenance_work_mem in the container's
+        # shared memory. Build in the leader's own memory on small /dev/shm mounts.
+        # This transaction ends before either timed query or compilation starts.
+        connection.execute("SET LOCAL max_parallel_maintenance_workers = 0")
         connection.execute("SET LOCAL maintenance_work_mem = '768MB'")
         connection.execute(index[0])
         # Perturb a precomputed query from each marked neighbor. The source text
