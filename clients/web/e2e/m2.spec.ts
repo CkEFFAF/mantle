@@ -1,5 +1,6 @@
 import { documentsFixture } from './document-fixtures'
 import { sampleScroll } from './scroll-sample'
+import { sampleShortcut } from './shortcut-sample'
 import AxeBuilder from '@axe-core/playwright'
 import { expect, test } from '@playwright/test'
 import type { Page, WebSocketRoute } from '@playwright/test'
@@ -2673,6 +2674,37 @@ test('editing a bot template keeps the pinned role until explicitly upgraded', a
 
 test.describe('mobile workbench', () => {
   test.use({ viewport: { width: 360, height: 800 }, hasTouch: true, isMobile: true, locale: 'en-US' })
+
+  test('command palette follows repeated keyboard navigation between mobile tabs', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await installInbox(page)
+    await page.goto('/')
+    await expect(page.getByRole('link', { name: 'Research planning' })).toBeVisible()
+    const palette = page.getByRole('dialog', { name: 'Global search' })
+    const input = palette.getByRole('combobox')
+    const current = page.locator('[data-mobile-tabs] a[aria-current=page]')
+    const samples: { path: string; open: number; navigate: number }[] = []
+    for (let i = 0; i < 30; i++) {
+      const command = i % 2 === 0 ? 'Tasks' : 'Inbox'
+      const path = command === 'Tasks' ? '/tasks' : '/inbox'
+      const open = await sampleShortcut(page, 'open')
+      await expect(input).toBeFocused()
+      await expect(input).toHaveValue('')
+      await input.fill(command)
+      await expect(palette.getByRole('option', { selected: true })).toContainText(command)
+      const navigate = await sampleShortcut(page, path)
+      await expect(palette).toBeHidden()
+      await expect(current).toHaveAttribute('href', path)
+      samples.push({ path, open, navigate })
+    }
+    const p95 = (field: 'open' | 'navigate') =>
+      samples.map((s) => s[field]).sort((a, b) => a - b)[Math.ceil(samples.length * 0.95) - 1]
+    const metrics = { count: samples.length, openP95Ms: p95('open'), navigationP95Ms: p95('navigate') }
+    await testInfo.attach('mobile-commands', {
+      body: JSON.stringify({ ...metrics, samples }), contentType: 'application/json',
+    })
+    console.log(JSON.stringify({ name: 'mobile-commands', ...metrics }))
+  })
 
   test('keeps chats, task controls, unread notices and devices within reach', async ({ page }, testInfo) => {
     await installInbox(page)
