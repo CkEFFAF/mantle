@@ -14,7 +14,7 @@
 | 0044（预留） | `triggers` | `id`、`owner_*`、`bot_id`、`name`、`kind`（`schedule|event|absence|webhook|manual`）、`spec jsonb`、`task_template jsonb`、`enabled`、`next_fire_at`、`last_fired_at`、`last_result`、`fire_count`、`version` |
 | 0044（预留） | `trigger_fires` | `trigger_id`、`owner_id`、`fired_at`、`dedupe_key`（唯一）、`task_id`、`outcome` |
 | 0045（预留） | `workflows`、`workflow_runs`、`workflow_steps` | 定义（`graph jsonb`、版本）；运行（状态、输入、当前节点集合、变量 `jsonb`）；步骤（节点 id、尝试、状态、输入、输出、开始结束、`wake_at`） |
-| 待定 | `leases` | 若 `runs` 上的租约列不足以支撑工作流步骤与设备作业，独立租约表（`resource`、`holder`、`epoch`、`expires_at`）；M5-02 决定 |
+| 0028、0043a | `runs` 上的租约 | M5-02 复用 `device_id`、`lease_epoch`、`lease_expires_at`。一个设备作业按步骤串行执行，每次运行只持有一个设备租约。工作流节点与计时器的持久化归 0045。详见[放置与恢复](../../development/m5-placement.md)。 |
 
 ## 3. 接口
 

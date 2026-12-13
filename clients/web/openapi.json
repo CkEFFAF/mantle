@@ -777,6 +777,14 @@
         "title": "ApproveBody",
         "type": "object"
       },
+      "Argv": {
+        "items": {
+          "$ref": "#/components/schemas/Text"
+        },
+        "maxItems": 64,
+        "minItems": 1,
+        "type": "array"
+      },
       "AutopilotLimits": {
         "additionalProperties": false,
         "properties": {
@@ -1113,6 +1121,14 @@
       },
       "BotReply": {
         "properties": {
+          "allowed_devices": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Allowed Devices",
+            "type": "array"
+          },
           "avatar_color": {
             "title": "Avatar Color",
             "type": "string"
@@ -1121,6 +1137,18 @@
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "home_device": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Home Device"
           },
           "id": {
             "format": "uuid",
@@ -2932,6 +2960,16 @@
             "title": "Description",
             "type": "string"
           },
+          "device_job": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceJob"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "parent_id": {
             "anyOf": [
               {
@@ -3679,6 +3717,139 @@
           "ok"
         ],
         "title": "DeviceInvokeReply",
+        "type": "object"
+      },
+      "DeviceJob": {
+        "additionalProperties": false,
+        "description": "An immutable, owner-submitted plan. Each step is a complete argv, never shell text.",
+        "properties": {
+          "container": {
+            "anyOf": [
+              {
+                "enum": [
+                  "docker",
+                  "podman"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Container"
+          },
+          "cwd": {
+            "$ref": "#/components/schemas/Text"
+          },
+          "data_devices": {
+            "default": [],
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Data Devices",
+            "type": "array"
+          },
+          "deadline": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline"
+          },
+          "device_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Id"
+          },
+          "environment": {
+            "anyOf": [
+              {
+                "pattern": "^[a-zA-Z0-9_.-]{1,60}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Environment"
+          },
+          "gpu": {
+            "anyOf": [
+              {
+                "enum": [
+                  "nvidia",
+                  "amd"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gpu"
+          },
+          "image": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Image"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "op": {
+            "$ref": "#/components/schemas/Op"
+          },
+          "return_home": {
+            "default": false,
+            "title": "Return Home",
+            "type": "boolean"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/Argv"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Steps",
+            "type": "array"
+          },
+          "timeout_s": {
+            "default": 600,
+            "maximum": 86400.0,
+            "minimum": 1.0,
+            "title": "Timeout S",
+            "type": "integer"
+          },
+          "vram_gb": {
+            "default": 0,
+            "maximum": 4096.0,
+            "minimum": 0.0,
+            "title": "Vram Gb",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "op",
+          "cwd",
+          "steps"
+        ],
+        "title": "DeviceJob",
         "type": "object"
       },
       "DevicePage": {
@@ -6011,6 +6182,11 @@
       },
       "Hour": {
         "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+        "type": "string"
+      },
+      "Image": {
+        "maxLength": 255,
+        "pattern": "^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$",
         "type": "string"
       },
       "ImportChoice": {
@@ -8967,6 +9143,13 @@
         "title": "OfficeOptions",
         "type": "object"
       },
+      "Op": {
+        "enum": [
+          "shell.exec",
+          "compute.job"
+        ],
+        "type": "string"
+      },
       "OpClass": {
         "enum": [
           "files.read",
@@ -9436,6 +9619,44 @@
           "created_at"
         ],
         "title": "PinReply",
+        "type": "object"
+      },
+      "PlacementSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed_devices": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Allowed Devices",
+            "type": "array"
+          },
+          "home_device": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Home Device"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "home_device",
+          "allowed_devices"
+        ],
+        "title": "PlacementSettings",
         "type": "object"
       },
       "PointBody": {
@@ -10889,6 +11110,18 @@
             "title": "Bot Id",
             "type": "string"
           },
+          "device_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Id"
+          },
           "ended_at": {
             "anyOf": [
               {
@@ -10916,6 +11149,11 @@
             "format": "uuid",
             "title": "Id",
             "type": "string"
+          },
+          "lease_epoch": {
+            "default": 0,
+            "title": "Lease Epoch",
+            "type": "integer"
           },
           "started_at": {
             "format": "date-time",
@@ -11684,6 +11922,11 @@
             "title": "Description",
             "type": "string"
           },
+          "has_device_job": {
+            "default": false,
+            "title": "Has Device Job",
+            "type": "boolean"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -11942,6 +12185,11 @@
         ],
         "title": "Templates",
         "type": "object"
+      },
+      "Text": {
+        "maxLength": 2048,
+        "minLength": 1,
+        "type": "string"
       },
       "TextSelection": {
         "additionalProperties": false,
@@ -18058,6 +18306,110 @@
           }
         },
         "summary": "Preview Permission",
+        "tags": [
+          "bots"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/bots/{bot_id}/placement": {
+      "put": {
+        "operationId": "set_placement_v1_bots__bot_id__placement_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Bot Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlacementSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication or recent confirmation required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Permission or CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bot unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Slug taken or the bot changed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid bot"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bot storage unavailable"
+          }
+        },
+        "summary": "Set Placement",
         "tags": [
           "bots"
         ],

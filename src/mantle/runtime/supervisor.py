@@ -49,6 +49,7 @@ from mantle.substrate.tasks_protocol import (
 )
 
 from .agent import AgentRuntime, RunEvent, RunHandle
+from .device_jobs import DeviceJobs
 from .external import RuntimeSelector
 from .model import Message as ModelMessage
 from .model import ModelCall, ModelCaller
@@ -192,6 +193,7 @@ class Supervisor:
         execute: bool = True,
         transaction: RunTransaction | None = None,
         access: DeviceAccessStore | None = None,
+        device_jobs: DeviceJobs | None = None,
     ) -> None:
         self._clock = clock
         self._ids = ids
@@ -205,6 +207,7 @@ class Supervisor:
         self._execute = execute
         self._transaction = transaction
         self._access = access
+        self._device_jobs = device_jobs
         self._running: dict[tuple[UUID, int], asyncio.Task[None]] = {}
         service.on_started = self.dispatch
 
@@ -215,8 +218,21 @@ class Supervisor:
         key = (run.id, run.lease_epoch)
         if not self._execute or key in self._running:
             return
-        claimed = await self._tasks.claim_run(ctx, run.id, self._clock.now(), epoch=run.lease_epoch)
+        device = None
+        if self._device_jobs is not None:
+            task = await self._tasks.get(ctx, run.task_id)
+            if task is not None and task.has_device_job:
+                choice = await self._device_jobs.plan(ctx, task, run)
+                if choice.remote:
+                    # Leave unclaimed. The gateway holding the selected link sees
+                    # the same pending run on its next supervision pass.
+                    return
+                device = choice.device_id
+        claimed = await self._tasks.claim_run(
+            ctx, run.id, self._clock.now(), epoch=run.lease_epoch, device_id=device
+        )
         if claimed is not None:
+            key = (claimed.id, claimed.lease_epoch)
             job = asyncio.create_task(self._drive(ctx, claimed))
             self._running[key] = job
             job.add_done_callback(lambda _: self._running.pop(key, None))
@@ -230,6 +246,8 @@ class Supervisor:
         """Wait for every background run (tests and shutdown)."""
         while self._running:
             await asyncio.gather(*list(self._running.values()), return_exceptions=True)
+            # A nested resume can already be done, with its removal callback still queued.
+            await asyncio.sleep(0)
 
     async def shutdown(self) -> None:
         for job in list(self._running.values()):
@@ -259,7 +277,12 @@ class Supervisor:
             while not execution.done():
                 await asyncio.sleep(HEARTBEAT_SECONDS)
                 try:
-                    active = await self._tasks.renew_run(ctx, run, self._clock.now())
+                    online = (
+                        run.device_id is None
+                        or self._device_jobs is not None
+                        and await self._device_jobs.connected(ctx, run.device_id)
+                    )
+                    active = online and await self._tasks.renew_run(ctx, run, self._clock.now())
                 except Exception as error:  # noqa: BLE001 - a failed renewal relinquishes the run.
                     _LOGGER.warning("Run lease renewal failed (%s)", type(error).__name__)
                     active = False
@@ -285,6 +308,21 @@ class Supervisor:
                 await self._service.move(
                     ctx, task.id, Transition("failed", error_code="bot_missing"), lease=run
                 )
+                return
+            if task.has_device_job:
+                if self._device_jobs is None:
+                    await self._service.move(
+                        ctx,
+                        task.id,
+                        Transition("failed", error_code="device_jobs_disabled"),
+                        lease=run,
+                    )
+                    return
+                approval = await self._device_jobs.execute(ctx, task, run)
+                if approval is not None:
+                    await self.reconcile_approval(ctx, approval)
+                else:
+                    await self.resume_device_job(ctx, run.id, run.lease_epoch)
                 return
             handle = RunHandle(ctx, bot, task, run, await self._instructions(bot))
             await self._stream(handle)
@@ -500,11 +538,35 @@ class Supervisor:
         if approval and self._access is not None:
             await self._access.attach_message(ctx, UUID(str(approval)), posted.id)
 
+    async def resume_device_job(self, ctx: TenantContext, run_id: UUID, epoch: int) -> bool:
+        """False keeps the durable timer alive only for this particular device wait."""
+        run = await self._tasks.get_run(ctx, run_id)
+        if run is None or run.lease_epoch != epoch or run.status != "waiting":
+            return True
+        task = await self._tasks.get(ctx, run.task_id)
+        if task is None or not task.has_device_job or task.waiting_on != "device":
+            return True
+        if self._device_jobs and (await self._device_jobs.plan(ctx, task, run)).reason == "offline":
+            return False
+        try:
+            await self._service.move(ctx, task.id, Transition("running"), task.version)
+        except TaskConflict:
+            return False
+        await self.recover(ctx, run.id)
+        return True
+
     async def resume_waiting(self, ctx: TenantContext, waiting_on: str, device_id: UUID) -> int:
         """Run again the tasks waiting on something that is now available (a device)."""
         resumed = 0
         for task in await self._tasks.list_tasks(ctx, TaskFilter(status="waiting"), limit=200):
             if task.waiting_on != waiting_on:
+                continue
+            if task.has_device_job:
+                for run in await self._tasks.runs(ctx, task.id):
+                    if run.status == "waiting" and await self.resume_device_job(
+                        ctx, run.id, run.lease_epoch
+                    ):
+                        resumed += 1
                 continue
             bot = await self._bots.get(ctx, task.bot_id)
             if bot is None or bot.runtime.get("device_id") != str(device_id):

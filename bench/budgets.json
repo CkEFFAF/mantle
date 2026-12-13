@@ -19,6 +19,7 @@
   "memory_recall_p95_ms": 80,
   "context_compile_p95_ms": 150,
   "permission_evaluate_p95_ms": 2,
+  "placement_p95_ms": 50,
   "supervision_p95_ms": {
     "explicit_route": 20,
     "classified_route": 1500

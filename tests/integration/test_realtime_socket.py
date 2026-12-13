@@ -132,6 +132,7 @@ async def _gateway(
     documents: bool = False,
     office: bool = False,
     automation: bool = False,
+    pool_size: int = 4,
 ) -> AsyncIterator[tuple[str, Any]]:
     secrets = tmp_path / "secrets"
     init_secrets(secrets)
@@ -140,7 +141,7 @@ async def _gateway(
         Settings(
             database_url=SecretStr(migrated_database.app),
             database_pool_min_size=1,
-            database_pool_max_size=4,
+            database_pool_max_size=pool_size,
             secrets_dir=secrets,
             features=frozenset(
                 {"m1", "m2"} | ({"m4"} if documents else set()) | ({"m5"} if automation else set())

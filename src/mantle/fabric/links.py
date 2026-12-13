@@ -312,7 +312,10 @@ class DeviceLinks:
                 wire, found, hello, peer_certificate=peer_certificate, challenge=challenge
             )
             self._admit(device_id)
-            link = DeviceLink(device_id, self._ids(), identity.serial)
+            job_features = tuple(
+                sorted({"invoke.v1", "jobs.v1", "shell"}.intersection(hello.p.features))
+            )
+            link = DeviceLink(device_id, self._ids(), identity.serial, job_features)
             async with self._attach_locks[device_id.int % len(self._attach_locks)]:
                 if not await store.change_link(link, "attach", self._clock.now()):
                     raise CertificateError("Device registration is unavailable")
@@ -334,7 +337,13 @@ class DeviceLinks:
                         version=version,
                         features=[
                             feature
-                            for feature in (INVOKE_FEATURE, CALL_FEATURE, BRIEF_FEATURE, "files.v2")
+                            for feature in (
+                                INVOKE_FEATURE,
+                                CALL_FEATURE,
+                                BRIEF_FEATURE,
+                                "files.v2",
+                                "jobs.v1",
+                            )
                             if feature in session.features
                         ],
                         heartbeat_s=self._heartbeat_s,
@@ -395,6 +404,20 @@ class DeviceLinks:
             or INVOKE_FEATURE not in session.features
         ):
             raise DeviceUnavailable("The device is not online")
+        if op == "compute.job" and (
+            "jobs.v1" not in session.features or not lease_epoch or lease_epoch < 1
+        ):
+            raise DeviceUnavailable("Device jobs require a negotiated lease")
+
+        async def check_link() -> None:
+            if lease_epoch is not None and (
+                self._clock.now() >= session.identity.expires_at
+                or not await session.store.current_link(session.link)
+                or self._active.get(device_id) is not session
+            ):
+                raise DeviceUnavailable("Job connection is no longer current")
+
+        await check_link()
         if op.startswith("files.") and (
             op in ("files.stat", "files.search")
             or "base_hash" in args
@@ -441,7 +464,9 @@ class DeviceLinks:
                 ),
                 on_id=track,
             )
-            return await asyncio.wait_for(asyncio.shield(pending.result), timeout_s)
+            result = await asyncio.wait_for(asyncio.shield(pending.result), timeout_s)
+            await check_link()
+            return result
         except SocketClosed:
             raise DeviceUnavailable("The device disconnected") from None
         except (TimeoutError, asyncio.CancelledError):

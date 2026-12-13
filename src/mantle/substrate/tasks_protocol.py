@@ -1,7 +1,7 @@
 """Tasks, runs and steering messages with the task state machine (m22 §2, §4.1)."""
 
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal, Protocol
 from uuid import UUID
@@ -19,6 +19,7 @@ type RunStatus = Literal["running", "waiting", "paused", "done", "failed", "canc
 type WaitingOn = Literal["user", "approval", "device", "quota", "schedule", "dependency"]
 type SteeringKind = Literal["steer", "interrupt"]
 TERMINAL: frozenset[str] = frozenset({"done", "failed", "cancelled"})
+DEVICE_RECHECK = "device.recheck"
 ACTIVE_RUN: frozenset[str] = frozenset({"running", "waiting"})
 RUN_LEASE_SECONDS = 30
 # Which task states each state may move to. ``queued → running`` only happens through
@@ -90,6 +91,7 @@ class Task:
     version: int
     created_at: datetime
     updated_at: datetime
+    has_device_job: bool = False
 
     @property
     def untrusted_handoff(self) -> bool:
@@ -115,6 +117,7 @@ class Run:
     ended_at: datetime | None
     lease_expires_at: datetime | None = None
     tainted_by: tuple[RefId, ...] = ()
+    device_id: UUID | None = None
 
 
 def next_attempt_checkpoint(previous: JsonObject) -> JsonObject:
@@ -133,6 +136,7 @@ def owns_run_lease(
         current is None
         or current.id != lease.id
         or current.lease_epoch != lease.lease_epoch
+        or current.device_id != lease.device_id
         or current.status != "running"
     ):
         return False
@@ -154,6 +158,7 @@ class TaskDraft:
     conversation_id: UUID | None = None
     priority: int = 0
     parent_id: UUID | None = None
+    device_job: JsonObject | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if not 1 <= len(self.title) <= 200 or not -100 <= self.priority <= 100:
@@ -252,6 +257,8 @@ class TaskStore(Protocol):
         lock: bool = False,
     ) -> Task | None: ...
 
+    async def device_job(self, ctx: TenantContext, task_id: UUID) -> JsonObject | None: ...
+
     async def list_tasks(
         self, ctx: TenantContext, filters: TaskFilter, *, limit: int = 50
     ) -> list[Task]:
@@ -307,7 +314,13 @@ class TaskStore(Protocol):
     async def get_run(self, ctx: TenantContext, run_id: UUID) -> Run | None: ...
 
     async def claim_run(
-        self, ctx: TenantContext, run_id: UUID, now: datetime, *, epoch: int | None = None
+        self,
+        ctx: TenantContext,
+        run_id: UUID,
+        now: datetime,
+        *,
+        epoch: int | None = None,
+        device_id: UUID | None = None,
     ) -> Run | None: ...
 
     async def renew_run(self, ctx: TenantContext, run: Run, now: datetime) -> bool: ...

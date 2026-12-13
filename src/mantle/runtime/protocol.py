@@ -28,6 +28,7 @@ class InvokeOutcome:
     error: str | None = None
 
 
+type ProgressSink = Callable[[float], Awaitable[None]]
 type LogSink = Callable[[str, str], Awaitable[None]]
 
 
@@ -45,6 +46,7 @@ class DeviceBridge(Protocol):
         run_id: UUID,
         timeout_s: float,
         on_log: LogSink | None = None,
+        on_progress: ProgressSink | None = None,
         lease_epoch: int | None = None,
     ) -> InvokeOutcome:
         """Raises ``DeviceOffline`` when the device cannot be reached."""

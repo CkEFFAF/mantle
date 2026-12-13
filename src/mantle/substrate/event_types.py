@@ -247,6 +247,12 @@ class _TaskPayload(_UserPayload):
     status: Literal["queued", "running", "waiting", "paused", "done", "failed", "cancelled"]
 
 
+class _FencedPayload(_UserPayload):
+    device_id: UUID
+    run_id: UUID
+    lease_epoch: int = Field(ge=0)
+
+
 class _RunPayload(_UserPayload):
     task_id: UUID
     bot_id: UUID
@@ -370,6 +376,7 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "task.updated": _TaskPayload,
         "run.started": _RunPayload,
         "run.progress": _RunPayload,
+        "outbox.fenced": _FencedPayload,
         "run.ended": _RunPayload,
         "conversation.created": _ConversationPayload,
         "conversation.updated": _ConversationPayload,

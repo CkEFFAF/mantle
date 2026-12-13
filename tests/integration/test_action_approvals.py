@@ -132,3 +132,177 @@ async def test_browser_reviews(
         assert (await http.get(url + "?status=approved", headers=mine)).json()[0][
             "id"
         ] == path.split("/")[-1]
+
+
+@pytest.mark.integration
+async def test_browser_placement_approval_and_fenced_result(
+    migrated_database: DatabaseUrls, users: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from mantle_protocol import ResultPayload
+
+    from mantle.fabric.links import InvokeEvent
+
+    async with (
+        AsyncClient(trust_env=False) as http,
+        _gateway(migrated_database, tmp_path, automation=True, pool_size=1) as server,
+    ):
+        base, app = server
+        owner, other = await _login_users(migrated_database, server, http)
+        mine = {"Cookie": owner.cookie, CSRF_HEADER: owner.csrf}
+        theirs = {"Cookie": other.cookie, CSRF_HEADER: other.csrf}
+        bot = await owner.post(
+            "/v1/bots",
+            {"template": "research", "slug": "runner", "name": "Runner"},
+            key=UUID(int=8810),
+        )
+        ctx = TenantContext(next(iter(USERS)))
+        device = UUID(int=8811)
+        db = await app.state.databases.get()
+        now = app.state.supervision_clock.now()
+        async with db.tenant_transaction(ctx) as conn:
+            await conn.execute(
+                """
+              INSERT INTO public.devices (
+              id,owner_kind,owner_id,name,labels,projects,inventory,inventory_hash,excluded,public_key,
+              cert_serial,cert_expires_at,enrolled_at,last_inventory_at,protocol_version,client_version)
+              VALUES ($1,'user',$2,'Build host','{}','{}','{}',$3,'{}',$4,$5,$6,$7,$7,4,'0.1.0')
+            """,
+                device,
+                ctx.user_id,
+                b"h" * 32,
+                b"d" * 32,
+                "a502",
+                now + timedelta(days=30),
+                now,
+            )
+
+        class Links:
+            sent: list[tuple[UUID, int]] = []
+
+            def online(self, owner_id, device_id):
+                if owner_id == ctx.user_id and device_id == device:
+                    return frozenset({"invoke.v1", "jobs.v1"})
+                return None
+
+            async def invoke(self, owner_id, device_id, op, args, *, run_id, lease_epoch, **kwargs):
+                assert owner_id == ctx.user_id and device_id == device and op == "compute.job"
+                assert (
+                    args["argv"] == ["program", "secret-argument"]
+                    and args["allowed_root"] == "/project"
+                )
+                await kwargs["listener"](InvokeEvent("progress", "private-output", percent=50))
+                live = await PostgresTaskStore(
+                    db, PostgresEventLog(db, app.state.supervision_clock)
+                ).get_run(ctx, run_id)
+                assert live is not None and live.checkpoint["in_flight"]
+                self.sent.append((run_id, lease_epoch))
+                return ResultPayload(
+                    ok=True,
+                    data={"exit_code": 0, "timed_out": False, "stdout_tail": "private-output"},
+                )
+
+        links = Links()
+        monkeypatch.setattr(app.state, "device_links", links, raising=False)
+        url = base + f"/v1/bots/{bot['id']}/placement"
+        placement = {"version": bot["version"], "home_device": str(device), "allowed_devices": []}
+        job = {
+            "bot_id": bot["id"],
+            "title": "Run on desktop",
+            "device_job": {
+                "op": "compute.job",
+                "cwd": "/project",
+                "steps": [["program", "secret-argument"]],
+            },
+        }
+        key = {"Idempotency-Key": str(UUID(int=8812))}
+        assert (await http.put(url, json=placement)).status_code == 401
+        assert (
+            await http.put(url, json=placement, headers={"Cookie": owner.cookie})
+        ).status_code == 403
+        other_step = await http.post(
+            base + "/v1/auth/step-up", json={"password": PASSWORD}, headers=theirs
+        )
+        assert other_step.status_code == 204
+        theirs[CSRF_HEADER] = other_step.headers[CSRF_HEADER]
+        theirs["Cookie"] = "; ".join(
+            row.split(";", 1)[0] for row in other_step.headers.get_list("set-cookie")
+        )
+        assert (await http.put(url, json=placement, headers=theirs)).status_code == 404
+        assert (await http.put(url, json=placement, headers=mine)).status_code == 401
+        assert (
+            await http.post(base + "/v1/tasks", json=job, headers={**mine, **key})
+        ).status_code == 401
+        step = await http.post(base + "/v1/auth/step-up", json={"password": PASSWORD}, headers=mine)
+        assert step.status_code == 204
+        mine[CSRF_HEADER] = step.headers[CSRF_HEADER]
+        mine["Cookie"] = "; ".join(
+            row.split(";", 1)[0] for row in step.headers.get_list("set-cookie")
+        )
+        assert (
+            await http.put(url, json={**placement, "home_device": str(UUID(int=999))}, headers=mine)
+        ).status_code == 404
+        duplicate = {**placement, "allowed_devices": [str(device), str(device)]}
+        assert (await http.put(url, json=duplicate, headers=mine)).status_code == 422
+        malformed = {
+            **job,
+            "device_job": {**job["device_job"], "steps": [["private-argument"], []]},
+        }
+        rejected = await http.post(base + "/v1/tasks", json=malformed, headers={**mine, **key})
+        assert rejected.status_code == 422 and "private-argument" not in rejected.text
+        placed = await http.put(url, json=placement, headers=mine)
+        assert placed.status_code == 200 and placed.json()["home_device"] == str(device)
+        assert (await http.put(url, json=placement, headers=mine)).status_code == 409
+        created = await http.post(base + "/v1/tasks", json=job, headers={**mine, **key})
+        assert created.status_code == 201 and created.json()["has_device_job"]
+        assert "secret-argument" not in created.text
+        tid = created.json()["id"]
+        replay = await http.post(base + "/v1/tasks", json=job, headers={**mine, **key})
+        assert replay.status_code == 201 and replay.json()["id"] == tid
+        view = base + "/v1/tasks/" + tid
+        assert (await http.get(view, headers=theirs)).status_code == 404
+
+        async def until(status):
+            async with asyncio.timeout(10):
+                while True:
+                    reply = await http.get(view, headers=mine)
+                    assert reply.status_code == 200 and "secret-argument" not in reply.text
+                    if reply.json()["status"] in (status, "failed"):
+                        assert reply.json()["status"] == status
+                        return reply.json()
+                    await asyncio.sleep(0.05)
+
+        assert (await until("waiting"))["waiting_on"] == "approval"
+        approvals = await http.get(base + "/v1/approvals", headers=mine)
+        assert "secret-argument" not in approvals.text and not links.sent
+        [item] = approvals.json()
+        assert item["device_id"] == str(device)
+        approved = await http.post(
+            base + f"/v1/approvals/{item['id']}/approve", json={}, headers=mine
+        )
+        assert approved.status_code == 200
+        assert (await until("done"))["progress"] == {"total": 1, "completed": 1}
+        runs = await http.get(view + "/runs", headers=mine)
+        [run] = runs.json()
+        assert "private-output" not in runs.text and "secret-argument" not in runs.text
+        assert run["device_id"] == str(device) and run["lease_epoch"] > 1
+        assert links.sent == [(UUID(run["id"]), run["lease_epoch"])]
+        cleared = await http.put(
+            url,
+            json={"version": placed.json()["version"], "home_device": None, "allowed_devices": []},
+            headers=mine,
+        )
+        assert cleared.status_code == 200 and cleared.json()["home_device"] is None
+        fixed = {**job, "device_job": {**job["device_job"], "device_id": str(device)}}
+        async with asyncio.timeout(5):
+            pinned = await http.post(
+                base + "/v1/tasks",
+                json=fixed,
+                headers={**mine, "Idempotency-Key": str(UUID(int=8813))},
+            )
+        assert pinned.status_code == 201
+        tid = pinned.json()["id"]
+        view = base + "/v1/tasks/" + tid
+        assert (await until("waiting"))["waiting_on"] == "approval"
+        assert (await http.post(view + "/cancel", headers=mine)).status_code == 200

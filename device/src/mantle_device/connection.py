@@ -35,6 +35,8 @@ from mantle_protocol import (
     LogPayload,
     PingFrame,
     PongFrame,
+    ProgressFrame,
+    ProgressPayload,
     ProofFrame,
     ProofPayload,
     ProtocolError,
@@ -94,6 +96,7 @@ class _Wire:
         self.calls_allowed = False
         self.briefs_allowed = False
         self.files_v2 = False
+        self.jobs_v1 = False
         self.calls: dict[int, asyncio.Future[CallResultPayload]] = {}
 
     async def call(self, invoke_id: int, tool: str, args: dict[str, object]) -> tuple[bool, str]:
@@ -319,6 +322,8 @@ async def _invoke(wire: _Wire, operations: Operations, frame: InvokeFrame) -> No
     """Run one operation and answer with logs and a result; failures become safe errors."""
 
     async def emit(level: str, message: str) -> None:
+        if job:
+            return
         await wire.send(
             LogFrame(
                 id=0,
@@ -347,12 +352,29 @@ async def _invoke(wire: _Wire, operations: Operations, frame: InvokeFrame) -> No
             and not wire.files_v2
         ):
             raise OperationError("forbidden", "File service was not negotiated")
+        if frame.p.op == "compute.job" and (not wire.jobs_v1 or frame.p.lease_epoch < 1):
+            raise OperationError("forbidden", "Device jobs require a negotiated lease")
+        job = (
+            wire.jobs_v1
+            and frame.p.lease_epoch > 0
+            and (
+                frame.p.op == "compute.job"
+                or frame.p.op == "shell.exec"
+                and frame.p.args.get("job_step") is True
+            )
+        )
+        if job:
+            await wire.send(ProgressFrame(id=0, re=frame.id, p=ProgressPayload(percent=0)))
         data = await operations.run(
             frame.p.op,
             dict(frame.p.args),
             emit,
             call if frame.p.op == "agent.run" and wire.calls_allowed else None,
         )
+        if job and isinstance(data, dict):
+            # Device tasks need a status only. Their output is never a prompt.
+            data = {k: data[k] for k in ("exit_code", "timed_out", "duration_s") if k in data}
+            await wire.send(ProgressFrame(id=0, re=frame.id, p=ProgressPayload(percent=100)))
         result = ResultPayload(ok=True, data=data)  # type: ignore[arg-type]
     except asyncio.CancelledError:
         result = _failure("state_conflict", "The operation was cancelled")
@@ -404,6 +426,7 @@ async def run_device(
                             wire, enrolled, key, operations.features()
                         )
                         wire.files_v2 = "files.v2" in granted
+                        wire.jobs_v1 = "jobs.v1" in granted
                         wire.calls_allowed = CALL_FEATURE in granted
                         wire.briefs_allowed = wire.calls_allowed and BRIEF_FEATURE in granted
                         accepted = True

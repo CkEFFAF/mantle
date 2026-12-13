@@ -4,7 +4,8 @@ import asyncio
 import hmac
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
-from datetime import datetime
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
@@ -72,6 +73,14 @@ def _token(row: asyncpg.Record) -> EnrollmentToken:
         ),
         row["expires_at"],
     )
+
+
+@dataclass(frozen=True, slots=True)
+class DeviceOption:
+    id: UUID
+    labels: tuple[str, ...]
+    live_features: frozenset[str]
+    ads: list[CapabilityAd] = field(default_factory=list)
 
 
 class PostgresDeviceRegistry:
@@ -181,6 +190,50 @@ class PostgresDeviceRegistry:
         return _device(row) if row is not None else None
 
     @tenant_query
+    async def placement_options(
+        self,
+        ctx: TenantContext,
+        ids: tuple[UUID, ...],
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> list[DeviceOption]:
+        """One scoped lookup, without loading potentially large inventory documents."""
+        async with self._database.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            rows = await conn.fetch(
+                """
+                SELECT d.id,d.labels, CASE WHEN d.status='online' AND d.last_seen_at>$3
+                    THEN d.job_features ELSE '{}'::text[] END AS features,a.capability,a.version,a.attributes,a.policy,a.health,a.updated_at
+                FROM public.devices d LEFT JOIN public.capability_ads a
+                  ON a.device_id=d.id AND a.owner_id=d.owner_id
+                 AND a.capability IN ('shell.exec','compute.job')
+                WHERE d.id=ANY($1::uuid[]) AND d.revoked_at IS NULL AND d.cert_expires_at>$2
+            """,
+                list(ids),
+                now,
+                now - timedelta(seconds=75),
+            )
+        result: dict[UUID, DeviceOption] = {}
+        for row in rows:
+            key = row["id"]
+            ads = result.setdefault(
+                key, DeviceOption(key, tuple(row["labels"]), frozenset(row["features"]))
+            ).ads
+            if row["capability"] is not None:
+                ads.append(
+                    CapabilityAd(
+                        row["capability"],
+                        row["version"],
+                        row["attributes"],
+                        row["policy"],
+                        row["health"],
+                        row["updated_at"],
+                    )
+                )
+        return list(result.values())
+
+    @tenant_query
     async def list_devices(
         self, ctx: TenantContext | None, *, limit: int = 50, before: UUID | None = None
     ) -> list[Device]:
@@ -238,6 +291,13 @@ class PostgresDeviceRegistry:
                 async with self._database.claimed_user(conn, owner):
                     await self._events._insert(conn, device_event(owner, kind, link.device_id))
             if action == "attach":
+                async with self._database.claimed_user(conn, result["owner_id"]):
+                    await conn.execute(
+                        "UPDATE public.devices SET job_features=$3 WHERE id=$1 AND connection_id=$2",
+                        link.device_id,
+                        link.connection_id,
+                        list(link.job_features),
+                    )
                 await conn.execute(
                     "SELECT pg_catalog.pg_notify($1, $2)", _LINKS, str(link.device_id)
                 )
