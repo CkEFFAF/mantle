@@ -18,6 +18,8 @@ from mantle.core.tenancy import GLOBAL_OWNER_ID, TenantContext
 from mantle.core.trust import origin
 from mantle.models.embedding import DIMENSIONS, QWEN, EmbeddingGateway, EmbedResult
 from mantle.ops.jobs import Worker
+from mantle.substrate.context_protocol import ContextSearch
+from mantle.substrate.context_source import PostgresContextSource
 from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_fakes import InMemoryEventLog
@@ -631,4 +633,9 @@ async def test_recall_checks_phrases_and_falls_back_without_cutting_off_common_t
         query = RecallQuery((project,), text, touch=False)
         assert [hit.item.id for hit in await db.recall(WRITER, query, clock.now())] == [wanted]
         assert not await db.recall(OUTSIDER, query, clock.now())
+        search = ContextSearch((project,), text, clock.now(), include_personal=False)
+        source = PostgresContextSource(memory_db)
+        assert [piece.id for piece in await source.candidates(WRITER, search)] == [wanted]
+        assert not await source.candidates(OUTSIDER, search)
     assert not await db.recall(WRITER, RecallQuery((project,), "!!!"), clock.now())
+    assert not await source.candidates(WRITER, replace(search, text="!!!"))

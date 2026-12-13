@@ -154,7 +154,8 @@ _TEXT_CANDIDATES = r"""
         WHERE owner_id=u.id AND owner_kind=k.kind AND term=q.term OFFSET 0
       ) AS p LIMIT 4097
     ), strategy AS MATERIALIZED (
-      SELECT term IS NULL OR (SELECT count(*) FROM postings) > 4096 AS scan FROM lexical
+      SELECT pg_catalog.numnode(text) > 0 AS searchable,
+        term IS NULL OR (SELECT count(*) FROM postings) > 4096 AS scan FROM lexical
     ), visible AS NOT MATERIALIZED (
       SELECT id, owner_id, owner_kind, search FROM public.memory_items
       WHERE status = 'active' AND (valid_until IS NULL OR valid_until > $4)
@@ -171,7 +172,7 @@ _TEXT_CANDIDATES = r"""
       ) AS m
       WHERE NOT (SELECT scan FROM strategy)
       UNION ALL
-      SELECT id, search FROM visible WHERE (SELECT scan FROM strategy)
+      SELECT id, search FROM visible WHERE (SELECT searchable AND scan FROM strategy)
     )
     SELECT m.id FROM matches AS m CROSS JOIN lexical AS q
     WHERE m.search @@ q.text

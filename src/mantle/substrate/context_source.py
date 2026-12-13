@@ -59,21 +59,35 @@ _CANDIDATES = r"""
       ) END AS term FROM query AS q
     ), visible_owners AS MATERIALIZED (
       SELECT DISTINCT owner_id, owner_kind FROM visible
+    ), postings AS MATERIALIZED (
+      SELECT p.memory_id, p.owner_id, p.owner_kind
+      FROM lexical_query AS q CROSS JOIN visible_owners AS visible_owner
+      -- Parameterize the complete posting key before joining a memory. Without
+      -- this boundary PostgreSQL can read every term for a visible owner.
+      CROSS JOIN LATERAL (
+        SELECT memory_id, owner_id, owner_kind FROM public.memory_search_terms
+        WHERE (owner_id, owner_kind, term) =
+              (visible_owner.owner_id, visible_owner.owner_kind, q.term)
+        OFFSET 0
+      ) AS p
+      LIMIT 4097
+    ), strategy AS MATERIALIZED (
+      SELECT pg_catalog.numnode(text) > 0 AS searchable,
+        term IS NULL OR (SELECT count(*) FROM postings) > 4096 AS scan FROM lexical_query
     ), memory_text_matches AS (
       SELECT m.id, pg_catalog.ts_rank_cd(m.search, q.text) AS strength
-      FROM lexical_query AS q CROSS JOIN visible_owners AS visible_owner
-      JOIN public.memory_search_terms AS p
-        ON (p.owner_id, p.owner_kind) = (visible_owner.owner_id, visible_owner.owner_kind)
+      FROM lexical_query AS q CROSS JOIN postings AS p
       JOIN LATERAL (
         SELECT m.id, m.search FROM memory_visible AS m
         WHERE (m.id, m.owner_id, m.owner_kind) = (p.memory_id, p.owner_id, p.owner_kind)
         OFFSET 0
       ) AS m ON true
-      WHERE p.term = q.term AND m.search @@ q.text
+      WHERE NOT (SELECT scan FROM strategy) AND m.search @@ q.text
       UNION ALL
       SELECT m.id, pg_catalog.ts_rank_cd(m.search, q.text) AS strength
       FROM lexical_query AS q CROSS JOIN memory_visible AS m
-      WHERE q.term IS NULL AND m.search @@ q.text
+      WHERE (SELECT searchable AND scan FROM strategy)
+        AND m.owner_id IN (SELECT owner_id FROM visible_owners) AND m.search @@ q.text
     ), memory_text AS (
       SELECT 'memory' AS domain, id, strength FROM memory_text_matches
       ORDER BY strength DESC, id LIMIT 40
