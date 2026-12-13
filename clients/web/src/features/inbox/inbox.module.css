@@ -86,6 +86,7 @@
   vertical-align: 2px;
 }
 .summary time, .meta, .empty, .details dt { color: var(--muted); font-size: 13px; }
+.noticeBody { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .meta { margin-block: 4px 6px; }
 .actions { gap: 4px 18px; font-size: 13px; }
 .actions :is(a, button) { gap: 5px; text-decoration: none; }

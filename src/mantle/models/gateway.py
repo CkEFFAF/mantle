@@ -33,6 +33,7 @@ from mantle.substrate.usage_protocol import (
     UsageEntry,
     UsageLimit,
     UsageStore,
+    WorkflowBudget,
 )
 
 from .embedding import EmbeddingGateway, EmbeddingUnavailable, EmbedPurpose
@@ -92,6 +93,10 @@ class CatalogEntry:
     hosted_account_version: int | None = None
 
 
+type _HoldKey = UUID | tuple[Literal["workflow"], UUID]
+type _Reservation = tuple[_HoldKey, Decimal]
+
+
 type Catalog = Callable[[TenantContext], Awaitable[list[CatalogEntry]]]
 type AccountOpener = Callable[[TenantContext, UUID], AbstractAsyncContextManager[Adapter]]
 
@@ -148,10 +153,10 @@ class LocalBackgroundUnavailable(NoRouteAvailable):
 
 
 class LimitReached(RuntimeError):
-    def __init__(self, limit: UsageLimit) -> None:
+    def __init__(self, limit: UsageLimit | WorkflowBudget) -> None:
         super().__init__("A usage limit stops this call")
         self.limit_id = limit.id
-        self.action = limit.action
+        self.action = "pause" if isinstance(limit, WorkflowBudget) else limit.action
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,7 +256,7 @@ class ModelRouter:
             raise ValueError("Hosted completions require an account opener and reservation IDs")
         self._sticky: dict[tuple[UUID, str], tuple[UUID, str]] = {}
         self._calibration: dict[UUID, tuple[datetime, dict[str, float]]] = {}
-        self._reserved: dict[UUID, Decimal] = {}
+        self._reserved: dict[_HoldKey, Decimal] = {}
         self._locks: dict[UUID, asyncio.Lock] = {}
 
     async def context_budget(
@@ -373,12 +378,12 @@ class ModelRouter:
         estimate: Decimal | None,
         *,
         model_id: str | None = None,
-    ) -> tuple[list[tuple[UUID, Decimal]], list[UUID]]:
+    ) -> tuple[list[_Reservation], list[UUID]]:
         """Check every matching limit and hold the estimate against each until the call ends."""
         now = self._clock.now()
         zone = ZoneInfo(route.time_zone)
         tokens_in, tokens_out = _estimate_tokens(route.request)
-        held: list[tuple[UUID, Decimal]] = []
+        held: list[_Reservation] = []
         warnings: list[UUID] = []
         lock = self._locks.setdefault(ctx.user_id, asyncio.Lock())
         async with lock:
@@ -407,11 +412,25 @@ class ModelRouter:
                     raise _Switch(limit)
                 warnings.append(limit.id)
                 held.append((limit.id, amount))
+            if route.attribution.task_id:
+                budget = await self._usage.workflow_budget(ctx, route.attribution.task_id)
+                if budget is not None:
+                    # Share the hold across sibling tasks. Include tool definitions,
+                    # tool calls and multibyte prompts in the preflight estimate.
+                    workflow_key: _HoldKey = ("workflow", budget.id)
+                    estimate_tokens = Decimal(_prompt_bytes(route.request) + tokens_out)
+                    if (
+                        self._reserved.get(workflow_key, Decimal(0)) + estimate_tokens
+                        > budget.remaining
+                    ):
+                        await self._usage.block_workflow_budget(ctx, budget.id)
+                        raise LimitReached(budget)
+                    held.append((workflow_key, estimate_tokens))
             for limit_id, amount in held:
                 self._reserved[limit_id] = self._reserved.get(limit_id, Decimal(0)) + amount
         return held, warnings
 
-    def _release(self, held: Sequence[tuple[UUID, Decimal]]) -> None:
+    def _release(self, held: Sequence[_Reservation]) -> None:
         for limit_id, amount in held:
             left = self._reserved.get(limit_id, Decimal(0)) - amount
             if left > 0:
@@ -431,7 +450,7 @@ class ModelRouter:
         response: ModelResponse | None,
         first_token: datetime | None = None,
         *,
-        held: Sequence[tuple[UUID, Decimal]],
+        held: Sequence[_Reservation],
     ) -> None:
         ended = self._clock.now()
 
@@ -730,6 +749,8 @@ class ModelRouter:
                 ctx, route, binding, entry, situation.estimates.get(key)
             )
             request = replace(route.request, model=binding.model)
+            if request.max_output_tokens is None and any(isinstance(k, tuple) for k, _ in held):
+                request = replace(request, max_output_tokens=_DEFAULT_OUTPUT)
             started = self._clock.now()
             emitted = False
             response: ModelResponse | None = None

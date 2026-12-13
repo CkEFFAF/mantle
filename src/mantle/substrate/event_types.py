@@ -247,6 +247,14 @@ class _TaskPayload(_UserPayload):
     status: Literal["queued", "running", "waiting", "paused", "done", "failed", "cancelled"]
 
 
+class _WorkflowPayload(_UserPayload):
+    workflow_id: UUID
+    workflow_run_id: UUID | None = None
+    node_id: str | None = None
+    attempt: int | None = None
+    status: str | None = None
+
+
 class _TriggerPayload(_UserPayload):
     trigger_id: UUID
     bot_id: UUID
@@ -384,6 +392,12 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "run.started": _RunPayload,
         "run.progress": _RunPayload,
         "outbox.fenced": _FencedPayload,
+        "workflow.created": _WorkflowPayload,
+        "workflow.updated": _WorkflowPayload,
+        "workflow.deleted": _WorkflowPayload,
+        "workflow.run_started": _WorkflowPayload,
+        "workflow.step_changed": _WorkflowPayload,
+        "workflow.run_ended": _WorkflowPayload,
         "trigger.created": _TriggerPayload,
         "trigger.updated": _TriggerPayload,
         "trigger.fired": _TriggerPayload,

@@ -62,6 +62,7 @@ from mantle.substrate.shares import PostgresSharingStore
 from mantle.substrate.tasks import PostgresTaskStore
 from mantle.substrate.triggers import PostgresTriggerStore
 from mantle.substrate.usage import PostgresUsageStore
+from mantle.substrate.workflows import PostgresWorkflowStore
 
 ALICE_CONTEXT = TenantContext(user_id=ALICE, group_ids=(TEAM,))
 BOB_CONTEXT = TenantContext(user_id=BOB, group_ids=())
@@ -269,6 +270,22 @@ TENANT_CONVERSATION_QUERIES = {
     )
 }
 # The fake/PostgreSQL cases for these methods live in test_trigger_store.py.
+TENANT_WORKFLOW_QUERIES = {
+    f"PostgresWorkflowStore.{name}"
+    for name in (
+        "define",
+        "get",
+        "definitions",
+        "run",
+        "persist",
+        "active",
+        "read",
+        "review",
+        "decision",
+        "input_for",
+        "notice",
+    )
+}
 TENANT_TRIGGER_QUERIES = {
     f"PostgresTriggerStore.{name}"
     for name in (
@@ -353,6 +370,8 @@ TENANT_USAGE_QUERIES = {
     f"PostgresUsageStore.{name}"
     for name in (
         "record",
+        "workflow_budget",
+        "block_workflow_budget",
         "prompt_calibration",
         "totals",
         "spent",
@@ -452,6 +471,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresBotStore,
             PostgresTaskStore,
             PostgresTriggerStore,
+            PostgresWorkflowStore,
             PostgresConversationStore,
             PostgresDeviceAccessStore,
             PostgresExperimentStore,
@@ -539,6 +559,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_BOT_QUERIES
         | TENANT_TASK_QUERIES
         | TENANT_TRIGGER_QUERIES
+        | TENANT_WORKFLOW_QUERIES
         | TENANT_CONVERSATION_QUERIES
         | TENANT_DEVICE_ACCESS_QUERIES
         | TENANT_EXPERIMENT_QUERIES

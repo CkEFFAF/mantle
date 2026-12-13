@@ -73,6 +73,7 @@ from .routes import (
     tokens,
     triggers,
     usage,
+    workflows,
 )
 from .supervision import install as install_supervision
 from .supervision import on_event, run_supervision
@@ -312,6 +313,7 @@ def create_app(
             tasks.install(app, clock=clock, ids=next_id)
             if "m5" in config.features:
                 triggers.install(app)
+                app.include_router(workflows.router)
             conversations.install(app, clock=clock, ids=next_id)
             if "m3" in config.features:
                 episodes.install(app)

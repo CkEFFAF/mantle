@@ -31,6 +31,7 @@ from .usage_protocol import (
     UsageEntry,
     UsageLimit,
     UsageTotal,
+    WorkflowBudget,
     limit_event,
 )
 
@@ -290,6 +291,35 @@ class PostgresUsageStore:
             return await conn.fetchval(_HOSTED_SETTLE, ctx.user_id, call_id, micros) is not None
 
     @tenant_query
+    async def workflow_budget(self, ctx: TenantContext, task_id: UUID) -> WorkflowBudget | None:
+        async with self._database.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(
+                """
+                SELECT r.id, CASE WHEN r.budget_blocked OR r.ended_at IS NOT NULL THEN 0
+                                 ELSE greatest(0,r.max_tokens-r.spent_tokens) END AS remaining
+                FROM public.tasks t JOIN public.workflow_runs r
+                  ON r.id=t.workflow_run_id AND r.owner_id=t.owner_id
+                WHERE t.owner_id=$1 AND t.id=$2 AND r.max_tokens IS NOT NULL
+            """,
+                ctx.user_id,
+                task_id,
+            )
+            return WorkflowBudget(row["id"], row["remaining"]) if row else None
+
+    @tenant_query
+    async def block_workflow_budget(self, ctx: TenantContext, run_id: UUID) -> None:
+        async with self._database.tenant_transaction(ctx) as conn:
+            await conn.execute(
+                """
+                UPDATE public.workflow_runs SET budget_blocked=true
+                WHERE owner_id=$1 AND id=$2 AND ended_at IS NULL AND max_tokens IS NOT NULL
+                  AND NOT budget_blocked
+            """,
+                ctx.user_id,
+                run_id,
+            )
+
+    @tenant_query
     async def record(self, ctx: TenantContext, entry: UsageEntry) -> None:
         async with self._database.tenant_transaction(ctx) as conn:
             await conn.execute(
@@ -317,6 +347,18 @@ class PostgresUsageStore:
                 entry.prompt_adapter,
                 entry.prompt_bytes,
             )
+            if entry.task_id and (tokens := entry.input_tokens + entry.output_tokens):
+                await conn.execute(
+                    """
+                    UPDATE public.workflow_runs r SET spent_tokens=r.spent_tokens+$3
+                    FROM public.tasks t WHERE t.owner_id=$1 AND t.id=$2
+                      AND r.owner_id=t.owner_id AND r.id=t.workflow_run_id
+                      AND r.max_tokens IS NOT NULL
+                """,
+                    ctx.user_id,
+                    entry.task_id,
+                    tokens,
+                )
             await conn.execute(
                 _BUCKET,
                 ctx.user_id,

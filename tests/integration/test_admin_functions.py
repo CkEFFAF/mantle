@@ -21,6 +21,7 @@ from mantle.substrate.database import Database
 APP_ADMIN_FUNCTIONS = {
     "trigger_position",
     "advance_trigger_position",
+    "recover_workflow_wakes",
     "advance_cursor",
     "claim_first_admin",
     "claim_jobs",

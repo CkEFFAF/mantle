@@ -93,6 +93,7 @@ class InMemoryTaskStore:
             updated_at=now,
             has_device_job=draft.device_job is not None,
             trigger_id=draft.trigger_id,
+            workflow_run_id=draft.workflow_run_id,
         )
         async with self._work(ctx, work) as unit:
             await self._events.append(ctx, task_event(ctx, task, "task.created"), uow=unit)
@@ -264,7 +265,7 @@ class InMemoryTaskStore:
             error_code=None,
             started_at=now,
             ended_at=None,
-            tainted_by=((f"task:{task.id}",) if task.trigger_id else ())
+            tainted_by=((f"task:{task.id}",) if task.trigger_id or task.workflow_run_id else ())
             if last is None
             else last.tainted_by,
         )

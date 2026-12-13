@@ -71,6 +71,7 @@ class TaskReply(BaseModel):
     updated_at: datetime
     has_device_job: bool = False
     trigger_id: UUID | None = None
+    workflow_run_id: UUID | None = None
 
 
 class RunReply(BaseModel):
@@ -128,6 +129,7 @@ def _task(task: Task) -> TaskReply:
         updated_at=task.updated_at,
         has_device_job=task.has_device_job,
         trigger_id=task.trigger_id,
+        workflow_run_id=task.workflow_run_id,
     )
 
 

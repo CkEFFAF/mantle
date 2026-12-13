@@ -108,7 +108,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 
 - 主键 UUIDv7；作用域 id 为路径（`user:<id>/project:<slug>`）。
 - 可编辑实体带 `version int`，更新使用 `WHERE version = $n`，冲突返回 `409 version_conflict`，响应含当前版本。
-- 资料库条目和会话归档使用 `deleted_at` 或 `archived_at` 支持恢复。触发器删除后保留不可恢复的标记以支持已排队任务读取输入和结算，删除时立即清除 Webhook 密钥摘要。其余对象硬删除并写事件。
+- 资料库条目和会话归档使用 `deleted_at` 或 `archived_at` 支持恢复。触发器删除后保留不可恢复的标记以支持已排队任务读取输入和结算，删除时立即清除 Webhook 密钥摘要。工作流定义删除后停用并保留标记，既有运行按启动时的版本快照结束。其余对象硬删除并写事件。
 - 所有 `jsonb` 列在应用层有 Pydantic 模型并限制大小（默认 64 KiB，消息内容 256 KiB，动作日志内机器人多字段差异的加密信封上限 512 KiB，见 [m25 §25.4](specs/modules/m25-cross-cutting.md)）。
 
 ### 3.3 信任与来源（D-3）
@@ -285,9 +285,9 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `approvals` | `id`、`bot_id`、`run_id`、`task_id`、`action jsonb`（`ActionRequest` 快照）、`summary`、`estimate jsonb`、`tainted_by jsonb`、`status` ∈ `pending|approved|denied|expired|cancelled`、`decided_via` ∈ `ui|reply|rule|channel`、`decided_at`、`expires_at`、`remember jsonb` |
 | `triggers` | `id`、`bot_id`、`name`、`kind` ∈ `schedule|event|absence|webhook|manual`、`spec jsonb`、`task_template jsonb`、`enabled`、`next_fire_at`、`last_fired_at`、`last_result`、`fire_count`、`failure_streak`、`webhook_secret_hash`、`version`；索引 `(next_fire_at) WHERE enabled`（定时扫描，例外，经函数） |
 | `trigger_fires` | `trigger_id`、`dedupe_key`（唯一）、`fired_at`、`task_id`、`outcome` |
-| `workflows` | `id`、`name`、`version`、`graph jsonb`、`source` ∈ `user|template|import`、`enabled` |
-| `workflow_runs` | `id`、`workflow_id`、`workflow_version`、`status` ∈ `running|waiting|done|failed|cancelled`、`inputs jsonb`、`variables jsonb`、`active_nodes text[]`、`stop jsonb`、`started_at`、`ended_at` |
-| `workflow_steps` | `workflow_run_id`、`node_id`、`attempt`、`status`、`input jsonb`、`output jsonb`、`wake_at`、`started_at`、`ended_at`；主键 `(owner_id, workflow_run_id, node_id, attempt)` |
+| `workflows` | `id`、`name`、`version`、`graph jsonb`（加密）、`source` ∈ `user|template|import`、`enabled`、`deleted_at` |
+| `workflow_runs` | `id`、`workflow_id`、`workflow_version`、加密 `graph` 快照、`revision`、`wake_at`、`max_tokens`、`spent_tokens`、`budget_blocked`、`status` ∈ `running|waiting|done|failed|cancelled`、`inputs jsonb`、`variables jsonb`、`active_nodes text[]`、`stop jsonb`、`started_at`、`ended_at` |
+| `workflow_steps` | `id`、`workflow_run_id`、`node_id`、`attempt`、`ordinal`、`kind`、`task_id`、`approval_id`、`status`、加密 `input jsonb`、`output jsonb`、`wake_at`、`started_at`、`ended_at`；主键 `(owner_id, workflow_run_id, node_id, attempt)` |
 | `notification_channels` | `id`、`kind` ∈ `email|webpush|telegram|qq|webhook`、`config jsonb`、`credential_ciphertext`、`credential_nonce`、`dek_kid`、`verified_at`、`enabled` |
 
 #### M6 设备网络
@@ -502,7 +502,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 导入 | `import.created`、`import.status_changed` |
 | 文件与文档 | `library.item_created|updated|deleted`、`document.snapshot`、`comment.created|updated|resolved|deleted` |
 | 收件箱 | `notification.changed`，仅个人通知频道，负载为 `user_id` 与 `reason`（`received`、`updated`、`settings`） |
-| 自动化 | `approval.requested|decided|expired`、`trigger.created|updated|deleted|fired|settled|disabled`、`workflow.run_started|step_changed|run_ended` |
+| 自动化 | `approval.requested|decided|expired`、`trigger.created|updated|deleted|fired|settled|disabled`、`workflow.created|updated|deleted|run_started|step_changed|run_ended` |
 | 设备网络 | `device.link_added|link_changed`、`agent.detected`、`agent.session_started|ended`、`transfer.started|completed|failed`、`outbox.fenced` |
 | 平台 | `plugin.installed|updated|removed`、`backup.completed|failed|verified`、`export.ready`、`account.deletion_scheduled`、`upgrade.completed` |
 
@@ -530,7 +530,8 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `office.convert_pdf` | background | 首次请求预览时按文件版本去重，可在未启用 Collabora 时独立运行 | M4 |
 | `attention.digest` | background | 早间与离开后返回 | M5 |
 | `trigger.tick` | interactive | 后台进程选主，空闲时每 0.5 s 查到期索引，允许误差 5 s | M5 |
-| `workflow.wake` | interactive | 节点 `wake_at` | M5 |
+| `workflow.wake` | interactive | 对应运行修订的 `wake_at`，包含最早的节点等待或全局停止检查 | M5-04 |
+| `workflow.exhausted` | interactive | 领导锁 12 下回收已耗尽重试的唤醒，换新作业 ID 并清理对应修订 | M5-04 |
 | `approval.expire` | background | 每分钟 | M5 |
 | `device.recheck` | background | 进入设备等待时在同一事务排队，15 秒后按运行和纪元重查，退出等待即停止 | M5-02 |
 | `transfer.cleanup` | background | 每日 | M6 |

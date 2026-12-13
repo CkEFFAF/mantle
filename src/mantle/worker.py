@@ -13,6 +13,7 @@ from mantle_protocol.model_completion import LocalCompletionRequest, LocalMessag
 from mantle.attention.service import Attention
 from mantle.auth.principal import background_principal, with_memberships
 from mantle.automation.service import TriggerEngine
+from mantle.automation.workflows import WorkflowEngine
 from mantle.core.clock import SystemClock
 from mantle.core.ids import UUID7Source
 from mantle.core.protocol import Clock
@@ -74,6 +75,8 @@ from mantle.substrate.trigger_work import TriggerLeader, leader
 from mantle.substrate.triggers import PostgresTriggerStore
 from mantle.substrate.triggers_protocol import Trigger
 from mantle.substrate.usage import PostgresUsageStore
+from mantle.substrate.workflows import PostgresWorkflowStore
+from mantle.substrate.workflows_protocol import EXHAUSTED, WAKE
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -259,9 +262,16 @@ def inbox_worker(database: Database, clock: Clock) -> Worker:
     async def deliver(job: Job) -> None:
         if not job.owner_id:
             raise ValueError("Missing delivery owner")
+        ctx = background_principal(job.owner_id).tenant()
+        text = (
+            await PostgresWorkflowStore(database, events).notice(ctx, UUID(job.payload["target"]))
+            if job.payload.get("source") == "workflow"
+            else None
+        )
         if await service.consume(
-            background_principal(job.owner_id).tenant(),
+            ctx,
             job,
+            workflow_text=text,
             tasks=tasks,
             bots=bots,
             conversations=messages,
@@ -356,6 +366,32 @@ async def trigger_batch(
         return len(page)
 
 
+def workflow_worker(db: Database, clock: Clock) -> Worker:
+    worker = Worker(PostgresJobQueue(db, kinds=(WAKE, EXHAUSTED)), clock)
+    events = PostgresEventLog(db, clock)
+    engine = WorkflowEngine(
+        PostgresWorkflowStore(db, events),
+        PostgresTaskStore(db, events),
+        PostgresBotStore(db, events),
+        clock,
+        UUID7Source(clock),
+    )
+
+    @worker.job_handler(EXHAUSTED)
+    @worker.job_handler(WAKE)
+    async def advance(job: Job) -> None:
+        if not job.owner_id:
+            raise ValueError("Workflow wake requires an owner")
+        await engine.advance(
+            background_principal(job.owner_id).tenant(),
+            UUID(job.payload["run_id"]),
+            int(job.payload["revision"]),
+            exhausted=job.kind == EXHAUSTED,
+        )
+
+    return worker
+
+
 async def run_triggers(db: Database, dsn: str, clock: Clock, stop: asyncio.Event) -> None:
     events = PostgresEventLog(db, clock)
     engine = TriggerEngine(
@@ -367,7 +403,18 @@ async def run_triggers(db: Database, dsn: str, clock: Clock, stop: asyncio.Event
     )
     # Never consume a connection from the owner's pool to hold a leader lock,
     # even when the application is configured with only one connection.
-    locks = await Database.open(dsn, min_size=0, max_size=2)
+    locks = await Database.open(dsn, min_size=0, max_size=3)
+    workflows = workflow_worker(db, clock)
+
+    async def wake_workflows() -> None:
+        while not stop.is_set():
+            async with leader(locks, 12) as held:
+                processed = 0
+                if held:
+                    processed = await workflows.run_once()
+                    processed += await held.recover_workflows(clock.now())
+            if not processed:
+                await wait_for_work(stop, 0.25)
 
     async def follow(timers: bool) -> None:
         while not stop.is_set():
@@ -386,6 +433,7 @@ async def run_triggers(db: Database, dsn: str, clock: Clock, stop: asyncio.Event
         async with asyncio.TaskGroup() as group:
             group.create_task(follow(False))
             group.create_task(follow(True))
+            group.create_task(wake_workflows())
     finally:
         await locks.close()
 

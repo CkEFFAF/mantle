@@ -13,7 +13,7 @@
 | 0033、0043 | `approvals` | 复用 F-01，增加 `action`、`summary`、`estimate`、`tainted_by`、`expires_at`、`decided_via`、`consumed_at` 和加密 `invocation`。通过复合外键绑定属主与运行。 |
 | 0044 | `triggers` | `id`、`owner_*`、`bot_id`、`name`、`kind`（`schedule|event|absence|webhook|manual`）、`spec jsonb`、`task_template jsonb`、`enabled`、`next_fire_at`、`last_fired_at`、`last_result`、`fire_count`、`version` |
 | 0044 | `trigger_fires` | `trigger_id`、`owner_id`、`fired_at`、`dedupe_key`（属主、触发器内唯一）、`task_id`、`outcome`、`generation` 和加密 `context` |
-| 0045（预留） | `workflows`、`workflow_runs`、`workflow_steps` | 定义（`graph jsonb`、版本）；运行（状态、输入、当前节点集合、变量 `jsonb`）；步骤（节点 id、尝试、状态、输入、输出、开始结束、`wake_at`） |
+| 0045 | `workflows`、`workflow_runs`、`workflow_steps` | 定义（`graph jsonb`、版本）；运行（状态、输入、当前节点集合、变量 `jsonb`）；步骤（节点 id、尝试、状态、输入、输出、开始结束、`wake_at`） |
 | 0028、0043a | `runs` 上的租约 | M5-02 复用 `device_id`、`lease_epoch`、`lease_expires_at`。一个设备作业按步骤串行执行，每次运行只持有一个设备租约。工作流节点与计时器的持久化归 0045。详见[放置与恢复](../../development/m5-placement.md)。 |
 
 ## 3. 接口
@@ -54,6 +54,9 @@ HTTP：`/v1/triggers`（增删改、启停、`POST /{id}/fire` 手动触发、`G
 - 持久：每个步骤状态变化写表并发事件；引擎崩溃后从表恢复；计时器由作业队列 `run_after` 实现。
 - 步骤幂等：每个步骤带 `(workflow_run_id, node_id, attempt)` 键，下游动作使用该键作为幂等键。
 - 停止条件（夜间实验循环）：最大轮数、截止时间、预算（m27 限额）、指标阈值（读取记录字段）。
+- M5-04 采用有界的嵌套节点列表，`parallel` 后必须紧跟 `join`，避免任意回边造成无法界定的重放。启动锁定版本和加密快照，删除定义不影响已启动运行。每次提交一个步骤的动作、状态、事件和下次唤醒。作业耗尽会由持有锁 12 的进程重新投递清理任务，旧修订不再执行。
+- 直接工具仅支持读取本人记录标量的 `records.get`。有副作用的操作交给 `task` 走现有机器人权限与审批，避免绕过运行时的授权边界。工作流审批只允许一次性决定。通知发往收件箱，外部渠道归 M5-08。
+- 预算沿用 [m27 预扣](m27-model-gateway.md)，按整个运行累计已入账输入、输出 token，模型请求前检查同一网关进程内的在途预扣。余额不足时持久化停止标记。估算与供应商实际用量可能有差异。示例、大小上限与回滚见[运行说明](../../development/m5-workflows.md)。
 - 导入转换器（M5-09）：从 n8n、GitHub Actions 风格 YAML 的子集转换为图；不支持的节点列出并拒绝整体导入。
 
 ### 4.3 审批

@@ -2342,6 +2342,10 @@ async function installInbox(page: Page) {
   }
   return { ...live, loaded, decisions, answers, prefs, conflict: () => { version++ },
     expire() { stale = true; refresh() },
+    workflow() {
+      entries.unshift({ ...notice(907, 'workflow.notice', { workflow_step_id: id(27) }), body: 'Report <b>ready</b>' })
+      refresh()
+    },
     receive() { entries.push(notice(906, 'task.done', { task_id: id(12) }, 'normal')); refresh() },
   }
 }
@@ -2383,6 +2387,19 @@ test('inbox groups notifications, restores reminders, refreshes over WS and read
   await expect(page.getByRole('article')).toHaveCount(1)
   await page.getByRole('button', { name: 'Mark loaded as read' }).click()
   await expect(page.getByText('No unread notifications')).toBeVisible()
+})
+
+test('workflow notices show literal text and only offer read and reminder actions', async ({ page }) => {
+  const live = await installInbox(page)
+  live.workflow()
+  await page.goto('/inbox')
+  const entry = page.getByRole('article').filter({ hasText: 'Workflow update' })
+  await expect(entry.getByText('Report <b>ready</b>')).toBeVisible()
+  await expect(entry.getByRole('button')).toHaveCount(2)
+  await entry.getByRole('button', { name: 'Mark as read' }).click()
+  await expect(entry.getByRole('button', { name: 'Mark as unread' })).toBeVisible()
+  await expect(entry.getByRole('button', { name: 'Snooze for 1 hour' })).toBeVisible()
+  expect(live.loaded).toEqual([])
 })
 
 test('inbox decisions use live details, one-time consent and original question endpoints', async ({ page }) => {

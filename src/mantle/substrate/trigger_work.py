@@ -24,6 +24,9 @@ class TriggerLeader:
         rows = await self.conn.fetch("SELECT * FROM public.mantle_due_triggers($1,$2)", now, limit)
         return [(r["owner_id"], r["trigger_id"]) for r in rows]
 
+    async def recover_workflows(self, now: datetime) -> int:
+        return int(await self.conn.fetchval("SELECT admin.recover_workflow_wakes($1)", now))
+
     async def position(self) -> EventPosition:
         row = await self.conn.fetchrow("SELECT * FROM admin.trigger_position()")
         assert row
@@ -36,7 +39,7 @@ class TriggerLeader:
 
 
 @asynccontextmanager
-async def leader(db: Database, key: Literal[10, 11]) -> AsyncIterator[TriggerLeader | None]:
+async def leader(db: Database, key: Literal[10, 11, 12]) -> AsyncIterator[TriggerLeader | None]:
     """The lease lives on a separate connection from the per-owner transactions."""
     async with db.unscoped_transaction() as conn:
         acquired = await conn.fetchval(

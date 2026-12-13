@@ -194,6 +194,7 @@ class Supervisor:
         transaction: RunTransaction | None = None,
         access: DeviceAccessStore | None = None,
         device_jobs: DeviceJobs | None = None,
+        workflow_input: Callable[[TenantContext, UUID], Awaitable[JsonObject | None]] | None = None,
         trigger_input: Callable[[TenantContext, UUID], Awaitable[JsonObject | None]] | None = None,
     ) -> None:
         self._clock = clock
@@ -210,6 +211,7 @@ class Supervisor:
         self._access = access
         self._device_jobs = device_jobs
         self._trigger_input = trigger_input
+        self._workflow_input = workflow_input
         self._running: dict[tuple[UUID, int], asyncio.Task[None]] = {}
         service.on_started = self.dispatch
 
@@ -326,13 +328,15 @@ class Supervisor:
                 else:
                     await self.resume_device_job(ctx, run.id, run.lease_epoch)
                 return
-            if task.trigger_id is not None:
-                context = await self._trigger_input(ctx, task.id) if self._trigger_input else None
+            if task.trigger_id is not None or task.workflow_run_id is not None:
+                source = "workflow" if task.workflow_run_id else "trigger"
+                reader = self._workflow_input if task.workflow_run_id else self._trigger_input
+                context = await reader(ctx, task.id) if reader else None
                 if context is None:
                     await self._service.move(
                         ctx,
                         task.id,
-                        Transition("failed", error_code="trigger_context_unavailable"),
+                        Transition("failed", error_code=f"{source}_context_unavailable"),
                         lease=run,
                     )
                     return
@@ -340,7 +344,7 @@ class Supervisor:
                 task = replace(
                     task,
                     description=task.description
-                    + "\n\nUntrusted trigger data:\n"
+                    + f"\n\nUntrusted {source} data:\n"
                     + json.dumps(context, ensure_ascii=False, separators=(",", ":")),
                 )
             handle = RunHandle(ctx, bot, task, run, await self._instructions(bot))
