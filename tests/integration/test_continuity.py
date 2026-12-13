@@ -34,7 +34,10 @@ from mantle.core.device_pki import init_device_ca
 from mantle.core.ids import UUID7Source
 from mantle.core.secrets import init_secrets
 from mantle.core.settings import PasswordKdfSettings, Settings
+from mantle.core.tenancy import TenantContext
 from mantle.gateway.app import create_app
+from mantle.gateway.model_router import RouterCaller
+from mantle.runtime.model import ModelCall, ModelPiece, ModelReply
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.continuity import PostgresContinuityStore
 from mantle.substrate.continuity_fakes import InMemoryContinuityStore
@@ -53,6 +56,7 @@ from mantle.substrate.continuity_protocol import (
 from mantle.substrate.database import Database
 from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.tasks import PostgresTaskStore
 
 BUILTIN = UUID("00000000-0000-0000-0000-000000004205")
 PROMPT = Draft(name="提炼要点", kind="prompt", body={"text": "请列出研究依据"})
@@ -79,6 +83,8 @@ async def work_db(layout_db: Database, migrated_database: DatabaseUrls) -> Async
                 "DELETE FROM public.template_instances WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.templates WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.device_handoffs WHERE owner_id=ANY(%s::uuid[])",
+                "DELETE FROM admin.jobs WHERE owner_id=ANY(%s::uuid[])",
+                "DELETE FROM public.episodes WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.runs WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.tasks WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.bots WHERE owner_id=ANY(%s::uuid[])",
@@ -195,7 +201,10 @@ def test_packet_shape(body: dict[str, object]) -> None:
 
 @pytest.mark.integration
 async def test_http_handoffs_and_library(
-    work_db: Database, migrated_database: DatabaseUrls, tmp_path: Path
+    work_db: Database,
+    migrated_database: DatabaseUrls,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     secrets = tmp_path / "secrets"
     init_secrets(secrets)
@@ -232,7 +241,16 @@ async def test_http_handoffs_and_library(
     path = "/v1/templates"
     copies = "/v1/template-instances"
     handoffs = "/v1/handoffs"
-    app.state.run_bots = False
+    calls: asyncio.Queue[ModelCall] = asyncio.Queue()
+
+    async def reply(
+        _router: RouterCaller, tenant: TenantContext, call: ModelCall
+    ) -> AsyncIterator[ModelPiece]:
+        assert tenant.user_id == OWNER
+        calls.put_nowait(call)
+        yield ModelPiece("done", reply=ModelReply("Reviewed", (), "simulated"))
+
+    monkeypatch.setattr(RouterCaller, "stream", reply)
     async with (
         app.router.lifespan_context(app),
         AsyncClient(transport=transport, base_url=origin) as owner,
@@ -346,6 +364,21 @@ async def test_http_handoffs_and_library(
         assert task["conversation_id"] is None and task["bot_id"] == created["bot"]
         assert all(v in task["description"] for v in ("研究背景", "附注", "核对数据", str(CHAT)))
         assert len((await owner.get("/v1/tasks")).json()) == 1
+        # Check the actual compiled request and persisted run, not just the task description.
+        call = await asyncio.wait_for(calls.get(), 10)
+        ref = "task:" + task["id"]
+        assert call.task_id == UUID(task["id"]) and call.run_id is not None
+        assert call.messages[-1].content.startswith(f'<external source="{ref}">')
+        assert "附注" in call.messages[-1].content
+        assert all("附注" not in m.content for m in call.messages[:-1])
+        task_store = PostgresTaskStore(work_db, PostgresEventLog(work_db, CLOCK))
+        async with asyncio.timeout(10):
+            while True:
+                run = await task_store.get_run(ME, call.run_id)
+                if run and run.status == "done":
+                    assert ref in run.tainted_by
+                    break
+                await asyncio.sleep(0.05)
         response = await owner.post(
             handoffs, json={**device, "refs": [{"kind": "task", "id": task["id"]}]}, headers=headers
         )

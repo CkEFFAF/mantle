@@ -474,6 +474,17 @@ async def serve_socket(
                 # The item was trashed or purged before the last editor left.
                 dirty.discard(channel)
 
+    async def active_session() -> Principal | None:
+        current = await authenticate()
+        if (
+            current is None
+            or current.kind is not PrincipalKind.SESSION
+            or current.user_id != subscriber.principal.user_id
+        ):
+            await websocket.close(CLOSE_UNAUTHENTICATED)
+            return None
+        return current
+
     async def send() -> None:
         while True:
             message = await subscriber.next_frame()
@@ -491,13 +502,8 @@ async def serve_socket(
             if isinstance(ch, str) and message.get("type") == "presence":
                 if ch not in subscriber.channels or ch not in subscriber.visits or stages is None:
                     continue
-                current = await authenticate()
-                if (
-                    current is None
-                    or current.kind is not PrincipalKind.SESSION
-                    or current.user_id != subscriber.principal.user_id
-                ):
-                    await websocket.close(CLOSE_UNAUTHENTICATED)
+                current = await active_session()
+                if current is None:
                     return
                 if not await allowed(current, ch):
                     subscriber.channels.discard(ch)
@@ -566,7 +572,10 @@ async def serve_socket(
                 if not old and len(subscriber.visits) >= 24:
                     subscriber.offer({"op": "error", "ch": ch, "code": "rate_limited"})
                     continue
-                if not await allowed(subscriber.principal, ch):
+                current = await active_session()
+                if current is None:
+                    return
+                if not await allowed(current, ch) or ch not in subscriber.channels:
                     subscriber.channels.discard(ch)
                     hub.leave(subscriber, ch)
                     subscriber.offer({"op": "revoked", "ch": ch})

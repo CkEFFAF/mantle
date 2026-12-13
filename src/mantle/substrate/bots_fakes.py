@@ -50,7 +50,9 @@ class InMemoryTemplateStore:
                 newest[template.id] = template
         return sorted(newest.values(), key=lambda t: t.id)
 
-    async def template(self, template_id: str, version: int | None = None) -> RoleTemplate:
+    async def template(
+        self, template_id: str, version: int | None = None, *, work: UnitOfWork | None = None
+    ) -> RoleTemplate:
         for template in await self.templates() if version is None else self._templates:
             if template.id == template_id and (version is None or template.version == version):
                 return template

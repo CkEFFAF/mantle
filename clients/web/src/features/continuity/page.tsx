@@ -44,13 +44,14 @@ function Editor({ mode, close, finish }: { mode: Mode; close: () => void; finish
   const [name, rename] = useState(source?.name ?? '')
   const [content, change] = useState(text(source))
   const [layout, choose] = useState('')
-  const [role, pick] = useState(String(source?.body.role ?? 'general'))
+  const pinned = source?.kind === 'bot' ? { id: String(source.body.role), version: Number(source.body.version) } : undefined
+  const [role, pick] = useState(pinned ? '' : 'general')
   const layouts = useQuery({ ...layoutsQuery(user), enabled: editing && kind === 'layout' })
   const roles = useQuery({
     queryKey: [...m2Key(user), 'role-templates'], enabled: editing && kind === 'bot',
     queryFn: async ({ signal }) => responseData(await api.GET('/v1/role-templates', { signal })),
   })
-  const selected = roles.data?.find((row) => row.id === role)
+  const selected = role ? roles.data?.find((row) => row.id === role) : pinned
   const tree = layouts.data?.find((row) => row.id === layout)?.tree ?? source?.body.tree
   const [key, setKey] = useState(() => uuidv7())
   const title = t('continuity.' + mode.action)
@@ -69,7 +70,7 @@ function Editor({ mode, close, finish }: { mode: Mode; close: () => void; finish
     } else {
       const lines = content.split('\n').map((s) => s.trim()).filter(Boolean)
       const body: Draft = { name: name.trim(), kind, body:
-        kind === 'bot' ? { role, version: selected?.version, instructions: content.trim() }
+        kind === 'bot' ? { role: selected?.id, version: selected?.version, instructions: content.trim() }
         : kind === 'layout' ? { tree, ...(!layout && source?.body.scope_id ? { scope_id: source.body.scope_id } : {}) }
         : kind === 'record_schema' ? { fields: lines } : kind === 'workflow' ? { steps: lines } : { text: content.trim() } }
       if (mode.action === 'edit') {
@@ -97,7 +98,9 @@ function Editor({ mode, close, finish }: { mode: Mode; close: () => void; finish
           {editing && kind === 'bot' && <>
             <QueryStatus {...roles} />
             <label>{t('continuity.baseRole')}<select value={role} onChange={(e) => pick(e.target.value)}>
-              {roles.data?.map((row) => <option key={row.id} value={row.id}>{row.name} · v{row.version}</option>)}
+              {pinned && <option value="">{roles.data?.find((row) => row.id === pinned.id)?.name ?? pinned.id} · v{pinned.version}</option>}
+              {roles.data?.filter((row) => row.id !== pinned?.id || row.version !== pinned.version)
+                .map((row) => <option key={row.id} value={row.id}>{row.name} · v{row.version}</option>)}
             </select></label>
           </>}
           {editing && (kind === 'layout' ? <>

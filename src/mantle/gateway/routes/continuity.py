@@ -186,7 +186,6 @@ async def instantiate_template(
 ) -> Response:
     ctx = principal.tenant()
     db = await identity_database(request)
-    roles = await found.templates.templates()
 
     async def make_copy(work: UnitOfWork | None) -> WriteResponse:
         async with _errors(), db.unit_of_work(ctx, work) as unit:
@@ -196,7 +195,7 @@ async def instantiate_template(
                 body.version,
                 body.name,
                 bots=found.bots,
-                roles=roles,
+                roles=found.templates,
                 layouts=PostgresLayoutStore(db),
                 work=unit,
             )

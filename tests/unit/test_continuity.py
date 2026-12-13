@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from mantle.attention.continuity import Continuity
 from mantle.core.fakes import FakeClock
 from mantle.core.tenancy import TenantContext
-from mantle.substrate.bots_fakes import InMemoryBotStore, sample_template
+from mantle.substrate.bots_fakes import InMemoryBotStore, InMemoryTemplateStore, sample_template
 from mantle.substrate.bots_protocol import TemplateNotFound
 from mantle.substrate.continuity_fakes import InMemoryContinuityStore
 from mantle.substrate.continuity_protocol import Draft, Missing, Packet, Reference, Stale
@@ -59,11 +59,25 @@ async def test_native_copies_and_private_task_context() -> None:
     )
     with pytest.raises(Stale):
         await service.instantiate(
-            ME, KEY, 2, None, bots=bots, roles=[], layouts=store.layouts, work=None
+            ME,
+            KEY,
+            2,
+            None,
+            bots=bots,
+            roles=InMemoryTemplateStore(),
+            layouts=store.layouts,
+            work=None,
         )
     with pytest.raises(Missing):
         await service.instantiate(
-            OTHER, KEY, 1, None, bots=bots, roles=[], layouts=store.layouts, work=None
+            OTHER,
+            KEY,
+            1,
+            None,
+            bots=bots,
+            roles=InMemoryTemplateStore(),
+            layouts=store.layouts,
+            work=None,
         )
     with pytest.raises(TemplateNotFound):
         await service.instantiate(
@@ -72,7 +86,7 @@ async def test_native_copies_and_private_task_context() -> None:
             1,
             None,
             bots=bots,
-            roles=[sample_template(version=2)],
+            roles=InMemoryTemplateStore([sample_template(version=2)]),
             layouts=store.layouts,
             work=None,
         )
@@ -83,7 +97,7 @@ async def test_native_copies_and_private_task_context() -> None:
         1,
         "Notebook",
         bots=bots,
-        roles=[sample_template()],
+        roles=InMemoryTemplateStore([sample_template(), sample_template(version=2)]),
         layouts=store.layouts,
         work=None,
     )
@@ -112,6 +126,10 @@ async def test_native_copies_and_private_task_context() -> None:
         and "Check totals" in task.description
     )
     assert task.conversation_id is None and not store.packets
+    assert task.untrusted_handoff and task.created_by["id"] == str(ME.user_id)
+    plain = Packet(refs=[], to_bot=copy.id, summary="Read")
+    plain_task = await tasks.get(ME, await service.handoff(ME, plain, tasks, None))
+    assert plain_task and not plain_task.untrusted_handoff
     with pytest.raises(TaskNotFound):
         await service.handoff(OTHER, packet, tasks, None)
     with pytest.raises(Missing):
@@ -139,13 +157,20 @@ async def test_layout_copy_checks_targets_before_creating_history() -> None:
     )
     with pytest.raises(LayoutUnavailable):
         await service.instantiate(
-            ME, KEY, 1, None, bots=bots, roles=[], layouts=store.layouts, work=None
+            ME,
+            KEY,
+            1,
+            None,
+            bots=bots,
+            roles=InMemoryTemplateStore(),
+            layouts=store.layouts,
+            work=None,
         )
     assert not await store.instances(ME, None, 25)
     await store.save(
         ME, KEY, Draft.model_validate({"kind": "layout", "name": "Desk", "body": {"tree": TREE}}), 1
     )
     instance = await service.instantiate(
-        ME, KEY, 2, None, bots=bots, roles=[], layouts=store.layouts, work=None
+        ME, KEY, 2, None, bots=bots, roles=InMemoryTemplateStore(), layouts=store.layouts, work=None
     )
     assert (await store.layouts.get(ME, instance.id)).tree == TREE

@@ -2576,3 +2576,33 @@ test('workspace handoff restores a private layout and conversation presence is e
   expect(packets[1]).toEqual({ summary: 'Research task', to_bot: botId,
     refs: [{ kind: 'conversation', id: chatId }, { kind: 'selection', text: 'Only this excerpt' }] })
 })
+
+test('editing a bot template keeps the pinned role until explicitly upgraded', async ({ page }) => {
+  await installLayouts(page)
+  let row: Schemas['Template'] = {
+    id: id(850), kind: 'bot', name: 'Planning', version: 1, source: 'user',
+    body: { role: 'general', version: 1, instructions: 'Collect evidence.' },
+  }
+  await page.route('**/v1/role-templates', (route) => route.fulfill({ json: [
+    { id: 'general', version: 2, name: 'General' },
+  ] }))
+  await page.route('**/v1/templates**', (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { items: [row], next_cursor: null } })
+    expect(route.request().method()).toBe('PUT')
+    const draft = route.request().postDataJSON()
+    row = { ...row, name: draft.name, body: draft.body, version: row.version + 1 }
+    return route.fulfill({ json: { id: row.id, version: row.version } })
+  })
+  await page.goto('/templates')
+  const dialog = page.getByRole('dialog')
+  for (const version of [1, 2]) {
+    await page.getByRole('button', { name: 'Edit template' }).click()
+    const role = dialog.getByRole('combobox')
+    await expect(role.locator('option:checked')).toHaveText('General · v1')
+    if (version === 2) await role.selectOption({ label: 'General · v2' })
+    await dialog.getByLabel('Name').fill('Plan ' + version)
+    await dialog.getByRole('button', { name: 'Save template' }).click()
+    await expect(page.getByRole('heading', { name: 'Plan ' + version })).toBeVisible()
+    expect(row.body.version).toBe(version)
+  }
+})

@@ -2,9 +2,9 @@
 
 from uuid import UUID
 
-from mantle.core.protocol import Clock, IdSource
+from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
-from mantle.substrate.bots_protocol import BotDraft, BotStore, RoleTemplate, TemplateNotFound
+from mantle.substrate.bots_protocol import BotDraft, BotStore, TemplateStore
 from mantle.substrate.continuity_protocol import (
     BotBody,
     ContinuityStore,
@@ -45,11 +45,16 @@ class Continuity:
         await self.store.transfer(ctx, transfer, work=work)
         if packet.to_bot is not None:
             assert tasks is not None
+            # A selection may come from a file or imported conversation. Its
+            # presence in a user-confirmed request does not promote its trust.
+            author: JsonObject = {"kind": "user", "id": str(ctx.user_id), "source": "handoff"}
+            if any(ref.kind == "selection" for ref in packet.refs):
+                author["trust"] = "untrusted"
             draft = TaskDraft(
                 transfer.id,
                 packet.to_bot,
                 packet.summary.splitlines()[0][:200],
-                {"kind": "user", "id": str(ctx.user_id)},
+                author,
                 context(packet),
             )
             await tasks.create(ctx, draft, transfer.created_at, work=work)
@@ -63,7 +68,7 @@ class Continuity:
         name: str | None,
         *,
         bots: BotStore,
-        roles: list[RoleTemplate],
+        roles: TemplateStore,
         layouts: LayoutStore,
         work: UnitOfWork | None,
     ) -> Instance:
@@ -82,9 +87,7 @@ class Continuity:
         )
         if source.kind == "bot":
             bot = BotBody.model_validate(source.body)
-            role = next((r for r in roles if (r.id, r.version) == (bot.role, bot.version)), None)
-            if role is None:
-                raise TemplateNotFound
+            role = await roles.template(bot.role, bot.version, work=work)
             draft = BotDraft(
                 copy.id, "copy-" + copy.id.hex[-24:], copy.name, "#345678", role, bot.instructions
             )

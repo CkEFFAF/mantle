@@ -158,7 +158,9 @@ class TemplateStore(Protocol):
         """The newest version of every template."""
         ...
 
-    async def template(self, template_id: str, version: int | None = None) -> RoleTemplate:
+    async def template(
+        self, template_id: str, version: int | None = None, *, work: UnitOfWork | None = None
+    ) -> RoleTemplate:
         """A template version, or the newest one; raises ``TemplateNotFound``."""
         ...
 
