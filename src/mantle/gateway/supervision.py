@@ -17,7 +17,7 @@ from mantle.context.service import ContextCompiler, TokenEstimator
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.settings import Settings
 from mantle.core.tenancy import TenantContext
-from mantle.core.trust import RefId, TrustLevel, external_text
+from mantle.core.trust import RefId, TrustLevel, external_sources, external_text
 from mantle.ops.jobs import Worker
 from mantle.runtime.agent import AgentRuntime, RunHandle, RunPrompt, RunPromptUnavailable
 from mantle.runtime.agent_tools import AgentToolCalls
@@ -26,8 +26,10 @@ from mantle.runtime.devices import build_device_tools
 from mantle.runtime.experiment_tools import build_experiment_tools
 from mantle.runtime.external import ExternalRuntime, RuntimeSelector
 from mantle.runtime.model import Message, ToolDef
+from mantle.runtime.permissions import PermissionEngine
 from mantle.runtime.supervisor import Supervisor, conversation_history, model_message
 from mantle.runtime.tasks import TaskService
+from mantle.runtime.tool_permissions import ToolPermissions
 from mantle.runtime.tools import ToolContext, ToolError, ToolRegistry
 from mantle.substrate.actions import device_action
 from mantle.substrate.actions_protocol import ActionUnavailable
@@ -39,6 +41,7 @@ from mantle.substrate.context_traces import PostgresContextTraceStore
 from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.database import CONNECTION_ERRORS, Database
 from mantle.substrate.device_access import PostgresDeviceAccessStore
+from mantle.substrate.device_access_protocol import APPLY_APPROVAL, EXPIRE_APPROVAL
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_protocol import StreamEvent
 from mantle.substrate.experiments import PostgresExperimentStore
@@ -64,6 +67,7 @@ from .context_compilation import (
 from .context_recall import ContextRecall, recall_excerpt, render_recall
 from .device_work import LinkBridge
 from .model_router import RouterCaller, process_router, query_embedding
+from .quarantine import allowed_preload, isolate_selected, isolated_reader
 from .readiness import DatabaseProvider
 
 HISTORY = 20
@@ -98,12 +102,26 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
     service = TaskService(
         tasks, clock, ids, user_limit=app.state.task_user_limit, eager_start=not execute
     )
-    access = PostgresDeviceAccessStore(database)
+    access = PostgresDeviceAccessStore(database, clock)
     devices = LinkBridge(lambda: getattr(app.state, "device_links", None), database, clock)
     router = process_router(app, database)
     records = PostgresRecordStore(database, events)
     refs = PostgresRefStore(database, events)
     memory = PostgresMemoryStore(database, events, embedding_model=app.state.embedding_model)
+    permissions = (
+        ToolPermissions(
+            PermissionEngine(bot_store, events, clock),
+            access,
+            clock,
+            ids,
+            app.state.approval_seconds,
+            records,
+            refs,
+            memory,
+        )
+        if app.state.action_permissions
+        else None
+    )
 
     async def embed_query(ctx: TenantContext, text: str) -> Embedding | None:
         return await query_embedding(router, ctx, text)
@@ -145,14 +163,28 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 context_recall=context_recall,
             ),
             *build_device_tools(
-                bridge=devices, access=access, clock=clock, ids=ids, before_effect=record_effect
+                bridge=devices,
+                access=access,
+                clock=clock,
+                ids=ids,
+                before_effect=record_effect,
+                permissions=permissions,
             ),
             *build_experiment_tools(PostgresExperimentStore(database)),
         ]
     )
 
+    caller = RouterCaller(router)
+    reader = isolated_reader(caller, TokenEstimator().count) if permissions else None
     app.state.agent_tool_calls = AgentToolCalls(
-        registry, tasks, bot_store, clock, database.unit_of_work, conversations
+        registry,
+        tasks,
+        bot_store,
+        clock,
+        database.unit_of_work,
+        conversations,
+        permissions,
+        reader.read if reader else None,
     )
     history = conversation_history(conversations, HISTORY)
 
@@ -183,7 +215,6 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         except (TemplateNotFound, ValueError):
             return ""
 
-    caller = RouterCaller(router)
     compilation = ContextCompilation(
         source=context_source,
         conversations=conversations,
@@ -261,7 +292,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 ctx.user_id, allowed_bot.scope_id, tuple(allowed_bot.projects)
             ).proximity(conversation.scope_id):
                 raise RunPromptUnavailable
-            return await compilation.prepare(
+            assembled = await compilation.prepare(
                 ctx,
                 allowed_bot,
                 query=query,
@@ -281,10 +312,23 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 query_trust=trust,
                 query_source=source,
             )
+            if permissions is None:
+                return assembled
+            return allowed_preload(assembled, allowed_bot, handle.run.id, clock)
 
         prepared = await assemble(bot)
         try:
             result, window = compiler.fit(prepared, windows)
+            raw: dict[UUID, ContextPiece] = {}
+            if reader:
+                prepared, raw = await isolate_selected(
+                    isolated_reader(caller, estimator.count),
+                    ctx,
+                    prepared,
+                    {item.id for item in result.included},
+                    external_sources(current_message.provenance) if current_message else (),
+                )
+                result, window = compiler.fit(prepared, windows)
         except ContextBudgetExceeded:
             raise RunPromptUnavailable from None
         trace = ContextTrace(
@@ -326,9 +370,10 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
 
         def retained(pieces: tuple[ContextPiece, ...]) -> tuple[ContextPiece, ...]:
             return tuple(
-                piece
+                originals[piece.id]
                 for piece in pieces
-                if (initial_piece := originals.get(piece.id)) is not None
+                if piece.id in originals
+                and (initial_piece := raw.get(piece.id, originals[piece.id])) is not None
                 and (piece.kind, piece.scope_id, piece.text, piece.trust, piece.source)
                 == (
                     initial_piece.kind,
@@ -343,16 +388,16 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
             previous: tuple[Message, ...], suffix: tuple[Message, ...]
         ) -> tuple[Message, ...]:
             nonlocal sources
-            if not previous and not suffix:
+            if not previous and not suffix and reader is None:
                 return initial
             if message_id is not None:
                 updated = await conversations.get_message(ctx, message_id)
                 if updated is None or updated.status != "complete" or updated.text != query:
                     raise RunPromptUnavailable
             current_bot = await bot_store.get(ctx, bot.id)
-            if current_bot is None:
+            if current_bot is None or (reader and current_bot.version != bot.version):
                 raise RunPromptUnavailable
-            refreshed = await assemble(current_bot)
+            refreshed = replace(await assemble(current_bot), query=prepared.query)
             profile, pins, candidates, earlier, recent = (
                 retained(pieces)
                 for pieces in (
@@ -383,6 +428,11 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                         for piece in live.pieces
                     )
                     source_ref = (result.references or message.references or (source,))[0]
+                    if reader:
+                        # The suffix already contains the isolated text. Never
+                        # reinsert the raw result on a context re-fit.
+                        replay.append(message)
+                        continue
                     message = replace(
                         message,
                         content=external_text(result.content, result.trust, source_ref),
@@ -391,6 +441,10 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
             if withdrew:
                 # Messages anywhere in the suffix can repeat evidence that is no longer visible.
                 previous = ()
+                if reader:
+                    # No model output is re-used across a withdrawal, including
+                    # summaries that might quote the withdrawn material.
+                    explicit.clear()
                 replay = [
                     replace(
                         message,
@@ -401,7 +455,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                             replace(call, arguments="{}") for call in message.tool_calls
                         ),
                     )
-                    if message.recall is None and message.role != "user"
+                    if (reader or message.recall is None) and message.role != "user"
                     else message
                     for message in replay
                 ]
@@ -462,6 +516,8 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
 
     runtime = AgentRuntime(
         model=caller,
+        permissions=permissions,
+        read_external=reader.read if reader else None,
         tasks=tasks,
         service=service,
         registry=registry,
@@ -473,12 +529,14 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
     )
     external = ExternalRuntime(
         bridge=devices,
+        permissions=permissions,
         access=access,
         tasks=tasks,
         service=service,
         clock=clock,
         ids=ids,
         history=history,
+        read_external=reader.read if reader else None,
         prepare_briefs=AgentBriefs(
             compilation,
             bot_store,
@@ -486,6 +544,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
             traces,
             clock,
             None if app.state.embedder is None else embed_query,
+            reader,
         ).prepare
         if app.state.local_background_models
         else None,
@@ -513,7 +572,18 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
 def _routing_worker(app: FastAPI, database: Database) -> Worker:
     clock: Clock = app.state.supervision_clock
     conversations = PostgresConversationStore(database, PostgresEventLog(database, clock))
-    worker = Worker(PostgresJobQueue(database, kinds=(ROUTE_MESSAGE,)), clock)
+    worker = Worker(
+        PostgresJobQueue(database, kinds=(ROUTE_MESSAGE, EXPIRE_APPROVAL, APPLY_APPROVAL)), clock
+    )
+
+    @worker.job_handler(EXPIRE_APPROVAL)
+    @worker.job_handler(APPLY_APPROVAL)
+    async def settle(job: Job) -> None:
+        if job.owner_id is None:
+            raise ValueError("Approval jobs require a tenant")
+        ctx = background_principal(job.owner_id).tenant()
+        await _supervisor(app, database).reconcile_approval(ctx, UUID(job.payload["approval_id"]))
+        app.state.supervision_run_wake.set()
 
     @worker.job_handler(ROUTE_MESSAGE)
     async def route_message(job: Job) -> None:

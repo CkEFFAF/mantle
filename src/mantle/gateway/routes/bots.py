@@ -11,9 +11,11 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.grants import GrantOperation
+from mantle.core.permissions import ActionClass, Policy, Unit, Verdict
 from mantle.core.principal import Principal
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.runtime.permissions import ActionRequest, Amount, evaluate
 from mantle.substrate.bots import PostgresBotStore, PostgresTemplateStore
 from mantle.substrate.bots_protocol import (
     Bot,
@@ -30,6 +32,7 @@ from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.scopes import PostgresScopeStore
+from mantle.substrate.tasks import PostgresTaskStore
 
 from ..authentication import (
     BrowserPrincipal,
@@ -149,23 +152,15 @@ class UpdateBot(BaseModel):
     runtime: Runtime | None = None
 
 
-class PermissionRule(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    action_class: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_.]{0,63}$")] = Field(
-        alias="class"
-    )
-    scope: ProjectId | None = None
-    device: UUID | None = None
-    decision: Literal["allow", "ask", "deny"]
-
-
-class PermissionMode(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class PermissionMode(Policy):
     version: int = Field(ge=1)
-    preset: Literal["ask_every_time", "ask_for_risky", "autopilot_within_limits", "custom"]
-    rules: list[PermissionRule] = Field(default_factory=list, max_length=100)
+
+
+class Preview(BaseModel):
+    result: Verdict
+    reason: str
+    rule: int | None
+    tainted: bool
 
 
 def _template_reply(template: RoleTemplate) -> TemplateReply:
@@ -413,15 +408,59 @@ async def update_bot(
     return await _update(found, principal, bot_id, changes, body.version)
 
 
+@router.get("/v1/bots/{bot_id}/permissions/preview", openapi_extra=_READ, responses=_ERRORS)
+async def preview_permission(
+    request: Request,
+    response: Response,
+    bot_id: UUID,
+    action: ActionClass,
+    principal: BrowserPrincipal,
+    found: Found,
+    scope: ProjectId | None = None,
+    device: UUID | None = None,
+    run_id: UUID | None = None,
+    irreversible: bool = False,
+    unit: Unit | None = None,
+    amount: Annotated[float | None, Field(ge=0, allow_inf_nan=False)] = None,
+) -> Preview:
+    """Explain the live policy without creating a permission or consuming an approval."""
+    if not request.app.state.action_permissions:
+        _not_found()
+    response.headers["Cache-Control"] = "private, no-store"
+    ctx = principal.tenant()
+    bot = await found.bots.get(ctx, bot_id)
+    if bot is None:
+        _not_found()
+    if (amount is None) != (unit is None):
+        _invalid("Both the amount and unit are required")
+    sources: tuple[str, ...] = ()
+    if run_id is not None:
+        db = await identity_database(request)
+        run = await PostgresTaskStore(db, PostgresEventLog(db, found.clock)).get_run(ctx, run_id)
+        if run is None or run.bot_id != bot_id:
+            _not_found()
+        sources = run.tainted_by
+    charge = Amount(unit, amount) if unit is not None and amount is not None else None
+    decision = evaluate(
+        bot,
+        ActionRequest(
+            bot_id, run_id, action, scope or bot.scope_id, device, charge, sources, irreversible
+        ),
+        found.clock.now(),
+    )
+    return Preview(
+        result=decision.result, reason=decision.reason, rule=decision.rule, tainted=bool(sources)
+    )
+
+
 @router.put("/v1/bots/{bot_id}/permission-mode", openapi_extra=_READ, responses=_ERRORS)
 async def set_permission_mode(
     bot_id: UUID, body: PermissionMode, principal: RecentPrincipal, found: Found
 ) -> BotReply:
     """Any change to what a bot may do without asking needs a recent confirmation."""
-    mode: JsonObject = {
-        "preset": body.preset,
-        "rules": [rule.model_dump(mode="json", by_alias=True) for rule in body.rules],
-    }
+    mode: JsonObject = body.model_dump(
+        mode="json", by_alias=True, exclude={"version"}, exclude_none=True
+    )
     return await _update(
         found, principal, bot_id, BotChanges(permission_mode=_bounded(mode)), body.version
     )

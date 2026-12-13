@@ -12,7 +12,7 @@ import asyncio
 import json
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID
 
@@ -30,6 +30,7 @@ from mantle.substrate.device_access_protocol import (
 )
 from mantle.substrate.tasks_protocol import (
     RunNotFound,
+    Task,
     TaskConflict,
     TaskFilter,
     TaskNotFound,
@@ -37,10 +38,20 @@ from mantle.substrate.tasks_protocol import (
     Transition,
 )
 
-from .agent import AgentRuntime, History, RunEvent, RunHandle, RunPromptUnavailable, tainted_sources
+from .agent import (
+    AgentRuntime,
+    History,
+    ReadExternal,
+    RunEvent,
+    RunHandle,
+    RunPromptUnavailable,
+    tainted_sources,
+)
 from .devices import DeviceBridge, DeviceOffline, InvokeOutcome
 from .model import Message
 from .tasks import TaskService
+from .tool_permissions import ToolPermissions
+from .tools import ToolContext, ToolError
 
 AGENT_TIMEOUT_S = 3600.0
 _SESSION = "acp_session"
@@ -102,7 +113,11 @@ class ExternalRuntime:
         ids: IdSource,
         history: History,
         prepare_briefs: PrepareBriefs | None = None,
+        permissions: ToolPermissions | None = None,
+        read_external: ReadExternal | None = None,
     ) -> None:
+        self._permissions = permissions
+        self._read_external = read_external
         self._bridge = bridge
         self._access = access
         self._tasks = tasks
@@ -122,11 +137,15 @@ class ExternalRuntime:
         sources: set[RefId],
         *,
         continuing_session: str | None = None,
+        approval_id: UUID | None = None,
         user_message: str | None = None,
     ) -> None:
         run = handle.run
         checkpoint = dict(run.checkpoint)
         checkpoint["acp_active_version"] = handle.bot.version
+        checkpoint.pop("approval_id", None)
+        if approval_id is not None:
+            checkpoint["approval_id"] = str(approval_id)
         checkpoint.pop("acp_user_message", None)
         if user_message is not None:
             checkpoint["acp_user_message"] = user_message
@@ -256,6 +275,25 @@ class ExternalRuntime:
             return
         fingerprint = operation_fingerprint({"agent": agent, "cwd": cwd})
         approval_use = ApprovalUse(handle.task.id, "agent.run", fingerprint)
+        check = None
+        if self._permissions is not None:
+            context = ToolContext(
+                ctx, bot, handle.task, handle.run, "untrusted", tainted_by=(device_ref,)
+            )
+            try:
+                check = await self._permissions.device(
+                    context,
+                    device_id,
+                    "agent.run",
+                    {"agent": agent, "cwd": cwd, "task": str(handle.task.id)},
+                    f"Run {agent} in {cwd} on {device.name}",
+                )
+            except ToolError:
+                yield RunEvent("error", "Agent launch denied by bot policy", {"code": "forbidden"})
+                await self._end(handle, Transition("failed", error_code="agent_forbidden"))
+                return
+            approval_use = check.use
+            fingerprint = approval_use.fingerprint
         root = await self._access.use(
             ctx, device_id, "agent", cwd, bot.id, approval_use, consume=False
         )
@@ -276,11 +314,12 @@ class ExternalRuntime:
                         "fingerprint": fingerprint,
                         "lease_epoch": handle.run.lease_epoch,
                     },
+                    check.review if check else None,
                 ),
                 self._clock.now(),
             )
             question = f"May {bot.name} run the {agent} agent in {cwd} on {device.name}?"
-            await self._save_sources(handle, {device_ref})
+            await self._save_sources(handle, {device_ref}, approval_id=approval.id)
             yield RunEvent(
                 "question",
                 question,
@@ -293,7 +332,40 @@ class ExternalRuntime:
         briefed = self._prepare_briefs is not None and {"brief.v1", "call.v1"} <= device.features
         saved = await self._session(handle, briefed)
         session = saved.id if saved is not None else None
-        turns = await self._history(handle.tenant, handle.task)
+
+        async def history(task: Task) -> list[Message]:
+            turns = await self._history(ctx, task)
+            if self._read_external is None:
+                return turns
+            for i, turn in enumerate(turns):
+                if turn.trust == "untrusted":
+                    text = await self._read_external(
+                        ctx,
+                        turn.content,
+                        (*turn.references, *turn.external_sources),
+                        "Extract relevant facts.",
+                    )
+                    if not briefed:
+                        text = external_text(text, turn.trust, f"run:{handle.run.id}")
+                    turns[i] = replace(turn, content=text)
+            return turns
+
+        turns = await history(handle.task)
+        if self._read_external:
+            task = handle.task
+            if task.untrusted_handoff or (
+                task.created_by.get("message_id") and task.created_by.get("trust") != "trusted"
+            ):
+                request = (
+                    task.title if not task.description else f"{task.title}\n\n{task.description}"
+                )
+                text = await self._read_external(
+                    ctx,
+                    request,
+                    (f"task:{task.id}", *(tag for turn in turns for tag in turn.external_sources)),
+                    "Extract relevant facts.",
+                )
+                handle = replace(handle, task=replace(task, title=text, description=""))
         if (
             briefed
             and handle.task.created_by.get("message_id")
@@ -323,7 +395,7 @@ class ExternalRuntime:
                     and prior.conversation_id == handle.task.conversation_id
                     and prior.scope_id == handle.task.scope_id
                 ):
-                    fallback_turns = [*await self._history(ctx, prior), *turns]
+                    fallback_turns = [*await history(prior), *turns]
             args["fallback_prompt"], additional, _ = self._prompt(
                 handle, fallback_turns, False, briefed=briefed, fallback=True
             )
@@ -357,6 +429,22 @@ class ExternalRuntime:
         )
         # Compilation and embedding can outlive a grant. Consume a single-use
         # authorization only after the run has been fenced and the request is ready.
+        if self._permissions is not None:
+            try:
+                latest = await self._permissions.device(
+                    ToolContext(
+                        ctx, bot, handle.task, handle.run, "untrusted", tainted_by=tuple(sources)
+                    ),
+                    device_id,
+                    "agent.run",
+                    {"agent": agent, "cwd": cwd, "task": str(handle.task.id)},
+                    f"Run {agent} in {cwd} on {device.name}",
+                )
+                approval_use = latest.use
+            except ToolError:
+                yield RunEvent("error", "Agent launch denied by bot policy", {"code": "forbidden"})
+                await self._end(handle, Transition("failed", error_code="agent_forbidden"))
+                return
         live_root = await self._access.use(ctx, device_id, "agent", cwd, bot.id, approval_use)
         if live_root is None:
             yield RunEvent(

@@ -96,6 +96,12 @@ def content_trust(
     return trust
 
 
+def external_sources(provenance: Mapping[str, JsonValue]) -> tuple[RefId, ...]:
+    """Pass the source kind to isolation without disclosing a URL or email address."""
+    kind = provenance.get("kind")
+    return (f"{kind}:source",) if kind in ("web", "email") else ()
+
+
 def recorded_origin(provenance: Mapping[str, JsonValue], ref: RefId) -> JsonObject:
     return known_origin(provenance) or origin("unknown", ref)
 

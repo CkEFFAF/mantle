@@ -146,6 +146,7 @@ class Attention:
             )
             return True
         kind: NoticeKind
+        bot_action = False
         if entity == "task":
             if event_id is None:
                 raise ValueError("Missing task event")
@@ -194,6 +195,7 @@ class Attention:
             if not approval or approval.status != "pending":
                 return False
             kind = "approval.requested"
+            bot_action = approval.review is not None
             source = NoticeSource(
                 approval_id=target, bot_id=approval.bot_id, task_id=approval.task_id
             )
@@ -203,6 +205,8 @@ class Attention:
         else:
             raise ValueError("Unknown notification source")
         priority, title = _LABELS[kind]
+        if bot_action:
+            title = "Bot approval needed"
         intent = Intent(kind=kind, priority=priority, title=title, body="", source=source)
         bot = await bots.get(ctx, source.bot_id) if source.bot_id else None
         item = await self._prepare(ctx, intent, bot.notify if bot else None)

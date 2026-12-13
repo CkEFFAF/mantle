@@ -1,0 +1,302 @@
+"""Bind each native operation to the bot, resolved target and exact arguments."""
+
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import timedelta
+from uuid import UUID
+
+from pydantic import JsonValue
+
+from mantle.core.permissions import ActionClass
+from mantle.core.protocol import Clock, IdSource
+from mantle.substrate.device_access_protocol import (
+    ApprovalDraft,
+    ApprovalUse,
+    DeviceAccessStore,
+    Review,
+    operation_fingerprint,
+)
+from mantle.substrate.memory_protocol import MemoryStore
+from mantle.substrate.records_protocol import RecordStore
+from mantle.substrate.refs_protocol import RefStore
+
+from .model import CallRef
+from .permissions import ActionRequest, PermissionEngine
+from .tools import Tool, ToolContext, ToolError, ToolResult
+
+_CLASSES: dict[str, ActionClass] = {
+    "read": "read",
+    "files.read": "read",
+    "task.write": "record.write",
+    "record.write": "record.write",
+    "memory.write": "memory.write",
+    "files.write": "files.write",
+    "device.exec": "device.exec",
+    "agent": "agent.elevate",
+}
+_DEVICE: dict[str, ActionClass] = {
+    "files.list": "read",
+    "files.read": "read",
+    "files.write": "files.write",
+    "shell.exec": "device.exec",
+    "agent.run": "agent.elevate",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Check:
+    use: ApprovalUse
+    review: Review
+
+
+def _identifier(raw: object) -> UUID:
+    try:
+        return UUID(str(raw))
+    except ValueError:
+        raise ToolError("Expected an id") from None
+
+
+class ToolPermissions:
+    def __init__(
+        self,
+        engine: PermissionEngine,
+        access: DeviceAccessStore,
+        clock: Clock,
+        ids: IdSource,
+        lifetime: int,
+        records: RecordStore | None = None,
+        refs: RefStore | None = None,
+        memory: MemoryStore | None = None,
+    ) -> None:
+        self._engine = engine
+        self._access = access
+        self._clock = clock
+        self._ids = ids
+        self._lifetime = lifetime
+        self._records = records
+        self._refs = refs
+        self._memory = memory
+
+    async def resume(self, call: ToolContext, approval_id: UUID) -> CallRef | None:
+        private = await self._access.take_invocation(
+            call.tenant, call.run, approval_id, self._clock.now()
+        )
+        if private is None:
+            return None
+        name, arguments = private.get("name"), private.get("arguments")
+        if not isinstance(name, str) or not isinstance(arguments, str):
+            return None
+        return CallRef(f"resume_{approval_id.hex}", name, arguments)
+
+    async def _check(
+        self,
+        call: ToolContext,
+        category: ActionClass,
+        scope: str,
+        device: UUID | None,
+        op: str,
+        args: Mapping[str, JsonValue],
+        summary: str,
+        *,
+        irreversible: bool = False,
+        roots: tuple[tuple[str, bool], ...] = (),
+    ) -> Check:
+        sources = tuple(sorted(set(call.run.tainted_by) | set(call.tainted_by)))
+        if call.trust == "untrusted" and not sources:
+            sources = (f"run:{call.run.id}",)
+        action = ActionRequest(
+            call.bot.id,
+            call.run.id,
+            category,
+            scope,
+            device,
+            tainted_by=sources,
+            irreversible=irreversible,
+            read_roots=roots,
+        )
+        decision = await self._engine.decide(call.tenant, action, version=call.bot.version)
+        if decision.result == "deny":
+            raise ToolError("The owner's bot policy does not allow this action.")
+        now = self._clock.now()
+        fingerprint = operation_fingerprint(
+            {
+                "name": op,
+                "class": category,
+                "scope": scope,
+                "device": str(device) if device else None,
+                "args": dict(args),
+                "read_roots": [[root, below] for root, below in roots],
+            }
+        )
+        review = Review(
+            {
+                "class": category,
+                "scope": scope,
+                "device": str(device) if device else None,
+                "operation": op,
+                "irreversible": irreversible,
+                "multiple_scopes": len(roots) > 1,
+                "reason": decision.reason,
+                "rule": decision.rule,
+                "bot_version": call.bot.version,
+            },
+            summary[:2000],
+            now + timedelta(seconds=self._lifetime),
+            sources,
+        )
+        use = ApprovalUse(
+            call.task.id,
+            op if device else "tool.execute",
+            fingerprint,
+            decision.result == "ask",
+            call.run.id,
+            now,
+        )
+        return Check(use, review)
+
+    async def device(
+        self,
+        call: ToolContext,
+        device: UUID,
+        op: str,
+        args: Mapping[str, JsonValue],
+        description: str,
+    ) -> Check:
+        return await self._check(
+            call,
+            _DEVICE[op],
+            call.task.scope_id or call.bot.scope_id,
+            device,
+            op,
+            args,
+            description,
+            irreversible=op == "files.write"
+            and (args.get("mode") == "overwrite" or args.get("overwrite") is True),
+        )
+
+    async def before(
+        self,
+        call: ToolContext,
+        tool: Tool,
+        args: Mapping[str, JsonValue],
+        *,
+        interactive: bool = True,
+    ) -> ToolResult | None:
+        # Device tools decide at the point where names have become owner-checked
+        # device IDs. User questions have no automated side effect.
+        if tool.resolves_device or tool.action_class == "ask":
+            return None
+        category = _CLASSES.get(tool.action_class)
+        if category is None:
+            raise ToolError("Unsupported action class")
+        scope = call.task.scope_id or call.bot.scope_id
+        roots: tuple[tuple[str, bool], ...] = ()
+        summary_parts = [tool.name]
+        if tool.name in ("records.query", "memory.recall"):
+            requested = args.get("scope" if tool.name == "memory.recall" else "project")
+            personal = f"user:{call.tenant.user_id}"
+            if requested is None:
+                roots = (
+                    (personal, False),
+                    (call.bot.scope_id, True),
+                    *((p, True) for p in sorted(call.bot.projects)),
+                )
+                scope = call.bot.scope_id
+                summary_parts.append(f"All {len(roots)} accessible scopes")
+            else:
+                scope = str(requested)
+                if not call.readable(scope):
+                    raise ToolError("The scope is not available")
+                roots = ((scope, scope != personal),)
+        elif tool.name == "refs.open":
+            if self._refs is None:
+                raise ToolError("No such reference")
+            ref = await self._refs.get(call.tenant, _identifier(args["id"]))
+            if ref is None or not call.readable(ref.scope_id):
+                raise ToolError("No such reference")
+            scope = ref.scope_id
+            target_scope = scope
+            if ref.kind == "scope":
+                target_scope = ref.target_id
+            elif ref.kind == "record":
+                record = (
+                    await self._records.get(call.tenant, _identifier(ref.target_id))
+                    if self._records
+                    else None
+                )
+                if record is None:
+                    raise ToolError("No such reference")
+                target_scope = record.scope_id
+            elif ref.kind == "memory":
+                item = (
+                    await self._memory.get(call.tenant, _identifier(ref.target_id))
+                    if self._memory
+                    else None
+                )
+                if item is None or item.status != "active":
+                    raise ToolError("No such reference")
+                target_scope = item.scope_id
+            if not call.readable(target_scope):
+                raise ToolError("No such reference")
+            if target_scope != scope:
+                roots = ((scope, False), (target_scope, False))
+                summary_parts.extend((scope, target_scope))
+        elif tool.name in ("memory.remember", "records.put", "records.get"):
+            scope = str(args.get("project") or call.bot.scope_id)
+            if tool.name in ("records.get", "records.put") and args.get("id") is not None:
+                if self._records is None:
+                    raise ToolError("No such record")
+                record = await self._records.get(call.tenant, _identifier(args["id"]))
+                if record is None or not call.readable(record.scope_id):
+                    raise ToolError("No such record")
+                scope = record.scope_id
+                if tool.name == "records.put" and args.get("version") is None:
+                    raise ToolError(
+                        "Read the record and specify its current version before updating it."
+                    )
+            if not call.readable(scope):
+                raise ToolError("The scope is not available")
+        if len(roots) <= 1:
+            summary_parts.append(scope)
+        if tool.name == "tasks.update":
+            summary_parts.append(str(call.task.id))
+        # Summarize the target, never copy free-form prompts, memory or record bodies
+        # into notifications, conversation history, events or the public action ledger.
+        for key in ("id", "version", "type", "kind"):
+            if args.get(key) is not None:
+                summary_parts.append(f"{key}={str(args[key])[:80]}")
+        encoded = json.dumps(dict(args), sort_keys=True, ensure_ascii=False)
+        summary_parts.append(f"{len(encoded)} chars · {operation_fingerprint(args)[:12]}")
+        summary = " · ".join(summary_parts)
+        check = await self._check(
+            call, category, scope, None, tool.name, args, summary, roots=roots
+        )
+        if not check.use.explicit:
+            return None
+        if not interactive:
+            raise ToolError("This agent action needs an interactive approval.")
+        if await self._access.consume_review(call.tenant, call.bot.id, check.use):
+            return None
+        approval = await self._access.request(
+            call.tenant,
+            ApprovalDraft(
+                self._ids(),
+                None,
+                call.bot.id,
+                "tool.execute",
+                scope,
+                call.task.id,
+                call.run.id,
+                {"fingerprint": check.use.fingerprint, "lease_epoch": call.run.lease_epoch},
+                check.review,
+                call.invocation,
+            ),
+            self._clock.now(),
+        )
+        return ToolResult(
+            "Waiting for the owner's approval.",
+            question=summary,
+            wait_on="approval",
+            approval_id=approval.id,
+        )

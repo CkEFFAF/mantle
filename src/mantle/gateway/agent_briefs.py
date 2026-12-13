@@ -16,8 +16,10 @@ from mantle.substrate.context_protocol import ContextTrace
 from mantle.substrate.context_traces import PostgresContextTraceStore
 from mantle.substrate.conversations_protocol import ConversationStore
 from mantle.substrate.memory_protocol import Embedding
+from mantle.trust.reader import QuarantinedReader
 
 from .context_compilation import ContextCompilation
+from .quarantine import allowed_preload, isolate_selected
 
 _HEADER = "Context from Mantle\n"
 _DELTA_TOKENS = 600
@@ -31,6 +33,8 @@ class AgentBriefs:
     traces: PostgresContextTraceStore
     clock: Clock
     embed: Callable[[TenantContext, str], Awaitable[Embedding | None]] | None
+
+    reader: QuarantinedReader | None = None
 
     async def prepare(
         self, handle: RunHandle, query: str, sent: frozenset[UUID] | None
@@ -67,6 +71,20 @@ class AgentBriefs:
         if current is None or current.status != "active" or current.version != bot.version:
             raise RunPromptUnavailable
 
+        if self.reader:
+            request = allowed_preload(request, current, handle.run.id, self.clock)
+            full, change = self._pair(handle, request, sent)
+            selected = set(full.ids)
+            if change:
+                selected.update(change.ids)
+            # Never forward the raw preview to the agent. It only selects material
+            # that fits the initial brief or the incremental context budget.
+            request, _ = await isolate_selected(self.reader, ctx, request, selected)
+        return self._pair(handle, request, sent)
+
+    def _pair(
+        self, handle: RunHandle, request: CompileRequest, sent: frozenset[UUID] | None
+    ) -> tuple[AgentBrief, AgentBrief | None]:
         first = self._render(handle, replace(request, blocks=frozenset(("stable", "recalled"))))
         if sent is None:
             return first, None

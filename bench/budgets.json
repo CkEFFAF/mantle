@@ -18,6 +18,7 @@
   "memory_nightly_10000_seconds": 120,
   "memory_recall_p95_ms": 80,
   "context_compile_p95_ms": 150,
+  "permission_evaluate_p95_ms": 2,
   "supervision_p95_ms": {
     "explicit_route": 20,
     "classified_route": 1500

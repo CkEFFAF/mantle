@@ -83,6 +83,7 @@ def install_web(
     workspace: bool = False,
     memory: bool = False,
     layouts: bool = False,
+    approvals: bool = False,
     office_url: str | None = None,
 ) -> None:
     directory = (configured if configured is not None else Path("clients/web/dist")).resolve()
@@ -125,6 +126,8 @@ def install_web(
             "/templates",
             "/files/{device_id:uuid}",
         )
+    if approvals and workspace:
+        paths += ("/approvals",)
     if memory and workspace:
         paths += ("/memory", "/memory/review", "/imports", "/imports/{job_id}")
     for path in paths:

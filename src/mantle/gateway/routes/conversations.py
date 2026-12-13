@@ -42,7 +42,13 @@ from mantle.substrate.memory_writer_protocol import MemoryAnswer
 from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.tasks_protocol import TaskConflict
 
-from ..authentication import BrowserPrincipal, CurrentPrincipal, authorize_scope, identity_database
+from ..authentication import (
+    BrowserPrincipal,
+    CurrentPrincipal,
+    authorize_scope,
+    identity_database,
+    require_step_up,
+)
 from ..idempotency import IdempotentRequest, WriteResponse
 from ..memory_writes import memory_writer_store
 from ..supervision import ROUTE_MESSAGE, supervisor
@@ -565,7 +571,12 @@ async def choose_message(
             approval_id = UUID(approval)
         except ValueError:
             _not_found()
-        if await found.decide_approval(tenant, approval_id, body.option_id) is None:
+        if body.option_id == "always":
+            await require_step_up(request, principal)
+        if (
+            await found.decide_approval(tenant, approval_id, body.option_id, message_id=message_id)
+            is None
+        ):
             raise MantleError(
                 ErrorCode.STATE_CONFLICT, "The approval is already decided", status_code=409
             )

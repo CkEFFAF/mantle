@@ -10,7 +10,7 @@ from mantle.context.protocol import CompileRequest, KnowledgeBoundary
 from mantle.context.service import TokenEstimator
 from mantle.core.protocol import Clock
 from mantle.core.tenancy import TenantContext
-from mantle.core.trust import RefId, TrustLevel, content_trust
+from mantle.core.trust import RefId, TrustLevel, content_trust, external_sources
 from mantle.runtime.model import ToolDef
 from mantle.substrate.bots_protocol import Bot
 from mantle.substrate.context_protocol import ContextPiece, ContextSearch, ContextSource
@@ -59,6 +59,7 @@ def _memory_piece(item: MemoryItem, ctx: TenantContext) -> ContextPiece:
         item.updated_at,
         tier="tentative" if trust == "untrusted" else item.tier,
         valid_until=item.valid_until,
+        external_sources=external_sources(item.provenance),
     )
 
 
@@ -187,7 +188,14 @@ class ContextCompilation:
             if parsed.scheme not in ("http", "https") or not parsed.netloc:
                 return None
             return ContextPiece(
-                ref.id, ref.scope_id, "pin", ref.target_id, source, "untrusted", ref.created_at
+                ref.id,
+                ref.scope_id,
+                "pin",
+                ref.target_id,
+                source,
+                "untrusted",
+                ref.created_at,
+                external_sources=("web:source",),
             )
         try:
             target_id = UUID(ref.target_id)
@@ -215,6 +223,7 @@ class ContextCompilation:
             f"record:{record.id}",
             trust,
             record.updated_at,
+            external_sources=external_sources(record.provenance),
         )
 
     async def _history(
@@ -238,6 +247,7 @@ class ContextCompilation:
                 msg.trust_for(ctx.user_id),
                 msg.created_at,
                 role="user" if msg.author_kind == "user" else "assistant",
+                external_sources=external_sources(msg.provenance),
             )
             for msg in messages
             if msg.status == "complete" and msg.text and msg.author_kind != "system"

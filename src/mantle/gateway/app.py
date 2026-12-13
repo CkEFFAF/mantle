@@ -98,6 +98,7 @@ class FeaturesResponse(BaseModel):
     workspace: bool
     memory: bool | None = None
     layouts: bool | None = None
+    approvals: bool | None = None
 
 
 class _SliderMailer:
@@ -183,6 +184,8 @@ def create_app(
     )
     app.state.embedding_model = config.embedding_model if "m3" in config.features else None
     app.state.local_background_models = "m3" in config.features
+    app.state.action_permissions = "m5" in config.features
+    app.state.approval_seconds = config.approval_seconds
     app.state.local_model_url = config.local_model_url
     app.state.local_model = config.local_model
     app.state.embedder = (
@@ -249,6 +252,7 @@ def create_app(
                 workspace="m2" in config.features,
                 memory=True if {"m2", "m3"} <= config.features else None,
                 layouts=True if {"m2", "m4"} <= config.features else None,
+                approvals=True if {"m2", "m5"} <= config.features else None,
             )
 
     @api.get(
@@ -329,6 +333,7 @@ def create_app(
             workspace="m2" in config.features,
             memory="m3" in config.features,
             layouts="m4" in config.features,
+            approvals="m5" in config.features,
             office_url=config.office_url if {"m2", "m4"} <= config.features else None,
         )
     return app

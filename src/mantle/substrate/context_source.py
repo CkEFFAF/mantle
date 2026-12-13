@@ -9,7 +9,7 @@ import asyncpg
 
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
-from mantle.core.trust import TrustLevel, content_trust
+from mantle.core.trust import TrustLevel, content_trust, external_sources
 
 from .context_protocol import ContextKind, ContextPiece, ContextSearch, Tier
 from .database import Database
@@ -204,6 +204,7 @@ def _piece(row: asyncpg.Record, ctx: TenantContext) -> ContextPiece:
         f"{row['domain']}:{row['id']}",
         trust,
         row["observed_at"],
+        external_sources=external_sources(provenance),
         tier="tentative"
         if trust == "untrusted"
         else cast(Tier | None, row["tier"]) or _TIERS[trust],

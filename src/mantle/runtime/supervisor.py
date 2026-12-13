@@ -23,7 +23,7 @@ from uuid import UUID
 
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
-from mantle.core.trust import TrustLevel, content_trust, origin
+from mantle.core.trust import TrustLevel, content_trust, external_sources, origin
 from mantle.substrate.bots_protocol import Bot, BotStore
 from mantle.substrate.conversations_protocol import (
     Conversation,
@@ -112,6 +112,7 @@ def model_message(ctx: TenantContext, message: Message) -> ModelMessage:
         message.text,
         trust=message.trust_for(ctx.user_id),
         references=(f"message:{message.id}",),
+        external_sources=external_sources(message.provenance),
     )
 
 
@@ -145,6 +146,7 @@ def conversation_history(
                     f"Earlier conversation summary:\n{summary.content}",
                     trust=content_trust(summary.trust, summary.provenance),
                     references=(f"summary:{summary.id}",),
+                    external_sources=external_sources(summary.provenance),
                 ),
             )
         return messages
@@ -317,7 +319,7 @@ class Supervisor:
                 async for item in events:
                     if item.kind == "question" and item.data.get("approval_id"):
                         approval_id = UUID(str(item.data["approval_id"]))
-                await self._reconcile_approval(handle.tenant, approval_id)
+                await self.reconcile_approval(handle.tenant, approval_id)
                 return
             reply = _StreamingReply()
             loop = asyncio.get_running_loop()
@@ -360,12 +362,12 @@ class Supervisor:
                 if not pending.done():
                     pending.cancel()
                 await asyncio.gather(pending, return_exceptions=True)
-        await self._reconcile_approval(handle.tenant, approval_id)
+        await self.reconcile_approval(handle.tenant, approval_id)
 
-    async def _reconcile_approval(self, ctx: TenantContext, approval_id: UUID | None) -> None:
+    async def reconcile_approval(self, ctx: TenantContext, approval_id: UUID | None) -> None:
         if approval_id is None or self._access is None:
             return
-        approval = await self._access.get(ctx, approval_id)
+        approval = await self._access.expire(ctx, approval_id, self._clock.now())
         if approval is not None and approval.status != "pending":
             await self._apply_approval(ctx, approval)
 
@@ -432,16 +434,25 @@ class Supervisor:
         if event.kind == "message" and event.text.strip():
             blocks = [{"type": "text", "text": event.text}]
         elif event.kind == "question" and event.data.get("approval_id"):
+            item = (
+                await self._access.get(ctx, UUID(str(event.data["approval_id"])))
+                if self._access
+                else None
+            )
+            review = item.review if item else None
+            prompt = _safe_reply(event.text)[:1600] or "May I go ahead?"
+            options = [{"id": APPROVE_ONCE, "label": "Allow once"}]
+            if review is None:
+                options.append({"id": APPROVE_ALWAYS, "label": "Always allow in this folder"})
+            elif review.tainted_by:
+                prompt += "\nUntrusted sources: " + ", ".join(review.tainted_by)[:370]
+            options.append({"id": DENY, "label": "Deny"})
             blocks = [
                 {
                     "type": "choice",
                     "question_id": str(event.data["approval_id"]),
-                    "prompt": _safe_reply(event.text)[:2000] or "May I go ahead?",
-                    "options": [
-                        {"id": APPROVE_ONCE, "label": "Allow once"},
-                        {"id": APPROVE_ALWAYS, "label": "Always allow in this folder"},
-                        {"id": DENY, "label": "Deny"},
-                    ],
+                    "prompt": prompt,
+                    "options": options,
                 }
             ]
         elif event.kind == "question":
@@ -505,11 +516,24 @@ class Supervisor:
         return resumed
 
     async def decide_approval(
-        self, ctx: TenantContext, approval_id: UUID, decision: str
+        self,
+        ctx: TenantContext,
+        approval_id: UUID,
+        decision: str,
+        *,
+        message_id: UUID | None = None,
     ) -> Approval | None:
         """Record the owner's decision, tell the bot in the chat and resume its task."""
         if self._access is None or decision not in (APPROVE_ONCE, APPROVE_ALWAYS, DENY):
             return None
+        if message_id is not None:
+            original = await self._access.get(ctx, approval_id)
+            if (
+                original is None
+                or original.message_id != message_id
+                or (original.review and decision == APPROVE_ALWAYS)
+            ):
+                return None
         try:
             decided = await self._access.decide(
                 ctx,
@@ -527,7 +551,7 @@ class Supervisor:
     async def _apply_approval(self, ctx: TenantContext, decided: Approval) -> None:
         decision = (
             DENY
-            if decided.status == "denied"
+            if decided.status != "approved"
             else APPROVE_ALWAYS
             if decided.remember
             else APPROVE_ONCE
@@ -542,6 +566,12 @@ class Supervisor:
                     APPROVE_ALWAYS: "Approved for this folder. Call the tool again to go ahead.",
                     DENY: "Denied. Do not try this again; find another way or ask the user.",
                 }[decision]
+                if decided.review and decision == APPROVE_ONCE:
+                    outcome = "Approved once. Resuming the requested operation."
+                if decided.review and decided.remember:
+                    outcome = "Approved. A rule for this action was saved."
+                if decided.status in ("expired", "cancelled"):
+                    outcome = "Approval expired or cancelled. The action was not authorized."
                 notice, plain = validate_content(
                     [{"type": "notice", "level": "info", "text": outcome}]
                 )
@@ -569,9 +599,21 @@ class Supervisor:
                         run is None
                         or run.status != "waiting"
                         or run.lease_epoch != decided.detail.get("lease_epoch")
+                        or (
+                            decided.review is not None
+                            and run.checkpoint.get("approval_id") != str(decided.id)
+                        )
                     ):
                         return
                 with suppress(TaskConflict, TaskNotFound, RunNotFound):
+                    if decided.review is not None and decision == DENY:
+                        await self._service.move(
+                            ctx,
+                            task.id,
+                            Transition("failed", error_code=f"approval_{decided.status}"),
+                            task.version,
+                        )
+                        return
                     if decision == DENY and decided.op == "agent.run":
                         bot = await self._bots.get(ctx, decided.bot_id)
                         if bot is not None and bot.runtime.get("kind") == "acp":

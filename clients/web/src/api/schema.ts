@@ -318,6 +318,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/approvals/{approval_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve */
+        post: operations["approve_v1_approvals__approval_id__approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/approvals/{approval_id}/decide": {
         parameters: {
             query?: never;
@@ -332,6 +349,23 @@ export interface paths {
          * @description Approve once, approve for the folder, or deny; the waiting task then resumes.
          */
         post: operations["decide_v1_approvals__approval_id__decide_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/approvals/{approval_id}/deny": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Deny */
+        post: operations["deny_v1_approvals__approval_id__deny_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -642,6 +676,26 @@ export interface paths {
          * @description Any change to what a bot may do without asking needs a recent confirmation.
          */
         put: operations["set_permission_mode_v1_bots__bot_id__permission_mode_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/bots/{bot_id}/permissions/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview Permission
+         * @description Explain the live policy without creating a permission or consuming an approval.
+         */
+        get: operations["preview_permission_v1_bots__bot_id__permissions_preview_get"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -3527,6 +3581,8 @@ export interface components {
             /** Undone At */
             undone_at?: string | null;
         };
+        /** @enum {string} */
+        ActionClass: "read" | "record.write" | "memory.write" | "files.write" | "device.exec" | "job.launch" | "job.move" | "trigger.create" | "agent.elevate" | "external.send" | "spend" | "delete" | "share.outside_project" | "device.share";
         /** ActionPage */
         ActionPage: {
             /** Items */
@@ -3564,6 +3620,7 @@ export interface components {
         AnswerMemoryQuestion: {
             answer: components["schemas"]["MemoryAnswer"];
         };
+        ApprovalClass: components["schemas"]["OpClass"] | "permission";
         /** ApprovalDecision */
         ApprovalDecision: {
             /**
@@ -3574,6 +3631,10 @@ export interface components {
         };
         /** ApprovalReply */
         ApprovalReply: {
+            /** Action */
+            action?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
             /**
              * Bot Id
              * Format: uuid
@@ -3586,15 +3647,20 @@ export interface components {
             created_at: string;
             /** Decided At */
             decided_at: string | null;
+            /** Decided Via */
+            decided_via?: string | null;
             /** Detail */
             detail: {
                 [key: string]: components["schemas"]["JsonValue"];
             };
-            /**
-             * Device Id
-             * Format: uuid
-             */
-            device_id: string;
+            /** Device Id */
+            device_id: string | null;
+            /** Estimate */
+            estimate?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
+            /** Expires At */
+            expires_at?: string | null;
             /**
              * Id
              * Format: uuid
@@ -3604,17 +3670,43 @@ export interface components {
             message_id: string | null;
             /** Op */
             op: string;
-            op_class: components["schemas"]["OpClass"];
+            op_class: components["schemas"]["ApprovalClass"];
             /** Path */
             path: string;
             /** Remember */
             remember: boolean;
+            /** Run Id */
+            run_id?: string | null;
             status: components["schemas"]["ApprovalStatus"];
+            /** Summary */
+            summary?: string | null;
+            /** Tainted By */
+            tainted_by?: string[];
             /** Task Id */
             task_id: string | null;
         };
         /** @enum {string} */
-        ApprovalStatus: "pending" | "approved" | "denied";
+        ApprovalStatus: "pending" | "approved" | "denied" | "expired" | "cancelled";
+        /** ApproveBody */
+        ApproveBody: {
+            /**
+             * Remember
+             * @default false
+             */
+            remember: boolean;
+        };
+        /** AutopilotLimits */
+        AutopilotLimits: {
+            /** Allowed Devices */
+            allowed_devices: string[];
+            gpu_hours_per_day: components["schemas"]["Quantity"];
+            /** Quiet Hours */
+            quiet_hours: [
+                components["schemas"]["Hour"],
+                components["schemas"]["Hour"]
+            ];
+            usd_per_day: components["schemas"]["Quantity"];
+        };
         /** Balance */
         Balance: {
             /** Currency */
@@ -5246,6 +5338,8 @@ export interface components {
         };
         /** FeaturesResponse */
         FeaturesResponse: {
+            /** Approvals */
+            approvals?: boolean | null;
             /** Layouts */
             layouts?: boolean | null;
             /** Memory */
@@ -5494,6 +5588,7 @@ export interface components {
             /** Version */
             version: number;
         };
+        Hour: string;
         /** ImportChoice */
         ImportChoice: {
             /** Exclude */
@@ -5524,7 +5619,7 @@ export interface components {
              */
             id: string;
             options?: components["schemas"]["MappingOptions"] | null;
-            preview?: components["schemas"]["Preview"] | null;
+            preview?: components["schemas"]["mantle__substrate__imports_protocol__Preview"] | null;
             stats?: components["schemas"]["ImportStats"];
             status: components["schemas"]["ImportStatus"];
             /**
@@ -5894,6 +5989,16 @@ export interface components {
             scope_id: string;
             /** Size */
             size: number;
+        };
+        /** Limit */
+        Limit: {
+            amount: components["schemas"]["Quantity"];
+            /**
+             * Per
+             * @enum {string}
+             */
+            per: "action" | "day";
+            unit: components["schemas"]["Unit"];
         };
         /** @enum {string} */
         LimitAction: "warn" | "ask" | "pause" | "switch";
@@ -6657,27 +6762,27 @@ export interface components {
         };
         /** PermissionMode */
         PermissionMode: {
+            limits?: components["schemas"]["AutopilotLimits"] | null;
             /**
              * Preset
              * @enum {string}
              */
             preset: "ask_every_time" | "ask_for_risky" | "autopilot_within_limits" | "custom";
-            /** Rules */
-            rules?: components["schemas"]["PermissionRule"][];
+            /**
+             * Rules
+             * @default []
+             */
+            rules: components["schemas"]["PermissionRule"][];
             /** Version */
             version: number;
         };
         /** PermissionRule */
         PermissionRule: {
-            /** Class */
-            class: string;
-            /**
-             * Decision
-             * @enum {string}
-             */
-            decision: "allow" | "ask" | "deny";
+            class: components["schemas"]["ActionClass"];
+            decision: components["schemas"]["Verdict"];
             /** Device */
             device?: string | null;
+            limit?: components["schemas"]["Limit"] | null;
             /** Scope */
             scope?: string | null;
         };
@@ -6781,21 +6886,6 @@ export interface components {
         };
         /** @enum {string} */
         Preset: "view" | "use" | "full";
-        /** Preview */
-        Preview: {
-            /** Estimated Seconds */
-            estimated_seconds: number;
-            /** First */
-            first: string | null;
-            /** Last */
-            last: string | null;
-            /** Projects */
-            projects: string[];
-            recipe: components["schemas"]["RecipeName"];
-            /** Sample */
-            sample: components["schemas"]["SampleTitle"][];
-            totals: components["schemas"]["ImportStats"];
-        };
         /** PreviewContext */
         PreviewContext: {
             /**
@@ -6855,6 +6945,7 @@ export interface components {
             /** Running */
             running: number;
         };
+        Quantity: number;
         /** QueryBody */
         QueryBody: {
             /** Cursor */
@@ -7766,6 +7857,8 @@ export interface components {
         Trigger: "manual" | "nightly";
         /** @enum {string} */
         TrustLevel: "trusted" | "internal" | "untrusted";
+        /** @enum {string} */
+        Unit: "usd" | "gpu_hours";
         /** UpdateAccount */
         UpdateAccount: {
             allowed?: components["schemas"]["Restrictions"] | null;
@@ -7962,6 +8055,8 @@ export interface components {
             /** Error Type */
             type: string;
         };
+        /** @enum {string} */
+        Verdict: "allow" | "ask" | "deny";
         /** VerifyEmailRequest */
         VerifyEmailRequest: {
             /**
@@ -8123,6 +8218,16 @@ export interface components {
         mantle__core__protocol__JsonObject__2: {
             [key: string]: components["schemas"]["JsonValue"];
         };
+        /** Preview */
+        mantle__gateway__routes__bots__Preview: {
+            /** Reason */
+            reason: string;
+            result: components["schemas"]["Verdict"];
+            /** Rule */
+            rule: number | null;
+            /** Tainted */
+            tainted: boolean;
+        };
         /** UpdateBody */
         mantle__gateway__routes__memory__UpdateBody: {
             /** Content */
@@ -8145,6 +8250,21 @@ export interface components {
             };
             /** Version */
             version: number;
+        };
+        /** Preview */
+        mantle__substrate__imports_protocol__Preview: {
+            /** Estimated Seconds */
+            estimated_seconds: number;
+            /** First */
+            first: string | null;
+            /** Last */
+            last: string | null;
+            /** Projects */
+            projects: string[];
+            recipe: components["schemas"]["RecipeName"];
+            /** Sample */
+            sample: components["schemas"]["SampleTitle"][];
+            totals: components["schemas"]["ImportStats"];
         };
     };
     responses: never;
@@ -9930,6 +10050,86 @@ export interface operations {
             };
         };
     };
+    approve_v1_approvals__approval_id__approve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                approval_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ApproveBody"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalReply"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Device, grant or approval unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The device refused or the approval is decided */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The device is offline */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     decide_v1_approvals__approval_id__decide_post: {
         parameters: {
             query?: never;
@@ -9944,6 +10144,82 @@ export interface operations {
                 "application/json": components["schemas"]["ApprovalDecision"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalReply"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Device, grant or approval unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The device refused or the approval is decided */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The device is offline */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    deny_v1_approvals__approval_id__deny_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                approval_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -11201,6 +11477,90 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BotReply"];
+                };
+            };
+            /** @description Authentication or recent confirmation required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Permission or CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Bot unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Slug taken or the bot changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid bot */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Bot storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    preview_permission_v1_bots__bot_id__permissions_preview_get: {
+        parameters: {
+            query: {
+                action: "read" | "record.write" | "memory.write" | "files.write" | "device.exec" | "job.launch" | "job.move" | "trigger.create" | "agent.elevate" | "external.send" | "spend" | "delete" | "share.outside_project" | "device.share";
+                scope?: string | null;
+                device?: string | null;
+                run_id?: string | null;
+                irreversible?: boolean;
+                unit?: components["schemas"]["Unit"] | null;
+                amount?: number | null;
+            };
+            header?: never;
+            path: {
+                bot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["mantle__gateway__routes__bots__Preview"];
                 };
             };
             /** @description Authentication or recent confirmation required */

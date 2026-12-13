@@ -30,6 +30,7 @@ class ContextPiece:
     text_rank: int | None = None
     vector_rank: int | None = None
     similarity: float | None = None
+    external_sources: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

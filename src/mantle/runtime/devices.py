@@ -24,6 +24,7 @@ from .protocol import DeviceOffline as DeviceOffline
 from .protocol import DeviceView as DeviceView
 from .protocol import InvokeOutcome as InvokeOutcome
 from .protocol import LogSink as LogSink
+from .tool_permissions import Check, ToolPermissions
 from .tools import Tool, ToolContext, ToolError, ToolResult
 from .transfer import TransferFailed, copy_file
 
@@ -46,6 +47,7 @@ def build_device_tools(
     access: DeviceAccessStore,
     clock: Clock,
     ids: IdSource,
+    permissions: ToolPermissions | None = None,
     before_effect: Callable[[ToolContext, UUID, str], Awaitable[None]] | None = None,
 ) -> list[Tool]:
     async def find(call: ToolContext, raw: JsonValue) -> DeviceView:
@@ -62,6 +64,7 @@ def build_device_tools(
         path: str,
         args: dict[str, JsonValue],
         context: str = "",
+        check: Check | None = None,
     ) -> ToolResult:
         description = f"{describe(op, args)} on {device.name}{context}"
         if len(description) > 1000:
@@ -78,11 +81,15 @@ def build_device_tools(
                     call.task.id,
                     call.run.id,
                     {
-                        "fingerprint": operation_fingerprint(args),
+                        "fingerprint": check.use.fingerprint
+                        if check
+                        else operation_fingerprint(args),
                         "description": description,
                         "device_name": device.name,
                         "lease_epoch": call.run.lease_epoch,
                     },
+                    check.review if check else None,
+                    call.invocation if check else None,
                 ),
                 clock.now(),
             )
@@ -123,17 +130,23 @@ def build_device_tools(
         op_class = OP_CLASSES[op]
         if not device.online:
             raise offline(device)
-        fingerprint = operation_fingerprint(args)
+        check = (
+            await permissions.device(
+                call, device.id, op, args, f"{describe(op, args)} on {device.name}"
+            )
+            if permissions
+            else None
+        )
         root = await access.use(
             call.tenant,
             device.id,
             op_class,
             path,
             call.bot.id,
-            ApprovalUse(call.task.id, op, fingerprint),
+            check.use if check else ApprovalUse(call.task.id, op, operation_fingerprint(args)),
         )
         if root is None:
-            return await ask(call, device, op, path, args)
+            return await ask(call, device, op, path, args, check=check)
         if before_effect and op in ("shell.exec", "files.write"):
             await before_effect(call, device.id, op)
         try:
@@ -286,18 +299,40 @@ def build_device_tools(
             (source, "files.read", source_path, f" to {target.name}:{target_path}"),
             (target, "files.write", target_path, f" from {source.name}:{source_path}"),
         )
+        checks = (
+            {
+                op: await permissions.device(
+                    call,
+                    device.id,
+                    op,
+                    {**operation, "path": path},
+                    f"{describe(op, {'path': path})} on {device.name}{context}",
+                )
+                for device, op, path, context in needs
+            }
+            if permissions
+            else {}
+        )
         # Check both grants before consuming either.
         for device, op, path, context in needs:
             arguments = {**operation, "path": path}
-            approval = ApprovalUse(call.task.id, op, operation_fingerprint(arguments))
+            approval = (
+                checks[op].use
+                if op in checks
+                else ApprovalUse(call.task.id, op, operation_fingerprint(arguments))
+            )
             if not await access.use(
                 call.tenant, device.id, OP_CLASSES[op], path, call.bot.id, approval, consume=False
             ):
-                return await ask(call, device, op, path, arguments, context)
+                return await ask(call, device, op, path, arguments, context, checks.get(op))
         roots = []
         for device, op, path, _ in needs:
-            approval = ApprovalUse(
-                call.task.id, op, operation_fingerprint({**operation, "path": path})
+            approval = (
+                checks[op].use
+                if op in checks
+                else ApprovalUse(
+                    call.task.id, op, operation_fingerprint({**operation, "path": path})
+                )
             )
             root = await access.use(
                 call.tenant, device.id, OP_CLASSES[op], path, call.bot.id, approval
@@ -351,6 +386,7 @@ def build_device_tools(
             },
             "files.read",
             list_files,
+            resolves_device=permissions is not None,
         ),
         Tool(
             "device.read",
@@ -367,6 +403,7 @@ def build_device_tools(
             },
             "files.read",
             read_file,
+            resolves_device=permissions is not None,
         ),
         Tool(
             "device.write",
@@ -384,6 +421,7 @@ def build_device_tools(
             },
             "files.write",
             write_file,
+            resolves_device=permissions is not None,
             timeout_s=90,
         ),
         Tool(
@@ -402,6 +440,7 @@ def build_device_tools(
             },
             "device.exec",
             run,
+            resolves_device=permissions is not None,
             timeout_s=86_430,
         ),
         Tool(
@@ -421,6 +460,7 @@ def build_device_tools(
             },
             "files.write",
             copy,
+            resolves_device=permissions is not None,
             timeout_s=3_600,
         ),
         Tool(
@@ -440,6 +480,7 @@ def build_device_tools(
             },
             "agent",
             run_agent,
+            resolves_device=permissions is not None,
             timeout_s=3_700,
         ),
     ]

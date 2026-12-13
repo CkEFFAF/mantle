@@ -8,6 +8,7 @@ from uuid import UUID
 
 from pydantic import JsonValue
 
+from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId, TrustLevel
 from mantle.substrate.bots_protocol import Bot
@@ -83,6 +84,15 @@ class ToolResult:
     approval_id: UUID | None = None
     references: tuple[RefId, ...] = ()
     recall: RecallSelection | None = None
+    external_sources: tuple[RefId, ...] = ()
+
+    def isolation_sources(self) -> tuple[RefId, ...]:
+        extra = (
+            tuple(source for item in self.recall.pieces for source in item.external_sources)
+            if self.recall
+            else ()
+        )
+        return (*self.references, *self.external_sources, *extra)
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +103,8 @@ class ToolContext:
     run: Run
     trust: TrustLevel = "internal"
     work: UnitOfWork | None = field(default=None, repr=False)
+    tainted_by: tuple[RefId, ...] = ()
+    invocation: JsonObject | None = field(default=None, repr=False)
 
     def readable(self, scope_id: str) -> bool:
         """The bot's knowledge boundary: its own scope, its projects and the user root."""
@@ -116,6 +128,7 @@ class Tool:
     action_class: ActionClass
     handler: Handler = field(repr=False)
     timeout_s: float = 60.0
+    resolves_device: bool = False
 
     def definition(self) -> ToolDef:
         return ToolDef(self.name, self.description, self.parameters)

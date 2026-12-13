@@ -117,6 +117,15 @@ class Run:
     tainted_by: tuple[RefId, ...] = ()
 
 
+def next_attempt_checkpoint(previous: JsonObject) -> JsonObject:
+    """Keep completed work but never transfer approval authority across attempts."""
+    return {
+        key: value
+        for key, value in previous.items()
+        if key not in ("approval_id", "native_pending")
+    }
+
+
 def owns_run_lease(
     current: Run | None, lease: Run, now: datetime, *, expired: bool = False
 ) -> bool:

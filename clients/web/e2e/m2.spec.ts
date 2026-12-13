@@ -2982,3 +2982,50 @@ test('long mobile conversations virtualize rows and refresh both replies when th
   await expect(parent.getByRole('button', { name: /Reply to message/ })).toHaveCount(0)
   expect(await feed.locator('[data-index]').count()).toBeLessThan(80)
 })
+
+test('M5 approvals show sources and require deliberate consent on mobile', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 375, height: 812 })
+  await installInbox(page)
+  await page.route('**/v1/features', (route) => route.fulfill({ json: { workspace: true, layouts: true, approvals: true } }))
+  const request = {
+    id: id(944), device_id: null, bot_id: botId, op: 'tool.execute', op_class: 'permission', path: 'project:paper',
+    action: { class: 'memory.write', operation: 'memory.remember', irreversible: false, scope: 'project:paper' },
+    summary: 'Remember a delivery preference', tainted_by: ['email:message-7'], detail: {}, expires_at: '2030-04-08T10:30:00Z',
+    status: 'pending', created_at: now, task_id: id(11), decided_at: null, remember: false, message_id: null,
+  } satisfies Schemas['ApprovalReply']
+  const rows: Schemas['ApprovalReply'][] = [request, { ...request, id: id(945), tainted_by: [], summary: 'Save a project note' }]
+  const decisions: string[] = []
+  await page.route('**/v1/approvals**', async (route) => {
+    const req = route.request()
+    if (req.method() === 'GET') return route.fulfill({ json: rows })
+    const next = rows.shift()
+    if (!next) throw new Error('Unexpected duplicate approval')
+    const decision = req.url().split('/').pop() ?? ''
+    expect(req.url()).toContain(next.id)
+    expect(req.headers()['x-csrf-token']).toBe('fixture-csrf')
+    if (decision === 'approve') expect(req.postDataJSON()).toEqual({ remember: false })
+    decisions.push(decision)
+    return route.fulfill({ json: { ...next, status: decision === 'approve' ? 'approved' : 'denied' } })
+  })
+  await page.goto('/inbox')
+  await page.getByRole('link', { name: 'Pending approvals' }).click()
+  await expect(page).toHaveURL(/\/approvals$/)
+  const first = page.getByRole('article').filter({ hasText: 'Remember a delivery preference' })
+  await expect(first.getByText('email:message-7')).toBeVisible()
+  await expect(first.getByText('Expires')).toBeVisible()
+  await first.getByRole('button', { name: 'Allow…' }).click()
+  await expect(first.getByRole('checkbox')).toHaveCount(0)
+  expect(decisions).toEqual([])
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
+  await page.screenshot({ path: testInfo.outputPath('m5-approvals.png') })
+  await first.getByRole('button', { name: 'Confirm one-time access' }).click()
+  await expect(first).toHaveCount(0)
+  const second = page.getByRole('article').filter({ hasText: 'Save a project note' })
+  await second.getByRole('button', { name: 'Allow…' }).click()
+  await second.getByRole('checkbox').check()
+  await expect(second.getByRole('button', { name: 'Verify and save rule' })).toBeVisible()
+  await second.getByRole('button', { name: 'Cancel' }).click()
+  await second.getByRole('button', { name: 'Deny' }).click()
+  await expect(page.getByText('No approvals pending')).toBeVisible()
+  expect(decisions).toEqual(['approve', 'deny'])
+})

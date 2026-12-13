@@ -17,6 +17,7 @@ from pydantic import (
 )
 
 from mantle.core.grants import GrantOperation
+from mantle.core.permissions import ActionClass
 from mantle.core.redaction import is_sensitive_field
 
 
@@ -121,10 +122,33 @@ class _ScopePayload(_UserPayload):
 
 
 class _PermissionPayload(_DevicePayload):
-    category: Literal["files.write", "shell.exec"]
-    rule: Literal["owner", "share"]
+    category: ActionClass | Literal["shell.exec"]
+    rule: Literal[
+        "owner",
+        "share",
+        "preset",
+        "rule",
+        "quota",
+        "quiet",
+        "tainted",
+        "irreversible",
+        "inactive",
+        "invalid_mode",
+        "user_only",
+        "device_limit",
+        "unknown_cost",
+        "changed",
+    ]
+    bot_id: UUID | None = None
+    rule_index: int | None = Field(default=None, ge=0, lt=100)
     tainted: bool
-    result: Literal["allowed", "denied"]
+    result: Literal["allowed", "denied", "pending"]
+
+
+class _ApprovalPayload(_UserPayload):
+    approval_id: UUID
+    bot_id: UUID
+    status: Literal["pending", "approved", "denied", "expired", "cancelled"]
 
 
 class _CommentPayload(_UserPayload):
@@ -303,6 +327,9 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "scope.created": _ScopePayload,
         "scope.updated": _ScopePayload,
         "permission.decided": _PermissionPayload,
+        "approval.requested": _ApprovalPayload,
+        "approval.decided": _ApprovalPayload,
+        "approval.expired": _ApprovalPayload,
         "document.snapshot": _SnapshotPayload,
         "comment.created": _CommentPayload,
         "comment.updated": _CommentPayload,

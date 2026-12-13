@@ -6,14 +6,14 @@ export const workspaceFeatures = queryOptions({
   queryKey: ['features'],
   queryFn: async ({ signal }) => {
     const result = await api.GET('/v1/features', { signal })
-    return result.response.status === 404 ? { workspace: false, memory: false, layouts: false } : responseData(result)
+    return result.response.status === 404 ? { workspace: false, memory: false, layouts: false, approvals: false } : responseData(result)
   },
   staleTime: 60_000,
   retry: false,
 })
 
 export function isWorkbenchPath(path: string) {
-  return /^\/(?:workspace|library|inbox|actions|templates|(?:files|p|d)\/[^/]+|experiments(?:\/(?:compare\/)?[^/]+)?)\/?$/.test(path)
+  return /^\/(?:workspace|library|inbox|approvals|actions|templates|(?:files|p|d)\/[^/]+|experiments(?:\/(?:compare\/)?[^/]+)?)\/?$/.test(path)
     || path === '/' || path === '/tasks' || path === '/usage' || /^\/(?:memory(?:\/review)?|imports(?:\/[^/]+)?)\/?$/.test(path)
     || /^\/(?:c\/[^/]+|bots\/(?:new|[^/]+\/settings)|settings\/(?:providers|models))\/?$/.test(path)
 }

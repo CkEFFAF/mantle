@@ -10,7 +10,7 @@ from pydantic import JsonValue
 
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
-from mantle.core.trust import content_trust, origin
+from mantle.core.trust import content_trust, external_sources, origin
 from mantle.substrate.memory_protocol import (
     MEMORY_KINDS,
     Embedding,
@@ -84,6 +84,9 @@ def build_core_tools(
         )
         return ToolResult(
             "\n".join(lines) or "Nothing relevant is remembered.",
+            external_sources=tuple(
+                tag for item in visible for tag in external_sources(item.provenance)
+            ),
             trust="untrusted" if sources else "internal",
             references=sources,
         )
@@ -146,6 +149,9 @@ def build_core_tools(
         )
         return ToolResult(
             "\n".join(lines) or "No records match.",
+            external_sources=tuple(
+                tag for item in visible for tag in external_sources(item.provenance)
+            ),
             trust="untrusted" if sources else "internal",
             references=sources,
         )
@@ -167,6 +173,7 @@ def build_core_tools(
             ),
             trust=content_trust(record.trust, record.provenance, reader=call.tenant.user_id),
             references=(f"record:{record.id}",),
+            external_sources=external_sources(record.provenance),
         )
 
     async def put(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
@@ -221,6 +228,7 @@ def build_core_tools(
             _text({"id": str(ref.id), "kind": ref.kind, "target": ref.target_id, **ref.snapshot}),
             trust="untrusted",
             references=(f"ref:{ref.id}",),
+            external_sources=("web:source",) if ref.kind == "url" else (),
         )
 
     async def update_task(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:

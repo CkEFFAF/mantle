@@ -66,6 +66,7 @@ class Settings(BaseSettings):
     device_heartbeat_s: int = Field(default=25, ge=1, le=3600)
     trusted_proxies: TrustedProxies = ()
     features: Annotated[frozenset[str], NoDecode] = frozenset()
+    approval_seconds: int = Field(default=86400, ge=60, le=2592000)
     longmemeval_path: Path | None = None
     embedding_socket: Path | None = None
     embedding_model: Literal["Qwen/Qwen3-Embedding-0.6B", "BAAI/bge-m3"] = (
