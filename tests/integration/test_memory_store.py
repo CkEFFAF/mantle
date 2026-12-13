@@ -593,3 +593,42 @@ async def test_search_checks_expiration_before_ranking_limit(stores: Stores) -> 
     result = await stores.memory.search(WRITER, "schedule", limit=1, at=later)
     assert [row.id for row in result] == [valid]
     assert not await stores.memory.search(WRITER, "schedule", limit=1, at=now + timedelta(hours=1))
+
+
+@pytest.mark.integration
+async def test_recall_checks_phrases_and_falls_back_without_cutting_off_common_terms(
+    memory_db: Database,
+) -> None:
+    clock = SystemClock()
+    events = PostgresEventLog(memory_db, clock)
+    db = PostgresMemoryStore(memory_db, events)
+    scopes = PostgresScopeStore(memory_db, events)
+    project = (await scopes.create(WRITER, ALICE_ROOT, "project", "recall", None, clock.now())).id
+    async with memory_db.tenant_transaction(WRITER) as conn:
+        await conn.execute(
+            """
+            INSERT INTO public.memory_items
+              (id,owner_kind,owner_id,scope_id,kind,content,created_at,updated_at)
+            SELECT ('01937fc9-2900-7000-8765-' || lpad(n::text,12,'0'))::uuid,
+              'user',$1,$2,'fact','common', $3, $3
+            FROM generate_series(1,4097) AS n
+        """,
+            ALICE,
+            ALICE_ROOT,
+            clock.now(),
+        )
+    wanted = UUID("01937fc9-2900-7000-8765-000000004098")
+    for key, text in (
+        (wanted, "common 光谱校准 标签23"),
+        (UUID(int=2174), "光谱校验后对准 标签23"),
+        (UUID(int=2175), "光谱校准 标签24"),
+    ):
+        await db.remember(WRITER, MemoryDraft(key, project, "fact", text), clock.now())
+
+    # The only in-scope result for "common" follows 4,097 out-of-scope matches.
+    # The rare numeric term alone cannot distinguish the two Chinese phrases.
+    for text in ("common", "光谱校准 标签23"):
+        query = RecallQuery((project,), text, touch=False)
+        assert [hit.item.id for hit in await db.recall(WRITER, query, clock.now())] == [wanted]
+        assert not await db.recall(OUTSIDER, query, clock.now())
+    assert not await db.recall(WRITER, RecallQuery((project,), "!!!"), clock.now())
