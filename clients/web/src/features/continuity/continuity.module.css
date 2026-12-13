@@ -1,0 +1,52 @@
+.page {
+  width: min(100%, 1080px);
+  align-self: center;
+  padding: clamp(16px, 4vw, 48px);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.page :is(h1, h2, p), .modal :is(h2,p) { margin: 0; }
+.page h1 { font-size: clamp(23px, 3vw, 32px); letter-spacing: -.03em; }
+.page h2 { font-size: 17px; line-height: 1.4; }
+.page button, .modal button, .modal select { cursor: pointer; }
+.page button:disabled, .modal button:disabled { opacity: .6; cursor: default; }
+.tabs, .head, .actions, .kind, .new, .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.head { justify-content: space-between; margin-bottom: 8px; }
+.tabs { margin: 22px 0 18px; gap: 20px; border-bottom: 1px solid var(--border); }
+.tabs button {
+  padding: 10px 0;
+  font-weight: 600;
+  color: var(--muted);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+}
+.tabs button[aria-pressed=true] { color: var(--ink); border-color: var(--primary); }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 264px), 1fr)); gap: 14px; margin-bottom: 20px; }
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+.card summary { cursor: pointer; }
+.kind { color: var(--muted); font-size: 13px; }
+.kind svg { color: light-dark(var(--primary), #a7b6ff); }
+.kind small { margin-inline-start: auto; font: inherit; }
+.actions { margin-block-start: auto; }
+.actions :is(button, a), .new { min-height: 36px; font-size: 14px; }
+.preview, .excerpt { white-space: pre-wrap; overflow: auto; max-height: 12rem; line-height: 1.65; font-size: 14px; overflow-wrap: anywhere; }
+.preview { max-height: 6.6em; color: var(--muted); }
+.dialogText { max-height: 28dvh; overflow: auto; }
+.modal { overflow-wrap: anywhere; }
+.modal form { gap: 12px; }
+@media (min-width: 600px) and (max-height: 800px) {
+  .modal[role="dialog"] { width: min(510px, 90vw); gap: 12px; }
+  .modal form { gap: 8px; }
+}
+.modal :is(input,select,textarea) { width: 100%; min-width: 0; }
+.bar { border-bottom: 1px solid var(--border); background: var(--surface); padding: 10px 16px; }

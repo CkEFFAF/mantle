@@ -40,6 +40,7 @@ from .routes import (
     bots,
     comments,
     context,
+    continuity,
     conversations,
     device_files,
     devices,
@@ -314,6 +315,7 @@ def create_app(
                 inbox.install(app, clock=clock)
                 actions.install(app, clock=clock)
                 layouts.install(app, clock=clock, ids=next_id)
+                continuity.install(app)
                 library.install(app, config, clock, next_id)
                 app.include_router(documents.router)
                 app.include_router(comments.router)

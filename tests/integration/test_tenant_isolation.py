@@ -28,6 +28,7 @@ from mantle.substrate.auth import PostgresTokenStore
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.context_source import PostgresContextSource
 from mantle.substrate.context_traces import PostgresContextTraceStore
+from mantle.substrate.continuity import PostgresContinuityStore
 from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.database import Database, WrongDatabaseRole, check_database
 from mantle.substrate.device_access import PostgresDeviceAccessStore
@@ -409,6 +410,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresContextTraceStore,
             PostgresEvaluationStore,
             PostgresLayoutStore,
+            PostgresContinuityStore,
             PostgresLibraryStore,
             PostgresDirectory,
             PostgresActionStore,
@@ -466,6 +468,21 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_MEMORY_QUERIES
         | TENANT_EVALUATION_QUERIES
         | TENANT_LAYOUT_QUERIES
+        | {
+            f"PostgresContinuityStore.{op}"
+            for op in (
+                "templates",
+                "get",
+                "save",
+                "delete",
+                "instances",
+                "remember",
+                "forget",
+                "transfer",
+                "handoff",
+                "withdraw",
+            )
+        }
         | TENANT_LIBRARY_QUERIES
         | {"PostgresDirectory.lookup"}  # test_search_directory.py
         | {  # test_actions.py

@@ -36,7 +36,7 @@ docker compose down
 
 ### 分屏工作区
 
-数据库升级至 `0041i` 后，设置 `MANTLE_FEATURES=m1,m2,m3,m4` 并重新构建及启动服务。登录后进入 `/workspace`，可按项目或机器人保存布局。点击面板标签上的箭头可在新窗口独立打开。文件、文档与记录表格可从右侧栏或「面板」打开。详见[工作区布局](docs/development/m4-workspace-layouts.md)和[面板使用与 SDK](docs/development/m4-panel-sdk.md)。
+数据库升级至 `0042` 后，设置 `MANTLE_FEATURES=m1,m2,m3,m4` 并重新构建及启动服务。登录后进入 `/workspace`，可按项目或机器人保存布局。点击面板标签上的箭头可在新窗口独立打开。文件、文档与记录表格可从右侧栏或「面板」打开。详见[工作区布局](docs/development/m4-workspace-layouts.md)和[面板使用与 SDK](docs/development/m4-panel-sdk.md)。
 
 ### 命令面板与搜索
 
@@ -49,6 +49,8 @@ docker compose down
 ### 动作日志
 
 登录后可从工作区的「动作」或命令面板打开 [动作日志](docs/development/m4-action-history.md)（`/actions`）。按操作者和范围筛选，核对记录、记忆、资料库文件、置顶或机器人设置后撤销。目标已经变化时，系统保留最新版本。设备命令和设备文件写入请求只留摘要。
+
+通过[模板库与工作交接](docs/development/m4-continuity.md)（`/templates`）复用机器人、布局和提示词，查看工作流与记录结构草稿。从工作区、会话、任务或资料库发起交接，可为机器人创建任务，或生成自己的设备上能打开的布局链接。
 
 ### 资料库
 

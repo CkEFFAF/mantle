@@ -44,7 +44,7 @@ export function Composer({ id, bots, tasks, reply, onPost, onSummary }: {
   onSummary: () => Promise<void>
 }) {
   const { t } = useTranslation()
-  const { drafts, changeDraft } = useWorkbench()
+  const { drafts, changeDraft, typing } = useWorkbench()
   const draft = drafts[id] ?? { text: '' }
   const input = useRef<HTMLTextAreaElement>(null)
   const listId = useId()
@@ -130,6 +130,7 @@ export function Composer({ id, bots, tasks, reply, onPost, onSummary }: {
         onChange={(event) => {
           const text = event.target.value
           setCaret(event.target.selectionStart)
+          typing(id, event.target.selectionStart)
           setIndex(0)
           setDismissed(false)
           changeDraft(id, (current) => ({ ...current, text, key: undefined }))

@@ -61,10 +61,10 @@ function focusSearch(search: Record<string, unknown>): { focus?: string } {
     ? { focus: search.focus.toLowerCase() } : {}
 }
 
-function workspaceSearch(search: Record<string, unknown>): { scope?: string; open?: string } {
+function workspaceSearch(search: Record<string, unknown>): { scope?: string; open?: string; layout?: string; handoff?: string } {
   const text = (key: string) => search[key] === undefined ? undefined
     : typeof search[key] === 'string' && search[key].length <= 1024 && search[key].length ? search[key] : 'invalid'
-  return { scope: text('scope'), open: text('open') }
+  return { scope: text('scope'), open: text('open'), layout: text('layout'), handoff: text('handoff') }
 }
 
 const root = createRootRoute({ component: Shell })
@@ -107,6 +107,10 @@ const routeTree = root.addChildren([
       createRoute({
         getParentRoute: () => workbench, path: '/c/$conversationId', validateSearch: focusSearch,
         component: lazyRouteComponent(() => import('../features/conversations/page'), 'ConversationPage'),
+      }),
+      createRoute({
+        getParentRoute: () => workbench, path: '/templates',
+        component: lazyRouteComponent(() => import('../features/continuity/page'), 'TemplatesPage'),
       }),
       createRoute({
         getParentRoute: () => workbench, path: '/actions',

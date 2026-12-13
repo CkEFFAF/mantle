@@ -2470,3 +2470,109 @@ test.describe('Chinese mobile action history', () => {
     expect(writes).toEqual(['record.update'])
   })
 })
+
+
+test('template library keeps instantiated content on upgrade and supports independent copies', async ({ page }, testInfo) => {
+  await installLayouts(page)
+  const rows: Schemas['Template'][] = [
+    { id: id(810), name: 'Desk', source: 'builtin', version: 1, kind: 'layout', body: { tree: { type: 'group', tabs: ['tasks', 'records'], active: 'tasks' } } },
+    { id: id(811), name: 'Review', source: 'builtin', version: 1, kind: 'workflow', body: { steps: ['Read', 'Compare'] } },
+  ]
+  const copies: Schemas['Instance'][] = []
+  await page.route('**/v1/template-instances**', (route) => route.fulfill({ json: {
+    items: copies.map((entry) => ({ ...entry, latest: rows.find((item) => item.id === entry.template_id)?.version })), next_cursor: null,
+  } }))
+  await page.route('**/v1/templates**', (route) => {
+    const request = route.request()
+    const source = rows.at(-1)
+    if (!source) throw new Error('Missing template')
+    const path = new URL(request.url()).pathname
+    if (request.method() === 'GET') return route.fulfill({ json: path === '/v1/templates' ? { items: rows, next_cursor: null } : source })
+    expect(request.headers()['idempotency-key']).toBeTruthy()
+    expect(request.headers()['x-csrf-token']).toBe('fixture-csrf')
+    if (path.endsWith('/instantiate')) {
+      expect(request.postDataJSON().version).toBe(source.version)
+      copies.push({ kind: source.kind, name: source.name, body: source.body, version: source.version, template_id: source.id, id: id(830 + copies.length), latest: source.version, created_at: now })
+      return route.fulfill({ status: 201, json: { id: copies.at(-1)?.id, version: source.version } })
+    }
+    const updated = request.method() === 'PUT'
+    const row = { ...request.postDataJSON(), id: id(820), source: 'user', version: updated ? 2 : 1 }
+    if (updated) rows.pop()
+    rows.push(row)
+    return route.fulfill({ status: updated ? 200 : 201, json: { id: row.id, version: row.version } })
+  })
+  await page.goto('/workspace')
+  await page.getByRole('link', { name: 'Templates', exact: true }).click()
+  await page.getByRole('button', { name: 'New template' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('Name').fill('Lab prompt')
+  await dialog.getByLabel('Prompt text').fill('Cite each source')
+  await dialog.getByRole('button', { name: 'Save template' }).click()
+  const row = page.getByRole('article').filter({ hasText: 'Lab prompt' })
+  await row.getByRole('button', { name: 'Use template' }).click()
+  await dialog.getByRole('button', { name: 'Create copy' }).click()
+  await expect(row.getByRole('button', { name: 'Start a conversation' })).toBeVisible()
+  await page.getByRole('button', { name: 'All templates' }).click()
+  await row.getByRole('button', { name: 'Edit template' }).click()
+  await dialog.getByLabel('Prompt text').fill('Summarise each source')
+  await dialog.getByRole('button', { name: 'Save template' }).click()
+  await expect(row).toContainText('Summarise each source')
+  await page.screenshot({ path: testInfo.outputPath('templates.png'), fullPage: true })
+  const scan = await new AxeBuilder({ page }).analyze()
+  expect(scan.violations.filter((issue) => ['critical', 'serious'].includes(issue.impact ?? ''))).toEqual([])
+  await page.getByRole('button', { name: 'My copies' }).click()
+  await expect(row).toContainText('Version 2 available')
+  await expect(row).toContainText('Cite each source')
+  await row.getByRole('button', { name: 'Create from latest' }).click()
+  await dialog.getByRole('button', { name: 'Create copy' }).click()
+  await expect(row).toHaveCount(2)
+  expect(copies.map((copy) => copy.body.text)).toEqual(['Cite each source', 'Summarise each source'])
+})
+
+test('workspace handoff restores a private layout and conversation presence is ephemeral', async ({ page }, testInfo) => {
+  const live = await installLayouts(page)
+  const packets: Schemas['Packet'][] = []
+  await page.route('**/v1/devices?**', (route) => route.fulfill({ json: { items: [
+    { id: id(822), name: 'Notebook', revoked_at: null }, { id: id(823), name: 'Shared', shared_by: user },
+  ] } }))
+  await page.route('**/v1/handoffs**', (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { id: id(824), packet: packets.at(-1), created_at: now } })
+    expect(route.request().headers()['idempotency-key']).toBeTruthy()
+    expect(route.request().headers()['x-csrf-token']).toBe('fixture-csrf')
+    const packet = route.request().postDataJSON() as Schemas['Packet']
+    packets.push(packet)
+    return route.fulfill({ status: 201, json: packet.to_bot ? { task_id: id(825) } : { link: '/workspace?handoff=' + id(824) } })
+  })
+  await page.goto('/workspace')
+  await expect(page.getByText(prompt)).toBeVisible()
+  await expect.poll(() => live.sockets.at(-1)?.subscribed.some(({ name }) => name === 'conversation:' + chatId)).toBe(true)
+  live.sockets.at(-1)?.route.send(JSON.stringify({ ch: 'conversation:' + chatId, type: 'presence',
+    users: [{ id: user, self: false, activity: 'typing', cursor: 17 }], bots: [{ id: botId, stage: 'generating' }] }))
+  await expect(page.getByText(/Typing in another window/)).toBeVisible()
+  await expect(page.getByText('Researcher · Generating')).toBeVisible()
+  await page.getByRole('button', { name: 'Hand off work' }).first().click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('Hand off to').selectOption('device')
+  await dialog.getByRole('combobox', { name: 'My device' }).selectOption(id(822))
+  await expect(dialog.getByRole('option', { name: 'Shared' })).toHaveCount(0)
+  await dialog.getByLabel('Work summary').fill('Research handoff')
+  await dialog.getByLabel('Next step').fill('Check the result')
+  await page.screenshot({ path: testInfo.outputPath('handoff.png') })
+  await dialog.getByRole('button', { name: 'Create handoff link' }).click()
+  await dialog.getByRole('link').click()
+  await expect(page).toHaveURL('/workspace?handoff=' + id(824))
+  await expect(dialog).toContainText('Research handoff')
+  expect(packets[0]?.layout?.tree).toBeTruthy()
+  expect(packets[0]?.refs).toContainEqual({ kind: 'conversation', id: chatId })
+  await dialog.getByRole('button', { name: 'Open layout' }).click()
+  await expect(page.getByText(prompt)).toBeVisible()
+  await page.goto('/c/' + chatId)
+  await page.getByRole('button', { name: 'Hand off work' }).click()
+  await dialog.getByRole('combobox', { name: 'Bot', exact: true }).selectOption(botId)
+  await dialog.getByLabel('Work summary').fill('Research task')
+  await dialog.getByLabel('Selected text (optional)').fill('Only this excerpt')
+  await dialog.getByRole('button', { name: 'Create task' }).click()
+  await expect(dialog.getByRole('link', { name: 'View task' })).toBeVisible()
+  expect(packets[1]).toEqual({ summary: 'Research task', to_bot: botId,
+    refs: [{ kind: 'conversation', id: chatId }, { kind: 'selection', text: 'Only this excerpt' }] })
+})

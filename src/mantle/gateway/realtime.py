@@ -13,6 +13,7 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from itertools import chain
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -39,6 +40,8 @@ from mantle.substrate.library_protocol import LibraryError, Missing, QuotaExceed
 from mantle.substrate.notifications import Notice, listen
 from mantle.substrate.protocol import Owner
 from mantle.substrate.scopes import PostgresScopeStore
+from mantle.substrate.tasks import PostgresTaskStore
+from mantle.substrate.tasks_protocol import TaskFilter
 
 from .authentication import socket_principal, token_service
 from .document_channel import MAX_WIRE, DocumentChannel, DocumentMessage
@@ -54,6 +57,7 @@ EVENT_BATCH_INTERVAL = 0.01
 EVENT_BATCH_SIZE = 200
 REAUTHENTICATE_SECONDS = 60.0
 MEMBERSHIP_SECONDS = 10.0
+PRESENCE_TTL = 30.0
 CLOSE_UNAUTHENTICATED = 4401
 CLOSE_TOO_MANY = 4429
 CLOSE_POLICY = 1008
@@ -130,6 +134,24 @@ def frame(channel: str, stream: StreamEvent) -> Frame:
     }
 
 
+class PresenceMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    op: Literal["presence"]
+    ch: str = Field(max_length=49, pattern=r"^(conversation|document):[a-f0-9-]{36}$")
+    activity: Literal["reading", "typing", "editing"] = "reading"
+    cursor: int | None = Field(default=None, ge=0, le=2147483647)
+
+
+@dataclass
+class Visit:
+    state: PresenceMessage
+    expires: asyncio.TimerHandle
+    updated_at: datetime
+
+
+type Stages = Callable[[Principal, str], Awaitable[list[Frame]]]
+
+
 @dataclass(eq=False)
 class Subscriber:
     principal: Principal
@@ -139,6 +161,7 @@ class Subscriber:
     _replay: dict[str, list[Frame]] = field(default_factory=dict)
     _offered: int = 0
     _taken: int = 0
+    visits: dict[str, Visit] = field(default_factory=dict)
 
     def offer(self, message: Frame) -> None:
         if self.queue.full():
@@ -193,7 +216,46 @@ class EventHub:
     def add(self, subscriber: Subscriber) -> None:
         self._users.setdefault(subscriber.principal.user_id, set()).add(subscriber)
 
+    def heartbeat(self, sender: Subscriber, state: PresenceMessage, now: datetime) -> None:
+        ch = state.ch
+        old = sender.visits.get(ch)
+        if old:
+            old.expires.cancel()
+        timer = asyncio.get_running_loop().call_later(PRESENCE_TTL, self.leave, sender, ch)
+        sender.visits[ch] = Visit(state, timer, now)
+        self._presence(sender, ch)
+
+    def leave(self, sender: Subscriber, ch: str) -> None:
+        old = sender.visits.pop(ch, None)
+        if old:
+            old.expires.cancel()
+            self._presence(sender, ch)
+
+    def _presence(self, sender: Subscriber, ch: str) -> None:
+        # Conversations and documents are private in M4. Only opted-in browser
+        # connections for this owner participate, never token/event consumers.
+        peers = [
+            p
+            for p in self._users.get(sender.principal.user_id, ())
+            if ch in p.visits and ch in p.channels and p.principal.kind is PrincipalKind.SESSION
+        ]
+        for peer in peers:
+            if peer.queue.qsize() >= 8:
+                continue
+            users = [
+                {
+                    "id": str(p.principal.user_id),
+                    "activity": p.visits[ch].state.activity,
+                    "cursor": p.visits[ch].state.cursor,
+                    "self": p is peer,
+                }
+                for p in peers
+            ]
+            peer.offer({"ch": ch, "type": "presence", "users": users})
+
     def remove(self, subscriber: Subscriber) -> None:
+        for ch in list(subscriber.visits):
+            self.leave(subscriber, ch)
         user = subscriber.principal.user_id
         visible = self._users.get(user)
         if visible is not None:
@@ -339,7 +401,9 @@ class ClientMessage(BaseModel):
     channels: list[ChannelRequest] = Field(default_factory=list, max_length=MAX_CHANNELS)
 
 
-_INCOMING = TypeAdapter(Annotated[ClientMessage | DocumentMessage, Field(discriminator="op")])
+_INCOMING = TypeAdapter(
+    Annotated[ClientMessage | DocumentMessage | PresenceMessage, Field(discriminator="op")]
+)
 
 
 async def _backfill(
@@ -385,6 +449,8 @@ async def serve_socket(
     allowed: ChannelCheck,
     prepare: PrepareFrame | None = None,
     documents: DocumentChannel | None = None,
+    clock: Clock | None = None,
+    stages: Stages | None = None,
 ) -> None:
     if hub.connections(principal.user_id) >= MAX_CONNECTIONS_PER_USER:
         await websocket.close(CLOSE_TOO_MANY)
@@ -422,6 +488,23 @@ async def serve_socket(
                 if not await allowed(subscriber.principal, ch):
                     subscriber.channels.discard(ch)
                     message = {"op": "revoked", "ch": ch}
+            if isinstance(ch, str) and message.get("type") == "presence":
+                if ch not in subscriber.channels or ch not in subscriber.visits or stages is None:
+                    continue
+                current = await authenticate()
+                if (
+                    current is None
+                    or current.kind is not PrincipalKind.SESSION
+                    or current.user_id != subscriber.principal.user_id
+                ):
+                    await websocket.close(CLOSE_UNAUTHENTICATED)
+                    return
+                if not await allowed(current, ch):
+                    subscriber.channels.discard(ch)
+                    hub.leave(subscriber, ch)
+                    message = {"op": "revoked", "ch": ch}
+                else:
+                    message = {**message, "bots": await stages(current, ch)}
             if prepare is not None:
                 prepared = await prepare(subscriber.principal, message)
                 if prepared is None:
@@ -447,9 +530,12 @@ async def serve_socket(
                     return
                 subscriber.principal = current
             subscriber.principal = await refresh(subscriber.principal)
+            for stale in subscriber.visits.keys() - subscriber.channels:
+                hub.leave(subscriber, stale)
             for channel in list(subscriber.channels):
                 if not await allowed(subscriber.principal, channel):
                     subscriber.channels.discard(channel)
+                    hub.leave(subscriber, channel)
                     subscriber.offer({"op": "revoked", "ch": channel})
 
     async def receive() -> None:
@@ -463,6 +549,29 @@ async def serve_socket(
                     raise ValueError
             except (ValidationError, ValueError):
                 subscriber.offer({"op": "error", "code": "validation_failed"})
+                continue
+            if isinstance(message, PresenceMessage):
+                ch = message.ch
+                if (
+                    clock is None
+                    or stages is None
+                    or subscriber.principal.kind is not PrincipalKind.SESSION
+                    or ch not in subscriber.channels
+                ):
+                    subscriber.offer({"op": "error", "ch": ch, "code": "not_found"})
+                    continue
+                old = subscriber.visits.get(ch)
+                if old and (clock.now() - old.updated_at).total_seconds() < 0.5:
+                    continue
+                if not old and len(subscriber.visits) >= 24:
+                    subscriber.offer({"op": "error", "ch": ch, "code": "rate_limited"})
+                    continue
+                if not await allowed(subscriber.principal, ch):
+                    subscriber.channels.discard(ch)
+                    hub.leave(subscriber, ch)
+                    subscriber.offer({"op": "revoked", "ch": ch})
+                    continue
+                hub.heartbeat(subscriber, message, clock.now())
                 continue
             if isinstance(message, DocumentMessage):
                 ch = message.ch
@@ -501,6 +610,7 @@ async def serve_socket(
             for request in message.channels:
                 if message.op == "unsubscribe":
                     subscriber.channels.discard(request.name)
+                    hub.leave(subscriber, request.name)
                     await close_document(request.name)
                     continue
                 if request.name in subscriber._resync:
@@ -656,6 +766,31 @@ def install(app: FastAPI, config: Settings) -> None:
             scopes = PostgresScopeStore(database, events)
             return await scopes.get(principal.tenant(), scope) is not None
 
+        async def stages(principal: Principal, channel: str) -> list[Frame]:
+            if not channel.startswith("conversation:"):
+                return []
+            store = PostgresTaskStore(database, events)
+            running = await store.list_tasks(
+                principal.tenant(),
+                TaskFilter(conversation_id=UUID(channel.partition(":")[2]), status="running"),
+                limit=24,
+            )
+            active: dict[UUID, Frame] = {}
+            for task in running:
+                stage = task.progress.get("stage")
+                # Stage strings can contain model text. Only advertise known states.
+                if stage not in (
+                    "thinking",
+                    "generating",
+                    "planning",
+                    "executing",
+                    "waiting",
+                    "tool",
+                ):
+                    stage = "running"
+                active.setdefault(task.bot_id, {"id": str(task.bot_id), "stage": stage})
+            return list(active.values())
+
         async def prepare(principal: Principal, frame_to_send: Frame) -> Frame | None:
             if frame_to_send.get("type") != "message.delta":
                 return frame_to_send
@@ -713,4 +848,6 @@ def install(app: FastAPI, config: Settings) -> None:
             allowed,
             prepare,
             documents,
+            clock,
+            stages if documents else None,
         )

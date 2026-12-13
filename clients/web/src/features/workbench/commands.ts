@@ -2,7 +2,7 @@ import type { components } from '../../api/schema'
 
 export type Hit = components['schemas']['SearchHit']
 export type Kind = Hit['kind']
-export const commands = ['newConversation', 'newBot', 'workspace', 'library', 'documents', 'records', 'tasks', 'inbox', 'actions',
+export const commands = ['newConversation', 'newBot', 'workspace', 'library', 'documents', 'records', 'tasks', 'inbox', 'actions', 'templates',
   'memory', 'devices', 'usage', 'experiments', 'settings'] as const
 export type Command = (typeof commands)[number]
 export type Names = Record<Command, string>

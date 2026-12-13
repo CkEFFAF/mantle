@@ -2,6 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import type { InfiniteData, QueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
+import type { Presence } from '../../realtime/presence'
 import { connectEvents } from '../../realtime/socket'
 import type { Connection, EventFrame } from '../../realtime/socket'
 import { m2Key, messageKey } from './queries'
@@ -88,6 +89,8 @@ export function useWorkbenchEvents(user: string, watched: string[], discardDraft
   const query = useQueryClient()
   const navigate = useNavigate()
   const [connection, setConnection] = useState<Connection>('connecting')
+  const [presence, setPresence] = useState<Record<string, Presence>>({})
+  const activity = useRef(new Map<string, { cursor: number; expiry: number }>())
   const events = useRef<ReturnType<typeof connectEvents> | null>(null)
 
   useEffect(() => {
@@ -98,8 +101,15 @@ export function useWorkbenchEvents(user: string, watched: string[], discardDraft
     }
 
     const client = connectEvents({
-      status: setConnection,
+      status(state) {
+        setConnection(state)
+        if (state !== 'live') setPresence({})
+      },
+      presence(channel, snapshot) {
+        setPresence((old) => ({ ...old, [channel.slice('conversation:'.length)]: snapshot }))
+      },
       revoke(channel) {
+        setPresence({})
         if (channel === 'notifications') {
           query.removeQueries({ queryKey: [...m2Key(user), 'inbox'] })
           invalidate('inbox')
@@ -163,6 +173,8 @@ export function useWorkbenchEvents(user: string, watched: string[], discardDraft
     })
     events.current = client
     return () => {
+      for (const entry of activity.current.values()) window.clearTimeout(entry.expiry)
+      activity.current.clear()
       events.current = null
       history.close()
       client.close()
@@ -170,8 +182,41 @@ export function useWorkbenchEvents(user: string, watched: string[], discardDraft
   }, [discardDraft, navigate, publish, query, user])
 
   useEffect(() => {
-    events.current?.setChannels(['user', ...(inbox ? ['notifications'] : []), ...new Set(watched.map((id) => `conversation:${id}` as const))])
+    const ids = new Set(watched)
+    events.current?.setChannels(['user', ...(inbox ? ['notifications'] : []), ...Array.from(ids, (id) => 'conversation:' + id)])
+    setPresence((old) => Object.fromEntries(Object.entries(old).filter(([id]) => ids.has(id))))
+    for (const [id, state] of activity.current) {
+      if (!ids.has(id)) { window.clearTimeout(state.expiry); activity.current.delete(id) }
+    }
+    if (!inbox || !ids.size) return
+    function beat() {
+      for (const id of ids) {
+        const active = activity.current.get(id)
+        events.current?.heartbeat('conversation:' + id, active ? 'typing' : 'reading', active?.cursor)
+      }
+    }
+    const interval = window.setInterval(beat, 10_000)
+    return () => window.clearInterval(interval)
   }, [inbox, user, watched])
 
-  return connection
+  useEffect(() => {
+    if (!inbox || connection !== 'live') return
+    for (const id of new Set(watched)) {
+      const active = activity.current.get(id)
+      events.current?.heartbeat('conversation:' + id, active ? 'typing' : 'reading', active?.cursor)
+    }
+  }, [inbox, connection, watched])
+
+  function typing(id: string, cursor: number) {
+    if (!inbox) return
+    const prior = activity.current.get(id)
+    window.clearTimeout(prior?.expiry)
+    events.current?.heartbeat('conversation:' + id, 'typing', cursor)
+    const expiry = window.setTimeout(() => {
+      activity.current.delete(id)
+      events.current?.heartbeat('conversation:' + id, 'reading')
+    }, 3500)
+    activity.current.set(id, { cursor, expiry })
+  }
+  return { connection, presence, typing }
 }

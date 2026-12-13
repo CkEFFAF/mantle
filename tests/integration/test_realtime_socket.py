@@ -651,3 +651,55 @@ async def test_library_grant_can_download_but_not_open_live_document(
                 json.dumps({"op": "subscribe", "channels": [{"name": "document:" + key}]})
             )
             assert (await _next(socket, "error"))["code"] == "not_found"
+
+
+@pytest.mark.integration
+async def test_ephemeral_presence_requires_live_subscription(
+    migrated_database: DatabaseUrls, users: None, tmp_path: Path
+) -> None:
+    async with (
+        AsyncClient(trust_env=False) as http,
+        _gateway(migrated_database, tmp_path, documents=True) as server,
+    ):
+        alice, bob = await _login_users(migrated_database, server, http)
+        chat = await alice.post("/v1/conversations", {"title": "Review"})
+        root = f"user:{next(iter(USERS))}"
+        doc = await alice.post(
+            "/v1/documents", {"scope_id": root, "format": "markdown", "name": "Sync"}
+        )
+        for ch in ("conversation:" + chat["id"], "document:" + doc["id"]):
+            join = json.dumps({"op": "subscribe", "channels": [{"name": ch}]})
+            frame = {
+                "op": "presence",
+                "ch": ch,
+                "activity": "typing" if ch.startswith("conversation:") else "editing",
+                "cursor": 9,
+            }
+            async with alice.socket() as one, alice.socket() as two, bob.socket() as foreign:
+                await foreign.send(join)
+                assert (await _next(foreign, "error"))["code"] == "not_found"
+                await one.send(json.dumps(frame))
+                assert (await _next(one, "error"))["code"] == "not_found"
+                for socket in (one, two):
+                    await socket.send(join)
+                    await _next(socket, "subscribed")
+                await one.send(json.dumps({**frame, "user_id": "someone"}))
+                assert (await _next(one, "error"))["code"] == "validation_failed"
+                await one.send(json.dumps(frame))
+                single = await _next(one, "presence")
+                assert "seq" not in single and single["bots"] == []
+                assert single["users"] == [
+                    {
+                        "self": True,
+                        "activity": frame["activity"],
+                        "cursor": 9,
+                        "id": str(next(iter(USERS))),
+                    }
+                ]
+                await two.send(json.dumps({"op": "presence", "ch": ch}))
+                joined = await _next(one, "presence")
+                assert len(joined["users"]) == 2
+                await two.send(json.dumps({"op": "unsubscribe", "channels": [{"name": ch}]}))
+                assert await _next(one, "presence") == single
+                await two.send(json.dumps(frame))
+                assert (await _next(two, "error"))["code"] == "not_found"

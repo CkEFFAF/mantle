@@ -179,7 +179,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0041g | `office_locks`、`office_handles`、`office_previews` | M4-08 |
 | 0041h | `notifications`、`notification_settings`、`tasks.transition_version` | M4-10 |
 | 0041i | `action_log`、`pin_revisions` | M4-11 |
-| 0042 | `templates` | M4-12 |
+| 0042 | `templates`、`template_instances`、`device_handoffs` | M4-12 |
 | 0043 | 扩展 F-01 的 `approvals` | M5-01 |
 | 0044 | `triggers`、`trigger_fires` | M5-03 |
 | 0045 | `workflows`、`workflow_runs`、`workflow_steps` | M5-04 |
@@ -441,9 +441,9 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 评论 | `GET /v1/comments?target=`、`POST /v1/comments`、`PATCH /v1/comments/{id}`、`POST /v1/comments/{id}/resolve|accept|reject`、`DELETE /v1/comments/{id}?version=` |
 | 办公文件 | `GET /v1/office` 查询能力、`POST /v1/library/{id}/office` 创建仅浏览器可发起的会话、`POST/GET …/office/preview` 请求并查询 PDF、`GET …/office/preview/content` 按版本读分段。见[选型与配置](development/m4-office-editor.md)。 |
 | WOPI | `GET /wopi/files/{id}`、`GET/POST /wopi/files/{id}/contents`、`POST /wopi/files/{id}`（锁）；短期 `access_token` 绑定文件、用户、会话、打开记录和读写方式，回调另验编辑器签名 |
-| 布局与模板 | `/v1/layouts[/{id}]`、`/v1/templates[/{id}]`、`POST /v1/templates/{id}/instantiate` |
+| 布局与模板 | `/v1/layouts[/{id}]`、`/v1/templates[/{id}]`、`POST /v1/templates/{id}/instantiate`、`GET /v1/template-instances`、`DELETE /v1/template-instances/{id}` |
 | 动作日志 | [浏览器会话](development/m4-action-history.md)访问 `GET /v1/actions?scope=&actor=&cursor=&limit=`、`POST /v1/actions/{id}/undo`。敏感设置撤销需近期验证。开启 M4 后，直接调用设备命令需 `X-Mantle-Confirm: shell.exec` |
-| 交接 | `POST /v1/handoffs`（`{refs, summary, to_bot?|to_device?}`）→ 新任务或布局链接 |
+| 交接 | `POST /v1/handoffs`（`{refs, summary, next_step?, to_bot?|to_device?, layout?}`）→ 新任务或布局链接。`GET/DELETE /v1/handoffs/{id}` 打开或撤销设备交接 |
 | 审批（M5） | `GET /v1/approvals?status=`、`POST /v1/approvals/{id}/approve|deny`（`{remember?}`，`remember` 需 S↑） |
 | 触发器（M5） | `/v1/triggers[/{id}]`、`POST /v1/triggers/{id}/fire`、`GET /v1/triggers/{id}/fires`、`POST /v1/hooks/{trigger_id}/{secret}`（无会话；秘密常量时间比较；每触发器 60/分钟） |
 | 工作流（M5） | `/v1/workflows[/{id}]`、`POST /v1/workflows/import`、`POST /v1/workflows/{id}/runs`、`GET /v1/workflow-runs/{id}`、`POST /v1/workflow-runs/{id}/cancel|signal` |
@@ -473,7 +473,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 频道 | 内容 | 里程碑 |
 | --- | --- | --- |
 | `devices` | 设备在线状态、库存变化 | M2（M1 的轮询改为推送） |
-| `conversation:<id>` | `message.created`、`message.delta`、`message.completed`、`message.updated`、`summary.created` | M2（`typing` 与 `presence` 随 M4 上线） |
+| `conversation:<id>` | `message.created`、`message.delta`、`message.completed`、`message.updated`、`summary.created` | M2，M4-12 在会话及文档频道附加易失的 `presence` 帧，`typing` 为活动状态。见[接口约定](development/m4-continuity.md) |
 | `tasks:<bot_id>` | `task.*`、`run.*` | M2 |
 | `notifications` | 个人 `notification.changed` 只提供用户标识和原因。客户端重读列表、未读数或设置 | M4 |
 | `usage` | `window.updated`、`limit.reached` | M2 |

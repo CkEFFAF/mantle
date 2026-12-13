@@ -19,7 +19,7 @@ import type { Command, Hit } from './commands'
 import styles from './palette.module.css'
 
 const icons = {
-  workspace: LayoutGrid, library: Folder, documents: FileText, records: Table2, tasks: Activity, inbox: Inbox, actions: History,
+  workspace: LayoutGrid, library: Folder, documents: FileText, records: Table2, tasks: Activity, inbox: Inbox, actions: History, templates: Table2,
   devices: Laptop, usage: ChartNoAxesColumn, experiments: FlaskConical, settings: Settings2,
   newConversation: MessageSquarePlus, newBot: UserPlus, file: File, record: Table2,
   memory: BookOpen, task: Activity, bot: Bot, user: User, message: MessageCircle,
@@ -111,6 +111,7 @@ export default function Palette({ close, newChat, memory }: Props) {
         case 'usage': void navigate({ to: '/usage' }); break
         case 'experiments': void navigate({ to: '/experiments' }); break
         case 'inbox': void navigate({ to: '/inbox' }); break
+        case 'templates': void navigate({ to: '/templates' }); break
         case 'actions': void navigate({ to: '/actions' }); break
         case 'tasks': void navigate({ to: '/tasks' }); break
       }
