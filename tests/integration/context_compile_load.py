@@ -87,8 +87,8 @@ def _seed(urls: DatabaseUrls) -> tuple[str, str, list[Embedding]]:
             )
         for owner, scope, prefix, model, count in (
             (ALICE, VISIBLE, _PREFIX, MODEL, ROWS),
-            (ALICE, HIDDEN, "01937fc9-2900-7000-8100-", MODEL, 4),
-            (BOB, BOB_ROOT, "01937fc9-2900-7000-8200-", MODEL, 4),
+            (ALICE, HIDDEN, "01937fc9-2900-7000-8500-", MODEL, 4),
+            (BOB, BOB_ROOT, "01937fc9-2900-7000-8600-", MODEL, 4),
             (ALICE, VISIBLE, "01937fc9-2900-7000-8400-", "other-model", 4),
         ):
             provenance = json.dumps({"kind": "user", "ref": f"user:{owner}"})
