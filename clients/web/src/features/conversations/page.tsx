@@ -3,7 +3,7 @@ import type { InfiniteData } from '@tanstack/react-query'
 import { Link, getRouteApi } from '@tanstack/react-router'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { Archive, ArrowDown, ArrowLeft, ScrollText } from 'lucide-react'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
 import { describeError, errorCode } from '../../api/errors'
@@ -89,11 +89,20 @@ export function ConversationView({ id, docked = false, focus }: { id: string; do
   const pinned = useRef(true)
   const scroll = useRef<HTMLDivElement>(null)
   const olderViewport = useRef<{ size: number; top: number } | null>(null)
-  const byId = new Map<string, ChatMessage>()
-  for (const page of [...(feed.data?.pages ?? [])].reverse()) {
-    for (const message of page) byId.set(message.id, message)
-  }
-  const messages = [...byId.values()]
+  // The virtualizer re-renders while scrolling. Rebuild the history index only
+  // when a page changes. Later copies of a message replace older page data.
+  const pages = feed.data?.pages
+  const { byId, messages } = useMemo(() => {
+    const byId = new Map<string, ChatMessage>()
+    for (const page of [...(pages ?? [])].reverse()) {
+      for (const message of page) byId.set(message.id, message)
+    }
+    return { byId, messages: [...byId.values()] }
+  }, [pages])
+  const itemKey = useCallback((index: number) => messages[index]?.id ?? index, [messages])
+  const replyTo = useCallback((value: ChatMessage) => {
+    changeDraft(id, (draft) => ({ ...draft, replyTo: value.id, key: undefined }))
+  }, [changeDraft, id])
   const last = messages.at(-1)
   const botList = allBots.data?.filter((bot) => lookup.data?.bot_ids.includes(bot.id)) ?? []
 
@@ -101,7 +110,7 @@ export function ConversationView({ id, docked = false, focus }: { id: string; do
     count: messages.length,
     getScrollElement: () => scroll.current,
     estimateSize: () => 118,
-    getItemKey: (index) => messages[index]?.id ?? index,
+    getItemKey: itemKey,
     overscan: 8,
   })
 
@@ -116,7 +125,8 @@ export function ConversationView({ id, docked = false, focus }: { id: string; do
   }, [last, messages.length, feed.isFetchingNextPage, rows])
 
   const positioned = useRef<string | undefined>(undefined)
-  const targetIndex = focus ? messages.findIndex((message) => message.id === focus) : -1
+  const targetIndex = useMemo(() => focus ? messages.findIndex((message) => message.id === focus) : -1,
+    [messages, focus])
   useEffect(() => {
     if (!focus || positioned.current === focus) return
     if (targetIndex >= 0) {
@@ -252,7 +262,7 @@ export function ConversationView({ id, docked = false, focus }: { id: string; do
                 bot={allBots.data?.find((bot) => bot.id === message.author_id)}
                 parent={message.reply_to ? byId.get(message.reply_to) : undefined}
                 archived={archived}
-                onReply={(value) => changeDraft(id, (draft) => ({ ...draft, replyTo: value.id, key: undefined }))}
+                onReply={replyTo}
               />
             </div>
           })}

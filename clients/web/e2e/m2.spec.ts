@@ -1,4 +1,5 @@
 import { documentsFixture } from './document-fixtures'
+import { sampleScroll } from './scroll-sample'
 import AxeBuilder from '@axe-core/playwright'
 import { expect, test } from '@playwright/test'
 import type { Page, WebSocketRoute } from '@playwright/test'
@@ -1710,17 +1711,18 @@ test('viewer pins library versions, pages UTF-8, highlights code and toggles Mar
 test('viewer virtualizes CSV rows, filters TSV and switches read only XLSX sheets on mobile', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 375, height: 812 })
   const { open, close, dialog } = await viewerLibrary(page, {
-    'runs.csv': Buffer.from(Array.from({ length: 2000 }, (_, n) => 'Run ' + n + ',' + n + ',"Cell, ' + n + '"').join('\r\n')),
+    'runs.csv': Buffer.from(Array.from({ length: 10_000 }, (_, n) => 'Run ' + n + ',' + n + ',"Cell, ' + n + '"').join('\r\n')),
     'notes.tsv': Buffer.from('North\t4\nSouth\t20'),
     'trials.xlsx': sampleSheet(),
   })
   await open('runs.csv')
   await expect(dialog.getByText('Run 0', { exact: true })).toBeVisible()
   expect(await dialog.locator('tbody tr').count()).toBeLessThan(80)
+  await sampleScroll(dialog.getByRole('region'), 'table-10000', testInfo)
   await dialog.getByRole('region').evaluate((node) => { node.scrollTop = node.scrollHeight })
-  await expect(dialog.getByText('Run 1999')).toBeVisible()
+  await expect(dialog.getByText('Run 9999')).toBeVisible()
   await dialog.getByRole('button', { name: 'Sort column B' }).dblclick()
-  await expect(dialog.locator('tbody tr:not([aria-hidden]) td').first()).toHaveText('Run 1999')
+  await expect(dialog.locator('tbody tr:not([aria-hidden]) td').first()).toHaveText('Run 9999')
   await page.screenshot({ path: testInfo.outputPath('preview-table.png') })
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
   const scan = await new AxeBuilder({ page }).analyze()
@@ -2904,4 +2906,47 @@ test('a paused library transfer cannot follow a search result into another proje
   await expect(resume).toHaveCount(0)
   await expect(page.getByText('private.txt')).toHaveCount(0)
   expect(starts).toEqual(['user:' + user])
+})
+
+test('long mobile conversations virtualize rows and refresh both replies when the parent changes', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const { messages, sockets } = await installLayouts(page)
+  const channel = 'conversation:' + chatId
+  // Model an already-loaded history in one response. Pagination is exercised separately.
+  messages.length = 0
+  for (let i = 0; i < 10_000; i++) {
+    messages.push({ ...question, id: id(10_000 + i), content: [{ type: 'text', text: 'Journal entry ' + i }],
+      reply_to: i === 9_999 ? id(10_000) : null })
+  }
+  const first = messages[0]
+  if (!first) throw new Error('Missing fixture parent')
+  await page.goto('/c/' + chatId)
+  const feed = page.locator('div[tabindex="0"][aria-label="Conversations"]')
+  const parent = feed.locator('[data-index="0"]')
+  const latest = feed.locator('[data-index="9999"]')
+  await expect(latest).toBeInViewport()
+  await expect(latest.locator('blockquote')).toHaveText('Journal entry 0')
+  await sampleScroll(feed, 'chat-10000', testInfo)
+  expect(await feed.locator('[data-index]').count()).toBeLessThan(80)
+  await feed.evaluate((el) => { el.scrollTop = 0 })
+  await expect(parent).toBeInViewport()
+  await parent.getByRole('button', { name: /Reply to message/ }).click()
+  await expect(page.getByText('Replying to Journal entry 0')).toBeVisible()
+  await page.getByRole('button', { name: 'Jump to latest' }).click()
+  await expect(latest).toBeInViewport()
+  await expect(parent).toHaveCount(0)
+  const socket = sockets.find((ws) => ws.subscribed.some((item) => item.name === channel))
+  if (!socket) throw new Error('No conversation subscription')
+  first.content = [{ type: 'text', text: 'Updated parent' }]
+  socket.route.send(JSON.stringify({ op: 'resync', ch: channel }))
+  await expect(latest.locator('blockquote')).toHaveText('Updated parent')
+  await expect(page.getByText('Replying to Updated parent')).toBeVisible()
+  first.status = 'redacted'
+  socket.route.send(JSON.stringify({ op: 'resync', ch: channel }))
+  await expect(latest.locator('blockquote')).toHaveText('Replying to')
+  await expect(page.getByText(/Updated parent/)).toHaveCount(0)
+  await feed.evaluate((el) => { el.scrollTop = 0 })
+  await expect(parent).toContainText('Deleted message')
+  await expect(parent.getByRole('button', { name: /Reply to message/ })).toHaveCount(0)
+  expect(await feed.locator('[data-index]').count()).toBeLessThan(80)
 })

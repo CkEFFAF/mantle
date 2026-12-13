@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link2, Paperclip, Reply } from 'lucide-react'
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import Markdown from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
@@ -31,6 +31,7 @@ export function MessageMarkdown({ text }: { text: string }) {
 }
 
 export function messageExcerpt(message: ChatMessage) {
+  if (message.status === 'redacted') return ''
   return message.content.map((block) => textValue(block.text) || textValue(block.prompt) || textValue(block.display))
     .join(' ').trim().slice(0, 130)
 }
@@ -130,7 +131,7 @@ function ContentBlock({ block, message, archived }: { block: Block; message: Cha
   }
 }
 
-export function MessageItem({ message, bot, parent, archived, onReply }: {
+export const MessageItem = memo(function MessageItem({ message, bot, parent, archived, onReply }: {
   message: ChatMessage
   bot?: Bot
   parent?: ChatMessage
@@ -162,4 +163,4 @@ export function MessageItem({ message, bot, parent, archived, onReply }: {
       </button>}
     </div>
   </article>
-}
+})
