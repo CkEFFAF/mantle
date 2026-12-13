@@ -716,7 +716,14 @@ async def test_logged_out_session_cannot_publish_presence(
         base, _ = server
         observer, _ = await _login_users(migrated_database, server, http)
         sender, _ = await _login_users(migrated_database, server, http)
-        chat = await observer.post("/v1/conversations", {"title": "Active workspace"})
+        # The dispatcher may publish conversation.created after the POST returns.
+        # Fence that durable event before checking the first frame on either socket.
+        async with observer.socket() as events:
+            await events.send(json.dumps({"op": "subscribe", "channels": [{"name": "user"}]}))
+            await _next(events, "subscribed")
+            chat = await observer.post("/v1/conversations", {"title": "Active workspace"})
+            created = await _next(events, "conversation.created")
+            assert created["data"]["payload"]["conversation_id"] == chat["id"]
         ch = "conversation:" + chat["id"]
         join = json.dumps({"op": "subscribe", "channels": [{"name": ch}]})
         async with observer.socket() as live, sender.socket() as stale:
