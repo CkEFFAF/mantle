@@ -81,13 +81,16 @@ def trigger_event(
 class TriggerStore(Protocol):
     def unit(
         self, ctx: TenantContext, work: UnitOfWork | None = None
-    ) -> AbstractAsyncContextManager[UnitOfWork]: ...
-    async def create(self, ctx: TenantContext, item: Trigger, work: UnitOfWork) -> None: ...
+    ) -> AbstractAsyncContextManager[UnitOfWork]:
+        """Join the caller transaction or open a tenant-scoped transaction."""
+
+    async def create(self, ctx: TenantContext, item: Trigger, work: UnitOfWork) -> None:
+        """Persist the definition and its creation event atomically."""
+
     async def get(
         self, ctx: TenantContext, key: UUID, *, work: UnitOfWork | None = None
     ) -> Trigger | None:
         """An active transaction also locks the definition through receipt and task creation."""
-        ...
 
     async def list_triggers(
         self,
@@ -97,7 +100,9 @@ class TriggerStore(Protocol):
         event_type: str | None = None,
         after: UUID | None = None,
         limit: int = 100,
-    ) -> list[Trigger]: ...
+    ) -> list[Trigger]:
+        """Return a stable ID page. Event filters select enabled subscriptions only."""
+
     async def save(
         self,
         ctx: TenantContext,
@@ -107,21 +112,39 @@ class TriggerStore(Protocol):
         event: str | None = None,
         fire: Fire | None = None,
         notify: bool = False,
-    ) -> None: ...
-    async def history(self, ctx: TenantContext, key: UUID, limit: int = 50) -> list[Fire]: ...
+    ) -> None:
+        """Persist state and any associated event or notification in the same transaction."""
+
+    async def history(self, ctx: TenantContext, key: UUID, limit: int = 50) -> list[Fire]:
+        """List the latest occurrences without their private inputs."""
+
     async def previous(
         self, ctx: TenantContext, key: UUID, token: str, work: UnitOfWork
-    ) -> Fire | None: ...
-    async def receipt(self, ctx: TenantContext, task_id: UUID) -> Fire | None: ...
+    ) -> Fire | None:
+        """Look up a deduplication key while holding the definition lock."""
+
+    async def receipt(self, ctx: TenantContext, task_id: UUID) -> Fire | None:
+        """Find the occurrence that created a task, even after its trigger is deleted."""
+
     async def record(
         self, ctx: TenantContext, fire: Fire, context: JsonObject | None, work: UnitOfWork
-    ) -> None: ...
-    async def complete(self, ctx: TenantContext, fire: Fire, work: UnitOfWork) -> bool: ...
-    async def input_for(self, ctx: TenantContext, task_id: UUID) -> JsonObject | None: ...
-    async def owner_active(self, ctx: TenantContext, work: UnitOfWork) -> bool: ...
+    ) -> None:
+        """Bind the task to the occurrence and store its private input once."""
+
+    async def complete(self, ctx: TenantContext, fire: Fire, work: UnitOfWork) -> bool:
+        """Settle a queued occurrence once. Return false for a replay or mismatch."""
+
+    async def input_for(self, ctx: TenantContext, task_id: UUID) -> JsonObject | None:
+        """Return the private input bound to the requesting owner and task."""
+
+    async def owner_active(self, ctx: TenantContext, work: UnitOfWork) -> bool:
+        """Check the owner under a lock that prevents concurrent account suspension."""
+
     async def window_ready(
         self, ctx: TenantContext, key: UUID, slot: datetime, now: datetime, work: UnitOfWork
-    ) -> bool: ...
+    ) -> bool:
+        """Defer absence decisions until prior event writers have finished."""
+
     async def window(
         self,
         ctx: TenantContext,
@@ -130,4 +153,5 @@ class TriggerStore(Protocol):
         end: datetime,
         after: int,
         work: UnitOfWork,
-    ) -> list[Event]: ...
+    ) -> list[Event]:
+        """Read an owner event page in the half-open observation window."""

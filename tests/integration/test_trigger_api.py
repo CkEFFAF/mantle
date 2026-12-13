@@ -41,11 +41,12 @@ async def test_trigger_crud_realtime_and_hook_secrecy(
             "kind": "webhook",
             "task_template": {"title": "Review report"},
         }
-        assert (await http.get(url)).status_code == 401
-        assert (await http.post(url, json=body)).status_code == 401
-        assert (
-            await http.post(url, json=body, headers={"Cookie": owner.cookie})
-        ).status_code == 403
+        response = await http.get(url)
+        assert response.status_code == 401
+        response = await http.post(url, json=body)
+        assert response.status_code == 401
+        response = await http.post(url, json=body, headers={"Cookie": owner.cookie})
+        assert response.status_code == 403
 
         async def elevate(session):
             result = await http.post(
@@ -61,14 +62,16 @@ async def test_trigger_crud_realtime_and_hook_secrecy(
 
         mine = await elevate(owner)
         theirs = await elevate(other)
-        assert (await http.post(url, json=body, headers=theirs)).status_code == 404
+        response = await http.post(url, json=body, headers=theirs)
+        assert response.status_code == 404
         for bad in (
             {"kind": "schedule", "spec": {"cron": "* * * * 9"}},
             {"kind": "event", "spec": {"event_type": "unknown.event"}},
             {"kind": "event", "spec": {"event_type": "task.created", "condition": "unknown()"}},
             {"task_template": {"title": "Invalid", "device_job": {}}},
         ):
-            assert (await http.post(url, json={**body, **bad}, headers=mine)).status_code == 422
+            response = await http.post(url, json={**body, **bad}, headers=mine)
+            assert response.status_code == 422
         channel = "triggers:" + bot["id"]
         subscribe = json.dumps({"op": "subscribe", "channels": [{"name": channel}]})
         async with other.socket() as ws:
@@ -94,15 +97,20 @@ async def test_trigger_crud_realtime_and_hook_secrecy(
         )
         item = url + "/" + key
         hook = base + "/v1/hooks/" + key + "/"
-        assert (await http.get(item, headers=theirs)).status_code == 404
-        assert (await http.get(item + "/fires", headers=theirs)).status_code == 404
-        assert (await http.get(url, headers=theirs)).json() == []
-        assert (
-            await http.patch(item, json={"version": 1, "enabled": False}, headers=theirs)
-        ).status_code == 404
-        assert (await http.post(hook + "wrong", json={})).status_code == 404
-        assert (await http.post(hook + secret, json=["bad"])).status_code == 422
-        assert (await http.post(hook + secret, json={"large": "x" * 17000})).status_code == 422
+        response = await http.get(item, headers=theirs)
+        assert response.status_code == 404
+        response = await http.get(item + "/fires", headers=theirs)
+        assert response.status_code == 404
+        response = await http.get(url, headers=theirs)
+        assert response.json() == []
+        response = await http.patch(item, json={"version": 1, "enabled": False}, headers=theirs)
+        assert response.status_code == 404
+        response = await http.post(hook + "wrong", json={})
+        assert response.status_code == 404
+        response = await http.post(hook + secret, json=["bad"])
+        assert response.status_code == 422
+        response = await http.post(hook + secret, json={"large": "x" * 17000})
+        assert response.status_code == 422
         external = {"Idempotency-Key": "report-17"}
         payload = {"report": "sensitive-hook-context"}
         results = await asyncio.gather(
@@ -150,18 +158,25 @@ async def test_trigger_crud_realtime_and_hook_secrecy(
         a = await http.post(item + "/fire", headers=fire_headers)
         b = await http.post(item + "/fire", headers=fire_headers)
         assert a.status_code == 201 and a.json() == b.json() and a.json()["task_id"] != str(task_id)
-        assert len((await http.get(item + "/fires", headers=mine)).json()) == 2
+        response = await http.get(item + "/fires", headers=mine)
+        assert len(response.json()) == 2
         change = {"version": 1, "enabled": False}
-        assert (await http.patch(item, json=change, headers=mine)).status_code == 200
-        assert (await http.patch(item, json=change, headers=mine)).status_code == 409
-        assert (await http.post(item + "/fire", headers=mine)).status_code == 409
-        assert (await http.post(hook + secret, json={})).status_code == 404
-        assert (
-            await http.patch(item, json={"version": 2, "enabled": True}, headers=mine)
-        ).status_code == 200
-        assert (await http.delete(item + "?version=3", headers=mine)).status_code == 204
-        assert (await http.post(hook + secret, json={})).status_code == 404
-        assert (await http.get(item, headers=mine)).status_code == 404
+        response = await http.patch(item, json=change, headers=mine)
+        assert response.status_code == 200
+        response = await http.patch(item, json=change, headers=mine)
+        assert response.status_code == 409
+        response = await http.post(item + "/fire", headers=mine)
+        assert response.status_code == 409
+        response = await http.post(hook + secret, json={})
+        assert response.status_code == 404
+        response = await http.patch(item, json={"version": 2, "enabled": True}, headers=mine)
+        assert response.status_code == 200
+        deleted = await http.delete(item + "?version=3", headers=mine)
+        assert deleted.status_code == 204
+        response = await http.post(hook + secret, json={})
+        assert response.status_code == 404
+        response = await http.get(item, headers=mine)
+        assert response.status_code == 404
 
 
 @pytest.mark.integration
