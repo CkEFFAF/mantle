@@ -22,6 +22,7 @@ type NoticeKind = Literal[
     "message.question",
     "approval.requested",
     "memory.question",
+    "trigger.disabled",
 ]
 type Change = Literal["read", "unread", "snooze", "resume"]
 type Minute = Annotated[str, StringConstraints(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")]
@@ -84,6 +85,7 @@ class NoticeSource(Model):
     message_id: UUID | None = None
     approval_id: UUID | None = None
     question_id: UUID | None = None
+    trigger_id: UUID | None = None
     event_id: int | None = None
 
 
@@ -101,6 +103,7 @@ class Intent(Model):
             or self.source.question_id
             or self.source.message_id
             or self.source.task_id
+            or self.source.trigger_id
         )
         if target is None:
             raise ValueError("A notification requires a target")

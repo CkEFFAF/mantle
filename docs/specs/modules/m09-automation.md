@@ -11,8 +11,8 @@
 | 迁移 | 表 | 关键列 |
 | --- | --- | --- |
 | 0033、0043 | `approvals` | 复用 F-01，增加 `action`、`summary`、`estimate`、`tainted_by`、`expires_at`、`decided_via`、`consumed_at` 和加密 `invocation`。通过复合外键绑定属主与运行。 |
-| 0044（预留） | `triggers` | `id`、`owner_*`、`bot_id`、`name`、`kind`（`schedule|event|absence|webhook|manual`）、`spec jsonb`、`task_template jsonb`、`enabled`、`next_fire_at`、`last_fired_at`、`last_result`、`fire_count`、`version` |
-| 0044（预留） | `trigger_fires` | `trigger_id`、`owner_id`、`fired_at`、`dedupe_key`（唯一）、`task_id`、`outcome` |
+| 0044 | `triggers` | `id`、`owner_*`、`bot_id`、`name`、`kind`（`schedule|event|absence|webhook|manual`）、`spec jsonb`、`task_template jsonb`、`enabled`、`next_fire_at`、`last_fired_at`、`last_result`、`fire_count`、`version` |
+| 0044 | `trigger_fires` | `trigger_id`、`owner_id`、`fired_at`、`dedupe_key`（属主、触发器内唯一）、`task_id`、`outcome`、`generation` 和加密 `context` |
 | 0045（预留） | `workflows`、`workflow_runs`、`workflow_steps` | 定义（`graph jsonb`、版本）；运行（状态、输入、当前节点集合、变量 `jsonb`）；步骤（节点 id、尝试、状态、输入、输出、开始结束、`wake_at`） |
 | 0028、0043a | `runs` 上的租约 | M5-02 复用 `device_id`、`lease_epoch`、`lease_expires_at`。一个设备作业按步骤串行执行，每次运行只持有一个设备租约。工作流节点与计时器的持久化归 0045。详见[放置与恢复](../../development/m5-placement.md)。 |
 
@@ -20,8 +20,8 @@
 
 ```python
 class TriggerEngine(Protocol):            # 持久消费者（m29 §4），单进程选主
-    async def on_event(self, event) -> None
-    async def tick(self, now) -> None     # 计时器轮调用：到期的 schedule 与 absence
+    async def on_event(self, ctx, event, *, subscriptions=None) -> None
+    async def tick(self, ctx, key) -> Fire | None  # 用注入时钟复核单个到期定义
 
 class WorkflowEngine(Protocol):
     async def start(self, ctx, workflow_id, inputs) -> WorkflowRunId
@@ -44,7 +44,9 @@ HTTP：`/v1/triggers`（增删改、启停、`POST /{id}/fire` 手动触发、`G
 - `absence`：在窗口内“某事未发生”（如每晚 23:00 前实验未产生结果记录）。
 - `webhook`：外部 POST；负载 `untrusted`；限速每触发器 60/分钟。
 - 去重：`dedupe_key = trigger_id + 计划时刻或事件 id`，唯一约束保证一次。
-- 触发 → 按 `task_template` 创建任务（m22），注入触发上下文；连续 5 次失败自动停用并通知。
+- 按 `task_template` 创建任务（m22），注入触发上下文。连续 5 次失败自动停用并通知。
+- M5-03 的触发器写接口限本人近期验证的浏览器会话。通过 `PATCH` 携带 `version` 和 `enabled` 启停。Webhook 独立鉴权，正文为不超过 16 KiB 的 JSON 对象。全部触发输入按不可信数据处理，避免把外部输入当作系统指令。
+- `all` 按到期顺序逐个补发，`none` 对迟到超过 5 秒的时刻只记跳过。缺席窗口左闭右开。事件订阅限个人已注册事件，跳过自动任务自身的任务和运行事件，防止递归。详见[示例及边界](../../development/m5-triggers.md)。
 
 ### 4.2 工作流
 

@@ -71,6 +71,7 @@ from .routes import (
     step_up,
     tasks,
     tokens,
+    triggers,
     usage,
 )
 from .supervision import install as install_supervision
@@ -309,6 +310,8 @@ def create_app(
             install_device_work(app, clock=clock, ids=next_id)
             experiments.install(app, clock=clock, ids=next_id)
             tasks.install(app, clock=clock, ids=next_id)
+            if "m5" in config.features:
+                triggers.install(app)
             conversations.install(app, clock=clock, ids=next_id)
             if "m3" in config.features:
                 episodes.install(app)

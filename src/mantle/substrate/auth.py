@@ -2018,6 +2018,15 @@ class PostgresManagementStore:
             return user.email
 
 
+async def lock_active_owner(conn: Connection, user: UUID) -> bool:
+    """Serialize new automated work with account suspension and deletion."""
+    return bool(
+        await conn.fetchval(
+            "SELECT 1 FROM auth.users WHERE id=$1 AND status='active' FOR SHARE", user
+        )
+    )
+
+
 class PostgresNightSchedule:
     """Use PostgreSQL's account time zones, including non-integral UTC offsets."""
 

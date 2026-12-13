@@ -44,6 +44,24 @@ jobs:
         run: docker compose -f compose.yaml -f compose.office.yaml --profile office config --quiet
       - name: Start PostgreSQL, gateway and worker
         run: docker compose up --build --wait --wait-timeout 90
+      - name: Start automation worker with only the data key
+        run: |
+          docker compose run --rm --no-deps -T -e MANTLE_FEATURES=m1,m2,m5 mantle-worker python - <<'PY'
+          import os
+          import subprocess
+          from pathlib import Path
+
+          assert os.geteuid() != 0
+          assert {p.name for p in Path(os.environ["MANTLE_SECRETS_DIR"]).iterdir()} == {"data_key"}
+          worker = subprocess.Popen(["mantle-worker"])
+          try:
+              worker.wait(timeout=6)
+          except subprocess.TimeoutExpired:
+              worker.terminate()
+              assert worker.wait(timeout=15) == 0
+          else:
+              raise SystemExit("Automation worker exited during startup")
+          PY
       - name: API contract
         run: uv run --locked schemathesis run --max-examples 10 http://127.0.0.1:8000/v1/openapi.json
       - name: Benchmark smoke test

@@ -32,6 +32,7 @@ _LABELS: dict[NoticeKind, tuple[Priority, str]] = {
     "message.question": ("high", "Choose a task"),
     "approval.requested": ("high", "Device approval needed"),
     "memory.question": ("normal", "Review a memory conflict"),
+    "trigger.disabled": ("high", "Trigger disabled after five failures"),
 }
 
 
@@ -190,6 +191,9 @@ class Attention:
                 conversation_id=message.conversation_id,
                 event_id=event_id,
             )
+        elif entity == "trigger":
+            kind = "trigger.disabled"
+            source = NoticeSource(trigger_id=target, event_id=event_id)
         elif entity == "approval":
             approval = await access.get(ctx, target)
             if not approval or approval.status != "pending":
@@ -207,7 +211,13 @@ class Attention:
         priority, title = _LABELS[kind]
         if bot_action:
             title = "Bot approval needed"
-        intent = Intent(kind=kind, priority=priority, title=title, body="", source=source)
+        intent = Intent(
+            kind=kind,
+            priority=priority,
+            title=title,
+            body=f"Trigger {target}" if entity == "trigger" else "",
+            source=source,
+        )
         bot = await bots.get(ctx, source.bot_id) if source.bot_id else None
         item = await self._prepare(ctx, intent, bot.notify if bot else None)
         if item is None:

@@ -24,6 +24,7 @@ const priority = ['urgent', 'high', 'normal', 'low']
 const icons = {
   'task.done': CircleCheck, 'task.failed': CircleAlert, 'task.waiting': BellRing,
   'message.question': MessageCircleQuestion, 'approval.requested': ShieldCheck, 'memory.question': ListChecks,
+  'trigger.disabled': ShieldCheck,
 }
 
 function Destination({ row }: { row: Notice }) {
@@ -121,6 +122,7 @@ export function InboxPage() {
     const name = bots.data?.find((bot) => bot.id === row.source.bot_id)?.name
     if (name) return name
     if (row.source.bot_id) return t('inbox.bot') + ' · ' + row.source.bot_id.slice(-8)
+    if (row.source.trigger_id) return t('inbox.trigger')
     if (row.source.question_id) return t('inbox.memory')
     if (row.source.approval_id) return t('inbox.device')
     return t(row.source.message_id ? 'inbox.conversation' : 'inbox.task')

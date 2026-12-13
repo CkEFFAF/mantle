@@ -125,23 +125,32 @@ def read_key_file(path: Path, *, check_permissions: bool = True) -> SecretBytes:
     return key
 
 
-def load_secrets(directory: Path) -> MantleSecrets:
-    """Validate active keys and any versioned files retained for verification."""
+def _load_rings(directory: Path, names: tuple[str, ...]) -> dict[str, KeyRing]:
 
     check_secrets_directory(directory)
-    active = {name: read_key_file(directory / name) for name in KEY_NAMES}
-    previous: dict[str, dict[str, SecretBytes]] = {name: {} for name in KEY_NAMES}
+    active = {name: read_key_file(directory / name) for name in names}
+    previous: dict[str, dict[str, SecretBytes]] = {name: {} for name in names}
     try:
         for path in directory.iterdir():
             match = _VERSION.fullmatch(path.name)
-            if match:
+            if match and match["name"] in previous:
                 previous[match["name"]][match["version"]] = read_key_file(path)
     except OSError:
         raise SecretError("Cannot list the secrets directory.") from None
-    rings = {
+    return {
         name: KeyRing(active=active[name], previous=MappingProxyType(previous[name]))
-        for name in KEY_NAMES
+        for name in names
     }
+
+
+def load_data_key(directory: Path) -> KeyRing:
+    """Load only the data-encryption keys available to the worker."""
+    return _load_rings(directory, ("data_key",))["data_key"]
+
+
+def load_secrets(directory: Path) -> MantleSecrets:
+    """Validate active keys and any versioned files retained for verification."""
+    rings = _load_rings(directory, KEY_NAMES)
     return MantleSecrets(
         password_pepper=rings["password_pepper"],
         token_hmac_key=rings["token_hmac_key"],

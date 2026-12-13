@@ -108,7 +108,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 
 - 主键 UUIDv7；作用域 id 为路径（`user:<id>/project:<slug>`）。
 - 可编辑实体带 `version int`，更新使用 `WHERE version = $n`，冲突返回 `409 version_conflict`，响应含当前版本。
-- 软删除只用于用户可恢复的对象（资料库条目、会话归档）：`deleted_at`/`archived_at`；其余删除为硬删除并写事件。
+- 资料库条目和会话归档使用 `deleted_at` 或 `archived_at` 支持恢复。触发器删除后保留不可恢复的标记以支持已排队任务读取输入和结算，删除时立即清除 Webhook 密钥摘要。其余对象硬删除并写事件。
 - 所有 `jsonb` 列在应用层有 Pydantic 模型并限制大小（默认 64 KiB，消息内容 256 KiB，动作日志内机器人多字段差异的加密信封上限 512 KiB，见 [m25 §25.4](specs/modules/m25-cross-cutting.md)）。
 
 ### 3.3 信任与来源（D-3）
@@ -502,7 +502,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 导入 | `import.created`、`import.status_changed` |
 | 文件与文档 | `library.item_created|updated|deleted`、`document.snapshot`、`comment.created|updated|resolved|deleted` |
 | 收件箱 | `notification.changed`，仅个人通知频道，负载为 `user_id` 与 `reason`（`received`、`updated`、`settings`） |
-| 自动化 | `approval.requested|decided|expired`、`trigger.created|fired|disabled`、`workflow.run_started|step_changed|run_ended` |
+| 自动化 | `approval.requested|decided|expired`、`trigger.created|updated|deleted|fired|settled|disabled`、`workflow.run_started|step_changed|run_ended` |
 | 设备网络 | `device.link_added|link_changed`、`agent.detected`、`agent.session_started|ended`、`transfer.started|completed|failed`、`outbox.fenced` |
 | 平台 | `plugin.installed|updated|removed`、`backup.completed|failed|verified`、`export.ready`、`account.deletion_scheduled`、`upgrade.completed` |
 
@@ -529,7 +529,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `comment.suggest` | interactive | 用户在协同文档或当前资料库文本上明确指定机器人。只传引用、前后各 32 字符内的上下文及提问，按根评论去重 | M4 |
 | `office.convert_pdf` | background | 首次请求预览时按文件版本去重，可在未启用 Collabora 时独立运行 | M4 |
 | `attention.digest` | background | 早间与离开后返回 | M5 |
-| `trigger.tick` | interactive | 计时器轮每 5 s（单实例选主） | M5 |
+| `trigger.tick` | interactive | 后台进程选主，空闲时每 0.5 s 查到期索引，允许误差 5 s | M5 |
 | `workflow.wake` | interactive | 节点 `wake_at` | M5 |
 | `approval.expire` | background | 每分钟 | M5 |
 | `device.recheck` | background | 进入设备等待时在同一事务排队，15 秒后按运行和纪元重查，退出等待即停止 | M5-02 |
@@ -616,10 +616,11 @@ M2 未接入权限引擎时，原生机器人的工具集合只包含 `read`、`
 
 ### 7.5 触发器到任务（M5）
 
-1. `trigger.tick`（选主）查询 `next_fire_at <= now` 的启用触发器（经 `public.mantle_due_triggers(p_now, p_limit)`，maintenance 持有，返回 `(owner_id, trigger_id)`）。
-2. 对每个触发器以其属主的租户上下文：插入 `trigger_fires(dedupe_key)`（冲突则跳过）→ 按模板创建任务 → 计算下一次 `next_fire_at` → 事件 `trigger.fired`，同一事务。
+1. `trigger.tick`（选主）查询 `next_fire_at <= now` 的启用触发器（经 `public.mantle_due_triggers(p_now, p_limit)`，maintenance 持有，返回 `(owner_id, trigger_id)`）。每批按属主轮流选取，优先处理准点任务，最多并发 8 笔属主事务。
+2. 以属主身份锁定定义并复查账号状态。命中原触发记录时复用结果。新触发在同一事务中按模板创建任务、写入带复合唯一约束的 `trigger_fires`、推进 `next_fire_at` 并追加 `trigger.fired`。任务先写入使触发记录的任务外键立即生效，事务失败则整体回滚。
 3. 事件触发器由分发器的持久消费者驱动：读到事件 → 对订阅了该类型的触发器求 CEL 条件 → 同上。
-4. 连续 5 次失败 → 停用并通知。
+4. 连续 5 次失败后停用并通知。`task.updated` 的终态只结算一次，过期配置的结果只更新对应触发记录。
+5. 定时与事件分别使用 §6.4 的 11 和 10 号锁。事件通过 `admin.events_since` 读取，整批完成才推进 `admin.trigger_dispatch` 的事务与事件位置。缺席检测等待首次观察时仍在写入的事务结束后再查窗口，避免把未提交的事件误判为缺席。见[运行说明](development/m5-triggers.md)。
 
 ### 7.6 放置与设备作业（M5）
 

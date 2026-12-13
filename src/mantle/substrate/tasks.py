@@ -51,14 +51,14 @@ from .tasks_protocol import (
 
 _TASK = """id, bot_id, scope_id, conversation_id, title, description, status, waiting_on,
       waiting_reason, progress, priority, parent_id, created_by, version, created_at,
-      updated_at, (device_job IS NOT NULL) AS has_device_job"""
+      updated_at, (device_job IS NOT NULL) AS has_device_job, trigger_id"""
 _RUN = """id, task_id, bot_id, attempt, status, lease_epoch, checkpoint, summary, error_code,
       started_at, ended_at, lease_expires_at, tainted_by, device_id"""
 _INSERT = f"""
     INSERT INTO public.tasks (
       id, owner_kind, owner_id, bot_id, scope_id, conversation_id, title, description,
-      priority, parent_id, created_by, created_at, updated_at,device_job
-    ) VALUES ($1, 'user', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $12)
+      priority, parent_id, created_by, created_at, updated_at,device_job,trigger_id
+    ) VALUES ($1, 'user', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $12, $13)
     RETURNING {_TASK}
 """
 _GET = f"SELECT {_TASK} FROM public.tasks WHERE id = $1"
@@ -192,6 +192,7 @@ def _task(row: asyncpg.Record) -> Task:
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         has_device_job=row["has_device_job"],
+        trigger_id=row["trigger_id"],
     )
 
 
@@ -294,6 +295,7 @@ class PostgresTaskStore:
                         draft.created_by,
                         now,
                         envelope,
+                        draft.trigger_id,
                     )
             except asyncpg.ForeignKeyViolationError:
                 raise TaskNotFound from None
@@ -490,6 +492,8 @@ class PostgresTaskStore:
             epoch = 0 if last is None else last["lease_epoch"] + 1
             checkpoint = {} if last is None else next_attempt_checkpoint(_json(last["checkpoint"]))
             tainted_by = [] if last is None else last["tainted_by"]
+            if last is None and task.trigger_id:
+                tainted_by = [f"task:{task.id}"]
             episode_request = None
             if self._episode_jobs is not None and task.conversation_id is None:
                 episode_request = f"{task.title}\n\n{task.description}".rstrip()

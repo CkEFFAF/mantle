@@ -247,6 +247,13 @@ class _TaskPayload(_UserPayload):
     status: Literal["queued", "running", "waiting", "paused", "done", "failed", "cancelled"]
 
 
+class _TriggerPayload(_UserPayload):
+    trigger_id: UUID
+    bot_id: UUID
+    task_id: UUID | None = None
+    outcome: Literal["queued", "failed", "done", "cancelled", "skipped"] | None = None
+
+
 class _FencedPayload(_UserPayload):
     device_id: UUID
     run_id: UUID
@@ -377,6 +384,12 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "run.started": _RunPayload,
         "run.progress": _RunPayload,
         "outbox.fenced": _FencedPayload,
+        "trigger.created": _TriggerPayload,
+        "trigger.updated": _TriggerPayload,
+        "trigger.fired": _TriggerPayload,
+        "trigger.disabled": _TriggerPayload,
+        "trigger.deleted": _TriggerPayload,
+        "trigger.settled": _TriggerPayload,
         "run.ended": _RunPayload,
         "conversation.created": _ConversationPayload,
         "conversation.updated": _ConversationPayload,
