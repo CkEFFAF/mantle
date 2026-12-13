@@ -68,6 +68,15 @@ jobs:
         run: |
           uv run --locked mantle-bench generate --size smoke --output bench-data.jsonl
           uv run --locked mantle-bench run --base-url http://127.0.0.1:8000 --samples 20 --budgets bench/budgets.json --output bench-results.json
+      - name: Install PostgreSQL 16 client tools for the backup drill
+        run: |
+          sudo apt-get update -q
+          if ! apt-cache show postgresql-client-16 >/dev/null 2>&1; then
+            sudo apt-get install -y -q postgresql-common
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          fi
+          sudo apt-get install -y -q postgresql-client-16
+          /usr/lib/postgresql/16/bin/pg_restore --version
       - name: PostgreSQL migration upgrade and isolation
         env:
           MANTLE_REQUIRE_DATABASE_TESTS: "1"

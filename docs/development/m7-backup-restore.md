@@ -15,7 +15,7 @@
 
 ## 备份
 
-需要 PostgreSQL 16 客户端工具（`pg_dump`、`pg_restore`），主版本不低于服务器。
+需要与服务器同为 16 版的 PostgreSQL 客户端工具（`pg_dump`、`pg_restore`）：更新版本的 `pg_restore` 会写出 16 版不认识的设置。命令依次在 `MANTLE_PG_BIN`、`/usr/lib/postgresql/16/bin` 与 `PATH` 中查找，版本不符时直接报错。
 
 ```sh
 export MANTLE_BACKUP_DATABASE_URL=postgresql://mantle_backup:...@127.0.0.1:5432/mantle

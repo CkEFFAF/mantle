@@ -37,6 +37,7 @@ FORMAT = "mantle-backup/1"
 MIN_PASSPHRASE = 12
 SKIPPED_STORAGE = frozenset({"library-parts"})
 """Resumable uploads in progress are not part of a backup."""
+PG_MAJOR = 16
 BOOTSTRAP_EXTENSIONS = frozenset({"vector"})
 """Created by ``migrations/bootstrap.sh`` on the target before a restore."""
 _RUN = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
@@ -94,10 +95,34 @@ def _libpq_env(url: str) -> dict[str, str]:
 
 
 def _tool(name: str) -> str:
-    found = shutil.which(name)
-    if found is None:
-        raise BackupError(f"{name} is not installed; install the PostgreSQL 16 client tools")
-    return found
+    """Find a PostgreSQL client tool whose major version matches the server's.
+
+    A newer pg_restore writes settings that a PostgreSQL 16 server rejects, so
+    the tool is looked up in ``MANTLE_PG_BIN``, then the Debian/Ubuntu folder
+    for version 16, then ``PATH``, and must report version 16.
+    """
+    candidates = []
+    if configured := os.environ.get("MANTLE_PG_BIN"):
+        candidates.append(Path(configured) / name)
+    candidates.append(Path(f"/usr/lib/postgresql/{PG_MAJOR}/bin") / name)
+    if on_path := shutil.which(name):
+        candidates.append(Path(on_path))
+    for candidate in candidates:
+        if not candidate.is_file() or not os.access(candidate, os.X_OK):
+            continue
+        reported = _run([str(candidate), "--version"], {"PATH": os.environ.get("PATH", "")})
+        match = re.search(r"\(PostgreSQL\)\s+(\d+)", reported)
+        if match and int(match.group(1)) == PG_MAJOR:
+            return str(candidate)
+        found = match.group(1) if match else "unknown"
+        raise BackupError(
+            f"{candidate} is PostgreSQL {found}; install the PostgreSQL {PG_MAJOR} client tools "
+            "or set MANTLE_PG_BIN to their folder"
+        )
+    raise BackupError(
+        f"{name} is not installed; install the PostgreSQL {PG_MAJOR} client tools "
+        "or set MANTLE_PG_BIN to their folder"
+    )
 
 
 def _run(argv: list[str], env: Mapping[str, str]) -> str:

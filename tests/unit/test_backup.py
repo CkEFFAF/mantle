@@ -237,3 +237,23 @@ def test_selection_keeps_everything_but_the_bootstrap_extension(
     assert "EXTENSION - vector" not in selection and "COMMENT - EXTENSION vector" not in selection
     assert "EXTENSION - pg_trgm" in selection and "TABLE public scopes" in selection
     assert not (tmp_path / "unused").exists()
+
+
+def _fake_client(folder: Path, name: str, version: str) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    tool = folder / name
+    tool.write_text(f"#!/bin/sh\necho '{name} (PostgreSQL) {version}'\n")
+    tool.chmod(0o755)
+
+
+def test_client_tools_must_match_the_server_major_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_client(tmp_path / "pg16", "pg_restore", "16.6")
+    monkeypatch.setenv("MANTLE_PG_BIN", str(tmp_path / "pg16"))
+    assert backup._tool("pg_restore") == str(tmp_path / "pg16" / "pg_restore")
+
+    _fake_client(tmp_path / "pg18", "pg_restore", "18.1")
+    monkeypatch.setenv("MANTLE_PG_BIN", str(tmp_path / "pg18"))
+    with pytest.raises(BackupError, match="is PostgreSQL 18"):
+        backup._tool("pg_restore")
