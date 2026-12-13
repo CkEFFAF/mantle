@@ -20,7 +20,7 @@
 | M4 | 🔶 [工作区布局](development/m4-workspace-layouts.md)、[首方面板 SDK](development/m4-panel-sdk.md)、[资料库](development/m4-library.md)、[设备文件服务](development/m4-device-files.md)、[多格式查看器](development/m4-file-viewers.md)、[协同文档](development/m4-collaborative-documents.md)、[选区评论](development/m4-comments.md)、[办公文件编辑](development/m4-office-editor.md)、[命令面板和全局搜索](development/m4-command-search.md)、[收件箱](development/m4-inbox.md)、[动作日志](development/m4-action-history.md)及[交接、模板库与在场](development/m4-continuity.md)已接通（12/13）。下一项为 M4-13 移动视图。设备索引与本地文件旧版保留策略待定，真实编辑器与 Word 修订旅程待验收 |
 | M5–M7 | ⬜ 未开始 |
 
-后续工作从 `main` 开分支，数据库迁移头为 `0041i`。M1 的退出门槛见 §2。
+后续工作从 `main` 开分支，数据库迁移头为 `0042`。M1 的退出门槛见 §2。
 
 ---
 
@@ -188,7 +188,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | M4-09 | 命令面板与全局搜索 | m25 §25.2 | ✅ PR #76 · [使用与范围](development/m4-command-search.md) · [合并复核](development/review-m4-09-command-search.md) · 无新增迁移 · 设备路径索引策略待定 |
 | M4-10 | 注意力与收件箱 | m25 §25.3 | ✅ PR #77 · [使用与范围](development/m4-inbox.md) · [合并复核](development/review-m4-10-inbox.md) · 迁移 0041h · 外部渠道与离开期间摘要归 M5-08 |
 | M4-11 | 动作日志与撤销 | m25 §25.4 | ✅ PR #78 · [使用与边界](development/m4-action-history.md) · [合并复核](development/review-m4-11-actions.md) · 迁移 0041i · 设备本地文件旧版保留策略待定 |
-| M4-12 | 交接、模板库与在场 | m25 §25.5–25.7 | ✅ PR #82 · [操作与范围](development/m4-continuity.md) · 迁移 0042 · 工作流和记录结构为草稿，执行归 M5，插件扩展归 M7 |
+| M4-12 | 交接、模板库与在场 | m25 §25.5–25.7 | ✅ PR #82 · [操作与范围](development/m4-continuity.md) · [合并复核](development/review-m4-12-continuity.md) · 迁移 0042 · 工作流和记录结构为草稿，执行归 M5，插件扩展归 M7 |
 | M4-13 | 移动视图 | m25 §25.8、m07 | ⬜ |
 
 ### M5 自动化

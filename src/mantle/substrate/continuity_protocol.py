@@ -157,12 +157,14 @@ class Handoff(Model):
 
 
 class ContinuityStore(Protocol):
-    async def templates(
-        self, ctx: TenantContext, after: UUID | None, limit: int
-    ) -> list[Template]: ...
+    async def templates(self, ctx: TenantContext, after: UUID | None, limit: int) -> list[Template]:
+        """Page through builtins and the caller's own templates by ascending id."""
+
     async def get(
         self, ctx: TenantContext, key: UUID, *, work: UnitOfWork | None = None
-    ) -> Template: ...
+    ) -> Template:
+        """Read one visible template or raise Missing."""
+
     async def save(
         self,
         ctx: TenantContext,
@@ -171,25 +173,38 @@ class ContinuityStore(Protocol):
         expected: int | None,
         *,
         work: UnitOfWork | None = None,
-    ) -> Template: ...
+    ) -> Template:
+        """Create a personal template or replace the expected version of the same kind."""
+
     async def delete(
         self, ctx: TenantContext, key: UUID, expected: int, *, work: UnitOfWork | None = None
-    ) -> None: ...
+    ) -> None:
+        """Delete the expected personal version without removing existing copies."""
+
     async def instances(
         self, ctx: TenantContext, before: UUID | None, limit: int
-    ) -> list[Instance]: ...
+    ) -> list[Instance]:
+        """Page through private snapshots, newest first, with visible origin versions."""
+
     async def remember(
         self, ctx: TenantContext, instance: Instance, *, work: UnitOfWork | None = None
-    ) -> None: ...
+    ) -> None:
+        """Save a snapshot only if its source version and content still match."""
+
     async def forget(
         self, ctx: TenantContext, key: UUID, *, work: UnitOfWork | None = None
-    ) -> None: ...
+    ) -> None:
+        """Remove a snapshot without deleting its instantiated bot or layout."""
+
     async def transfer(
         self, ctx: TenantContext, handoff: Handoff, *, work: UnitOfWork | None = None
     ) -> None:
         """Validate the references in the write transaction. Only device packets persist."""
 
-    async def handoff(self, ctx: TenantContext, key: UUID) -> Handoff: ...
+    async def handoff(self, ctx: TenantContext, key: UUID) -> Handoff:
+        """Open a private link and revalidate its device, resources and layout."""
+
     async def withdraw(
         self, ctx: TenantContext, key: UUID, *, work: UnitOfWork | None = None
-    ) -> None: ...
+    ) -> None:
+        """Revoke a private device link owned by the caller."""

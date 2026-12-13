@@ -253,16 +253,17 @@ async def test_http_handoffs_and_library(
             ("PUT", f"{path}/{ONE}"),
             ("DELETE", f"{path}/{ONE}?version=1"),
         ):
-            assert (await owner.request(method, url)).status_code == 401
+            response = await owner.request(method, url)
+            assert response.status_code == 401
         headers = await login(owner, OWNER)
         stranger = await login(other, STRANGER)
         body = PROMPT.model_dump(mode="json")
-        assert (await owner.post(path, json=body)).status_code == 403
-        assert (
-            await owner.post(
-                path, json={**body, "body": {"text": "x", "runtime": {}}}, headers=headers
-            )
-        ).status_code == 422
+        response = await owner.post(path, json=body)
+        assert response.status_code == 403
+        response = await owner.post(
+            path, json={**body, "body": {"text": "x", "runtime": {}}}, headers=headers
+        )
+        assert response.status_code == 422
         assert (await owner.get(path + "?limit=0")).status_code == 422
         first = (await owner.get(path + "?limit=1")).json()
         assert first["next_cursor"] == first["items"][0]["id"]
@@ -271,32 +272,31 @@ async def test_http_handoffs_and_library(
         url = path + "/" + saved.json()["id"]
         assert (await owner.get(url)).headers["cache-control"] == "private, no-store"
         assert (await other.get(url)).status_code == 404
-        assert (
-            await other.put(url, headers=stranger, json={**body, "version": 1})
-        ).status_code == 404
-        assert (
-            await other.post(url + "/instantiate", json={"version": 1}, headers=stranger)
-        ).status_code == 404
+        response = await other.put(url, headers=stranger, json={**body, "version": 1})
+        assert response.status_code == 404
+        response = await other.post(url + "/instantiate", json={"version": 1}, headers=stranger)
+        assert response.status_code == 404
         keyed = {**headers, "Idempotency-Key": str(UUID7Source()())}
         copy = await owner.post(url + "/instantiate", json={"version": 1}, headers=keyed)
         assert copy.status_code == 201
         replay = await owner.post(url + "/instantiate", json={"version": 1}, headers=keyed)
         assert copy.json() == replay.json()
-        assert (
-            await owner.put(
-                url, headers=headers, json={**body, "version": 1, "body": {"text": "updated"}}
-            )
-        ).status_code == 200
-        assert (
-            await owner.post(url + "/instantiate", json={"version": 1}, headers=headers)
-        ).status_code == 409
+        response = await owner.put(
+            url, headers=headers, json={**body, "version": 1, "body": {"text": "updated"}}
+        )
+        assert response.status_code == 200
+        response = await owner.post(url + "/instantiate", json={"version": 1}, headers=headers)
+        assert response.status_code == 409
         (instance,) = (await owner.get(copies)).json()["items"]
         assert instance["id"] == copy.json()["id"] and instance["version"] == 1
         assert instance["latest"] == 2 and instance["body"] == body["body"]
         removed = copies + "/" + copy.json()["id"]
-        assert (await other.delete(removed, headers=stranger)).status_code == 404
-        assert (await owner.delete(removed, headers=headers)).status_code == 204
-        assert (await owner.delete(url + "?version=2", headers=headers)).status_code == 204
+        response = await other.delete(removed, headers=stranger)
+        assert response.status_code == 404
+        response = await owner.delete(removed, headers=headers)
+        assert response.status_code == 204
+        response = await owner.delete(url + "?version=2", headers=headers)
+        assert response.status_code == 204
         builtins = (await owner.get(path)).json()["items"]
         created = {}
         for tpl in builtins:
@@ -309,8 +309,10 @@ async def test_http_handoffs_and_library(
         assert (await owner.get("/v1/layouts/" + created["layout"])).json()["name"] == "任务与资料"
         assert (await owner.get("/v1/bots/" + created["bot"])).json()["name"] == "整理助手"
         device = PACKET.model_dump(mode="json")
-        assert (await owner.post(handoffs, json=device)).status_code == 403
-        assert (await other.post(handoffs, json=device, headers=stranger)).status_code == 404
+        response = await owner.post(handoffs, json=device)
+        assert response.status_code == 403
+        response = await other.post(handoffs, json=device, headers=stranger)
+        assert response.status_code == 404
         result = await owner.post(handoffs, json=device, headers=headers)
         assert result.status_code == 201
         link = result.json()["link"]
@@ -318,8 +320,10 @@ async def test_http_handoffs_and_library(
         endpoint = f"{handoffs}/{key}"
         assert (await owner.get(endpoint)).json()["packet"] == device
         assert (await other.get(endpoint)).status_code == 404
-        assert (await other.delete(endpoint, headers=stranger)).status_code == 404
-        assert (await owner.delete(endpoint, headers=headers)).status_code == 204
+        response = await other.delete(endpoint, headers=stranger)
+        assert response.status_code == 404
+        response = await owner.delete(endpoint, headers=headers)
+        assert response.status_code == 204
         assert (await owner.get(endpoint)).status_code == 404
         bot = {
             "to_bot": created["bot"],
@@ -327,27 +331,25 @@ async def test_http_handoffs_and_library(
             "next_step": device["next_step"],
             "refs": device["refs"],
         }
-        assert (
-            await owner.post(handoffs, json={**bot, "to_device": str(DEVICE)}, headers=headers)
-        ).status_code == 422
-        assert (
-            await other.post(handoffs, json={**bot, "refs": []}, headers=stranger)
-        ).status_code == 404
+        response = await owner.post(
+            handoffs, json={**bot, "to_device": str(DEVICE)}, headers=headers
+        )
+        assert response.status_code == 422
+        response = await other.post(handoffs, json={**bot, "refs": []}, headers=stranger)
+        assert response.status_code == 404
         keyed = {**headers, "Idempotency-Key": str(UUID7Source()())}
         handed = await owner.post(handoffs, json=bot, headers=keyed)
         assert handed.status_code == 201
-        assert (await owner.post(handoffs, json=bot, headers=keyed)).json() == handed.json()
+        response = await owner.post(handoffs, json=bot, headers=keyed)
+        assert response.json() == handed.json()
         task = (await owner.get("/v1/tasks/" + handed.json()["task_id"])).json()
         assert task["conversation_id"] is None and task["bot_id"] == created["bot"]
         assert all(v in task["description"] for v in ("研究背景", "附注", "核对数据", str(CHAT)))
         assert len((await owner.get("/v1/tasks")).json()) == 1
-        assert (
-            await owner.post(
-                handoffs,
-                json={**device, "refs": [{"kind": "task", "id": task["id"]}]},
-                headers=headers,
-            )
-        ).status_code == 201
+        response = await owner.post(
+            handoffs, json={**device, "refs": [{"kind": "task", "id": task["id"]}]}, headers=headers
+        )
+        assert response.status_code == 201
         result = await owner.post(handoffs, json=device, headers=headers)
         async with work_db.tenant_transaction(ME) as conn:
             await conn.execute(
@@ -382,9 +384,12 @@ async def test_http_handoffs_and_library(
             auth_headers = {"Authorization": "Bearer " + issued.json()["token"]}
             for route in (path, copies, endpoint):
                 assert (await agent.get(route, headers=auth_headers)).status_code == 401
-            assert (await agent.post(handoffs, json=plain, headers=auth_headers)).status_code == 401
+            response = await agent.post(handoffs, json=plain, headers=auth_headers)
+            assert response.status_code == 401
         assert (await owner.get(endpoint)).status_code == 200
         devices = PostgresDeviceRegistry(work_db, PostgresEventLog(work_db, CLOCK))
-        assert await devices.revoke(ME, DEVICE, CLOCK.now())
+        revoked = await devices.revoke(ME, DEVICE, CLOCK.now())
+        assert revoked
         assert (await owner.get(endpoint)).status_code == 404
-        assert (await owner.post(handoffs, json=plain, headers=headers)).status_code == 404
+        response = await owner.post(handoffs, json=plain, headers=headers)
+        assert response.status_code == 404
