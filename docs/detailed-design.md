@@ -109,7 +109,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 - 主键 UUIDv7；作用域 id 为路径（`user:<id>/project:<slug>`）。
 - 可编辑实体带 `version int`，更新使用 `WHERE version = $n`，冲突返回 `409 version_conflict`，响应含当前版本。
 - 软删除只用于用户可恢复的对象（资料库条目、会话归档）：`deleted_at`/`archived_at`；其余删除为硬删除并写事件。
-- 所有 `jsonb` 列在应用层有 Pydantic 模型并限制大小（默认 64 KiB，消息内容 256 KiB）。
+- 所有 `jsonb` 列在应用层有 Pydantic 模型并限制大小（默认 64 KiB，消息内容 256 KiB，动作日志内机器人多字段差异的加密信封上限 512 KiB，见 [m25 §25.4](specs/modules/m25-cross-cutting.md)）。
 
 ### 3.3 信任与来源（D-3）
 
@@ -178,7 +178,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0041f | `comments` | M4-07 |
 | 0041g | `office_locks`、`office_handles`、`office_previews` | M4-08 |
 | 0041h | `notifications`、`notification_settings`、`tasks.transition_version` | M4-10 |
-| 待分配 | `action_log` | M4-11 |
+| 0041i | `action_log`、`pin_revisions` | M4-11 |
 | 0042 | `templates` | M4-12 |
 | 0043 | 扩展 F-01 的 `approvals` | M5-01 |
 | 0044 | `triggers`、`trigger_fires` | M5-03 |
@@ -273,7 +273,8 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `document_updates` | `document_id`、`seq bigint`、`update bytea`、`author jsonb`、`created_at`；主键 `(owner_id, document_id, seq)` |
 | `comments` | `id`、`target_key`、`item_id`、`target jsonb`、`anchor jsonb`、`thread_root`、`author_kind`、`author_id`、`body`、`kind` ∈ `comment|suggestion`、`suggestion jsonb`、`bot_status`、`status` ∈ `open|resolved|accepted|rejected|orphaned`、`trust`、`version`、时间戳 |
 | `layouts` | `owner_kind=user`、`owner_id`、`id`、`scope_id`（空值代表个人工作区）、`name`、`name_key`、`tree jsonb`、`is_default`、`version`、`updated_at`。同一用户和范围内名称唯一且最多一个默认布局 |
-| `action_log` | `id`、`actor jsonb`、`action`、`target jsonb`、`before jsonb`、`after jsonb`、`undo jsonb`、`undoable`、`undone_at`、`run_id`、`created_at` |
+| `action_log` | `id`、`scope_id`、`target_owner_id`、`sensitive`、`actor jsonb`、`action`、`target jsonb`、`before jsonb`、`after jsonb`、`undo jsonb`、`undoable`、`undone_at`、`run_id`、`created_at` |
+| `pin_revisions` | `scope_id`、`ref_id`、`version bigint`。同一条引用在不同范围独立计数，取消置顶时保留修订号 |
 | `templates` | `id`、`kind` ∈ `bot|workflow|record_schema|layout|prompt`、`name`、`version`、`body jsonb`、`source` ∈ `builtin|user|plugin`（内置模板属主为全局） |
 
 #### M5 自动化
@@ -441,7 +442,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 办公文件 | `GET /v1/office` 查询能力、`POST /v1/library/{id}/office` 创建仅浏览器可发起的会话、`POST/GET …/office/preview` 请求并查询 PDF、`GET …/office/preview/content` 按版本读分段。见[选型与配置](development/m4-office-editor.md)。 |
 | WOPI | `GET /wopi/files/{id}`、`GET/POST /wopi/files/{id}/contents`、`POST /wopi/files/{id}`（锁）；短期 `access_token` 绑定文件、用户、会话、打开记录和读写方式，回调另验编辑器签名 |
 | 布局与模板 | `/v1/layouts[/{id}]`、`/v1/templates[/{id}]`、`POST /v1/templates/{id}/instantiate` |
-| 动作日志 | `GET /v1/actions?scope=&actor=`、`POST /v1/actions/{id}/undo` |
+| 动作日志 | [浏览器会话](development/m4-action-history.md)访问 `GET /v1/actions?scope=&actor=&cursor=&limit=`、`POST /v1/actions/{id}/undo`。敏感设置撤销需近期验证。开启 M4 后，直接调用设备命令需 `X-Mantle-Confirm: shell.exec` |
 | 交接 | `POST /v1/handoffs`（`{refs, summary, to_bot?|to_device?}`）→ 新任务或布局链接 |
 | 审批（M5） | `GET /v1/approvals?status=`、`POST /v1/approvals/{id}/approve|deny`（`{remember?}`，`remember` 需 S↑） |
 | 触发器（M5） | `/v1/triggers[/{id}]`、`POST /v1/triggers/{id}/fire`、`GET /v1/triggers/{id}/fires`、`POST /v1/hooks/{trigger_id}/{secret}`（无会话；秘密常量时间比较；每触发器 60/分钟） |
@@ -741,6 +742,7 @@ M3-11 的[旧库记忆核对](development/m3-octopus-migration.md)沿用 0041 �
 | `/library?scope=…`、`/p/library?scope=…`、`/files/:deviceId`、`/p/files:<uuid>`、`/d/:documentId` | 资料库、设备文件、文档 | M4 |
 | `/workspace?scope=…`、`/p/:panel?scope=…` | 分屏工作区与独立面板链接，权限及恢复规则见 [m07 §3.4](specs/modules/m07-workspace-ui.md#34-m4) | M4 |
 | `/inbox` | 收件箱 | M4 |
+| `/actions` | 按操作者与范围查询个人动作和撤销 | M4 |
 | `/automations`、`/automations/triggers/:id`、`/automations/workflows/:id` | 自动化 | M5 |
 | `/approvals` | 审批 | M5 |
 | `/network` | 设备图、中继、传输 | M6 |
@@ -847,7 +849,7 @@ M3 依赖 M2 的记忆、会话、运行；M4 依赖 M2 的引用与会话、M1 
 | m02、m13、m14、m28 | 已按 M3 重新设计更新（2026-12-10）；迁移 0037–0041b 见 §4.1 |
 | m20 §2 | 会话相关表为 0029，使用 0023 的全文索引函数。会话存储位于 `mantle.substrate.conversations` |
 | m22 §2 | 任务与运行为 0028，路由作业过滤与运行回收为 0030 |
-| m25 §25.3、§25.4、§25.6 | 应用内通知使用 0041h，动作日志待分配，模板为 0042，通知渠道为 0046 |
+| m25 §25.3、§25.4、§25.6 | 应用内通知使用 0041h，动作日志使用 0041i，模板为 0042，通知渠道为 0046 |
 | m27 §2、§4.1 | 供应商、用量和路由的实际迁移为 0024、0025、0026。当前供应商凭证使用实例 `data_key` 加密，并绑定账户 ID |
 | m29 §4 | 分发器使用事务号水位（D-2）；单实例消费者锁键见 §6.4 |
 | m05、m09–m12、m16、m19、m23、m24 | 迁移编号按 §4.1 |

@@ -21,6 +21,7 @@ from mantle.substrate.memory_protocol import (
     RecallQuery,
 )
 from mantle.substrate.records_protocol import (
+    PROJECT_TYPE,
     InvalidRecord,
     RecordConflict,
     RecordDraft,
@@ -175,7 +176,11 @@ def build_core_tools(
             if args.get("id") is not None:
                 record_id = _uuid(args["id"])
                 current = await records.get(call.tenant, record_id)
-                if current is None or not call.writable(current.scope_id):
+                if (
+                    current is None
+                    or current.type == PROJECT_TYPE
+                    or not call.writable(current.scope_id)
+                ):
                     raise ToolError("No such record")
                 version = int(cast(int, args.get("version", current.version)))
                 saved = await records.update(

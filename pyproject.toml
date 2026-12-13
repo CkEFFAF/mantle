@@ -153,6 +153,7 @@ ignore_imports = [
     "mantle.** -> mantle.substrate.evaluations_protocol",
     "mantle.** -> mantle.substrate.imports_protocol",
     "mantle.** -> mantle.substrate.layouts_protocol",
+    "mantle.** -> mantle.substrate.actions_protocol",
     "mantle.** -> mantle.substrate.inbox_protocol",
     "mantle.** -> mantle.substrate.library_protocol",
     "mantle.** -> mantle.substrate.search_protocol",

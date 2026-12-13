@@ -7,7 +7,7 @@ export const commandsZh = {
   readOnly: '只读记录', earlier: '历史消息', copy: '复制用户名', copied: '已复制用户名', member: '同组成员', self: '我的账户',
   prefix: { '>': '动作', '@': '机器人和用户', '#': '任务', '/': '文件路径' },
   kind: { task: '任务', file: '文件', record: '记录', memory: '记忆', message: '消息', bot: '机器人', user: '用户' },
-  name: { workspace: '工作区', library: '资料库', documents: '文档', records: '记录表格', tasks: '任务', inbox: '收件箱',
+  name: { workspace: '工作区', library: '资料库', documents: '文档', records: '记录表格', tasks: '任务', inbox: '收件箱', actions: '动作日志',
     memory: '记忆', devices: '设备', usage: '用量', experiments: '实验', settings: '账户安全',
     newConversation: '新建会话', newBot: '新建机器人' },
 }
@@ -21,7 +21,7 @@ export const commandsEn = {
   readOnly: 'Read-only record', earlier: 'Earlier message', copy: 'Copy username', copied: 'Username copied', member: 'Group member', self: 'My account',
   prefix: { '>': 'Actions', '@': 'Bots and people', '#': 'Tasks', '/': 'File paths' },
   kind: { task: 'Task', file: 'File', record: 'Record', memory: 'Memory', message: 'Message', bot: 'Bot', user: 'Person' },
-  name: { workspace: 'Workspace', library: 'Library', documents: 'Documents', records: 'Records', tasks: 'Tasks', inbox: 'Inbox',
+  name: { workspace: 'Workspace', library: 'Library', documents: 'Documents', records: 'Records', tasks: 'Tasks', inbox: 'Inbox', actions: 'Action history',
     memory: 'Memory', devices: 'Devices', usage: 'Usage', experiments: 'Experiments', settings: 'Account security',
     newConversation: 'New conversation', newBot: 'New bot' },
 }

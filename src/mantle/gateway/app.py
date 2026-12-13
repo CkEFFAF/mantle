@@ -35,6 +35,7 @@ from .realtime import install as install_realtime
 from .realtime import run_realtime
 from .routes import (
     account,
+    actions,
     admin,
     bots,
     comments,
@@ -143,6 +144,8 @@ def create_app(
         app.state.password_hasher = passwords
         observed.password_queue.set_function(lambda: passwords.waiting)
         app.state.credential_cipher = CredentialCipher(secrets.data_key)
+        databases.action_ids = next_id
+        databases.action_keys = secrets.data_key
         app.state.databases = databases
         app.state.mailer = mailer
         if "m1" in config.features and config.device_endpoint is not None:
@@ -309,6 +312,7 @@ def create_app(
                 context.install(app)
             if "m4" in config.features:
                 inbox.install(app, clock=clock)
+                actions.install(app, clock=clock)
                 layouts.install(app, clock=clock, ids=next_id)
                 library.install(app, config, clock, next_id)
                 app.include_router(documents.router)

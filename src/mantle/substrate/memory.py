@@ -13,6 +13,7 @@ from mantle.core.protocol import IdSource, JsonObject
 from mantle.core.tenancy import GLOBAL_OWNER_ID, TenantContext
 from mantle.core.trust import ORIGIN_REF_PATTERN, REUSABLE_ORIGIN_KINDS
 
+from .actions import bot_origin, record_action
 from .database import Connection, Database, DatabaseUnitOfWork
 from .evaluations import capture_case
 from .events import PostgresEventLog
@@ -254,6 +255,23 @@ class PostgresMemoryStore:
             actor,
             now,
         )
+        if actor["kind"] != "import":
+            await record_action(
+                self._database,
+                conn,
+                ctx,
+                f"memory.{op}",
+                item.id,
+                item.scope_id,
+                now,
+                owner=item.owner.id,
+                before=before.version if before else 0,
+                after=item.version,
+                inverse={"lineage_id": str(lineage_id)},
+                actor="bot" if bot_id else "user",
+                bot_id=bot_id,
+                run_id=bot_origin(item.provenance)[1] if bot_id else None,
+            )
         return lineage_id
 
     async def _embed_after_write(

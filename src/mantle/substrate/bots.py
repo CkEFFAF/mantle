@@ -1,15 +1,18 @@
 """PostgreSQL role templates (admin functions) and personal bots."""
 
 import json
+from dataclasses import fields, replace
 from datetime import datetime
 from typing import cast
 from uuid import UUID
 
 import asyncpg
+from pydantic import TypeAdapter
 
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
+from .actions import record_action
 from .bots_protocol import (
     Bot,
     BotChanges,
@@ -196,14 +199,21 @@ class PostgresBotStore:
         changes: BotChanges,
         expected_version: int | None,
         now: datetime,
+        *,
+        work: UnitOfWork | None = None,
+        clear_home: bool = False,
     ) -> Bot:
-        async with self._database.unit_of_work(ctx, None) as unit:
+        async with self._database.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._database, ctx)
-            current_row = await conn.fetchrow(_GET, bot_id)
+            current_row = await conn.fetchrow(
+                "SELECT * FROM public.bots WHERE id=$1 FOR NO KEY UPDATE", bot_id
+            )
             if current_row is None:
                 raise BotNotFound
             current = _bot(current_row)
             merged = apply_changes(current, changes)
+            if clear_home:
+                merged = replace(merged, home_device=None)
             row = await conn.fetchrow(
                 _UPDATE,
                 bot_id,
@@ -232,5 +242,29 @@ class PostgresBotStore:
                 if changes.status == "active" and current.status != "active"
                 else "bot.updated"
             )
+            if self._database.action_ids is not None:
+                snapshot = TypeAdapter(Bot).dump_python(current, mode="json")
+                inverse: JsonObject = {
+                    field.name: snapshot[field.name]
+                    for field in fields(BotChanges)
+                    if getattr(current, field.name) != getattr(merged, field.name)
+                }
+                if inverse:
+                    await record_action(
+                        self._database,
+                        conn,
+                        ctx,
+                        "bot.settings",
+                        bot_id,
+                        current.scope_id,
+                        now,
+                        before=current.version,
+                        after=current.version + 1,
+                        inverse=inverse,
+                        sensitive=bool(
+                            {"permission_mode", "runtime", "home_device", "allowed_devices"}
+                            & inverse.keys()
+                        ),
+                    )
             await self._events.append(ctx, bot_event(ctx, bot_id, event), uow=unit)
             return _bot(row)

@@ -36,7 +36,7 @@ docker compose down
 
 ### 分屏工作区
 
-数据库升级至 `0041h` 后，设置 `MANTLE_FEATURES=m1,m2,m3,m4` 并重新构建及启动服务。登录后进入 `/workspace`，可按项目或机器人保存布局。点击面板标签上的箭头可在新窗口独立打开。文件、文档与记录表格可从右侧栏或「面板」打开。详见[工作区布局](docs/development/m4-workspace-layouts.md)和[面板使用与 SDK](docs/development/m4-panel-sdk.md)。
+数据库升级至 `0041i` 后，设置 `MANTLE_FEATURES=m1,m2,m3,m4` 并重新构建及启动服务。登录后进入 `/workspace`，可按项目或机器人保存布局。点击面板标签上的箭头可在新窗口独立打开。文件、文档与记录表格可从右侧栏或「面板」打开。详见[工作区布局](docs/development/m4-workspace-layouts.md)和[面板使用与 SDK](docs/development/m4-panel-sdk.md)。
 
 ### 命令面板与搜索
 
@@ -45,6 +45,10 @@ docker compose down
 ### 收件箱
 
 登录后从工作区导航或命令面板打开「收件箱」（`/inbox`）。支持按来源和优先级分组、稍后提醒和跨午夜免打扰。展开通知可选择任务、确认记忆变更或审批设备操作。网关和 worker 需要同时启用 `m2,m4`。详见[通知设置与操作范围](docs/development/m4-inbox.md)。
+
+### 动作日志
+
+登录后可从工作区的「动作」或命令面板打开 [动作日志](docs/development/m4-action-history.md)（`/actions`）。按操作者和范围筛选，核对记录、记忆、资料库文件、置顶或机器人设置后撤销。目标已经变化时，系统保留最新版本。设备命令和设备文件写入请求只留摘要。
 
 ### 资料库
 

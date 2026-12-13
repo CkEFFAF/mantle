@@ -8,6 +8,7 @@ from uuid import UUID
 from mantle.core.protocol import IdSource
 from mantle.core.tenancy import TenantContext
 
+from .actions import record_maintenance
 from .database import Database, DatabaseUnitOfWork
 from .events import PostgresEventLog
 from .events_protocol import EventActor, EventDraft
@@ -270,6 +271,7 @@ class PostgresNightStore:
         purge = []
         changed = set()
         edits = []
+        actions = []
         for item, signals, action, embedded in proposed:
             if (peer := peers.get(item.id)) is not None and peer not in changed:
                 signals = replace(signals, successor=peer)
@@ -280,6 +282,8 @@ class PostgresNightStore:
             if action:
                 current = item
                 item = transition(item, action, signals, now)
+                lineage_id = self.ids()
+                actions.append((item.id, item.scope_id, action, item.version, lineage_id))
                 edits.append(
                     (
                         ctx.user_id,
@@ -290,7 +294,7 @@ class PostgresNightStore:
                         item.superseded_by,
                         action,
                         now,
-                        self.ids(),
+                        lineage_id,
                         snapshot(current),
                         snapshot(item),
                     )
@@ -302,6 +306,7 @@ class PostgresNightStore:
                 totals["reembed"] += 1
         if edits:
             await conn.executemany(_APPLY, edits)
+            await record_maintenance(self.db, conn, ctx, actions, now)
         if purge:
             deleted = await conn.fetch(_PURGE, ctx.user_id, purge, cutoff - timedelta(days=30))
             totals["purge"] += len(deleted)

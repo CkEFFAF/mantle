@@ -357,3 +357,24 @@ async def test_record_queries_at_the_user_root_do_not_include_private_children()
     results = [event.text for event in await _run(world) if event.kind == "tool_result"]
     assert len(results) == 1 and "Personal note" in results[0]
     assert "Private note" not in results[0] and "Agent note" not in results[0]
+
+
+async def test_bot_cannot_write_a_project_mirror_even_with_project_access() -> None:
+    scope = f"user:{ALICE.user_id}/project:private"
+    key = UUID(int=3489)
+    body: dict[str, JsonValue] = {"title": "Changed", "status": "archived"}
+    world = await _world(
+        [
+            _reply("", ("records.put", {"id": str(key), "body": body, "version": 1})),
+            _reply("", ("records.put", {"type": "project", "project": scope, "body": body})),
+            _reply("Done"),
+        ]
+    )
+    world.handle = replace(world.handle, bot=replace(world.handle.bot, projects=[scope]))
+    original = await world.records.create(
+        ALICE, RecordDraft(key, scope, "project", {"title": "Original", "status": "active"}), START
+    )
+    results = [event.text for event in await _run(world) if event.kind == "tool_result"]
+    assert len(results) == 2 and results[0] == "No such record"
+    assert results[1].startswith("Invalid arguments: arguments.type must be one of")
+    assert await world.records.get(ALICE, key) == original

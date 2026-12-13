@@ -2378,3 +2378,95 @@ test.describe('Chinese mobile inbox', () => {
     expect(live.prefs.channels.minimum).toBe('high')
   })
 })
+
+async function installActions(page: Page) {
+  await installLayouts(page)
+  const actions: Schemas['Action'][] = [
+    { id: id(780), target_owner_id: user, target_id: id(101), actor: 'bot', actor_id: botId,
+      action: 'record.update', scope_id: labScope, run_id: id(781), sensitive: false, created_at: now,
+      undoable: true, before_version: 3, after_version: 4 },
+    { id: id(782), target_owner_id: user, target_id: id(103), actor: 'user', actor_id: user, sensitive: false,
+      action: 'file.write', scope_id: 'user:' + user, created_at: now, undoable: true, before_version: 1, after_version: 2 },
+    { id: id(783), target_owner_id: user, target_id: id(104), actor: 'user', actor_id: user, sensitive: false,
+      action: 'device.command', scope_id: 'user:' + user, created_at: now, undoable: false, before_version: 0, after_version: 0 },
+    { id: id(784), target_owner_id: user, target_id: id(105), actor: 'writer', sensitive: false, action: 'memory.add',
+      scope_id: 'user:' + user, created_at: now, undoable: true, before_version: 0, after_version: 1 },
+  ]
+  const writes: string[] = []
+  await page.route('**/v1/records/' + id(101) + '/history', (route) => route.fulfill({ json: [
+    { version: 5, title: 'Latest note', body: { text: 'Changes retained' } },
+    { version: 4, title: 'Original note', body: { text: 'Previous edit' } },
+  ] }))
+  await page.route('**/v1/actions**', (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    const filter = url.searchParams
+    if (request.method() === 'GET') {
+      const visible = actions.filter((row) => (!filter.has('actor') || filter.get('actor') === row.actor)
+        && (!filter.has('scope') || row.scope_id.startsWith(filter.get('scope') ?? '')))
+      const start = filter.get('cursor') === 'older' ? 3 : 0
+      return route.fulfill({ json: { items: visible.slice(start, start + 3), next_cursor: visible.length > start + 3 ? 'older' : null } })
+    }
+    expect(request.method()).toBe('POST')
+    expect(request.headers()['x-csrf-token']).toBe('fixture-csrf')
+    expect(request.headers()['idempotency-key']).toBeTruthy()
+    const row = actions.find((entry) => url.pathname.endsWith('/' + entry.id + '/undo'))
+    if (!row || !row.undoable || row.undone_at) throw new Error('Unexpected undo request')
+    writes.push(row.action)
+    if (row.action === 'record.update') return route.fulfill({ status: 409,
+      json: { error: { code: 'version_conflict', details: { expected: 4, current: 5 } } } })
+    row.undone_at = now
+    return route.fulfill({ status: 204 })
+  })
+  return writes
+}
+
+test('action history filters, paginates and undoes one confirmed change', async ({ page }, testInfo) => {
+  const writes = await installActions(page)
+  await page.goto('/workspace')
+  await page.getByRole('link', { name: 'History', exact: true }).click()
+  await expect(page).toHaveURL(/\/actions$/)
+  const log = page.getByRole('article')
+  await expect(log).toHaveCount(3)
+  await expect(log.filter({ hasText: 'Device command' }).getByRole('button', { name: 'Undo' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Load more' }).click()
+  await expect(log).toHaveCount(4)
+  await page.screenshot({ path: testInfo.outputPath('history.png'), fullPage: true })
+  const scan = await new AxeBuilder({ page }).analyze()
+  expect(scan.violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([])
+  await page.getByRole('combobox', { name: 'Actor' }).selectOption('bot')
+  await expect(log).toHaveCount(1)
+  await expect(log).toContainText('Researcher')
+  await page.getByRole('combobox', { name: 'Scope' }).selectOption(labScope)
+  await page.getByRole('combobox', { name: 'Actor' }).selectOption('')
+  await expect(log).toHaveCount(1)
+  await page.getByRole('combobox', { name: 'Scope' }).selectOption('')
+  const file = log.filter({ hasText: 'File updated' })
+  await expect(file.getByRole('link')).toHaveAttribute('href', '/library?focus=' + id(103))
+  await file.getByRole('button', { name: 'Undo' }).click()
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  expect(writes).toEqual([])
+  await file.getByRole('button', { name: 'Undo' }).click()
+  await page.getByRole('button', { name: 'Confirm undo' }).click()
+  await expect(file.getByRole('status')).toHaveText('Undone')
+  await expect(file.getByRole('button')).toHaveCount(0)
+  expect(writes).toEqual(['file.write'])
+})
+
+test.describe('Chinese mobile action history', () => {
+  test.use({ locale: 'zh-CN', viewport: { width: 375, height: 812 } })
+  test('action history preserves the latest content on conflict', async ({ page }, testInfo) => {
+    const writes = await installActions(page)
+    await page.goto('/actions')
+    const item = page.getByRole('article').filter({ hasText: '修改记录' })
+    await item.getByRole('button', { name: '撤销' }).click()
+    await page.getByRole('button', { name: '确认撤销' }).click()
+    await expect(item.getByRole('alert')).toContainText('第 4 版更新到第 5 版')
+    await item.getByRole('button', { name: '查看当前内容' }).click()
+    await expect(item.locator('del')).toHaveText('Previous edit')
+    await expect(item.locator('ins')).toHaveText('Changes retained')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy()
+    await page.screenshot({ path: testInfo.outputPath('history-zh.png'), fullPage: true })
+    expect(writes).toEqual(['record.update'])
+  })
+})

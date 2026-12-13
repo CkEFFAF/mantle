@@ -10,6 +10,7 @@ import asyncpg
 from mantle.core.protocol import Clock
 from mantle.core.tenancy import TenantContext
 
+from .actions import record_action
 from .database import Connection, Database, DatabaseUnitOfWork
 from .events import PostgresEventLog
 from .events_protocol import EventDraft
@@ -593,6 +594,17 @@ class PostgresLibraryUnit:
                 row.created_at,
             )
         else:
+            previous = None
+            if (
+                self.store.db.action_ids is not None
+                and row.current_version_id is not None
+                and row.provenance.get("ref") != f"document:{row.id}"
+            ):
+                previous = await self.conn.fetchval(
+                    "SELECT current_version_id FROM public.library_items WHERE owner_id=$1 AND id=$2",
+                    self.user,
+                    row.id,
+                )
             updated = await self.conn.fetchval(
                 _UPDATE,
                 self.user,
@@ -608,6 +620,19 @@ class PostgresLibraryUnit:
             )
             if updated is None:
                 raise Conflict
+            if previous is not None and previous != row.current_version_id:
+                await record_action(
+                    self.store.db,
+                    self.conn,
+                    self.ctx,
+                    "file.write",
+                    row.id,
+                    row.scope_id,
+                    row.updated_at,
+                    before=row.version - 1,
+                    after=row.version,
+                    inverse={"revision": str(previous)},
+                )
             if row.kind == "folder":
                 if row.deleted_at is not None:
                     await self.conn.execute(_TRASH, self.user, row.id, row.updated_at)

@@ -121,7 +121,7 @@ class _ScopePayload(_UserPayload):
 
 
 class _PermissionPayload(_DevicePayload):
-    category: Literal["files.write"]
+    category: Literal["files.write", "shell.exec"]
     rule: Literal["owner", "share"]
     tainted: bool
     result: Literal["allowed", "denied"]

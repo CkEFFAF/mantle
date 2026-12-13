@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import {
   Activity, ArrowDown, ArrowUp, ArrowUpRight, BookOpen, Bot, ChartNoAxesColumn, CornerDownLeft,
-  File, FileText, FlaskConical, Folder, Inbox, Laptop, LayoutGrid, MessageCircle, MessageSquarePlus,
+  File, FileText, FlaskConical, Folder, History, Inbox, Laptop, LayoutGrid, MessageCircle, MessageSquarePlus,
   Search, Settings2, Table2, User, UserPlus, X,
 } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
@@ -19,7 +19,7 @@ import type { Command, Hit } from './commands'
 import styles from './palette.module.css'
 
 const icons = {
-  workspace: LayoutGrid, library: Folder, documents: FileText, records: Table2, tasks: Activity, inbox: Inbox,
+  workspace: LayoutGrid, library: Folder, documents: FileText, records: Table2, tasks: Activity, inbox: Inbox, actions: History,
   devices: Laptop, usage: ChartNoAxesColumn, experiments: FlaskConical, settings: Settings2,
   newConversation: MessageSquarePlus, newBot: UserPlus, file: File, record: Table2,
   memory: BookOpen, task: Activity, bot: Bot, user: User, message: MessageCircle,
@@ -111,6 +111,7 @@ export default function Palette({ close, newChat, memory }: Props) {
         case 'usage': void navigate({ to: '/usage' }); break
         case 'experiments': void navigate({ to: '/experiments' }); break
         case 'inbox': void navigate({ to: '/inbox' }); break
+        case 'actions': void navigate({ to: '/actions' }); break
         case 'tasks': void navigate({ to: '/tasks' }); break
       }
       return

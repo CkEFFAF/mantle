@@ -1,8 +1,9 @@
 """Bot tools that work on the owner's devices, behind folder grants and approvals."""
 
 import base64
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import cast
+from uuid import UUID
 
 from pydantic import JsonValue
 
@@ -40,7 +41,12 @@ def describe(op: str, args: Mapping[str, JsonValue]) -> str:
 
 
 def build_device_tools(
-    *, bridge: DeviceBridge, access: DeviceAccessStore, clock: Clock, ids: IdSource
+    *,
+    bridge: DeviceBridge,
+    access: DeviceAccessStore,
+    clock: Clock,
+    ids: IdSource,
+    before_effect: Callable[[ToolContext, UUID, str], Awaitable[None]] | None = None,
 ) -> list[Tool]:
     async def find(call: ToolContext, raw: JsonValue) -> DeviceView:
         wanted = str(raw).strip().lower()
@@ -128,8 +134,10 @@ def build_device_tools(
         )
         if root is None:
             return await ask(call, device, op, path, args)
+        if before_effect and op in ("shell.exec", "files.write"):
+            await before_effect(call, device.id, op)
         try:
-            return await bridge.invoke(
+            outcome = await bridge.invoke(
                 call.tenant,
                 device.id,
                 op,
@@ -139,6 +147,7 @@ def build_device_tools(
             )
         except DeviceOffline:
             raise offline(device) from None
+        return outcome
 
     def failed(outcome: InvokeOutcome) -> ToolError:
         return ToolError(
@@ -296,6 +305,8 @@ def build_device_tools(
             if root is None:
                 raise ToolError("The folder grant changed; try again")
             roots.append(root)
+        if before_effect:
+            await before_effect(call, target.id, "files.write")
         try:
             copied = await copy_file(
                 bridge,

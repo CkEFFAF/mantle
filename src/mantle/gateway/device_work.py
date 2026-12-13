@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Annotated, Literal, NoReturn
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
@@ -14,7 +14,9 @@ from mantle.core.tenancy import TenantContext
 from mantle.fabric.links import DeviceLinks, DeviceUnavailable, InvokeEvent
 from mantle.runtime.devices import DeviceOffline, DeviceView, InvokeOutcome, LogSink
 from mantle.runtime.transfer import TransferFailed, copy_file
-from mantle.substrate.database import Database
+from mantle.substrate.actions import device_action
+from mantle.substrate.actions_protocol import ActionUnavailable
+from mantle.substrate.database import CONNECTION_ERRORS, Database
 from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.device_access_protocol import (
     AccessNotFound,
@@ -27,6 +29,8 @@ from mantle.substrate.device_access_protocol import (
 )
 from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.events_protocol import EventActor, EventDraft
+from mantle.substrate.protocol import Owner
 
 from .authentication import BrowserPrincipal, identity_database
 
@@ -245,17 +249,29 @@ async def _own_device(found: LinkBridge, ctx: TenantContext, device_id: UUID) ->
     _missing()
 
 
-@router.post("/v1/devices/{device_id}/invoke", openapi_extra=_PLAIN, responses=_ERRORS)
+@router.post(
+    "/v1/devices/{device_id}/invoke",
+    openapi_extra={**_PLAIN, "x-mantle-confirm": "shell.exec"},
+    responses=_ERRORS,
+)
 async def invoke(
     device_id: UUID,
     body: DeviceInvokeBody,
     request: Request,
     principal: BrowserPrincipal,
     found: Bridge,
+    confirm: Annotated[
+        str | None,
+        Header(
+            alias="X-Mantle-Confirm",
+            description="M4 requires shell.exec when invoking a shell command.",
+        ),
+    ] = None,
 ) -> DeviceInvokeReply:
-    """Run an operation on your own device now (no approval: you are the owner)."""
+    """Run an operation on your own device with explicit command confirmation in M4."""
     ctx = principal.tenant()
     await _own_device(found, ctx, device_id)
+    database = await identity_database(request)
     logs: list[str] = []
 
     async def keep(level: str, message: str) -> None:
@@ -263,9 +279,44 @@ async def invoke(
             logs.append(f"[{level}] {message}")
 
     ids: IdSource = request.app.state.work_ids
+    run = ids()
+    clock: Clock = request.app.state.work_clock
+    if database.action_ids is not None and body.op == "shell.exec":
+        allowed = confirm == "shell.exec"
+        try:
+            async with database.unit_of_work(ctx) as unit:
+                if allowed:
+                    await device_action(
+                        database, ctx, device_id, body.op, run, clock.now(), work=unit
+                    )
+                await PostgresEventLog(database, clock).append(
+                    ctx,
+                    EventDraft(
+                        owner=Owner("user", ctx.user_id),
+                        actor=EventActor("user", ctx.user_id, "session"),
+                        type="permission.decided",
+                        payload={
+                            "user_id": str(ctx.user_id),
+                            "device_id": str(device_id),
+                            "category": "shell.exec",
+                            "rule": "owner",
+                            "tainted": False,
+                            "result": "allowed" if allowed else "denied",
+                        },
+                    ),
+                    uow=unit,
+                )
+        except (*CONNECTION_ERRORS, ActionUnavailable):
+            raise MantleError(
+                ErrorCode.SERVICE_UNAVAILABLE, "Command history unavailable", status_code=503
+            ) from None
+        if not allowed:
+            raise MantleError(ErrorCode.APPROVAL_REQUIRED, "Confirm this command", status_code=403)
+    if body.op == "files.write" and body.args.get("mode") not in ("stage", "abort"):
+        await device_action(database, ctx, device_id, body.op, run, clock.now())
     try:
         outcome = await found.invoke(
-            ctx, device_id, body.op, body.args, run_id=ids(), timeout_s=body.timeout_s, on_log=keep
+            ctx, device_id, body.op, body.args, run_id=run, timeout_s=body.timeout_s, on_log=keep
         )
     except DeviceOffline:
         raise MantleError(
@@ -291,6 +342,15 @@ async def transfer(
     if not (source.online and target.online):
         raise MantleError(ErrorCode.DEVICE_UNAVAILABLE, "A device is offline", status_code=503)
     ids: IdSource = request.app.state.work_ids
+    run = ids()
+    await device_action(
+        await identity_database(request),
+        ctx,
+        target.id,
+        "files.write",
+        run,
+        request.app.state.work_clock.now(),
+    )
     try:
         copied = await copy_file(
             found,
@@ -299,7 +359,7 @@ async def transfer(
             source_path=body.from_path,
             target=target.id,
             target_path=body.to_path,
-            run_id=ids(),
+            run_id=run,
             overwrite=body.overwrite,
         )
     except DeviceOffline:
