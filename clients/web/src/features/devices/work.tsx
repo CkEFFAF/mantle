@@ -318,7 +318,7 @@ function BotAccess({ deviceId }: { deviceId: string }) {
   const { profile } = useViewer()
   const cache = useQueryClient()
   const action = useAction()
-  const grantsKey = [...viewerKey(profile.user_id), 'devices', deviceId, 'grants']
+  const grantsKey = [...viewerKey(profile.user_id), 'devices', deviceId, 'folder-grants']
   const approvalsKey = [...viewerKey(profile.user_id), 'approvals']
   const grants = useQuery({
     queryKey: grantsKey,

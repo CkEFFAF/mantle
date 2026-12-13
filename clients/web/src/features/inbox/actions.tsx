@@ -30,7 +30,7 @@ function Approval({ user, approval, disabled, done, refresh }: {
       if (result.response.status === 404 || result.response.status === 409) refresh()
       responseData(result)
       void query.invalidateQueries({ queryKey: [...viewerKey(user), 'approvals'] })
-      void query.invalidateQueries({ queryKey: [...viewerKey(user), 'devices', approval.device_id, 'grants'] })
+      void query.invalidateQueries({ queryKey: [...viewerKey(user), 'devices', approval.device_id, 'folder-grants'] })
       done()
     })
   }
