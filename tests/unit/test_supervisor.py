@@ -453,3 +453,43 @@ async def test_labeled_routing_corpus() -> None:
     budgets = json.loads((tests.parent / "bench/budgets.json").read_text(encoding="utf-8"))
     assert quantiles(explicit_ms, n=100)[94] < budgets["supervision_p95_ms"]["explicit_route"]
     assert quantiles(classified_ms, n=100)[94] < budgets["supervision_p95_ms"]["classified_route"]
+
+
+@pytest.mark.parametrize("available", [True, False])
+async def test_trigger_input_is_private_and_never_part_of_system_instructions(
+    available, monkeypatch
+):
+    world = await _world([_reply("Reviewed")], [])
+    task_id = world.id()
+
+    async def load(ctx, key):
+        assert ctx == ALICE and key == task_id
+        return (
+            {"source": "webhook", "payload": {"note": "private-hook-marker"}} if available else None
+        )
+
+    monkeypatch.setattr(world.supervisor, "_trigger_input", load)
+    draft = TaskDraft(
+        task_id,
+        world.bot_id,
+        "Review report",
+        {"kind": "trigger", "source": "trigger", "trust": "untrusted"},
+        description="Report",
+        trigger_id=world.id(),
+    )
+    await world.tasks.create(ALICE, draft, world.clock.now())
+    assert await world.supervisor.start_queued(ALICE, world.bot_id)
+    await world.supervisor.wait_idle()
+    current = await world.tasks.get(ALICE, task_id)
+    assert current.description == "Report"
+    [run] = await world.tasks.runs(ALICE, task_id)
+    assert run.tainted_by == (f"task:{task_id}",)
+    if not available:
+        assert current.status == "failed" and run.error_code == "trigger_context_unavailable"
+        assert not world.agent.calls
+        return
+    assert current.status == "done"
+    [request] = world.agent.calls
+    assert [m.role for m in request.messages if "private-hook-marker" in (m.content or "")] == [
+        "user"
+    ]

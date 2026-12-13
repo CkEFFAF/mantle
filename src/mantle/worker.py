@@ -12,9 +12,11 @@ from mantle_protocol.model_completion import LocalCompletionRequest, LocalMessag
 
 from mantle.attention.service import Attention
 from mantle.auth.principal import background_principal, with_memberships
+from mantle.automation.service import TriggerEngine
 from mantle.core.clock import SystemClock
 from mantle.core.ids import UUID7Source
 from mantle.core.protocol import Clock
+from mantle.core.secrets import load_data_key
 from mantle.core.settings import Settings
 from mantle.core.tenancy import TenantContext
 from mantle.evals.longmem import run_weekly
@@ -41,7 +43,7 @@ from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.episodes import PostgresEpisodeStore
 from mantle.substrate.evaluations import PostgresEvaluationStore, PostgresWeeklyStore
 from mantle.substrate.evaluations_protocol import EVAL_RUN
-from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.events import PostgresEventLog, PostgresOutbox
 from mantle.substrate.groups import PostgresGroupStore
 from mantle.substrate.imports import PostgresImportStore
 from mantle.substrate.imports_protocol import PARSE, UNDO, WRITE
@@ -68,6 +70,9 @@ from mantle.substrate.nightly_protocol import EXPIRE_QUESTIONS, NIGHTLY, SCHEDUL
 from mantle.substrate.protocol import Owner
 from mantle.substrate.scopes_protocol import can_write
 from mantle.substrate.tasks import PostgresTaskStore
+from mantle.substrate.trigger_work import TriggerLeader, leader
+from mantle.substrate.triggers import PostgresTriggerStore
+from mantle.substrate.triggers_protocol import Trigger
 from mantle.substrate.usage import PostgresUsageStore
 
 _LOGGER = logging.getLogger(__name__)
@@ -289,6 +294,102 @@ def night_worker(database: Database, config: Settings, clock: Clock) -> Worker:
     return worker
 
 
+async def _timer_batch(active: TriggerLeader, engine: TriggerEngine) -> int:
+    """Interleave owners, and keep polling while an earlier owner is stalled."""
+    slots = asyncio.Semaphore(8)
+    running: dict[UUID, asyncio.Task[None]] = {}
+    started: set[UUID] = set()
+
+    async def issue(user: UUID, keys: list[UUID]) -> None:
+        ctx = background_principal(user).tenant()
+        for key in keys:
+            async with slots:
+                await engine.tick(ctx, key)
+
+    # One ordered queue per owner. Don't relinquish the advisory lock while a
+    # child transaction is still live, even on cancellation or a failed batch.
+    async with asyncio.TaskGroup() as group:
+        while True:
+            queues: dict[UUID, list[UUID]] = {}
+            for user, key in await active.due(engine.clock.now()):
+                if user in running or key in started:
+                    continue
+                queues.setdefault(user, []).append(key)
+                started.add(key)
+            for user, keys in queues.items():
+                running[user] = group.create_task(issue(user, keys))
+            if not running:
+                break
+            await asyncio.wait(running.values(), timeout=0.15)
+            running = {user: task for user, task in running.items() if not task.done()}
+            if not running:
+                break
+    return len(started)
+
+
+async def trigger_batch(
+    locks: Database, db: Database, engine: TriggerEngine, *, timers: bool
+) -> int:
+    """Advance only after every owner transaction committed. Replay is safe after a crash."""
+    async with leader(locks, 11 if timers else 10) as active:
+        if active is None:
+            return 0
+        if timers:
+            return await _timer_batch(active, engine)
+        page = await PostgresOutbox(db).events_since(await active.position(), limit=250)
+        grouped: dict[tuple[UUID, str], list[Trigger]] = {}
+        for stream in page:
+            event = stream.event
+            if event.owner.kind != "user" or event.type.startswith(("notification.", "trigger.")):
+                continue
+            ctx = background_principal(event.owner.id).tenant()
+            group = (event.owner.id, event.type)
+            if group not in grouped:
+                grouped[group] = await engine.subscriptions(ctx, event.type)
+            if grouped[group] or (
+                event.type == "task.updated"
+                and event.payload.get("status") in ("done", "failed", "cancelled")
+            ):
+                await engine.on_event(ctx, event, subscriptions=grouped[group])
+        if page:
+            await active.advance(page[-1].position)
+        return len(page)
+
+
+async def run_triggers(db: Database, dsn: str, clock: Clock, stop: asyncio.Event) -> None:
+    events = PostgresEventLog(db, clock)
+    engine = TriggerEngine(
+        PostgresTriggerStore(db, events),
+        PostgresTaskStore(db, events),
+        PostgresBotStore(db, events),
+        clock,
+        UUID7Source(clock),
+    )
+    # Never consume a connection from the owner's pool to hold a leader lock,
+    # even when the application is configured with only one connection.
+    locks = await Database.open(dsn, min_size=0, max_size=2)
+
+    async def follow(timers: bool) -> None:
+        while not stop.is_set():
+            try:
+                processed = await trigger_batch(locks, db, engine, timers=timers)
+            except CONNECTION_ERRORS:
+                raise
+            except Exception as error:  # noqa: BLE001 - don't terminate unrelated workers.
+                _LOGGER.warning("Trigger batch interrupted (%s)", type(error).__name__)
+                await wait_for_work(stop, 1)
+                continue
+            if not processed:
+                await wait_for_work(stop, 0.5 if timers else 0.15)
+
+    try:
+        async with asyncio.TaskGroup() as group:
+            group.create_task(follow(False))
+            group.create_task(follow(True))
+    finally:
+        await locks.close()
+
+
 async def _background(worker: Worker, stop: asyncio.Event) -> None:
     while not stop.is_set():
         if not await worker.run_once():
@@ -357,6 +458,11 @@ async def _run(config: Settings) -> None:
 
             try:
                 async with asyncio.TaskGroup() as group:
+                    if {"m2", "m5"} <= config.features:
+                        database.action_keys = load_data_key(config.secrets_dir)
+                        group.create_task(
+                            run_triggers(database, dsn.get_secret_value(), clock, stop)
+                        )
                     if {"m2", "m4"} <= config.features:
                         database.inbox_enabled = True
                         database.action_ids = UUID7Source(clock)

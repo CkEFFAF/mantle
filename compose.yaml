@@ -83,6 +83,13 @@ services:
 
   mantle-worker:
     <<: *mantle-image
+    user: "0:0"
+    entrypoint: [python, /app/server-entrypoint.py, --worker]
+    tmpfs:
+      - /run/mantle-secrets:mode=0700
+    secrets:
+      - source: data_key
+        target: /run/mantle-secret-sources/data_key
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -90,6 +97,7 @@ services:
     volumes:
       - storage:/var/lib/mantle/storage
     environment:
+      MANTLE_SECRETS_DIR: /run/mantle-secrets
       MANTLE_STORAGE_PATH: /var/lib/mantle/storage
       MANTLE_LIBRARY_QUOTA_BYTES:
       MANTLE_S3_ENDPOINT:

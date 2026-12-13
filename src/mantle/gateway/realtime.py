@@ -97,6 +97,10 @@ def channel_matches(channel: str, event: StreamEvent) -> bool:
         return event.event.type.startswith(("conversation.", "message.", "summary.")) and (
             event.event.payload.get("conversation_id") == channel.removeprefix("conversation:")
         )
+    if channel.startswith("triggers:"):
+        return event.event.type.startswith("trigger.") and event.event.payload.get(
+            "bot_id"
+        ) == channel.removeprefix("triggers:")
     if channel.startswith("tasks:"):
         return event.event.type.startswith(("task.", "run.")) and (
             event.event.payload.get("bot_id") == channel.removeprefix("tasks:")
@@ -744,7 +748,11 @@ def install(app: FastAPI, config: Settings) -> None:
                 scope = f"user:{principal.user_id}"
             elif channel.startswith("scope:"):
                 scope = channel.removeprefix("scope:")
-            elif channel.startswith(("conversation:", "tasks:")):
+            elif channel.startswith(("conversation:", "tasks:", "triggers:")):
+                if channel.startswith("triggers:") and (
+                    "m5" not in config.features or principal.kind is not PrincipalKind.SESSION
+                ):
+                    return False
                 channel_kind, _, raw_id = channel.partition(":")
                 try:
                     subject_id = UUID(raw_id)

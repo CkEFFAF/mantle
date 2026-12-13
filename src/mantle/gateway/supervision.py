@@ -56,6 +56,7 @@ from mantle.substrate.refs import PostgresRefStore
 from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.tasks import PostgresSupervisionWork, PostgresTaskStore
 from mantle.substrate.tasks_protocol import DEVICE_RECHECK, Task, TaskFilter
+from mantle.substrate.triggers import PostgresTriggerStore
 
 from .agent_briefs import AgentBriefs
 from .authentication import identity_database
@@ -564,6 +565,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         execute=execute,
         transaction=lambda ctx: database.unit_of_work(ctx, None),
         access=access,
+        trigger_input=PostgresTriggerStore(database, events).input_for if permissions else None,
         device_jobs=DeviceJobs(
             tasks, service, bot_store, devices, devices.candidates, access, permissions, clock, ids
         )

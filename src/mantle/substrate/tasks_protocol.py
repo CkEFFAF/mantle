@@ -92,12 +92,13 @@ class Task:
     created_at: datetime
     updated_at: datetime
     has_device_job: bool = False
+    trigger_id: UUID | None = None
 
     @property
     def untrusted_handoff(self) -> bool:
-        """A copied excerpt has no independently verified original author."""
+        """Copied and automated requests can carry untrusted external text."""
         return (
-            self.created_by.get("source") == "handoff"
+            self.created_by.get("source") in ("handoff", "trigger")
             and self.created_by.get("trust") == "untrusted"
         )
 
@@ -159,6 +160,7 @@ class TaskDraft:
     priority: int = 0
     parent_id: UUID | None = None
     device_job: JsonObject | None = field(default=None, repr=False)
+    trigger_id: UUID | None = None
 
     def __post_init__(self) -> None:
         if not 1 <= len(self.title) <= 200 or not -100 <= self.priority <= 100:

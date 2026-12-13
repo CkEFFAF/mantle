@@ -10,6 +10,7 @@ from mantle.core.secrets import (
     KEY_NAMES,
     SecretError,
     init_secrets,
+    load_data_key,
     load_secrets,
     read_key_file,
 )
@@ -105,3 +106,15 @@ def test_mounted_key_reader_does_not_open_a_named_pipe(tmp_path: Path) -> None:
 
     with pytest.raises(SecretError, match="data_key must be a regular file"):
         read_key_file(invalid, check_permissions=False)
+
+
+def test_worker_can_load_data_key_without_auth_secrets(tmp_path: Path) -> None:
+    for name, byte in (("data_key", b"k"), ("data_key.v1", b"p")):
+        path = tmp_path / name
+        path.write_bytes(byte * KEY_BYTES)
+        path.chmod(0o600)
+    ring = load_data_key(tmp_path)
+    assert ring.active.get_secret_value() == b"k" * KEY_BYTES
+    assert ring.previous["v1"].get_secret_value() == b"p" * KEY_BYTES
+    with pytest.raises(SecretError):
+        load_secrets(tmp_path)

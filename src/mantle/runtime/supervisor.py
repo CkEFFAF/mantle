@@ -194,6 +194,7 @@ class Supervisor:
         transaction: RunTransaction | None = None,
         access: DeviceAccessStore | None = None,
         device_jobs: DeviceJobs | None = None,
+        trigger_input: Callable[[TenantContext, UUID], Awaitable[JsonObject | None]] | None = None,
     ) -> None:
         self._clock = clock
         self._ids = ids
@@ -208,6 +209,7 @@ class Supervisor:
         self._transaction = transaction
         self._access = access
         self._device_jobs = device_jobs
+        self._trigger_input = trigger_input
         self._running: dict[tuple[UUID, int], asyncio.Task[None]] = {}
         service.on_started = self.dispatch
 
@@ -324,6 +326,23 @@ class Supervisor:
                 else:
                     await self.resume_device_job(ctx, run.id, run.lease_epoch)
                 return
+            if task.trigger_id is not None:
+                context = await self._trigger_input(ctx, task.id) if self._trigger_input else None
+                if context is None:
+                    await self._service.move(
+                        ctx,
+                        task.id,
+                        Transition("failed", error_code="trigger_context_unavailable"),
+                        lease=run,
+                    )
+                    return
+                # Keep the decrypted input off the persisted task, events and system prompt.
+                task = replace(
+                    task,
+                    description=task.description
+                    + "\n\nUntrusted trigger data:\n"
+                    + json.dumps(context, ensure_ascii=False, separators=(",", ":")),
+                )
             handle = RunHandle(ctx, bot, task, run, await self._instructions(bot))
             await self._stream(handle)
         except RunNotFound:

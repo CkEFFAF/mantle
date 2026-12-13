@@ -60,6 +60,7 @@ from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.search import PostgresDirectory
 from mantle.substrate.shares import PostgresSharingStore
 from mantle.substrate.tasks import PostgresTaskStore
+from mantle.substrate.triggers import PostgresTriggerStore
 from mantle.substrate.usage import PostgresUsageStore
 
 ALICE_CONTEXT = TenantContext(user_id=ALICE, group_ids=(TEAM,))
@@ -267,7 +268,26 @@ TENANT_CONVERSATION_QUERIES = {
         "search",
     )
 }
-# The fake/PostgreSQL cases for these methods live in test_task_store.py.
+# The fake/PostgreSQL cases for these methods live in test_trigger_store.py.
+TENANT_TRIGGER_QUERIES = {
+    f"PostgresTriggerStore.{name}"
+    for name in (
+        "create",
+        "get",
+        "list_triggers",
+        "save",
+        "history",
+        "previous",
+        "receipt",
+        "record",
+        "complete",
+        "input_for",
+        "owner_active",
+        "window_ready",
+        "window",
+    )
+}
+
 TENANT_TASK_QUERIES = {
     f"PostgresTaskStore.{name}"
     for name in (
@@ -366,6 +386,8 @@ TENANT_PROVIDER_QUERIES = {
 }
 # SECURITY DEFINER functions owned by the BYPASSRLS maintenance role (detailed design §3.1).
 MAINTENANCE_DEFINER_FUNCTIONS = {
+    "mantle_due_triggers",
+    "mantle_hook_identity",
     "mantle_memberships",
     "mantle_create_group",
     "mantle_rename_group",
@@ -429,6 +451,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresRoutingStore,
             PostgresBotStore,
             PostgresTaskStore,
+            PostgresTriggerStore,
             PostgresConversationStore,
             PostgresDeviceAccessStore,
             PostgresExperimentStore,
@@ -515,6 +538,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_ROUTING_QUERIES
         | TENANT_BOT_QUERIES
         | TENANT_TASK_QUERIES
+        | TENANT_TRIGGER_QUERIES
         | TENANT_CONVERSATION_QUERIES
         | TENANT_DEVICE_ACCESS_QUERIES
         | TENANT_EXPERIMENT_QUERIES
