@@ -3,6 +3,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-quer
 import { Link } from '@tanstack/react-router'
 import { ArrowRight, Bot, Brain, Check, ChevronDown, FilePenLine, Folder, History, LockKeyhole, Pin, RefreshCw, Terminal, Undo2 } from 'lucide-react'
 import { useState } from 'react'
+import { isMobile, useMobile } from '../../ui/mobile'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
 import { requireOk, responseData } from '../../api/result'
@@ -94,12 +95,15 @@ function Reversal({ row, name }: { row: Entry; name: string }) {
   const confirm = useStepUp()
   const [open, show] = useState(false)
   const [conflict, setConflict] = useState<string>()
+  const readOnly = useMobile() && row.action === 'file.write'
   if (row.undone_at) return <span role="status" className={styles.status}><Check size={16} />{t('actions.undone')}</span>
+  if (readOnly) return <span className={styles.status}>{t('mobile.readOnly')}</span>
   if (!row.undoable) return <span className={styles.status}><LockKeyhole size={14} />{t('actions.fixed')}</span>
   function submit() {
     show(false)
     void state.action(async () => {
       await confirm(async (headers) => {
+        if (row.action === 'file.write' && isMobile()) return
         const result = await api.POST('/v1/actions/{action_id}/undo', {
           params: { path: { action_id: row.id } }, headers,
         })

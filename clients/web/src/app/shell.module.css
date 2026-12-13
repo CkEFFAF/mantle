@@ -31,3 +31,13 @@
   inline-size: 100%;
   padding: 0;
 }
+
+@media (max-width: 680px) {
+  .root:has([data-mobile-tabs]) {
+    --mobile-bottom: calc(60px + env(safe-area-inset-bottom));
+    --mobile-height: calc(100dvh - var(--mobile-bottom) - env(safe-area-inset-top));
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) var(--mobile-bottom) env(safe-area-inset-left);
+  }
+  .main:has([data-mobile-tabs]):not(:has([data-mantle-workspace])) { padding: 12px; }
+  :global(html):has([data-mobile-tabs]) { scroll-padding-bottom: calc(68px + env(safe-area-inset-bottom)); }
+}

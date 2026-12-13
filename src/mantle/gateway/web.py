@@ -6,7 +6,7 @@ from secrets import token_urlsafe
 
 from fastapi import FastAPI, HTTPException
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import HTMLResponse, Response
+from starlette.responses import FileResponse, HTMLResponse, Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
@@ -40,6 +40,32 @@ _WORKSPACE_PATHS = (
 )
 _BUILD_ASSET = re.compile(r"[^/]+-[A-Za-z0-9_-]{8,}\.[a-zA-Z0-9]+")
 _CSP = "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+
+_PWA_FILES = {
+    "manifest.webmanifest": "application/manifest+json",
+    "mantle.svg": "image/svg+xml",
+    "mantle-192.png": "image/png",
+    "mantle-512.png": "image/png",
+    "sw.js": "text/javascript",
+}
+
+
+def _install_pwa(app: FastAPI, directory: Path) -> None:
+    def register(name: str, media_type: str) -> None:
+        async def serve() -> Response:
+            file = (directory / name).resolve()
+            if not file.is_relative_to(directory) or not file.is_file():
+                raise HTTPException(status_code=404)
+            return FileResponse(
+                file,
+                media_type=media_type,
+                headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"},
+            )
+
+        app.add_api_route(f"/{name}", serve, methods=["GET", "HEAD"], include_in_schema=False)
+
+    for name, media_type in _PWA_FILES.items():
+        register(name, media_type)
 
 
 class BuildAssets(StaticFiles):
@@ -88,6 +114,7 @@ def install_web(
 
     paths = _APP_PATHS + (_WORKSPACE_PATHS if workspace else ())
     if layouts and workspace:
+        _install_pwa(app, directory)
         paths += (
             "/workspace",
             "/p/{panel}",

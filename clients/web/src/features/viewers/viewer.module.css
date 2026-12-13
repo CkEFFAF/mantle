@@ -136,4 +136,5 @@
 .area { position: absolute; box-sizing: border-box; border: 2px solid var(--primary); background: #628aff3d; pointer-events: none; }
 .sheet td[data-selected=true] { background: light-dark(#dfebff, #233b63); box-shadow: inset 0 0 0 1px var(--primary); }
 
+.editorHost:not([hidden]) { display: contents; }
 .editor { flex: 1; width: 100%; min-height: 0; border: 0; background: var(--surface); }

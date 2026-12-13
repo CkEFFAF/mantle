@@ -4,6 +4,8 @@ import { ArrowUpRight, Plus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { QueryStatus } from '../../ui/workspace'
 import shared from '../../ui/workspace.module.css'
+import { useMobile } from '../../ui/mobile'
+import { workspaceFeatures } from '../auth/features'
 import { useViewer } from '../auth/viewer'
 import { WeeklyNotice } from '../memory/weekly'
 import { TaskPanel } from '../tasks/page'
@@ -18,6 +20,8 @@ export function HomeWorkspace() {
   const { openNew } = useWorkbench()
   const recent = useQuery(conversationList(profile.user_id))
   const bots = useQuery(botsQuery(profile.user_id))
+  const features = useQuery(workspaceFeatures)
+  if (useMobile() && features.data?.layouts) return <WeeklyNotice user={profile.user_id} />
   return <div className={styles.content}>
     <section className={styles.panel}>
       <div className={styles.overviewHero}>

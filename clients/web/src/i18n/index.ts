@@ -4,6 +4,7 @@ import { adminEn, adminZh } from './admin'
 import { authEn, authZh } from './auth'
 import { devicesEn, devicesZh } from './devices'
 import { experimentsEn, experimentsZh } from './experiments'
+import { mobileEn, mobileZh } from './mobile'
 import { m2En, m2Zh } from './m2'
 import { importsEn, importsZh } from './imports'
 import { panelsEn, panelsZh } from './panels'
@@ -27,7 +28,7 @@ const en = {
   devices: devicesEn,
   security: securityEn,
   workspace: workspaceEn,
-  m2: m2En,
+  m2: m2En, mobile: mobileEn,
   memory: memoryEn,
   imports: importsEn,
   layouts: layoutsEn,
@@ -67,7 +68,7 @@ const zh = {
   devices: devicesZh,
   security: securityZh,
   workspace: workspaceZh,
-  m2: m2Zh,
+  m2: m2Zh, mobile: mobileZh,
   memory: memoryZh,
   imports: importsZh,
   layouts: layoutsZh,

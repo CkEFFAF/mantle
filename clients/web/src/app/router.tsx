@@ -5,6 +5,7 @@ import { api } from '../api/client'
 import { workspaceFeatures } from '../features/auth/features'
 import { authConfig, browserSession } from '../features/auth/session'
 import { invitationAfterLogin } from '../features/devices/invite-navigation'
+import { useMobile } from '../ui/mobile'
 import styles from './shell.module.css'
 
 function Shell() {
@@ -19,6 +20,7 @@ function Shell() {
 }
 
 function Home() {
+  const mobile = useMobile()
   const { t } = useTranslation()
   const config = useQuery(authConfig)
   const current = useQuery(browserSession)
@@ -36,7 +38,7 @@ function Home() {
   if (current.data?.pending) return <Navigate to="/login" replace />
   if (current.data) {
     if (invitationAfterLogin()) return <Navigate to="/devices/share" replace />
-    if (features.data?.layouts) return <Navigate to="/workspace" replace />
+    if (features.data?.layouts && !mobile) return <Navigate to="/workspace" replace />
     if (features.data?.workspace) return <HomeWorkspace />
     if (features.data) return <Navigate to="/devices" replace />
     return <div>

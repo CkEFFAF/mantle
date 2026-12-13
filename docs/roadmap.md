@@ -17,7 +17,7 @@
 | M1 阶段 C Web 与收尾 | ✅ 完成（PR #15、#16） |
 | M2 | 🔶 旅程 7 与模拟供应商对账已验证，[退出验收](development/m2-exit.md)跟踪性能、真实对账与评审 |
 | M3 | 🔶 已落地来源与信任、后台模型链路、情节、编译器与写入器。本地代理已接入共享记忆，Web 记忆面板已接通。[历史导入](development/m3-knowledge-import.md)和只读旧库导出已接通。[夜间维护](development/m3-nightly-maintenance.md)已通过单用户 1 万条压测。[Octopus 合成迁移演练](development/m3-octopus-migration.md)通过。真实迁移与个人评估仍待验收 |
-| M4 | 🔶 [工作区布局](development/m4-workspace-layouts.md)、[首方面板 SDK](development/m4-panel-sdk.md)、[资料库](development/m4-library.md)、[设备文件服务](development/m4-device-files.md)、[多格式查看器](development/m4-file-viewers.md)、[协同文档](development/m4-collaborative-documents.md)、[选区评论](development/m4-comments.md)、[办公文件编辑](development/m4-office-editor.md)、[命令面板和全局搜索](development/m4-command-search.md)、[收件箱](development/m4-inbox.md)、[动作日志](development/m4-action-history.md)及[交接、模板库与在场](development/m4-continuity.md)已接通（12/13）。下一项为 M4-13 移动视图。设备索引与本地文件旧版保留策略待定，真实编辑器与 Word 修订旅程待验收 |
+| M4 | 🔶 [工作区布局](development/m4-workspace-layouts.md)、[首方面板 SDK](development/m4-panel-sdk.md)、[资料库](development/m4-library.md)、[设备文件服务](development/m4-device-files.md)、[多格式查看器](development/m4-file-viewers.md)、[协同文档](development/m4-collaborative-documents.md)、[选区评论](development/m4-comments.md)、[办公文件编辑](development/m4-office-editor.md)、[命令面板和全局搜索](development/m4-command-search.md)、[收件箱](development/m4-inbox.md)、[动作日志](development/m4-action-history.md)、[交接、模板库与在场](development/m4-continuity.md)及[移动视图与安装](development/m4-mobile-pwa.md)已接通（13/13）。里程碑验收仍需旅程 5、6 和前端目标的实测，含真实导入与 Word 修订。设备索引与本地文件旧版保留策略待定 |
 | M5–M7 | ⬜ 未开始 |
 
 后续工作从 `main` 开分支，数据库迁移头为 `0042`。M1 的退出门槛见 §2。
@@ -189,7 +189,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | M4-10 | 注意力与收件箱 | m25 §25.3 | ✅ PR #77 · [使用与范围](development/m4-inbox.md) · [合并复核](development/review-m4-10-inbox.md) · 迁移 0041h · 外部渠道与离开期间摘要归 M5-08 |
 | M4-11 | 动作日志与撤销 | m25 §25.4 | ✅ PR #78 · [使用与边界](development/m4-action-history.md) · [合并复核](development/review-m4-11-actions.md) · 迁移 0041i · 设备本地文件旧版保留策略待定 |
 | M4-12 | 交接、模板库与在场 | m25 §25.5–25.7 | ✅ PR #82 · [操作与范围](development/m4-continuity.md) · [合并复核](development/review-m4-12-continuity.md) · 迁移 0042 · 工作流和记录结构为草稿，执行归 M5，插件扩展归 M7 |
-| M4-13 | 移动视图 | m25 §25.8、m07 | ⬜ |
+| M4-13 | 移动视图 | m25 §25.8、m07 | ✅ PR #83 · [移动视图与安装](development/m4-mobile-pwa.md) · [复核](development/review-m4-13-mobile.md) · 无迁移，真机安装待验收，Web Push 归 M5-08 |
 
 ### M5 自动化
 

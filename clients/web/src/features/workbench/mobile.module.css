@@ -1,0 +1,87 @@
+.inboxLink { position: relative; }
+.inboxLink span {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  min-inline-size: 15px;
+  padding-inline: 3px;
+  border-radius: 10px;
+  background: var(--primary);
+  color: white;
+  font-weight: 650;
+  line-height: 15px;
+}
+
+.tabs {
+  position: fixed;
+  z-index: 6;
+  inset: auto 0 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+.tabs a {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 3px;
+  height: 59px;
+  text-decoration: none;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 550;
+  outline-offset: -3px;
+}
+.tabs a[aria-current='page'] { color: light-dark(var(--primary), #b3c1ff); }
+.tabs a[aria-current='page']::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  width: 32px;
+  height: 3px;
+  background: currentColor;
+  border-radius: 0 0 3px 3px;
+}
+.tabs svg { width: 22px; height: 22px; }
+.tabs .inboxLink span { top: 4px; right: auto; left: calc(50% + 5px); text-align: center; font-size: 10px; }
+.trigger, .sheet button {
+  display: inline-grid;
+  place-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  border: 0;
+  color: var(--ink);
+  background: transparent;
+}
+.sheet {
+  position: fixed;
+  inset: auto 0 0;
+  z-index: 21;
+  max-height: calc(100dvh - 24px - env(safe-area-inset-top));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--surface);
+  padding: 16px max(16px, env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  border-radius: 22px 22px 0 0;
+}
+.sheet header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.sheet h2, .sheet p { margin: 0; overflow-wrap: anywhere; }
+.sheet p { color: var(--muted); font-size: 13px; }
+.sheet nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-block: 16px; }
+.sheet nav a, .sheet nav button, .sheet .install {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px;
+  text-decoration: none;
+  color: var(--ink);
+  border-radius: 12px;
+  background: var(--subtle);
+  min-height: 48px;
+  overflow-wrap: anywhere;
+}
+.sheet nav svg { flex: none; width: 18px; height: 18px; color: light-dark(var(--primary), #b3c1ff); }
+.sheet .install { width: 100%; justify-content: center; color: white; background: var(--primary); }

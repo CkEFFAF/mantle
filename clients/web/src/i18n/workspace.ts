@@ -1,5 +1,6 @@
 export const workspaceEn = {
   navigation: 'Workspace',
+  reload: 'Account changed. Reload Mantle',
   save: 'Save',
   cancel: 'Cancel',
   done: 'Done',
@@ -15,6 +16,7 @@ export const workspaceEn = {
 
 export const workspaceZh = {
   navigation: '工作区',
+  reload: '账号已切换，重新加载 Mantle',
   save: '保存',
   cancel: '取消',
   done: '完成',
