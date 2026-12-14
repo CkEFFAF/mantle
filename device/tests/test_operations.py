@@ -22,7 +22,7 @@ def ops(tmp_path: Path) -> Operations:
     config = tmp_path / "config"
     config.mkdir()
     work = tmp_path / "work"
-    work.mkdir()
+    work.mkdir(exist_ok=True)
     set_allowed(config, [work])
     return Operations(config)
 
@@ -231,7 +231,7 @@ async def test_agent_permission_requests_wait_for_the_owner(
         return True, json.dumps({"status": status})
 
     work = tmp_path / "work"
-    work.mkdir()
+    work.mkdir(exist_ok=True)
     target = work / "notes.md"
     result = await ops.run(
         "agent.run",
