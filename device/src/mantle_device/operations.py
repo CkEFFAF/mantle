@@ -6,6 +6,7 @@ them. With no allowed folder, file and command operations are refused.
 """
 
 import asyncio
+import json
 import os
 import platform
 import socket
@@ -30,7 +31,7 @@ from .acp import AgentError, agent_settings, available_agents, run_agent
 from .brief import BriefUnavailable
 from .files import OperationError, allowed_roots
 from .local_model import LocalModel
-from .mcp import ToolRelay
+from .mcp import PERMISSION_TOOL, ToolRelay
 
 # Keep the pre-files.v2 configuration helper available to existing integrations.
 set_allowed = files.set_allowed
@@ -176,6 +177,19 @@ class Operations:
             raise OperationError("validation_failed", "A prompt is required")
         session = args.get("session_id")
         fallback = args.get("fallback_prompt")
+        ask = None
+        if call is not None and granted_root:
+
+            async def ask(request: str) -> str:
+                ok, content = await call(PERMISSION_TOOL, {"request": request})
+                if not ok:
+                    return "unavailable"
+                try:
+                    status = json.loads(content).get("status")
+                except (ValueError, AttributeError):
+                    return "unavailable"
+                return status if isinstance(status, str) else "unavailable"
+
         try:
             async with AsyncExitStack() as stack:
                 servers: list[dict[str, object]] = []
@@ -195,6 +209,7 @@ class Operations:
                     brief=brief,
                     fallback_brief=fallback_brief,
                     via_file=not mcp,
+                    ask=ask,
                 )
         except BriefUnavailable:
             raise OperationError("forbidden", "The agent context file is unavailable") from None

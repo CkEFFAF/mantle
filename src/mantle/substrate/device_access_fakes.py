@@ -11,6 +11,7 @@ from mantle.substrate.tasks_protocol import Run
 
 from .bots_protocol import BotChanges, BotStore
 from .device_access_protocol import (
+    AGENT_PERMISSION,
     AccessNotFound,
     Approval,
     ApprovalDraft,
@@ -166,6 +167,8 @@ class InMemoryDeviceAccessStore:
         current = await self.get(ctx, approval_id)
         if current is None or current.status != "pending" or (via_reply and remember):
             raise AccessNotFound
+        if remember and current.op == AGENT_PERMISSION:
+            raise AccessNotFound
         if reply_message is not None and (not via_reply or current.message_id != reply_message):
             raise AccessNotFound
         if current.review is not None:
@@ -191,7 +194,12 @@ class InMemoryDeviceAccessStore:
         if not approve:
             self._invocations.pop(approval_id, None)
         self._approvals[approval_id] = (ctx.user_id, decided)
-        if approve and decided.device_id is not None and decided.op_class != "permission":
+        if (
+            approve
+            and decided.device_id is not None
+            and decided.op_class != "permission"
+            and decided.op != AGENT_PERMISSION
+        ):
             standing = remember and decided.review is None
             grant = FolderGrant(
                 grant_id, decided.device_id, decided.path, decided.op_class, decided.bot_id,
@@ -199,6 +207,35 @@ class InMemoryDeviceAccessStore:
             )  # fmt: skip
             self._grants[grant_id] = (ctx.user_id, grant)
         return decided
+
+    async def agent_request(
+        self, ctx: TenantContext, run_id: UUID, request: str
+    ) -> Approval | None:
+        found = [
+            a
+            for owner, a in self._approvals.values()
+            if owner == ctx.user_id
+            and a.run_id == run_id
+            and a.op == AGENT_PERMISSION
+            and a.detail.get("request") == request
+        ]
+        return max(found, key=lambda a: (a.created_at, a.id)) if found else None
+
+    async def close_agent_requests(
+        self, ctx: TenantContext, run_id: UUID, now: datetime
+    ) -> list[Approval]:
+        closed: list[Approval] = []
+        for approval_id, (owner, a) in list(self._approvals.items()):
+            if (
+                owner == ctx.user_id
+                and a.run_id == run_id
+                and a.op == AGENT_PERMISSION
+                and a.status == "pending"
+            ):
+                done = replace(a, status="cancelled", decided_at=now, decided_via="rule")
+                self._approvals[approval_id] = (owner, done)
+                closed.append(done)
+        return closed
 
     async def take_invocation(
         self, ctx: TenantContext, run: Run, approval_id: UUID, now: datetime

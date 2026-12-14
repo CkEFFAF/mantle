@@ -33,7 +33,12 @@ from mantle.substrate.conversations_protocol import (
     text_blocks,
     validate_content,
 )
-from mantle.substrate.device_access_protocol import AccessNotFound, Approval, DeviceAccessStore
+from mantle.substrate.device_access_protocol import (
+    AGENT_PERMISSION,
+    AccessNotFound,
+    Approval,
+    DeviceAccessStore,
+)
 from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.tasks_protocol import (
     Run,
@@ -375,6 +380,7 @@ class Supervisor:
 
     async def _stream(self, handle: RunHandle) -> None:
         approval_id: UUID | None = None
+        live: list[UUID] = []
         async with aclosing(self._runtime.execute(handle)) as events:
             if handle.task.conversation_id is None:
                 async for item in events:
@@ -412,6 +418,14 @@ class Supervisor:
                             handle, reply, replace(event, text=_safe_reply(event.text)), "complete"
                         )
                         reply = _StreamingReply()
+                    elif event.kind == "question" and event.data.get("live"):
+                        # A running local agent asks mid-turn: keep what it said so far
+                        # and let it continue after the card.
+                        await self._finish_reply(handle, reply, None, "complete")
+                        reply = _StreamingReply()
+                        await self._publish(handle, event)
+                        if event.data.get("approval_id"):
+                            live.append(UUID(str(event.data["approval_id"])))
                     elif event.kind in ("question", "error"):
                         await self._finish_reply(handle, reply, None, "failed")
                         reply = _StreamingReply()
@@ -423,6 +437,9 @@ class Supervisor:
                 if not pending.done():
                     pending.cancel()
                 await asyncio.gather(pending, return_exceptions=True)
+        # The runtime cancels requests the agent stopped waiting for; close their cards.
+        for asked in live:
+            await self.reconcile_approval(handle.tenant, asked)
         await self.reconcile_approval(handle.tenant, approval_id)
 
     async def reconcile_approval(self, ctx: TenantContext, approval_id: UUID | None) -> None:
@@ -504,7 +521,9 @@ class Supervisor:
             prompt = _safe_reply(event.text)[:1600] or "May I go ahead?"
             options = [{"id": APPROVE_ONCE, "label": "Allow once"}]
             if review is None:
-                options.append({"id": APPROVE_ALWAYS, "label": "Always allow in this folder"})
+                # An agent's own request is once-only: "always" would widen its folder grant.
+                if item is None or item.op != AGENT_PERMISSION:
+                    options.append({"id": APPROVE_ALWAYS, "label": "Always allow in this folder"})
             elif review.tainted_by:
                 prompt += "\nUntrusted sources: " + ", ".join(review.tainted_by)[:370]
             options.append({"id": DENY, "label": "Deny"})
@@ -701,6 +720,12 @@ class Supervisor:
                     outcome = "Approved once. Resuming the requested operation."
                 if decided.review and decided.remember:
                     outcome = "Approved. A rule for this action was saved."
+                if decided.op == AGENT_PERMISSION:
+                    outcome = (
+                        "Approved once. The agent continues."
+                        if decision == APPROVE_ONCE
+                        else "Denied. The agent was told no."
+                    )
                 if decided.status in ("expired", "cancelled"):
                     outcome = "Approval expired or cancelled. The action was not authorized."
                 notice, plain = validate_content(
@@ -721,6 +746,9 @@ class Supervisor:
                     ),
                     self._clock.now(),
                 )
+        if decided.op == AGENT_PERMISSION:
+            # The running agent reads the decision itself; the task keeps running.
+            return
         if decided.task_id is not None:
             task = await self._tasks.get(ctx, decided.task_id)
             if task is not None and task.status == "waiting" and task.waiting_on == "approval":

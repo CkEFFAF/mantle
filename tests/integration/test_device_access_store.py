@@ -22,6 +22,7 @@ from mantle.substrate.database import Database
 from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.device_access_fakes import InMemoryDeviceAccessStore
 from mantle.substrate.device_access_protocol import (
+    AGENT_PERMISSION,
     AccessNotFound,
     ApprovalDraft,
     ApprovalUse,
@@ -298,6 +299,48 @@ async def test_generic_review_atomic_decision_and_consumption(store: DeviceAcces
     closed = await store.expire(ALICE, expired.id, deadline)
     assert closed and closed.status == "expired" and closed.decided_via == "rule"
     assert closed == await store.expire(ALICE, expired.id, deadline)
+
+
+def _agent_request(number: int, request: str) -> ApprovalDraft:
+    return ApprovalDraft(
+        UUID(int=number),
+        LAPTOP,
+        BOT,
+        AGENT_PERMISSION,
+        "/work",
+        TASK_ID,
+        RUN_ID,
+        {"request": request, "fingerprint": request, "lease_epoch": 0},
+    )
+
+
+async def test_agent_permission_requests_are_once_only_and_never_grant(
+    store: DeviceAccessStore,
+) -> None:
+    await _running(store)
+    asked = await store.request(ALICE, _agent_request(4620, "r1"), NOW)
+    assert asked.op_class == "agent"
+    assert await store.agent_request(ALICE, RUN_ID, "r1") == asked
+    assert await store.agent_request(BOB, RUN_ID, "r1") is None
+    assert await store.agent_request(ALICE, RUN_ID, "r2") is None
+    assert await store.agent_request(ALICE, UUID(int=1), "r1") is None
+    # "Always" would widen the agent's folder grant; it is refused.
+    with pytest.raises(AccessNotFound):
+        await store.decide(ALICE, asked.id, True, True, UUID(int=4621), NOW)
+    approved = await store.decide(ALICE, asked.id, True, False, UUID(int=4622), NOW)
+    assert approved.status == "approved"
+    assert await store.grants(ALICE, LAPTOP) == []
+    assert (await store.agent_request(ALICE, RUN_ID, "r1")) == approved
+
+    waiting = await store.request(ALICE, _agent_request(4623, "r2"), NOW)
+    denied = await store.request(ALICE, _agent_request(4624, "r3"), NOW)
+    await store.decide(ALICE, denied.id, False, False, UUID(int=4625), NOW)
+    assert await store.close_agent_requests(BOB, RUN_ID, NOW) == []
+    closed = await store.close_agent_requests(ALICE, RUN_ID, NOW)
+    assert [(a.id, a.status, a.decided_via) for a in closed] == [(waiting.id, "cancelled", "rule")]
+    assert (await store.get(ALICE, denied.id)).status == "denied"  # type: ignore[union-attr]
+    assert (await store.get(ALICE, approved.id)).status == "approved"  # type: ignore[union-attr]
+    assert await store.close_agent_requests(ALICE, RUN_ID, NOW) == []
 
 
 @pytest.mark.integration

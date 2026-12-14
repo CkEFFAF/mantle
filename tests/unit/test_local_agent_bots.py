@@ -1,5 +1,6 @@
 """A bot whose runtime is a coding agent on a device: approval, streaming, sessions."""
 
+import asyncio
 import json
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -62,6 +63,10 @@ class AgentDevice:
     briefs: bool = False
     load_success: bool = True
     prompts: list[dict[str, JsonValue]] = field(default_factory=list)
+    access: InMemoryDeviceAccessStore | None = None
+    requests: tuple[str, ...] = ()
+    """Permission requests the agent makes; the device waits only for the first."""
+    answers: list[str] = field(default_factory=list)
 
     async def devices(self, ctx: TenantContext) -> list[DeviceView]:
         features = {"invoke.v1", "acp"}
@@ -90,6 +95,24 @@ class AgentDevice:
         await on_log(
             "info", json.dumps({"acp": "tool", "title": "Read main.py", "status": "pending"})
         )
+        for index, request in enumerate(self.requests):
+            await on_log("info", json.dumps({"acp": "text", "text": "Editing. "}))
+            report = {
+                "acp": "permission",
+                "request": request,
+                "title": "Edit notes.md",
+                "kind": "edit",
+                "paths": ["/home/me/project/notes.md"],
+                "detail": '{"file_path": "notes.md"}',
+            }
+            await on_log("info", json.dumps(report))
+            if index == 0 and self.access is not None:
+                while True:
+                    found = await self.access.agent_request(ctx, run_id, request)
+                    if found is not None and found.status != "pending":
+                        self.answers.append(found.status)
+                        break
+                    await asyncio.sleep(0)
         for piece in (f"Answer {number}: ", "done."):
             await on_log("info", json.dumps({"acp": "text", "text": piece}))
         return InvokeOutcome(
@@ -501,3 +524,50 @@ async def test_agent_brief_filters_scope_before_extraction_and_transmission() ->
     (prompt,) = world.device.prompts
     assert "bounded finding" in prompt["brief"]
     assert "hidden profile" not in prompt["brief"] and "Private external" not in prompt["brief"]
+
+
+async def test_agent_permission_requests_reach_the_owner_during_the_run() -> None:
+    from mantle.substrate.device_access_protocol import AGENT_PERMISSION, FolderGrant
+
+    world = await _world()
+    standing = FolderGrant(UUID(int=1), LAPTOP, "/home/me", "agent", None, None, START)
+    await world.access.grant(ALICE, standing)
+    world.device.access = world.access
+    world.device.requests = ("r1", "r2")
+    saying = asyncio.create_task(world.say("Update the notes"))
+    while not any(m.provenance.get("approval") for m in await world.bot_messages()):
+        assert not saying.done()
+        await asyncio.sleep(0)
+    (asked,) = await world.access.approvals(ALICE)
+    assert (asked.op, asked.op_class, asked.path) == (
+        AGENT_PERMISSION,
+        "agent",
+        "/home/me/project",
+    )
+    *before, card = await world.bot_messages()
+    assert (before[-1].text, before[-1].status) == ("Editing. ", "complete")
+    (choice,) = [block for block in card.content if block.get("type") == "choice"]
+    assert [option["id"] for option in choice["options"]] == [APPROVE_ONCE, DENY]
+    assert "The claude agent on Laptop asks to: Edit notes.md" in card.text
+    assert "Path: /home/me/project/notes.md" in card.text
+    assert card.trust == "untrusted"
+    # "Always" would widen the agent's folder grant.
+    assert await world.supervisor.decide_approval(ALICE, asked.id, APPROVE_ALWAYS) is None
+    assert await world.supervisor.decide_approval(ALICE, asked.id, APPROVE_ONCE)
+    await saying
+
+    assert world.device.answers == ["approved"]
+    requests = {
+        a.detail["request"]: a.status
+        for a in await world.access.approvals(ALICE, status=None)
+        if a.op == AGENT_PERMISSION
+    }
+    assert requests == {"r1": "approved", "r2": "cancelled"}
+    assert await world.access.grants(ALICE, LAPTOP) == [standing]
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    assert task.status == "done"
+    texts = [m.text for m in await world.bot_messages()]
+    assert "Approved once. The agent continues." in texts
+    assert "Answer 1: done." in texts
+    # The request the agent stopped waiting for is closed when the run ends.
+    assert texts[-1] == "Approval expired or cancelled. The action was not authorized."
