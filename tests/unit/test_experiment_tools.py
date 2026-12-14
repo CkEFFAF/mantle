@@ -137,3 +137,19 @@ async def test_bots_find_the_best_run_and_read_its_curve() -> None:
         await tools["experiments.curve"].handler(call, {"id": str(tuned), "metric": "acc"})
     with pytest.raises(ToolError):
         await tools["experiments.curve"].handler(stranger, {"id": str(tuned), "metric": "acc"})
+
+
+def test_analysis_tools_are_offered_to_experiment_bots_only() -> None:
+    from mantle.runtime.tools import ToolRegistry
+    from mantle.substrate.bots_protocol import Bot
+
+    registry = ToolRegistry(build_experiment_tools(InMemoryExperimentStore()))
+
+    def names(**bot: object) -> set[str]:
+        return {tool.name for tool in registry.for_bot(cast(Bot, SimpleNamespace(**bot)))}
+
+    analysis = {"experiments.compare", "experiments.best", "experiments.curve"}
+    basic = {"experiments.list", "experiments.get"}
+    assert names(tools=[], sidebar=["notes"]) == basic
+    assert names(tools=[], sidebar=["experiments", "tasks"]) == basic | analysis
+    assert names(tools=["experiments.best"], sidebar=[]) == basic | {"experiments.best"}
