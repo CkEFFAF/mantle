@@ -32,6 +32,8 @@ RESUME_WINDOW_S = 300.0
 MAX_FOLDER_FILES = 2_000
 MAX_FOLDER_BYTES = 4 * 1024 * 1024 * 1024
 _TRANSIENT = frozenset({"timeout", "device_unavailable"})
+FILES_V2 = "files.v2"
+"""The device feature that offers files.stat, needed to hash a source or check a target."""
 
 type Progress = Callable[[int, int], Awaitable[None]]
 type Sleep = Callable[[float], Awaitable[None]]
@@ -54,6 +56,10 @@ class Copied:
     bytes: int
     files: int = 1
     sha256: str | None = None
+    """The source hash the copy was checked against; ``None`` for folders or unchecked copies."""
+    verified: bool = False
+    """Every copied file was checked against its source's SHA-256."""
+    folder: bool = False
 
 
 async def copy_file(
@@ -73,8 +79,15 @@ async def copy_file(
     transfer_id: UUID | None = None,
     resume_window_s: float = RESUME_WINDOW_S,
     sleep: Sleep = asyncio.sleep,
+    hashed_source: bool = True,
+    stat_target: bool = True,
 ) -> Copied:
-    """Raises ``TransferFailed`` (or ``DeviceOffline``) when the copy cannot finish."""
+    """Raises ``TransferFailed`` (or ``DeviceOffline``) when the copy cannot finish.
+
+    ``hashed_source`` and ``stat_target`` say whether the devices offer ``files.stat``
+    (``files.v2``). Without it on the source the copy cannot be checked against a hash; it is
+    still resumable, and its size and version come from the first chunk instead.
+    """
     key = str(transfer_id or run_id)
     staged = False
 
@@ -106,19 +119,34 @@ async def copy_file(
         }
         return await invoke(target, "files.write", args, 10 if mode == "abort" else CHUNK_TIMEOUT_S)
 
-    async def attempt() -> Copied:
-        nonlocal staged
+    async def summary() -> tuple[int, JsonValue, str | None]:
+        if not hashed_source:
+            first = await invoke(
+                source,
+                "files.read",
+                {"path": source_path, "offset": 0, "length": 0, "allowed_root": source_root},
+                CHUNK_TIMEOUT_S,
+            )
+            size = first.get("size")
+            if type(size) is not int or size < 0:
+                raise TransferFailed("invalid_reply", "The source returned an invalid file size")
+            return size, first.get("version"), None
         info = await invoke(
             source,
             "files.stat",
             {"path": source_path, "hash": True, "allowed_root": source_root},
             HASH_TIMEOUT_S,
         )
-        size, version, digest = info.get("size"), info.get("version"), info.get("content_hash")
+        size, digest = info.get("size"), info.get("content_hash")
         if info.get("kind") != "file":
             raise TransferFailed("not_a_file", "The source is not a regular file")
         if type(size) is not int or size < 0 or not isinstance(digest, str):
             raise TransferFailed("invalid_reply", "The source returned an invalid file summary")
+        return size, info.get("version"), digest
+
+    async def attempt() -> Copied:
+        nonlocal staged
+        size, version, digest = await summary()
         if size > max_bytes:
             raise TransferFailed("too_large", f"The file is larger than {max_bytes} bytes")
         offset = 0
@@ -174,10 +202,16 @@ async def copy_file(
                 await progress(offset, size)
             if eof:
                 break
-        committed = await write("commit", offset, sha256=digest)
+        committed = await (
+            write("commit", offset) if digest is None else write("commit", offset, sha256=digest)
+        )
         staged = False
         path = str(committed.get("path", target_path))
+        if digest is None:
+            return Copied(path, offset)
         if committed.get("content_hash") is None:
+            if not stat_target:
+                return Copied(path, offset)
             # A device from before M6-05 ignores the hash: check the file it wrote instead.
             landed = await invoke(
                 target,
@@ -189,7 +223,7 @@ async def copy_file(
                 raise TransferFailed("corrupt", "The copy does not match the source")
         elif committed.get("content_hash") != digest:
             raise TransferFailed("corrupt", "The copy does not match the source")
-        return Copied(path, offset, 1, digest)
+        return Copied(path, offset, 1, digest, verified=True)
 
     loop = asyncio.get_running_loop()
     deadline = loop.time() + resume_window_s
@@ -227,6 +261,27 @@ async def copy_path(
     sleep: Sleep = asyncio.sleep,
 ) -> Copied:
     """Copy a file, or every file under a folder, keeping relative paths."""
+    features = {view.id: view.features for view in await bridge.devices(ctx)}
+    hashed_source = FILES_V2 in features.get(source, frozenset())
+    stat_target = FILES_V2 in features.get(target, frozenset())
+    if not hashed_source:
+        # Without files.stat a folder cannot be recognised; copy the path as one file.
+        return await copy_file(
+            bridge,
+            ctx,
+            source=source,
+            source_path=source_path,
+            target=target,
+            target_path=target_path,
+            run_id=run_id,
+            overwrite=overwrite,
+            source_root=source_root,
+            target_root=target_root,
+            resume_window_s=resume_window_s,
+            sleep=sleep,
+            hashed_source=False,
+            stat_target=stat_target,
+        )
     found = await bridge.invoke(
         ctx,
         source,
@@ -251,12 +306,13 @@ async def copy_path(
             target_root=target_root,
             resume_window_s=resume_window_s,
             sleep=sleep,
+            stat_target=stat_target,
         )
     files = await _walk(bridge, ctx, source, source_path, source_root, run_id, max_files)
     total = sum(size for _, size in files)
     if total > max_folder_bytes:
         raise TransferFailed("too_large", f"The folder holds more than {max_folder_bytes} bytes")
-    copied = 0
+    copied, verified = 0, True
     for relative, _ in files:
         done = await copy_file(
             bridge,
@@ -272,9 +328,11 @@ async def copy_path(
             transfer_id=uuid5(run_id, relative),
             resume_window_s=resume_window_s,
             sleep=sleep,
+            stat_target=stat_target,
         )
         copied += done.bytes
-    return Copied(target_path, copied, len(files))
+        verified = verified and done.verified
+    return Copied(target_path, copied, len(files), verified=verified, folder=True)
 
 
 async def _walk(

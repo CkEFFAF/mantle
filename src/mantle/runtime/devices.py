@@ -363,11 +363,11 @@ def build_device_tools(
         except DeviceOffline:
             raise ToolError("A device went offline during the copy") from None
         what = (
-            f"{copied.bytes} bytes"
-            if copied.sha256 is not None
-            else f"{copied.files} files ({copied.bytes} bytes)"
+            f"{copied.files} files ({copied.bytes} bytes)"
+            if copied.folder
+            else f"{copied.bytes} bytes"
         )
-        checked_note = ", checked against the source" if copied.files else ""
+        checked_note = ", checked against the source" if copied.verified else ""
         return ToolResult(
             f"Copied {what} to {target.name}:{copied.path}{checked_note}.",
             trust="untrusted",

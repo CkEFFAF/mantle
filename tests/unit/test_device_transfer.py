@@ -48,11 +48,16 @@ class TwoDevices:
     """Devices from before M6-05: no staged status and no hash check at commit."""
     reads: list[int] = field(default_factory=list)
     before_stat: Callable[[], None] | None = None
+    without_v2: set[UUID] = field(default_factory=set)
+    """Devices without files.v2, so without files.stat."""
 
     async def devices(self, ctx: TenantContext) -> list[DeviceView]:
+        def features(device: UUID) -> frozenset[str]:
+            return frozenset({"files"} if device in self.without_v2 else {"files", "files.v2"})
+
         return [
-            DeviceView(LAPTOP, "Laptop", LAPTOP not in self.offline, frozenset({"files"})),
-            DeviceView(SERVER, "Server", SERVER not in self.offline, frozenset({"files"})),
+            DeviceView(LAPTOP, "Laptop", LAPTOP not in self.offline, features(LAPTOP)),
+            DeviceView(SERVER, "Server", SERVER not in self.offline, features(SERVER)),
         ]
 
     def _version(self, content: bytes) -> str:
@@ -76,6 +81,7 @@ class TwoDevices:
         disk = self.files[device_id]
         path = str(args["path"]).rstrip("/")
         if op == "files.stat":
+            assert device_id not in self.without_v2, "files.stat needs files.v2"
             if self.before_stat is not None:
                 self.before_stat()
             if path in disk:
@@ -453,7 +459,12 @@ async def test_folders_copy_file_by_file_within_limits() -> None:
         target_path="/srv/set",
         run_id=RUN,
     )
-    assert (copied.files, copied.bytes, copied.sha256) == (5, 6 + CHUNK + 1, None)
+    assert (copied.files, copied.bytes, copied.verified, copied.folder) == (
+        5,
+        6 + CHUNK + 1,
+        True,
+        True,
+    )
     assert devices.files[SERVER] == {
         path.replace("/data/set", "/srv/set"): content
         for path, content in tree.items()
@@ -468,7 +479,7 @@ async def test_folders_copy_file_by_file_within_limits() -> None:
         target_path="/srv/other.txt",
         run_id=RUN,
     )
-    assert single.files == 1 and single.sha256 is not None
+    assert single.files == 1 and single.verified and single.sha256 is not None
     for limits, reason in (({"max_files": 4}, "files"), ({"max_folder_bytes": 10}, "bytes")):
         with pytest.raises(TransferFailed, match=reason) as refused:
             await copy_path(
@@ -483,3 +494,34 @@ async def test_folders_copy_file_by_file_within_limits() -> None:
             )
         assert refused.value.code == "too_large"
     assert not any(path.startswith("/srv/again") for path in devices.files[SERVER])
+
+
+async def test_devices_without_files_v2_still_copy_without_a_hash() -> None:
+    devices = TwoDevices(without_v2={LAPTOP})
+    payload = b"z" * (CHUNK + 3)
+    devices.files[LAPTOP]["/old/data.bin"] = payload
+    copied = await copy_path(
+        devices,
+        ALICE,
+        source=LAPTOP,
+        source_path="/old/data.bin",
+        target=SERVER,
+        target_path="/srv/data.bin",
+        run_id=RUN,
+    )
+    assert (copied.bytes, copied.files, copied.verified) == (len(payload), 1, False)
+    assert devices.files[SERVER]["/srv/data.bin"] == payload
+    assert (LAPTOP, "files.stat") not in devices.calls
+    devices.without_v2 = {SERVER}
+    devices.legacy = {SERVER}
+    target_only = await copy_path(
+        devices,
+        ALICE,
+        source=LAPTOP,
+        source_path="/old/data.bin",
+        target=SERVER,
+        target_path="/srv/again.bin",
+        run_id=RUN,
+    )
+    # The target cannot be checked after the commit, so the copy is not reported as checked.
+    assert not target_only.verified and devices.files[SERVER]["/srv/again.bin"] == payload
