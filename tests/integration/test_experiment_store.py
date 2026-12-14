@@ -86,6 +86,15 @@ async def test_experiments_log_metrics_and_summarise_the_latest(store: Experimen
     keys = {k.key: k for k in await store.keys(ALICE, made.id)}
     assert (keys["acc"].points, keys["acc"].last_step, keys["acc"].last_value) == (10, 9, 0.95)
     assert keys["loss"].points == 300
+    # Exact extremes over every point, at the first step they were reached.
+    assert (keys["loss"].min_value, keys["loss"].min_step) == (pytest.approx(-2.99), 299)
+    assert (keys["loss"].max_value, keys["loss"].max_step) == (100.0, 12)
+    assert (keys["acc"].min_value, keys["acc"].min_step) == (0.0, 0)
+    assert (keys["acc"].max_value, keys["acc"].max_step) == (0.95, 9)
+    tie = [MetricPoint("tie", step, value, NOW) for step, value in ((0, 1.0), (5, 2.0), (9, 2.0))]
+    await store.log(ALICE, made.id, tie, NOW)
+    tied = {k.key: k for k in await store.keys(ALICE, made.id)}["tie"]
+    assert (tied.max_value, tied.max_step, tied.last_step) == (2.0, 5, 9)
 
     series = await store.series(ALICE, made.id, ["loss", "acc", "missing"], 50)
     assert set(series) == {"loss", "acc"}

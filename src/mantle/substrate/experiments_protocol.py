@@ -88,6 +88,12 @@ class MetricKey:
     points: int
     last_step: int
     last_value: float
+    min_value: float
+    min_step: int
+    """The first step at which the smallest value was logged."""
+    max_value: float
+    max_step: int
+    """The first step at which the largest value was logged."""
 
 
 @dataclass(frozen=True, slots=True)

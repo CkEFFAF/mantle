@@ -34,6 +34,9 @@ AGENT_TOOLS = (
     "records.query",
     "experiments.list",
     "experiments.get",
+    "experiments.compare",
+    "experiments.best",
+    "experiments.curve",
 )
 MAX_CONTENT = 65_536
 _REMEMBER = re.compile(

@@ -165,7 +165,21 @@ class InMemoryExperimentStore:
         found: list[MetricKey] = []
         for key, by_step in sorted(self._metrics[experiment_id].items()):
             last = by_step[max(by_step)]
-            found.append(MetricKey(key, len(by_step), last.step, last.value))
+            ordered = [by_step[step] for step in sorted(by_step)]
+            low = min(ordered, key=lambda p: p.value)
+            high = max(ordered, key=lambda p: p.value)
+            found.append(
+                MetricKey(
+                    key,
+                    len(by_step),
+                    last.step,
+                    last.value,
+                    low.value,
+                    low.step,
+                    high.value,
+                    high.step,
+                )  # fmt: skip
+            )
         return found
 
     async def series(

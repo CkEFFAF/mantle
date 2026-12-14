@@ -58,6 +58,9 @@ ALWAYS_AVAILABLE = frozenset(
         "device.copy",
         "experiments.list",
         "experiments.get",
+        "experiments.compare",
+        "experiments.best",
+        "experiments.curve",
     }
 )
 

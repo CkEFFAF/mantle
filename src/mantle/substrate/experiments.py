@@ -105,10 +105,16 @@ _LATEST = """
     ORDER BY key, step DESC
 """
 _KEYS = """
-    SELECT DISTINCT ON (key) key, pg_catalog.count(*) OVER (PARTITION BY key) AS points,
-           step AS last_step, value AS last_value
+    SELECT DISTINCT ON (key) key, pg_catalog.count(*) OVER by_key AS points,
+           step AS last_step, value AS last_value,
+           pg_catalog.min(value) OVER by_key AS min_value,
+           pg_catalog.max(value) OVER by_key AS max_value,
+           pg_catalog.first_value(step) OVER (PARTITION BY key ORDER BY value, step) AS min_step,
+           pg_catalog.first_value(step) OVER (PARTITION BY key ORDER BY value DESC, step)
+             AS max_step
     FROM public.experiment_metrics
     WHERE experiment_id = $1
+    WINDOW by_key AS (PARTITION BY key)
     ORDER BY key, step DESC
 """
 _SERIES = """
@@ -265,7 +271,16 @@ class PostgresExperimentStore:
                 raise ExperimentNotFound
             rows = await conn.fetch(_KEYS, experiment_id)
         return [
-            MetricKey(row["key"], row["points"], row["last_step"], row["last_value"])
+            MetricKey(
+                row["key"],
+                row["points"],
+                row["last_step"],
+                row["last_value"],
+                row["min_value"],
+                row["min_step"],
+                row["max_value"],
+                row["max_step"],
+            )
             for row in rows
         ]
 
