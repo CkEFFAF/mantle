@@ -16,7 +16,7 @@ from mantle.fabric.links import DeviceLinks, DeviceUnavailable, InvokeEvent
 from mantle.runtime.devices import DeviceOffline, DeviceView, InvokeOutcome, LogSink
 from mantle.runtime.placement import Candidate
 from mantle.runtime.protocol import ProgressSink
-from mantle.runtime.transfer import TransferFailed, copy_file
+from mantle.runtime.transfer import TransferFailed, copy_path
 from mantle.substrate.actions import device_action
 from mantle.substrate.actions_protocol import ActionUnavailable
 from mantle.substrate.database import CONNECTION_ERRORS, Database
@@ -462,7 +462,7 @@ async def transfer(
         request.app.state.work_clock.now(),
     )
     try:
-        copied = await copy_file(
+        copied = await copy_path(
             found,
             ctx,
             source=source.id,

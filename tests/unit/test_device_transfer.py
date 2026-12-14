@@ -1,8 +1,10 @@
 """Files move between the owner's devices through the gateway, chunk by chunk."""
 
 import base64
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from hashlib import sha256
 from types import SimpleNamespace
 from typing import cast
 from uuid import UUID
@@ -20,7 +22,7 @@ from mantle.runtime.devices import (
     build_device_tools,
 )
 from mantle.runtime.tools import ToolContext, ToolError
-from mantle.runtime.transfer import CHUNK, TransferFailed, copy_file
+from mantle.runtime.transfer import CHUNK, TransferFailed, copy_file, copy_path
 from mantle.substrate.device_access_fakes import InMemoryDeviceAccessStore
 
 ALICE = TenantContext(UUID(int=4901))
@@ -37,13 +39,24 @@ class TwoDevices:
     offline: set[UUID] = field(default_factory=set)
     calls: list[tuple[UUID, str]] = field(default_factory=list)
     staged: dict[tuple[UUID, str], bytes] = field(default_factory=dict)
+    sources: dict[tuple[UUID, str], object] = field(default_factory=dict)
     fail_after: int | None = None
+    drops: int = 1_000_000
+    """How many reads at or past ``fail_after`` drop the link before it recovers."""
+    corrupt: bool = False
+    legacy: set[UUID] = field(default_factory=set)
+    """Devices from before M6-05: no staged status and no hash check at commit."""
+    reads: list[int] = field(default_factory=list)
+    before_stat: Callable[[], None] | None = None
 
     async def devices(self, ctx: TenantContext) -> list[DeviceView]:
         return [
             DeviceView(LAPTOP, "Laptop", LAPTOP not in self.offline, frozenset({"files"})),
             DeviceView(SERVER, "Server", SERVER not in self.offline, frozenset({"files"})),
         ]
+
+    def _version(self, content: bytes) -> str:
+        return f"v{len(content)}-{sha256(content).hexdigest()[:8]}"
 
     async def invoke(
         self,
@@ -61,20 +74,58 @@ class TwoDevices:
             raise DeviceOffline
         self.calls.append((device_id, op))
         disk = self.files[device_id]
-        path = str(args["path"])
+        path = str(args["path"]).rstrip("/")
+        if op == "files.stat":
+            if self.before_stat is not None:
+                self.before_stat()
+            if path in disk:
+                content = disk[path]
+                return InvokeOutcome(
+                    True,
+                    {
+                        "kind": "file",
+                        "size": len(content),
+                        "version": self._version(content),
+                        "content_hash": sha256(content).hexdigest() if args.get("hash") else None,
+                    },
+                )
+            if any(name.startswith(path + "/") for name in disk):
+                return InvokeOutcome(True, {"kind": "dir", "size": 0, "content_hash": None})
+            return InvokeOutcome(False, None, "not_found", "No such file")
+        if op == "files.list":
+            names: dict[str, dict[str, JsonValue]] = {}
+            for name, content in disk.items():
+                if name.startswith(path + "/"):
+                    head, _, rest = name[len(path) + 1 :].partition("/")
+                    names[head] = (
+                        {"name": head, "kind": "dir", "size": 0}
+                        if rest
+                        else {"name": head, "kind": "file", "size": len(content)}
+                    )
+            ordered = sorted(names)
+            cursor = args.get("cursor")
+            page = [n for n in ordered if cursor is None or n > str(cursor)][:2]
+            more = bool(page) and page[-1] != ordered[-1]
+            return InvokeOutcome(
+                True,
+                {"entries": [names[n] for n in page], "next_cursor": page[-1] if more else None},
+            )
         if op == "files.read":
             if path not in disk:
                 return InvokeOutcome(False, None, "not_found", "No such file")
             content = disk[path]
             offset = int(cast(int, args["offset"]))
-            if self.fail_after is not None and offset >= self.fail_after:
+            if self.fail_after is not None and offset >= self.fail_after and self.drops > 0:
+                self.drops -= 1
                 raise DeviceOffline
+            self.reads.append(offset)
             chunk = content[offset : offset + int(cast(int, args["length"]))]
             return InvokeOutcome(
                 True,
                 {
                     "size": len(content),
                     "offset": offset,
+                    "version": self._version(content),
                     "data": base64.b64encode(chunk).decode(),
                     "eof": offset + len(chunk) >= len(content),
                 },
@@ -82,17 +133,48 @@ class TwoDevices:
         data = base64.b64decode(str(args["data"]))
         mode = args["mode"]
         key = (device_id, str(args["transfer_id"]))
+        legacy = device_id in self.legacy
+        if mode == "status":
+            if legacy:
+                return InvokeOutcome(False, None, "validation_failed", "Invalid transfer chunk")
+            held = self.staged.get(key)
+            return InvokeOutcome(
+                True,
+                {
+                    "path": path,
+                    "offset": 0 if held is None else len(held),
+                    "source": self.sources.get(key),
+                },
+            )
         if mode == "stage":
-            self.staged[key] = self.staged.get(key, b"") + data
+            held = self.staged.get(key, b"")
+            if len(held) != args["offset"]:
+                return InvokeOutcome(False, None, "validation_failed", "The offset changed")
+            if not held and not legacy:
+                self.sources[key] = args.get("source_version")
+            if self.corrupt and data:
+                data = bytes([data[0] ^ 1]) + data[1:]
+            self.staged[key] = held + data
             return InvokeOutcome(True, {"path": path, "written": len(data)})
         if mode == "abort":
             self.staged.pop(key, None)
+            self.sources.pop(key, None)
             return InvokeOutcome(True, {"path": path})
         assert mode == "commit"
         if not args.get("overwrite") and path in disk:
             return InvokeOutcome(False, None, "already_exists", "The file already exists")
+        content = self.staged[key]
+        result: dict[str, JsonValue] = {"path": path, "written": len(content)}
+        if not legacy and args.get("sha256") is not None:
+            result["content_hash"] = sha256(content).hexdigest()
+            if result["content_hash"] != args["sha256"]:
+                self.staged.pop(key)
+                return InvokeOutcome(
+                    False, None, "state_conflict", "The copy does not match the source"
+                )
         disk[path] = self.staged.pop(key)
-        return InvokeOutcome(True, {"path": path, "written": len(disk[path])})
+        self.sources.pop(key, None)
+        return InvokeOutcome(True, result)
 
 
 async def test_copies_large_and_empty_files_in_chunks() -> None:
@@ -180,6 +262,7 @@ async def test_interrupted_and_same_file_copies_preserve_the_original() -> None:
             target_path="/target",
             run_id=RUN,
             overwrite=True,
+            resume_window_s=0,
         )
     assert devices.files[SERVER]["/target"] == b"original"
     assert devices.staged == {}
@@ -241,9 +324,162 @@ async def test_the_copy_tool_asks_for_each_side_without_spending_the_other() -> 
     assert asked.approval_id is not None
     await access.decide(ALICE, asked.approval_id, True, False, UUID(int=next(counter)), NOW)
     done = await copy.handler(call, args)
-    assert done.content == "Copied 5 bytes to Server:/srv/a.txt."
+    assert done.content == "Copied 5 bytes to Server:/srv/a.txt, checked against the source."
     assert devices.files[SERVER]["/srv/a.txt"] == b"hello"
     assert await access.grants(ALICE, LAPTOP) == [] and await access.grants(ALICE, SERVER) == []
 
     with pytest.raises(ToolError, match=r"\.\."):
         await copy.handler(call, {**args, "to_path": "../etc"})
+
+
+def _no_wait() -> tuple[list[float], Callable[[float], Awaitable[None]]]:
+    waited: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waited.append(seconds)
+
+    return waited, sleep
+
+
+async def test_an_interrupted_copy_resumes_from_what_the_target_staged() -> None:
+    devices = TwoDevices()
+    payload = bytes(range(256)) * (CHUNK // 256 * 3)
+    devices.files[LAPTOP]["/data/ckpt.pt"] = payload
+    devices.fail_after, devices.drops = 2 * CHUNK, 2
+    waited, sleep = _no_wait()
+    copied = await copy_file(
+        devices,
+        ALICE,
+        source=LAPTOP,
+        source_path="/data/ckpt.pt",
+        target=SERVER,
+        target_path="/srv/ckpt.pt",
+        run_id=RUN,
+        sleep=sleep,
+    )
+    assert devices.files[SERVER]["/srv/ckpt.pt"] == payload
+    assert copied.sha256 == sha256(payload).hexdigest()
+    # Two dropped links, two waits; the first two chunks were never read again.
+    assert waited == [1.0, 2.0]
+    assert devices.reads == [0, CHUNK, 2 * CHUNK]
+
+
+async def test_a_resumed_copy_restarts_when_the_source_changed() -> None:
+    devices = TwoDevices()
+    devices.files[LAPTOP]["/a"] = b"x" * (CHUNK + 10)
+    devices.fail_after, devices.drops = CHUNK, 1
+    waited, sleep = _no_wait()
+
+    def edit_while_offline() -> None:
+        if waited:
+            devices.files[LAPTOP]["/a"] = b"y" * (CHUNK + 20)
+
+    devices.before_stat = edit_while_offline
+    await copy_file(
+        devices,
+        ALICE,
+        source=LAPTOP,
+        source_path="/a",
+        target=SERVER,
+        target_path="/b",
+        run_id=RUN,
+        sleep=sleep,
+    )
+    assert devices.files[SERVER]["/b"] == b"y" * (CHUNK + 20)
+    assert devices.reads == [0, 0, CHUNK]
+
+
+async def test_a_corrupt_copy_never_replaces_the_target() -> None:
+    devices = TwoDevices()
+    devices.files[LAPTOP]["/a"] = b"payload"
+    devices.files[SERVER]["/b"] = b"original"
+    devices.corrupt = True
+    with pytest.raises(TransferFailed) as failed:
+        await copy_file(
+            devices,
+            ALICE,
+            source=LAPTOP,
+            source_path="/a",
+            target=SERVER,
+            target_path="/b",
+            run_id=RUN,
+            overwrite=True,
+        )
+    assert failed.value.code == "state_conflict"
+    assert devices.files[SERVER]["/b"] == b"original" and devices.staged == {}
+    # A device from before M6-05 writes first; the copy is then checked and reported.
+    devices.legacy = {SERVER}
+    with pytest.raises(TransferFailed) as legacy:
+        await copy_file(
+            devices,
+            ALICE,
+            source=LAPTOP,
+            source_path="/a",
+            target=SERVER,
+            target_path="/c",
+            run_id=RUN,
+        )
+    assert legacy.value.code == "corrupt"
+    devices.corrupt = False
+    fine = await copy_file(
+        devices,
+        ALICE,
+        source=LAPTOP,
+        source_path="/a",
+        target=SERVER,
+        target_path="/d",
+        run_id=RUN,
+    )
+    assert fine.sha256 == sha256(b"payload").hexdigest() and devices.files[SERVER]["/d"]
+
+
+async def test_folders_copy_file_by_file_within_limits() -> None:
+    devices = TwoDevices()
+    tree = {
+        "/data/set/a.txt": b"a",
+        "/data/set/b.txt": b"bb",
+        "/data/set/c.txt": b"ccc",
+        "/data/set/train/x.bin": b"x" * (CHUNK + 1),
+        "/data/set/train/deep/y.bin": b"",
+        "/data/other.txt": b"not copied",
+    }
+    devices.files[LAPTOP].update(tree)
+    copied = await copy_path(
+        devices,
+        ALICE,
+        source=LAPTOP,
+        source_path="/data/set/",
+        target=SERVER,
+        target_path="/srv/set",
+        run_id=RUN,
+    )
+    assert (copied.files, copied.bytes, copied.sha256) == (5, 6 + CHUNK + 1, None)
+    assert devices.files[SERVER] == {
+        path.replace("/data/set", "/srv/set"): content
+        for path, content in tree.items()
+        if path.startswith("/data/set/")
+    }
+    single = await copy_path(
+        devices,
+        ALICE,
+        source=LAPTOP,
+        source_path="/data/other.txt",
+        target=SERVER,
+        target_path="/srv/other.txt",
+        run_id=RUN,
+    )
+    assert single.files == 1 and single.sha256 is not None
+    for limits, reason in (({"max_files": 4}, "files"), ({"max_folder_bytes": 10}, "bytes")):
+        with pytest.raises(TransferFailed, match=reason) as refused:
+            await copy_path(
+                devices,
+                ALICE,
+                source=LAPTOP,
+                source_path="/data/set",
+                target=SERVER,
+                target_path="/srv/again",
+                run_id=RUN,
+                **limits,  # type: ignore[arg-type]
+            )
+        assert refused.value.code == "too_large"
+    assert not any(path.startswith("/srv/again") for path in devices.files[SERVER])

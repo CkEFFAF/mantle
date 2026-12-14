@@ -1,15 +1,22 @@
-"""Copy a file from one of the owner's devices to another through the gateway (focus F-05).
+"""Copy files and folders between the owner's devices through the gateway (F-05, M6-05).
 
-The gateway relays the file in chunks: it reads one chunk from the source and appends it on
+The gateway relays a file in chunks: it reads one chunk from the source and appends it on
 the target, holding at most one chunk in memory. Nothing is stored on the server. Each
 device still confines the paths to the folders its owner allowed there.
+
+Copies are verified and resumable (M6-05): the source reports its file's SHA-256 before the
+first chunk and the target checks its staged copy against it before replacing anything. When
+a device drops off or times out, the copy waits up to ``RESUME_WINDOW_S`` and continues from
+what the target has already staged, if that still belongs to the same version of the source.
+A folder is copied file by file, each with its own transfer id.
 """
 
+import asyncio
 import base64
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from pydantic import JsonValue
 
@@ -20,8 +27,14 @@ from .protocol import DeviceBridge, DeviceOffline
 CHUNK = 512 * 1024
 MAX_BYTES = 1024 * 1024 * 1024
 CHUNK_TIMEOUT_S = 120.0
+HASH_TIMEOUT_S = 600.0
+RESUME_WINDOW_S = 300.0
+MAX_FOLDER_FILES = 2_000
+MAX_FOLDER_BYTES = 4 * 1024 * 1024 * 1024
+_TRANSIENT = frozenset({"timeout", "device_unavailable"})
 
 type Progress = Callable[[int, int], Awaitable[None]]
+type Sleep = Callable[[float], Awaitable[None]]
 
 
 class TransferFailed(Exception):
@@ -31,10 +44,16 @@ class TransferFailed(Exception):
         self.message = message
 
 
+class _Interrupted(Exception):
+    """A device dropped off or did not answer; the copy may resume."""
+
+
 @dataclass(frozen=True, slots=True)
 class Copied:
     path: str
     bytes: int
+    files: int = 1
+    sha256: str | None = None
 
 
 async def copy_file(
@@ -51,40 +70,70 @@ async def copy_file(
     progress: Progress | None = None,
     source_root: str | None = None,
     target_root: str | None = None,
+    transfer_id: UUID | None = None,
+    resume_window_s: float = RESUME_WINDOW_S,
+    sleep: Sleep = asyncio.sleep,
 ) -> Copied:
     """Raises ``TransferFailed`` (or ``DeviceOffline``) when the copy cannot finish."""
-    offset = 0
-    size: int | None = None
-    version: JsonValue = None
+    key = str(transfer_id or run_id)
     staged = False
 
-    async def write(mode: str, data: str = "") -> dict[str, JsonValue]:
-        result = await bridge.invoke(
-            ctx,
-            target,
-            "files.write",
-            {
-                "path": target_path,
-                "data": data,
-                "mode": mode,
-                "offset": offset,
-                "allowed_root": target_root,
-                "transfer_id": str(run_id),
-                "overwrite": overwrite,
-            },
-            run_id=run_id,
-            timeout_s=10 if mode == "abort" else CHUNK_TIMEOUT_S,
-        )
+    async def invoke(
+        device: UUID, op: str, args: dict[str, JsonValue], timeout_s: float
+    ) -> dict[str, JsonValue]:
+        try:
+            result = await bridge.invoke(ctx, device, op, args, run_id=run_id, timeout_s=timeout_s)
+        except DeviceOffline:
+            raise _Interrupted from None
         if not result.ok:
-            raise TransferFailed(result.error_code or "failed", result.error or "The write failed")
+            if result.error_code in _TRANSIENT:
+                raise _Interrupted
+            raise TransferFailed(result.error_code or "failed", result.error or f"{op} failed")
         if not isinstance(result.data, dict):
-            raise TransferFailed("invalid_reply", "The target returned an invalid write result")
+            raise TransferFailed("invalid_reply", f"The device returned an invalid {op} result")
         return result.data
 
-    try:
+    async def write(mode: str, offset: int = 0, **extra: JsonValue) -> dict[str, JsonValue]:
+        args: dict[str, JsonValue] = {
+            "path": target_path,
+            "data": extra.pop("data", ""),
+            "mode": mode,
+            "offset": offset,
+            "allowed_root": target_root,
+            "transfer_id": key,
+            "overwrite": overwrite,
+            **extra,
+        }
+        return await invoke(target, "files.write", args, 10 if mode == "abort" else CHUNK_TIMEOUT_S)
+
+    async def attempt() -> Copied:
+        nonlocal staged
+        info = await invoke(
+            source,
+            "files.stat",
+            {"path": source_path, "hash": True, "allowed_root": source_root},
+            HASH_TIMEOUT_S,
+        )
+        size, version, digest = info.get("size"), info.get("version"), info.get("content_hash")
+        if info.get("kind") != "file":
+            raise TransferFailed("not_a_file", "The source is not a regular file")
+        if type(size) is not int or size < 0 or not isinstance(digest, str):
+            raise TransferFailed("invalid_reply", "The source returned an invalid file summary")
+        if size > max_bytes:
+            raise TransferFailed("too_large", f"The file is larger than {max_bytes} bytes")
+        offset = 0
+        try:
+            status = await write("status")
+        except TransferFailed:
+            status = {}  # A device from before M6-05 cannot resume; start from the beginning.
+        held = status.get("offset")
+        if type(held) is int and held > 0:
+            if status.get("source") == version and held <= size:
+                offset = held
+            else:
+                await write("abort")
         while True:
-            read = await bridge.invoke(
-                ctx,
+            read = await invoke(
                 source,
                 "files.read",
                 {
@@ -92,25 +141,15 @@ async def copy_file(
                     "offset": offset,
                     "length": CHUNK,
                     "allowed_root": source_root,
+                    "version": version,
                 },
-                run_id=run_id,
-                timeout_s=CHUNK_TIMEOUT_S,
+                CHUNK_TIMEOUT_S,
             )
-            if not read.ok:
-                raise TransferFailed(read.error_code or "failed", read.error or "The read failed")
-            if not isinstance(read.data, dict) or read.data.get("offset") != offset:
+            if read.get("offset") != offset:
                 raise TransferFailed("invalid_reply", "The source returned an invalid file range")
-            data = read.data
-            total = data.get("size")
-            if type(total) is not int or total < 0:
-                raise TransferFailed("invalid_reply", "The source returned an invalid file size")
-            if total > max_bytes:
-                raise TransferFailed("too_large", f"The file is larger than {max_bytes} bytes")
-            if size is None:
-                size, version = total, data.get("version")
-            elif total != size or version != data.get("version"):
+            if read.get("size") != size or read.get("version", version) != version:
                 raise TransferFailed("source_changed", "The source changed during the copy")
-            chunk = data.get("data")
+            chunk = read.get("data")
             try:
                 if not isinstance(chunk, str):
                     raise ValueError("Missing data")
@@ -120,23 +159,167 @@ async def copy_file(
                     "invalid_reply", "The source returned invalid file data"
                 ) from None
             end = offset + length
-            eof = data.get("eof") is True
+            eof = read.get("eof") is True
             if length > CHUNK or end > size or eof != (end == size) or (length == 0 and not eof):
                 raise TransferFailed(
                     "source_changed", "The source did not return the expected file range"
                 )
             staged = True
-            written = await write("stage", chunk)
+            source_version: JsonValue = version if isinstance(version, str) else None
+            written = await write("stage", offset, data=chunk, source_version=source_version)
             if written.get("written") != length:
                 raise TransferFailed("short_write", "The target did not accept the entire chunk")
             offset = end
             if progress is not None:
                 await progress(offset, size)
             if eof:
-                committed = await write("commit")
-                staged = False
-                return Copied(str(committed.get("path", target_path)), offset)
+                break
+        committed = await write("commit", offset, sha256=digest)
+        staged = False
+        path = str(committed.get("path", target_path))
+        if committed.get("content_hash") is None:
+            # A device from before M6-05 ignores the hash: check the file it wrote instead.
+            landed = await invoke(
+                target,
+                "files.stat",
+                {"path": path, "hash": True, "allowed_root": target_root},
+                HASH_TIMEOUT_S,
+            )
+            if landed.get("content_hash") != digest:
+                raise TransferFailed("corrupt", "The copy does not match the source")
+        elif committed.get("content_hash") != digest:
+            raise TransferFailed("corrupt", "The copy does not match the source")
+        return Copied(path, offset, 1, digest)
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + resume_window_s
+    pause = 1.0
+    try:
+        while True:
+            try:
+                return await attempt()
+            except _Interrupted:
+                if loop.time() + pause > deadline:
+                    raise DeviceOffline from None
+                await sleep(pause)
+                pause = min(pause * 2, 15.0)
     finally:
         if staged:
-            with suppress(DeviceOffline, TransferFailed):
+            with suppress(_Interrupted, TransferFailed):
                 await write("abort")
+
+
+async def copy_path(
+    bridge: DeviceBridge,
+    ctx: TenantContext,
+    *,
+    source: UUID,
+    source_path: str,
+    target: UUID,
+    target_path: str,
+    run_id: UUID,
+    overwrite: bool = False,
+    source_root: str | None = None,
+    target_root: str | None = None,
+    max_files: int = MAX_FOLDER_FILES,
+    max_folder_bytes: int = MAX_FOLDER_BYTES,
+    resume_window_s: float = RESUME_WINDOW_S,
+    sleep: Sleep = asyncio.sleep,
+) -> Copied:
+    """Copy a file, or every file under a folder, keeping relative paths."""
+    found = await bridge.invoke(
+        ctx,
+        source,
+        "files.stat",
+        {"path": source_path, "allowed_root": source_root},
+        run_id=run_id,
+        timeout_s=CHUNK_TIMEOUT_S,
+    )
+    if not found.ok or not isinstance(found.data, dict):
+        raise TransferFailed(found.error_code or "failed", found.error or "The source is missing")
+    if found.data.get("kind") != "dir":
+        return await copy_file(
+            bridge,
+            ctx,
+            source=source,
+            source_path=source_path,
+            target=target,
+            target_path=target_path,
+            run_id=run_id,
+            overwrite=overwrite,
+            source_root=source_root,
+            target_root=target_root,
+            resume_window_s=resume_window_s,
+            sleep=sleep,
+        )
+    files = await _walk(bridge, ctx, source, source_path, source_root, run_id, max_files)
+    total = sum(size for _, size in files)
+    if total > max_folder_bytes:
+        raise TransferFailed("too_large", f"The folder holds more than {max_folder_bytes} bytes")
+    copied = 0
+    for relative, _ in files:
+        done = await copy_file(
+            bridge,
+            ctx,
+            source=source,
+            source_path=f"{source_path.rstrip('/')}/{relative}",
+            target=target,
+            target_path=f"{target_path.rstrip('/')}/{relative}",
+            run_id=run_id,
+            overwrite=overwrite,
+            source_root=source_root,
+            target_root=target_root,
+            transfer_id=uuid5(run_id, relative),
+            resume_window_s=resume_window_s,
+            sleep=sleep,
+        )
+        copied += done.bytes
+    return Copied(target_path, copied, len(files))
+
+
+async def _walk(
+    bridge: DeviceBridge,
+    ctx: TenantContext,
+    device: UUID,
+    root: str,
+    allowed_root: str | None,
+    run_id: UUID,
+    max_files: int,
+) -> list[tuple[str, int]]:
+    """Every regular file under ``root`` as (relative path, size), breadth first."""
+    found: list[tuple[str, int]] = []
+    pending = [""]
+    while pending:
+        folder = pending.pop(0)
+        cursor: str | None = None
+        while True:
+            args: dict[str, JsonValue] = {
+                "path": f"{root.rstrip('/')}/{folder}" if folder else root,
+                "allowed_root": allowed_root,
+                "cursor": cursor,
+            }
+            listed = await bridge.invoke(
+                ctx, device, "files.list", args, run_id=run_id, timeout_s=CHUNK_TIMEOUT_S
+            )
+            if not listed.ok or not isinstance(listed.data, dict):
+                raise TransferFailed(
+                    listed.error_code or "failed", listed.error or "The folder could not be listed"
+                )
+            entries = listed.data.get("entries")
+            for entry in entries if isinstance(entries, list) else []:
+                if not isinstance(entry, dict) or not isinstance(name := entry.get("name"), str):
+                    continue
+                relative = f"{folder}/{name}" if folder else name
+                if entry.get("kind") == "dir":
+                    pending.append(relative)
+                elif entry.get("kind") == "file" and type(size := entry.get("size")) is int:
+                    found.append((relative, size))
+                    if len(found) > max_files:
+                        raise TransferFailed(
+                            "too_large", f"The folder holds more than {max_files} files"
+                        )
+            next_cursor = listed.data.get("next_cursor")
+            if not isinstance(next_cursor, str):
+                break
+            cursor = next_cursor
+    return found

@@ -214,7 +214,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | M6-02 | 设备侧 MCP 服务器 | m10、m06 |
 | M6-03 | 设备图与中继、SSH 链路（预留迁移 0047） | [m11](specs/modules/m11-private-networks.md) |
 | M6-04 | 设备离线：本地缓存、outbox、纪元围栏 | m12 |
-| M6-05 | 文件传输服务（预留迁移 0049） | [m23](specs/modules/m23-file-transfer.md) |
+| M6-05 | 文件传输服务（预留迁移 0049）。🔶 [校验、续传与文件夹复制](development/m6-verified-copies.md)已实现；传输表与列表、局域网直连、中继待完成 | [m23](specs/modules/m23-file-transfer.md) |
 | M6-06 | 共享设备访客沙箱 | m26、m04 |
 | M6-07 | 代理视图（TensorBoard、Jupyter 经路径打开） | m11 |
 
