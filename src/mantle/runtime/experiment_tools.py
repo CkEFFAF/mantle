@@ -170,9 +170,9 @@ def build_experiment_tools(experiments: ExperimentStore) -> list[Tool]:
             if len({json.dumps(e.config.get(k), sort_keys=True, default=str) for e, _ in loaded})
             > 1
         ][:20]
-        for key in differing:
+        for name in differing:
             rows.append(
-                [f"config.{_cell(key)}", *(_cell(e.config.get(key, "–")) for e, _ in loaded)]
+                [f"config.{_cell(name)}", *(_cell(e.config.get(name, "–")) for e, _ in loaded)]
             )
         lines = [
             "Deltas are against the first experiment. Best is over every logged point.",
