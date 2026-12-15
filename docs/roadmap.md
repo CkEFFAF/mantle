@@ -225,7 +225,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | --- | --- | --- |
 | M7-01 | 插件清单 v2、宿主、沙箱、权限（预留迁移 0051） | m05、[m17](specs/modules/m17-plugin-sdk.md) |
 | M7-02 | Python 与 TypeScript SDK、开发工具 | m17 |
-| M7-03 | 首方插件 Experiments、Papers | m05、[插件规格](mantle/design/experiments-plugin-spec.md) |
+| M7-03 | 首方插件 Experiments、Papers。🔶 [实验比较与最佳运行工具](development/m7-experiment-tools.md)及 #95 [训练日志手动导入](development/m7-experiment-import.md)已实现。假设、自动摄取、编译器槽位、启动与 Papers 待完成 | m05、[插件规格](mantle/design/experiments-plugin-spec.md) |
 | M7-04 | 公开 API 收口、MCP 服务器、ACP 服务端 | m06 |
 | M7-05 | 备份目的地、备份运行、恢复演练（预留迁移 0052）、导出与导入 | [m16](specs/modules/m16-backup-export.md) |
 | M7-06 | 升级流程、设备客户端分阶段更新、签名 | [m15](specs/modules/m15-upgrades.md) |

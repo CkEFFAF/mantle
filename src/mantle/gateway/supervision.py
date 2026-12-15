@@ -184,7 +184,10 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 else None,
                 permissions=permissions,
             ),
-            *build_experiment_tools(PostgresExperimentStore(database)),
+            *build_experiment_tools(
+                PostgresExperimentStore(database),
+                analysis=getattr(app.state, "experiment_analysis", False),
+            ),
         ]
     )
 
