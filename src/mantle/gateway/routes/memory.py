@@ -304,7 +304,13 @@ async def recall(
 ) -> list[RecallHit]:
     response.headers["Cache-Control"] = "no-store"
     for scope in body.scopes:
-        await authorize_scope(request, principal, GrantOperation.MEMORY_RECALL, scope)
+        await authorize_scope(
+            request,
+            principal,
+            GrantOperation.MEMORY_RECALL,
+            scope,
+            include_descendants=body.descendants,
+        )
     query = RecallQuery(
         tuple(body.scopes),
         body.query,

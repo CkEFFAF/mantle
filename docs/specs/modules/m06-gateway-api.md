@@ -60,7 +60,10 @@
 
 ### 3.6 MCP（M6 设备侧先行，M7 服务端）
 
-Streamable HTTP 端点 `/v1/mcp`，令牌认证；工具：`recall`、`remember`、`query_records`、`get_project_context`、`add_note`、`post_message`、`request_task`、`update_task`、`create_trigger`、`ask_user`、`publish_artifact`、`open_ref`、`ensure_available`、`import.*`。每个令牌只看到授权允许的工具；外部应用写入的记忆一律为 `untrusted` 的 `claim`。
+Streamable HTTP 端点 `/v1/mcp`，令牌认证；工具：`recall`、`remember`、`query_records`、`get_project_context`、`add_note`、`post_message`、`request_task`、`update_task`、`create_trigger`、`ask_user`、`publish_artifact`、`open_ref`、`ensure_available`、`import.*`。每个令牌只看到授权允许的工具；外部应用的断言使用现行记忆模型保存，写入 `fact`，来源标记为令牌，信任为 `untrusted`，初始层级为 `tentative`，须用户确认。当前开放的工具子集见 [MCP 服务器](../../development/m7-mcp-server.md)。
+
+- 外部 MCP 依赖 `m1,m2,m7`。先认证再流式读取消息，最多 1 MiB、32 层。版本头存在时须为已支持版本。操作受 §4.4 限速，创建记录或记忆时传递调用方的 `Idempotency-Key`。
+- MCP 记忆召回默认不含后代，显式递归时 REST 与 MCP 均检查递归授权及子路径的确认要求。PAT 查询任务时，指定路径按精确路径授权。省略路径须具备个人根递归授权，返回范围只含个人树及无作用域任务。组任务请指定路径。任务详情和运行记录按所属任务的实际路径校验。
 
 ## 4. 行为
 

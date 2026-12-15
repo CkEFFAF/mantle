@@ -89,14 +89,24 @@ async def _journey(migrated_database: DatabaseUrls, tmp_path: Path) -> None:
             return {CSRF_HEADER: stepped.headers[CSRF_HEADER]}
 
         async def token(
-            client: AsyncClient, csrf: dict[str, str], user: UUID, ops: list[str]
+            client: AsyncClient,
+            csrf: dict[str, str],
+            user: UUID,
+            ops: list[str],
+            *,
+            exact: bool = False,
         ) -> dict[str, str]:
             made = await client.post(
                 "/v1/tokens",
                 json={
                     "name": "Desktop assistant",
                     "expires_at": (SystemClock().now() + timedelta(minutes=10)).isoformat(),
-                    "grants": [{"scope_pattern": f"user:{user}/**", "ops": ops}],
+                    "grants": [
+                        {
+                            "scope_pattern": f"user:{user}" if exact else f"user:{user}/**",
+                            "ops": ops,
+                        }
+                    ],
                 },
                 headers=csrf,
             )
@@ -230,6 +240,72 @@ async def _journey(migrated_database: DatabaseUrls, tmp_path: Path) -> None:
             "/v1/mcp", json=[{"jsonrpc": "2.0", "id": 1, "method": "ping"}], headers=full
         )
         assert batch.status_code == 400
+        assert item["tier"] == "tentative"
+        assert (
+            await rpc(full, "ping", **{"MCP-Protocol-Version": "unsupported"})
+        ).status_code == 400
+        assert (
+            await rpc(full, "ping", **{"MCP-Protocol-Version": "2025-06-18"})
+        ).status_code == 200
+        for bad in (
+            {"id": [], "method": "ping"},
+            {"id": True, "method": "ping"},
+            {"id": 1, "method": "ping", "params": []},
+            {},
+        ):
+            assert (
+                await external.post("/v1/mcp", json={"jsonrpc": "2.0", **bad}, headers=full)
+            ).status_code == 400
+        for malformed in ("not-an-id", 123, None):
+            invalid = await rpc(
+                readonly, "tools/call", {"name": "records_get", "arguments": {"id": malformed}}
+            )
+            assert invalid.json()["error"]["code"] == -32602
+        deep = (
+            b'{"jsonrpc":"2.0","id":8,"method":"ping","params":{"x":'
+            + b"[" * 31
+            + b"0"
+            + b"]" * 31
+            + b"}}"
+        )
+        assert (await external.post("/v1/mcp", content=deep, headers=full)).status_code == 400
+        assert (await external.post("/v1/mcp", content=b"x" * 1048577)).status_code == 401
+        assert (
+            await external.post("/v1/mcp", content=b"x" * 1048577, headers=full)
+        ).status_code == 413
+        exact = await token(
+            owner, headers, OWNER, ["memory.recall", "tasks.read", "devices.read"], exact=True
+        )
+        recall = {"name": "memory_recall", "arguments": {"query": "plots"}}
+        assert not (await rpc(exact, "tools/call", recall)).json()["result"]["isError"]
+        recursive = {"name": "memory_recall", "arguments": {"query": "plots", "descendants": True}}
+        assert (await rpc(exact, "tools/call", recursive)).json()["result"]["isError"]
+        assert not (await rpc(full, "tools/call", recursive)).json()["result"]["isError"]
+        for args in ({}, {"scope": f"user:{OWNER}/project:ungranted"}):
+            denied = await rpc(exact, "tools/call", {"name": "tasks_list", "arguments": args})
+            assert denied.json()["result"]["isError"]
+        for tool, args in [
+            ("tasks_list", {"scope": f"user:{OWNER}"}),
+            ("devices_list", {"limit": 1}),
+        ]:
+            assert not (await rpc(exact, "tools/call", {"name": tool, "arguments": args})).json()[
+                "result"
+            ]["isError"]
+        for tool, args in [
+            ("records_create", {"type": "note", "body": {"text": "once"}}),
+            ("memory_remember", {"content": "one idea"}),
+        ]:
+            create = {"name": tool, "arguments": args}
+            replay_headers = {"Idempotency-Key": f"test-replay-mcp-{tool}"}
+            first = (await rpc(full, "tools/call", create, **replay_headers)).json()["result"]
+            second = (await rpc(full, "tools/call", create, **replay_headers)).json()["result"]
+            assert first["structuredContent"]["id"] == second["structuredContent"]["id"]
+        from unittest.mock import Mock
+
+        app.state.mcp_burst = Mock()
+        app.state.mcp_burst.retry_after.return_value = 5
+        busy = await rpc(full, "ping")
+        assert busy.status_code == 429 and busy.headers["Retry-After"] == "5"
 
     # Without the m7 feature there is no MCP endpoint at all.
     plain = create_app(_settings(migrated_database, secrets, {"m1", "m2"}))

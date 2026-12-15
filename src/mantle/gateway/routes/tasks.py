@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.grants import GrantOperation
-from mantle.core.principal import Principal
+from mantle.core.principal import Principal, PrincipalKind
 from mantle.core.protocol import Clock, IdSource
 from mantle.runtime.placement import DeviceJob
 from mantle.runtime.tasks import TaskService
@@ -33,7 +33,13 @@ from mantle.substrate.tasks_protocol import (
     WaitingOn,
 )
 
-from ..authentication import BrowserPrincipal, identity_database, require_grant, require_step_up
+from ..authentication import (
+    BrowserPrincipal,
+    CurrentPrincipal,
+    authorize_scope,
+    identity_database,
+    require_step_up,
+)
 from ..idempotency import IdempotentRequest, WriteResponse
 from ..supervision import supervisor
 
@@ -47,7 +53,7 @@ _ERRORS: dict[int | str, dict[str, object]] = {
     503: {"model": ErrorEnvelope, "description": "Task storage unavailable"},
 }
 _READ = {"x-mantle-idempotent": False}
-TaskReader = Annotated[Principal, Depends(require_grant(GrantOperation.TASKS_READ))]
+TaskReader = CurrentPrincipal
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Description = Annotated[str, StringConstraints(max_length=20000)]
 ScopeId = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
@@ -193,6 +199,7 @@ Found = Annotated[Services, Depends(services)]
 
 @router.get("/v1/tasks", openapi_extra=_READ, responses=_ERRORS)
 async def list_tasks(
+    request: Request,
     response: Response,
     principal: TaskReader,
     found: Found,
@@ -203,9 +210,24 @@ async def list_tasks(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> list[TaskReply]:
     response.headers["Cache-Control"] = "no-store"
+    root = f"user:{principal.user_id}"
+    if principal.kind is PrincipalKind.PAT:
+        await authorize_scope(
+            request,
+            principal,
+            GrantOperation.TASKS_READ,
+            scope if scope is not None else root,
+            include_descendants=scope is None,
+        )
     filters = TaskFilter(bot_id=bot, status=status, scope_id=scope, conversation_id=conversation)
     return [
-        _task(t) for t in await found.store.list_tasks(principal.tenant(), filters, limit=limit)
+        _task(t)
+        for t in await found.store.list_tasks(principal.tenant(), filters, limit=limit)
+        if principal.kind is not PrincipalKind.PAT
+        or scope is not None
+        or t.scope_id is None
+        or t.scope_id == root
+        or t.scope_id.startswith(root + "/")
     ]
 
 
@@ -298,11 +320,24 @@ async def create_task(
 
 
 @router.get("/v1/tasks/{task_id}", openapi_extra=_READ, responses=_ERRORS)
-async def get_task(task_id: UUID, principal: TaskReader, found: Found) -> TaskReply:
+async def get_task(
+    request: Request, task_id: UUID, principal: TaskReader, found: Found
+) -> TaskReply:
+    return _task(await _read_task(request, task_id, principal, found))
+
+
+async def _read_task(request: Request, task_id: UUID, principal: Principal, found: Found) -> Task:
     task = await found.store.get(principal.tenant(), task_id)
     if task is None:
         _fail(TaskNotFound())
-    return _task(task)
+    if principal.kind is PrincipalKind.PAT:
+        await authorize_scope(
+            request,
+            principal,
+            GrantOperation.TASKS_READ,
+            task.scope_id or f"user:{principal.user_id}",
+        )
+    return task
 
 
 @router.patch("/v1/tasks/{task_id}", openapi_extra=_READ, responses=_ERRORS)
@@ -347,18 +382,20 @@ async def cancel_task(task_id: UUID, principal: BrowserPrincipal, found: Found) 
 
 
 @router.get("/v1/tasks/{task_id}/runs", openapi_extra=_READ, responses=_ERRORS)
-async def task_runs(task_id: UUID, principal: TaskReader, found: Found) -> list[RunReply]:
+async def task_runs(
+    request: Request, task_id: UUID, principal: TaskReader, found: Found
+) -> list[RunReply]:
     tenant = principal.tenant()
-    if await found.store.get(tenant, task_id) is None:
-        _fail(TaskNotFound())
+    await _read_task(request, task_id, principal, found)
     return [_run(run) for run in await found.store.runs(tenant, task_id)]
 
 
 @router.get("/v1/runs/{run_id}", openapi_extra=_READ, responses=_ERRORS)
-async def get_run(run_id: UUID, principal: TaskReader, found: Found) -> RunReply:
+async def get_run(request: Request, run_id: UUID, principal: TaskReader, found: Found) -> RunReply:
     run = await found.store.get_run(principal.tenant(), run_id)
     if run is None:
         _fail(RunNotFound())
+    await _read_task(request, run.task_id, principal, found)
     return _run(run)
 
 

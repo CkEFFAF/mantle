@@ -16,15 +16,20 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
 from typing import Annotated, Any, cast
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import urlencode, urlsplit
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from httpx2 import ASGITransport, AsyncClient
 
+from mantle.auth.login import LoginBurstLimiter
+from mantle.auth.throttle import AttemptLimits, client_source
 from mantle.core.principal import Principal, PrincipalKind
+from mantle.runtime.tools import check_arguments
+from mantle.substrate.auth import PostgresAuthStore
 
-from ..authentication import resolve_principal
+from ..authentication import identity_database, resolve_principal
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 MAX_REQUEST = 1024 * 1024
@@ -57,7 +62,7 @@ def _query(**values: object) -> str:
 
 
 def _id(args: Args) -> str:
-    return quote(str(args.get("id", "")), safe="")
+    return str(UUID(args["id"]))
 
 
 _SCOPE = {
@@ -65,7 +70,7 @@ _SCOPE = {
     "maxLength": 1024,
     "description": "A scope such as user:<id>/project; defaults to your personal root",
 }
-_ID = {"type": "string", "minLength": 1, "maxLength": 64}
+_ID = {"type": "string", "format": "uuid", "minLength": 36, "maxLength": 36}
 
 TOOLS: tuple[McpTool, ...] = (
     McpTool(
@@ -77,6 +82,7 @@ TOOLS: tuple[McpTool, ...] = (
             "type": "object",
             "properties": {
                 "query": {"type": "string", "minLength": 1, "maxLength": 2000},
+                "descendants": {"type": "boolean", "default": False},
                 "scopes": {"type": "array", "items": _SCOPE, "maxItems": 16},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50},
             },
@@ -88,6 +94,7 @@ TOOLS: tuple[McpTool, ...] = (
             "/v1/memory/recall",
             {
                 "scopes": a.get("scopes") or [_root(p)],
+                "descendants": a.get("descendants", False),
                 "query": a.get("query"),
                 "limit": a.get("limit", 10),
             },
@@ -102,7 +109,7 @@ TOOLS: tuple[McpTool, ...] = (
             "type": "object",
             "properties": {
                 "content": {"type": "string", "minLength": 1, "maxLength": 4000},
-                "summary": {"type": "string", "maxLength": 300},
+                "summary": {"type": "string", "maxLength": 200},
                 "scope": _SCOPE,
             },
             "required": ["content"],
@@ -186,6 +193,7 @@ TOOLS: tuple[McpTool, ...] = (
             "type": "object",
             "properties": {
                 "project": {"type": "string", "maxLength": 100},
+                "cursor": {"type": "string", "maxLength": 100},
                 "status": {"type": "string", "enum": ["running", "finished", "failed", "crashed"]},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 200},
             },
@@ -194,7 +202,12 @@ TOOLS: tuple[McpTool, ...] = (
         lambda p, a: (
             "GET",
             "/v1/experiments"
-            + _query(project=a.get("project"), status=a.get("status"), limit=a.get("limit")),
+            + _query(
+                project=a.get("project"),
+                status=a.get("status"),
+                limit=a.get("limit"),
+                cursor=a.get("cursor"),
+            ),
             None,
         ),
     ),
@@ -246,8 +259,19 @@ TOOLS: tuple[McpTool, ...] = (
         "devices_list",
         "List the user's devices and whether each is online.",
         "devices.read",
-        {"type": "object", "properties": {}, "additionalProperties": False},
-        lambda p, a: ("GET", "/v1/devices", None),
+        {
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                "cursor": _ID,
+            },
+            "additionalProperties": False,
+        },
+        lambda p, a: (
+            "GET",
+            "/v1/devices" + _query(limit=a.get("limit"), cursor=a.get("cursor")),
+            None,
+        ),
     ),
 )
 _BY_NAME = {tool.name: tool for tool in TOOLS}
@@ -288,6 +312,15 @@ def _check_arguments(tool: McpTool, args: object) -> str | None:
     missing = [name for name in tool.schema.get("required", []) if name not in args]
     if missing:
         return f"Missing argument: {missing[0]}"
+    if problem := check_arguments(tool.schema, args):
+        return problem
+    for key, value in args.items():
+        if properties[key].get("format") == "uuid":
+            try:
+                if str(UUID(value)) != value.lower():
+                    return "Expected a UUID"
+            except ValueError:
+                return "Expected a UUID"
     return None
 
 
@@ -301,6 +334,8 @@ async def _call(
         app=request.app, client=(client.host, client.port) if client else ("127.0.0.1", 0)
     )
     headers = {"Authorization": request.headers["Authorization"], "Accept": "application/json"}
+    if tool.name in ("records_create", "memory_remember") and "Idempotency-Key" in request.headers:
+        headers["Idempotency-Key"] = request.headers["Idempotency-Key"]
     async with AsyncClient(transport=transport, base_url=public) as inner:
         reply = await inner.request(method, path, json=body, headers=headers)
     try:
@@ -324,6 +359,53 @@ async def _call(
     return {"content": [{"type": "text", "text": text}], "isError": True}
 
 
+async def _quota(request: Request, principal: Principal | None) -> Response | None:
+    state = request.app.state
+    if principal is not None and principal.kind is PrincipalKind.PAT:
+        scope, key, limit = "subject", str(principal.user_id), 600
+    else:
+        scope, key, limit = "ip", client_source(request.state.client_ip), 300
+    now = state.login_clock.now()
+    limiter: LoginBurstLimiter = state.mcp_burst
+    delay = limiter.retry_after(f"{scope}:{key}", now, limit=limit, per_second=limit / 60)
+    if delay is not None:
+        response = _error(None, -32002, "rate_limited", 429)
+        response.headers["Retry-After"] = str(delay)
+        return response
+    limits = AttemptLimits(
+        PostgresAuthStore(await identity_database(request)),
+        state.secrets.token_hmac_key,
+        family="mcp",
+        message="MCP rate limit reached",
+    )
+    await limits.check(scope, key.encode(), now, minutes=1, limit=limit)
+    return None
+
+
+def _decode(raw: bytearray) -> object:
+    text = raw.decode("utf8")
+    depth = 0
+    quoted = escaped = False
+    for char in text:
+        if escaped:
+            escaped = False
+        elif quoted and char == "\\":
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+        elif not quoted:
+            if char in "[{":
+                depth += 1
+                if depth > 32:
+                    raise ValueError("JSON nesting limit")
+            elif char in "]}":
+                depth -= 1
+    data = json.loads(text)
+    # Reject nonfinite numbers and lone surrogates before dispatch or error rendering.
+    json.dumps(data, allow_nan=False, ensure_ascii=False).encode()
+    return data
+
+
 @router.post("/v1/mcp", include_in_schema=False)
 async def mcp(
     request: Request, principal: Annotated[Principal | None, Depends(resolve_principal)]
@@ -332,25 +414,44 @@ async def mcp(
     public: str = request.app.state.mcp_origin
     if origin is not None and origin.rstrip("/") != public.rstrip("/"):
         return _error(None, -32600, "Requests from web pages are not accepted", 403)
-    raw = await request.body()
-    if len(raw) > MAX_REQUEST:
-        return _error(None, -32600, "The request is too large", 413)
+    if limited := await _quota(request, principal):
+        return limited
     if principal is None or principal.kind is not PrincipalKind.PAT:
         response = _error(None, -32001, "A personal access token is required", 401)
         response.headers["WWW-Authenticate"] = 'Bearer realm="mantle"'
         return response
+    versions = request.headers.getlist("MCP-Protocol-Version")
+    if len(versions) > 1 or (versions and versions[0] not in PROTOCOL_VERSIONS):
+        return _error(None, -32600, "Unsupported MCP protocol version", 400)
+    if len(request.headers.getlist("Idempotency-Key")) > 1:
+        return _error(None, -32600, "Duplicate Idempotency-Key", 400)
+    raw = bytearray()
+    async for block in request.stream():
+        if len(block) > MAX_REQUEST - len(raw):
+            return _error(None, -32600, "The request is too large", 413)
+        raw.extend(block)
     try:
-        message = json.loads(raw)
-    except ValueError:
+        message = _decode(raw)
+    except (ValueError, RecursionError):
         return _error(None, -32700, "Parse error", 400)
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
         return _error(None, -32600, "Send one JSON-RPC 2.0 message per request", 400)
     method, message_id, params = message.get("method"), message.get("id"), message.get("params")
+    if (
+        not isinstance(method, str)
+        or not method
+        or "result" in message
+        or "error" in message
+        or (
+            "id" in message
+            and (not isinstance(message_id, str | int) or isinstance(message_id, bool))
+        )
+    ):
+        return _error(None, -32600, "Invalid request", 400)
+    if "params" in message and not isinstance(params, dict):
+        return _error(message_id, -32602, "Expected an object for params", 400)
     if "id" not in message:
-        # A notification (or a response to a request we never send): nothing to answer.
         return Response(status_code=202)
-    if not isinstance(method, str):
-        return _error(message_id, -32600, "Invalid request")
     params = params if isinstance(params, dict) else {}
     if method == "initialize":
         asked = params.get("protocolVersion")
@@ -390,5 +491,6 @@ async def mcp(
 
 def install(app: FastAPI, public_url: str | None) -> None:
     parts = urlsplit(public_url or "http://localhost")
+    app.state.mcp_burst = LoginBurstLimiter()
     app.state.mcp_origin = f"{parts.scheme}://{parts.netloc}"
     app.include_router(router)

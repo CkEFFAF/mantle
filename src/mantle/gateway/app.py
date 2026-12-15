@@ -308,7 +308,7 @@ def create_app(
         step_up.install(app)
         passkeys.install(app, public_url=config.public_url)
         tokens.install(app)
-        if "m7" in config.features:
+        if {"m2", "m7"} <= config.features:
             mcp.install(app, config.public_url)
         admin.install(app)
         if {"m2", "m6"} <= config.features:
