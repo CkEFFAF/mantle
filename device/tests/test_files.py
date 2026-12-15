@@ -222,3 +222,23 @@ async def test_staged_copies_report_progress_and_must_match_their_source(tree):
         "files.write", args | {"mode": "commit", "offset": 11, "sha256": right}, quiet
     )
     assert done["content_hash"] == right and path.read_bytes() == b"hello world"
+
+
+async def test_transfer_chunk_digest_is_checked_before_a_staged_write(tree):
+    ops, root = tree
+    assert "transfer.v1" in ops.features()
+    target = root / "copy.bin"
+    key = {"path": str(target), "transfer_id": "33333333-3333-3333-3333-333333333333"}
+    payload = {"mode": "stage", "offset": 0, "data": base64.b64encode(b"content").decode()}
+    with pytest.raises(OperationError, match="failed verification"):
+        await ops.run("files.write", key | payload | {"chunk_sha256": "f" * 64}, quiet)
+    status = await ops.run("files.write", key | {"mode": "status"}, quiet)
+    assert status["offset"] == 0 and not target.exists()
+    digest = hashlib.sha256(b"content").hexdigest()
+    answer = await ops.run("files.write", key | payload | {"chunk_sha256": digest}, quiet)
+    assert answer["chunk_sha256"] == digest and not target.exists()
+    ops.close_transfers(reconnect=True)
+    held = await ops.run("files.write", key | {"mode": "status"}, quiet)
+    assert held["offset"] == 7 and held["chunk_sha256"] == digest
+    await ops.run("files.write", key | {"mode": "commit", "offset": 7, "sha256": digest}, quiet)
+    assert target.read_bytes() == b"content"

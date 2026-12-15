@@ -1,0 +1,229 @@
+"""Restartable, checksum-verified file copies over authenticated device connections."""
+
+import asyncio
+import logging
+import re
+from contextlib import suppress
+from dataclasses import dataclass
+from datetime import timedelta
+from uuid import UUID
+
+from mantle.core.protocol import Clock
+from mantle.core.tenancy import TenantContext
+from mantle.substrate.transfers_protocol import (
+    Change,
+    Transfer,
+    TransferConflict,
+    TransferMissing,
+    TransferStore,
+)
+
+from .protocol import DeviceBridge, DeviceOffline
+from .transfer import FILES_V2, HASH_TIMEOUT_S, CheckedBridge, TransferFailed, copy_file
+
+_LOG = logging.getLogger(__name__)
+STALE_AFTER = timedelta(minutes=20)
+
+
+async def require_endpoints(bridge: DeviceBridge, ctx: TenantContext, item: Transfer) -> None:
+    endpoints = {device.id: device for device in await bridge.devices(ctx)}
+    for key in (item.source_device, item.dest_device):
+        if key not in endpoints:
+            raise TransferMissing
+        if not endpoints[key].online:
+            raise DeviceOffline
+        if FILES_V2 not in endpoints[key].features:
+            raise TransferFailed("unsupported", "Upgrade both devices to use verified transfers")
+    if "transfer.v1" not in endpoints[item.dest_device].features:
+        raise TransferFailed("unsupported", "Upgrade the destination for verified transfers")
+    if item.source_device == item.dest_device and item.source_path == item.dest_path:
+        raise TransferConflict
+
+
+@dataclass(slots=True)
+class CopyJob:
+    ctx: TenantContext
+    item: Transfer
+    store: TransferStore
+    bridge: DeviceBridge
+    clock: Clock
+
+    async def change(self, request: Change) -> None:
+        self.item = await self.store.change(self.ctx, self.item, request, self.clock.now())
+
+    async def guard(self) -> None:
+        if await self.store.get(self.ctx, self.item.id) != self.item:
+            raise TransferConflict
+
+    async def summary(self, size: int, digest: str | None, offset: int) -> bool:
+        if (
+            not digest
+            or not re.fullmatch("[0-9a-f]{64}", digest)
+            or (
+                self.item.content_hash
+                and (size, digest) != (self.item.size, self.item.content_hash)
+            )
+        ):
+            raise TransferFailed(
+                "source_changed", "The source bytes have changed. Start another transfer."
+            )
+        if self.item.status == "verifying":
+            # An ambiguous commit can retry only the same fully staged content.
+            if offset != size:
+                raise TransferFailed(
+                    "commit_uncertain", "The destination could not confirm delivery"
+                )
+            return False
+        reset = offset < self.item.bytes_done
+        await self.change(Change("running", size, digest, reset=reset))
+        return reset
+
+    def confirmed(self) -> int:
+        return self.item.bytes_done
+
+    async def received(self, sha256: str, length: int) -> None:
+        await self.change(Change("running", chunk=sha256, length=length))
+
+    async def verify(self) -> None:
+        if self.item.status == "running":
+            await self.change(Change("verifying"))
+
+    async def discard(self) -> None:
+        with suppress(DeviceOffline, TimeoutError):
+            await self.bridge.invoke(
+                self.ctx,
+                self.item.dest_device,
+                "files.write",
+                {
+                    "path": self.item.dest_path,
+                    "mode": "abort",
+                    "data": "",
+                    "offset": 0,
+                    "transfer_id": str(self.item.id),
+                },
+                run_id=self.item.id,
+                timeout_s=10,
+            )
+
+    async def reconcile(self) -> None:
+        row = self.item
+        if row.status != "verifying" or self.clock.now() - row.updated_at < STALE_AFTER:
+            raise TransferConflict
+        dest = next(
+            (d for d in await self.bridge.devices(self.ctx) if d.id == row.dest_device), None
+        )
+        if not dest:
+            raise TransferMissing
+        if not dest.online:
+            raise DeviceOffline
+        reply = await self.bridge.invoke(
+            self.ctx,
+            row.dest_device,
+            "files.stat",
+            {"path": row.dest_path, "hash": True},
+            run_id=row.id,
+            timeout_s=HASH_TIMEOUT_S,
+        )
+        if (
+            reply.ok
+            and isinstance(reply.data, dict)
+            and reply.data.get("size") == row.size
+            and reply.data.get("content_hash") == row.content_hash
+        ):
+            await self.change(Change("done"))
+        else:
+            await self.change(Change("failed", error="commit_uncertain"))
+
+    async def run(self) -> None:
+        item = self.item
+        try:
+            try:
+                await require_endpoints(self.bridge, self.ctx, item)
+                result = await copy_file(
+                    CheckedBridge(self.bridge, self.guard),
+                    self.ctx,
+                    source=item.source_device,
+                    source_path=item.source_path,
+                    target=item.dest_device,
+                    target_path=item.dest_path,
+                    run_id=item.id,
+                    overwrite=item.on_conflict == "overwrite",
+                    receipts=self,
+                )
+                if not result.verified or result.sha256 != self.item.content_hash:
+                    raise TransferFailed("corrupt", "The final checksum does not match")
+                await self.change(Change("done"))
+            except (DeviceOffline, TimeoutError):
+                if self.item.status == "verifying":
+                    await self.change(Change("failed", error="commit_uncertain"))
+                else:
+                    await self.change(Change("paused", error="device_offline"))
+            except TransferFailed as exc:
+                known = {
+                    "source_changed",
+                    "corrupt",
+                    "too_large",
+                    "already_exists",
+                    "forbidden",
+                    "unsupported",
+                    "not_found",
+                    "not_a_file",
+                    "short_write",
+                    "commit_uncertain",
+                }
+                code = exc.code if exc.code in known else "transfer_failed"
+                if self.item.status == "verifying" and exc.code not in (
+                    "already_exists",
+                    "forbidden",
+                ):
+                    code = "commit_uncertain"
+                await self.change(Change("failed", error=code))
+                await self.discard()
+            except asyncio.CancelledError:
+                if self.item.status == "running":
+                    await self.change(Change("paused", error="interrupted"))
+                raise
+        except (TransferConflict, TransferMissing):
+            # A client paused/cancelled this generation, or a device was revoked.
+            return
+
+
+class TransferJobs:
+    """Local workers; durable revisions in PostgreSQL arbitrate across processes."""
+
+    def __init__(self) -> None:
+        self._running: dict[tuple[UUID, UUID], asyncio.Task[None]] = {}
+
+    def start(self, job: CopyJob) -> None:
+        key = job.ctx.user_id, job.item.id
+        previous = self._running.get(key)
+
+        async def run() -> None:
+            if previous is not None:
+                await asyncio.gather(previous, return_exceptions=True)
+            try:
+                await job.run()
+            except Exception:
+                _LOG.exception("Transfer worker stopped")
+                with suppress(Exception):
+                    if job.item.status == "running":
+                        await job.change(Change("paused", error="interrupted"))
+            finally:
+                if self._running.get(key) is asyncio.current_task():
+                    self._running.pop(key, None)
+
+        if previous is not None and not previous.done():
+            previous.cancel()
+        self._running[key] = asyncio.create_task(run())
+
+    async def stop(self, job: CopyJob) -> None:
+        task = self._running.get((job.ctx.user_id, job.item.id))
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def close(self) -> None:
+        pending = list(self._running.values())
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)

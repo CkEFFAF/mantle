@@ -1,0 +1,4 @@
+.item { display: grid; gap: .5rem; min-width: 0; }
+.line { display: flex; align-items: center; gap: .75rem; font-variant-numeric: tabular-nums; font-size: .85rem; }
+.line progress { flex: 1; min-width: 3rem; height: .625rem; accent-color: var(--accent, #315fd2); }
+.path { overflow-wrap: anywhere; min-width: 0; unicode-bidi: isolate; }

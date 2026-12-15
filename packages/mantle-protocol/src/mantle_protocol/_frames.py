@@ -200,6 +200,65 @@ class _ReplyEnvelope(_Envelope):
     re: Uint64 = Field()
 
 
+class OutboxItem(_WireModel):
+    seq: int = Field(ge=1, le=2**63 - 1)
+    kind: Literal["run.progress", "run.result"]
+    epoch: int = Field(ge=1, le=2**31 - 1)
+    run_id: Identifier
+    dispatch_id: Identifier
+    payload: dict[str, JsonValue]
+
+    @model_validator(mode="after")
+    def bounded(self) -> Self:
+        if self.kind == "run.progress":
+            percent = self.payload.get("percent")
+            if (
+                set(self.payload) != {"percent"}
+                or type(percent) is not int
+                or not 0 <= percent <= 100
+            ):
+                raise ValueError("Expected bounded job progress")
+        else:
+            code = self.payload.get("exit_code")
+            if (
+                set(self.payload) != {"exit_code", "timed_out"}
+                or type(code) is not int
+                or not -(2**31) <= code < 2**32
+                or type(self.payload.get("timed_out")) is not bool
+            ):
+                raise ValueError("Expected a job exit code and timeout flag")
+        return self
+
+
+class OutboxReceipt(_WireModel):
+    seq: int = Field(ge=1, le=2**63 - 1)
+    result: Literal["applied", "duplicate", "fenced", "rejected"]
+
+
+class OutboxBatch(_WireModel):
+    items: list[OutboxItem] = Field(min_length=1, max_length=256)
+
+    @model_validator(mode="after")
+    def ordered(self) -> Self:
+        if [i.seq for i in self.items] != sorted({i.seq for i in self.items}):
+            raise ValueError("Outbox sequence numbers must strictly increase")
+        return self
+
+
+class OutboxAck(_WireModel):
+    results: list[OutboxReceipt] = Field(min_length=1, max_length=256)
+
+
+class OutboxBatchFrame(_Envelope):
+    t: Literal["outbox.batch"] = "outbox.batch"
+    p: OutboxBatch
+
+
+class OutboxAckFrame(_ReplyEnvelope):
+    t: Literal["outbox.ack"] = "outbox.ack"
+    p: OutboxAck
+
+
 class HelloFrame(_Envelope):
     t: Literal["hello"] = "hello"
     p: HelloPayload
@@ -296,6 +355,8 @@ Frame = Annotated[
     | ChallengeFrame
     | ProofFrame
     | InventoryFrame
+    | OutboxBatchFrame
+    | OutboxAckFrame
     | PingFrame
     | PongFrame
     | RenewFrame

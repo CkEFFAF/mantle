@@ -16,10 +16,14 @@ from .registry import tenant_query
 from .shares_protocol import (
     AmbiguousConfirmation,
     GrantChanges,
+    GuestActivity,
+    GuestStage,
     Invitation,
     InvitationLimit,
     SharedDevice,
     SharedGrant,
+    can_run_guest,
+    guest_event,
     share_event,
 )
 
@@ -244,6 +248,83 @@ class PostgresSharingStore:
             if grant is not None:
                 await self._notify(conn, grant, ctx.user_id, event="grant.revoked")
             return grant
+
+    @tenant_query
+    async def guest_history(self, ctx: TenantContext, device_id: UUID) -> list[GuestActivity]:
+        async with self._database.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(
+                """
+                SELECT ts, payload->>'job_id' AS job_id, payload->>'grantee_id' AS grantee_id, payload->>'stage' AS stage
+                FROM public.events WHERE owner_kind='user' AND owner_id=$1 AND type='guest.job'
+                AND payload->>'device_id'=$2 ORDER BY id DESC LIMIT 20
+            """,
+                ctx.user_id,
+                str(device_id),
+            )
+        return [
+            GuestActivity(UUID(r["job_id"]), UUID(r["grantee_id"]), r["stage"], r["ts"])
+            for r in rows
+        ]
+
+    @tenant_query
+    async def guest_job(
+        self,
+        ctx: TenantContext,
+        device_id: UUID,
+        grant_id: UUID,
+        job: UUID,
+        stage: GuestStage,
+        now: datetime,
+    ) -> bool:
+        """Bind both audit entries to the same grant. Revocation can only close a job."""
+        async with self._database.unscoped_transaction() as conn:
+            async with self._database.claimed_user(conn, ctx.user_id):
+                # A guest has a read projection but cannot lock an owner's grant.
+                owner_id = await conn.fetchval(
+                    """
+                    SELECT owner_id FROM public.device_grants
+                    WHERE id=$1 AND device_id=$2 AND grantee_id=$3
+                """,
+                    grant_id,
+                    device_id,
+                    ctx.user_id,
+                )
+            if owner_id is None:
+                return False
+            async with self._database.claimed_user(conn, owner_id):
+                row = await conn.fetchrow(
+                    """
+                    SELECT * FROM public.device_grants
+                    WHERE id=$1 AND device_id=$2 AND grantee_id=$3 AND owner_id=$4
+                    FOR SHARE
+                """,
+                    grant_id,
+                    device_id,
+                    ctx.user_id,
+                    owner_id,
+                )
+            if not row:
+                return False
+            grant = _GRANT.validate_python(dict(row))
+            if stage != "cancelled":
+                if not can_run_guest(grant, now):
+                    return False
+                async with self._database.claimed_user(conn, ctx.user_id):
+                    if not await conn.fetchval(
+                        """
+                        SELECT 1 FROM public.mantle_guest_devices($1,$2,$3,NULL,1) AS d
+                        WHERE d.owner_id=$4
+                    """,
+                        ctx.user_id,
+                        now,
+                        device_id,
+                        owner_id,
+                    ):
+                        return False
+            for owner in (grant.owner_id, grant.grantee_id):
+                async with self._database.claimed_user(conn, owner):
+                    await self._events._insert(conn, guest_event(owner, grant, job, stage))
+            return True
 
     @tenant_query
     async def grants(self, ctx: TenantContext, device_id: UUID) -> list[SharedGrant]:

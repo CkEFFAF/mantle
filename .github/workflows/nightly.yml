@@ -16,6 +16,7 @@ jobs:
       MANTLE_REQUIRE_DATABASE_TESTS: "1"
       MANTLE_TEST_DEVICE_BENCH_SCALE: reference
       MANTLE_TEST_DEVICE_BENCH_REPORT: bench-device-results.json
+      MANTLE_TEST_SYNC_REPORT: bench-device-sync-results.json
       MANTLE_TEST_IDENTITY_BENCH_REPORT: bench-identity-results.json
       MANTLE_TEST_EVENT_BENCH_REPORT: bench-event-results.json
       MANTLE_TEST_WORKSPACE_EVENT_REPORT: bench-workspace-event-results.json
@@ -49,6 +50,7 @@ jobs:
           uv run --locked pytest -s --tb=short
           tests/integration/test_registration_store.py::test_identity_http_benchmark
           tests/integration/test_device_benchmark.py
+          tests/integration/device_sync_benchmark.py
           tests/integration/event_throughput.py
           tests/integration/event_delivery_load.py
           tests/integration/memory_recall_load.py
@@ -60,6 +62,7 @@ jobs:
           if-no-files-found: ignore
           path: |
             bench-device-results.json
+            bench-device-sync-results.json
             bench-identity-results.json
             bench-event-results.json
             bench-workspace-event-results.json
