@@ -39,7 +39,7 @@ plugin = Plugin(Greeting, greet, finished)
 
 ## 3. TypeScript SDK
 
-- `@mantle/sdk`：OpenAPI 生成的公开 API 客户端（与 Web 客户端同源生成），用于外部集成与脚本；个人访问令牌认证。
+- [`@mantle/sdk`](../../../clients/plugin-sdk/README.md) 与 Web 使用同一网关契约生成。首批提供 20 个已核对个人令牌权限的 JSON 操作。构建时仅导出明确列出的路由、传递引用的模型和 Bearer 认证定义，防止把浏览器专用接口当作令牌接口。两项创建要求调用方显式传入幂等键。默认不自动重试、不发送 Cookie、不跟随重定向。二进制接口与完整公开契约仍待收口。
 - `@mantle/panel-sdk`（M7-02，沿用 [M4-02 首方面板](../../development/m4-panel-sdk.md)的范围、参数和主题语义）：面板侧桥接（`usePanelParams`、`useRecords(kind, query)`、`invokeTool`、`openRef`、`theme` 令牌），以及 React 组件的少量基础样式。
 
 ## 4. 开发工具

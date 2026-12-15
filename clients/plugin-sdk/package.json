@@ -1,0 +1,24 @@
+{
+  "name": "@mantle/sdk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./openapi.json": "./dist/openapi.json"
+  },
+  "types": "./dist/index.d.ts",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "build": "npm --prefix ../web run build:sdk",
+    "test": "node --test test/client.test.mjs"
+  }
+}

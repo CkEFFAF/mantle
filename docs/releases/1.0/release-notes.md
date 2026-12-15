@@ -32,6 +32,8 @@
 
 ### 编写和测试 Python 插件
 
+外部脚本可从仓库构建 [TypeScript 客户端](../../../clients/plugin-sdk/README.md)，使用个人令牌访问账号、设备、文件元数据、任务、记录和记忆。创建记录和记忆时请为每次操作保存独立的幂等键，重试同一操作时复用它。
+
 使用 [Python 插件 SDK](../../development/m7-python-plugin-sdk.md) 的 `new`、`build`、`test`、`pack` 与 `verify` 创建项目、核对权限、测试调用和验证开发包。只对自己信任的项目运行 `test`，它会以当前用户权限执行本地测试。面板模板仅用于开发。正式安装与隔离宿主仍待交付。
 
 ### 本地离线备份

@@ -65,4 +65,4 @@ uv run --locked mantle-plugin verify hello.mpk --fingerprint "$EXPECTED_SHA256" 
 
 ## 待完成
 
-`--panel` 只生成静态示例。TypeScript 客户端、面板桥接、远端开发模式、真实安装与撤销、Compose 宿主调用仍待完成。首发信任策略、升级与兼容性将在安装流程中复核。见[平台与发布验收](m7-exit.md)。
+`--panel` 只生成静态示例。外部集成可使用 [TypeScript 客户端](../../clients/plugin-sdk/README.md)。面板桥接、远端开发模式、真实安装与撤销、Compose 宿主调用仍待完成。首发信任策略、升级与兼容性将在安装流程中复核。见[平台与发布验收](m7-exit.md)。

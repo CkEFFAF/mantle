@@ -215,7 +215,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | M6-02 | PR #112 [设备侧 MCP 服务器](development/m6-agent-mcp.md)，六项工具、审批与会话隔离，真机验收待完成 | m10、m06 |
 | M6-03 | 设备图与中继、SSH 链路 · 🔶 PR #110 [已登记目标与手动探测](development/m6-device-links.md)，PR #117 已实现定时往返测量及传输速率采样 · [复核](reviews/2026-12-15-m6-M6-03-device-links.md) · 0047，已支持[经跳板首次登记](development/m6-device-links.md#经跳板首次登记)，自动安装、路由调度与真实链路验收待完成 | [m11](specs/modules/m11-private-networks.md) |
 | M6-04 | 设备离线（0050）。🔶 PR #115 [作业回执、本地状态缓存、纪元围栏和迟到结果](development/m6-device-sync.md)已实现，1 万条回执本机基准通过。其他写入类型和断网真机验收待完成 | [m12](specs/modules/m12-offline-sync.md) |
-| M6-05 | 文件传输服务（0049）。🔶 PR #94 [校验、续传与文件夹复制](development/m6-verified-copies.md)（[复核](reviews/2026-12-15-m6-M6-05-verified-copies.md)）及 PR #113 [后台传输、分块回执与进度列表](development/m6-transfer-service.md)已实现。PR #122 增加后台单文件重名自动改名。PR #125 支持[实时进度订阅与重连刷新](development/m6-transfer-service.md#实时进度)。自有设备的单文件可在前台[保存到个人资料库](development/m6-transfer-service.md#保存到个人资料库)。后台资料库任务、反向传输、局域网直连、中继调度与真机吞吐待完成 | [m23](specs/modules/m23-file-transfer.md) |
+| M6-05 | 文件传输服务（0049）。🔶 PR #94 [校验、续传与文件夹复制](development/m6-verified-copies.md)（[复核](reviews/2026-12-15-m6-M6-05-verified-copies.md)）及 PR #113 [后台传输、分块回执与进度列表](development/m6-transfer-service.md)已实现。PR #122 增加后台单文件重名自动改名。PR #125 支持[实时进度订阅与重连刷新](development/m6-transfer-service.md#实时进度)。PR #127 支持将自有设备的单文件在前台[保存到个人资料库](development/m6-transfer-service.md#保存到个人资料库)。后台资料库任务、反向传输、局域网直连、中继调度与真机吞吐待完成 | [m23](specs/modules/m23-file-transfer.md) |
 | M6-06 | 共享设备访客沙箱。🔶 PR #116 [显式授权、隔离短作业、撤销收尾和双边审计](development/m6-guest-sandbox.md)已实现。跨机放置、持久检查点和真机验收待完成 | m26、m04 |
 | M6-07 | 代理视图（TensorBoard、Jupyter 经路径打开）。🔶 PR #96 [HTTP 与 WebSocket 代理视图](development/m6-proxy-views.md) · [复核](reviews/2026-12-15-m6-M6-07-proxy-views.md) · 多跳与来宾联调待验收 | m11 |
 
@@ -224,7 +224,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | 编号 | 内容 | 规格 |
 | --- | --- | --- |
 | M7-01 | 插件清单 v2、宿主、沙箱、权限。🔶 [离线清单校验与权限比较](development/m7-plugin-manifest.md)已实现。宿主、安装、隔离与撤销待完成，预留迁移 0051 | [m05](specs/modules/m05-plugin-system.md)、[m17](specs/modules/m17-plugin-sdk.md) |
-| M7-02 | 🔶 PR #126 [Python SDK、脚手架、离线构建、内存宿主、打包与验签](development/m7-python-plugin-sdk.md)已实现（[评审与修复](reviews/2026-12-16-m7-M7-02-python-plugin-sdk.md)）。TypeScript SDK、面板桥、开发模式安装与真实宿主验收待完成 | [m17](specs/modules/m17-plugin-sdk.md) |
+| M7-02 | 🔶 PR #126 [Python SDK、脚手架、离线构建、内存宿主、打包与验签](development/m7-python-plugin-sdk.md)已实现（[评审与修复](reviews/2026-12-16-m7-M7-02-python-plugin-sdk.md)）。[TypeScript 客户端](../clients/plugin-sdk/README.md)已提供 20 个令牌接口（[评审与修复](reviews/2026-12-16-m7-M7-02-typescript-client.md)）。面板桥、开发模式安装与真实宿主验收待完成 | [m17](specs/modules/m17-plugin-sdk.md) |
 | M7-03 | 首方插件 Experiments、Papers。🔶 #93 [实验比较与最佳运行工具](development/m7-experiment-tools.md)及 #95 [训练日志手动导入](development/m7-experiment-import.md)已实现。假设、自动摄取、编译器槽位、启动与 Papers 待完成 | m05、[插件规格](mantle/design/experiments-plugin-spec.md) |
 | M7-04 | 公开 API 收口、MCP 服务器、ACP 服务端。🔶 #114 [MCP 服务器](development/m7-mcp-server.md)已实现读取与记忆、记录写入；交互工具与 ACP 服务端待完成 | m06 |
 | M7-05 | 备份目的地、备份运行、恢复演练（预留迁移 0052）、导出与导入。🔶 #91、#121 [离线备份、校验与恢复](development/m7-backup-restore.md)已实现（迁移 0050a），定时备份、恢复演练与用户导出待完成 | [m16](specs/modules/m16-backup-export.md) |

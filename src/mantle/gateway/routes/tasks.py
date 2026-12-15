@@ -53,6 +53,7 @@ _ERRORS: dict[int | str, dict[str, object]] = {
     503: {"model": ErrorEnvelope, "description": "Task storage unavailable"},
 }
 _READ = {"x-mantle-idempotent": False}
+_PAT_READ = {**_READ, "x-mantle-grant": GrantOperation.TASKS_READ.value}
 TaskReader = CurrentPrincipal
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Description = Annotated[str, StringConstraints(max_length=20000)]
@@ -197,7 +198,7 @@ async def services(request: Request) -> Services:
 Found = Annotated[Services, Depends(services)]
 
 
-@router.get("/v1/tasks", openapi_extra=_READ, responses=_ERRORS)
+@router.get("/v1/tasks", openapi_extra=_PAT_READ, responses=_ERRORS)
 async def list_tasks(
     request: Request,
     response: Response,
@@ -319,7 +320,7 @@ async def create_task(
     return response
 
 
-@router.get("/v1/tasks/{task_id}", openapi_extra=_READ, responses=_ERRORS)
+@router.get("/v1/tasks/{task_id}", openapi_extra=_PAT_READ, responses=_ERRORS)
 async def get_task(
     request: Request, task_id: UUID, principal: TaskReader, found: Found
 ) -> TaskReply:
@@ -381,7 +382,7 @@ async def cancel_task(task_id: UUID, principal: BrowserPrincipal, found: Found) 
     return await _move(found, principal, task_id, "cancel")
 
 
-@router.get("/v1/tasks/{task_id}/runs", openapi_extra=_READ, responses=_ERRORS)
+@router.get("/v1/tasks/{task_id}/runs", openapi_extra=_PAT_READ, responses=_ERRORS)
 async def task_runs(
     request: Request, task_id: UUID, principal: TaskReader, found: Found
 ) -> list[RunReply]:
@@ -390,7 +391,7 @@ async def task_runs(
     return [_run(run) for run in await found.store.runs(tenant, task_id)]
 
 
-@router.get("/v1/runs/{run_id}", openapi_extra=_READ, responses=_ERRORS)
+@router.get("/v1/runs/{run_id}", openapi_extra=_PAT_READ, responses=_ERRORS)
 async def get_run(request: Request, run_id: UUID, principal: TaskReader, found: Found) -> RunReply:
     run = await found.store.get_run(principal.tenant(), run_id)
     if run is None:
