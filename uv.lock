@@ -1451,6 +1451,7 @@ dev = [
     { name = "asyncpg-stubs" },
     { name = "hypothesis" },
     { name = "import-linter" },
+    { name = "mantle-plugin-sdk" },
     { name = "mypy" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -1501,6 +1502,7 @@ dev = [
     { name = "asyncpg-stubs", specifier = ">=0.30,<1" },
     { name = "hypothesis", specifier = ">=6.123,<7" },
     { name = "import-linter", specifier = ">=2.3,<3" },
+    { name = "mantle-plugin-sdk", editable = "packages/mantle-plugin-sdk" },
     { name = "mypy", specifier = ">=1.14,<3" },
     { name = "pytest", specifier = ">=8.3,<10" },
     { name = "pytest-asyncio", specifier = ">=0.25,<2" },
@@ -1509,6 +1511,17 @@ dev = [
     { name = "testcontainers", extras = ["postgres"], specifier = ">=4.10,<5" },
     { name = "types-jsonschema", specifier = ">=4.23,<5" },
 ]
+
+[[package]]
+name = "mantle-plugin-sdk"
+version = "0.1.0"
+source = { editable = "packages/mantle-plugin-sdk" }
+dependencies = [
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pydantic", specifier = ">=2.10,<3" }]
 
 [[package]]
 name = "mantle-protocol"

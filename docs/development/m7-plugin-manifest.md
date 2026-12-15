@@ -37,4 +37,4 @@ uv run --locked mantle-plugin check mantle-plugin.toml --previous previous.toml 
 
 ## 尚未覆盖
 
-安装存储与迁移 0051、隔离运行、网络代理、安装批准和撤销、迁移函数、包签名以及第三方插件 SDK 仍在后续范围。清单检查不验证插件实现或发布者身份。完整交付范围见[平台与发布验收](m7-exit.md)。
+[Python 插件 SDK](m7-python-plugin-sdk.md)支持离线构建、测试、打包和验签。安装存储与迁移 0051、隔离运行、网络代理、安装批准与撤销、迁移函数和 TypeScript SDK 仍在后续范围。清单检查不验证插件实现或发布者身份。完整交付范围见[平台与发布验收](m7-exit.md)。

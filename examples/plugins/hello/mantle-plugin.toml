@@ -1,0 +1,24 @@
+id = "org.mantle.examples.hello"
+version = "0.1.0"
+mantle = ">=0.1.dev0,<2"
+
+[runtime]
+kind = "python"
+entry = "hello:plugin"
+
+[permissions]
+records = []
+tools = []
+network = []
+events = ["run.ended"]
+
+[[contributes.record_schemas]]
+name = "greeting"
+version = 1
+
+[[contributes.tools]]
+name = "hello.greet"
+action_class = "record.write"
+
+[[contributes.panels]]
+name = "hello.panel"

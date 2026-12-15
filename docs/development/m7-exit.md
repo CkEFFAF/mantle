@@ -5,7 +5,7 @@
 | 工作项 | 已有实现与验证 | 待完成或待定 |
 | --- | --- | --- |
 | M7-01 插件宿主 | 已有[清单 v2 离线校验和权限比较](m7-plugin-manifest.md)，覆盖版本、运行时和拒绝路径 | 实现宿主隔离、安装授权和撤销，覆盖拒绝及越权测试。保留迁移 0051 |
-| M7-02 SDK | [实验 Python SDK](../../packages/mantle-sdk/)和[首方面板组件](m4-panel-sdk.md)已有各自用途 | [插件 SDK](../specs/modules/m17-plugin-sdk.md)的 Python、TypeScript、脚手架、打包与示例安装调用待完成 |
+| M7-02 SDK | [Python 插件 SDK](m7-python-plugin-sdk.md)已支持脚手架、离线构建、内存测试及签名包。另有[实验 SDK](../../packages/mantle-sdk/)和[首方面板组件](m4-panel-sdk.md) | [插件 SDK](../specs/modules/m17-plugin-sdk.md)的 TypeScript 客户端、面板桥、开发模式与 Compose 安装调用待完成 |
 | M7-03 首方插件 | [#95 日志导入](m7-experiment-import.md)和 [#93 比较、排名、曲线](m7-experiment-tools.md)已合入。拒收、轮转、项目隔离及批量查询有回归测试 | 自动摄取、假设、编译器上下文、实验启动、Papers，以及两者通过插件宿主安装与验证 |
 | M7-04 公开接口 | [#114 MCP](m7-mcp-server.md)已合入。PostgreSQL 集成测试验证令牌、作用域、重试和请求边界 | 公开 API 契约、其余写入及交互工具、第三方客户端互操作和 ACP 服务端 |
 | M7-05 备份和迁移 | [#91 离线工具](m7-backup-restore.md)与 [#121 并发归档修复](../reviews/2026-12-16-m7-M7-05-concurrent-objects.md)。本机 PostgreSQL 16 往返、文件摘要和原证书身份核验通过 | 新主机恢复与设备重连、旧版升级、周期演练和告警、目的地与保留策略、配置恢复、用户导出和导入。保留迁移 0052 |
