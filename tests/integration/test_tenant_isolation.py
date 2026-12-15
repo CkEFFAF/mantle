@@ -315,6 +315,8 @@ TENANT_TASK_QUERIES = {
         "transition",
         "start_next",
         "checkpoint",
+        "wake_facts",
+        "save_wake",
         "runs",
         "get_run",
         "claim_run",

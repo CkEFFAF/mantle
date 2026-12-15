@@ -504,6 +504,13 @@ class WorkflowEngine:
                     return fail("bot_unavailable")
                 context = bounded(data, 262144)
                 template = node.task_template
+                stop = run.graph.get("stop")
+                stop_fields: JsonObject = {}
+                if isinstance(stop, dict):
+                    if isinstance(deadline := stop.get("deadline"), str):
+                        stop_fields["deadline"] = deadline
+                    if stop.get("metric"):
+                        stop_fields["metric"] = True
                 draft = TaskDraft(
                     self.ids(),
                     node.bot_id,
@@ -511,6 +518,8 @@ class WorkflowEngine:
                     {
                         "kind": "workflow",
                         "source": "workflow",
+                        "bot_version": bot.version,
+                        "stop": stop_fields,
                         "trust": "untrusted",
                         "id": str(run.id),
                         "node_id": node.id,

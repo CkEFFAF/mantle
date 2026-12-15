@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
-from mantle.substrate.bots_protocol import BotStore
+from mantle.substrate.bots_protocol import BotStore, NightPolicy
 from mantle.substrate.conversations_protocol import ConversationStore
 from mantle.substrate.device_access_protocol import DeviceAccessStore
 from mantle.substrate.inbox_protocol import (
@@ -56,6 +56,12 @@ def quiet_until(now: datetime, hours: QuietHours) -> datetime | None:
     return None
 
 
+def night_until(now: datetime, hours: QuietHours, policy: NightPolicy) -> datetime | None:
+    if policy != "normal" and not hours.enabled:
+        hours = QuietHours(enabled=True, time_zone=hours.time_zone)
+    return quiet_until(now, hours)
+
+
 def route(intent: Intent, prefs: Preferences, rules: JsonObject) -> Delivery | None:
     rule = rules.get(intent.kind)
     channels = rule.get(intent.priority) if isinstance(rule, dict) else None
@@ -85,23 +91,37 @@ class Attention:
         intent: Intent,
         *,
         rules: JsonObject | None = None,
+        night_policy: NightPolicy = "normal",
     ) -> Notice | None:
-        item = await self._prepare(ctx, intent, rules)
+        item = await self._prepare(ctx, intent, rules, night_policy)
         return await self.store.deliver(ctx, item) if item is not None else None
 
     async def _prepare(
-        self, ctx: TenantContext, intent: Intent, rules: JsonObject | None
+        self,
+        ctx: TenantContext,
+        intent: Intent,
+        rules: JsonObject | None,
+        night_policy: NightPolicy,
     ) -> Notice | None:
         prefs = await self.store.preferences(ctx)
         delivery = route(intent, prefs, rules or {})
         if delivery is None:
             return None
         now = self.clock.now()
-        until = (
-            quiet_until(now, prefs.quiet_hours)
-            if delivery.in_app and intent.priority != "urgent"
-            else None
-        )
+        until = None
+        if night_policy == "quiet" or intent.priority != "urgent":
+            if delivery.in_app or night_policy != "normal":
+                until = night_until(now, prefs.quiet_hours, night_policy)
+        if (
+            until
+            and night_policy != "normal"
+            and intent.kind
+            in ("approval.requested", "message.question", "task.waiting", "memory.question")
+        ):
+            rule = (rules or {}).get(intent.kind)
+            channels = rule.get(intent.priority) if isinstance(rule, dict) else None
+            if prefs.digest.enabled and (not isinstance(channels, list) or "digest" in channels):
+                delivery = Delivery(in_app=delivery.in_app, digest=True)
         return Notice(
             **intent.model_dump(),
             id=self.ids(),
@@ -226,7 +246,9 @@ class Attention:
             source=source,
         )
         bot = await bots.get(ctx, source.bot_id) if source.bot_id else None
-        item = await self._prepare(ctx, intent, bot.notify if bot else None)
+        item = await self._prepare(
+            ctx, intent, bot.notify if bot else None, bot.night_policy if bot else "normal"
+        )
         if item is None:
             return False
         # The transaction either settles the current lease (including a stale

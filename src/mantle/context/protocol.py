@@ -11,6 +11,7 @@ from mantle.substrate.context_protocol import ContextKind as ContextKind
 from mantle.substrate.context_protocol import ContextPiece as ContextPiece
 from mantle.substrate.context_protocol import ContextTraceItem
 from mantle.substrate.context_protocol import Tier as Tier
+from mantle.substrate.wake_protocol import WakePacket
 
 type Role = Literal["system", "user", "assistant"]
 IncludedItem = ContextTraceItem
@@ -64,6 +65,7 @@ class CompileRequest:
     candidates: tuple[ContextPiece, ...] = ()
     earlier: tuple[ContextPiece, ...] = ()
     recent: tuple[ContextPiece, ...] = ()
+    wake: WakePacket | None = None
 
 
 @dataclass(frozen=True, slots=True)

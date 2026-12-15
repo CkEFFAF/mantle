@@ -42,12 +42,17 @@ from .tasks_protocol import (
     TaskFilter,
     TaskNotFound,
     Transition,
+    keep_wake,
     next_attempt_checkpoint,
     owns_run_lease,
+    resume_marker,
     run_event,
     run_status_after,
     task_event,
+    wake_checkpoint,
 )
+from .wake import snapshot
+from .wake_protocol import WakeFacts, WakePacket
 
 _TASK = """id, bot_id, scope_id, conversation_id, title, description, status, waiting_on,
       waiting_reason, progress, priority, parent_id, created_by, version, created_at,
@@ -91,7 +96,7 @@ _ACTIVE_RUN = f"""
     WHERE task_id = $1 AND status IN ('running', 'waiting') FOR NO KEY UPDATE
 """
 _END_RUN = f"""
-    UPDATE public.runs SET status = $2,
+    UPDATE public.runs SET status = $2, checkpoint = checkpoint || $6::jsonb,
       ended_at = CASE WHEN $2 IN ('running', 'waiting') THEN NULL ELSE $3::timestamptz END,
       summary = COALESCE($4, summary), error_code = COALESCE($5, error_code),
       lease_expires_at = CASE WHEN $2 = 'waiting' THEN lease_expires_at ELSE NULL END,
@@ -419,7 +424,13 @@ class PostgresTaskStore:
             run_status = run_status_after(change.to, lost=change.lost)
             if active is not None and run_status is not None:
                 ended = await conn.fetchrow(
-                    _END_RUN, active["id"], run_status, now, change.summary, change.error_code
+                    _END_RUN,
+                    active["id"],
+                    run_status,
+                    now,
+                    change.summary,
+                    change.error_code,
+                    resume_marker(current, run_status),
                 )
                 assert ended is not None
                 run = _run(ended)
@@ -523,6 +534,41 @@ class PostgresTaskStore:
             return run
 
     @tenant_query
+    async def wake_facts(self, ctx: TenantContext, lease: Run, now: datetime) -> WakeFacts:
+        async with self._database.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(_GET_RUN, lease.id)
+            if (
+                lease.lease_expires_at is None
+                or row is None
+                or not owns_run_lease(run := _run(row), lease, now)
+            ):
+                raise RunNotFound
+            found = await conn.fetchrow(_GET, run.task_id)
+            if found is None:
+                raise RunNotFound
+            return await snapshot(conn, ctx, _task(found), run, now)
+
+    @tenant_query
+    async def save_wake(
+        self, ctx: TenantContext, lease: Run, packet: WakePacket, now: datetime, *, work: UnitOfWork
+    ) -> bool:
+        async with self._database.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            run = await self._locked_run(conn, lease.id)
+            if lease.lease_expires_at is None or run is None or not owns_run_lease(run, lease, now):
+                raise RunNotFound
+            saved = wake_checkpoint(run, packet)
+            if saved is None:
+                return False
+            await conn.execute(
+                "UPDATE public.runs SET checkpoint=$2,wake=$3 WHERE id=$1",
+                run.id,
+                saved,
+                {"role": "system", "content": [packet.notice()]},
+            )
+            return True
+
+    @tenant_query
     async def checkpoint(
         self,
         ctx: TenantContext,
@@ -539,7 +585,7 @@ class PostgresTaskStore:
             if run is None or (fence is not None and not owns_run_lease(run, *fence)):
                 raise RunNotFound
             sources = sorted(set(run.tainted_by).union(tainted_by))
-            task_id = await conn.fetchval(_CHECKPOINT, run_id, checkpoint, sources)
+            task_id = await conn.fetchval(_CHECKPOINT, run_id, keep_wake(run, checkpoint), sources)
             if task_id is None:
                 raise RunNotFound
             if progress is not None:
