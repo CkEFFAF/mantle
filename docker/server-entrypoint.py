@@ -6,11 +6,13 @@ import sys
 from pathlib import Path
 
 from mantle.core.secrets import (
+    DEVICE_CA_FILE,
     SecretError,
     is_secret_filename,
     load_data_key,
     load_secrets,
     read_key_file,
+    read_secret_file,
 )
 
 
@@ -27,7 +29,13 @@ def main() -> None:
             continue
         if not is_secret_filename(source.name):
             continue
-        value = read_key_file(source, check_permissions=False)
+        value = (
+            read_secret_file(
+                source, max_bytes=8192, check_permissions=False, init_command="init-device-ca"
+            )
+            if source.name == DEVICE_CA_FILE
+            else read_key_file(source, check_permissions=False)
+        )
         target = destination / source.name
         fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as output:

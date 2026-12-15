@@ -189,6 +189,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0048 | `agent_installs`、`agent_sessions` | M6-01 |
 | 0049 | `transfers`、`transfer_chunks` | M6-05 |
 | 0050 | `sync_epochs`、`device_outbox_receipts` | M6-04 |
+| 0050a | `mantle_backup` 读取 `admin.record_schemas` 与 `admin.jobs_id_seq`（备份可读全部表与序列） | M7-05 |
 | 0051 | `plugin_installs`、`plugin_storage` | M7-01 |
 | 0052 | `admin.backup_destinations`、`admin.backup_runs`、`export_jobs` | M7-05 |
 | 0053 | `user_data_keys` 的口令包装模式与加密列标记 | M7-07 |

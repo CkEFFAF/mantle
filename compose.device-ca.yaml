@@ -1,0 +1,10 @@
+# Combine with compose.yaml only on installations that already have a device CA.
+services:
+  mantle-server:
+    secrets:
+      - source: device_ca
+        target: /run/mantle-secret-sources/device_ca.pem
+
+secrets:
+  device_ca:
+    file: ${MANTLE_SECRETS_DIR:-./data/secrets}/device_ca.pem

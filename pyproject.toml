@@ -181,6 +181,7 @@ ignore_imports = [
     "mantle.** -> mantle.substrate.conversations_protocol",
     "mantle.** -> mantle.substrate.device_access_protocol",
     "mantle.** -> mantle.substrate.experiments_protocol",
+    "mantle.** -> mantle.substrate.backup_protocol",
 ]
 unmatched_ignore_imports_alerting = "none"
 

@@ -22,7 +22,7 @@
 | M6 设备网络 | 🔶 7 个工作项均有实现。支持经中继首次登记，代理跨机交接与远端 PR 仍在开发，旅程 1、3、4 均待设备实验室验收。见[交付与验收清单](development/m6-exit.md) |
 | M7 平台与发布 | 见 [M7 工作项](#m7-平台与发布) |
 
-后续工作从 `main` 开分支，数据库迁移头为 `0050`。M1 的退出门槛见 §2。
+后续工作从 `main` 开分支，数据库迁移头为 `0050a`。M1 的退出门槛见 §2。
 
 ---
 
@@ -227,7 +227,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | M7-02 | Python 与 TypeScript SDK、开发工具 | m17 |
 | M7-03 | 首方插件 Experiments、Papers。🔶 [实验比较与最佳运行工具](development/m7-experiment-tools.md)及 #95 [训练日志手动导入](development/m7-experiment-import.md)已实现。假设、自动摄取、编译器槽位、启动与 Papers 待完成 | m05、[插件规格](mantle/design/experiments-plugin-spec.md) |
 | M7-04 | 公开 API 收口、MCP 服务器、ACP 服务端。🔶 [MCP 服务器](development/m7-mcp-server.md)已实现读取与记忆、记录写入；交互工具与 ACP 服务端待完成 | m06 |
-| M7-05 | 备份目的地、备份运行、恢复演练（预留迁移 0052）、导出与导入 | [m16](specs/modules/m16-backup-export.md) |
+| M7-05 | 备份目的地、备份运行、恢复演练（预留迁移 0052）、导出与导入。🔶 [离线备份、校验与恢复](development/m7-backup-restore.md)已实现（迁移 0050a），定时备份、恢复演练与用户导出待完成 | [m16](specs/modules/m16-backup-export.md) |
 | M7-06 | 升级流程、设备客户端分阶段更新、签名 | [m15](specs/modules/m15-upgrades.md) |
 | M7-07 | 每用户数据密钥（可选加密，预留迁移 0053） | m16 |
 | M7-08 | 全面安全评审与修复 | 系统设计 §5 |
@@ -352,6 +352,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | 0048 | 代理安装清单与独立计量的运行会话 | M6-01 |
 | 0049 | 文件传输与已校验分块回执 | M6-05 |
 | 0050 | 设备作业派发与离线回执 | M6-04 |
+| 0050a | 只读备份角色补齐记录模式与作业序列读取权限 | M7-05 |
 
 ---
 

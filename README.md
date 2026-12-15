@@ -36,11 +36,11 @@ docker compose down
 
 ### 分屏工作区
 
-数据库升级至 `0050` 后，设置 `MANTLE_FEATURES=m1,m2,m3,m4` 并重新构建及启动服务。登录后进入 `/workspace`，可按项目或机器人保存布局。点击面板标签上的箭头可在新窗口独立打开。文件、文档与记录表格可从右侧栏或「面板」打开。详见[工作区布局](docs/development/m4-workspace-layouts.md)和[面板使用与 SDK](docs/development/m4-panel-sdk.md)。
+数据库升级至 `0050a` 后，设置 `MANTLE_FEATURES=m1,m2,m3,m4` 并重新构建及启动服务。登录后进入 `/workspace`，可按项目或机器人保存布局。点击面板标签上的箭头可在新窗口独立打开。文件、文档与记录表格可从右侧栏或「面板」打开。详见[工作区布局](docs/development/m4-workspace-layouts.md)和[面板使用与 SDK](docs/development/m4-panel-sdk.md)。
 
 ### 机器人操作审批
 
-升级到 `0050` 后，可在网关和 worker 设置 `MANTLE_FEATURES=m1,m2,m3,m4,m5`。从收件箱打开「待审批」或直接访问 `/approvals`，核对操作目标、来源和截止时间。默认 24 小时后到期。保存长期规则需要再次验证身份。详见[权限模式与审批](docs/development/m5-permissions.md)。在[通知渠道](docs/development/m5-channels.md)（`/inbox/channels`）验证外部目标、选择最低优先级和晨间摘要时间。
+升级到 `0050a` 后，可在网关和 worker 设置 `MANTLE_FEATURES=m1,m2,m3,m4,m5`。从收件箱打开「待审批」或直接访问 `/approvals`，核对操作目标、来源和截止时间。默认 24 小时后到期。保存长期规则需要再次验证身份。详见[权限模式与审批](docs/development/m5-permissions.md)。在[通知渠道](docs/development/m5-channels.md)（`/inbox/channels`）验证外部目标、选择最低优先级和晨间摘要时间。
 
 [设备作业与租约](docs/development/m5-placement.md)支持按机器人配置选择设备、指定固定设备、断线后从已确认步骤恢复。计算作业需要更新设备客户端并重新连接。创建和设备排序暂用 API，审批可在 `/approvals` 完成。
 
@@ -102,6 +102,10 @@ docker compose down
 
 启用 M3 后从记忆面板进入 `/imports`，先预览并试导入少量会话。支持 ChatGPT、Claude 和 Mantle 导入包。Octopus 旧库可按账号只读导出，在已完成的任务页[核对旧库记忆](docs/development/m3-octopus-migration.md)。配置方式、格式、撤销规则和验证范围见[知识导入说明](docs/development/m3-knowledge-import.md)。
 
+### 备份与恢复
+
+`mantle-admin backup create --storage <离线存储路径> --to <目录>` 以只读的 `mantle_backup` 角色转储数据库，按内容去重复制存储文件，并用备份口令加密秘密目录；`mantle-admin restore --storage <新存储路径> --from <目录>` 在新引导的空数据库上以单个事务恢复。需要 PostgreSQL 16 客户端工具。详见[实例备份与恢复](docs/development/m7-backup-restore.md)。
+
 ### 本地邮件
 
 在 `.env` 中启用示例的 `MANTLE_SMTP_HOST=mailpit`、`MANTLE_SMTP_FROM` 和 `MANTLE_SMTP_SECURITY=plain`，再运行 `docker compose --profile mailpit up --build --wait`。在 `http://127.0.0.1:8025` 查看捕获的邮件。SMTP 端口只在 Compose 网络内可用。
@@ -124,4 +128,4 @@ Web 客户端位于 `clients/web`。运行 `npm ci` 后可用 `npm run dev` 开�
 
 七项功能均已有可测试的实现。已支持[经跳板首次登记](docs/development/m6-device-links.md#经跳板首次登记)，代理交接与远端 PR 仍在开发，设备实验室的三个验收旅程尚未通过，详见[交付与验收清单](docs/development/m6-exit.md)。
 
-升级至 `0050` 后启用 `MANTLE_FEATURES=m1,m2,m3,m4,m5,m6`，从设备列表进入 `/network`。参阅[已登记设备的 SSH 中继](docs/development/m6-device-links.md)、[代理视图](docs/development/m6-proxy-views.md)、[逐次提权](docs/development/m6-agent-permissions.md)、[外部代理会话](docs/development/m6-agent-sessions.md)、[设备 MCP](docs/development/m6-agent-mcp.md)、[离线作业回执](docs/development/m6-device-sync.md)、[共享设备访客沙箱](docs/development/m6-guest-sandbox.md)、[后台传输](docs/development/m6-transfer-service.md)和[跨设备复制](docs/development/m6-verified-copies.md)。
+升级至 `0050a` 后启用 `MANTLE_FEATURES=m1,m2,m3,m4,m5,m6`，从设备列表进入 `/network`。参阅[已登记设备的 SSH 中继](docs/development/m6-device-links.md)、[代理视图](docs/development/m6-proxy-views.md)、[逐次提权](docs/development/m6-agent-permissions.md)、[外部代理会话](docs/development/m6-agent-sessions.md)、[设备 MCP](docs/development/m6-agent-mcp.md)、[离线作业回执](docs/development/m6-device-sync.md)、[共享设备访客沙箱](docs/development/m6-guest-sandbox.md)、[后台传输](docs/development/m6-transfer-service.md)和[跨设备复制](docs/development/m6-verified-copies.md)。
