@@ -247,6 +247,17 @@ async def test_due_to_running_via_live_worker_and_gateway(
                 elapsed.append(arrival - start)
                 assert handle.task.trigger_id == rule.id
                 assert slot.isoformat() in handle.task.description
+                assert handle.wake and "schedule Pulse" in handle.wake.cause
+                if i == 0:
+                    async with db.tenant_transaction(ctx) as conn:
+                        saved = await conn.fetchrow(
+                            "SELECT checkpoint,wake FROM public.runs WHERE id=$1", handle.run.id
+                        )
+                    assert saved["checkpoint"]["wake"] == handle.wake.checkpoint(
+                        handle.run.lease_epoch
+                    )
+                    assert saved["wake"] == {"role": "system", "content": [handle.wake.notice()]}
+                    assert slot.isoformat() not in str(saved["checkpoint"]["wake"])
                 assert f"task:{handle.task.id}" in handle.run.tainted_by
             assert sorted(elapsed)[18] < 1
             assert max(elapsed) < 5

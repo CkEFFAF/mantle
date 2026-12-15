@@ -1,6 +1,6 @@
 # m21 任务、触发器与侧栏面板
 
-里程碑：M2（任务面板、机器人侧栏的进展与问题）、M5（触发器面板、计划、摘要） · 包：`mantle.panels`、前端 `clients/web/src/panels/` · 依赖：m22、m09、m07 · 技术设计：[模块 21](../../mantle/design/technical-design.md#module-21-tasks-triggers-and-sidebar-panels)
+里程碑：M2（任务面板、机器人侧栏的进展与问题）、M5（触发器面板、计划、摘要） · 包：`mantle.panels`、前端 `clients/web/src/features/panels/`、`clients/web/src/features/tasks/` · 依赖：m22、m09、m07 · 技术设计：[模块 21](../../mantle/design/technical-design.md#module-21-tasks-triggers-and-sidebar-panels)
 
 ## 1. 范围
 
@@ -8,11 +8,18 @@
 
 ## 2. 数据模型
 
-无新表。面板配置在 `bots.sidebar jsonb`：`[{panel: "tasks"|"triggers"|"questions"|"files"|"records"|"usage"|"devices"|"custom", config: {...}}]`。自定义面板（M5）由插件声明（m05），按记录种类渲染。
+无新表。面板配置在 `bots.sidebar jsonb`：`[{panel: "tasks"|"triggers"|"questions"|"files"|"records"|"usage"|"devices"|"custom", config: {...}}]`。每项的 `config.visible` 保存可见性，隐藏的面板仍保留原顺序。八种面板各出现一次，至少保留一个可用面板。记录和自定义记录可使用 `config.record_type` 按种类筛选，自定义记录必须指定种类。M5 只允许目前已有的 note、todo、bookmark、decision、item。m05 提供插件面板声明和授权之前，不能把配置解释为脚本或外部地址。
+
+旧模板保存名称列表。首次读取时补齐任务、问题和触发器，映射已知的记录类别名并去重，直到本人保存才写入对象数组。普通机器人接口继续返回可见面板名称。
 
 ## 3. 接口
 
-M2 使用已有的任务和会话接口读取侧栏。总览按当前用户读取任务，聊天页用 `GET /v1/tasks?conversation=<id>` 读取关联任务，任务页可按机器人和状态过滤。WebSocket 的 `user` 频道通知任务与运行变化，选项问题由会话频道更新。M5 接入可配置侧栏时再提供 `GET /v1/bots/{id}/sidebar` 聚合接口和各面板专用频道。
+M2 使用已有的任务和会话接口读取侧栏。总览按当前用户读取任务，聊天页用 `GET /v1/tasks?conversation=<id>` 读取关联任务，任务页可按机器人和状态过滤。WebSocket 的 `user` 频道通知任务与运行变化，选项问题由会话频道更新。启用 M5 后，非停靠聊天侧栏可以按参与的机器人切换，展示该机器人的跨会话任务。任务页和输入框沿用原有查询范围。
+
+- `GET /v1/bots/{bot_id}/sidebar` 只返回可见面板需要的摘要、布局和 `revision_id`，关闭的集合为空，用量关闭时返回 null。响应禁止缓存。文件需要 M4。记录与文件只读本人在机器人作用域或其已加入的项目下的内容。
+- `PUT /v1/bots/{bot_id}/sidebar` 提交读取时的 `revision_id` 和完整 `panels`。在机器人行锁下比较规范化布局的 SHA-256，过期返回 409，非法布局返回 422。布局修改仅发出 `bot.updated`，保持运行配置版本，避免让审批或跨夜接续失效。
+- `sidebar:<bot_id>` 合并该机器人相关的任务、运行、触发器、审批和设置事件，按机器人重新读取。用同一个订阅维持顺序，避免同时订阅多个交叠频道。消息、记录、文件、设备和用量变化复用 `user`。断线定时刷新，重连后重取快照。
+- `/automations` 按机器人分页列出触发器。详情页编辑名称、计划与任务模板，提供手动触发、历史和删除。沿用 [m09](m09-automation.md) 的版本号、近期身份验证、幂等键及一次性 Webhook 密钥。
 
 面板数据契约：
 
@@ -33,7 +40,7 @@ M2 使用已有的任务和会话接口读取侧栏。总览按当前用户读�
 
 ## 5. 权限与安全
 
-面板数据全部经租户查询；访客只能看到共享给他们的机器人面板中的 `tasks`（自己触发的）。
+面板全部经租户查询，读写及订阅限本人浏览器会话，写入校验 CSRF。目前缺少机器人分享授权与访客触发任务的可靠归属，访客暂不开放。将来接入分享时，访客也只可读取自己触发的任务。侧栏不返回触发器密钥、任务模板、消息历史、审批正文或文件内容。审批详情通过 `GET /v1/approvals?approval_id=…&status=pending` 按 ID 读取本人请求，展开后才可操作。
 
 ## 6. 性能
 
@@ -41,7 +48,7 @@ M2 使用已有的任务和会话接口读取侧栏。总览按当前用户读�
 
 ## 7. 测试与验收
 
-- M2 集成测试验证会话过滤，浏览器测试验证任务状态更新。M5 为聚合接口增加各面板的契约测试。
+- M2 集成测试验证会话过滤，浏览器测试验证任务状态更新。M5 用内存和 PostgreSQL 验证权限、并发更新与版本隔离，真实网关覆盖八个面板、频道和数据最小化。
 - 端到端：任务状态变化在侧栏实时反映；等待卡的操作按钮完成对应动作。
 
 ## 8. 工作项

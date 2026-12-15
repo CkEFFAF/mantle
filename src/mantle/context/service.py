@@ -81,11 +81,25 @@ class ContextCompiler:
             raise ContextBudgetExceeded(
                 "The model cannot fit the stable instructions and current message"
             )
+        wake = []
+        if request.wake is not None:
+            text = request.wake.render(
+                self._estimator.count, min(remaining, request.window_tokens // 10)
+            )
+            if text:
+                wake.append(
+                    _Fragment(
+                        CompiledMessage("user", text),
+                        self._estimator.count(text),
+                        taint=f"task:{request.wake.task_id}",
+                    )
+                )
+                remaining -= _size(wake)
         used = set(request.exclude_ids)
         used.update(fragment.item.id for fragment in stable if fragment.item is not None)
         conversation = self._history(request, remaining, used)
         recalled = self._recall(request, remaining - _size(conversation), used)
-        fragments = (*stable, *recalled, *conversation, *current)
+        fragments = (*stable, *wake, *recalled, *conversation, *current)
         digest = sha256()
         for fragment in stable:
             digest.update(fragment.message.role.encode())

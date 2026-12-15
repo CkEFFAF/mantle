@@ -8,6 +8,7 @@ from uuid import UUID
 from pydantic import JsonValue
 
 from mantle.core.protocol import Clock, IdSource
+from mantle.substrate.agents_protocol import AgentMissing, AgentStore
 from mantle.substrate.device_access_protocol import (
     OP_CLASSES,
     AccessNotFound,
@@ -19,6 +20,7 @@ from mantle.substrate.device_access_protocol import (
     operation_fingerprint,
 )
 
+from .agent_meter import invoke_agent, launch_description, launch_scope, select_adapter
 from .protocol import DeviceBridge as DeviceBridge
 from .protocol import DeviceOffline as DeviceOffline
 from .protocol import DeviceView as DeviceView
@@ -26,7 +28,7 @@ from .protocol import InvokeOutcome as InvokeOutcome
 from .protocol import LogSink as LogSink
 from .tool_permissions import Check, ToolPermissions
 from .tools import Tool, ToolContext, ToolError, ToolResult
-from .transfer import TransferFailed, copy_file
+from .transfer import CheckedBridge, TransferFailed, copy_path
 
 MAX_TEXT = 32_000
 
@@ -48,12 +50,17 @@ def build_device_tools(
     clock: Clock,
     ids: IdSource,
     permissions: ToolPermissions | None = None,
+    ledger: AgentStore | None = None,
     before_effect: Callable[[ToolContext, UUID, str], Awaitable[None]] | None = None,
 ) -> list[Tool]:
     async def find(call: ToolContext, raw: JsonValue) -> DeviceView:
         wanted = str(raw).strip().lower()
-        for device in await bridge.devices(call.tenant):
-            if str(device.id) == wanted or device.name.lower() == wanted:
+        available = await bridge.devices(call.tenant)
+        for device in available:
+            if str(device.id) == wanted:
+                return device
+        for device in available:
+            if call.check_run is None and device.name.lower() == wanted:
                 return device
         raise ToolError("No such device; call devices.list")
 
@@ -130,9 +137,19 @@ def build_device_tools(
         op_class = OP_CLASSES[op]
         if not device.online:
             raise offline(device)
+        adapter = None
+        if op == "agent.run":
+            try:
+                adapter = await select_adapter(
+                    ledger, call.tenant, device, str(args["agent"]), policy=permissions is not None
+                )
+            except AgentMissing:
+                raise ToolError("Refresh agent inventory and check the policy settings") from None
+            args.update(launch_scope(adapter))
+        suffix = launch_description(adapter)
         check = (
             await permissions.device(
-                call, device.id, op, args, f"{describe(op, args)} on {device.name}"
+                call, device.id, op, args, f"{describe(op, args)} on {device.name}{suffix}"
             )
             if permissions
             else None
@@ -146,10 +163,27 @@ def build_device_tools(
             check.use if check else ApprovalUse(call.task.id, op, operation_fingerprint(args)),
         )
         if root is None:
-            return await ask(call, device, op, path, args, check=check)
+            return await ask(call, device, op, path, args, context=suffix, check=check)
         if before_effect and op in ("shell.exec", "files.write"):
             await before_effect(call, device.id, op)
         try:
+            if op == "agent.run":
+                try:
+                    return await invoke_agent(
+                        ledger,
+                        adapter,
+                        call.tenant,
+                        device,
+                        bridge,
+                        {**args, "allowed_root": root},
+                        call.run,
+                        clock,
+                        ids,
+                        timeout_s=timeout_s,
+                        fence=bool(permissions and call.run.lease_expires_at),
+                    )
+                except AgentMissing:
+                    raise ToolError("Agent session is no longer active") from None
             outcome = await bridge.invoke(
                 call.tenant,
                 device.id,
@@ -346,8 +380,8 @@ def build_device_tools(
         if before_effect:
             await before_effect(call, target.id, "files.write")
         try:
-            copied = await copy_file(
-                bridge,
+            copied = await copy_path(
+                CheckedBridge(bridge, call.check_run) if call.check_run else bridge,
                 call.tenant,
                 source=source.id,
                 source_path=source_path,
@@ -362,8 +396,14 @@ def build_device_tools(
             raise ToolError(f"The copy failed: {error.message}", trust="untrusted") from None
         except DeviceOffline:
             raise ToolError("A device went offline during the copy") from None
+        what = (
+            f"{copied.files} files ({copied.bytes} bytes)"
+            if copied.folder
+            else f"{copied.bytes} bytes"
+        )
+        checked_note = ", checked against the source" if copied.verified else ""
         return ToolResult(
-            f"Copied {copied.bytes} bytes to {target.name}:{copied.path}.",
+            f"Copied {what} to {target.name}:{copied.path}{checked_note}.",
             trust="untrusted",
             references=(f"device:{target.id}",),
         )
@@ -448,7 +488,7 @@ def build_device_tools(
         ),
         Tool(
             "device.copy",
-            "Copy a file from one of the user's devices to another (or within one device).",
+            "Copy a file or folder from one of the user's devices to another (or within one).",
             {
                 "type": "object",
                 "properties": {

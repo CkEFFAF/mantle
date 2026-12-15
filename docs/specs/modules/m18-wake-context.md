@@ -8,13 +8,13 @@
 
 ## 2. 数据模型
 
-无新表。唤醒包作为运行的第一条系统消息保存（`messages.role=system`，`content` 中 `kind=wake`），并在 `runs.checkpoint.wake` 中保存结构化版本。
+无新表。启用 M5 后，`runs.wake` 保存本次激活的系统提示，`runs.checkpoint.wake` 保存结构化版本。已有活动会话时，还在同一事务把提示作为本次激活的第一条系统消息保存（`messages.role=system`，`content` 中 `kind=wake`）。后台任务没有会话，消息表要求非空的会话外键，因此只写运行，不额外建聊天。提示使用固定文案，避免在会话和消息事件中复制模型结果。
 
 ## 3. 接口
 
 ```python
 class WakeBuilder(Protocol):
-    async def build(self, ctx, cause: WakeCause, task: Task) -> WakePacket
+    def build(self, task: Task, run: Run, facts: WakeFacts, constraints: tuple[str, ...]) -> WakePacket
 
 @dataclass(frozen=True)
 class WakePacket:
@@ -33,9 +33,15 @@ class WakePacket:
 - 唤醒包放在编译器置顶槽位之后（m02 槽位 4 与 5 之间），预算 ≤ 10%。
 - 夜间策略（`bots.night_policy`）：`quiet`（只做不打扰的工作，问题累积到早间摘要）、`normal`、`urgent_only`。
 
+构建分两步。网关的 `PrepareWake` 组合权限、时间、设备、限额与仓储快照，`context.wake.WakeBuilder` 只做确定性组装。等待恢复时由任务状态机记下原因与等待起点，成功保存时消费标记。普通检查点写入保留已有唤醒内容，下一次尝试清理旧包后重新生成。
+
+已连接的模型上下文按实际窗口和可用空间取小值，重新编译时再次计数，超长的上次结果保留首尾或省略。不启用 M3 时，原生简化提示按最小路由窗口 1024 估算。支持简报的外部代理也使用编译器。唤醒不会引入新的模型调用。
+
 ## 5. 权限与安全
 
-唤醒包只包含任务作用域内主体可读的数据；事件中的 `untrusted` 内容保持标注。
+只在知识边界内、读取判定为允许时预载。会话任务要求机器人仍为成员，按会话 ID 限定消息与问题。对没有会话的任务按明确的同一作用域查询，事件只传类别和计数，保留 `untrusted` 标注。触发器原因采用名称和调度、事件类型或观察窗口等元数据，原始条件表达式和私有输入不进入简报。
+
+可复用上次摘要的自动任务要求同一个机器人版本，并且属于同一代触发器或同一工作流运行的相同节点。若包含需要强制隔离的网页或邮件来源，省略原文。运行检查点只引用上次运行及其进度，不复制原始摘要。实际传给模型的摘录受独立预算、转义和不可信来源标记约束。详见[实施与验收](../../development/m5-wake.md)。
 
 ## 6. 性能
 

@@ -10,7 +10,9 @@ from uuid import UUID
 
 from mantle_protocol.model_completion import LocalCompletionRequest, LocalMessage
 
+from mantle.attention.delivery import DeliveryService, Dispatcher
 from mantle.attention.service import Attention
+from mantle.auth.mail import MailMessage, SmtpMailer
 from mantle.auth.principal import background_principal, with_memberships
 from mantle.automation.service import TriggerEngine
 from mantle.automation.workflows import WorkflowEngine
@@ -37,6 +39,8 @@ from mantle.ops.timers import MAINTAIN_EVENTS, PURGE_AUTH, PURGE_CONTEXT, Timers
 from mantle.ops.worker import run_worker, wait_for_work
 from mantle.substrate.auth import PostgresAuthStore, PostgresNightSchedule
 from mantle.substrate.bots import PostgresBotStore
+from mantle.substrate.channels import PostgresChannelStore
+from mantle.substrate.channels_protocol import MORNING, SEND
 from mantle.substrate.context_traces import PostgresContextRetention
 from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.database import CONNECTION_ERRORS, Database
@@ -249,10 +253,50 @@ def evaluation_worker(database: Database, config: Settings, clock: Clock) -> Wor
     return worker
 
 
+def channel_worker(
+    database: Database, clock: Clock, config: Settings, *, dispatcher: Dispatcher | None = None
+) -> Worker:
+    worker = Worker(PostgresJobQueue(database, kinds=(SEND, MORNING)), clock)
+    if not dispatcher:
+        assert database.action_keys
+        smtp = SmtpMailer(config) if config.smtp_host else None
+
+        async def mail(address: str, text: str) -> None:
+            assert smtp
+            await smtp.send(MailMessage(address, "Mantle", text))
+
+        dispatcher = Dispatcher(
+            database.action_keys,
+            config.public_url or "",
+            config.notification_webhook_hosts,
+            mail if smtp else None,
+        )
+    directory = PostgresNightSchedule(database)
+    service = DeliveryService(
+        PostgresChannelStore(database, PostgresEventLog(database, clock)),
+        dispatcher,
+        clock,
+        UUID7Source(clock),
+    )
+
+    @worker.job_handler(SEND)
+    @worker.job_handler(MORNING)
+    async def send(job: Job) -> None:
+        if job.owner_id and await directory.active(job.owner_id):
+            await service.consume(background_principal(job.owner_id).tenant(), job)
+
+    return worker
+
+
 def inbox_worker(database: Database, clock: Clock) -> Worker:
     worker = Worker(PostgresJobQueue(database, kinds=(DELIVER,)), clock)
     events = PostgresEventLog(database, clock)
-    service = Attention(PostgresInboxStore(database, events), clock, UUID7Source(clock))
+    service = Attention(
+        PostgresInboxStore(database, events),
+        clock,
+        UUID7Source(clock),
+        external=database.channels_enabled,
+    )
     tasks = PostgresTaskStore(database, events)
     bots = PostgresBotStore(database, events)
     messages = PostgresConversationStore(database, events)
@@ -513,6 +557,11 @@ async def _run(config: Settings) -> None:
                         )
                     if {"m2", "m4"} <= config.features:
                         database.inbox_enabled = True
+                        if "m5" in config.features:
+                            database.channels_enabled = True
+                            group.create_task(
+                                _background(channel_worker(database, clock, config), stop)
+                            )
                         database.action_ids = UUID7Source(clock)
                         group.create_task(_background(inbox_worker(database, clock), stop))
                         group.create_task(

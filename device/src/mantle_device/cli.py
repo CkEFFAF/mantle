@@ -6,15 +6,19 @@ import json
 import os
 import sys
 from pathlib import Path
+from uuid import UUID
 
 from cryptography import x509
 
+from . import relay
 from .acp import available_agents, configured_agents, set_agent
+from .agents import catalog, sandbox
 from .connection import connected_recently, run_device
 from .enrollment import enroll
 from .errors import DeviceError
 from .files import OperationError, allowed_roots, excluded_roots, set_allowed, set_excluded
 from .inventory import collect_inventory, exclusions
+from .proxy import allowed_ports, set_ports
 from .storage import Configuration
 
 
@@ -36,7 +40,20 @@ def _arguments() -> argparse.ArgumentParser:
     inventory.add_argument("--exclude", default="")
     inventory.add_argument("--json", action="store_true", help="Write compact JSON")
     commands.add_parser("status", help="Show local enrollment and connection status")
-    commands.add_parser("run", help="Connect and stay online")
+    run = commands.add_parser("run", help="Connect and stay online")
+    run.add_argument("--via-port", type=int)
+    run.add_argument("--via-link", type=UUID)
+    run.add_argument("--expected-device", type=UUID)
+    jump = commands.add_parser(
+        "relay", help="Manage local SSH aliases allowed to connect registered targets"
+    )
+    sub = jump.add_subparsers(dest="relay_action", required=True)
+    grant = sub.add_parser("allow")
+    grant.add_argument("alias")
+    grant.add_argument("--target", required=True, type=UUID)
+    grant.add_argument("--port", type=int, required=True, help="Unused loopback port on the target")
+    sub.add_parser("disallow").add_argument("alias")
+    sub.add_parser("list")
     commands.add_parser("forget", help="Remove this device's local credentials")
     allow = commands.add_parser("allow", help="Let Mantle work inside a folder on this device")
     allow.add_argument("path", type=Path)
@@ -55,11 +72,27 @@ def _arguments() -> argparse.ArgumentParser:
         action="store_true",
         help="Use a temporary .mantle/context.md for an agent without MCP",
     )
+    add.add_argument("--tier", choices=("acp", "cli", "terminal"), default="acp")
+    add.add_argument("--delivery", choices=("none", "branch", "patch"), default="none")
     add.add_argument("name")
     add.add_argument("argv", nargs=argparse.REMAINDER)
     agent_commands.add_parser("list", help="List configured agents and whether they are installed")
     remove = agent_commands.add_parser("remove", help="Remove a configured agent")
     remove.add_argument("name")
+    served = commands.add_parser(
+        "proxy", help="Let Mantle open local web services (TensorBoard, Jupyter) on ports"
+    )
+    proxy_commands = served.add_subparsers(dest="proxy_command", required=True)
+    for name, text in (("allow", "Allow a local port"), ("disallow", "Stop allowing a port")):
+        action = proxy_commands.add_parser(name, help=text)
+        if name == "allow":
+            action.add_argument(
+                "--mounted",
+                action="store_true",
+                help="Keep the external view prefix for a service with a base URL",
+            )
+        action.add_argument("port", type=int, choices=range(1, 65536), metavar="PORT")
+    proxy_commands.add_parser("list", help="List the allowed ports")
     return parser
 
 
@@ -120,7 +153,28 @@ def main(argv: list[str] | None = None) -> int:
             case "status":
                 _display_status(config)
             case "run":
-                asyncio.run(run_device(config))
+                asyncio.run(
+                    run_device(
+                        config,
+                        via_port=args.via_port,
+                        via_link=args.via_link,
+                        expected_device=args.expected_device,
+                    )
+                )
+            case "relay":
+                if args.relay_action == "list":
+                    for alias, port in sorted(relay.allowed(config.directory).items()):
+                        print(f"{alias} {port}")
+                else:
+                    try:
+                        relay.configure(
+                            config.directory,
+                            args.alias,
+                            args.port if args.relay_action == "allow" else None,
+                            args.target if args.relay_action == "allow" else None,
+                        )
+                    except ValueError:
+                        raise DeviceError("Invalid relay alias or port") from None
             case "allow":
                 folder = args.path.expanduser().resolve()
                 if not folder.is_dir():
@@ -155,16 +209,33 @@ def main(argv: list[str] | None = None) -> int:
                     argv = [a for a in args.argv if a != "--"]
                     if not argv:
                         raise DeviceError("Give the agent's command after --")
+                    if args.tier != "acp" and not sandbox.supported(argv):
+                        raise DeviceError("CLI and terminal require Docker and IMAGE@sha256:DIGEST")
+                    catalog.configure(config.directory, args.name, args.tier, args.delivery)
                     set_agent(config.directory, args.name, argv, mcp=not args.no_mcp)
-                    print(f"Added {args.name}: {' '.join(argv)}")
+                    print(f"Added {args.name} ({args.tier})")
                 elif args.agent_command == "remove":
                     set_agent(config.directory, args.name, None)
+                    catalog.configure(config.directory, args.name, "acp", "none")
                     print(f"Removed {args.name}")
                 else:
                     installed = set(available_agents(config.directory))
-                    for name, argv in sorted(configured_agents(config.directory).items()):
+                    for name in sorted(configured_agents(config.directory)):
                         state = "installed" if name in installed else "missing"
-                        print(f"{name}\t{state}\t{' '.join(argv)}")
+                        print(f"{name}\t{state}\t{catalog.profile(config.directory, name).tier}")
+            case "proxy":
+                ports = allowed_ports(config.directory)
+                if args.proxy_command == "allow":
+                    set_ports(
+                        config.directory, [*ports, args.port], configure=(args.port, args.mounted)
+                    )
+                    print(f"Mantle may open 127.0.0.1:{args.port} on this device")
+                elif args.proxy_command == "disallow":
+                    set_ports(config.directory, [p for p in ports if p != args.port])
+                    print(f"Port {args.port} is no longer allowed")
+                else:
+                    for port in ports:
+                        print(port)
             case "forget":
                 with config.running():
                     config.forget()

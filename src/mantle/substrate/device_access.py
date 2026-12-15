@@ -15,6 +15,7 @@ from .bots import PostgresBotStore
 from .bots_protocol import BotChanges
 from .database import Database, DatabaseUnitOfWork
 from .device_access_protocol import (
+    AGENT_PERMISSION,
     APPLY_APPROVAL,
     EXPIRE_APPROVAL,
     AccessNotFound,
@@ -115,7 +116,18 @@ _DECIDE = f"""
       decided_via = CASE WHEN $5::boolean THEN 'reply' ELSE 'ui' END,
       invocation = CASE WHEN $2 = 'approved' THEN invocation END
     WHERE id = $1 AND status = 'pending' AND (expires_at IS NULL OR expires_at > $4)
-      AND (NOT $3 OR (NOT $5 AND op <> 'workflow.approve'))
+      AND (NOT $3 OR (NOT $5 AND op NOT IN ('workflow.approve', 'agent.permission')))
+    RETURNING {_APPROVAL}
+"""
+_AGENT_REQUEST = f"""
+    SELECT {_APPROVAL} FROM public.approvals
+    WHERE run_id = $1 AND op = 'agent.permission' AND detail->>'request' = $2
+    ORDER BY created_at DESC, id DESC LIMIT 1
+"""
+_CLOSE_AGENT_REQUESTS = f"""
+    UPDATE public.approvals SET status = 'cancelled', decided_at = $2, decided_via = 'rule'
+    WHERE run_id = $1 AND op = 'agent.permission' AND status = 'pending'
+      AND ($3::text IS NULL OR detail->>'request'=$3)
     RETURNING {_APPROVAL}
 """
 _EXPIRE = f"""
@@ -411,7 +423,7 @@ class PostgresDeviceAccessStore:
                     now,
                     work=unit,
                 )
-            if approve and decided.device_id is not None:
+            if approve and decided.device_id is not None and decided.op != AGENT_PERMISSION:
                 standing = remember and decided.review is None
                 await conn.execute(
                     _ADD,
@@ -427,6 +439,28 @@ class PostgresDeviceAccessStore:
                 )
             await record_approval(self._database, self._events, ctx, unit, decided, now)
         return decided
+
+    @tenant_query
+    async def agent_request(
+        self, ctx: TenantContext, run_id: UUID, request: str
+    ) -> Approval | None:
+        async with self._database.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(_AGENT_REQUEST, run_id, request)
+        return None if row is None else _approval(row)
+
+    @tenant_query
+    async def close_agent_requests(
+        self, ctx: TenantContext, run_id: UUID, now: datetime, *, request: str | None = None
+    ) -> list[Approval]:
+        async with self._database.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self._database, ctx)
+            closed = [
+                _approval(row)
+                for row in await conn.fetch(_CLOSE_AGENT_REQUESTS, run_id, now, request)
+            ]
+            for approval in closed:
+                await record_approval(self._database, self._events, ctx, unit, approval, now)
+        return closed
 
     @tenant_query
     async def take_invocation(

@@ -119,12 +119,34 @@ const routeTree = root.addChildren([
         component: lazyRouteComponent(() => import('../features/actions/page'), 'ActionHistoryPage'),
       }),
       createRoute({
-        getParentRoute: () => workbench, path: '/approvals',
+        getParentRoute: () => workbench, path: '/approvals', validateSearch: focusSearch,
         component: lazyRouteComponent(() => import('../features/inbox/approvals'), 'ApprovalsPage'),
+      }),
+      createRoute({
+        getParentRoute: () => workbench, path: '/inbox/channels',
+        component: lazyRouteComponent(() => import('../features/inbox/channels'), 'ChannelsPage'),
       }),
       createRoute({
         getParentRoute: () => workbench, path: '/inbox',
         component: lazyRouteComponent(() => import('../features/inbox/page'), 'InboxPage'),
+      }),
+      createRoute({
+        getParentRoute: () => workbench, path: '/automations',
+        validateSearch: (search: Record<string, unknown>): { bot?: string } =>
+          typeof search.bot === 'string' ? { bot: search.bot } : {},
+        component: lazyRouteComponent(() => import('../features/panels/page'), 'AutomationsPage'),
+      }),
+      createRoute({
+        getParentRoute: () => workbench, path: '/automations/workflows',
+        component: lazyRouteComponent(() => import('../features/panels/workflows'), 'WorkflowsPage'),
+      }),
+      createRoute({
+        getParentRoute: () => workbench, path: '/automations/workflows/$workflowId', validateSearch: focusSearch,
+        component: lazyRouteComponent(() => import('../features/panels/workflows'), 'WorkflowPage'),
+      }),
+      createRoute({
+        getParentRoute: () => workbench, path: '/automations/triggers/$triggerId',
+        component: lazyRouteComponent(() => import('../features/panels/page'), 'TriggerPage'),
       }),
       createRoute({
         getParentRoute: () => workbench, path: '/tasks', validateSearch: focusSearch,
@@ -183,6 +205,9 @@ const routeTree = root.addChildren([
     ]),
     createRoute({ getParentRoute: () => workspace, path: '/settings/security',
       component: lazyRouteComponent(() => import('../features/account/security'), 'SecurityPage') }),
+    createRoute({ getParentRoute: () => workspace, path: '/network',
+      validateSearch: (search: Record<string, unknown>): { via?: string } => typeof search.via === 'string' ? { via: search.via } : {},
+      component: lazyRouteComponent(() => import('../features/devices/network'), 'NetworkPage') }),
     createRoute({ getParentRoute: () => workspace, path: '/devices',
       component: lazyRouteComponent(() => import('../features/devices/pages'), 'DeviceListPage') }),
     createRoute({ getParentRoute: () => workspace, path: '/devices/$deviceId',

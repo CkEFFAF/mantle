@@ -87,3 +87,61 @@ async def test_quiet_hours_defer_but_never_hide_urgent_or_leak_to_another_accoun
     assert urgent.id == normal.id and urgent.count == 2 and not urgent.snoozed_until
     assert (await store.page(USER, "unread", clock.now())) == ([urgent], 1)
     assert await service.notify(USER, SAMPLE, rules={"task.failed": {"normal": []}}) is None
+
+
+@pytest.mark.parametrize(
+    ("policy", "urgent", "deferred"),
+    [
+        ("quiet", False, True),
+        ("quiet", True, True),
+        ("urgent_only", True, False),
+        ("urgent_only", False, True),
+        ("normal", False, False),
+    ],
+)
+async def test_night_questions_accumulate_unless_urgent_allowed(policy, urgent, deferred):
+    clock = FakeClock()
+    store = InMemoryInboxStore(InMemoryEventLog(clock))
+    service = Attention(store, clock, UUID7Source(clock))
+    intent = SAMPLE.model_copy(
+        update={"kind": "task.waiting", "priority": "urgent" if urgent else "high"}
+    )
+    notice = await service.notify(USER, intent, night_policy=policy)
+    assert notice.delivered.digest == deferred
+    assert bool(notice.snoozed_until) == deferred
+    assert (await store.page(USER, "digest", clock.now()))[0] == []
+    assert (await store.page(USER, "inbox", clock.now()))[0] == ([] if deferred else [notice])
+    clock.advance(timedelta(hours=8))
+    assert (await store.page(USER, "digest", clock.now()))[0] == ([notice] if deferred else [])
+    assert (await store.page(USER, "inbox", clock.now()))[0] == [notice]
+
+
+async def test_night_does_not_bypass_disabled_channels():
+    clock = FakeClock()
+    store = InMemoryInboxStore(InMemoryEventLog(clock))
+    service = Attention(store, clock, UUID7Source(clock))
+    intent = SAMPLE.model_copy(update={"kind": "task.waiting"})
+    rules = {"task.waiting": {"normal": ["in_app"]}}
+    item = await service.notify(USER, intent, rules=rules, night_policy="quiet")
+    assert item.snoozed_until and not item.delivered.digest
+    await store.save(
+        USER, Preferences(version=0, channels=Channels(in_app=False), digest=Digest(enabled=False))
+    )
+    assert await service.notify(USER, intent, night_policy="quiet") is None
+
+
+async def test_urgent_upgrade_keeps_quiet_snooze_and_digest():
+    clock = FakeClock()
+    store = InMemoryInboxStore(InMemoryEventLog(clock))
+    service = Attention(store, clock, UUID7Source(clock))
+    question = SAMPLE.model_copy(update={"kind": "task.waiting", "priority": "high"})
+    first = await service.notify(USER, question)
+    assert not first.delivered.digest
+    clock.advance(timedelta(minutes=2))
+    updated = await service.notify(
+        USER, question.model_copy(update={"priority": "urgent"}), night_policy="quiet"
+    )
+    assert updated.id == first.id and updated.priority == "urgent" and updated.count == 2
+    assert updated.snoozed_until == first.created_at + timedelta(hours=8)
+    assert (await store.page(USER, "inbox", clock.now()))[0] == []
+    assert (await store.page(USER, "digest", updated.snoozed_until))[0] == [updated]

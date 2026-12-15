@@ -8,8 +8,10 @@ import shutil
 import stat
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from io import BufferedReader
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from time import sleep
 from typing import Any, Protocol
 from uuid import UUID
 
@@ -17,6 +19,7 @@ from mantle.core.settings import Settings
 from mantle.substrate.library_protocol import Invalid, StorageUnavailable, Upload
 
 _CHUNK = 1024 * 1024
+_VERIFY_DELAYS = (0.002, 0.008, 0.032) if os.name == "nt" else ()
 
 
 def object_key(user: UUID, digest: str) -> str:
@@ -148,6 +151,17 @@ async def _stream(reader: Reader, size: int) -> AsyncIterator[bytes]:
         await asyncio.to_thread(reader.close)
 
 
+def _open_winner(target: Path) -> BufferedReader:
+    # On Windows the destination name can be visible just before the publishing
+    # rename releases its handle. Retry only the read open, in the I/O thread.
+    for delay in _VERIFY_DELAYS:
+        try:
+            return target.open("rb")
+        except PermissionError:
+            sleep(delay)
+    return target.open("rb")
+
+
 class LocalBlobs:
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -164,7 +178,7 @@ class LocalBlobs:
             existing = target.lstat()
             if not stat.S_ISREG(existing.st_mode) or existing.st_size != file.size:
                 raise
-            with target.open("rb") as handle:
+            with _open_winner(target) as handle:
                 if (
                     not os.path.samestat(existing, os.fstat(handle.fileno()))
                     or hashlib.file_digest(handle, "sha256").hexdigest() != file.sha256

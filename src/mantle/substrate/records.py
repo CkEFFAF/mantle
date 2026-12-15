@@ -231,8 +231,11 @@ class PostgresRecordStore:
             return record
 
     @tenant_query
-    async def get(self, ctx: TenantContext, record_id: UUID) -> Record | None:
-        async with self._database.tenant_transaction(ctx) as conn:
+    async def get(
+        self, ctx: TenantContext, record_id: UUID, *, work: UnitOfWork | None = None
+    ) -> Record | None:
+        async with self._database.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._database, ctx)
             row = await conn.fetchrow(_GET, record_id)
         return None if row is None else _record(row)
 

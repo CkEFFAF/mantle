@@ -4,6 +4,8 @@ import { ExternalLink } from 'lucide-react'
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { components } from '../../api/schema'
+import { workspaceFeatures } from '../auth/features'
 import { api } from '../../api/client'
 import { requireOk, responseData } from '../../api/result'
 import { useAction } from '../../ui/use-action'
@@ -21,7 +23,7 @@ const statuses = ['queued', 'running', 'waiting', 'paused', 'done', 'failed', 'c
 const canPause = new Set<TaskStatus>(['queued', 'running', 'waiting'])
 const canCancel = new Set<TaskStatus>(['queued', 'running', 'waiting', 'paused'])
 
-function TaskCard({ task, bot, compact }: { task: Task; bot?: Bot; compact?: boolean }) {
+export function TaskCard({ task, bot, compact }: { task: Task | components['schemas']['PanelTask']; bot?: Bot; compact?: boolean }) {
   const { t, i18n } = useTranslation()
   const { profile } = useViewer()
   const query = useQueryClient()
@@ -37,6 +39,7 @@ function TaskCard({ task, bot, compact }: { task: Task; bot?: Bot; compact?: boo
 
   function refresh() {
     void query.invalidateQueries({ queryKey: [...m2Key(profile.user_id), 'tasks'] })
+    void query.invalidateQueries({ queryKey: [...m2Key(profile.user_id), 'sidebar', task.bot_id] })
     void query.invalidateQueries({ queryKey: runsQuery(profile.user_id, task.id).queryKey })
   }
 
@@ -71,6 +74,7 @@ function TaskCard({ task, bot, compact }: { task: Task; bot?: Bot; compact?: boo
       <BotAvatar bot={bot} />
       <div className={styles.identity}>
         <h3>{task.title}</h3>
+        {'model' in task && (task.device || task.model) && <p>{[task.device, task.model].filter(Boolean).join(' · ')}</p>}
         {(bot || stage) && <p>{[bot?.name, stage && t(`m2.task.stage.${stage}`, { defaultValue: stage })].filter(Boolean).join(' · ')}</p>}
       </div>
       <span className={styles.status} data-status={task.status}>{t(`m2.task.state.${task.status}`)}</span>
@@ -79,7 +83,7 @@ function TaskCard({ task, bot, compact }: { task: Task; bot?: Bot; compact?: boo
     {progress !== null && <div className={styles.progress}>
       <progress value={progress} max={100} aria-label={task.title} /><span>{progress}%</span>
     </div>}
-    {!compact && task.description && <p className={styles.description}>{task.description}</p>}
+    {!compact && 'description' in task && task.description && <p className={styles.description}>{task.description}</p>}
     <div className={styles.actions}>
       {canPause.has(task.status) && <button type="button" onClick={() => control('pause')} disabled={action.busy}>{t('m2.task.pause')}</button>}
       {task.status === 'paused' && <button type="button" onClick={() => control('resume')} disabled={action.busy}>{t('m2.task.resume')}</button>}
@@ -92,6 +96,7 @@ function TaskCard({ task, bot, compact }: { task: Task; bot?: Bot; compact?: boo
         aria-label={conversationAction} title={conversationAction}>
         <ExternalLink size={12} />{(!compact || task.waiting_on === 'user') && conversationAction}
       </Link>}
+      {task.waiting_on === 'approval' && <Link to="/approvals">{t('inbox.approvals')}</Link>}
       {task.waiting_on === 'quota' && <Link to="/usage">{t('m2.meter.limits')}</Link>}
       {task.waiting_on === 'device' && <Link to="/devices">{t('m2.device')}</Link>}
     </div>
@@ -151,6 +156,7 @@ export function TasksPage({ initialBot = '', scope }: { initialBot?: string; sco
   const { t } = useTranslation()
   const { profile } = useViewer()
   const bots = useQuery(botsQuery(profile.user_id))
+  const features = useQuery(workspaceFeatures)
   const [bot, setBot] = useState(initialBot)
   const [status, setStatus] = useState<TaskStatus | ''>('')
   const focus = useMatch({ from: '/workspace/m2/tasks', shouldThrow: false })?.search.focus
@@ -168,6 +174,7 @@ export function TasksPage({ initialBot = '', scope }: { initialBot?: string; sco
   </div>
   return <div className={work.page}>
     <div className={work.buttonRow}>
+      {features.data?.approvals && <Link className={shared.button} to="/automations" search={{ bot: bot || undefined }}>{t('auto.title')}</Link>}
       <label className={shared.field}>{t('m2.bot')}<select value={bot} onChange={(event) => setBot(event.target.value)}>
         <option value="">{t('m2.task.allBots')}</option>
         {bots.data?.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
