@@ -345,6 +345,7 @@ class DeviceLinks:
                                 CALL_FEATURE,
                                 BRIEF_FEATURE,
                                 "files.v2",
+                                "transfer.v1",
                                 "jobs.v1",
                                 "proxy.v1",
                                 "relay.v1",

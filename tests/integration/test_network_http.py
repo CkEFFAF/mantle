@@ -69,6 +69,7 @@ async def test_network_is_owned_and_uses_recent_login(
             assert step.status_code == 204
             return {CSRF_HEADER: step.headers[CSRF_HEADER]}
 
+        assert (await owner.get("/v1/transfers")).status_code == 401
         catalog = f"/v1/devices/{DEVICE}/agents"
         assert (await owner.get(catalog)).status_code == 401
         assert (await owner.get(graph)).status_code == 401
@@ -80,7 +81,56 @@ async def test_network_is_owned_and_uses_recent_login(
 
         from mantle_protocol import ResultPayload
 
+        from mantle.gateway.device_work import bridge
         from mantle.gateway.routes.agents import refresh
+        from mantle.runtime.protocol import DeviceView, InvokeOutcome
+
+        source = {
+            "from_device": str(DEVICE),
+            "to_device": str(DEVICE),
+            "from_path": "/src",
+            "to_path": "/dst",
+        }
+        assert (await owner.post("/v1/transfers", json=source)).status_code in (401, 403)
+        connection = Mock()
+
+        async def views(ctx):
+            if ctx != OWNER:
+                return []
+            return [DeviceView(DEVICE, "laptop", True, frozenset({"files.v2", "transfer.v1"}))]
+
+        connection.devices = views
+        started = asyncio.Event()
+
+        async def wait_for_source(ctx, device, op, args, **kwargs):
+            if op == "files.stat":
+                started.set()
+                await asyncio.Event().wait()
+            return InvokeOutcome(True, {"written": 0})
+
+        connection.invoke = wait_for_source
+        app.dependency_overrides[bridge] = lambda: connection
+        try:
+            denied = await other.post("/v1/transfers", headers=bob, json=source)
+            assert denied.status_code == 404
+            created = await owner.post("/v1/transfers", headers=alice, json=source)
+            assert created.status_code == 202, created.text
+            await started.wait()
+            url = "/v1/transfers/" + created.json()["id"]
+            assert (await other.get(url)).status_code == 404
+            assert (await other.get("/v1/transfers")).json() == {"items": []}
+            assert (await other.post(url + "/cancel", headers=bob)).status_code == 404
+            assert (await owner.post(url + "/pause", headers=alice)).json()["status"] == "paused"
+            started.clear()
+            assert (await owner.post(url + "/resume", headers=alice)).json()["status"] == "running"
+            await started.wait()
+            assert (await owner.post(url + "/cancel", headers=alice)).json()[
+                "status"
+            ] == "cancelled"
+            assert (await owner.post(url + "/resume", headers=alice)).status_code == 409
+            assert (await owner.get(url)).json()["status"] == "cancelled"
+        finally:
+            app.dependency_overrides.pop(bridge)
 
         links = Mock()
         links.online.return_value = {"agents.v1"}

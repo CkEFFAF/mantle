@@ -12,6 +12,7 @@ import { useViewer, viewerKey } from '../auth/viewer'
 import { EnrollDialog } from './enrollment'
 import { DeviceSharing } from './sharing'
 import { AgentInventory } from './agents'
+import { DeviceTransfers } from './transfers'
 import { workspaceFeatures } from '../auth/features'
 import { DeviceFiles, DeviceWork } from './work'
 
@@ -118,6 +119,7 @@ function DeviceDetail({ deviceId }: { deviceId: string }) {
           {device.isSuccess && features.data?.layouts && row.status === 'online' && (read === true || roots.length > 0) &&
             <DeviceFiles key={JSON.stringify([read, write])} deviceId={deviceId}
               shared={{ roots, write: Array.isArray(write) ? write.filter((path): path is string => typeof path === 'string') : write === true }} />}
+          {owns && !revoked && row.status !== 'online' && features.data?.network && <DeviceTransfers deviceId={deviceId} />}
           <DeviceInventory deviceId={deviceId} showInventory={owns || manage} />
           {owns && <DeviceEvents deviceId={deviceId} />}
           {owns && <DeviceSharing deviceId={deviceId} revoked={revoked} />}

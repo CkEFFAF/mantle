@@ -33,6 +33,12 @@ export const devicesEn = {
     class: { files_read: 'Read files', files_write: 'Write files', shell: 'Run commands', agent: 'Run coding agents' },
   },
   title: 'Devices',
+  transfers: {
+    title: 'File transfers', empty: 'No recent transfers for this device.', via: 'Via server', started: 'Copy started. See File transfers below for progress.',
+    track: 'Run in the background with verified chunks (requires an updated destination)',
+    pause: 'Pause', resume: 'Resume', cancel: 'Cancel', running: 'Copying', verifying: 'Verifying', paused: 'Paused', cancelled: 'Cancelled', failed: 'Failed', done: 'Complete',
+    verified: 'SHA-256 verified', uncertain: 'Delivery could not be confirmed. Check the destination before copying again.',
+  },
   agentInventory: { title: 'Local agents', noData: 'Waiting for the device to report its agents.', available: 'Available', missing: 'Not detected', sessions: 'Recent sessions', usage: 'Agent usage is separate from Mantle model charges.', tokens: '{{input}} input · {{output}} output tokens' },
   network: {
     title: 'Device network', add: 'Add a link through this device', routes: 'Paths from Mantle',
@@ -134,6 +140,12 @@ export const devicesZh = {
     class: { files_read: '读取文件', files_write: '写入文件', shell: '运行命令', agent: '运行编程代理' },
   },
   title: '设备',
+  transfers: {
+    title: '文件传输', empty: '这台设备暂无近期传输。', via: '服务器中转', started: '已开始复制，可在下方的文件传输中查看进度。',
+    track: '后台复制并校验分块（需要目标设备升级）',
+    pause: '暂停', resume: '继续', cancel: '取消', running: '复制中', verifying: '校验中', paused: '已暂停', cancelled: '已取消', failed: '失败', done: '已完成',
+    verified: 'SHA-256 校验通过', uncertain: '无法确认是否送达，请先检查目标文件再决定是否重新复制。',
+  },
   agentInventory: { title: '本地代理', noData: '等待设备上报代理。', available: '可用', missing: '未检测到', sessions: '近期运行', usage: '本地代理用量单独记录，不计入 Mantle 模型费用。', tokens: '输入 {{input}} · 输出 {{output}} 个词元' },
   network: {
     title: '设备网络', add: '经此设备添加链路', routes: '从 Mantle 到设备的路径',

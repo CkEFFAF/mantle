@@ -47,6 +47,7 @@ FEATURES = (
     "brief.v1",
     "files",
     "files.v2",
+    "transfer.v1",
     "shell",
     "acp",
     "jobs.v1",
@@ -89,8 +90,8 @@ class Operations:
             )
         )
 
-    def close_transfers(self) -> None:
-        self._files.close()
+    def close_transfers(self, *, reconnect: bool = False) -> None:
+        self._files.close(reconnect=reconnect)
 
     def _inside(self, raw: object, *, must_exist: bool = True, granted_root: object = None) -> Path:
         if not isinstance(raw, str) or not raw or "\x00" in raw:
