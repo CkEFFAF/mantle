@@ -36,11 +36,11 @@ docker compose down
 
 ### 分屏工作区
 
-数据库升级至 `0045` 后，设置 `MANTLE_FEATURES=m1,m2,m3,m4` 并重新构建及启动服务。登录后进入 `/workspace`，可按项目或机器人保存布局。点击面板标签上的箭头可在新窗口独立打开。文件、文档与记录表格可从右侧栏或「面板」打开。详见[工作区布局](docs/development/m4-workspace-layouts.md)和[面板使用与 SDK](docs/development/m4-panel-sdk.md)。
+数据库升级至 `0046` 后，设置 `MANTLE_FEATURES=m1,m2,m3,m4` 并重新构建及启动服务。登录后进入 `/workspace`，可按项目或机器人保存布局。点击面板标签上的箭头可在新窗口独立打开。文件、文档与记录表格可从右侧栏或「面板」打开。详见[工作区布局](docs/development/m4-workspace-layouts.md)和[面板使用与 SDK](docs/development/m4-panel-sdk.md)。
 
 ### 机器人操作审批
 
-升级到 `0045` 后，可在网关和 worker 设置 `MANTLE_FEATURES=m1,m2,m3,m4,m5`。从收件箱打开「待审批」或直接访问 `/approvals`，核对操作目标、来源和截止时间。默认 24 小时后到期。保存长期规则需要再次验证身份。详见[权限模式与审批](docs/development/m5-permissions.md)。
+升级到 `0046` 后，可在网关和 worker 设置 `MANTLE_FEATURES=m1,m2,m3,m4,m5`。从收件箱打开「待审批」或直接访问 `/approvals`，核对操作目标、来源和截止时间。默认 24 小时后到期。保存长期规则需要再次验证身份。详见[权限模式与审批](docs/development/m5-permissions.md)。在[通知渠道](docs/development/m5-channels.md)（`/inbox/channels`）验证外部目标、选择最低优先级和晨间摘要时间。
 
 [设备作业与租约](docs/development/m5-placement.md)支持按机器人配置选择设备、指定固定设备、断线后从已确认步骤恢复。计算作业需要更新设备客户端并重新连接。创建和设备排序暂用 API，审批可在 `/approvals` 完成。
 
@@ -48,11 +48,17 @@ docker compose down
 
 ### 自动触发任务
 
-启用 `m2,m5` 后，登录并再次验证身份，可通过 `/v1/triggers` 创建定时、事件、缺席、Webhook 和手动触发器。后台进程和网关须使用同一把数据密钥。连续失败五次会自动停用，启用 `m4` 后可在收件箱查看通知。详见[配置示例和验收范围](docs/development/m5-triggers.md)。管理面板排在 M5-07。
+启用 `m2,m5` 后，登录并再次验证身份，可在「自动化」`/automations` 创建、编辑、启停或手动执行定时、事件、缺席、Webhook 和手动触发器。后台进程和网关须使用同一把数据密钥。连续失败五次会自动停用，启用 `m4` 后可在收件箱查看通知。详见[配置示例和验收范围](docs/development/m5-triggers.md)。聊天右侧可查看任务、回答问题和处理审批。点击「自定义侧栏」调整每个机器人的面板。详见[侧栏和自动化](docs/development/m5-panels.md)。
 
 ### 持久工作流
 
+在「自动化」进入 `/automations/workflows`，可粘贴或上传 n8n JSON、GitHub Actions 风格 YAML，检查转换结果后确认保存。仅转换[支持的步骤](docs/development/m5-workflow-import.md)，保存与启动分开。M5 的七晚演练与验收范围见[退出记录](docs/development/m5-exit.md)。
+
 通过 `/v1/workflows` 定义任务、等待、并行分支和审批。运行期间可以查看步骤、发信号或取消。打开 `/approvals` 处理一次性审批，启用 `m4` 后可在收件箱查看通知正文。后台进程重启后会继续处理到期的步骤。详见[工作流示例、限制与回滚](docs/development/m5-workflows.md)。
+
+### 唤醒后接续任务
+
+启用 `m2,m5` 后，机器人在触发、重试或恢复等待时会读取一份简报，核对上次进度、作用域内的新事件、可用设备和限额。已有会话会显示一条唤醒提示。启用 `m4` 后可在收件箱查看延后的问题。详见[跨夜接续和夜间通知](docs/development/m5-wake.md)。
 
 ### 命令面板与搜索
 

@@ -24,7 +24,7 @@ const priority = ['urgent', 'high', 'normal', 'low']
 const icons = {
   'task.done': CircleCheck, 'task.failed': CircleAlert, 'task.waiting': BellRing,
   'message.question': MessageCircleQuestion, 'approval.requested': ShieldCheck, 'memory.question': ListChecks,
-  'trigger.disabled': ShieldCheck, 'workflow.notice': ListChecks,
+  'digest.ready': Inbox, 'trigger.disabled': ShieldCheck, 'workflow.notice': ListChecks,
 }
 
 function Destination({ row }: { row: Notice }) {
@@ -38,6 +38,19 @@ function Destination({ row }: { row: Notice }) {
       </Link>}
     {question_id && <Link to="/memory" search={{ view: 'review' }}>{t('inbox.review')}</Link>}
   </>
+}
+
+function Digest({ body }: { body: string }) {
+  const { t, i18n } = useTranslation()
+  const zone = useViewer().profile.time_zone ?? undefined
+  try {
+    const row: Schema['Summary'] = JSON.parse(body)
+    if (![row.completed, row.failed, row.questions, row.requests, row.tokens].every(Number.isSafeInteger)) return null
+    return <p className={styles.noticeBody}>
+      {formatTime(row.since, i18n.language, zone)} – {formatTime(row.until, i18n.language, zone)}<br />
+      {t('channels.digest', { completed: row.completed, failed: row.failed, questions: row.questions, requests: row.requests, tokens: row.tokens })}
+    </p>
+  } catch { return null }
 }
 
 function Entry({ row, view, label, user }: { row: Notice; view: View; label: string; user: string }) {
@@ -73,6 +86,7 @@ function Entry({ row, view, label, user }: { row: Notice; view: View; label: str
         </h3>
         <time dateTime={row.updated_at}>{formatTime(row.updated_at, i18n.language, zone)}</time>
       </div>
+      {row.kind === 'digest.ready' && <Digest body={row.body} />}
       {(row.kind === 'workflow.notice' || row.kind === 'trigger.disabled') && row.body &&
         <p className={styles.noticeBody}>{row.body}</p>}
       <div className={styles.meta}>
@@ -85,6 +99,7 @@ function Entry({ row, view, label, user }: { row: Notice; view: View; label: str
           onClick={() => expand(!open)}>{t(open ? 'inbox.close' : 'inbox.act')} <ChevronDown size={14} /></button>}
         {handled && <span role="status">{t('inbox.handled')}</span>}
         <Destination row={row} />
+        {row.kind === 'digest.ready' && <><Link to="/tasks">{t('m2.tasks')}</Link><Link to="/usage">{t('m2.usage')}</Link></>}
         <button disabled={state.busy} onClick={() => change(row.read_at ? 'unread' : 'read')}>
           {t(row.read_at ? 'inbox.markUnread' : 'inbox.read')}
         </button>
@@ -124,6 +139,7 @@ export function InboxPage() {
     const name = bots.data?.find((bot) => bot.id === row.source.bot_id)?.name
     if (name) return name
     if (row.source.bot_id) return t('inbox.bot') + ' · ' + row.source.bot_id.slice(-8)
+    if (row.kind === 'digest.ready') return 'Mantle'
     if (row.source.workflow_step_id) return t('inbox.workflow')
     if (row.source.trigger_id) return t('inbox.trigger')
     if (row.source.question_id) return t('inbox.memory')
@@ -153,6 +169,7 @@ export function InboxPage() {
         {count !== undefined && <span role="status">{count ? t('inbox.unread', { count }) : t('inbox.allRead')}</span>}
       </div>
       <div>
+      {features.data?.layouts && features.data.approvals && <Link className={shared.button} to="/inbox/channels"><BellRing size={16} />{t('channels.title')}</Link>}
       {features.data?.approvals && <Link className={shared.button} to="/approvals"><ShieldCheck size={16} />{t('inbox.approvals')}</Link>}
       <button className={shared.button} onClick={() => showSettings(true)} aria-haspopup="dialog">
         <Settings2 size={16} />{t('inbox.settings')}

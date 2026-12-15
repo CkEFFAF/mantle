@@ -398,3 +398,179 @@ async def test_slow_backlog_cannot_block_another_owners_due_timer(
             assert await asyncio.wait_for(batch, 30) == 100 + int(due_later)
     finally:
         await locks.close()
+
+
+async def test_wake_across_nights_is_scoped_fenced_and_generation_bound(world, automation):
+    from mantle.context.wake import WakeBuilder
+    from mantle.substrate.tasks_protocol import RunNotFound
+
+    owner = Owner.user(ALICE.user_id)
+    bot = await world.bot(ALICE, "nightly")
+    trigger, _ = await automation.create(ALICE, definition(bot))
+    service = TaskService(world.tasks, world.clock, world.id)
+    now = world.clock.now
+
+    async def start():
+        fired = await automation.fire(ALICE, trigger.id, world.id())
+        (active,) = await service.fill(ALICE, bot)
+        task = await world.tasks.get(ALICE, fired.task_id)
+        with pytest.raises(RunNotFound):
+            await world.tasks.wake_facts(ALICE, active, now())
+        claimed = await world.tasks.claim_run(ALICE, active.id, now())
+        assert claimed and task and claimed.task_id == task.id
+        return task, claimed
+
+    first, run = await start()
+    await world.tasks.checkpoint(ALICE, run.id, {"next_step": 4, "tool_secret": "NEVER COPY"}, None)
+    await world.tasks.transition(
+        ALICE,
+        first.id,
+        Transition("done", summary="Next: evaluate split B."),
+        None,
+        now(),
+        lease=run,
+    )
+    world.clock.advance(timedelta(minutes=5))
+    for scope, kind, trust in [
+        (first.scope_id, "note", "untrusted"),
+        (first.scope_id, "note", "untrusted"),
+        (f"user:{ALICE.user_id}", "bookmark", "trusted"),
+    ]:
+        await world.events.append(
+            ALICE,
+            EventDraft(
+                owner,
+                EventActor("user", ALICE.user_id, "session"),
+                "record.created",
+                {"type": kind, "user_id": str(ALICE.user_id), "record_id": str(world.id())},
+                scope_id=scope,
+                trust=trust,
+            ),
+        )
+    world.clock.advance(timedelta(hours=23))
+    second, lease = await start()
+    other = BOB
+    with pytest.raises(RunNotFound):
+        await world.tasks.wake_facts(other, lease, now())
+    facts = await world.tasks.wake_facts(ALICE, lease, now())
+    assert facts.previous.id == run.id and facts.changes == (("record.created:note", True, 2),)
+    packet = WakeBuilder().build(second, lease, facts, ())
+    assert packet.continuation == "Next: evaluate split B."
+    assert "next_step=4" in packet.last_state and "NEVER COPY" not in repr(packet)
+
+    async def save(ctx):
+        async with automation.store.unit(ctx) as unit:
+            return await world.tasks.save_wake(ctx, lease, packet, now(), work=unit)
+
+    with pytest.raises(RunNotFound):
+        await save(other)
+    assert sorted(await asyncio.gather(save(ALICE), save(ALICE))) == [False, True]
+    await world.tasks.checkpoint(ALICE, lease.id, {"turn": 2, "wake": {"forged": True}}, None)
+    stored = await world.tasks.get_run(ALICE, lease.id)
+    assert stored.checkpoint == {"turn": 2, "wake": packet.checkpoint(lease.lease_epoch)}
+    assert "split B" not in str(stored.checkpoint)
+    await world.tasks.transition(
+        ALICE, second.id, Transition("waiting", "approval", "Review"), None, now(), lease=lease
+    )
+    world.clock.advance(timedelta(minutes=1))
+    resumed = await world.tasks.transition(ALICE, second.id, Transition("running"), None, now())
+    with pytest.raises(RunNotFound):
+        await save(ALICE)
+    claimed = await world.tasks.claim_run(ALICE, lease.id, now())
+    assert claimed.lease_epoch > lease.lease_epoch
+    fresh = await world.tasks.wake_facts(ALICE, claimed, now())
+    assert fresh.changes == ()
+    resumed_packet = WakeBuilder().build(resumed, claimed, fresh, ())
+    assert resumed_packet.cause == "resumed after approval"
+    async with automation.store.unit(ALICE) as unit:
+        assert await world.tasks.save_wake(ALICE, claimed, resumed_packet, now(), work=unit)
+    saved = await world.tasks.get_run(ALICE, claimed.id)
+    assert "_wake_pending" not in saved.checkpoint
+    await world.tasks.transition(
+        ALICE, second.id, Transition("done", summary="do not inherit"), None, now(), lease=claimed
+    )
+    await automation.change(ALICE, trigger.id, TriggerChanges(version=1, name="Different job"))
+    _, reset = await start()
+    assert (await world.tasks.wake_facts(ALICE, reset, now())).previous is None
+
+
+async def test_wake_build_budget(world, automation, request):
+    import json
+    from decimal import Decimal
+    from pathlib import Path
+    from statistics import quantiles
+
+    from mantle.gateway.wake import PrepareWake
+    from mantle.substrate.usage import PostgresUsageStore
+    from mantle.substrate.usage_protocol import LimitDraft
+
+    if isinstance(world.events, InMemoryEventLog):
+        # This fixture also exercises a non-database budget with identical inputs.
+        from mantle.substrate.inbox_fakes import InMemoryInboxStore
+        from mantle.substrate.usage_fakes import InMemoryUsageStore
+
+        usage = InMemoryUsageStore(world.events)
+        inbox = InMemoryInboxStore(world.events)
+    else:
+        db = request.getfixturevalue("task_db")
+        usage = PostgresUsageStore(db, world.events)
+        inbox = PostgresInboxStore(db, world.events)
+
+    async def candidates(ctx, ids):
+        return ()
+
+    bot_id = await world.bot(ALICE, "budget")
+    bot = await world.bots.get(ALICE, bot_id)
+    trigger, _ = await automation.create(ALICE, definition(bot_id))
+    receipt = await automation.fire(ALICE, trigger.id, world.id())
+    task = await world.tasks.get(ALICE, receipt.task_id)
+    (run,) = await TaskService(world.tasks, world.clock, world.id).fill(ALICE, bot_id)
+    lease = await world.tasks.claim_run(ALICE, run.id, world.clock.now())
+    build = PrepareWake(world.tasks, usage, inbox, candidates, world.clock)
+    world.clock.advance(timedelta(seconds=2))
+    async with automation.store.unit(ALICE) as unit:
+        for i in range(120):
+            await world.events.append(
+                ALICE,
+                EventDraft(
+                    Owner.user(ALICE.user_id),
+                    EventActor("user", ALICE.user_id, "session"),
+                    "record.created",
+                    {"user_id": str(ALICE.user_id), "record_id": str(world.id()), "type": "note"},
+                    scope_id=bot.scope_id if i % 3 else f"user:{ALICE.user_id}",
+                    trust="untrusted",
+                ),
+                uow=unit,
+            )
+    limits = []
+    for period in ("day", "week", "month"):
+        limits.append(
+            await usage.create_limit(
+                ALICE,
+                LimitDraft(
+                    world.id(),
+                    period,
+                    {"bot": str(bot_id)},
+                    period,
+                    Decimal("10000"),
+                    "tokens",
+                    "pause",
+                ),
+                world.clock.now(),
+            )
+        )
+    timings = []
+    for _ in range(24):
+        begin = perf_counter()
+        packet = await build(ALICE, bot, task, lease)
+        timings.append(1000 * (perf_counter() - begin))
+        assert packet and "trigger" in packet.cause
+        assert packet.changes_since == ("record.created:note: 80 [untrusted]",)
+        assert len([s for s in packet.constraints if "tokens left" in s]) == 3
+    for limit in limits:
+        await usage.delete_limit(ALICE, limit.id)
+    if isinstance(world.events, PostgresEventLog):
+        assert "Upcoming" in packet.cause
+    p95 = quantiles(timings, n=20, method="inclusive")[-1]
+    print(f"wake p95 {p95:.2f} ms")
+    assert p95 < json.loads(Path("bench/budgets.json").read_text())["wake_packet_p95_ms"]

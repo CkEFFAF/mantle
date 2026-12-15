@@ -13,6 +13,7 @@ from mantle.core.trust import RefId, origin
 
 from .events_protocol import EventActor, EventDraft
 from .protocol import Owner, UnitOfWork
+from .wake_protocol import WakeFacts, WakePacket
 
 type TaskStatus = Literal["queued", "running", "waiting", "paused", "done", "failed", "cancelled"]
 type RunStatus = Literal["running", "waiting", "paused", "done", "failed", "cancelled", "lost"]
@@ -122,12 +123,51 @@ class Run:
     device_id: UUID | None = None
 
 
+def resume_marker(task: Task, status: RunStatus) -> JsonObject:
+    if status == "running" and task.status == "waiting":
+        return {"_wake_pending": {"reason": task.waiting_on, "since": task.updated_at.isoformat()}}
+    return {}
+
+
+def wake_since(run: Run, fallback: datetime) -> datetime:
+    pending = run.checkpoint.get("_wake_pending")
+    if isinstance(pending, dict) and isinstance(start := pending.get("since"), str):
+        return datetime.fromisoformat(start)
+    return fallback
+
+
+def wake_checkpoint(run: Run, packet: WakePacket) -> JsonObject | None:
+    if packet.task_id != run.task_id:
+        raise RunNotFound
+    saved = dict(run.checkpoint)
+    original = saved.get("wake")
+    if (
+        isinstance(original, dict)
+        and original.get("lease_epoch") == run.lease_epoch
+        and "_wake_pending" not in saved
+    ):
+        return None
+    saved.pop("_wake_pending", None)
+    saved["wake"] = packet.checkpoint(run.lease_epoch)
+    return saved
+
+
+def keep_wake(run: Run, checkpoint: JsonObject) -> JsonObject:
+    # Only the transition and fenced wake writer may set these keys.
+    saved = dict(checkpoint)
+    for key in ("wake", "_wake_pending"):
+        saved.pop(key, None)
+        if key in run.checkpoint:
+            saved[key] = run.checkpoint[key]
+    return saved
+
+
 def next_attempt_checkpoint(previous: JsonObject) -> JsonObject:
     """Keep completed work but never transfer approval authority across attempts."""
     return {
         key: value
         for key, value in previous.items()
-        if key not in ("approval_id", "native_pending")
+        if key not in ("approval_id", "native_pending", "wake", "_wake_pending")
     }
 
 
@@ -296,6 +336,14 @@ class TaskStore(Protocol):
         self, ctx: TenantContext, bot_id: UUID, run_id: UUID, now: datetime, *, user_limit: int
     ) -> Run | None:
         """Start the bot's best queued task if the bot and the user have a free slot."""
+        ...
+
+    async def wake_facts(self, ctx: TenantContext, lease: Run, now: datetime) -> WakeFacts: ...
+
+    async def save_wake(
+        self, ctx: TenantContext, lease: Run, packet: WakePacket, now: datetime, *, work: UnitOfWork
+    ) -> bool:
+        """Write only once per leased activation. Return true for the first writer."""
         ...
 
     async def checkpoint(

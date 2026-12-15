@@ -2,7 +2,7 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useRouterState } from '@tanstack/react-router'
 import { Blocks, BookOpen, Cable, ChartNoAxesColumn, Download, Ellipsis, FlaskConical, FolderOpen,
-  History, LayoutGrid, LogOut, PanelsTopLeft, Settings2, Shield, X } from 'lucide-react'
+  History, LayoutGrid, LogOut, PanelsTopLeft, Settings2, Shield, Workflow, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { requestInstall, useInstallStatus } from '../../app/pwa'
@@ -42,6 +42,7 @@ export function MobileMenu() {
           <Link to="/actions"><History />{t('actions.nav')}</Link>
           <Link to="/experiments"><FlaskConical />{t('experiments.nav')}</Link>
           {features.data?.memory && <Link to="/memory"><BookOpen />{t('memory.nav')}</Link>}
+          {features.data?.approvals && <Link to="/automations"><Workflow />{t('auto.title')}</Link>}
           <Link to="/usage"><ChartNoAxesColumn />{t('m2.usage')}</Link>
           <Link to="/settings/providers"><Cable />{t('m2.providers')}</Link>
           <Link to="/settings/models"><Blocks />{t('m2.models')}</Link>

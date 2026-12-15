@@ -203,6 +203,8 @@
   }
   .rail .logo, .rail .desktopNav { display: none; }
   .rail a { min-block-size: 47px; justify-content: center; min-inline-size: 0; overflow-wrap: anywhere; }
+  .rail:has(a[href='/automations']) a { min-inline-size: 51px; font-size: 10px; }
+  .rail:has(a[href='/automations']) { overflow-x: auto; }
   .settingsLink { margin: 0; }
   .sidebar { display: none; }
   .workspace[data-home] .sidebar {
