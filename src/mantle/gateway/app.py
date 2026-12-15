@@ -199,6 +199,7 @@ def create_app(
     )
     app.state.embedding_model = config.embedding_model if "m3" in config.features else None
     app.state.local_background_models = "m3" in config.features
+    app.state.experiment_analysis = "m7" in config.features
     app.state.agent_inventory = {"m2", "m6"} <= config.features
     app.state.action_permissions = "m5" in config.features
     app.state.approval_seconds = config.approval_seconds

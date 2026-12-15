@@ -182,6 +182,17 @@ class InMemoryExperimentStore:
             )
         return found
 
+    async def metric_stats(
+        self, ctx: TenantContext, ids: list[UUID], metric: str
+    ) -> dict[UUID, MetricKey]:
+        result = {}
+        for uid in ids:
+            if await self.get(ctx, uid) is not None:
+                result.update(
+                    {uid: item for item in await self.keys(ctx, uid) if item.key == metric}
+                )
+        return result
+
     async def series(
         self, ctx: TenantContext, experiment_id: UUID, keys: list[str], max_points: int
     ) -> dict[str, list[MetricPoint]]:

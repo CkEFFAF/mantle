@@ -15,6 +15,7 @@ from uuid import UUID
 from pydantic import JsonValue
 
 from mantle.substrate.experiments_protocol import (
+    PROJECT,
     STATUSES,
     Experiment,
     ExperimentNotFound,
@@ -81,14 +82,29 @@ def _experiment_id(raw: object) -> UUID:
         raise ToolError("Unknown experiment id") from None
 
 
-def build_experiment_tools(experiments: ExperimentStore) -> list[Tool]:
+def _project(call: ToolContext, requested: object = None) -> str:
+    # SDK projects are flat names. Never guess a binding from a nested path's suffix.
+    prefix = f"user:{call.tenant.user_id}/project:"
+    scope = call.task.scope_id or call.bot.scope_id
+    project = scope.removeprefix(prefix)
+    if (
+        not scope.startswith(prefix)
+        or not PROJECT.fullmatch(project)
+        or not call.readable(scope)
+        or requested not in (None, project)
+    ):
+        raise ToolError("The experiment project is not available")
+    return project
+
+
+def build_experiment_tools(experiments: ExperimentStore, *, analysis: bool = False) -> list[Tool]:
     async def listing(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
-        project = args.get("project")
+        project = _project(call, args.get("project"))
         status = next((s for s in STATUSES if s == args.get("status")), None)
         limit = args.get("limit")
         page = await experiments.page(
             call.tenant,
-            project=project if isinstance(project, str) else None,
+            project=project,
             status=status,
             limit=limit if isinstance(limit, int) else 20,
         )
@@ -101,12 +117,16 @@ def build_experiment_tools(experiments: ExperimentStore) -> list[Tool]:
             experiment_id = UUID(str(args["id"]))
         except ValueError:
             raise ToolError("Unknown experiment id") from None
+        project = _project(call)
         found = await experiments.get(call.tenant, experiment_id)
-        if found is None:
+        if found is None or found.project != project:
             raise ToolError("Unknown experiment id")
-        keys = await experiments.keys(call.tenant, experiment_id)
-        wanted = [k.key for k in keys][:8]
-        series = await experiments.series(call.tenant, experiment_id, wanted, 12)
+        try:
+            keys = await experiments.keys(call.tenant, experiment_id)
+            wanted = [k.key for k in keys][:8]
+            series = await experiments.series(call.tenant, experiment_id, wanted, 12)
+        except ExperimentNotFound:
+            raise ToolError("Unknown experiment id") from None
         lines = [_line(found), f"config: {found.config}"]
         if found.notes:
             lines.append(f"notes: {found.notes[:1000]}")
@@ -123,8 +143,9 @@ def build_experiment_tools(experiments: ExperimentStore) -> list[Tool]:
 
     async def load(call: ToolContext, raw: object) -> tuple[Experiment, dict[str, MetricKey]]:
         experiment_id = _experiment_id(raw)
+        project = _project(call)
         found = await experiments.get(call.tenant, experiment_id)
-        if found is None:
+        if found is None or found.project != project:
             raise ToolError("Unknown experiment id")
         try:
             keys = await experiments.keys(call.tenant, experiment_id)
@@ -144,7 +165,7 @@ def build_experiment_tools(experiments: ExperimentStore) -> list[Tool]:
         else:
             common = set.intersection(*(set(keys) for _, keys in loaded))
             metrics = sorted(common or set().union(*(set(keys) for _, keys in loaded)))[:8]
-        header = ["", *(f"{_cell(e.name, 30)} ({str(e.id)[:8]})" for e, _ in loaded)]
+        header = ["", *(f"{_cell(e.name, 30)} ({e.id})" for e, _ in loaded)]
         rows = [["status", *(e.status for e, _ in loaded)]]
         for metric in metrics:
             goal = _goal(args, metric)
@@ -167,7 +188,12 @@ def build_experiment_tools(experiments: ExperimentStore) -> list[Tool]:
         differing = [
             k
             for k in config_keys
-            if len({json.dumps(e.config.get(k), sort_keys=True, default=str) for e, _ in loaded})
+            if len(
+                {
+                    json.dumps([k in e.config, e.config.get(k)], sort_keys=True, default=str)
+                    for e, _ in loaded
+                }
+            )
             > 1
         ][:20]
         for name in differing:
@@ -187,7 +213,7 @@ def build_experiment_tools(experiments: ExperimentStore) -> list[Tool]:
     async def best(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         metric = str(args["metric"])
         goal = _goal(args, metric)
-        project = args.get("project")
+        project = _project(call, args.get("project"))
         status = next((s for s in STATUSES if s == args.get("status")), None)
         limit = args.get("limit")
         shown = limit if isinstance(limit, int) else 5
@@ -196,17 +222,16 @@ def build_experiment_tools(experiments: ExperimentStore) -> list[Tool]:
         while seen < MAX_SCANNED:
             page = await experiments.page(
                 call.tenant,
-                project=project if isinstance(project, str) else None,
+                project=project,
                 status=status,
                 limit=min(100, MAX_SCANNED - seen),
                 cursor=cursor,
             )
+            stats = await experiments.metric_stats(
+                call.tenant, [item.id for item in page.items], metric
+            )
             for found in page.items:
-                try:
-                    keys = await experiments.keys(call.tenant, found.id)
-                except ExperimentNotFound:
-                    continue
-                key = next((k for k in keys if k.key == metric), None)
+                key = stats.get(found.id)
                 if key is not None:
                     value, step = best_of(key, goal)
                     scanned.append((value, step, found, key))
@@ -240,9 +265,14 @@ def build_experiment_tools(experiments: ExperimentStore) -> list[Tool]:
             raise ToolError(f"This experiment has no metric {metric[:128]}; it has: {known}")
         points = args.get("points")
         wanted = points if isinstance(points, int) else 50
-        series = (await experiments.series(call.tenant, found.id, [metric], wanted)).get(metric, [])
+        try:
+            series = (await experiments.series(call.tenant, found.id, [metric], wanted)).get(
+                metric, []
+            )
+        except ExperimentNotFound:
+            raise ToolError("Unknown experiment id") from None
         lines = [
-            f"{_cell(found.project)}/{_cell(found.name)} [{found.status}] {_cell(metric)}: "
+            f"{_cell(found.project)}/{_cell(found.name)} ({found.id}) [{found.status}] {_cell(metric)}: "
             f"{key.points} points; min {_number(key.min_value)} @ {key.min_step}, "
             f"max {_number(key.max_value)} @ {key.max_step}, "
             f"last {_number(key.last_value)} @ {key.last_step}. Sampled steps:",
@@ -253,7 +283,7 @@ def build_experiment_tools(experiments: ExperimentStore) -> list[Tool]:
     goal_schema: dict[str, JsonValue] = {"type": "string", "enum": ["min", "max"]}
     metric_schema: dict[str, JsonValue] = {"type": "string", "minLength": 1, "maxLength": 128}
     id_schema: dict[str, JsonValue] = {"type": "string", "minLength": 36, "maxLength": 36}
-    return [
+    analysis_tools = [
         Tool(
             "experiments.compare",
             "Compare 2 to 8 experiments side by side: best and last value of each metric with "
@@ -320,6 +350,8 @@ def build_experiment_tools(experiments: ExperimentStore) -> list[Tool]:
             "read",
             curve,
         ),
+    ]
+    return (analysis_tools if analysis else []) + [
         Tool(
             "experiments.list",
             "List the user's ML experiments with their status and latest metrics.",

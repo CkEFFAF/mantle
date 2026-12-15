@@ -96,6 +96,9 @@ async def test_experiments_log_metrics_and_summarise_the_latest(store: Experimen
     tied = {k.key: k for k in await store.keys(ALICE, made.id)}["tie"]
     assert (tied.max_value, tied.max_step, tied.last_step) == (2.0, 5, 9)
 
+    assert await store.metric_stats(ALICE, [made.id], "tie") == {made.id: tied}
+    assert not await store.metric_stats(BOB, [made.id], "tie")
+    assert not await store.metric_stats(ALICE, [made.id], "absent")
     series = await store.series(ALICE, made.id, ["loss", "acc", "missing"], 50)
     assert set(series) == {"loss", "acc"}
     loss = [p.step for p in series["loss"]]

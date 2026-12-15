@@ -179,6 +179,12 @@ class ExperimentStore(Protocol):
     async def keys(self, ctx: TenantContext, experiment_id: UUID) -> list[MetricKey]:
         raise NotImplementedError
 
+    async def metric_stats(
+        self, ctx: TenantContext, ids: list[UUID], metric: str
+    ) -> dict[UUID, MetricKey]:
+        """One metric for each visible experiment that recorded it."""
+        raise NotImplementedError
+
     async def series(
         self, ctx: TenantContext, experiment_id: UUID, keys: list[str], max_points: int
     ) -> dict[str, list[MetricPoint]]:

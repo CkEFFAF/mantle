@@ -105,17 +105,21 @@ _LATEST = """
     ORDER BY key, step DESC
 """
 _KEYS = """
-    SELECT DISTINCT ON (key) key, pg_catalog.count(*) OVER by_key AS points,
-           step AS last_step, value AS last_value,
-           pg_catalog.min(value) OVER by_key AS min_value,
-           pg_catalog.max(value) OVER by_key AS max_value,
-           pg_catalog.first_value(step) OVER (PARTITION BY key ORDER BY value, step) AS min_step,
-           pg_catalog.first_value(step) OVER (PARTITION BY key ORDER BY value DESC, step)
-             AS max_step
-    FROM public.experiment_metrics
-    WHERE experiment_id = $1
-    WINDOW by_key AS (PARTITION BY key)
-    ORDER BY key, step DESC
+    SELECT experiment_id, key, pg_catalog.count(*) AS points, last_step,
+           pg_catalog.max(value) FILTER (WHERE step = last_step) AS last_value,
+           min_value, pg_catalog.min(step) FILTER (WHERE value = min_value) AS min_step,
+           max_value, pg_catalog.min(step) FILTER (WHERE value = max_value) AS max_step
+    FROM (
+      SELECT experiment_id, key, step, value,
+             pg_catalog.max(step) OVER by_key AS last_step,
+             pg_catalog.min(value) OVER by_key AS min_value,
+             pg_catalog.max(value) OVER by_key AS max_value
+      FROM public.experiment_metrics
+      WHERE experiment_id = ANY($1::uuid[]) AND ($2::text IS NULL OR key = $2)
+      WINDOW by_key AS (PARTITION BY experiment_id, key)
+    ) AS points_by_key
+    GROUP BY experiment_id, key, last_step, min_value, max_value
+    ORDER BY key
 """
 _SERIES = """
     SELECT key, step, value, at FROM (
@@ -134,6 +138,19 @@ _STALE = """
     SET status = 'crashed', finished_at = $2, updated_at = $2
     WHERE status = 'running' AND last_seen_at < $1
 """
+
+
+def _stats(row: asyncpg.Record) -> MetricKey:
+    return MetricKey(
+        row["key"],
+        row["points"],
+        row["last_step"],
+        row["last_value"],
+        row["min_value"],
+        row["min_step"],
+        row["max_value"],
+        row["max_step"],
+    )
 
 
 def _experiment(row: asyncpg.Record) -> Experiment:
@@ -269,20 +286,16 @@ class PostgresExperimentStore:
         async with self._database.tenant_transaction(ctx) as conn:
             if await conn.fetchval(_EXISTS, experiment_id) is None:
                 raise ExperimentNotFound
-            rows = await conn.fetch(_KEYS, experiment_id)
-        return [
-            MetricKey(
-                row["key"],
-                row["points"],
-                row["last_step"],
-                row["last_value"],
-                row["min_value"],
-                row["min_step"],
-                row["max_value"],
-                row["max_step"],
-            )
-            for row in rows
-        ]
+            rows = await conn.fetch(_KEYS, [experiment_id], None)
+        return [_stats(row) for row in rows]
+
+    @tenant_query
+    async def metric_stats(
+        self, ctx: TenantContext, ids: list[UUID], metric: str
+    ) -> dict[UUID, MetricKey]:
+        async with self._database.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(_KEYS, ids, metric)
+        return {row["experiment_id"]: _stats(row) for row in rows}
 
     @tenant_query
     async def series(
