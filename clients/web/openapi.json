@@ -2581,7 +2581,8 @@
       "ConflictPolicy": {
         "enum": [
           "fail",
-          "overwrite"
+          "overwrite",
+          "rename"
         ],
         "type": "string"
       },

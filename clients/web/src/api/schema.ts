@@ -4936,7 +4936,7 @@ export interface components {
             grantee_id?: string | null;
         };
         /** @enum {string} */
-        ConflictPolicy: "fail" | "overwrite";
+        ConflictPolicy: "fail" | "overwrite" | "rename";
         /** @enum {string} */
         ContextBlock: "stable" | "recalled" | "conversation";
         ContextKind: components["schemas"]["MemoryKind"] | ("episode" | "pin" | "plugin" | "message");

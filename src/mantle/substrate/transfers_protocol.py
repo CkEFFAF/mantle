@@ -10,7 +10,7 @@ from uuid import UUID
 from mantle.core.tenancy import TenantContext
 
 type State = Literal["running", "paused", "verifying", "done", "cancelled", "failed"]
-type ConflictPolicy = Literal["fail", "overwrite"]
+type ConflictPolicy = Literal["fail", "overwrite", "rename"]
 ACTIVE = ("running", "verifying")
 MAX_PER_DEVICE = 3
 

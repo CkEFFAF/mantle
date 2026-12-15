@@ -102,7 +102,14 @@ async def test_network_is_owned_and_uses_recent_login(
         connection.devices = views
         started = asyncio.Event()
 
+        probes = []
+
         async def wait_for_source(ctx, device, op, args, **kwargs):
+            if op == "files.stat" and args.get("hash") is False:
+                probes.append(args["path"])
+                if args["path"] == "/dst":
+                    return InvokeOutcome(True, {"kind": "file"})
+                return InvokeOutcome(False, None, "not_found", "Absent")
             if op == "files.stat":
                 started.set()
                 await asyncio.Event().wait()
@@ -129,6 +136,23 @@ async def test_network_is_owned_and_uses_recent_login(
             ] == "cancelled"
             assert (await owner.post(url + "/resume", headers=alice)).status_code == 409
             assert (await owner.get(url)).json()["status"] == "cancelled"
+            rename = source | {"on_conflict": "rename"}
+            assert (await other.post("/v1/transfers", headers=bob, json=rename)).status_code == 404
+            assert probes == []
+            started.clear()
+            renamed = await owner.post("/v1/transfers", headers=alice, json=rename)
+            assert renamed.status_code == 202
+            chosen = renamed.json()
+            assert chosen["dest_path"] == "/dst (1)" and chosen["on_conflict"] == "rename"
+            url = "/v1/transfers/" + chosen["id"]
+            await started.wait()
+            assert (await owner.post(url + "/pause", headers=alice)).status_code == 200
+            started.clear()
+            resumed = await owner.post(url + "/resume", headers=alice)
+            assert resumed.json()["dest_path"] == chosen["dest_path"]
+            await started.wait()
+            assert probes == ["/dst", "/dst (1)"]
+            assert (await owner.post(url + "/cancel", headers=alice)).status_code == 200
         finally:
             app.dependency_overrides.pop(bridge)
 
