@@ -22,7 +22,7 @@ from pydantic import JsonValue
 
 from mantle.core.tenancy import TenantContext
 
-from .protocol import DeviceBridge, DeviceOffline
+from .protocol import DeviceBridge, DeviceOffline, DeviceView, InvokeOutcome, LogSink, ProgressSink
 
 CHUNK = 512 * 1024
 MAX_BYTES = 1024 * 1024 * 1024
@@ -37,6 +37,43 @@ FILES_V2 = "files.v2"
 
 type Progress = Callable[[int, int], Awaitable[None]]
 type Sleep = Callable[[float], Awaitable[None]]
+
+
+@dataclass(frozen=True, slots=True)
+class CheckedBridge:
+    bridge: DeviceBridge
+    check: Callable[[], Awaitable[None]]
+
+    async def devices(self, ctx: TenantContext) -> list[DeviceView]:
+        await self.check()
+        return await self.bridge.devices(ctx)
+
+    async def invoke(
+        self,
+        ctx: TenantContext,
+        device_id: UUID,
+        op: str,
+        args: dict[str, JsonValue],
+        *,
+        run_id: UUID,
+        timeout_s: float,
+        on_log: LogSink | None = None,
+        on_progress: ProgressSink | None = None,
+        lease_epoch: int | None = None,
+    ) -> InvokeOutcome:
+        if args.get("mode") != "abort":
+            await self.check()
+        return await self.bridge.invoke(
+            ctx,
+            device_id,
+            op,
+            args,
+            run_id=run_id,
+            timeout_s=timeout_s,
+            on_log=on_log,
+            on_progress=on_progress,
+            lease_epoch=lease_epoch,
+        )
 
 
 class TransferFailed(Exception):

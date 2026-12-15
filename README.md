@@ -122,4 +122,4 @@ Web 客户端位于 `clients/web`。运行 `npm ci` 后可用 `npm run dev` 开�
 
 ## M6 设备网络
 
-升级至 `0048` 后启用 `MANTLE_FEATURES=m1,m2,m3,m4,m5,m6`，从设备列表进入 `/network`。参阅[已登记设备的 SSH 中继](docs/development/m6-device-links.md)、[代理视图](docs/development/m6-proxy-views.md)、[逐次提权](docs/development/m6-agent-permissions.md)、[外部代理会话](docs/development/m6-agent-sessions.md)和[跨设备复制](docs/development/m6-verified-copies.md)。
+升级至 `0048` 后启用 `MANTLE_FEATURES=m1,m2,m3,m4,m5,m6`，从设备列表进入 `/network`。参阅[已登记设备的 SSH 中继](docs/development/m6-device-links.md)、[代理视图](docs/development/m6-proxy-views.md)、[逐次提权](docs/development/m6-agent-permissions.md)、[外部代理会话](docs/development/m6-agent-sessions.md)、[设备 MCP](docs/development/m6-agent-mcp.md)和[跨设备复制](docs/development/m6-verified-copies.md)。

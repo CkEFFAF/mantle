@@ -19,15 +19,16 @@ from pydantic import JsonValue
 from mantle.core.protocol import Clock
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import TrustLevel, external_text
-from mantle.substrate.bots_protocol import BotStore
+from mantle.substrate.bots_protocol import Bot, BotStore
 from mantle.substrate.conversations_protocol import ConversationStore
 from mantle.substrate.device_access_protocol import DeviceAccessStore
 from mantle.substrate.tasks_protocol import Run, TaskStore, owns_run_lease
 
 from .agent import ReadExternal
+from .agent_questions import AgentQuestions, Channel
 from .supervisor import RunTransaction
 from .tool_permissions import ToolPermissions
-from .tools import ToolContext, ToolError, ToolRegistry, check_arguments
+from .tools import Tool, ToolContext, ToolError, ToolRegistry, ToolResult, check_arguments
 
 AGENT_TOOLS = (
     "memory.recall",
@@ -36,7 +37,15 @@ AGENT_TOOLS = (
     "experiments.list",
     "experiments.get",
 )
+_EXTRA = {
+    "records.put": "records.put",
+    "tasks.update": "tasks.update",
+    "ask_user": "ask_user",
+    "files.share": "device.copy",
+}
 MAX_CONTENT = 65_536
+# The device RPC and stdio socket time out at 600s. Leave time to abort staged writes.
+SHARE_TIMEOUT_S = 480.0
 PERMISSION_TOOL = "agent.permission"
 """The device asks how the owner answered its agent's permission request (M6-01)."""
 PERMISSION_WAIT_S = 20.0
@@ -59,6 +68,21 @@ def refused(message: str) -> CallOutcome:
     return CallOutcome(False, error=message)
 
 
+def _safe_share(args: Mapping[str, JsonValue], device: UUID) -> bool:
+    if args.get("from_device") != str(device) or args.get("overwrite") is True:
+        return False
+    dest = args.get("to_device")
+    try:
+        return isinstance(dest, str) and str(UUID(dest)) == dest and dest != str(device)
+    except ValueError:
+        return False
+
+
+def _can_put(bot: Bot) -> bool:
+    # 0027 shipped role templates with the capability name records.write.
+    return bool({"records.write", "records.put"}.intersection(bot.tools))
+
+
 class AgentToolCalls:
     def __init__(
         self,
@@ -72,7 +96,9 @@ class AgentToolCalls:
         read_external: ReadExternal | None = None,
         *,
         access: DeviceAccessStore | None = None,
+        questions: AgentQuestions | None = None,
     ) -> None:
+        self.questions = questions
         self._access = access
         self._registry = registry
         self._tasks = tasks
@@ -124,15 +150,32 @@ class AgentToolCalls:
             return replace(context, trust="internal")
         return context
 
-    def catalog(self) -> list[dict[str, JsonValue]]:
+    def catalog(
+        self, bot: Bot | None = None, *, can_ask: bool = True
+    ) -> list[dict[str, JsonValue]]:
         """The tools an agent may call, as MCP tool definitions."""
         found: list[dict[str, JsonValue]] = []
-        for name in AGENT_TOOLS:
-            tool = self._registry.get(name)
-            if tool is not None:
-                found.append(
-                    {"name": name, "description": tool.description, "inputSchema": tool.parameters}
-                )
+        names = {name: name for name in AGENT_TOOLS}
+        if self.questions and self._permissions:
+            names.update(_EXTRA)
+            names.update({"mantle." + name: op for name, op in names.items()})
+        for name, op in names.items():
+            if op == "ask_user" and not can_ask:
+                continue
+            tool = self._registry.get(op)
+            if tool is None or (op == "records.put" and bot and not _can_put(bot)):
+                continue
+            description = tool.description
+            parameters = tool.parameters
+            if op == "device.copy":
+                description = "Copy a path from this device to another owned device. Use canonical device UUIDs. Existing files cannot be replaced."
+                props = parameters.get("properties")
+                if isinstance(props, dict):
+                    parameters = {
+                        **parameters,
+                        "properties": {k: v for k, v in props.items() if k != "overwrite"},
+                    }
+            found.append({"name": name, "description": description, "inputSchema": parameters})
         return found
 
     async def call(
@@ -161,32 +204,112 @@ class AgentToolCalls:
         ):
             return refused("The operation is no longer running")
         if name == "mantle.tools":
-            return CallOutcome(True, _json(self.catalog()))
+            return CallOutcome(
+                True, _json(self.catalog(bot, can_ask=task.conversation_id is not None))
+            )
         if name == PERMISSION_TOOL:
             return await self._permission(ctx, run, args.get("request"), device_id, bot.version)
-        tool = self._registry.get(name) if name in AGENT_TOOLS else None
-        if tool is None:
+        extended = self.questions is not None and self._permissions is not None
+        if extended:
+            name = name.removeprefix("mantle.")
+        channel = None
+        if name in _EXTRA and extended:
+            channel = self.questions.active(ctx, run) if self.questions else None
+            if not channel or channel.busy:
+                return refused("No active agent session")
+            if name == "ask_user" and task.conversation_id is None:
+                return refused("Questions need a chat")
+            if name == "files.share" and not _safe_share(args, device_id):
+                return refused("Share only from the running device without replacing files")
+            tool = self._registry.get(_EXTRA[name])
+        else:
+            tool = self._registry.get(name) if name in AGENT_TOOLS else None
+        if tool is None or (name == "records.put" and not _can_put(bot)):
             return refused("This tool is not available to agents")
         if problem := check_arguments(tool.parameters, dict(args)):
             return refused(problem)
-        context = ToolContext(ctx, bot, task, run, trust="untrusted")
+        context = ToolContext(
+            ctx,
+            bot,
+            task,
+            run,
+            trust="untrusted",
+            tainted_by=(f"device:{device_id}",),
+            invocation={
+                "mcp": name,
+                "args": dict(args),
+                "device": str(device_id),
+                "version": bot.version,
+            }
+            if channel and name != "ask_user"
+            else None,
+        )
+        if channel:
+            channel.busy = True
         try:
-            async with asyncio.timeout(tool.timeout_s):
+            return await self._execute(context, tool, name, args, channel)
+        finally:
+            if channel:
+                channel.busy = False
+
+    async def _execute(
+        self,
+        context: ToolContext,
+        tool: Tool,
+        name: str,
+        args: Mapping[str, JsonValue],
+        channel: Channel | None,
+    ) -> CallOutcome:
+        ctx, bot, run = context.tenant, context.bot, context.run
+        run_id = run.id
+
+        async def check_live() -> None:
+            current = await self._tasks.get_run(ctx, run_id)
+            current_bot = await self._bots.get(ctx, bot.id)
+            if (
+                not self.questions
+                or self.questions.active(ctx, run) is not channel
+                or not current_bot
+                or current_bot.version != bot.version
+                or current_bot.status != "active"
+                or not owns_run_lease(current, run, self._clock.now())
+            ):
+                raise ToolError("The operation is no longer running")
+
+        if name == "files.share":
+            context = replace(context, check_run=check_live)
+        try:
+            async with asyncio.timeout(
+                min(SHARE_TIMEOUT_S, tool.timeout_s) if name == "files.share" else tool.timeout_s
+            ):
+                pending = None
                 if self._permissions is not None:
-                    await self._permissions.before(context, tool, args, interactive=False)
-                if name == "memory.remember":
+                    pending = await self._permissions.before(
+                        context, tool, args, interactive=channel is not None
+                    )
+                if pending is not None:
+                    result = pending
+                elif name in {"memory.remember", "records.put", "tasks.update"}:
                     async with self._transaction(ctx) as work:
                         locked = await self._bots.get(ctx, bot.id, work=work)
-                        if locked is None or locked.version != bot.version:
+                        if (
+                            locked is None
+                            or locked.status != "active"
+                            or locked.version != bot.version
+                        ):
                             raise ToolError("The bot permissions have changed")
                         if not await self._tasks.check_lease(
                             ctx, run, self._clock.now(), work=work
                         ):
                             raise ToolError("The operation is no longer running")
-                        write_context = await self._remember_context(
-                            replace(context, work=work), args
-                        )
+                        write_context = replace(context, work=work)
+                        if name == "memory.remember":
+                            write_context = await self._remember_context(write_context, args)
                         result = await tool.handler(write_context, args)
+                        if channel and (
+                            not self.questions or self.questions.active(ctx, run) is not channel
+                        ):
+                            raise ToolError("The agent session closed")
                         # The lease can expire while the write is waiting for other locks.
                         if not await self._tasks.check_lease(
                             ctx, run, self._clock.now(), work=work
@@ -212,13 +335,53 @@ class AgentToolCalls:
         current = await self._tasks.get_run(ctx, run_id)
         if not owns_run_lease(current, run, self._clock.now()):
             return refused("The operation is no longer running")
+        if channel and (not self.questions or self.questions.active(ctx, run) is not channel):
+            return refused("The agent session closed")
         if result.question is not None:
+            if self.questions and channel and self.questions.post(ctx, run, result):
+                return CallOutcome(True, "Waiting for the owner in Mantle. This turn is paused.")
             return refused("This tool needs the owner; ask in the chat instead")
         return (
             CallOutcome(True, _render(result.content, result.trust, name))
             if result.ok
             else refused(result.content[:4096] or "The tool failed")
         )
+
+    async def resume(
+        self, ctx: TenantContext, device_id: UUID, run: Run, approval_id: UUID
+    ) -> ToolResult:
+        """Take the encrypted callback once. Recheck the exact operation and all grants."""
+        rejected = ToolResult("The approved agent call is no longer available", ok=False)
+        if not self._access or not self.questions or not self._permissions:
+            return rejected
+        saved = await self._access.take_invocation(ctx, run, approval_id, self._clock.now())
+        if (
+            not saved
+            or saved.get("device") != str(device_id)
+            or saved.get("version") != run.checkpoint.get("acp_active_version")
+        ):
+            return rejected
+        op, args = saved.get("mcp"), saved.get("args")
+        if (
+            not isinstance(op, str)
+            or op not in _EXTRA
+            or op == "ask_user"
+            or not isinstance(args, dict)
+        ):
+            return rejected
+        updates: asyncio.Queue[ToolResult] = asyncio.Queue()
+        self.questions.open(ctx, run, updates)
+        try:
+            outcome = await self.call(ctx, device_id, run.id, run.lease_epoch, op, args)
+            if not updates.empty():
+                return updates.get_nowait()
+            if not outcome.ok:
+                return rejected
+            return ToolResult(
+                f"Mantle completed the approved {op} call. Do not repeat that action."
+            )
+        finally:
+            self.questions.close(ctx, run, updates)
 
     async def _permission(
         self, ctx: TenantContext, run: Run, request: object, device_id: UUID, version: int

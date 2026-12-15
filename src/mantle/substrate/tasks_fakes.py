@@ -155,23 +155,29 @@ class InMemoryTaskStore:
         changes: TaskChanges,
         expected_version: int,
         now: datetime,
+        *,
+        work: UnitOfWork | None = None,
     ) -> Task:
-        current = self._mine(ctx, task_id)
-        if current is None:
-            raise TaskNotFound
-        if current.version != expected_version:
-            raise TaskConflict(current.version)
-        task = replace(
-            current,
-            title=current.title if changes.title is None else changes.title,
-            description=current.description if changes.description is None else changes.description,
-            priority=current.priority if changes.priority is None else changes.priority,
-            progress=current.progress if changes.progress is None else dict(changes.progress),
-            version=current.version + 1,
-            updated_at=now,
-        )
-        self._tasks[task_id] = (ctx.user_id, task)
-        await self._events.append(ctx, task_event(ctx, task, "task.updated"))
+        async with self._work(ctx, work) as unit:
+            current = self._mine(ctx, task_id)
+            if current is None:
+                raise TaskNotFound
+            if current.version != expected_version:
+                raise TaskConflict(current.version)
+            task = replace(
+                current,
+                title=current.title if changes.title is None else changes.title,
+                description=current.description
+                if changes.description is None
+                else changes.description,
+                priority=current.priority if changes.priority is None else changes.priority,
+                progress=current.progress if changes.progress is None else dict(changes.progress),
+                version=current.version + 1,
+                updated_at=now,
+            )
+            await self._events.append(ctx, task_event(ctx, task, "task.updated"), uow=unit)
+            self._tasks[task_id] = (ctx.user_id, task)
+            unit.undo.append(lambda: self._tasks.__setitem__(task_id, (ctx.user_id, current)))
         return task
 
     async def transition(

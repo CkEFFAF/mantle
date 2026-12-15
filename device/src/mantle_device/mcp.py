@@ -101,7 +101,7 @@ class ToolRelay:
                 if (
                     not isinstance(tool, str)
                     or not isinstance(args, dict)
-                    or tool.startswith("agent.")
+                    or tool.startswith(("agent.", "mantle.agent."))
                 ):
                     answer = {"ok": False, "error": "Invalid tool call"}
                 else:

@@ -105,6 +105,7 @@ class ToolContext:
     work: UnitOfWork | None = field(default=None, repr=False)
     tainted_by: tuple[RefId, ...] = ()
     invocation: JsonObject | None = field(default=None, repr=False)
+    check_run: Callable[[], Awaitable[None]] | None = field(default=None, repr=False)
 
     def readable(self, scope_id: str) -> bool:
         """The bot's knowledge boundary: its own scope, its projects and the user root."""

@@ -301,7 +301,9 @@ class RecordStore(Protocol):
     ) -> Record:
         raise NotImplementedError
 
-    async def get(self, ctx: TenantContext, record_id: UUID) -> Record | None:
+    async def get(
+        self, ctx: TenantContext, record_id: UUID, *, work: UnitOfWork | None = None
+    ) -> Record | None:
         raise NotImplementedError
 
     async def query(self, ctx: TenantContext, query: RecordQuery) -> list[Record]:
