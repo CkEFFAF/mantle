@@ -58,6 +58,7 @@ EVENT_BATCH_SIZE = 200
 REAUTHENTICATE_SECONDS = 60.0
 MEMBERSHIP_SECONDS = 10.0
 PRESENCE_TTL = 30.0
+TRANSFER_INTERVAL = 0.5
 CLOSE_UNAUTHENTICATED = 4401
 CLOSE_TOO_MANY = 4429
 CLOSE_POLICY = 1008
@@ -170,6 +171,7 @@ class Subscriber:
     _offered: int = 0
     _taken: int = 0
     visits: dict[str, Visit] = field(default_factory=dict)
+    transfer_timer: asyncio.TimerHandle | None = None
 
     def offer(self, message: Frame) -> None:
         if self.queue.full():
@@ -198,7 +200,30 @@ class Subscriber:
                 return {"op": "resync", "ch": channel}
         message = await self.queue.get()
         self._taken += 1
+        if message.get("type") == "transfer.progress":
+            self.transfer_timer = None
         return message
+
+    def schedule_transfers(self) -> None:
+        # At most one pending hint per socket, including time spent queued for a slow reader.
+        if (
+            self.transfer_timer is None
+            and "transfers" in self.channels
+            and self.principal.kind is PrincipalKind.SESSION
+        ):
+            self.transfer_timer = asyncio.get_running_loop().call_later(
+                TRANSFER_INTERVAL, self._transfer_hint
+            )
+
+    def _transfer_hint(self) -> None:
+        if "transfers" not in self.channels:
+            self.transfer_timer = None
+            return
+        if self.queue.full():
+            self.transfer_timer = None
+            self.resync("transfers")
+            return
+        self.offer({"ch": "transfers", "type": "transfer.progress"})
 
     def live(self, channel: str, message: Frame) -> None:
         backlog = self._replay.get(channel)
@@ -261,7 +286,19 @@ class EventHub:
             ]
             peer.offer({"ch": ch, "type": "presence", "users": users})
 
+    def transfers_changed(self, user_id: UUID) -> None:
+        for peer in self._users.get(user_id, ()):
+            peer.schedule_transfers()
+
+    def refresh_transfers(self) -> None:
+        # LISTEN is not a durable queue. Refresh existing sockets after a DB reconnect.
+        for user_id in self._users:
+            self.transfers_changed(user_id)
+
     def remove(self, subscriber: Subscriber) -> None:
+        if subscriber.transfer_timer:
+            subscriber.transfer_timer.cancel()
+            subscriber.transfer_timer = None
         for ch in list(subscriber.visits):
             self.leave(subscriber, ch)
         user = subscriber.principal.user_id
@@ -312,10 +349,14 @@ async def dispatch(
     if not hub.initialized:
         hub.position = await outbox.watermark()
         hub.initialized = True
+    else:
+        hub.refresh_transfers()
     hub.ready.set()
+    loop = asyncio.get_running_loop()
+    next_poll = loop.time() + POLL_SECONDS
     while True:
         try:
-            notice = await asyncio.wait_for(notices.get(), POLL_SECONDS)
+            notice = await asyncio.wait_for(notices.get(), max(0.0, next_poll - loop.time()))
         except TimeoutError:
             notice = ("mantle_events", "")
         else:
@@ -324,7 +365,10 @@ async def dispatch(
         should_scan = False
         while notice is not None:
             channel, payload = notice
-            if (
+            if channel == "mantle_transfers":
+                with contextlib.suppress(ValueError):
+                    hub.transfers_changed(UUID(payload))
+            elif (
                 channel == "mantle_cache"
                 and resolver is not None
                 and payload.startswith("membership:")
@@ -337,7 +381,9 @@ async def dispatch(
                 notice = notices.get_nowait()
             except asyncio.QueueEmpty:
                 break
-        if should_scan:
+        # Even a continuous stream of ephemeral notices must not starve durable events.
+        if should_scan or loop.time() >= next_poll:
+            next_poll = loop.time() + POLL_SECONDS
             while True:
                 batch = await outbox.events_since(hub.position, EVENT_BATCH_SIZE)
                 for stream in batch:
@@ -363,6 +409,9 @@ async def run_realtime(
         yield
         return
     dsn = config.database_url.get_secret_value()
+    channels = ["mantle_events", "mantle_cache"]
+    if "m6" in config.features:
+        channels.append("mantle_transfers")
 
     async def follow() -> None:
         delay = 0.5
@@ -370,7 +419,7 @@ async def run_realtime(
             try:
                 outbox = await outbox_for()
                 if outbox is not None:
-                    async with listen(dsn, ("mantle_events", "mantle_cache")) as notices:
+                    async with listen(dsn, channels) as notices:
                         delay = 0.5
                         await dispatch(
                             hub, outbox, notices, getattr(app.state, "memberships", None)
@@ -505,6 +554,17 @@ async def serve_socket(
                 if ch not in subscriber.channels:
                     continue
                 if not await allowed(subscriber.principal, ch):
+                    subscriber.channels.discard(ch)
+                    message = {"op": "revoked", "ch": ch}
+            if ch == "transfers" and message.get("type") == "transfer.progress":
+                if ch not in subscriber.channels:
+                    continue
+                current = await active_session()
+                if current is None:
+                    return
+                if ch not in subscriber.channels:
+                    continue
+                if not await allowed(current, ch):
                     subscriber.channels.discard(ch)
                     message = {"op": "revoked", "ch": ch}
             if isinstance(ch, str) and message.get("type") == "presence":
@@ -647,6 +707,13 @@ async def serve_socket(
                 if not await allowed(subscriber.principal, request.name):
                     subscriber.offer({"op": "error", "code": "not_found", "ch": request.name})
                     continue
+                if request.name == "transfers":
+                    if await active_session() is None:
+                        return
+                    # Ephemeral invalidation hints. Every subscription reloads the HTTP snapshot.
+                    subscriber.channels.add(request.name)
+                    subscriber.offer({"op": "subscribed", "ch": request.name})
+                    continue
                 if request.name.startswith("document:"):
                     if documents is None or subscriber.queue.qsize() >= 8:
                         subscriber.offer(
@@ -732,6 +799,9 @@ def install(app: FastAPI, config: Settings) -> None:
         documents: DocumentChannel | None = None
 
         async def allowed(principal: Principal, channel: str) -> bool:
+            if channel == "transfers":
+                enabled = {"m1", "m2", "m6"} <= config.features
+                return enabled and principal.kind is PrincipalKind.SESSION
             if channel.startswith("document:"):
                 if documents is None:
                     return False

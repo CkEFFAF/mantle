@@ -3,7 +3,8 @@ import type { InfiniteData } from '@tanstack/react-query'
 import { expect, test, vi } from 'vitest'
 import { messageKey } from './queries'
 import type { ChatMessage } from './queries'
-import { messageRefresher, queryRefresher } from './realtime'
+import { messageRefresher } from './realtime'
+import { queryRefresher } from '../../realtime/query-refresher'
 
 function pageOf(text: string): InfiniteData<ChatMessage[]> {
   const message: ChatMessage = {

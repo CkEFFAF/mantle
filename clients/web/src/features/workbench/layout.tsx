@@ -16,6 +16,7 @@ import shared from '../../ui/workspace.module.css'
 import { useOptionalViewer, useSignOut, useViewer } from '../auth/viewer'
 import { botsQuery, conversationList, projectOptions } from './queries'
 import type { Bot, Conversation } from './queries'
+import { TransferFeed } from '../devices/transfer-feed'
 import { useWorkbenchEvents } from './realtime'
 import type { Connection } from '../../realtime/socket'
 import { createNoteDrafts } from '../../panels/drafts'
@@ -246,7 +247,7 @@ function Workbench({ children }: { children: ReactNode }) {
   const enabled = !!features.data?.layouts
   useInboxActivity(enabled && !!features.data?.approvals, profile.user_id, profile.time_zone)
   const mobile = useMobile() && enabled
-  const { connection, presence, typing } = useWorkbenchEvents(profile.user_id, watched, discardDraft, panelEvents.publish, enabled, watchedBots)
+  const { connection, presence, typing, transferFeed } = useWorkbenchEvents(profile.user_id, watched, discardDraft, panelEvents.publish, enabled, watchedBots)
   useEffect(() => {
     if (!enabled) return
     function open(event: KeyboardEvent) {
@@ -271,7 +272,7 @@ function Workbench({ children }: { children: ReactNode }) {
     : path.includes('/providers') ? 'providers' : path.includes('/models') ? 'models'
       : path.startsWith('/bots') ? 'bots' : 'overview'
 
-  return <workspaceContext.Provider value={{ connection, presence, typing, panelEvents, noteDrafts, watchChat, watchBot, drafts, changeDraft, search: () => setSearching(true), openNew: (initialBot, project, prompt) => setNewChat({ initialBot, project, prompt }) }}>
+  return <TransferFeed.Provider value={transferFeed}><workspaceContext.Provider value={{ connection, presence, typing, panelEvents, noteDrafts, watchChat, watchBot, drafts, changeDraft, search: () => setSearching(true), openNew: (initialBot, project, prompt) => setNewChat({ initialBot, project, prompt }) }}>
     {panels ? <div data-mantle-workspace>{children}</div> : <div className={styles.workspace} data-mobile={mobile || undefined} data-mantle-workspace data-home={path === '/' || undefined}>
       <WorkbenchNav />
       {(!mobile || path === '/') && <WorkspaceSidebar />}
@@ -299,7 +300,7 @@ function Workbench({ children }: { children: ReactNode }) {
     </div>}
     {enabled && searching && <Palette close={() => setSearching(false)} newChat={() => setNewChat({})} memory={!!features.data?.memory} />}
     {newChat && <NewConversationDialog {...newChat} onClose={() => setNewChat(null)} />}
-  </workspaceContext.Provider>
+  </workspaceContext.Provider></TransferFeed.Provider>
 }
 
 export function WorkbenchLayout() {

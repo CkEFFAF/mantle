@@ -78,7 +78,7 @@ async function installWorkspace(page: Page) {
       const request = JSON.parse(data) as { op: string; channels: Subscription[] }
       if (request.op !== 'subscribe') return
       entry.subscribed.push(...request.channels)
-      for (const { name } of request.channels) route.send(JSON.stringify({ op: 'subscribed', ch: name, seq: 'cursor-0' }))
+      for (const { name } of request.channels) route.send(JSON.stringify({ op: 'subscribed', ch: name, seq: name === 'transfers' ? undefined : 'cursor-0' }))
     })
   })
   await page.route('**/v1/**', async (route) => {
@@ -3511,7 +3511,7 @@ test('M6 device network shows actual hops and adds an owner link without sending
 
 for (const policy of ['fail', 'rename', 'overwrite'] as const) {
   test(`M6 verified file transfer can pause, resume and cancel from the files panel (${policy})`, async ({ page }, testInfo) => {
-    await installLayouts(page)
+    const live = await installLayouts(page)
     await page.route('**/v1/features', route => route.fulfill({ json: { workspace: true, layouts: true, network: true } }))
     const source = { id: id(882), name: 'Studio', status: 'online', revoked_at: null }
     const target = { ...source, id: id(883), name: 'Lab' }
@@ -3550,13 +3550,80 @@ for (const policy of ['fail', 'rename', 'overwrite'] as const) {
     await page.getByRole('button', { name: 'Pause', exact: true }).click()
     await expect(page.getByText('Paused', { exact: true })).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath('m6-transfers.png') })
+    if (policy === 'rename') {
+      // Paused rows only poll every 30 s. Progress must come from a refreshed HTTP snapshot.
+      const updates = () => live.sockets.filter(s => s.subscribed.some(c => c.name === 'transfers'))
+      await expect.poll(() => updates().length).toBeGreaterThan(0)
+      const initial = updates()
+      const latest = initial.at(-1)
+      if (!latest) throw new Error('Missing transfer subscription')
+      expect(latest.subscribed.some(c => c.name === 'user')).toBe(true)
+      const progress = page.getByRole('progressbar', { name: transfer.dest_path })
+      transfer.bytes_done = 786432
+      latest.route.send(JSON.stringify({ ch: 'transfers', type: 'transfer.progress',
+        data: { payload: { bytes_done: 0 } }, seq: 'ignore-this' }))
+      await expect(progress).toHaveAttribute('value', '75')
+      await latest.route.close()
+      transfer.bytes_done = 917504
+      await expect.poll(() => updates().length).toBeGreaterThan(initial.length)
+      expect(updates().at(-1)?.subscribed.find(c => c.name === 'transfers')?.cursor).toBeUndefined()
+      await expect(progress).toHaveAttribute('value', '87')
+
+      // The old cookie was replaced by step-up. Recheck before resubscribing with the new one.
+      const rejoined = updates()
+      let checks = 0
+      await page.route('**/v1/auth/session', route => {
+        checks++
+        return route.fulfill({ json: { csrf_token: 'fixture-new', user_id: user, mfa_pending: false } })
+      })
+      await rejoined.at(-1)?.route.close({ code: 4401 })
+      transfer.bytes_done = 983040
+      await expect.poll(() => checks).toBeGreaterThan(0)
+      await expect.poll(() => updates().length).toBeGreaterThan(rejoined.length)
+      await expect(progress).toHaveAttribute('value', '93')
+    }
     await page.getByRole('button', { name: 'Resume', exact: true }).click()
     await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
     await page.getByRole('button', { name: 'Cancel', exact: true }).click()
     await expect(page.getByText('Cancelled', { exact: true })).toBeVisible()
     expect(actions).toEqual(['transfers', 'pause', 'resume', 'cancel'])
+    if (policy === 'rename') {
+      await page.route('**/v1/auth/session', route => route.fulfill({ status: 401, json: { error: { code: 'unauthenticated' } } }))
+      const latest = live.sockets.filter(s => s.subscribed.some(c => c.name === 'transfers')).at(-1)
+      await latest?.route.close({ code: 4401 })
+      await expect(page).toHaveURL(/\/login/)
+      await expect(page.getByRole('progressbar', { name: transfer.dest_path })).toHaveCount(0)
+    }
   })
 }
+
+test('M6 standalone transfers refresh after reconnect and hide paths on denied reads', async ({ page }) => {
+  const live = await installWorkspace(page)
+  const device = { id: id(887), name: 'Lab', status: 'offline', revoked_at: null, labels: [],
+    certificate_expires_at: now, client_version: '0.1', protocol_version: 4, inventory: {}, last_seen_at: now }
+  await page.route('**/v1/features', route => route.fulfill({ json: { workspace: true, network: true } }))
+  await page.route('**/v1/devices/' + device.id, route => route.fulfill({ json: device }))
+  const item = { id: id(888), source_device: device.id, dest_device: id(889), source_path: '/work/draft',
+    dest_path: '/work/result', status: 'paused', size: 1024, bytes_done: 256, updated_at: now }
+  let denied = false
+  await page.route('**/v1/transfers', route => denied
+    ? route.fulfill({ status: 401, json: { error: { code: 'unauthenticated' } } })
+    : route.fulfill({ json: { items: [item] } }))
+  await page.goto('/devices/' + device.id)
+  const progress = page.getByRole('progressbar', { name: item.dest_path })
+  await expect(progress).toHaveAttribute('value', '25')
+  const connected = () => live.sockets.filter(s => s.subscribed.some(c => c.name === 'transfers'))
+  await expect.poll(() => connected().length).toBeGreaterThan(0)
+  const initial = connected()
+  item.bytes_done = 512
+  await initial.at(-1)?.route.close()
+  await expect.poll(() => connected().length).toBeGreaterThan(initial.length)
+  await expect(progress).toHaveAttribute('value', '50')
+  denied = true
+  connected().at(-1)?.route.send(JSON.stringify({ ch: 'transfers', type: 'transfer.progress' }))
+  await expect(progress).toHaveCount(0)
+  await expect(page.getByText(item.dest_path, { exact: false })).toHaveCount(0)
+})
 
 test('M6 keeps the winning run when accepting a late result as reference', async ({ page }) => {
   await installWorkspace(page)

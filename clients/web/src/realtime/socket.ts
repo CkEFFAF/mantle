@@ -28,6 +28,7 @@ function parse(event: MessageEvent): Record<string, unknown> | null {
 }
 
 export function connectEvents(callbacks: {
+  reauthorize?: () => Promise<boolean>
   presence?: (channel: string, state: Presence) => void
   event: (frame: EventFrame) => void
   refresh: (channel: string) => void
@@ -67,6 +68,11 @@ export function connectEvents(callbacks: {
       const frame = parse(event)
       const channel = frame?.ch
       if (!frame || typeof channel !== 'string' || !channels.has(channel)) return
+      if (channel === 'transfers' && frame.type === 'transfer.progress') {
+        // Ephemeral owner-only hint. Never apply data or cursors supplied with it.
+        callbacks.refresh(channel)
+        return
+      }
       if (frame.type === 'presence') {
         const state = readPresence({ users: frame.users, bots: frame.bots })
         if (state) callbacks.presence?.(channel, state)
@@ -102,11 +108,14 @@ export function connectEvents(callbacks: {
       })
       cursors.set(channel, frame.seq)
     }
-    client.onclose = ({ code }) => {
+    client.onclose = async ({ code }) => {
       if (socket !== client || closed) return
       presence.clear()
       callbacks.status('offline')
-      if (code === 4401) return
+      if (code === 4401) {
+        if (channels.has('transfers')) callbacks.revoke('transfers')
+        if (!await callbacks.reauthorize?.() || socket !== client || closed) return
+      }
       const delay = Math.min(1_000 * 2 ** attempt, 12_000)
       attempt += 1
       retry = setTimeout(open, delay)
