@@ -2445,6 +2445,51 @@
         "title": "CompleteUpload",
         "type": "object"
       },
+      "ConfirmImport": {
+        "additionalProperties": false,
+        "properties": {
+          "bot_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bot Id"
+          },
+          "digest": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "n8n",
+              "github_actions"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "source": {
+            "format": "password",
+            "maxLength": 131072,
+            "minLength": 1,
+            "title": "Source",
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "format",
+          "source",
+          "digest"
+        ],
+        "title": "ConfirmImport",
+        "type": "object"
+      },
       "ConfirmReset": {
         "additionalProperties": false,
         "properties": {
@@ -6807,6 +6852,24 @@
         "title": "ImportChoice",
         "type": "object"
       },
+      "ImportIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "code": {
+            "$ref": "#/components/schemas/IssueCode"
+          }
+        },
+        "required": [
+          "at",
+          "code"
+        ],
+        "title": "ImportIssue",
+        "type": "object"
+      },
       "ImportJob": {
         "additionalProperties": false,
         "properties": {
@@ -6875,6 +6938,85 @@
           "updated_at"
         ],
         "title": "ImportJob",
+        "type": "object"
+      },
+      "ImportPreview": {
+        "additionalProperties": false,
+        "properties": {
+          "definition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkflowDefinition-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Digest"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/ImportIssue"
+            },
+            "title": "Issues",
+            "type": "array"
+          }
+        },
+        "required": [
+          "digest",
+          "definition",
+          "issues"
+        ],
+        "title": "ImportPreview",
+        "type": "object"
+      },
+      "ImportSource": {
+        "additionalProperties": false,
+        "properties": {
+          "bot_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bot Id"
+          },
+          "format": {
+            "enum": [
+              "n8n",
+              "github_actions"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "source": {
+            "format": "password",
+            "maxLength": 131072,
+            "minLength": 1,
+            "title": "Source",
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "format",
+          "source"
+        ],
+        "title": "ImportSource",
         "type": "object"
       },
       "ImportStats": {
@@ -7324,6 +7466,21 @@
         ],
         "title": "InviteReply",
         "type": "object"
+      },
+      "IssueCode": {
+        "enum": [
+          "syntax",
+          "limit",
+          "shape",
+          "unsupported",
+          "expression",
+          "connections",
+          "parameters",
+          "bot",
+          "empty",
+          "trigger"
+        ],
+        "type": "string"
       },
       "IssueInvite": {
         "additionalProperties": false,
@@ -15790,7 +15947,7 @@
         "title": "WorkflowChanges",
         "type": "object"
       },
-      "WorkflowDefinition": {
+      "WorkflowDefinition-Input": {
         "additionalProperties": false,
         "properties": {
           "enabled": {
@@ -15800,6 +15957,28 @@
           },
           "graph": {
             "$ref": "#/components/schemas/WorkflowGraph-Input"
+          },
+          "name": {
+            "$ref": "#/components/schemas/Label"
+          }
+        },
+        "required": [
+          "name",
+          "graph"
+        ],
+        "title": "WorkflowDefinition",
+        "type": "object"
+      },
+      "WorkflowDefinition-Output": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "graph": {
+            "$ref": "#/components/schemas/WorkflowGraph-Output"
           },
           "name": {
             "$ref": "#/components/schemas/Label"
@@ -44837,7 +45016,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/WorkflowDefinition"
+                "$ref": "#/components/schemas/WorkflowDefinition-Input"
               }
             }
           },
@@ -44916,6 +45095,232 @@
           }
         },
         "summary": "Create Workflow",
+        "tags": [
+          "workflows"
+        ],
+        "x-mantle-idempotent": true,
+        "x-mantle-step-up": true
+      }
+    },
+    "/v1/workflows/import": {
+      "post": {
+        "operationId": "preview_import_v1_workflows_import_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportSource"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Preview Import",
+        "tags": [
+          "workflows"
+        ],
+        "x-mantle-idempotent": false,
+        "x-mantle-step-up": true
+      }
+    },
+    "/v1/workflows/import/confirm": {
+      "post": {
+        "operationId": "confirm_import_v1_workflows_import_confirm_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmImport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowRef"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Confirm Import",
         "tags": [
           "workflows"
         ],

@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -317,6 +318,7 @@ def create_app(
                 triggers.install(app)
                 app.state.panel_files = "m4" in config.features
                 app.include_router(panels.router)
+                app.state.workflow_import_slots = asyncio.Semaphore(2)
                 app.include_router(workflows.router)
             conversations.install(app, clock=clock, ids=next_id)
             if "m3" in config.features:

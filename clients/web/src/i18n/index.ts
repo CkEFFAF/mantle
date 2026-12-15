@@ -11,6 +11,7 @@ import { autoEn, autoZh } from './automation'
 import { panelsEn, panelsZh } from './panels'
 import { continuityEn, continuityZh } from './continuity'
 import { actionsEn, actionsZh } from './actions'
+import { workflowsEn, workflowsZh } from './workflows'
 import { channelsEn, channelsZh } from './channels'
 import { inboxEn, inboxZh } from './inbox'
 import { commandsEn, commandsZh } from './commands'
@@ -35,7 +36,7 @@ const en = {
   imports: importsEn,
   layouts: layoutsEn,
   panels: panelsEn, auto: autoEn,
-  commands: commandsEn, inbox: inboxEn, channels: channelsEn, actions: actionsEn, continuity: continuityEn,
+  commands: commandsEn, inbox: inboxEn, channels: channelsEn, workflows: workflowsEn, actions: actionsEn, continuity: continuityEn,
   library: libraryEn,
   comments: commentsEn,
   documents: documentsEn,
@@ -75,7 +76,7 @@ const zh = {
   imports: importsZh,
   layouts: layoutsZh,
   panels: panelsZh, auto: autoZh,
-  commands: commandsZh, inbox: inboxZh, channels: channelsZh, actions: actionsZh, continuity: continuityZh,
+  commands: commandsZh, inbox: inboxZh, channels: channelsZh, workflows: workflowsZh, actions: actionsZh, continuity: continuityZh,
   library: libraryZh,
   comments: commentsZh,
   documents: documentsZh,

@@ -52,6 +52,8 @@ docker compose down
 
 ### 持久工作流
 
+在「自动化」进入 `/automations/workflows`，可粘贴或上传 n8n JSON、GitHub Actions 风格 YAML，检查转换结果后确认保存。仅转换[支持的步骤](docs/development/m5-workflow-import.md)，保存与启动分开。M5 的七晚演练与验收范围见[退出记录](docs/development/m5-exit.md)。
+
 通过 `/v1/workflows` 定义任务、等待、并行分支和审批。运行期间可以查看步骤、发信号或取消。打开 `/approvals` 处理一次性审批，启用 `m4` 后可在收件箱查看通知正文。后台进程重启后会继续处理到期的步骤。详见[工作流示例、限制与回滚](docs/development/m5-workflows.md)。
 
 ### 唤醒后接续任务

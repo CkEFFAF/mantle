@@ -3722,6 +3722,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workflows/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Import */
+        post: operations["preview_import_v1_workflows_import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workflows/import/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm Import */
+        post: operations["confirm_import_v1_workflows_import_confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workflows/{workflow_id}": {
         parameters: {
             query?: never;
@@ -4598,6 +4632,23 @@ export interface components {
              * @default
              */
             message: string;
+        };
+        /** ConfirmImport */
+        ConfirmImport: {
+            /** Bot Id */
+            bot_id?: string | null;
+            /** Digest */
+            digest: string;
+            /**
+             * Format
+             * @enum {string}
+             */
+            format: "n8n" | "github_actions";
+            /**
+             * Source
+             * Format: password
+             */
+            source: string;
         };
         /** ConfirmReset */
         ConfirmReset: {
@@ -6191,6 +6242,12 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** ImportIssue */
+        ImportIssue: {
+            /** At */
+            at: string;
+            code: components["schemas"]["IssueCode"];
+        };
         /** ImportJob */
         ImportJob: {
             /**
@@ -6216,6 +6273,29 @@ export interface components {
             updated_at: string;
             /** Version */
             version: number;
+        };
+        /** ImportPreview */
+        ImportPreview: {
+            definition: components["schemas"]["WorkflowDefinition-Output"] | null;
+            /** Digest */
+            digest: string | null;
+            /** Issues */
+            issues: components["schemas"]["ImportIssue"][];
+        };
+        /** ImportSource */
+        ImportSource: {
+            /** Bot Id */
+            bot_id?: string | null;
+            /**
+             * Format
+             * @enum {string}
+             */
+            format: "n8n" | "github_actions";
+            /**
+             * Source
+             * Format: password
+             */
+            source: string;
         };
         /** ImportStats */
         ImportStats: {
@@ -6412,6 +6492,8 @@ export interface components {
             /** Used By */
             used_by: string | null;
         };
+        /** @enum {string} */
+        IssueCode: "syntax" | "limit" | "shape" | "unsupported" | "expression" | "connections" | "parameters" | "bot" | "empty" | "trigger";
         /** IssueInvite */
         IssueInvite: {
             /**
@@ -9339,13 +9421,23 @@ export interface components {
             version: number;
         };
         /** WorkflowDefinition */
-        WorkflowDefinition: {
+        "WorkflowDefinition-Input": {
             /**
              * Enabled
              * @default true
              */
             enabled: boolean;
             graph: components["schemas"]["WorkflowGraph-Input"];
+            name: components["schemas"]["Label"];
+        };
+        /** WorkflowDefinition */
+        "WorkflowDefinition-Output": {
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            graph: components["schemas"]["WorkflowGraph-Output"];
             name: components["schemas"]["Label"];
         };
         /** WorkflowGraph */
@@ -31217,7 +31309,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["WorkflowDefinition"];
+                "application/json": components["schemas"]["WorkflowDefinition-Input"];
             };
         };
         responses: {
@@ -31268,6 +31360,198 @@ export interface operations {
             };
             /** @description Unprocessable Entity */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    preview_import_v1_workflows_import_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportSource"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportPreview"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    confirm_import_v1_workflows_import_confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmImport"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowRef"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -181,8 +181,17 @@ class WorkflowEngine:
         for key, name in sorted(fields):
             await self.store.read(ctx, key, name, unit)
 
+    async def validate_resources(self, ctx: TenantContext, graph: WorkflowGraph) -> None:
+        async with self.store.unit(ctx, None) as unit:
+            await self._resources(ctx, graph, unit)
+
     async def create(
-        self, ctx: TenantContext, body: WorkflowDefinition, *, work: UnitOfWork | None = None
+        self,
+        ctx: TenantContext,
+        body: WorkflowDefinition,
+        *,
+        work: UnitOfWork | None = None,
+        imported: bool = False,
     ) -> Workflow:
         now = self.clock.now()
         bounded({"name": body.name})
@@ -194,6 +203,7 @@ class WorkflowEngine:
             body.enabled,
             now,
             now,
+            source="import" if imported else "user",
         )
         async with self.store.unit(ctx, work) as unit:
             await self._resources(ctx, body.graph, unit)

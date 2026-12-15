@@ -447,7 +447,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 交接 | `POST /v1/handoffs`（`{refs, summary, next_step?, to_bot?|to_device?, layout?}`）→ 新任务或布局链接。`GET/DELETE /v1/handoffs/{id}` 打开或撤销设备交接 |
 | 审批（M5） | `GET /v1/approvals?status=`、`POST /v1/approvals/reply`（会话登录、CSRF、一次性决定）、`POST /v1/approvals/{id}/approve|deny`（`{remember?}`，`remember` 需 S↑） |
 | 触发器（M5） | `/v1/triggers[/{id}]`、`POST /v1/triggers/{id}/fire`、`GET /v1/triggers/{id}/fires`、`POST /v1/hooks/{trigger_id}/{secret}`（无会话；秘密常量时间比较；每触发器 60/分钟） |
-| 工作流（M5） | `/v1/workflows[/{id}]`、`POST /v1/workflows/import`、`POST /v1/workflows/{id}/runs`、`GET /v1/workflow-runs/{id}`、`POST /v1/workflow-runs/{id}/cancel|signal` |
+| 工作流（M5） | `/v1/workflows[/{id}]`、`POST /v1/workflows/import` 预览、`POST /v1/workflows/import/confirm` 确认保存、`POST /v1/workflows/{id}/runs`、`GET /v1/workflow-runs/{id}`、`POST /v1/workflow-runs/{id}/cancel|signal` |
 | 通知渠道（M5） | `/v1/notification-channels[/{id}]`、`POST …/{id}/verify`、`POST …/{id}/resend`、`POST …/activity`、`PUT …/schedule`，见[投递配置](development/m5-channels.md) |
 | 设备网络（M6） | `POST /v1/devices/{id}/links`（经此设备添加）、`GET /v1/devices/graph`、`GET /v1/devices/{id}/agents`、`/v1/transfers[/{id}]`、`POST /v1/transfers/{id}/pause|resume|cancel`、`GET /v1/devices/{id}/proxy/{port}/{path}`（代理源，见 m11） |
 | 插件（M7） | `GET /v1/plugins`（目录与已安装）、`POST /v1/plugins/install`（上传 `.mpk`，S↑）、`PATCH /v1/plugins/{id}`（启停、权限）、`DELETE /v1/plugins/{id}`、`/plugin-api/v1/*`（仅插件宿主经 Unix socket） |
@@ -756,7 +756,7 @@ M3-11 的[旧库记忆核对](development/m3-octopus-migration.md)沿用 0041 �
 | `/workspace?scope=…`、`/p/:panel?scope=…` | 分屏工作区与独立面板链接，权限及恢复规则见 [m07 §3.4](specs/modules/m07-workspace-ui.md#34-m4) | M4 |
 | `/inbox` | 收件箱 | M4 |
 | `/actions` | 按操作者与范围查询个人动作和撤销 | M4 |
-| `/automations`、`/automations/triggers/:id`、`/automations/workflows/:id` | 自动化 | M5 |
+| `/automations`、`/automations/triggers/:id`、`/automations/workflows`、`/automations/workflows/:id` | 自动化 | M5 |
 | `/approvals` | 审批 | M5 |
 | `/network` | 设备图、中继、传输 | M6 |
 | `/plugins`、`/settings/export`、`/admin/backups` | 平台 | M7 |

@@ -1,13 +1,17 @@
 """Owner-only workflow definitions, runs and fenced external signals."""
 
+import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from starlette.exceptions import HTTPException
+from starlette.types import Message, Receive, Scope, Send
 
 from mantle.automation.graph import (
     WorkflowChanges,
@@ -15,6 +19,7 @@ from mantle.automation.graph import (
     WorkflowGraph,
     WorkflowSignal,
 )
+from mantle.automation.workflow_import import ConfirmImport, ImportPreview, ImportSource, convert
 from mantle.automation.workflows import WorkflowEngine
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.substrate.bots import PostgresBotStore
@@ -33,7 +38,41 @@ from mantle.substrate.workflows_protocol import (
 from ..authentication import BrowserPrincipal, RecentPrincipal, identity_database
 from ..idempotency import IdempotentRequest, WriteResponse
 
+# Allow even six-byte JSON escapes for the full 128 KiB UTF-8 limit.
+_WIRE_LIMIT = 6 * 131072 + 4096
+
+
+class _WorkflowRoute(APIRoute):
+    async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if self.endpoint not in (preview_import, confirm_import):
+            await super().handle(scope, receive, send)
+            return
+        remaining = _WIRE_LIMIT
+
+        async def bounded() -> Message:
+            nonlocal remaining
+            message = await receive()
+            remaining -= len(message.get("body", b""))
+            if remaining < 0:
+                raise HTTPException(status_code=413)
+            return message
+
+        await super().handle(scope, bounded, send)
+
+
+async def _convert(request: Request, body: ImportSource) -> ImportPreview:
+    slots: asyncio.Semaphore = request.app.state.workflow_import_slots
+    if slots.locked():
+        raise MantleError(ErrorCode.RATE_LIMITED, "Import capacity reached", status_code=429)
+    await slots.acquire()
+    # Keep the slot occupied until the parser really exits, including on disconnect.
+    work = asyncio.create_task(asyncio.to_thread(convert, body))
+    work.add_done_callback(lambda _: slots.release())
+    return await asyncio.shield(work)
+
+
 router = APIRouter(
+    route_class=_WorkflowRoute,
     tags=["workflows"],
     responses={status: {"model": ErrorEnvelope} for status in (401, 403, 404, 409, 422, 503)},
 )
@@ -163,6 +202,53 @@ async def create_workflow(
             return WriteResponse(201, WorkflowRef.model_validate(item).model_dump(mode="json"))
 
     return await idem.execute(ctx, body.model_dump(mode="json"), write)
+
+
+_IMPORT_RESPONSES: dict[int | str, dict[str, Any]] = {
+    413: {"model": ErrorEnvelope},
+    429: {"model": ErrorEnvelope},
+}
+
+
+@router.post("/v1/workflows/import", openapi_extra=_WRITE, responses=_IMPORT_RESPONSES)
+async def preview_import(
+    request: Request, body: ImportSource, principal: RecentPrincipal, engine: Engine
+) -> ImportPreview:
+    result = await _convert(request, body)
+    if result.definition:
+        with _errors():
+            await engine.validate_resources(principal.tenant(), result.definition.graph)
+    return result
+
+
+@router.post(
+    "/v1/workflows/import/confirm",
+    responses=_IMPORT_RESPONSES,
+    response_model=WorkflowRef,
+    status_code=201,
+    openapi_extra=_IDEM,
+)
+async def confirm_import(
+    request: Request,
+    body: ConfirmImport,
+    principal: RecentPrincipal,
+    engine: Engine,
+    idem: IdempotentRequest,
+) -> Response:
+    ctx = principal.tenant()
+    preview = await _convert(request, body)
+    if preview.definition is None or preview.digest != body.digest:
+        raise MantleError(
+            ErrorCode.VALIDATION_FAILED, "Recheck the import preview", status_code=422
+        )
+    definition = preview.definition
+
+    async def write(work: UnitOfWork | None) -> WriteResponse:
+        with _errors():
+            item = await engine.create(ctx, definition, work=work, imported=True)
+            return WriteResponse(201, WorkflowRef.model_validate(item).model_dump(mode="json"))
+
+    return await idem.execute(ctx, {"digest": body.digest}, write)
 
 
 @router.get("/v1/workflows/{workflow_id}", openapi_extra=_READ)
