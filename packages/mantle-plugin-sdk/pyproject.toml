@@ -1,0 +1,13 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mantle-plugin-sdk"
+version = "0.1.0"
+requires-python = ">=3.12"
+description = "Typed Python plugin declarations and local host testing for Mantle"
+dependencies = ["pydantic>=2.10,<3"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mantle_plugin"]

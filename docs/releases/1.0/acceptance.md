@@ -43,6 +43,12 @@ CI 证据按变更查询。[训练日志 #95](https://github.com/CkEFFAF/mantle/
 - 在 Windows 临时 PostgreSQL 环境开启 M1 至 M7，独立启动 Python 3.12 网关和 worker。就绪探测成功后等待 10 秒，连续 30 秒每秒读取两个进程的工作集。两者合计最大 221.44 MB，排除 PostgreSQL，未启动外部模型、独立设备和办公服务。此值用于开发期对照，仍需在发布拓扑复测。
 - Linux 中文检索对照使用两个租户各 10 万行，启用行级隔离。17 个合成查询下，Mantle 搜索 p95 为 54.94 ms，精确率 95.45%，召回率 100%。本结果不替代 M3-10 的个人语料验收。
 
+### M7-02 Python 插件 SDK 补测
+
+基于主线 `7b3bd0b` 的 SDK 变更经独立评审修复后，Windows 本地服务端单测 1,034 项通过，POSIX 专用测试 4 项跳过。临时 PostgreSQL 16 与 pgvector 集成测试通过 622 项。插件相关单测 82 项通过，已包含在服务端统计内。Ruff、mypy、导入边界和锁文件检查通过。详见[评审与修复](../../reviews/2026-12-16-m7-M7-02-python-plugin-sdk.md)。
+
+[示例项目](../../../examples/plugins/hello/)的两项测试在独立 Python 3.12 环境通过。该环境只安装 SDK wheel 及其依赖，没有安装 Mantle 服务端。已测试显式授权、不同实例隔离、源码静态分析、生成清单的往返、拒绝覆盖、签名校验、错误指纹、篡改包及开发模式。使用一次性测试密钥，未生成发布密钥。详见[开发指南](../../development/m7-python-plugin-sdk.md)。
+
 ## 八条端到端旅程
 
 以 [m30 §4](../../specs/modules/m30-testing.md#4-端到端旅程) 为准。跨里程碑的旅程按完整链路判断。

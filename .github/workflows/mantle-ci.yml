@@ -28,6 +28,24 @@ jobs:
       - run: uv run --locked mypy
       - run: uv run --locked lint-imports
       - run: uv run --locked pytest tests/unit
+      - name: Build the Python plugin SDK and check the bundled example
+        run: |
+          uv build --wheel packages/mantle-plugin-sdk --out-dir "$RUNNER_TEMP/plugin-sdk"
+          uv venv --python 3.12 "$RUNNER_TEMP/standalone"
+          python="$RUNNER_TEMP/standalone/bin/python"
+          uv pip install --python "$python" "$RUNNER_TEMP"/plugin-sdk/*.whl
+          "$python" -I -B - <<'PY'
+          import importlib.util
+          from importlib.resources import files
+          import mantle_plugin
+          assert importlib.util.find_spec("mantle") is None
+          assert files(mantle_plugin).joinpath("py.typed").is_file()
+          PY
+          "$python" -I -B -m unittest discover -s examples/plugins/hello -p test_plugin.py
+          uv run --locked mantle-plugin build examples/plugins/hello --check
+          uv run --locked mantle-plugin test examples/plugins/hello
+          uv run --locked mantle-plugin pack examples/plugins/hello --unsigned --output "$RUNNER_TEMP/hello.mpk"
+          uv run --locked mantle-plugin verify "$RUNNER_TEMP/hello.mpk" --allow-unsigned
       - name: Test the standalone device client
         working-directory: device
         run: uv run --locked pytest
@@ -124,5 +142,5 @@ jobs:
       - name: Audit locked Python dependencies
         run: |
           requirements="$RUNNER_TEMP/mantle-audit-requirements.txt"
-          uv export --frozen --no-emit-project --no-emit-package mantle-protocol --output-file "$requirements" --quiet
+          uv export --frozen --no-emit-project --no-emit-package mantle-protocol --no-emit-package mantle-plugin-sdk --output-file "$requirements" --quiet
           uvx --python 3.12 --from pip-audit==2.10.1 pip-audit --disable-pip --require-hashes -r "$requirements"

@@ -210,7 +210,7 @@ def parse_manifest(data: bytes) -> Manifest:
         raise ManifestError("Invalid UTF-8 TOML or version range") from None
 
 
-def read_manifest(path: Path) -> Manifest:
+def read_regular(path: Path, limit: int) -> bytes:
     # A path can be replaced between lstat and open. Match the opened handle before reading.
     flags = (
         os.O_RDONLY
@@ -221,7 +221,7 @@ def read_manifest(path: Path) -> Manifest:
     try:
         expected = path.lstat()
         if not stat.S_ISREG(expected.st_mode):
-            raise ManifestError("Expected a regular manifest file")
+            raise ManifestError("Expected a regular plugin file")
         with os.fdopen(os.open(path, flags), "rb") as handle:
             opened = os.fstat(handle.fileno())
             if (
@@ -229,10 +229,17 @@ def read_manifest(path: Path) -> Manifest:
                 or not os.path.samestat(expected, opened)
                 or not os.path.samestat(path.lstat(), opened)
             ):
-                raise ManifestError("Manifest changed while opening")
-            return parse_manifest(handle.read(MAX_MANIFEST_BYTES + 1))
+                raise ManifestError("Plugin file changed while opening")
+            payload = handle.read(limit + 1)
+            if len(payload) > limit:
+                raise ManifestError("Plugin input exceeds size limit")
+            return payload
     except OSError:
-        raise ManifestError("Could not read the manifest") from None
+        raise ManifestError("Could not read the plugin file") from None
+
+
+def read_manifest(path: Path) -> Manifest:
+    return parse_manifest(read_regular(path, MAX_MANIFEST_BYTES))
 
 
 @dataclass(frozen=True)
