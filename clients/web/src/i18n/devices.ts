@@ -34,6 +34,9 @@ export const devicesEn = {
   },
   title: 'Devices',
   transfers: {
+    library: 'Copy to personal library', save: 'Save to library', open: 'Open saved file',
+    libraryHint: 'Save a new file in your library root. Keep this panel open. To resume, select the same file again in this tab within 24 hours.',
+    checking: 'Checking the source file…', saving: 'Saved {{percent}}%', finalizing: 'Verifying the whole file…',
     title: 'File transfers', empty: 'No recent transfers for this device.', via: 'Via server', started: 'Copy started. See File transfers below for progress.',
     conflict: 'If the name is taken', fail: 'Stop the transfer', rename: 'Keep both with a numbered name',
     track: 'Run in the background with verified chunks (requires an updated destination)',
@@ -161,6 +164,9 @@ export const devicesZh = {
   },
   title: '设备',
   transfers: {
+    library: '复制到个人资料库', save: '保存到资料库', open: '查看已保存的文件',
+    libraryHint: '在个人资料库根目录新建文件。请保持面板打开，中断后可在 24 小时内回到本标签页重新选择同一文件续传。',
+    checking: '正在核对源文件…', saving: '已传输 {{percent}}%', finalizing: '正在校验整文件…',
     title: '文件传输', empty: '这台设备暂无近期传输。', via: '服务器中转', started: '已开始复制，可在下方的文件传输中查看进度。',
     conflict: '目标文件重名时', fail: '停止传输', rename: '保留两份，自动加序号',
     track: '后台复制并校验分块（需要目标设备升级）',
