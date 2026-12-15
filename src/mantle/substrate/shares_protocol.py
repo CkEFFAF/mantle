@@ -97,7 +97,59 @@ class AmbiguousConfirmation(ValueError):
     """This invitation has more than one outstanding grantee."""
 
 
+type GuestStage = Literal["started", "finished", "failed", "cancelled"]
+
+
+def can_run_guest(grant: SharedGrant, now: datetime) -> bool:
+    return (
+        grant.status(now) == "active"
+        and grant.starts_at is not None
+        and grant.starts_at <= now
+        and grant.permissions.get("exec") is True
+        and (
+            grant.permissions.get("device.view") is True
+            or grant.permissions.get("device.manage") is True
+        )
+        and grant.owner_id != grant.grantee_id
+    )
+
+
+def guest_event(owner: UUID, grant: SharedGrant, job: UUID, stage: GuestStage) -> EventDraft:
+    return share_event(
+        owner,
+        grant.grantee_id,
+        "guest.job",
+        {
+            "device_id": str(grant.device_id),
+            "grant_id": str(grant.id),
+            "grantee_id": str(grant.grantee_id),
+            "job_id": str(job),
+            "stage": stage,
+        },
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class GuestActivity:
+    job_id: UUID
+    grantee_id: UUID
+    stage: GuestStage
+    ts: datetime
+
+
 class SharingStore(Protocol):
+    async def guest_history(self, ctx: TenantContext, device_id: UUID) -> list[GuestActivity]: ...
+
+    async def guest_job(
+        self,
+        ctx: TenantContext,
+        device_id: UUID,
+        grant_id: UUID,
+        job: UUID,
+        stage: GuestStage,
+        now: datetime,
+    ) -> bool: ...
+
     async def invite(
         self,
         ctx: TenantContext,

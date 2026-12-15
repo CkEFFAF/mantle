@@ -286,3 +286,87 @@ async def test_inventory_and_device_events_follow_the_current_owner_and_link(
     assert await stores.devices.list_device_events(OWNER, DEVICE, after=events[1].id, limit=1) == [
         events[2]
     ]
+
+
+@pytest.mark.parametrize("condition", ["race", "revoked", "removed"])
+async def test_relay_tokens_cannot_rebind_or_orphan_a_device(
+    stores: Stores, tmp_path: Path, condition: str
+) -> None:
+    from mantle.substrate.devices_protocol import EnrollmentRelay, RelayUnavailable
+    from mantle.substrate.paths import PostgresPathStore
+    from mantle.substrate.paths_protocol import PathLink
+
+    now = stores.clock.now()
+    _, first = await stores.issue(1380)
+    store = stores.devices
+    assert await store.enroll(first, now, stores.candidate)
+    if stores.database:
+        paths = PostgresPathStore(stores.database)
+    else:
+        assert isinstance(store, InMemoryDeviceRegistry)
+        paths = store.paths
+    link = PathLink(UUID(int=1381), DEVICE, None, "ssh", "lab", now)
+    await paths.add(OWNER, link)
+    hints = EnrollmentHints(relay=EnrollmentRelay(DEVICE, link.id))
+    token = EnrollmentToken(UUID(int=1382), OWNER.user_id, hints, now + timedelta(minutes=15))
+    with pytest.raises(RelayUnavailable):
+        await store.create_enrollment(OTHER, replace(token, owner_id=OTHER.user_id), b"c" * 32, now)
+    with pytest.raises(RelayUnavailable):
+        await store.create_enrollment(
+            OWNER,
+            replace(token, hints=EnrollmentHints(relay=EnrollmentRelay(UUID(int=1385), link.id))),
+            b"e" * 32,
+            now,
+        )
+    await store.create_enrollment(OWNER, token, b"a" * 32, now)
+    await store.create_enrollment(OWNER, replace(token, id=UUID(int=1383)), b"b" * 32, now)
+    authority = load_device_ca(tmp_path, stores.clock)
+
+    def candidate(claim: EnrollmentToken) -> EnrollmentCandidate:
+        assert claim.hints.relay == hints.relay
+        key = Ed25519PrivateKey.generate()
+        csr = x509.CertificateSigningRequestBuilder().subject_name(x509.Name([])).sign(key, None)
+        issued = authority.issue(
+            UUID(int=claim.id.int + 100),
+            OWNER.user_id,
+            key.public_key().public_bytes_raw(),
+            csr.public_bytes(Encoding.PEM),
+        )
+        return EnrollmentCandidate(issued, {}, b"v" * 32, (), 4, "0.1.0")
+
+    if condition != "race":
+        if condition == "removed":
+            await paths.remove(OWNER, link.id)
+        else:
+            assert await store.revoke(OWNER, DEVICE, now)
+        with pytest.raises(RelayUnavailable):
+            await store.enroll(b"a" * 32, now, candidate)
+        assert len(await store.list_devices(OWNER)) == 1
+        return
+
+    db = stores.database
+    if db:
+        context = db.unscoped_unit_of_work()
+    else:
+        assert isinstance(stores.events, InMemoryEventLog)
+        context = stores.events._unit_of_work(None)
+    with pytest.raises(RuntimeError, match="rollback"):
+        async with context as unit:
+            assert await store.enroll(b"a" * 32, now, candidate, work=unit)
+            raise RuntimeError("rollback")
+    assert (await paths.links(OWNER))[0].to_device is None
+
+    async def redeem(digest: bytes):
+        try:
+            enrolled = await store.enroll(digest, now, candidate)
+        except RelayUnavailable:
+            return None
+        assert enrolled
+        return enrolled.device.id
+
+    results = await asyncio.gather(redeem(b"a" * 32), redeem(b"b" * 32))
+    (winner,) = [item for item in results if item is not None]
+    assert (await paths.links(OWNER))[0].to_device == winner
+    assert len(await store.list_devices(OWNER)) == 2
+    with pytest.raises(RelayUnavailable):
+        await store.create_enrollment(OWNER, replace(token, id=UUID(int=1384)), b"d" * 32, now)

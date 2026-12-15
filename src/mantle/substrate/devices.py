@@ -23,9 +23,11 @@ from .devices_protocol import (
     Enrollment,
     EnrollmentCandidate,
     EnrollmentHints,
+    EnrollmentRelay,
     EnrollmentToken,
     InventoryUpdate,
     LinkAction,
+    RelayUnavailable,
     device_event,
     make_device,
     require_unique_ads,
@@ -63,6 +65,7 @@ def _device(row: asyncpg.Record) -> Device:
 
 def _token(row: asyncpg.Record) -> EnrollmentToken:
     suggested = row["suggested"]
+    via = suggested.get("relay")
     return EnrollmentToken(
         row["id"],
         row["owner_id"],
@@ -70,6 +73,7 @@ def _token(row: asyncpg.Record) -> EnrollmentToken:
             suggested["name"],
             tuple(suggested["labels"]),
             tuple(UUID(project) for project in suggested["projects"]),
+            EnrollmentRelay(UUID(via["device"]), UUID(via["link"])) if via else None,
         ),
         row["expires_at"],
     )
@@ -81,6 +85,23 @@ class DeviceOption:
     labels: tuple[str, ...]
     live_features: frozenset[str]
     ads: list[CapabilityAd] = field(default_factory=list)
+
+
+async def _reserve_relay(conn: Connection, owner: UUID, relay: EnrollmentRelay) -> None:
+    # Serialize redemption against a competing token, removal, or revocation.
+    if not await conn.fetchval(
+        """
+        SELECT l.id FROM public.device_links l
+        JOIN public.devices d ON d.owner_id=l.owner_id AND d.id=l.from_device
+        WHERE l.owner_id=$1 AND l.id=$2 AND l.from_device=$3 AND l.kind='ssh'
+          AND l.to_device IS NULL AND d.revoked_at IS NULL
+        FOR SHARE OF d FOR UPDATE OF l
+        """,
+        owner,
+        relay.link,
+        relay.device,
+    ):
+        raise RelayUnavailable
 
 
 class PostgresDeviceRegistry:
@@ -100,13 +121,16 @@ class PostgresDeviceRegistry:
     ) -> None:
         tenant = require_tenant(ctx)
         verify_token_draft(tenant, token, digest, now)
-        suggested = {
+        suggested: dict[str, object] = {
             "name": token.hints.name,
             "labels": list(token.hints.labels),
             "projects": [str(project) for project in token.hints.projects],
         }
         async with self._database.unit_of_work(tenant, work) as unit:
             connection = unit.connection_for(self._database, tenant)
+            if relay := token.hints.relay:
+                await _reserve_relay(connection, tenant.user_id, relay)
+                suggested["relay"] = {"device": str(relay.device), "link": str(relay.link)}
             await connection.execute(
                 """
                 INSERT INTO public.device_enrollment_tokens
@@ -146,7 +170,22 @@ class PostgresDeviceRegistry:
             candidate = build(token)
             device = make_device(token, candidate, now)
             async with self._database.claimed_user(conn, token.owner_id):
+                relay = token.hints.relay
+                if relay:
+                    await _reserve_relay(conn, token.owner_id, relay)
                 await self._insert(conn, device)
+                if relay and not await conn.fetchval(
+                    """
+                    UPDATE public.device_links SET to_device=$4, status='pending'
+                    WHERE owner_id=$1 AND id=$2 AND from_device=$3 AND to_device IS NULL
+                    RETURNING id
+                    """,
+                    token.owner_id,
+                    relay.link,
+                    relay.device,
+                    device.id,
+                ):
+                    raise RelayUnavailable
                 await conn.execute(
                     "UPDATE public.device_enrollment_tokens SET device_id = $1 WHERE id = $2",
                     device.id,

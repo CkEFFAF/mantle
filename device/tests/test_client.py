@@ -305,3 +305,115 @@ async def test_device_run_proves_identity_and_activates_renewal(
                 with suppress(asyncio.CancelledError):
                     await runner
     assert not connected_recently(config.directory)
+
+
+async def test_first_enrollment_over_loopback_keeps_the_gateway_tls_identity(
+    tmp_path: Path, memory_keyring: dict[str, str]
+):
+    from mantle_device.errors import DeviceError
+
+    issuer = Issuer()
+    name = "mantle.example.test"
+    server_key = Ed25519PrivateKey.generate()
+    server_cert = (
+        _certificate(name, name, server_key.public_key())
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName(name)]), False)
+        .sign(server_key, None)
+    )
+    ca = tmp_path / "endpoint.pem"
+    ca.write_bytes(server_cert.public_bytes(Encoding.PEM))
+    private = tmp_path / "endpoint-key.pem"
+    private.write_bytes(server_key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(ca, private)
+    names = []
+    context.set_servername_callback(lambda sock, host, ctx: names.append(host))
+    requests = []
+    via = UUID(int=505)
+
+    async def reply(reader, writer):
+        headers = (await reader.readuntil(b"\r\n\r\n")).decode("ascii")
+        fields = dict(line.split(": ", 1) for line in headers.split("\r\n")[1:] if line)
+        body = json.loads(await reader.readexactly(int(fields["Content-Length"])))
+        requests.append((headers, fields["Host"], body["via"]))
+        public = x509.load_pem_x509_csr(body["csr"].encode()).public_key()
+        data = json.dumps(
+            {
+                "device_id": str(DEVICE),
+                "certificate_pem": issuer.pem(public),
+                "ca_pem": issuer.root.public_bytes(Encoding.PEM).decode(),
+                "device_endpoint": "wss://mantle.example.test:8443/device/v4",
+            }
+        ).encode()
+        writer.write(
+            f"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {len(data)}\r\nConnection: close\r\n\r\n".encode()
+            + data
+        )
+        await writer.drain()
+        writer.close()
+
+    config = Configuration(tmp_path / "target")
+    async with await asyncio.start_server(reply, "127.0.0.1", 0, ssl=context) as server:
+        port = server.sockets[0].getsockname()[1]
+
+        async def join(origin, local_port):
+            return await enroll(
+                config,
+                origin,
+                "synthetic-relay-test",
+                name="GPU",
+                inventory={},
+                excluded=(),
+                tls_ca=ca,
+                via=via,
+                via_port=local_port,
+            )
+
+        for origin, local in [
+            ("http://localhost", port),
+            ("https://wrong.example.test", port),
+            ("https://" + name, 443),
+            ("https://" + name, None),
+        ]:
+            with pytest.raises(DeviceError):
+                await join(origin, local)
+        assert not requests and not memory_keyring and not config.path.exists()
+        origin = "https://" + name + ":9443"
+        issued = await join(origin, port)
+    assert len(requests) == 1
+    headers, host, jump = requests[0]
+    assert headers.startswith("POST /v1/devices/enroll HTTP/1.1")
+    assert host == name + ":9443" and jump == str(via) and names[-1] == name
+    assert issued.server == origin and issued.device_id == DEVICE and config.load() == issued
+    assert len(memory_keyring) == 1 and "synthetic-relay-test" not in config.path.read_text("utf8")
+
+
+def test_relay_cli_prompts_without_echo_and_fails_closed_without_a_terminal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    import getpass
+    from unittest.mock import AsyncMock, Mock
+
+    join = AsyncMock(return_value=Mock(device_id=DEVICE))
+    monkeypatch.setattr("mantle_device.cli.enroll", join)
+    monkeypatch.setattr("mantle_device.cli.collect_inventory", lambda excluded: {})
+    read = Mock(side_effect=[getpass.GetPassWarning("no private tty"), "synthetic-relay-test"])
+    monkeypatch.setattr(getpass, "getpass", read)
+    args = [
+        "--config-dir",
+        str(tmp_path / "config"),
+        "device",
+        "enroll",
+        "--server",
+        "https://gw.example.test",
+        "--via",
+        str(DEVICE),
+        "--via-port",
+        "15443",
+        "--yes",
+    ]
+    assert main(args[:-3]) == 1 and read.call_count == 0
+    assert main(args) == 1 and not join.called
+    assert main(args) == 0 and join.await_args.kwargs["via"] == DEVICE
+    stdout, stderr = capsys.readouterr()
+    assert "synthetic-relay-test" not in stdout + stderr

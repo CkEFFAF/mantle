@@ -103,6 +103,26 @@ class PostgresPathStore:
             return _link(row)
 
     @tenant_query
+    async def rate(
+        self, ctx: TenantContext, link: UUID, target: UUID, stamp: datetime, mbps: float
+    ) -> bool:
+        async with self._db.tenant_transaction(ctx) as conn:
+            return bool(
+                await conn.fetchval(
+                    """
+                UPDATE public.device_links SET bandwidth_mbps=$4
+                WHERE id=$1 AND to_device=$2 AND last_probe_at=$3 AND status='online'
+                AND EXISTS(SELECT 1 FROM public.devices WHERE id=$2 AND revoked_at IS NULL)
+                RETURNING true
+            """,
+                    link,
+                    target,
+                    stamp,
+                    mbps,
+                )
+            )
+
+    @tenant_query
     async def remove(self, ctx: TenantContext, link: UUID) -> None:
         async with self._db.tenant_transaction(ctx) as conn:
             if not await conn.fetchval(

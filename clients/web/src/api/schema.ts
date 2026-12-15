@@ -1071,6 +1071,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/devices/{device_id}/agents/sessions/{session_id}/patch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Session Patch
+         * @description Return an owner's completed, digest-verified patch as untrusted data.
+         */
+        post: operations["session_patch_v1_devices__device_id__agents_sessions__session_id__patch_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/devices/{device_id}/capabilities": {
         parameters: {
             query?: never;
@@ -1229,6 +1249,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/devices/{device_id}/guest-jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Guest Activity
+         * @description Only the requester's own metadata, even after a grant is withdrawn.
+         */
+        get: operations["guest_activity_v1_devices__device_id__guest_jobs_get"];
+        put?: never;
+        /** Submit Guest Job */
+        post: operations["submit_guest_job_v1_devices__device_id__guest_jobs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/devices/{device_id}/inventory": {
         parameters: {
             query?: never;
@@ -1312,6 +1353,26 @@ export interface paths {
         post?: never;
         /** Remove Link */
         delete: operations["remove_link_v1_devices__device_id__links__link_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/devices/{device_id}/links/{link_id}/enrollment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Invite Target
+         * @description Start an enrollment-only forward. The SSH relay never receives the token.
+         */
+        post: operations["invite_target_v1_devices__device_id__links__link_id__enrollment_post"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -3229,6 +3290,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/runs/{run_id}/late-results": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Late Results */
+        get: operations["late_results_v1_runs__run_id__late_results_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/runs/{run_id}/late-results/{dispatch_id}/adopt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Adopt
+         * @description Record an owner decision without changing the active run's cursor or state.
+         */
+        post: operations["adopt_v1_runs__run_id__late_results__dispatch_id__adopt_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/scopes": {
         parameters: {
             query?: never;
@@ -3504,6 +3602,58 @@ export interface paths {
         post?: never;
         /** Revoke Token */
         delete: operations["revoke_token_v1_tokens__token_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/transfers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Transfers */
+        get: operations["list_transfers_v1_transfers_get"];
+        put?: never;
+        /** Create Transfer */
+        post: operations["create_transfer_v1_transfers_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/transfers/{transfer_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Transfer */
+        get: operations["get_transfer_v1_transfers__transfer_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/transfers/{transfer_id}/{action}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Control Transfer */
+        post: operations["control_transfer_v1_transfers__transfer_id___action__post"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -4786,6 +4936,8 @@ export interface components {
             grantee_id?: string | null;
         };
         /** @enum {string} */
+        ConflictPolicy: "fail" | "overwrite";
+        /** @enum {string} */
         ContextBlock: "stable" | "recalled" | "conversation";
         ContextKind: components["schemas"]["MemoryKind"] | ("episode" | "pin" | "plugin" | "message");
         /** ContextTrace */
@@ -5081,6 +5233,25 @@ export interface components {
             grants: components["schemas"]["GrantInput"][];
             /** Name */
             name: string;
+        };
+        /** CreateTransfer */
+        CreateTransfer: {
+            /**
+             * From Device
+             * Format: uuid
+             */
+            from_device: string;
+            /** From Path */
+            from_path: string;
+            /** @default fail */
+            on_conflict: components["schemas"]["ConflictPolicy"];
+            /**
+             * To Device
+             * Format: uuid
+             */
+            to_device: string;
+            /** To Path */
+            to_path: string;
         };
         /** CreateUser */
         CreateUser: {
@@ -5678,6 +5849,8 @@ export interface components {
              * Format: password
              */
             token: string;
+            /** Via */
+            via?: string | null;
         };
         /** EnrollPasskeyRequest */
         EnrollPasskeyRequest: {
@@ -6281,6 +6454,49 @@ export interface components {
         };
         /** @enum {string} */
         GroupRole: "owner" | "editor" | "viewer";
+        /** GuestActivity */
+        GuestActivity: {
+            /**
+             * Grantee Id
+             * Format: uuid
+             */
+            grantee_id: string;
+            /**
+             * Job Id
+             * Format: uuid
+             */
+            job_id: string;
+            stage: components["schemas"]["GuestStage"];
+            /**
+             * Ts
+             * Format: date-time
+             */
+            ts: string;
+        };
+        /** GuestRequest */
+        GuestRequest: {
+            /**
+             * Confirmed
+             * @default false
+             */
+            confirmed: boolean;
+            /** Input */
+            input: string;
+            /**
+             * Timeout S
+             * @default 60
+             */
+            timeout_s: number;
+        };
+        /** GuestResult */
+        GuestResult: {
+            /** Exit Code */
+            exit_code: number;
+            /** Output */
+            output: string;
+        };
+        /** @enum {string} */
+        GuestStage: "started" | "finished" | "failed" | "cancelled";
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -6684,6 +6900,34 @@ export interface components {
         /** @enum {string} */
         Kind: "record" | "memory" | "message" | "file" | "task" | "bot" | "user";
         Label: string;
+        /** LateResultView */
+        LateResultView: {
+            /** Adopted At */
+            adopted_at: string | null;
+            /**
+             * Device Id
+             * Format: uuid
+             */
+            device_id: string;
+            /**
+             * Dispatch Id
+             * Format: uuid
+             */
+            dispatch_id: string;
+            /** Epoch */
+            epoch: number;
+            /** Exit Code */
+            exit_code: number;
+            /**
+             * Received At
+             * Format: date-time
+             */
+            received_at: string;
+            /** Step */
+            step: number;
+            /** Timed Out */
+            timed_out: boolean;
+        };
         /** LayoutBody */
         LayoutBody: {
             /** Scope Id */
@@ -8400,6 +8644,20 @@ export interface components {
             /** Settings Version */
             settings_version: number;
         };
+        /** RelayInvitation */
+        RelayInvitation: {
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Port */
+            port: number;
+            /** Server */
+            server: string;
+            /** Token */
+            token: string;
+        };
         /** RememberBody */
         RememberBody: {
             /** Content */
@@ -8887,6 +9145,8 @@ export interface components {
             version?: number | null;
         };
         /** @enum {string} */
+        State: "running" | "paused" | "verifying" | "done" | "cancelled" | "failed";
+        /** @enum {string} */
         StepStatus: "waiting" | "done" | "failed" | "cancelled";
         /** StepUpRequest */
         StepUpRequest: {
@@ -9228,12 +9488,74 @@ export interface components {
             /** To Path */
             to_path: string;
         };
+        /** TransferList */
+        TransferList: {
+            /** Items */
+            items: components["schemas"]["TransferView"][];
+        };
         /** TransferReply */
         TransferReply: {
             /** Bytes */
             bytes: number;
             /** Path */
             path: string;
+        };
+        /** TransferView */
+        TransferView: {
+            /** Bytes Done */
+            bytes_done: number;
+            /** Chunk Size */
+            chunk_size: number;
+            /** Content Hash */
+            content_hash: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Dest Device
+             * Format: uuid
+             */
+            dest_device: string;
+            /** Dest Path */
+            dest_path: string;
+            /** Error Code */
+            error_code: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Manifest Sha256 */
+            manifest_sha256: string | null;
+            on_conflict: components["schemas"]["ConflictPolicy"];
+            /**
+             * Route
+             * @default via_server
+             * @constant
+             */
+            route: "via_server";
+            /** Size */
+            size: number | null;
+            /**
+             * Source Device
+             * Format: uuid
+             */
+            source_device: string;
+            /** Source Path */
+            source_path: string;
+            /**
+             * Stale
+             * @default false
+             */
+            stale: boolean;
+            status: components["schemas"]["State"];
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
         };
         /** @enum {string} */
         Transport: "email" | "web_push" | "telegram" | "qq" | "webhook";
@@ -15573,6 +15895,38 @@ export interface operations {
             };
         };
     };
+    session_patch_v1_devices__device_id__agents_sessions__session_id__patch_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     capabilities_v1_devices__device_id__capabilities_get: {
         parameters: {
             query?: never;
@@ -16638,6 +16992,108 @@ export interface operations {
             };
         };
     };
+    guest_activity_v1_devices__device_id__guest_jobs_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GuestActivity"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    submit_guest_job_v1_devices__device_id__guest_jobs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GuestRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GuestResult"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     inventory_v1_devices__device_id__inventory_get: {
         parameters: {
             query?: never;
@@ -16921,6 +17377,38 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    invite_target_v1_devices__device_id__links__link_id__enrollment_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+                link_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RelayInvitation"];
+                };
             };
             /** @description Validation Error */
             422: {
@@ -27991,6 +28479,67 @@ export interface operations {
             };
         };
     };
+    late_results_v1_runs__run_id__late_results_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LateResultView"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    adopt_v1_runs__run_id__late_results__dispatch_id__adopt_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                dispatch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_scopes_v1_scopes_get: {
         parameters: {
             query?: {
@@ -29797,6 +30346,122 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_transfers_v1_transfers_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferList"];
+                };
+            };
+        };
+    };
+    create_transfer_v1_transfers_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateTransfer"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_transfer_v1_transfers__transfer_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                transfer_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    control_transfer_v1_transfers__transfer_id___action__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                transfer_id: string;
+                action: "pause" | "resume" | "cancel";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

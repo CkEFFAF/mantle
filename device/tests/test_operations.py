@@ -597,6 +597,7 @@ async def test_compute_requires_negotiation_and_lease(
 
     class Wire:
         jobs_v1 = enabled
+        journal = None
 
         async def send(self, frame):
             sent.append(frame)

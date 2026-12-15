@@ -1,6 +1,6 @@
 """Device topology and explicitly user-initiated SSH links (M6-03)."""
 
-import asyncio
+import re
 from dataclasses import asdict
 from datetime import datetime
 from typing import Literal
@@ -11,15 +11,18 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from mantle.core.errors import ErrorCode, MantleError
 from mantle.core.tenancy import TenantContext
+from mantle.fabric.links import DeviceLinks, DeviceUnavailable
 from mantle.fabric.paths import SERVER, Edge, best_path
 from mantle.runtime.devices import DeviceOffline, DeviceView
 from mantle.substrate.devices import PostgresDeviceRegistry
+from mantle.substrate.devices_protocol import EnrollmentHints, EnrollmentRelay
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.paths import PostgresPathStore
 from mantle.substrate.paths_protocol import LinkConflict, LinkMissing, LinkStatus, PathLink
 
 from ..authentication import BrowserPrincipal, RecentPrincipal, identity_database
 from ..device_work import LinkBridge, bridge
+from .devices import enrollment_service
 
 router = APIRouter(prefix="/v1/devices", tags=["network"])
 _WRITE = {"x-mantle-idempotent": False}
@@ -102,13 +105,15 @@ def _target(row: PathLink, views: dict[UUID, DeviceView]) -> UUID | None:
         for v in views.values()
         if v.online
         and v.id != row.from_device
-        and "via." + row.id.hex in v.features
+        and {f for f in v.features if f.startswith("via.")} == {"via." + row.id.hex}
         and row.to_device == v.id
     ]
     return candidates[0] if len(candidates) == 1 else None
 
 
-def _graph(views: dict[UUID, DeviceView], links: list[PathLink]) -> GraphView:
+def _graph(
+    views: dict[UUID, DeviceView], links: list[PathLink], confirmed: set[UUID] | None = None
+) -> GraphView:
     edges = [
         Edge(SERVER, v.id, 0, 1)
         for v in views.values()
@@ -123,6 +128,7 @@ def _graph(views: dict[UUID, DeviceView], links: list[PathLink]) -> GraphView:
             link.status = "unavailable"
         elif (
             target
+            and (confirmed is None or row.id in confirmed)
             and row.last_probe_at
             and row.status == "online"
             and "relay.v1" in source.features
@@ -151,10 +157,18 @@ def _graph(views: dict[UUID, DeviceView], links: list[PathLink]) -> GraphView:
 @router.get("/graph")
 async def graph(request: Request, principal: BrowserPrincipal) -> GraphView:
     ctx = principal.tenant()
-    return _graph(
-        await _owned(request, ctx),
-        await PostgresPathStore(await identity_database(request)).links(ctx),
-    )
+    views = await _owned(request, ctx)
+    rows = await PostgresPathStore(await identity_database(request)).links(ctx)
+    links: DeviceLinks | None = getattr(request.app.state, "device_links", None)
+    verified = {
+        r.id
+        for r in rows
+        if r.to_device
+        and r.last_probe_at
+        and links
+        and links.confirmed(ctx.user_id, r.from_device, r.to_device, r.id, r.last_probe_at)
+    }
+    return _graph(views, rows, verified)
 
 
 @router.post("/{device_id}/links", status_code=201, openapi_extra=_WRITE)
@@ -215,6 +229,66 @@ async def _call(request: Request, ctx: TenantContext, row: PathLink, action: str
     return isinstance(result.data, dict) and result.data.get("active") is True
 
 
+class RelayInvitation(BaseModel):
+    server: str
+    token: str = Field(repr=False)
+    expires_at: datetime
+    port: int
+
+
+@router.post(
+    "/{device_id}/links/{link_id}/enrollment",
+    status_code=201,
+    openapi_extra={**_WRITE, "x-mantle-step-up": True},
+)
+async def invite_target(
+    device_id: UUID, link_id: UUID, request: Request, response: Response, principal: RecentPrincipal
+) -> RelayInvitation:
+    """Start an enrollment-only forward. The SSH relay never receives the token."""
+    ctx = principal.tenant()
+    async with request.app.state.path_locks[link_id.int % 64]:
+        _, row = await _find(request, ctx, device_id, link_id)
+        if row.kind != "ssh" or row.to_device is not None:
+            raise _conflict()
+        found, source = await _source(request, ctx, device_id)
+        issue = await enrollment_service(request)
+        unavailable = MantleError(
+            ErrorCode.DEVICE_UNAVAILABLE, "Enrollment forward unavailable", status_code=503
+        )
+        server: str | None = request.app.state.device_settings.public_url
+        if not server or not re.fullmatch(
+            r"https://(?:[A-Za-z0-9.-]+|\[[A-Fa-f0-9:]+\])(?::[0-9]+)?", server
+        ):
+            raise unavailable
+        if not source.online or not {"relay.v1", "relay.enroll.v1"} <= source.features:
+            raise unavailable
+        try:
+            outcome = await found.invoke(
+                ctx,
+                device_id,
+                "relay.enroll",
+                {"link": str(row.id), "alias": row.alias},
+                run_id=request.app.state.work_ids(),
+                timeout_s=15,
+            )
+        except (DeviceOffline, DeviceUnavailable, TimeoutError):
+            raise unavailable from None
+        if not outcome.ok and outcome.error_code == "forbidden":
+            raise MantleError(
+                ErrorCode.FORBIDDEN, "Prepare this link on the relay first", status_code=403
+            )
+        port = outcome.data.get("port") if isinstance(outcome.data, dict) else None
+        if not outcome.ok or type(port) is not int or not 1024 <= port <= 65535:
+            raise unavailable
+        invitation = await issue.issue(
+            ctx, EnrollmentHints(relay=EnrollmentRelay(device_id, link_id)), 15
+        )
+        response.headers["Cache-Control"] = "private, no-store"
+        return RelayInvitation(
+            server=server, token=invitation.token, expires_at=invitation.expires_at, port=port
+        )
+
+
 @router.post("/{device_id}/links/{link_id}/{action}", openapi_extra=_WRITE)
 async def connect_link(
     device_id: UUID,
@@ -232,20 +306,45 @@ async def _operate(
 ) -> LinkView:
     store, row = await _find(request, ctx, device_id, link_id)
     now = request.app.state.work_clock.now()
-    start = asyncio.get_running_loop().time()
     rtt = None
+    rate = None
+    links: DeviceLinks | None = getattr(request.app.state, "device_links", None)
+    source = links.connection(ctx.user_id, device_id) if links else None
+    current = None
     target = None
     status: LinkStatus = "unavailable"
     try:
         active = await _call(request, ctx, row, "open" if action == "connect" else action)
-        rtt = round((asyncio.get_running_loop().time() - start) * 1000, 3)
         if active:
+            status = "pending"
             target = _target(row, await _owned(request, ctx))
-            status = "online" if target else "pending"
-    except DeviceOffline:
+            if links and target and source:
+                current = next(
+                    (
+                        d
+                        for d in links.routed()
+                        if d.target == target and d.link == row.id and d.owner == ctx.user_id
+                    ),
+                    None,
+                )
+                if current:
+                    rtt = await links.route_rtt(current)
+                    rate = current.mbps
+                    status = "online"
+    except (DeviceOffline, DeviceUnavailable, TimeoutError):
         status = "unavailable"
     try:
-        return LinkView(**asdict(await store.probe(ctx, row.id, target, status, now, rtt)))
+        saved = await store.probe(ctx, row.id, target, status, now, rtt, rate)
+        view = LinkView(**asdict(saved))
+        if (
+            links
+            and current
+            and source
+            and status == "online"
+            and not links.confirm(current, device_id, source, now)
+        ):
+            view.status = "unavailable"
+        return view
     except LinkMissing:
         raise _missing() from None
     except LinkConflict:

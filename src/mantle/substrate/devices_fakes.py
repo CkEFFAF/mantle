@@ -18,9 +18,11 @@ from .devices_protocol import (
     DeviceLink,
     Enrollment,
     EnrollmentCandidate,
+    EnrollmentRelay,
     EnrollmentToken,
     InventoryUpdate,
     LinkAction,
+    RelayUnavailable,
     device_event,
     make_device,
     require_unique_ads,
@@ -28,6 +30,8 @@ from .devices_protocol import (
 )
 from .events_fakes import InMemoryEventLog, _MemoryUnitOfWork
 from .events_protocol import Event, validate_page
+from .paths_fakes import InMemoryPathStore
+from .paths_protocol import PathLink
 from .protocol import UnitOfWork, require_tenant, validate_scope_limit
 
 
@@ -47,6 +51,23 @@ class InMemoryDeviceRegistry:
         self._ads: dict[UUID, list[CapabilityAd]] = {}
         self._links: dict[UUID, UUID] = {}
         self._pending: dict[UUID, CertificateIdentity] = {}
+        self.paths = InMemoryPathStore(lambda ctx, device: self._owns_relay(ctx.user_id, device))
+
+    def _owns_relay(self, owner: UUID, device: UUID) -> bool:
+        row = self._devices.get(device)
+        return bool(row and row.owner_id == owner and not row.revoked_at)
+
+    def _reserve_relay(self, owner: UUID, relay: EnrollmentRelay) -> PathLink:
+        edge = self.paths._rows.get((owner, relay.link))
+        if (
+            not edge
+            or edge.from_device != relay.device
+            or edge.to_device is not None
+            or edge.kind != "ssh"
+            or not self._owns_relay(owner, relay.device)
+        ):
+            raise RelayUnavailable
+        return edge
 
     @asynccontextmanager
     async def _work(
@@ -70,6 +91,8 @@ class InMemoryDeviceRegistry:
         tenant = require_tenant(ctx)
         verify_token_draft(tenant, token, digest, now)
         async with self._work(tenant, work) as unit:
+            if token.hints.relay:
+                self._reserve_relay(token.owner_id, token.hints.relay)
             if digest in self._tokens or any(
                 token.id == entry.token.id for entry in self._tokens.values()
             ):
@@ -107,11 +130,19 @@ class InMemoryDeviceRegistry:
                 device.cert_serial == row.cert_serial for row in self._devices.values()
             ):
                 raise ValueError("A device with this identifier already exists")
+            relay = entry.token.hints.relay
+            edge = self._reserve_relay(device.owner_id, relay) if relay else None
             self._events._append(unit, device_event(device.owner_id, "device.enrolled", device.id))
+            if edge:
+                self.paths._rows[device.owner_id, edge.id] = replace(
+                    edge, to_device=device.id, status="pending"
+                )
             self._devices[device.id] = deepcopy(device)
             entry.used = True
 
             def undo() -> None:
+                if edge:
+                    self.paths._rows[device.owner_id, edge.id] = edge
                 entry.used = False
                 del self._devices[device.id]
 

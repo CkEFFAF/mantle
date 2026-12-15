@@ -63,7 +63,9 @@ from mantle.substrate.routing import PostgresRoutingStore
 from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.search import PostgresDirectory
 from mantle.substrate.shares import PostgresSharingStore
+from mantle.substrate.sync import PostgresDeviceSync
 from mantle.substrate.tasks import PostgresTaskStore
+from mantle.substrate.transfers import PostgresTransferStore
 from mantle.substrate.triggers import PostgresTriggerStore
 from mantle.substrate.usage import PostgresUsageStore
 from mantle.substrate.workflows import PostgresWorkflowStore
@@ -90,6 +92,15 @@ TENANT_TOKEN_QUERIES = {
 }
 # The fake/PostgreSQL cases for these methods live in test_device_store.py.
 TENANT_DEVICE_QUERIES = {
+    "PostgresTransferStore.create",
+    "PostgresTransferStore.get",
+    "PostgresTransferStore.recent",
+    "PostgresTransferStore.change",
+    "PostgresDeviceSync.arm",
+    "PostgresDeviceSync.receive",
+    "PostgresDeviceSync.outcome",
+    "PostgresDeviceSync.late",
+    "PostgresDeviceSync.adopt",
     "PostgresAgentStore.refresh",
     "PostgresAgentStore.installs",
     "PostgresAgentStore.start",
@@ -98,6 +109,7 @@ TENANT_DEVICE_QUERIES = {
     "PostgresPathStore.links",
     "PostgresPathStore.add",
     "PostgresPathStore.probe",
+    "PostgresPathStore.rate",
     "PostgresPathStore.remove",
     "PostgresDeviceRegistry.create_enrollment",
     "PostgresDeviceRegistry.get",
@@ -120,6 +132,8 @@ TENANT_SHARING_QUERIES = {
         "grants",
         "shared_devices",
         "shared_capabilities",
+        "guest_history",
+        "guest_job",
         "edit_shared",
     )
 }
@@ -464,6 +478,8 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresDeviceRegistry,
             PostgresPathStore,
             PostgresAgentStore,
+            PostgresDeviceSync,
+            PostgresTransferStore,
             PostgresSharingStore,
             PostgresGroupStore,
             PostgresScopeStore,

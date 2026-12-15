@@ -486,6 +486,7 @@ class _Stage:
     grant: Path | None
     version: str
     touched: float
+    tail_hash: str | None = None
     source: str | None = None
     """The source file's version this staged copy was taken from, so a resumed copy can
     tell whether its staged bytes still belong to the same source (M6-05)."""
@@ -538,10 +539,12 @@ class DeviceFiles:
     staged: dict[UUID, _Stage] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def close(self, *, expired_only: bool = False) -> None:
+    def close(self, *, expired_only: bool = False, reconnect: bool = False) -> None:
         with self._lock:
             for key, stage in list(self.staged.items()):
-                if expired_only and time.monotonic() - stage.touched < 600:
+                if (
+                    expired_only or (reconnect and stage.tail_hash is not None)
+                ) and time.monotonic() - stage.touched < 600:
                     continue
                 with suppress(OSError, OperationError):
                     with directory_at(stage.target.parent) as folder:
@@ -660,12 +663,25 @@ class DeviceFiles:
             if _version(info) != stage.version:
                 raise _changed()
             stage.touched = time.monotonic()
-            return {"path": str(path), "offset": info.st_size, "source": stage.source}
+            return {
+                "path": str(path),
+                "offset": info.st_size,
+                "source": stage.source,
+                "chunk_sha256": stage.tail_hash,
+            }
         expected = args.get("sha256")
         if expected is not None and (
             mode != "commit" or not isinstance(expected, str) or not _DIGEST.fullmatch(expected)
         ):
             raise _invalid("Invalid content hash")
+        chunk_hash = args.get("chunk_sha256")
+        if chunk_hash is not None and (
+            mode != "stage"
+            or not isinstance(chunk_hash, str)
+            or not _DIGEST.fullmatch(chunk_hash)
+            or hashlib.sha256(data).hexdigest() != chunk_hash
+        ):
+            raise OperationError("corrupt", "The transfer chunk failed verification")
         source = args.get("source_version")
         if source is not None and (not isinstance(source, str) or len(source) > 200):
             raise _invalid("Invalid source version")
@@ -692,7 +708,7 @@ class DeviceFiles:
                 grant,
                 _version(folder.info(name)),
                 time.monotonic(),
-                source,
+                source=source,
             )
             self.staged[key] = stage
         if stage is None:
@@ -705,8 +721,11 @@ class DeviceFiles:
                 handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())
+            stage.tail_hash = chunk_hash
             stage.version = _version(folder.info(stage.name))
             stage.touched = time.monotonic()
+            if chunk_hash is not None:
+                return {"path": str(path), "written": len(data), "chunk_sha256": chunk_hash}
             return {"path": str(path), "written": len(data)}
         try:
             result = _commit(folder, stage, offset, expected)

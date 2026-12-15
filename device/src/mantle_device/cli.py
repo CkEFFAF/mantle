@@ -2,9 +2,11 @@
 
 import argparse
 import asyncio
+import getpass
 import json
 import os
 import sys
+import warnings
 from pathlib import Path
 from uuid import UUID
 
@@ -31,7 +33,10 @@ def _arguments() -> argparse.ArgumentParser:
     commands = device.add_subparsers(dest="command", required=True)
     enrollment = commands.add_parser("enroll", help="Enroll this device with a Mantle instance")
     enrollment.add_argument("--server", required=True)
-    enrollment.add_argument("--token", required=True)
+    method = enrollment.add_mutually_exclusive_group(required=True)
+    method.add_argument("--token")
+    method.add_argument("--via", type=UUID, help="Jump device ID. Prompts for the token locally.")
+    enrollment.add_argument("--via-port", type=int, help="Enrollment forward on target loopback")
     enrollment.add_argument("--name")
     enrollment.add_argument("--exclude", default="")
     enrollment.add_argument("--tls-ca", type=Path, help="Trust a local HTTPS CA for this instance")
@@ -48,6 +53,9 @@ def _arguments() -> argparse.ArgumentParser:
         "relay", help="Manage local SSH aliases allowed to connect registered targets"
     )
     sub = jump.add_subparsers(dest="relay_action", required=True)
+    prepare = sub.add_parser("prepare", help="Allow only HTTPS enrollment for 15 minutes")
+    prepare.add_argument("alias")
+    prepare.add_argument("--link", type=UUID, required=True)
     grant = sub.add_parser("allow")
     grant.add_argument("alias")
     grant.add_argument("--target", required=True, type=UUID)
@@ -109,6 +117,10 @@ def _display_status(config: Configuration) -> None:
 
 
 def _enroll(config: Configuration, args: argparse.Namespace) -> int:
+    if (args.via is None) != (args.via_port is None) or (
+        args.via_port is not None and not 1024 <= args.via_port <= 65535
+    ):
+        raise DeviceError("Use --via and --via-port together with an unprivileged port")
     with config.running():
         if config.path.exists():
             raise DeviceError(
@@ -125,11 +137,23 @@ def _enroll(config: Configuration, args: argparse.Namespace) -> int:
         }:
             return 1
         trusted = args.tls_ca.expanduser().resolve() if args.tls_ca is not None else None
+        token = args.token
+        if args.via is not None:
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", getpass.GetPassWarning)
+                    token = getpass.getpass("One-time Mantle enrollment token: ").strip()
+            except getpass.GetPassWarning:
+                raise DeviceError("Enrollment requires a private interactive terminal") from None
+            if not token:
+                raise DeviceError("An enrollment token is required")
         enrolled = asyncio.run(
             enroll(
                 config,
                 args.server,
-                args.token,
+                token,
+                via=args.via,
+                via_port=args.via_port,
                 name=args.name,
                 inventory=inventory,
                 excluded=excluded,
@@ -165,6 +189,16 @@ def main(argv: list[str] | None = None) -> int:
                 if args.relay_action == "list":
                     for alias, port in sorted(relay.allowed(config.directory).items()):
                         print(f"{alias} {port}")
+                    if permit := relay.pending(config.directory):
+                        print(f"{permit.alias} enrollment only, link {permit.link}")
+                elif args.relay_action == "prepare":
+                    try:
+                        relay.prepare(config.directory, args.alias, args.link)
+                    except ValueError:
+                        raise DeviceError("Use an unused SSH alias and an HTTPS gateway") from None
+                    print(
+                        "Enrollment forwarding allowed for 15 minutes. No remote command is enabled."
+                    )
                 else:
                     try:
                         relay.configure(
