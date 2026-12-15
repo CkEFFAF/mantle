@@ -40,9 +40,9 @@ class LoginBurstLimiter:
     def __init__(self) -> None:
         self._sources: OrderedDict[str, tuple[float, float]] = OrderedDict()
 
-    def retry_after(self, key: str, now: datetime) -> int | None:
-        limit = 50.0
-        per_second = 5.0
+    def retry_after(
+        self, key: str, now: datetime, *, limit: float = 50.0, per_second: float = 5.0
+    ) -> int | None:
         instant = now.timestamp()
         balance, updated = self._sources.pop(key, (limit, instant))
         instant = max(instant, updated)
