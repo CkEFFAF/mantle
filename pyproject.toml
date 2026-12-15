@@ -27,6 +27,7 @@ dependencies = [
     "pycrdt>=0.14.13,<0.15",
     "pydantic-settings>=2.7,<3",
     "python-multipart>=0.0.22,<1",
+    "pyyaml>=6.0.4,<7",
     "referencing>=0.35,<1",
     "sqlalchemy>=2,<3",
     "tzdata>=2025.2,<2030",
@@ -109,7 +110,7 @@ type = "forbidden"
 source_modules = ["mantle.core", "mantle.substrate"]
 forbidden_modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
-    "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention",
+    "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention", "mantle.panels",
     "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.gateway", "mantle.bench", "mantle.evals",
 ]
 
@@ -124,7 +125,7 @@ name = "Domain packages do not import each other"
 type = "independence"
 modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
-    "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention",
+    "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention", "mantle.panels",
     "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.evals",
 ]
 
@@ -133,7 +134,7 @@ name = "Feature packages only use the substrate protocol"
 type = "forbidden"
 source_modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
-    "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention",
+    "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention", "mantle.panels",
     "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.bench", "mantle.evals",
 ]
 forbidden_modules = ["mantle.substrate"]
@@ -143,9 +144,13 @@ ignore_imports = [
     "mantle.** -> mantle.substrate.auth_protocol",
     "mantle.** -> mantle.substrate.events_protocol",
     "mantle.** -> mantle.substrate.triggers_protocol",
+    "mantle.** -> mantle.substrate.wake_protocol",
+    "mantle.** -> mantle.substrate.panels_protocol",
     "mantle.** -> mantle.substrate.workflows_protocol",
     "mantle.** -> mantle.substrate.idempotency_protocol",
     "mantle.** -> mantle.substrate.devices_protocol",
+    "mantle.** -> mantle.substrate.paths_protocol",
+    "mantle.** -> mantle.substrate.agents_protocol",
     "mantle.** -> mantle.substrate.shares_protocol",
     "mantle.** -> mantle.substrate.jobs_protocol",
     "mantle.** -> mantle.substrate.groups_protocol",
@@ -160,6 +165,7 @@ ignore_imports = [
     "mantle.** -> mantle.substrate.continuity_protocol",
     "mantle.** -> mantle.substrate.actions_protocol",
     "mantle.** -> mantle.substrate.inbox_protocol",
+    "mantle.** -> mantle.substrate.channels_protocol",
     "mantle.** -> mantle.substrate.library_protocol",
     "mantle.** -> mantle.substrate.search_protocol",
     "mantle.** -> mantle.substrate.nightly_protocol",
@@ -181,7 +187,7 @@ name = "The gateway is the top-level composition root"
 type = "forbidden"
 source_modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
-    "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention",
+    "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention", "mantle.panels",
     "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.bench", "mantle.evals",
 ]
 forbidden_modules = ["mantle.gateway"]

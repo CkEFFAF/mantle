@@ -257,3 +257,26 @@ def test_client_tools_must_match_the_server_major_version(
     monkeypatch.setenv("MANTLE_PG_BIN", str(tmp_path / "pg18"))
     with pytest.raises(BackupError, match="is PostgreSQL 18"):
         backup._tool("pg_restore")
+
+
+def test_files_deleted_mid_backup_are_skipped_and_failed_runs_leave_nothing(
+    tmp_path: Path, tools: list[tuple[list[str], dict[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    storage, keys = _instance(tmp_path)
+    listed = list(backup._storage_files(storage))
+    gone = storage / "objects" / "deleted"
+    monkeypatch.setattr(backup, "_storage_files", lambda _: iter([gone, *listed]))
+    made = _create(tmp_path, storage, keys)
+    _, manifest = backup.load_manifest(tmp_path / "dest", made.run_id)
+    assert [blob["path"] for blob in manifest["blobs"]] == [
+        "objects/ab/one",
+        "objects/two",
+    ]
+
+    def broken(argv: list[str], env: Mapping[str, str]) -> str:
+        raise backup.BackupError("pg_dump failed (exit 1)")
+
+    monkeypatch.setattr(backup, "_run", broken)
+    with pytest.raises(backup.BackupError):
+        _create(tmp_path, storage, keys, at=2)
+    assert backup.runs(tmp_path / "dest") == [made.run_id]

@@ -30,6 +30,7 @@ from mantle.substrate.tasks_protocol import (
     TaskStore,
     Transition,
 )
+from mantle.substrate.wake_protocol import WakePacket
 
 from .model import (
     CallRef,
@@ -92,6 +93,7 @@ class RunHandle:
     run: Run
     instructions: str = ""
     """The role template's instructions; the bot's own are added after them."""
+    wake: WakePacket | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -369,6 +371,15 @@ class AgentRuntime:
             messages = [
                 Message("system", _system_prompt(handle, safe_siblings, omit_task=untrusted_task))
             ]
+            if handle.wake is not None:
+                # Legacy prompt has no selected window. Use the minimum 1024-token
+                # routing window and the default estimator (3 bytes, 4 framing tokens).
+                wake_text = handle.wake.render(lambda text: (len(text.encode()) + 2) // 3 + 4, 102)
+                if wake_text:
+                    messages.append(
+                        Message("user", wake_text, trust="untrusted", references=(task_ref,))
+                    )
+                    tainted.add(task_ref)
             if untrusted_task:
                 messages.append(
                     Message(

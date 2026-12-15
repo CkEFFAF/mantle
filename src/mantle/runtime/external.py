@@ -10,25 +10,33 @@ folder grant of class ``agent``; without one the bot asks the owner first.
 
 import asyncio
 import json
+import logging
+import re
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, replace
+from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
 from pydantic import JsonValue
 
 from mantle.core.protocol import Clock, IdSource, JsonObject
+from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId, external_text, origin
+from mantle.substrate.agents_protocol import AgentMissing, AgentStore
 from mantle.substrate.device_access_protocol import (
+    AGENT_PERMISSION,
     ApprovalDraft,
     ApprovalUse,
     DeviceAccessStore,
     InvalidPath,
+    Review,
     normal_path,
     operation_fingerprint,
 )
 from mantle.substrate.tasks_protocol import (
+    Run,
     RunNotFound,
     Task,
     TaskConflict,
@@ -47,11 +55,13 @@ from .agent import (
     RunPromptUnavailable,
     tainted_sources,
 )
+from .agent_meter import invoke_agent, launch_description, launch_scope, select_adapter
+from .agent_questions import AgentQuestions
 from .devices import DeviceBridge, DeviceOffline, InvokeOutcome
 from .model import Message
 from .tasks import TaskService
 from .tool_permissions import ToolPermissions
-from .tools import ToolContext, ToolError
+from .tools import ToolContext, ToolError, ToolResult
 
 AGENT_TIMEOUT_S = 3600.0
 _SESSION = "acp_session"
@@ -60,6 +70,40 @@ _DONE = object()
 _SENT = "acp_sent_ids"
 _BOT_VERSION = "acp_bot_version"
 _MAX_SENT = 1024
+MAX_PERMISSION_REQUESTS = 50
+_REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_LOGGER = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class _Permission:
+    """A permission request the agent made mid-turn, as the device reported it."""
+
+    request: str
+    title: str
+    kind: str
+    paths: tuple[str, ...]
+
+    @classmethod
+    def parse(cls, update: dict[str, Any]) -> "_Permission | None":
+        request = update.get("request")
+        if not isinstance(request, str) or not _REQUEST_ID.match(request):
+            return None
+        paths = update.get("paths")
+        return cls(
+            request,
+            str(update.get("title") or "a tool")[:300],
+            str(update.get("kind") or "")[:40],
+            tuple(str(p)[:500] for p in paths[:5]) if isinstance(paths, list) else (),
+        )
+
+    def question(self, agent: str, device: str) -> str:
+        lines = [f"The {agent} agent on {device} asks to: {self.title}"]
+        if self.kind:
+            lines.append(f"Kind: {self.kind}")
+        lines += [f"Path: {path}" for path in self.paths]
+
+        return "\n".join(lines)[:1500]
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,7 +159,13 @@ class ExternalRuntime:
         prepare_briefs: PrepareBriefs | None = None,
         permissions: ToolPermissions | None = None,
         read_external: ReadExternal | None = None,
+        ledger: AgentStore | None = None,
+        questions: AgentQuestions | None = None,
+        resume_mcp: Callable[[TenantContext, UUID, Run, UUID], Awaitable[ToolResult]] | None = None,
     ) -> None:
+        self._questions = questions
+        self._resume_mcp = resume_mcp
+        self._ledger = ledger
         self._permissions = permissions
         self._read_external = read_external
         self._bridge = bridge
@@ -138,12 +188,16 @@ class ExternalRuntime:
         *,
         continuing_session: str | None = None,
         approval_id: UUID | None = None,
+        mcp_pending: bool = False,
         user_message: str | None = None,
     ) -> None:
         run = handle.run
         checkpoint = dict(run.checkpoint)
         checkpoint["acp_active_version"] = handle.bot.version
         checkpoint.pop("approval_id", None)
+        checkpoint.pop("mcp_pending", None)
+        if mcp_pending and approval_id:
+            checkpoint["mcp_pending"] = True
         if approval_id is not None:
             checkpoint["approval_id"] = str(approval_id)
         checkpoint.pop("acp_user_message", None)
@@ -267,13 +321,59 @@ class ExternalRuntime:
             return
         device_ref = f"device:{device_id}"
         device_source = origin("device", device_ref)
+        if handle.run.checkpoint.get("mcp_pending") is True:
+            pending_key = handle.run.checkpoint.get("approval_id")
+            if self._resume_mcp and isinstance(pending_key, str):
+                result = await self._resume_mcp(ctx, device_id, handle.run, UUID(pending_key))
+            else:
+                result = ToolResult("Missing approved call", ok=False)
+            if not result.ok:
+                yield RunEvent(
+                    "error",
+                    "Could not resume the approved agent operation",
+                    {"code": "agent_resume"},
+                )
+                await self._end(handle, Transition("failed", error_code="agent_resume"))
+                return
+            if result.approval_id and result.question:
+                await self._save_sources(
+                    handle, {device_ref}, approval_id=result.approval_id, mcp_pending=True
+                )
+                yield RunEvent(
+                    "question",
+                    result.question,
+                    {"approval_id": str(result.approval_id), "wait_on": "approval"},
+                    "untrusted",
+                    device_source,
+                )
+                await self._end(handle, Transition("waiting", "approval", result.question[:500]))
+                return
+            checkpoint_after = {**handle.run.checkpoint, "mcp_completed": result.content}
+            checkpoint_after.pop("approval_id", None)
+            checkpoint_after.pop("mcp_pending", None)
+            handle = replace(handle, run=replace(handle.run, checkpoint=checkpoint_after))
+            await self._save_sources(handle, {device_ref})
         if not device.online:
             reason = f"{device.name} is offline"
             await self._save_sources(handle, {device_ref})
             yield RunEvent("question", reason, {"wait_on": "device"}, "untrusted", device_source)
             await self._end(handle, Transition("waiting", "device", reason))
             return
-        fingerprint = operation_fingerprint({"agent": agent, "cwd": cwd})
+        try:
+            install = await select_adapter(
+                self._ledger, ctx, device, agent, policy=self._permissions is not None
+            )
+        except AgentMissing:
+            yield RunEvent(
+                "error",
+                "Refresh agent inventory and check the policy settings",
+                {"code": "agent_config"},
+            )
+            await self._end(handle, Transition("failed", error_code="agent_config"))
+            return
+        scope = launch_scope(install)
+        suffix = launch_description(install)
+        fingerprint = operation_fingerprint({"agent": agent, "cwd": cwd, **scope})
         approval_use = ApprovalUse(handle.task.id, "agent.run", fingerprint)
         check = None
         if self._permissions is not None:
@@ -285,8 +385,8 @@ class ExternalRuntime:
                     context,
                     device_id,
                     "agent.run",
-                    {"agent": agent, "cwd": cwd, "task": str(handle.task.id)},
-                    f"Run {agent} in {cwd} on {device.name}",
+                    {"agent": agent, "cwd": cwd, "task": str(handle.task.id), **scope},
+                    f"Run {agent} in {cwd} on {device.name}{suffix}",
                 )
             except ToolError:
                 yield RunEvent("error", "Agent launch denied by bot policy", {"code": "forbidden"})
@@ -318,7 +418,7 @@ class ExternalRuntime:
                 ),
                 self._clock.now(),
             )
-            question = f"May {bot.name} run the {agent} agent in {cwd} on {device.name}?"
+            question = f"May {bot.name} run the {agent} agent in {cwd} on {device.name}{suffix}?"
             await self._save_sources(handle, {device_ref}, approval_id=approval.id)
             yield RunEvent(
                 "question",
@@ -330,7 +430,7 @@ class ExternalRuntime:
             await self._end(handle, Transition("waiting", "approval", question[:500]))
             return
         briefed = self._prepare_briefs is not None and {"brief.v1", "call.v1"} <= device.features
-        saved = await self._session(handle, briefed)
+        saved = None if scope else await self._session(handle, briefed)
         session = saved.id if saved is not None else None
 
         async def history(task: Task) -> list[Message]:
@@ -383,6 +483,7 @@ class ExternalRuntime:
             "allowed_root": root,
             "prompt": prompt,
             "timeout_s": AGENT_TIMEOUT_S,
+            **scope,
         }
         if saved is not None:
             args["session_id"] = saved.id
@@ -400,6 +501,11 @@ class ExternalRuntime:
                 handle, fallback_turns, False, briefed=briefed, fallback=True
             )
             sources.update(additional)
+        note = handle.run.checkpoint.get("mcp_completed")
+        if isinstance(note, str):
+            for field in ("prompt", "fallback_prompt"):
+                if field in args:
+                    args[field] = f"{args[field]}\n\n{note}"
         initial = delta = None
         if briefed and self._prepare_briefs is not None:
             try:
@@ -437,8 +543,8 @@ class ExternalRuntime:
                     ),
                     device_id,
                     "agent.run",
-                    {"agent": agent, "cwd": cwd, "task": str(handle.task.id)},
-                    f"Run {agent} in {cwd} on {device.name}",
+                    {"agent": agent, "cwd": cwd, "task": str(handle.task.id), **scope},
+                    f"Run {agent} in {cwd} on {device.name}{suffix}",
                 )
                 approval_use = latest.use
             except ToolError:
@@ -460,22 +566,129 @@ class ExternalRuntime:
 
         async def call() -> InvokeOutcome:
             try:
-                return await self._bridge.invoke(
+                return await invoke_agent(
+                    self._ledger,
+                    install,
                     ctx,
-                    device_id,
-                    "agent.run",
+                    device,
+                    self._bridge,
                     args,
-                    run_id=handle.run.id,
+                    handle.run,
+                    self._clock,
+                    self._ids,
                     timeout_s=AGENT_TIMEOUT_S + 60,
                     on_log=relay,
-                    lease_epoch=handle.run.lease_epoch,
                 )
+            except AgentMissing:
+                return InvokeOutcome(False, None, "state_conflict", "Agent run is no longer active")
             finally:
+                if self._questions:
+                    self._questions.close(ctx, handle.run, updates)
                 await updates.put(_DONE)
 
+        if self._questions:
+            self._questions.open(ctx, handle.run, updates)
         job = asyncio.create_task(call())
+        asked = 0
+        requests: set[str] = set()
         try:
             async for event in _events(updates):
+                if isinstance(event, ToolResult):
+                    job.cancel()
+                    with suppress(asyncio.CancelledError, DeviceOffline):
+                        await job
+                    question = (event.question or "")[:2000]
+                    metadata: JsonObject = {"wait_on": event.wait_on}
+                    if event.approval_id:
+                        metadata["approval_id"] = str(event.approval_id)
+                    await self._save_sources(
+                        handle, sources, approval_id=event.approval_id, mcp_pending=True
+                    )
+                    yield RunEvent("question", question, metadata, "untrusted", provenance)
+                    await self._end(handle, Transition("waiting", event.wait_on, question[:500]))
+                    return
+                if isinstance(event, str):
+                    await self._access.close_agent_requests(
+                        ctx, handle.run.id, self._clock.now(), request=event
+                    )
+                    continue
+                if isinstance(event, _Permission):
+                    # Agent output is untrusted, so every request it makes goes to the owner.
+                    asked += 1
+                    if asked > MAX_PERMISSION_REQUESTS or event.request in requests:
+                        yield RunEvent("error", "Invalid agent request", {"code": "forbidden"})
+                        await self._end(handle, Transition("failed", error_code="agent_forbidden"))
+                        return
+                    requests.add(event.request)
+                    question = event.question(agent, device.name)
+                    expires = self._clock.now() + timedelta(minutes=15)
+                    review = Review(
+                        {
+                            "class": "agent.elevate",
+                            "operation": AGENT_PERMISSION,
+                            "bot_version": bot.version,
+                        },
+                        question,
+                        expires,
+                        (device_ref,),
+                    )
+                    if self._permissions is not None:
+                        try:
+                            permission = await self._permissions.elevation(
+                                ToolContext(
+                                    ctx,
+                                    bot,
+                                    handle.task,
+                                    handle.run,
+                                    "untrusted",
+                                    tainted_by=(device_ref,),
+                                ),
+                                device_id,
+                                event.request,
+                                event.kind,
+                                question,
+                            )
+                        except ToolError:
+                            yield RunEvent(
+                                "error", "Agent request denied by policy", {"code": "forbidden"}
+                            )
+                            await self._end(
+                                handle, Transition("failed", error_code="agent_forbidden")
+                            )
+                            return
+                        review = replace(
+                            permission.review, expires_at=min(expires, permission.review.expires_at)
+                        )
+                    approval = await self._access.request(
+                        ctx,
+                        ApprovalDraft(
+                            self._ids(),
+                            device_id,
+                            bot.id,
+                            AGENT_PERMISSION,
+                            cwd,
+                            handle.task.id,
+                            handle.run.id,
+                            {
+                                "request": event.request,
+                                "fingerprint": event.request,
+                                "agent": agent,
+                                "kind": event.kind,
+                                "device_name": device.name,
+                                "lease_epoch": handle.run.lease_epoch,
+                            },
+                            review,
+                        ),
+                        self._clock.now(),
+                    )
+                    yield RunEvent(
+                        "question",
+                        event.question(agent, device.name),
+                        {"approval_id": str(approval.id), "live": True},
+                        "untrusted",
+                        provenance,
+                    )
+                    continue
                 yield RunEvent(event.kind, event.text, event.data, "untrusted", provenance)
             outcome = await job
         except DeviceOffline:
@@ -484,10 +697,17 @@ class ExternalRuntime:
             await self._end(handle, Transition("waiting", "device", reason))
             return
         finally:
+            if self._questions:
+                self._questions.close(ctx, handle.run, updates)
             if not job.done():
                 job.cancel()
                 with suppress(asyncio.CancelledError, DeviceOffline):
                     await job
+            if asked:
+                try:
+                    await self._access.close_agent_requests(ctx, handle.run.id, self._clock.now())
+                except Exception as failure:  # noqa: BLE001 - an open request expires with its card.
+                    _LOGGER.warning("Closing agent requests failed (%s)", type(failure).__name__)
         if not outcome.ok:
             message = outcome.error or "The agent failed"
             yield RunEvent(
@@ -512,6 +732,7 @@ class ExternalRuntime:
             }
             checkpoint.pop(_PENDING_SESSION, None)
             checkpoint.pop(_SENT, None)
+            checkpoint.pop("mcp_completed", None)
             checkpoint.pop("acp_user_message", None)
             checkpoint.pop("acp_active_version", None)
             if initial is not None:
@@ -538,9 +759,14 @@ class ExternalRuntime:
         yield RunEvent("done", data={"status": "done"})
 
 
-async def _events(updates: "asyncio.Queue[Any]") -> AsyncIterator[RunEvent]:
+async def _events(
+    updates: "asyncio.Queue[Any]",
+) -> AsyncIterator[RunEvent | _Permission | str | ToolResult]:
     """Turn the device's agent updates into run events until the call ends."""
     while (raw := await updates.get()) is not _DONE:
+        if isinstance(raw, ToolResult):
+            yield raw
+            continue
         try:
             update = json.loads(raw)
         except (TypeError, ValueError):
@@ -556,6 +782,12 @@ async def _events(updates: "asyncio.Queue[Any]") -> AsyncIterator[RunEvent]:
             yield RunEvent(
                 "tool_call", str(update.get("title", "tool")), {"status": update.get("status")}
             )
+        elif kind == "permission_done":
+            finished = update.get("request")
+            if isinstance(finished, str) and _REQUEST_ID.fullmatch(finished):
+                yield finished
+        elif kind == "permission" and (request := _Permission.parse(update)) is not None:
+            yield request
         elif kind == "plan" and isinstance(update.get("entries"), list):
             yield RunEvent("progress", "\n".join(str(e) for e in update["entries"]))
 

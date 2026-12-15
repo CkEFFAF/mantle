@@ -6,6 +6,7 @@ them. With no allowed folder, file and command operations are refused.
 """
 
 import asyncio
+import json
 import os
 import platform
 import socket
@@ -25,12 +26,14 @@ from mantle_protocol.model_completion import (
 )
 from pydantic import ValidationError
 
-from . import files, jobs
+from . import files, jobs, proxy, proxy_socket, relay
 from .acp import AgentError, agent_settings, available_agents, run_agent
+from .agents import catalog, runner, sandbox
+from .agents.workspace import Workspace
 from .brief import BriefUnavailable
 from .files import OperationError, allowed_roots
 from .local_model import LocalModel
-from .mcp import ToolRelay
+from .mcp import PERMISSION_TOOL, ToolRelay
 
 # Keep the pre-files.v2 configuration helper available to existing integrations.
 set_allowed = files.set_allowed
@@ -38,7 +41,20 @@ set_allowed = files.set_allowed
 MAX_LINE = 4000
 TAIL = 16 * 1024
 MAX_TIMEOUT = 24 * 3600
-FEATURES = ("invoke.v1", "call.v1", "brief.v1", "files", "files.v2", "shell", "acp", "jobs.v1")
+FEATURES = (
+    "invoke.v1",
+    "call.v1",
+    "brief.v1",
+    "files",
+    "files.v2",
+    "shell",
+    "acp",
+    "jobs.v1",
+    proxy.FEATURE,
+    proxy_socket.FEATURE,
+    relay.FEATURE,
+    catalog.FEATURE,
+)
 
 type Emit = Callable[[str, str], Awaitable[None]]
 type ToolCall = Callable[[str, dict[str, Any]], Awaitable[tuple[bool, str]]]
@@ -52,9 +68,15 @@ class Operations:
 
     local_model: LocalModel | None = field(default_factory=LocalModel.from_environment)
     _files: files.DeviceFiles = field(init=False)
+    relays: relay.Relays = field(init=False)
+    sockets: proxy_socket.Sockets = field(init=False)
+    _proxy: proxy.LocalProxy = field(init=False)
 
     def __post_init__(self) -> None:
         self._files = files.DeviceFiles(self.directory)
+        self.relays = relay.Relays(self.directory)
+        self.sockets = proxy_socket.Sockets(self.directory)
+        self._proxy = proxy.LocalProxy(self.directory)
 
     def features(self) -> tuple[str, ...]:
         return (
@@ -93,6 +115,8 @@ class Operations:
     async def run(
         self, op: str, args: dict[str, Any], emit: Emit, call: ToolCall | None = None
     ) -> object:
+        if op == "agent.catalog":
+            return await asyncio.to_thread(catalog.detect, self.directory)
         if op == "agent.run":
             try:
                 return await self.agent(args, emit, call)
@@ -104,6 +128,12 @@ class Operations:
                 ) from None
         if op in ("files.list", "files.stat", "files.read", "files.search", "files.write"):
             return await asyncio.to_thread(self._files.run, op, args)
+        if op.startswith("relay."):
+            return await self.relays.run(op, args)
+        if op.startswith("proxy.ws."):
+            return await self.sockets.run(op, args)
+        if op in ("proxy.http", "proxy.read"):
+            return await asyncio.to_thread(self._proxy.run, op, args)
         handler = {
             "system.info": self.info,
             "shell.exec": self.execute,
@@ -157,6 +187,9 @@ class Operations:
         if settings is None:
             raise OperationError("not_found", f"No agent named {name} on this device")
         command, mcp = settings
+        profile = catalog.profile(self.directory, name)
+        if args.get("expected_tier", profile.tier) != profile.tier:
+            raise OperationError("state_conflict", "Refresh the local agent inventory")
         brief = args.get("brief", "")
         fallback_brief = args.get("fallback_brief")
         if "brief" in args or "fallback_brief" in args:
@@ -176,17 +209,60 @@ class Operations:
             raise OperationError("validation_failed", "A prompt is required")
         session = args.get("session_id")
         fallback = args.get("fallback_prompt")
+        ask = None
+        if call is not None and granted_root:
+
+            async def ask(request: str) -> str:
+                ok, content = await call(PERMISSION_TOOL, {"request": request})
+                if not ok:
+                    return "unavailable"
+                try:
+                    status = json.loads(content).get("status")
+                except (ValueError, AttributeError):
+                    return "unavailable"
+                return status if isinstance(status, str) else "unavailable"
+
+        if profile.tier != "acp":
+            sandbox.require(command, profile.tier, args)
+        workspace = None
+        if profile.delivery != "none":
+            if not granted_root:
+                raise OperationError("forbidden", "An authorized task is required")
+            workspace = await Workspace.prepare(
+                self.directory, cwd, args.get("session_key"), profile.delivery
+            )
+            cwd = workspace.root
+            session = None
+        timeout = min(float(args.get("timeout_s", 3600)), MAX_TIMEOUT)
+        if profile.tier != "acp":
+            assert workspace
+            full_prompt = fallback if isinstance(fallback, str) else prompt
+            full_brief = fallback_brief if isinstance(fallback_brief, str) else brief
+            async with sandbox.isolated(command, cwd) as invocation:
+                result = await runner.run(
+                    invocation,
+                    cwd,
+                    full_brief + "\n" + full_prompt,
+                    emit,
+                    timeout,
+                    terminal=profile.tier == "terminal",
+                    stop=_stop,
+                )
+            result["delivery"] = await workspace.finish()
+            return result
         try:
             async with AsyncExitStack() as stack:
                 servers: list[dict[str, object]] = []
                 if mcp and call is not None:
                     relay = await stack.enter_async_context(ToolRelay(call))
                     servers.append(relay.server_spec())
-                return await run_agent(
+                reply = await run_agent(
                     command,
                     cwd,
                     prompt,
-                    lambda raw: self._inside(raw, must_exist=False, granted_root=granted_root),
+                    workspace.inside
+                    if workspace
+                    else lambda raw: self._inside(raw, must_exist=False, granted_root=granted_root),
                     emit,
                     session_id=session if isinstance(session, str) else None,
                     fallback_prompt=fallback if isinstance(fallback, str) else None,
@@ -195,7 +271,12 @@ class Operations:
                     brief=brief,
                     fallback_brief=fallback_brief,
                     via_file=not mcp,
+                    ask=ask,
                 )
+                if workspace:
+                    reply["delivery"] = await workspace.finish()
+                    reply.pop("session_id", None)
+                return reply
         except BriefUnavailable:
             raise OperationError("forbidden", "The agent context file is unavailable") from None
         except AgentError as error:

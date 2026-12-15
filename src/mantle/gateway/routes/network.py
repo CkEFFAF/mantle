@@ -1,0 +1,278 @@
+"""Device topology and explicitly user-initiated SSH links (M6-03)."""
+
+import asyncio
+from dataclasses import asdict
+from datetime import datetime
+from typing import Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Request, Response
+from pydantic import BaseModel, ConfigDict, Field
+
+from mantle.core.errors import ErrorCode, MantleError
+from mantle.core.tenancy import TenantContext
+from mantle.fabric.paths import SERVER, Edge, best_path
+from mantle.runtime.devices import DeviceOffline, DeviceView
+from mantle.substrate.devices import PostgresDeviceRegistry
+from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.paths import PostgresPathStore
+from mantle.substrate.paths_protocol import LinkConflict, LinkMissing, LinkStatus, PathLink
+
+from ..authentication import BrowserPrincipal, RecentPrincipal, identity_database
+from ..device_work import LinkBridge, bridge
+
+router = APIRouter(prefix="/v1/devices", tags=["network"])
+_WRITE = {"x-mantle-idempotent": False}
+
+
+class LinkBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    alias: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$", max_length=63)
+    to_device: UUID | None = None
+    kind: Literal["ssh"] = "ssh"
+
+
+class LinkView(BaseModel):
+    id: UUID
+    from_device: UUID
+    to_device: UUID | None
+    alias: str
+    kind: str
+    created_at: datetime
+    status: LinkStatus
+    last_probe_at: datetime | None
+    rtt_ms: float | None
+    bandwidth_mbps: float | None
+
+
+class NodeView(BaseModel):
+    id: UUID
+    name: str
+    online: bool
+    relay: bool
+    path: list[UUID]
+
+
+class GraphView(BaseModel):
+    devices: list[NodeView]
+    links: list[LinkView]
+
+
+def _missing() -> MantleError:
+    return MantleError(ErrorCode.NOT_FOUND, "Device link unavailable", status_code=404)
+
+
+def _conflict() -> MantleError:
+    return MantleError(ErrorCode.STATE_CONFLICT, "Device link conflict", status_code=409)
+
+
+async def _source(
+    request: Request, ctx: TenantContext, device: UUID
+) -> tuple[LinkBridge, DeviceView]:
+    found = await bridge(request)
+    row = await found.owned(ctx, device)
+    if row is None:
+        raise _missing()
+    return found, row
+
+
+async def _owned(request: Request, ctx: TenantContext) -> dict[UUID, DeviceView]:
+    db = await identity_database(request)
+    registry = PostgresDeviceRegistry(db, PostgresEventLog(db, request.app.state.work_clock))
+    sessions = getattr(request.app.state, "device_links", None)
+    cursor = None
+    views: dict[UUID, DeviceView] = {}
+    while True:
+        page = await registry.list_devices(ctx, limit=100, before=cursor)
+        for device in page:
+            if device.revoked_at or device.owner_id != ctx.user_id:
+                continue
+            features = sessions.online(ctx.user_id, device.id) if sessions else None
+            views[device.id] = DeviceView(
+                device.id, device.name, features is not None, features or frozenset()
+            )
+        if len(page) < 100:
+            return views
+        cursor = page[-1].id
+
+
+def _target(row: PathLink, views: dict[UUID, DeviceView]) -> UUID | None:
+    candidates = [
+        v.id
+        for v in views.values()
+        if v.online
+        and v.id != row.from_device
+        and "via." + row.id.hex in v.features
+        and row.to_device == v.id
+    ]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _graph(views: dict[UUID, DeviceView], links: list[PathLink]) -> GraphView:
+    edges = [
+        Edge(SERVER, v.id, 0, 1)
+        for v in views.values()
+        if v.online and not any(f.startswith("via.") for f in v.features)
+    ]
+    result = []
+    for row in links:
+        source = views.get(row.from_device)
+        target = _target(row, views)
+        link = LinkView(**asdict(row))
+        if not source or not source.online:
+            link.status = "unavailable"
+        elif (
+            target
+            and row.last_probe_at
+            and row.status == "online"
+            and "relay.v1" in source.features
+        ):
+            link.status = "online"
+            link.to_device = target
+            edges.append(Edge(row.from_device, target, row.rtt_ms or 1, row.bandwidth_mbps or 1))
+        elif row.status != "pending":
+            link.status = "unavailable"
+        result.append(link)
+    nodes = []
+    for v in views.values():
+        route = best_path(edges, SERVER, v.id)
+        nodes.append(
+            NodeView(
+                id=v.id,
+                name=v.name,
+                online=v.online,
+                relay="relay.v1" in v.features,
+                path=list(route.nodes[1:]) if route else [],
+            )
+        )
+    return GraphView(devices=nodes, links=result)
+
+
+@router.get("/graph")
+async def graph(request: Request, principal: BrowserPrincipal) -> GraphView:
+    ctx = principal.tenant()
+    return _graph(
+        await _owned(request, ctx),
+        await PostgresPathStore(await identity_database(request)).links(ctx),
+    )
+
+
+@router.post("/{device_id}/links", status_code=201, openapi_extra=_WRITE)
+async def add_link(
+    device_id: UUID, body: LinkBody, request: Request, principal: RecentPrincipal
+) -> LinkView:
+    ctx = principal.tenant()
+    await _source(request, ctx, device_id)
+    store = PostgresPathStore(await identity_database(request))
+    link = PathLink(
+        request.app.state.work_ids(),
+        device_id,
+        body.to_device,
+        body.kind,
+        body.alias,
+        request.app.state.work_clock.now(),
+    )
+    try:
+        return LinkView(**asdict(await store.add(ctx, link)))
+    except LinkMissing:
+        raise _missing() from None
+    except LinkConflict:
+        raise _conflict() from None
+
+
+async def _find(
+    request: Request, ctx: TenantContext, device: UUID, link: UUID
+) -> tuple[PostgresPathStore, PathLink]:
+    store = PostgresPathStore(await identity_database(request))
+    for row in await store.links(ctx):
+        if row.id == link and row.from_device == device:
+            return store, row
+    raise _missing()
+
+
+async def _call(request: Request, ctx: TenantContext, row: PathLink, action: str) -> bool:
+    found, source = await _source(request, ctx, row.from_device)
+    if not source.online or "relay.v1" not in source.features:
+        raise DeviceOffline
+    if action == "open" and not row.to_device:
+        raise _conflict()
+    if action != "close" and (not row.to_device or not await found.owned(ctx, row.to_device)):
+        raise _missing()
+    result = await found.invoke(
+        ctx,
+        row.from_device,
+        "relay." + action,
+        {"link": str(row.id), "alias": row.alias, "target": str(row.to_device)},
+        run_id=request.app.state.work_ids(),
+        timeout_s=15,
+    )
+    if not result.ok:
+        if result.error_code == "forbidden":
+            raise MantleError(
+                ErrorCode.FORBIDDEN, "This relay is not allowed locally", status_code=403
+            )
+        raise DeviceOffline
+    return isinstance(result.data, dict) and result.data.get("active") is True
+
+
+@router.post("/{device_id}/links/{link_id}/{action}", openapi_extra=_WRITE)
+async def connect_link(
+    device_id: UUID,
+    link_id: UUID,
+    action: Literal["connect", "probe"],
+    request: Request,
+    principal: RecentPrincipal,
+) -> LinkView:
+    async with request.app.state.path_locks[link_id.int % 64]:
+        return await _operate(request, principal.tenant(), device_id, link_id, action)
+
+
+async def _operate(
+    request: Request, ctx: TenantContext, device_id: UUID, link_id: UUID, action: str
+) -> LinkView:
+    store, row = await _find(request, ctx, device_id, link_id)
+    now = request.app.state.work_clock.now()
+    start = asyncio.get_running_loop().time()
+    rtt = None
+    target = None
+    status: LinkStatus = "unavailable"
+    try:
+        active = await _call(request, ctx, row, "open" if action == "connect" else action)
+        rtt = round((asyncio.get_running_loop().time() - start) * 1000, 3)
+        if active:
+            target = _target(row, await _owned(request, ctx))
+            status = "online" if target else "pending"
+    except DeviceOffline:
+        status = "unavailable"
+    try:
+        return LinkView(**asdict(await store.probe(ctx, row.id, target, status, now, rtt)))
+    except LinkMissing:
+        raise _missing() from None
+    except LinkConflict:
+        raise _conflict() from None
+
+
+@router.delete("/{device_id}/links/{link_id}", status_code=204, openapi_extra=_WRITE)
+async def remove_link(
+    device_id: UUID, link_id: UUID, request: Request, principal: RecentPrincipal
+) -> Response:
+    async with request.app.state.path_locks[link_id.int % 64]:
+        return await _remove(request, principal.tenant(), device_id, link_id)
+
+
+async def _remove(request: Request, ctx: TenantContext, device_id: UUID, link_id: UUID) -> Response:
+    store, row = await _find(request, ctx, device_id, link_id)
+    found = await bridge(request)
+    source = await found.owned(ctx, device_id)
+    if source and source.online and "relay.v1" in source.features:
+        try:
+            await _call(request, ctx, row, "close")
+        except DeviceOffline:
+            raise MantleError(
+                ErrorCode.DEVICE_UNAVAILABLE, "Relay did not confirm closure", status_code=503
+            ) from None
+    try:
+        await store.remove(ctx, row.id)
+    except LinkMissing:
+        raise _missing() from None
+    return Response(status_code=204)

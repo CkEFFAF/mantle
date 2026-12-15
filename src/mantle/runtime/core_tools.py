@@ -182,7 +182,7 @@ def build_core_tools(
         try:
             if args.get("id") is not None:
                 record_id = _uuid(args["id"])
-                current = await records.get(call.tenant, record_id)
+                current = await records.get(call.tenant, record_id, work=call.work)
                 if (
                     current is None
                     or current.type == PROJECT_TYPE
@@ -196,6 +196,7 @@ def build_core_tools(
                     body,
                     version,
                     clock.now(),
+                    work=call.work,
                     trust=call.trust,
                     provenance=provenance,
                 )
@@ -203,6 +204,8 @@ def build_core_tools(
                 scope = str(args.get("project") or call.bot.scope_id)
                 if not call.writable(scope):
                     raise ToolError("The bot cannot write to that scope")
+                if not args.get("type"):
+                    raise ToolError("A record type is required when creating a record")
                 draft = RecordDraft(
                     ids(),
                     scope,
@@ -211,7 +214,7 @@ def build_core_tools(
                     trust=call.trust,
                     provenance=provenance,
                 )
-                saved = await records.create(call.tenant, draft, clock.now())
+                saved = await records.create(call.tenant, draft, clock.now(), work=call.work)
         except InvalidRecord:
             raise ToolError("The record body does not match its type") from None
         except RecordConflict:
@@ -232,7 +235,7 @@ def build_core_tools(
         )
 
     async def update_task(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
-        current = await tasks.get(call.tenant, call.task.id)
+        current = await tasks.get(call.tenant, call.task.id, work=call.work)
         if current is None:
             raise ToolError("The task is gone")
         progress = args.get("progress")
@@ -242,7 +245,9 @@ def build_core_tools(
             progress=progress if isinstance(progress, dict) else None,
         )
         try:
-            await tasks.update(call.tenant, current.id, changes, current.version, clock.now())
+            await tasks.update(
+                call.tenant, current.id, changes, current.version, clock.now(), work=call.work
+            )
         except TaskConflict:
             raise ToolError("The task changed; try again") from None
         return ToolResult("Task updated.")

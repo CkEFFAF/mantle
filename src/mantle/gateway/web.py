@@ -84,6 +84,7 @@ def install_web(
     memory: bool = False,
     layouts: bool = False,
     approvals: bool = False,
+    network: bool = False,
     office_url: str | None = None,
 ) -> None:
     directory = (configured if configured is not None else Path("clients/web/dist")).resolve()
@@ -114,6 +115,8 @@ def install_web(
         )
 
     paths = _APP_PATHS + (_WORKSPACE_PATHS if workspace else ())
+    if network and workspace:
+        paths += ("/network",)
     if layouts and workspace:
         _install_pwa(app, directory)
         paths += (

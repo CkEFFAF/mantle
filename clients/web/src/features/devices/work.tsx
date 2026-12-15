@@ -18,6 +18,8 @@ import { isMobile, useMobile } from '../../ui/mobile'
 import { FileInspector, FileSearch, readDeviceFile } from './file-service'
 import ui from './files.module.css'
 
+type Decision = 'once' | 'always' | 'deny'
+
 type Invoked = components['schemas']['DeviceInvokeReply']
 type OpClass = components['schemas']['FolderGrantReply']['op_class']
 type Entry = { name: string; kind: string; size: number; mtime: number }
@@ -88,6 +90,7 @@ export function DeviceWork({ deviceId, online }: { deviceId: string; online: boo
     {online ? <>
       <DeviceFiles deviceId={deviceId} />
       <DeviceCommand deviceId={deviceId} />
+      <DeviceService deviceId={deviceId} />
     </> : <Section title={t('devices.work.files')}><p className={styles.meta}>{t('devices.work.offline')}</p></Section>}
     <BotAccess deviceId={deviceId} />
   </>
@@ -263,11 +266,11 @@ export function DeviceFiles({ deviceId, shared }: {
             {v2 && <PreviewButton className={styles.button} target={{ device: deviceId, name: entry.name, path: join(current, entry.name) }} />}
             {v2 && <button type="button" className={styles.button} onClick={() => inspect(join(current, entry.name))}>{t('devices.files.details')}</button>}
             <button type="button" className={styles.button} disabled={action.busy} onClick={() => download(entry)}>{t('devices.work.download')}</button>
-            {!readOnly && !shared && <button type="button" className={styles.button} onClick={() => setCopying(copying === entry.name ? null : entry.name)}>{t('devices.work.copyTo')}</button>}
           </span>}
+          {!readOnly && !shared && (entry.kind === 'file' || (v2 && entry.kind === 'dir')) && <button type="button" className={styles.button} onClick={() => setCopying(copying === entry.name ? null : entry.name)}>{t('devices.work.copyTo')}</button>}
           {!readOnly && !shared && copying === entry.name && <form className={styles.form} onSubmit={(event) => copy(event, entry.name)}>
-            <label>{t('devices.work.targetDevice')}<select name="to_device" defaultValue={deviceId}>
-              {devices.data?.map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}
+            <label>{t('devices.work.targetDevice')}<select name="to_device" required defaultValue={entry.kind === 'dir' ? '' : deviceId}>
+              {devices.data?.filter((device) => entry.kind !== 'dir' || device.id !== deviceId).map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}
             </select></label>
             <Input name="to_path" label={t('devices.work.targetPath')} required maxLength={1024}
               defaultValue={join(current, entry.name)} />
@@ -323,6 +326,42 @@ function DeviceCommand({ deviceId }: { deviceId: string }) {
   </Section>
 }
 
+/** Open TensorBoard, Jupyter or another page served on the device, on Mantle's proxy origin. */
+function DeviceService({ deviceId }: { deviceId: string }) {
+  const { t } = useTranslation()
+  const action = useAction()
+  const [notice, setNotice] = useState('')
+  return <Section title={t('devices.work.service')}>
+    <p className={styles.meta}>{t('devices.work.serviceHint')}</p>
+    <form className={styles.form} onSubmit={(event) => {
+      event.preventDefault()
+      const port = Number(new FormData(event.currentTarget).get('port'))
+      // Open the tab now, while the click still counts, then point it at the view.
+      const tab = window.open('', '_blank')
+      if (tab) tab.opener = null
+      setNotice('')
+      void action.action(async () => {
+        try {
+          const opened = responseData(await api.POST('/v1/devices/{device_id}/proxy-sessions', {
+            params: { path: { device_id: deviceId } }, body: { port },
+          }))
+          if (tab) tab.location.href = opened.url
+          else window.open(opened.url, '_blank', 'noopener,noreferrer')
+          setNotice(t('devices.work.serviceOpened', { port }))
+        } catch (error) {
+          tab?.close()
+          throw error
+        }
+      })
+    }}>
+      <Input name="port" label={t('devices.work.port')} type="number" min={1} max={65535} required defaultValue="6006" />
+      <button type="submit" className={styles.primary} disabled={action.busy}>{t('devices.work.openService')}</button>
+    </form>
+    {notice && <p className={styles.meta} role="status">{notice}</p>}
+    <ActionError error={action.error} />
+  </Section>
+}
+
 function BotAccess({ deviceId }: { deviceId: string }) {
   const { t, i18n } = useTranslation()
   const { profile } = useViewer()
@@ -360,8 +399,12 @@ function BotAccess({ deviceId }: { deviceId: string }) {
       <span><strong>{botName(approval.bot_id)}</strong> · {approval.op} · <code>{approval.path}</code>
         {typeof approval.detail.description === 'string' && <span className={styles.meta}> · {approval.detail.description}</span>}
         {typeof approval.detail.agent === 'string' && <span className={styles.meta}> · {approval.detail.agent}</span>}
+        {typeof approval.detail.title === 'string' && <span className={styles.meta}> · {approval.detail.title}</span>}
       </span>
-      <span className={styles.actions}>{(['once', 'always', 'deny'] as const).map((decision) => <button key={decision}
+      {/* A running agent's own request is once-only: "always" would widen its folder grant. */}
+      <span className={styles.actions}>{(approval.op === 'agent.permission'
+        ? ['once', 'deny'] satisfies Decision[]
+        : ['once', 'always', 'deny'] satisfies Decision[]).map((decision) => <button key={decision}
         type="button" className={decision === 'deny' ? styles.danger : styles.button} disabled={action.busy}
         onClick={() => { void action.action(async () => {
           await verify(async (headers) => responseData(await api.POST('/v1/approvals/{approval_id}/decide', {

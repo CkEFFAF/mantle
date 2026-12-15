@@ -184,10 +184,10 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0043a | `tasks.device_job` 加密信封、`devices.job_features`、`runs` 设备所有者复合外键及索引，沿用 0028 的租约字段 | M5-02 |
 | 0044 | `triggers`、`trigger_fires` | M5-03 |
 | 0045 | `workflows`、`workflow_runs`、`workflow_steps` | M5-04 |
-| 0045a | `mantle_backup` 读取 `admin.record_schemas` 与 `admin.jobs_id_seq`（备份可读全部表与序列） | M7-05 |
 | 0046 | `notification_channels` | M5-08 |
 | 0047 | `device_links` | M6-03 |
 | 0048 | `agent_installs`、`agent_sessions` | M6-01 |
+| 0048a | `mantle_backup` 读取 `admin.record_schemas` 与 `admin.jobs_id_seq`（备份可读全部表与序列） | M7-05 |
 | 0049 | `transfers`、`transfer_chunks` | M6-05 |
 | 0050 | `sync_epochs`、`device_outbox_receipts` | M6-04 |
 | 0051 | `plugin_installs`、`plugin_storage` | M7-01 |
@@ -448,8 +448,8 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 交接 | `POST /v1/handoffs`（`{refs, summary, next_step?, to_bot?|to_device?, layout?}`）→ 新任务或布局链接。`GET/DELETE /v1/handoffs/{id}` 打开或撤销设备交接 |
 | 审批（M5） | `GET /v1/approvals?status=`、`POST /v1/approvals/reply`（会话登录、CSRF、一次性决定）、`POST /v1/approvals/{id}/approve|deny`（`{remember?}`，`remember` 需 S↑） |
 | 触发器（M5） | `/v1/triggers[/{id}]`、`POST /v1/triggers/{id}/fire`、`GET /v1/triggers/{id}/fires`、`POST /v1/hooks/{trigger_id}/{secret}`（无会话；秘密常量时间比较；每触发器 60/分钟） |
-| 工作流（M5） | `/v1/workflows[/{id}]`、`POST /v1/workflows/import`、`POST /v1/workflows/{id}/runs`、`GET /v1/workflow-runs/{id}`、`POST /v1/workflow-runs/{id}/cancel|signal` |
-| 通知渠道（M5） | `/v1/notification-channels[/{id}]`、`POST …/{id}/verify` |
+| 工作流（M5） | `/v1/workflows[/{id}]`、`POST /v1/workflows/import` 预览、`POST /v1/workflows/import/confirm` 确认保存、`POST /v1/workflows/{id}/runs`、`GET /v1/workflow-runs/{id}`、`POST /v1/workflow-runs/{id}/cancel|signal` |
+| 通知渠道（M5） | `/v1/notification-channels[/{id}]`、`POST …/{id}/verify`、`POST …/{id}/resend`、`POST …/activity`、`PUT …/schedule`，见[投递配置](development/m5-channels.md) |
 | 设备网络（M6） | `POST /v1/devices/{id}/links`（经此设备添加）、`GET /v1/devices/graph`、`GET /v1/devices/{id}/agents`、`/v1/transfers[/{id}]`、`POST /v1/transfers/{id}/pause|resume|cancel`、`GET /v1/devices/{id}/proxy/{port}/{path}`（代理源，见 m11） |
 | 插件（M7） | `GET /v1/plugins`（目录与已安装）、`POST /v1/plugins/install`（上传 `.mpk`，S↑）、`PATCH /v1/plugins/{id}`（启停、权限）、`DELETE /v1/plugins/{id}`、`/plugin-api/v1/*`（仅插件宿主经 Unix socket） |
 | 导出与账户（M7） | `POST /v1/me/export`（S↑）、`GET /v1/me/exports/{id}`、`GET /v1/me/exports/{id}/download?token=`、`POST /v1/me/delete`（S↑，7 天冷静期） |
@@ -516,7 +516,8 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `usage.poll_provider` | background | 有活动每 5 分钟，否则每小时 | M2 |
 | `models.refresh_catalog` | background | 每日、手动 | M2 |
 | `conversation.summarize` | background | 空闲 30 分钟、手动 | M2 |
-| `notification.deliver` | interactive | 与源写入同事务入队，按用户投递或关闭。外部渠道归 M5-08 | M4/M5 |
+| `notification.deliver` | interactive | 与源写入同事务入队，按用户投递或关闭。外部渠道同事务入队 | M4/M5 |
+| `notification.send`、`notification.morning` | interactive、background | 渠道验证与外发，按用户时区汇总后安排下一次执行 | M5 |
 | `episode.close` | background | 会话空闲 30 分钟、原生运行结束、ACP 会话结束或空闲 30 分钟、导入批次完成 | M3 |
 | `memory.write` | background | 情节关闭（每情节一次） | M3 |
 | `memory.schedule` | background | 每个 UTC 整点按页投递该小时到期的个人维护与询问过期作业。启动或漏过整点时补投当地当日已到期的作业 | M3 |
@@ -624,6 +625,12 @@ M2 未接入权限引擎时，原生机器人的工具集合只包含 `read`、`
 4. 连续 5 次失败后停用并通知。`task.updated` 的终态只结算一次，过期配置的结果只更新对应触发记录。
 5. 定时与事件分别使用 §6.4 的 11 和 10 号锁。事件通过 `admin.events_since` 读取，整批完成才推进 `admin.trigger_dispatch` 的事务与事件位置。缺席检测等待首次观察时仍在写入的事务结束后再查窗口，避免把未提交的事件误判为缺席。见[运行说明](development/m5-triggers.md)。
 
+#### 任务唤醒（M5-06）
+
+监督器领取运行租约后，在展开触发器或工作流的私有输入前构建[唤醒包](specs/modules/m18-wake-context.md)。读取权限必须为允许。会话任务还要核对机器人仍是成员。只统计同会话消息及未答问题，后台任务按明确的作用域统计。复用之前的结果时，触发器要求同一代定义，工作流要求同一次运行中的同一节点。机器人版本变化后不传递上次摘要。
+
+同一激活只保存一次。写入时锁定任务和运行，核对租约、纪元与设备，更新 `runs.checkpoint.wake` 和 `runs.wake`。有活动会话才在同一事务写一条 `role=system`、`kind=wake` 的简短提示。后台任务不创建会话。模型收到的简报以不可信用户资料呈现，独立于稳定前缀。正文和上次结果合计最多占窗口的 10%。执行权限及剩余额度仍由工具和模型网关逐次判定。见[范围与验证](development/m5-wake.md)。
+
 ### 7.6 放置与设备作业（M5）
 
 M5-02 的入口为 `PUT /v1/bots/{id}/placement` 和带 `device_job` 的 `POST /v1/tasks`，均要求本人近期验证。详见[接口与恢复语义](development/m5-placement.md)。设备运行只保存步骤游标。未确认的外部效果需要重新审批。跨网关通过已验证连接写入的功能标志选择持有连接的网关。
@@ -635,7 +642,7 @@ M5-02 的入口为 `PUT /v1/bots/{id}/placement` 和带 `device_job` 的 `POST /
 
 ### 7.7 审批（M5）
 
-审批卡片在收件箱、会话（`approval` 块）和外部渠道出现；三处任一决定即生效（`approvals` 行用 `WHERE status = 'pending'` 原子更新），M4 收件箱随 `notification.changed` 重新读取。M5 其余入口随 `approval.decided` 事件刷新。自然语言回复经 `classify` 档案映射，置信度 < 0.9 时追问。
+审批卡片在收件箱、会话（`approval` 块）和外部渠道出现；三处任一决定即生效（`approvals` 行用 `WHERE status = 'pending'` 原子更新），M4 收件箱随 `notification.changed` 重新读取。M5 其余入口随 `approval.decided` 事件刷新。外部卡片只携带本站 `/approvals?focus=…` 的入口。未建立外部账号与 Mantle 会话等价的认证机制，先回本站复核该条请求，禁止在链接中作决定。自然语言回复经 `classify` 档案映射，置信度 < 0.9 时追问。
 
 ### 7.8 外部代理委派（M6）
 
@@ -750,7 +757,7 @@ M3-11 的[旧库记忆核对](development/m3-octopus-migration.md)沿用 0041 �
 | `/workspace?scope=…`、`/p/:panel?scope=…` | 分屏工作区与独立面板链接，权限及恢复规则见 [m07 §3.4](specs/modules/m07-workspace-ui.md#34-m4) | M4 |
 | `/inbox` | 收件箱 | M4 |
 | `/actions` | 按操作者与范围查询个人动作和撤销 | M4 |
-| `/automations`、`/automations/triggers/:id`、`/automations/workflows/:id` | 自动化 | M5 |
+| `/automations`、`/automations/triggers/:id`、`/automations/workflows`、`/automations/workflows/:id` | 自动化 | M5 |
 | `/approvals` | 审批 | M5 |
 | `/network` | 设备图、中继、传输 | M6 |
 | `/plugins`、`/settings/export`、`/admin/backups` | 平台 | M7 |

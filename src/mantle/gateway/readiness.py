@@ -81,6 +81,7 @@ class DatabaseProvider:
                 )
                 if {"m2", "m4"} <= self._settings.features:
                     self._database.inbox_enabled = True
+                    self._database.channels_enabled = "m5" in self._settings.features
                     self._database.action_ids = self.action_ids
                 if "m2" in self._settings.features and self._settings.features & {"m4", "m5"}:
                     self._database.action_keys = self.action_keys

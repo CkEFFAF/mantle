@@ -218,26 +218,63 @@ def create_backup(
     run = destination / "runs" / run_id
     run.mkdir(parents=True, mode=0o700)
     destination.chmod(0o700)
+    try:
+        return _fill_run(
+            run,
+            run_id=run_id,
+            moment=moment,
+            database_url=database_url,
+            storage=storage,
+            secrets_dir=secrets_dir,
+            destination=destination,
+            passphrase=passphrase,
+            schema_head=schema_head,
+            version=version,
+            kdf=kdf,
+        )
+    except BaseException:
+        # A run without its manifest is useless; stored files stay for the next run.
+        shutil.rmtree(run, ignore_errors=True)
+        raise
 
+
+def _fill_run(
+    run: Path,
+    *,
+    run_id: str,
+    moment: datetime,
+    database_url: str,
+    storage: Path,
+    secrets_dir: Path | None,
+    destination: Path,
+    passphrase: str | None,
+    schema_head: str,
+    version: str,
+    kdf: KdfParameters,
+) -> BackupResult:
     blobs: list[dict[str, Any]] = []
     new_blobs = 0
     for path in _storage_files(storage):
-        sha = _sha256(path)
-        target = _object(destination, sha)
-        if not target.exists():
-            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            partial = target.with_suffix(".partial")
-            shutil.copyfile(path, partial)
-            if _sha256(partial) != sha:
-                partial.unlink(missing_ok=True)
-                raise BackupError("A stored file changed while it was being copied")
-            partial.replace(target)
-            new_blobs += 1
+        try:
+            sha = _sha256(path)
+            target = _object(destination, sha)
+            if not target.exists():
+                target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                partial = target.with_suffix(".partial")
+                shutil.copyfile(path, partial)
+                if _sha256(partial) != sha:
+                    partial.unlink(missing_ok=True)
+                    raise BackupError("A stored file changed while it was being copied")
+                partial.replace(target)
+                new_blobs += 1
+        except FileNotFoundError:
+            # Deleted since it was listed; the database dump, taken later, no longer needs it.
+            continue
         blobs.append(
             {
                 "path": path.relative_to(storage).as_posix(),
                 "sha256": sha,
-                "size": path.stat().st_size,
+                "size": target.stat().st_size,
             }
         )
 

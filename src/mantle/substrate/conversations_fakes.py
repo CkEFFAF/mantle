@@ -516,6 +516,33 @@ class InMemoryConversationStore:
         updated = replace(current, content=[], text="", status="redacted", edited_at=now)
         return await self._store(ctx, updated, "message.updated", activity_at=now)
 
+    def wake_questions(
+        self, ctx: TenantContext, bot_id: UUID, conversation_id: UUID | None, scope_id: str | None
+    ) -> tuple[UUID, ...]:
+        matches = []
+        for owner, message in self._messages.values():
+            if owner != ctx.user_id or message.author_kind != "bot" or message.author_id != bot_id:
+                continue
+            chat = self._mine(ctx, message.conversation_id)
+            if (
+                not chat
+                or chat.archived_at
+                or not (
+                    chat.id == conversation_id if conversation_id else chat.scope_id == scope_id
+                )
+            ):
+                continue
+            if (
+                message.status == "complete"
+                and message.provenance.get("routing") == "ask"
+                and message.content
+                and message.content[0].get("type") == "choice"
+                and message.content[0].get("answered") is None
+            ):
+                matches.append(message)
+        matches.sort(key=lambda item: (-item.created_at.timestamp(), item.id))
+        return tuple(item.id for item in matches[:8])
+
     async def mark_answered(
         self,
         ctx: TenantContext,
