@@ -189,7 +189,7 @@ class Run:
         if status != 200:
             raise MantleError(f"Could not set the summary ({status}): {_message(reply)}")
 
-    def flush(self) -> bool:
+    def flush(self, *, strict: bool = False) -> bool:
         """Send every buffered point now; False if some could not be sent."""
         while True:
             with self._lock:
@@ -209,6 +209,8 @@ class Run:
                 with self._lock:  # Keep them for the next try.
                     self._pending.extendleft(reversed(batch))
                 return False
+            if strict:
+                raise MantleError(f"Mantle refused {len(batch)} points ({status})")
             _LOG.warning("Mantle refused %d points (%s): %s", len(batch), status, _message(reply))
 
     def _heartbeat(self) -> None:
