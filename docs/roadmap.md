@@ -20,7 +20,7 @@
 | M4 | 🔶 [工作区布局](development/m4-workspace-layouts.md)、[首方面板 SDK](development/m4-panel-sdk.md)、[资料库](development/m4-library.md)、[设备文件服务](development/m4-device-files.md)、[多格式查看器](development/m4-file-viewers.md)、[协同文档](development/m4-collaborative-documents.md)、[选区评论](development/m4-comments.md)、[办公文件编辑](development/m4-office-editor.md)、[命令面板和全局搜索](development/m4-command-search.md)、[收件箱](development/m4-inbox.md)、[动作日志](development/m4-action-history.md)、[交接、模板库与在场](development/m4-continuity.md)及[移动视图与安装](development/m4-mobile-pwa.md)已接通（13/13）。[退出验收](development/m4-exit.md)记录旅程 5、6 和前端目标。真实导入待测，Word 内机器人修订尚未接通，资料库上传 CPU 超标。设备索引与本地文件旧版保留策略待定 |
 | M5 | 🔶 [机器人权限与审批](development/m5-permissions.md)、[设备作业与租约](development/m5-placement.md)、[触发器](development/m5-triggers.md)、[持久工作流](development/m5-workflows.md)、[自然语言审批回复](development/m5-approval-replies.md)、[唤醒包](development/m5-wake.md)、[任务与触发器面板](development/m5-panels.md)、[通知渠道与摘要](development/m5-channels.md)、[工作流导入](development/m5-workflow-import.md)已接通（9/9）。[七晚模拟](development/m5-exit.md)通过，R-M5 全库评审与默认开启待验收 |
 | M6 设备网络 | 🔶 7 个工作项均有实现。支持经中继首次登记，代理跨机交接与远端 PR 仍在开发，旅程 1、3、4 均待设备实验室验收。见[交付与验收清单](development/m6-exit.md) |
-| M7 平台与发布 | 见 [M7 工作项](#m7-平台与发布) |
+| M7 平台与发布 | 🔶 [分项进展和退出条件](development/m7-exit.md)已整理。见 [1.0 验收记录](releases/1.0/acceptance.md)，暂缓发布 |
 
 后续工作从 `main` 开分支，数据库迁移头为 `0050a`。M1 的退出门槛见 §2。
 
@@ -215,7 +215,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | M6-02 | PR #112 [设备侧 MCP 服务器](development/m6-agent-mcp.md)，六项工具、审批与会话隔离，真机验收待完成 | m10、m06 |
 | M6-03 | 设备图与中继、SSH 链路 · 🔶 PR #110 [已登记目标与手动探测](development/m6-device-links.md)，PR #117 已实现定时往返测量及传输速率采样 · [复核](reviews/2026-12-15-m6-M6-03-device-links.md) · 0047，已支持[经跳板首次登记](development/m6-device-links.md#经跳板首次登记)，自动安装、路由调度与真实链路验收待完成 | [m11](specs/modules/m11-private-networks.md) |
 | M6-04 | 设备离线（0050）。🔶 PR #115 [作业回执、本地状态缓存、纪元围栏和迟到结果](development/m6-device-sync.md)已实现，1 万条回执本机基准通过。其他写入类型和断网真机验收待完成 | [m12](specs/modules/m12-offline-sync.md) |
-| M6-05 | 文件传输服务（0049）。🔶 PR #94 [校验、续传与文件夹复制](development/m6-verified-copies.md)（[复核](reviews/2026-12-15-m6-M6-05-verified-copies.md)）及 PR #113 [后台传输、分块回执与进度列表](development/m6-transfer-service.md)已实现。另已支持后台单文件重名自动改名。局域网直连、中继调度与真机吞吐待完成 | [m23](specs/modules/m23-file-transfer.md) |
+| M6-05 | 文件传输服务（0049）。🔶 PR #94 [校验、续传与文件夹复制](development/m6-verified-copies.md)（[复核](reviews/2026-12-15-m6-M6-05-verified-copies.md)）及 PR #113 [后台传输、分块回执与进度列表](development/m6-transfer-service.md)已实现。PR #122 增加后台单文件重名自动改名。局域网直连、中继调度与真机吞吐待完成 | [m23](specs/modules/m23-file-transfer.md) |
 | M6-06 | 共享设备访客沙箱。🔶 PR #116 [显式授权、隔离短作业、撤销收尾和双边审计](development/m6-guest-sandbox.md)已实现。跨机放置、持久检查点和真机验收待完成 | m26、m04 |
 | M6-07 | 代理视图（TensorBoard、Jupyter 经路径打开）。🔶 PR #96 [HTTP 与 WebSocket 代理视图](development/m6-proxy-views.md) · [复核](reviews/2026-12-15-m6-M6-07-proxy-views.md) · 多跳与来宾联调待验收 | m11 |
 
@@ -225,13 +225,13 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | --- | --- | --- |
 | M7-01 | 插件清单 v2、宿主、沙箱、权限（预留迁移 0051） | m05、[m17](specs/modules/m17-plugin-sdk.md) |
 | M7-02 | Python 与 TypeScript SDK、开发工具 | m17 |
-| M7-03 | 首方插件 Experiments、Papers。🔶 [实验比较与最佳运行工具](development/m7-experiment-tools.md)及 #95 [训练日志手动导入](development/m7-experiment-import.md)已实现。假设、自动摄取、编译器槽位、启动与 Papers 待完成 | m05、[插件规格](mantle/design/experiments-plugin-spec.md) |
-| M7-04 | 公开 API 收口、MCP 服务器、ACP 服务端。🔶 [MCP 服务器](development/m7-mcp-server.md)已实现读取与记忆、记录写入；交互工具与 ACP 服务端待完成 | m06 |
-| M7-05 | 备份目的地、备份运行、恢复演练（预留迁移 0052）、导出与导入。🔶 [离线备份、校验与恢复](development/m7-backup-restore.md)已实现（迁移 0050a），定时备份、恢复演练与用户导出待完成 | [m16](specs/modules/m16-backup-export.md) |
+| M7-03 | 首方插件 Experiments、Papers。🔶 #93 [实验比较与最佳运行工具](development/m7-experiment-tools.md)及 #95 [训练日志手动导入](development/m7-experiment-import.md)已实现。假设、自动摄取、编译器槽位、启动与 Papers 待完成 | m05、[插件规格](mantle/design/experiments-plugin-spec.md) |
+| M7-04 | 公开 API 收口、MCP 服务器、ACP 服务端。🔶 #114 [MCP 服务器](development/m7-mcp-server.md)已实现读取与记忆、记录写入；交互工具与 ACP 服务端待完成 | m06 |
+| M7-05 | 备份目的地、备份运行、恢复演练（预留迁移 0052）、导出与导入。🔶 #91、#121 [离线备份、校验与恢复](development/m7-backup-restore.md)已实现（迁移 0050a），定时备份、恢复演练与用户导出待完成 | [m16](specs/modules/m16-backup-export.md) |
 | M7-06 | 升级流程、设备客户端分阶段更新、签名 | [m15](specs/modules/m15-upgrades.md) |
-| M7-07 | 每用户数据密钥（可选加密，预留迁移 0053） | m16 |
+| M7-07 | 每用户数据密钥（可选加密，预留迁移 0053）。Q4 待定，须确认搜索取舍 | m16 |
 | M7-08 | 全面安全评审与修复 | 系统设计 §5 |
-| M7-09 | 1.0 发布 | m30 |
+| M7-09 | 🔶 [验收结果](releases/1.0/acceptance.md)、[发布说明草案](releases/1.0/release-notes.md)与[发布检查清单](releases/1.0/checklist.md)已整理，发布待签收 | m30 |
 
 ---
 
