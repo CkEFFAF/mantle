@@ -35,6 +35,7 @@ from mantle.runtime.tool_permissions import ToolPermissions
 from mantle.runtime.tools import ToolContext, ToolError, ToolRegistry
 from mantle.substrate.actions import device_action
 from mantle.substrate.actions_protocol import ActionUnavailable
+from mantle.substrate.agents import PostgresAgentStore
 from mantle.substrate.bots import PostgresBotStore, PostgresTemplateStore
 from mantle.substrate.bots_protocol import Bot, TemplateNotFound
 from mantle.substrate.context_protocol import ContextPiece, ContextTrace, ContextTraceItem
@@ -175,6 +176,9 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 clock=clock,
                 ids=ids,
                 before_effect=record_effect,
+                ledger=PostgresAgentStore(database)
+                if getattr(app.state, "agent_inventory", False)
+                else None,
                 permissions=permissions,
             ),
             *build_experiment_tools(PostgresExperimentStore(database)),
@@ -537,6 +541,9 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         prepare_prompt=prepare_prompt if app.state.local_background_models else None,
     )
     external = ExternalRuntime(
+        ledger=PostgresAgentStore(database)
+        if getattr(app.state, "agent_inventory", False)
+        else None,
         bridge=devices,
         permissions=permissions,
         access=access,

@@ -12,6 +12,7 @@ from cryptography import x509
 
 from . import relay
 from .acp import available_agents, configured_agents, set_agent
+from .agents import catalog, sandbox
 from .connection import connected_recently, run_device
 from .enrollment import enroll
 from .errors import DeviceError
@@ -71,6 +72,8 @@ def _arguments() -> argparse.ArgumentParser:
         action="store_true",
         help="Use a temporary .mantle/context.md for an agent without MCP",
     )
+    add.add_argument("--tier", choices=("acp", "cli", "terminal"), default="acp")
+    add.add_argument("--delivery", choices=("none", "branch", "patch"), default="none")
     add.add_argument("name")
     add.add_argument("argv", nargs=argparse.REMAINDER)
     agent_commands.add_parser("list", help="List configured agents and whether they are installed")
@@ -206,16 +209,20 @@ def main(argv: list[str] | None = None) -> int:
                     argv = [a for a in args.argv if a != "--"]
                     if not argv:
                         raise DeviceError("Give the agent's command after --")
+                    if args.tier != "acp" and not sandbox.supported(argv):
+                        raise DeviceError("CLI and terminal require Docker and IMAGE@sha256:DIGEST")
+                    catalog.configure(config.directory, args.name, args.tier, args.delivery)
                     set_agent(config.directory, args.name, argv, mcp=not args.no_mcp)
-                    print(f"Added {args.name}: {' '.join(argv)}")
+                    print(f"Added {args.name} ({args.tier})")
                 elif args.agent_command == "remove":
                     set_agent(config.directory, args.name, None)
+                    catalog.configure(config.directory, args.name, "acp", "none")
                     print(f"Removed {args.name}")
                 else:
                     installed = set(available_agents(config.directory))
-                    for name, argv in sorted(configured_agents(config.directory).items()):
+                    for name in sorted(configured_agents(config.directory)):
                         state = "installed" if name in installed else "missing"
-                        print(f"{name}\t{state}\t{' '.join(argv)}")
+                        print(f"{name}\t{state}\t{catalog.profile(config.directory, name).tier}")
             case "proxy":
                 ports = allowed_ports(config.directory)
                 if args.proxy_command == "allow":

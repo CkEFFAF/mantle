@@ -245,7 +245,7 @@ class ToolPermissions:
         args: Mapping[str, JsonValue],
         description: str,
     ) -> Check:
-        return await self._check(
+        check = await self._check(
             call,
             _DEVICE[op],
             call.task.scope_id or call.bot.scope_id,
@@ -256,6 +256,10 @@ class ToolPermissions:
             irreversible=op == "files.write"
             and (args.get("mode") == "overwrite" or args.get("overwrite") is True),
         )
+
+        if op == "agent.run" and args.get("expected_tier") in ("cli", "terminal"):
+            return replace(check, use=replace(check.use, explicit=True))
+        return check
 
     async def before(
         self,

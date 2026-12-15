@@ -69,9 +69,32 @@ async def test_network_is_owned_and_uses_recent_login(
             assert step.status_code == 204
             return {CSRF_HEADER: step.headers[CSRF_HEADER]}
 
+        catalog = f"/v1/devices/{DEVICE}/agents"
+        assert (await owner.get(catalog)).status_code == 401
         assert (await owner.get(graph)).status_code == 401
         alice = await login(owner, OWNER)
         bob = await login(other, OTHER)
+        assert (await other.get(catalog)).status_code == 404
+        assert (await owner.get(catalog)).json() == {"items": [], "sessions": []}
+        from unittest.mock import AsyncMock, Mock
+
+        from mantle_protocol import ResultPayload
+
+        from mantle.gateway.routes.agents import refresh
+
+        links = Mock()
+        links.online.return_value = {"agents.v1"}
+        links.invoke = AsyncMock(
+            return_value=ResultPayload(
+                ok=True, data={"items": [{"adapter": "editor", "tier": "cli", "available": True}]}
+            )
+        )
+        await refresh(
+            links, registry_db, OWNER, DEVICE, FakeClock(SystemClock().now()), app.state.work_ids
+        )
+        view = (await owner.get(catalog)).json()
+        assert view["items"][0]["adapter"] == "editor"
+        assert (await other.get(catalog)).status_code == 404
         assert (await other.post(root, headers=bob, json=body)).status_code == 404
         for invalid in [
             {"alias": "-oUnsafe"},

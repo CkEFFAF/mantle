@@ -8,6 +8,7 @@ from uuid import UUID
 from pydantic import JsonValue
 
 from mantle.core.protocol import Clock, IdSource
+from mantle.substrate.agents_protocol import AgentMissing, AgentStore
 from mantle.substrate.device_access_protocol import (
     OP_CLASSES,
     AccessNotFound,
@@ -19,6 +20,7 @@ from mantle.substrate.device_access_protocol import (
     operation_fingerprint,
 )
 
+from .agent_meter import invoke_agent, launch_description, launch_scope, select_adapter
 from .protocol import DeviceBridge as DeviceBridge
 from .protocol import DeviceOffline as DeviceOffline
 from .protocol import DeviceView as DeviceView
@@ -48,6 +50,7 @@ def build_device_tools(
     clock: Clock,
     ids: IdSource,
     permissions: ToolPermissions | None = None,
+    ledger: AgentStore | None = None,
     before_effect: Callable[[ToolContext, UUID, str], Awaitable[None]] | None = None,
 ) -> list[Tool]:
     async def find(call: ToolContext, raw: JsonValue) -> DeviceView:
@@ -130,9 +133,19 @@ def build_device_tools(
         op_class = OP_CLASSES[op]
         if not device.online:
             raise offline(device)
+        adapter = None
+        if op == "agent.run":
+            try:
+                adapter = await select_adapter(
+                    ledger, call.tenant, device, str(args["agent"]), policy=permissions is not None
+                )
+            except AgentMissing:
+                raise ToolError("Refresh agent inventory and check the policy settings") from None
+            args.update(launch_scope(adapter))
+        suffix = launch_description(adapter)
         check = (
             await permissions.device(
-                call, device.id, op, args, f"{describe(op, args)} on {device.name}"
+                call, device.id, op, args, f"{describe(op, args)} on {device.name}{suffix}"
             )
             if permissions
             else None
@@ -146,10 +159,27 @@ def build_device_tools(
             check.use if check else ApprovalUse(call.task.id, op, operation_fingerprint(args)),
         )
         if root is None:
-            return await ask(call, device, op, path, args, check=check)
+            return await ask(call, device, op, path, args, context=suffix, check=check)
         if before_effect and op in ("shell.exec", "files.write"):
             await before_effect(call, device.id, op)
         try:
+            if op == "agent.run":
+                try:
+                    return await invoke_agent(
+                        ledger,
+                        adapter,
+                        call.tenant,
+                        device,
+                        bridge,
+                        {**args, "allowed_root": root},
+                        call.run,
+                        clock,
+                        ids,
+                        timeout_s=timeout_s,
+                        fence=bool(permissions and call.run.lease_expires_at),
+                    )
+                except AgentMissing:
+                    raise ToolError("Agent session is no longer active") from None
             outcome = await bridge.invoke(
                 call.tenant,
                 device.id,

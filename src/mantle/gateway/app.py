@@ -38,6 +38,7 @@ from .routes import (
     account,
     actions,
     admin,
+    agents,
     bots,
     channels,
     comments,
@@ -192,6 +193,7 @@ def create_app(
     )
     app.state.embedding_model = config.embedding_model if "m3" in config.features else None
     app.state.local_background_models = "m3" in config.features
+    app.state.agent_inventory = {"m2", "m6"} <= config.features
     app.state.action_permissions = "m5" in config.features
     app.state.approval_seconds = config.approval_seconds
     app.state.local_model_url = config.local_model_url
@@ -303,6 +305,7 @@ def create_app(
         if {"m2", "m6"} <= config.features:
             app.state.path_locks = [asyncio.Lock() for _ in range(64)]
             app.include_router(network.router)
+            app.include_router(agents.router)
         devices.install(app, config, clock, next_id)
         sharing.install(app)
         if config.device_endpoint is not None and config.device_auth == "challenge":

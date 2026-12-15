@@ -163,9 +163,25 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
             from .supervision import _supervisor
 
             tenant = background_principal(owner).tenant()
+            if links.on_inventory:
+                try:
+                    await links.on_inventory(owner, device_id)
+                except Exception:
+                    _LOG.warning("Agent inventory unavailable on connect", exc_info=True)
             await _supervisor(app, database).resume_waiting(tenant, "device", device_id)
 
     links.on_online = resume
+    if getattr(app.state, "agent_inventory", False):
+        from .routes.agents import refresh
+
+        async def inventory(owner: UUID, device_id: UUID) -> None:
+            database = await app.state.databases.get()
+            if database is not None:
+                await refresh(
+                    links, database, background_principal(owner).tenant(), device_id, clock, ids
+                )
+
+        links.on_inventory = inventory
 
     async def call(
         owner: UUID,

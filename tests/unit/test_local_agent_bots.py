@@ -60,6 +60,7 @@ RUNTIME: dict[str, JsonValue] = {
 @dataclass(slots=True)
 class AgentDevice:
     online: bool = True
+    inventory: bool = False
     briefs: bool = False
     load_success: bool = True
     prompts: list[dict[str, JsonValue]] = field(default_factory=list)
@@ -70,6 +71,8 @@ class AgentDevice:
 
     async def devices(self, ctx: TenantContext) -> list[DeviceView]:
         features = {"invoke.v1", "acp"}
+        if self.inventory:
+            features.add("agents.v1")
         if self.briefs:
             features.update(("brief.v1", "call.v1"))
         return [DeviceView(LAPTOP, "Laptop", self.online, frozenset(features))]
@@ -121,6 +124,7 @@ class AgentDevice:
                 "stop_reason": "end_turn",
                 "text": f"Answer {number}: done.",
                 "session_id": "sess-1",
+                "usage": {"input_tokens": 17, "output_tokens": 11},
                 "resumed": bool(args.get("session_id")) and self.load_success,
             },
         )
@@ -158,7 +162,7 @@ class World:
 
 
 async def _world(
-    prepare: PrepareBriefs | None = None, *, m5: bool = False, deny_edits: bool = False
+    prepare: PrepareBriefs | None = None, *, m5: bool = False, deny_edits: bool = False, ledger=None
 ) -> World:
     clock = FakeClock(START)
     events = InMemoryEventLog(clock)
@@ -201,6 +205,7 @@ async def _world(
         history=history,
     )
     external = ExternalRuntime(
+        ledger=ledger,
         bridge=device,
         access=access,
         tasks=tasks,
@@ -590,7 +595,16 @@ async def test_agent_permission_requests_reach_the_owner_during_the_run() -> Non
 
 
 async def test_explicit_edit_denial_blocks_live_elevation() -> None:
-    world = await _world(m5=True, deny_edits=True)
+    from mantle.substrate.agents_fakes import InMemoryAgentStore
+    from mantle.substrate.agents_protocol import Adapter
+
+    ledger = InMemoryAgentStore(lambda ctx, d: d == LAPTOP, lambda ctx, run: ctx == ALICE)
+    await ledger.refresh(
+        ALICE, LAPTOP, [Adapter(UUID(int=711), "claude", "acp", None, "ok", True, START)], START
+    )
+    world = await _world(m5=True, deny_edits=True, ledger=ledger)
+    world.device.inventory = True
+    world.device.access = world.access
     world.device.requests = ("blocked",)
     await world.say("Edit a file")
     (launch,) = await world.access.approvals(ALICE)
@@ -602,3 +616,55 @@ async def test_explicit_edit_denial_blocks_live_elevation() -> None:
     (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
     assert task.status == "failed"
     assert any("denied by policy" in m.text for m in await world.bot_messages())
+    (closed,) = await ledger.sessions(ALICE, LAPTOP)
+    assert closed.status == "cancelled"
+
+
+async def test_metered_agent_run_is_linked_to_the_approved_install() -> None:
+    from mantle.substrate.agents_fakes import InMemoryAgentStore
+    from mantle.substrate.agents_protocol import Adapter
+    from mantle.substrate.device_access_protocol import FolderGrant
+
+    catalog = InMemoryAgentStore(
+        lambda ctx, d: ctx == ALICE and d == LAPTOP, lambda ctx, run: ctx == ALICE
+    )
+    adapter = Adapter(UUID(int=891), "claude", "acp", None, "unknown", True, START)
+    await catalog.refresh(ALICE, LAPTOP, [adapter], START)
+    world = await _world(ledger=catalog)
+    world.device.inventory = True
+    await world.access.grant(
+        ALICE, FolderGrant(UUID(int=1), LAPTOP, "/home/me", "agent", None, None, START)
+    )
+    await world.say("Test")
+    (session,) = await catalog.sessions(ALICE, LAPTOP)
+    assert session.status == "done" and session.install_id == adapter.id
+    assert session.usage == {"input_tokens": 17, "output_tokens": 11}
+    assert world.device.prompts[0]["session_key"] == session.id.hex
+
+
+async def test_cli_requires_task_bound_approval_despite_permanent_folder_grant() -> None:
+    from mantle.substrate.agents_fakes import InMemoryAgentStore
+    from mantle.substrate.agents_protocol import Adapter
+    from mantle.substrate.device_access_protocol import FolderGrant
+
+    store = InMemoryAgentStore(lambda ctx, d: d == LAPTOP, lambda ctx, s: ctx == ALICE)
+    await store.refresh(
+        ALICE, LAPTOP, [Adapter(UUID(int=1010), "claude", "cli", None, "ok", True, START)], START
+    )
+    world = await _world(m5=True, ledger=store)
+    world.device.inventory = True
+    await world.access.grant(
+        ALICE, FolderGrant(UUID(int=1011), LAPTOP, "/home/me", "agent", None, None, START)
+    )
+    await world.say("Inspect project")
+    (launch,) = await world.access.approvals(ALICE)
+    assert not world.device.prompts and launch.review
+    assert "workspace.read" in launch.review.summary and "cli" in launch.review.summary
+    approval = await world.supervisor.decide_approval(ALICE, launch.id, APPROVE_ONCE)
+    assert approval
+    await world.supervisor.wait_idle()
+    (prompt,) = world.device.prompts
+    assert prompt["expected_tier"] == "cli" and prompt["allowed_actions"] == [
+        "workspace.read",
+        "reply",
+    ]

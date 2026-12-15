@@ -492,6 +492,30 @@
         "title": "AddCase",
         "type": "object"
       },
+      "AgentInventory": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Installed"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/SessionView"
+            },
+            "title": "Sessions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items",
+          "sessions"
+        ],
+        "title": "AgentInventory",
+        "type": "object"
+      },
       "Allowed": {
         "additionalProperties": false,
         "properties": {
@@ -7113,6 +7137,65 @@
         ],
         "type": "string"
       },
+      "Installed": {
+        "additionalProperties": false,
+        "properties": {
+          "adapter": {
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+            "title": "Adapter",
+            "type": "string"
+          },
+          "auth_status": {
+            "default": "unknown",
+            "enum": [
+              "unknown",
+              "ok",
+              "needs_login"
+            ],
+            "title": "Auth Status",
+            "type": "string"
+          },
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "detected_at": {
+            "format": "date-time",
+            "title": "Detected At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "tier": {
+            "$ref": "#/components/schemas/Tier"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9.+_-]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "adapter",
+          "tier",
+          "available",
+          "id",
+          "detected_at"
+        ],
+        "title": "Installed",
+        "type": "object"
+      },
       "Instance": {
         "additionalProperties": false,
         "properties": {
@@ -13448,6 +13531,64 @@
         "title": "SessionReply",
         "type": "object"
       },
+      "SessionView": {
+        "properties": {
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "install_id": {
+            "format": "uuid",
+            "title": "Install Id",
+            "type": "string"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/JsonObject-Output"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/JsonObject-Output"
+          }
+        },
+        "required": [
+          "id",
+          "run_id",
+          "install_id",
+          "status",
+          "workspace",
+          "usage",
+          "started_at",
+          "finished_at"
+        ],
+        "title": "SessionView",
+        "type": "object"
+      },
       "SharedDeviceReply": {
         "properties": {
           "id": {
@@ -14348,6 +14489,14 @@
         ],
         "title": "TextSelection",
         "type": "object"
+      },
+      "Tier": {
+        "enum": [
+          "acp",
+          "cli",
+          "terminal"
+        ],
+        "type": "string"
       },
       "Title": {
         "maxLength": 200,
@@ -24519,6 +24668,49 @@
           "devices"
         ],
         "x-mantle-idempotent": false
+      }
+    },
+    "/v1/devices/{device_id}/agents": {
+      "get": {
+        "operationId": "agents_v1_devices__device_id__agents_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentInventory"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Agents",
+        "tags": [
+          "agents"
+        ]
       }
     },
     "/v1/devices/{device_id}/capabilities": {

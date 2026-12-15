@@ -1054,6 +1054,23 @@ export interface paths {
         patch: operations["edit_device_v1_devices__device_id__patch"];
         trace?: never;
     };
+    "/v1/devices/{device_id}/agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Agents */
+        get: operations["agents_v1_devices__device_id__agents_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/devices/{device_id}/capabilities": {
         parameters: {
             query?: never;
@@ -4076,6 +4093,13 @@ export interface components {
             /** Query */
             query: string;
         };
+        /** AgentInventory */
+        AgentInventory: {
+            /** Items */
+            items: components["schemas"]["Installed"][];
+            /** Sessions */
+            sessions: components["schemas"]["SessionView"][];
+        };
         /** Allowed */
         Allowed: {
             /**
@@ -6434,6 +6458,32 @@ export interface components {
         };
         /** @enum {string} */
         ImportStatus: "uploaded" | "parsing" | "preview" | "sampling" | "importing" | "done" | "cancelled" | "failed" | "undoing" | "undone";
+        /** Installed */
+        Installed: {
+            /** Adapter */
+            adapter: string;
+            /**
+             * Auth Status
+             * @default unknown
+             * @enum {string}
+             */
+            auth_status: "unknown" | "ok" | "needs_login";
+            /** Available */
+            available: boolean;
+            /**
+             * Detected At
+             * Format: date-time
+             */
+            detected_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            tier: components["schemas"]["Tier"];
+            /** Version */
+            version?: string | null;
+        };
         /** Instance */
         Instance: {
             body: components["schemas"]["JsonObject-Output"];
@@ -8698,6 +8748,35 @@ export interface components {
              */
             user_id: string;
         };
+        /** SessionView */
+        SessionView: {
+            /** Finished At */
+            finished_at: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Install Id
+             * Format: uuid
+             */
+            install_id: string;
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /** Status */
+            status: string;
+            usage: components["schemas"]["JsonObject-Output"];
+            workspace: components["schemas"]["JsonObject-Output"];
+        };
         /** SharedDeviceReply */
         SharedDeviceReply: {
             /**
@@ -9047,6 +9126,8 @@ export interface components {
             /** Start */
             start: number;
         };
+        /** @enum {string} */
+        Tier: "acp" | "cli" | "terminal";
         Title: string;
         /** Toggle */
         Toggle: {
@@ -15457,6 +15538,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    agents_v1_devices__device_id__agents_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentInventory"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

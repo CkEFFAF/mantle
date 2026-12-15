@@ -23,6 +23,7 @@ from pydantic import JsonValue
 
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.trust import RefId, external_text, origin
+from mantle.substrate.agents_protocol import AgentMissing, AgentStore
 from mantle.substrate.device_access_protocol import (
     AGENT_PERMISSION,
     ApprovalDraft,
@@ -52,6 +53,7 @@ from .agent import (
     RunPromptUnavailable,
     tainted_sources,
 )
+from .agent_meter import invoke_agent, launch_description, launch_scope, select_adapter
 from .devices import DeviceBridge, DeviceOffline, InvokeOutcome
 from .model import Message
 from .tasks import TaskService
@@ -154,7 +156,9 @@ class ExternalRuntime:
         prepare_briefs: PrepareBriefs | None = None,
         permissions: ToolPermissions | None = None,
         read_external: ReadExternal | None = None,
+        ledger: AgentStore | None = None,
     ) -> None:
+        self._ledger = ledger
         self._permissions = permissions
         self._read_external = read_external
         self._bridge = bridge
@@ -312,7 +316,21 @@ class ExternalRuntime:
             yield RunEvent("question", reason, {"wait_on": "device"}, "untrusted", device_source)
             await self._end(handle, Transition("waiting", "device", reason))
             return
-        fingerprint = operation_fingerprint({"agent": agent, "cwd": cwd})
+        try:
+            install = await select_adapter(
+                self._ledger, ctx, device, agent, policy=self._permissions is not None
+            )
+        except AgentMissing:
+            yield RunEvent(
+                "error",
+                "Refresh agent inventory and check the policy settings",
+                {"code": "agent_config"},
+            )
+            await self._end(handle, Transition("failed", error_code="agent_config"))
+            return
+        scope = launch_scope(install)
+        suffix = launch_description(install)
+        fingerprint = operation_fingerprint({"agent": agent, "cwd": cwd, **scope})
         approval_use = ApprovalUse(handle.task.id, "agent.run", fingerprint)
         check = None
         if self._permissions is not None:
@@ -324,8 +342,8 @@ class ExternalRuntime:
                     context,
                     device_id,
                     "agent.run",
-                    {"agent": agent, "cwd": cwd, "task": str(handle.task.id)},
-                    f"Run {agent} in {cwd} on {device.name}",
+                    {"agent": agent, "cwd": cwd, "task": str(handle.task.id), **scope},
+                    f"Run {agent} in {cwd} on {device.name}{suffix}",
                 )
             except ToolError:
                 yield RunEvent("error", "Agent launch denied by bot policy", {"code": "forbidden"})
@@ -357,7 +375,7 @@ class ExternalRuntime:
                 ),
                 self._clock.now(),
             )
-            question = f"May {bot.name} run the {agent} agent in {cwd} on {device.name}?"
+            question = f"May {bot.name} run the {agent} agent in {cwd} on {device.name}{suffix}?"
             await self._save_sources(handle, {device_ref}, approval_id=approval.id)
             yield RunEvent(
                 "question",
@@ -369,7 +387,7 @@ class ExternalRuntime:
             await self._end(handle, Transition("waiting", "approval", question[:500]))
             return
         briefed = self._prepare_briefs is not None and {"brief.v1", "call.v1"} <= device.features
-        saved = await self._session(handle, briefed)
+        saved = None if scope else await self._session(handle, briefed)
         session = saved.id if saved is not None else None
 
         async def history(task: Task) -> list[Message]:
@@ -422,6 +440,7 @@ class ExternalRuntime:
             "allowed_root": root,
             "prompt": prompt,
             "timeout_s": AGENT_TIMEOUT_S,
+            **scope,
         }
         if saved is not None:
             args["session_id"] = saved.id
@@ -476,8 +495,8 @@ class ExternalRuntime:
                     ),
                     device_id,
                     "agent.run",
-                    {"agent": agent, "cwd": cwd, "task": str(handle.task.id)},
-                    f"Run {agent} in {cwd} on {device.name}",
+                    {"agent": agent, "cwd": cwd, "task": str(handle.task.id), **scope},
+                    f"Run {agent} in {cwd} on {device.name}{suffix}",
                 )
                 approval_use = latest.use
             except ToolError:
@@ -499,16 +518,21 @@ class ExternalRuntime:
 
         async def call() -> InvokeOutcome:
             try:
-                return await self._bridge.invoke(
+                return await invoke_agent(
+                    self._ledger,
+                    install,
                     ctx,
-                    device_id,
-                    "agent.run",
+                    device,
+                    self._bridge,
                     args,
-                    run_id=handle.run.id,
+                    handle.run,
+                    self._clock,
+                    self._ids,
                     timeout_s=AGENT_TIMEOUT_S + 60,
                     on_log=relay,
-                    lease_epoch=handle.run.lease_epoch,
                 )
+            except AgentMissing:
+                return InvokeOutcome(False, None, "state_conflict", "Agent run is no longer active")
             finally:
                 await updates.put(_DONE)
 

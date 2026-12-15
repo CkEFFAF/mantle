@@ -5,6 +5,7 @@ import secrets
 from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from itertools import count
 from time import monotonic
 from typing import Literal, Protocol
@@ -184,6 +185,7 @@ class _Session:
     store: DeviceLinkStore
     link: DeviceLink
     identity: CertificateIdentity
+    catalog_at: datetime | None = None
     renewal_id: int | None = None
     renewal_issued: bool = False
     pings: deque[int] = field(default_factory=lambda: deque(maxlen=3))
@@ -205,6 +207,7 @@ class DeviceLinks:
         self._attach_locks = tuple(asyncio.Lock() for _ in range(64))
         self._reconnects: OrderedDict[UUID, deque[float]] = OrderedDict()
         self._hooks: set[asyncio.Task[None]] = set()
+        self.on_inventory: Callable[[UUID, UUID], Awaitable[None]] | None = None
         self.on_online: Callable[[UUID, UUID], Awaitable[None]] | None = None
         """Called with (owner, device) when a device that offers invocation connects."""
         self.on_call: CallHandler | None = None
@@ -345,6 +348,7 @@ class DeviceLinks:
                                 "jobs.v1",
                                 "proxy.v1",
                                 "relay.v1",
+                                "agents.v1",
                                 "proxy.ws.v1",
                             )
                             if feature in session.features
@@ -355,6 +359,8 @@ class DeviceLinks:
                 )
             )
             if self.on_online is not None and INVOKE_FEATURE in session.features:
+                if self.on_inventory is not None:
+                    session.catalog_at = self._clock.now()
                 task = asyncio.create_task(_quietly(self.on_online(identity.owner_id, device_id)))
                 self._hooks.add(task)
                 task.add_done_callback(self._hooks.discard)
@@ -433,6 +439,12 @@ class DeviceLinks:
                 or self._active.get(device_id) is not session
             ):
                 raise DeviceUnavailable("File service unavailable")
+        if op == "agent.catalog" and (
+            "agents.v1" not in session.features
+            or self._clock.now() >= session.identity.expires_at
+            or not await session.store.current_link(session.link)
+        ):
+            raise DeviceUnavailable("Catalog unavailable")
         if op.startswith("relay.") and (
             "relay.v1" not in session.features
             or self._clock.now() >= session.identity.expires_at
@@ -682,6 +694,17 @@ class DeviceLinks:
             return True
         if not updated:
             await self._close_stale(session)
+        elif (
+            self.on_inventory is not None
+            and "agents.v1" in session.features
+            and (session.catalog_at is None or (now - session.catalog_at).total_seconds() >= 60)
+        ):
+            session.catalog_at = now
+            task = asyncio.create_task(
+                _quietly(self.on_inventory(session.identity.owner_id, session.link.device_id))
+            )
+            self._hooks.add(task)
+            task.add_done_callback(self._hooks.discard)
         return updated
 
     async def _renew(self, session: _Session, frame: RenewCSRFrame) -> None:

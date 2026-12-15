@@ -69,7 +69,11 @@ class FakeBridge:
     async def devices(self, ctx: TenantContext) -> list[DeviceView]:
         if ctx != ALICE:
             return []
-        return [DeviceView(LAPTOP, "Laptop", self.online, frozenset({"invoke.v1", "shell"}))]
+        return [
+            DeviceView(
+                LAPTOP, "Laptop", self.online, frozenset({"invoke.v1", "shell", "agents.v1"})
+            )
+        ]
 
     async def invoke(
         self,
@@ -135,7 +139,7 @@ def _call(name: str, args: dict[str, object]) -> ModelReply:
 RUN_TESTS = {"device": "Laptop", "command": "pytest -q", "cwd": "/home/me/project"}
 
 
-async def _world(replies: list[ModelReply | None], *, m5: bool = False) -> World:
+async def _world(replies: list[ModelReply | None], *, m5: bool = False, ledger=None) -> World:
     clock = FakeClock(START)
     events = InMemoryEventLog(clock)
     root = f"user:{ALICE.user_id}"
@@ -178,6 +182,7 @@ async def _world(replies: list[ModelReply | None], *, m5: bool = False) -> World
                 clock=clock,
                 ids=ids,
                 before_effect=record,
+                ledger=ledger,
                 permissions=gate,
             )
         ),
@@ -398,3 +403,26 @@ async def test_m5_expiration_fails_only_the_waiting_run() -> None:
     (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
     assert task.status == "failed" and not world.bridge.calls
     assert not await world.access.approvals(ALICE)
+
+
+async def test_agent_tool_binds_worktree_and_uses_the_same_ledger() -> None:
+    from mantle.substrate.agents_fakes import InMemoryAgentStore
+    from mantle.substrate.agents_protocol import Adapter
+    from mantle.substrate.device_access_protocol import FolderGrant
+
+    store = InMemoryAgentStore(lambda ctx, d: d == LAPTOP, lambda ctx, s: ctx == ALICE)
+    await store.refresh(
+        ALICE, LAPTOP, [Adapter(UUID(int=1010), "editor", "acp", None, "ok", True, START)], START
+    )
+    args = {"device": "Laptop", "agent": "editor", "cwd": "/home/me/project", "prompt": "Test"}
+    world = await _world(
+        [_call("device.agent", args), ModelReply("done", (), "sim-chat")], ledger=store
+    )
+    await world.access.grant(
+        ALICE, FolderGrant(UUID(int=1011), LAPTOP, "/home/me", "agent", None, None, START)
+    )
+    await world.supervisor.handle(ALICE, world.conversation, await world.say("Use editor"))
+    await world.supervisor.wait_idle()
+    (session,) = await store.sessions(ALICE, LAPTOP)
+    assert session.status == "done"
+    assert world.bridge.calls[0][1]["session_key"] == session.id.hex

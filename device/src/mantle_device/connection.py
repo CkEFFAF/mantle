@@ -358,6 +358,11 @@ async def _invoke(wire: _Wire, operations: Operations, frame: InvokeFrame) -> No
             and not wire.files_v2
         ):
             raise OperationError("forbidden", "File service was not negotiated")
+        if (
+            frame.p.op == "agent.catalog"
+            or (frame.p.op == "agent.run" and "session_key" in frame.p.args)
+        ) and "agents.v1" not in wire.negotiated:
+            raise OperationError("forbidden", "Agent features not negotiated")
         if frame.p.op.startswith("relay.") and "relay.v1" not in wire.negotiated:
             raise OperationError("forbidden", "Relay not negotiated")
         if frame.p.op.startswith("proxy.") and (
