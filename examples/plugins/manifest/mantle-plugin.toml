@@ -1,0 +1,24 @@
+id = "org.mantle.examples.study"
+version = "1.0.0"
+mantle = ">=1.0,<2"
+
+[runtime]
+kind = "python"
+entry = "study:plugin"
+
+[permissions]
+records = ["experiment"]
+tools = ["compute.job"]
+events = ["run.ended"]
+network = []
+
+[[contributes.record_schemas]]
+name = "run_metric"
+version = 1
+
+[[contributes.tools]]
+name = "study.compare"
+action_class = "read"
+
+[[contributes.panels]]
+name = "study.summary"

@@ -18,6 +18,12 @@
 
 CI 证据按变更查询。[训练日志 #95](https://github.com/CkEFFAF/mantle/pull/95/checks)、[实验工具 #93](https://github.com/CkEFFAF/mantle/pull/93/checks)、[公开 MCP #114](https://github.com/CkEFFAF/mantle/pull/114/checks)、[备份恢复 #91](https://github.com/CkEFFAF/mantle/pull/91/checks)、[并发归档 #121](https://github.com/CkEFFAF/mantle/pull/121/checks)和[传输重名 #122](https://github.com/CkEFFAF/mantle/pull/122/checks)。本机未启动 Docker。各 PR 的常规 CI 不能覆盖跨机恢复、真实硬件或长期运行。
 
+### M7-01 离线校验补测
+
+[清单校验](../../development/m7-plugin-manifest.md)加入后，Windows 服务端单元测试 983 项通过，4 项依赖 POSIX 的测试跳过，其中新增清单用例 35 项通过，1 项链接和命名管道测试由 Linux CI 覆盖。在本地运行命令，示例分别对 `1.0.0`、`0.1.0.dev0` 返回兼容和不兼容。未执行插件。
+
+同轮集成测试首次有 618 项通过，设备握手 P95 为 281.92 毫秒，超过 200 毫秒门槛。保留原阈值后，单独三轮分别测得 9.82、10.62 和 12.84 毫秒，完整复测 619 项通过，握手 P95 为 10.50 毫秒。首次波动原因待查。这是 8 连接回环冒烟，不能替代 m29 规模测试。
+
 ## 八条端到端旅程
 
 以 [m30 §4](../../specs/modules/m30-testing.md#4-端到端旅程) 为准。跨里程碑的旅程按完整链路判断。

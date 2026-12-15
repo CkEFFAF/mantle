@@ -1,6 +1,6 @@
 # m17 插件 SDK 与开发工具
 
-里程碑：M7 · 位置：`packages/mantle-plugin-sdk`（Python）、`clients/plugin-sdk`（TypeScript） · 依赖：m05、m06 · 技术设计：[模块 17](../../mantle/design/technical-design.md#module-17-plugin-sdk)
+里程碑：M7 · 位置：`packages/mantle-plugin-sdk`（Python）、`clients/plugin-sdk`（TypeScript） · 依赖：m05、m06 · 技术设计：[模块 17](../../mantle/design/technical-design.md#module-17-plugin-sdk-and-trust)
 
 ## 1. 范围
 
@@ -42,6 +42,7 @@ async def on_run_ended(ctx: Context, event) -> None: ...
 
 | 命令 | 作用 |
 | --- | --- |
+| `mantle-plugin check [path] [--server-version VERSION] [--previous PATH]` | M7-01 已实现[离线清单校验与权限比较](../../development/m7-plugin-manifest.md)。其余命令属于后续 SDK 计划 |
 | `mantle-plugin new <id> [--panel]` | 模板项目（Python + 可选面板） |
 | `mantle-plugin dev --server URL --token PAT` | 本地运行宿主并以开发模式安装到个人实例（热重载，仅安装者可见） |
 | `mantle-plugin test` | 运行插件测试（FakeHost） |
