@@ -18,6 +18,7 @@ import type { Bot, Task, TaskFilter, TaskStatus } from '../workbench/queries'
 import work from '../workbench/workbench.module.css'
 import { HandoffButton } from '../continuity/button'
 import styles from './tasks.module.css'
+import { LateResults } from './late-results'
 
 const statuses = ['queued', 'running', 'waiting', 'paused', 'done', 'failed', 'cancelled'] as const
 const canPause = new Set<TaskStatus>(['queued', 'running', 'waiting'])
@@ -117,6 +118,7 @@ export function TaskCard({ task, bot, compact }: { task: Task | components['sche
         <strong>{t('m2.task.attempt', { number: run.attempt })} · {t(`m2.task.state.${run.status}`)}</strong>
         <small>{formatTime(run.started_at, i18n.language)}</small>
         {run.summary && <p>{run.summary}</p>}
+        {run.device_id && <LateResults runId={run.id} />}
         {run.error_code && <p className={work.meta}>{run.error_code}</p>}
         {run.status === 'running' && <button type="button" className={shared.button} disabled={action.busy} onClick={() => {
           void action.action(async () => {

@@ -23,6 +23,10 @@ from mantle_protocol import (
     HelloPayload,
     InventoryFrame,
     InventoryPayload,
+    OutboxAckFrame,
+    OutboxBatch,
+    OutboxBatchFrame,
+    OutboxItem,
     PingFrame,
     PongFrame,
     ProofFrame,
@@ -373,3 +377,64 @@ async def test_signed_challenge_binds_proof_and_missed_heartbeats_go_offline(
         finally:
             server.should_exit = True
             await runner
+
+
+@pytest.mark.integration
+async def test_outbox_over_mtls_rejects_an_unissued_dispatch(
+    migrated_database: DatabaseUrls, registry_db: Database, tmp_path: Path
+) -> None:
+    secrets = tmp_path / "secrets"
+    clock = FakeClock(SystemClock().now())
+    _, device_key, device_pem = await _seed(registry_db, secrets, clock)
+    cert, key = _server_certificate(tmp_path, clock)
+    with _loopback_socket() as reservation:
+        port = reservation.getsockname()[1]
+    endpoint = f"wss://127.0.0.1:{port}/device/v4"
+    app = create_app(
+        Settings(
+            database_url=SecretStr(migrated_database.app),
+            secrets_dir=secrets,
+            features=frozenset({"m1", "m2", "m6"}),
+            public_url="http://127.0.0.1:8000",
+            device_endpoint=endpoint,
+            device_port=port,
+            device_tls_cert=cert,
+            device_tls_key=key,
+        )
+    )
+    app.state.device_clock = clock
+    device_context = ssl.create_default_context(cafile=cert)
+    device_cert = tmp_path / "device.pem"
+    device_cert.write_bytes(device_pem)
+    device_context.load_cert_chain(device_cert, _key_file(tmp_path / "device-key.pem", device_key))
+    async with app.router.lifespan_context(app), asyncio.timeout(15):
+        while await app.state.databases.get() is None:
+            await asyncio.sleep(0.01)
+        async with connect(endpoint, ssl=device_context, proxy=None) as peer:
+            await peer.send(
+                encode_frame(
+                    HelloFrame(
+                        id=1,
+                        p=HelloPayload(
+                            versions=[4],
+                            features=["invoke.v1", "jobs.v1", "outbox"],
+                            client_version="0.1.3",
+                            device_id=str(DEVICE),
+                        ),
+                    )
+                )
+            )
+            welcome = await _frame(peer)
+            assert isinstance(welcome, WelcomeFrame) and "outbox" in welcome.p.features
+            report = OutboxItem(
+                seq=2,
+                epoch=1,
+                dispatch_id=str(UUID(int=387)),
+                run_id=str(UUID(int=389)),
+                kind="run.result",
+                payload={"exit_code": 0, "timed_out": False},
+            )
+            await peer.send(encode_frame(OutboxBatchFrame(id=2, p=OutboxBatch(items=[report]))))
+            response = await _frame(peer)
+            assert isinstance(response, OutboxAckFrame) and response.re == 2
+            assert [(r.seq, r.result) for r in response.p.results] == [(2, "rejected")]

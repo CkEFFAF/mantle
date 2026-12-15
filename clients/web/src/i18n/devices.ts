@@ -39,6 +39,10 @@ export const devicesEn = {
     pause: 'Pause', resume: 'Resume', cancel: 'Cancel', running: 'Copying', verifying: 'Verifying', paused: 'Paused', cancelled: 'Cancelled', failed: 'Failed', done: 'Complete',
     verified: 'SHA-256 verified', uncertain: 'Delivery could not be confirmed. Check the destination before copying again.',
   },
+  offline: {
+    title: 'Late device results', note: 'These results arrived after the lease ended. Accepting one records your decision and leaves the current task unchanged.',
+    result: 'Step {{step}} · Lease {{epoch}} · Exit {{code}}', timeout: ' · Timed out', adopt: 'Accept as reference', adopted: 'Accepted',
+  },
   agentInventory: { title: 'Local agents', noData: 'Waiting for the device to report its agents.', available: 'Available', missing: 'Not detected', sessions: 'Recent sessions', usage: 'Agent usage is separate from Mantle model charges.', tokens: '{{input}} input · {{output}} output tokens' },
   network: {
     title: 'Device network', add: 'Add a link through this device', routes: 'Paths from Mantle',
@@ -145,6 +149,10 @@ export const devicesZh = {
     track: '后台复制并校验分块（需要目标设备升级）',
     pause: '暂停', resume: '继续', cancel: '取消', running: '复制中', verifying: '校验中', paused: '已暂停', cancelled: '已取消', failed: '失败', done: '已完成',
     verified: 'SHA-256 校验通过', uncertain: '无法确认是否送达，请先检查目标文件再决定是否重新复制。',
+  },
+  offline: {
+    title: '迟到的设备结果', note: '以下结果在租约失效后到达。采纳后会保留你的决定，当前任务的进度和状态维持不变。',
+    result: '步骤 {{step}} · 租约 {{epoch}} · 退出码 {{code}}', timeout: ' · 已超时', adopt: '采纳为参考', adopted: '已采纳',
   },
   agentInventory: { title: '本地代理', noData: '等待设备上报代理。', available: '可用', missing: '未检测到', sessions: '近期运行', usage: '本地代理用量单独记录，不计入 Mantle 模型费用。', tokens: '输入 {{input}} · 输出 {{output}} 个词元' },
   network: {

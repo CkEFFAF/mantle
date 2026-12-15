@@ -294,7 +294,17 @@ class Supervisor:
                         or self._device_jobs is not None
                         and await self._device_jobs.connected(ctx, run.device_id)
                     )
-                    active = online and await self._tasks.renew_run(ctx, run, self._clock.now())
+                    if online:
+                        active = await self._tasks.renew_run(ctx, run, self._clock.now())
+                    else:
+                        # Only a registered dispatch can still report within its existing lease.
+                        active = (
+                            self._device_jobs is not None
+                            and self._device_jobs.receiving(run)
+                            and owns_run_lease(
+                                await self._tasks.get_run(ctx, run.id), run, self._clock.now()
+                            )
+                        )
                 except Exception as error:  # noqa: BLE001 - a failed renewal relinquishes the run.
                     _LOGGER.warning("Run lease renewal failed (%s)", type(error).__name__)
                     active = False

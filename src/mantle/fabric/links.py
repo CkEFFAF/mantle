@@ -31,6 +31,10 @@ from mantle_protocol import (
     InvokeFrame,
     InvokePayload,
     LogFrame,
+    OutboxAck,
+    OutboxAckFrame,
+    OutboxBatch,
+    OutboxBatchFrame,
     PingFrame,
     PongFrame,
     ProgressFrame,
@@ -210,6 +214,7 @@ class DeviceLinks:
         self.on_inventory: Callable[[UUID, UUID], Awaitable[None]] | None = None
         self.on_online: Callable[[UUID, UUID], Awaitable[None]] | None = None
         """Called with (owner, device) when a device that offers invocation connects."""
+        self.on_outbox: Callable[[UUID, UUID, OutboxBatch], Awaitable[OutboxAck]] | None = None
         self.on_call: CallHandler | None = None
         """Serves tool calls a device makes for the operation it is running."""
 
@@ -323,6 +328,12 @@ class DeviceLinks:
                 if not await store.change_link(link, "attach", self._clock.now()):
                     raise CertificateError("Device registration is unavailable")
                 features = frozenset(hello.p.features)
+                if (
+                    self.on_outbox is None
+                    or "jobs.v1" not in features
+                    or INVOKE_FEATURE not in features
+                ):
+                    features = features.difference({"outbox"})
                 if self.on_call is None or INVOKE_FEATURE not in features:
                     features = features.difference({CALL_FEATURE})
                 if CALL_FEATURE not in features or "acp" not in features:
@@ -347,6 +358,7 @@ class DeviceLinks:
                                 "files.v2",
                                 "transfer.v1",
                                 "jobs.v1",
+                                "outbox",
                                 "proxy.v1",
                                 "relay.v1",
                                 "agents.v1",
@@ -645,6 +657,22 @@ class DeviceLinks:
                 )
                 continue
             quiet = 0
+            if isinstance(frame, OutboxBatchFrame):
+                if "outbox" not in session.features or not self.on_outbox:
+                    raise ProtocolError(CloseCode.INVALID_FRAME, "Offline sync was not negotiated")
+                if (
+                    self._active.get(session.link.device_id) is not session
+                    or self._clock.now() >= session.identity.expires_at
+                    or not await session.store.current_link(session.link)
+                ):
+                    await self._close_stale(session)
+                    return
+                ack = await self.on_outbox(
+                    session.identity.owner_id, session.link.device_id, frame.p
+                )
+                await wire.send(OutboxAckFrame(id=0, re=frame.id, p=ack))
+                if monotonic() - session.touched < _TOUCH_EVERY:
+                    continue
             if isinstance(frame, InventoryFrame):
                 if not await self._inventory(session, frame):
                     return
@@ -661,7 +689,9 @@ class DeviceLinks:
                 await self._close_stale(session)
                 return
             session.touched = monotonic()
-            if isinstance(frame, (ResultFrame, ProgressFrame, LogFrame, CallFrame)):
+            if isinstance(
+                frame, (ResultFrame, ProgressFrame, LogFrame, CallFrame, OutboxBatchFrame)
+            ):
                 continue
             if isinstance(frame, PingFrame):
                 await wire.send(PongFrame(id=0, re=frame.id, p=frame.p))

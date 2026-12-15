@@ -48,6 +48,7 @@ from .routes import (
     conversations,
     device_files,
     device_proxy,
+    device_sync,
     devices,
     documents,
     episodes,
@@ -312,6 +313,7 @@ def create_app(
             app.include_router(agents.router)
             app.state.transfer_jobs = TransferJobs()
             app.include_router(transfers.router)
+            app.include_router(device_sync.router)
         devices.install(app, config, clock, next_id)
         sharing.install(app)
         if config.device_endpoint is not None and config.device_auth == "challenge":

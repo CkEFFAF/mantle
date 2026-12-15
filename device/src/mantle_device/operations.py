@@ -51,6 +51,7 @@ FEATURES = (
     "shell",
     "acp",
     "jobs.v1",
+    "outbox",
     proxy.FEATURE,
     proxy_socket.FEATURE,
     relay.FEATURE,

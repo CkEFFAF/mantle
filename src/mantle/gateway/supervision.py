@@ -112,7 +112,9 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         tasks, clock, ids, user_limit=app.state.task_user_limit, eager_start=not execute
     )
     access = PostgresDeviceAccessStore(database, clock)
-    devices = LinkBridge(lambda: getattr(app.state, "device_links", None), database, clock)
+    devices = LinkBridge(
+        lambda: getattr(app.state, "device_links", None), database, clock, dispatch_ids=ids
+    )
     router = process_router(app, database)
     records = PostgresRecordStore(database, events)
     refs = PostgresRefStore(database, events)
@@ -598,7 +600,16 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         workflow_input=PostgresWorkflowStore(database, events).input_for if permissions else None,
         trigger_input=PostgresTriggerStore(database, events).input_for if permissions else None,
         device_jobs=DeviceJobs(
-            tasks, service, bot_store, devices, devices.candidates, access, permissions, clock, ids
+            tasks,
+            service,
+            bot_store,
+            devices,
+            devices.candidates,
+            access,
+            permissions,
+            clock,
+            ids,
+            receiving=devices.receiving,
         )
         if permissions
         else None,

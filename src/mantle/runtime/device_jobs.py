@@ -54,6 +54,8 @@ class DeviceJobs:
         permissions: ToolPermissions,
         clock: Clock,
         ids: IdSource,
+        *,
+        receiving: Callable[[UUID, int], bool] | None = None,
     ) -> None:
         self._tasks = tasks
         self._service = service
@@ -64,6 +66,10 @@ class DeviceJobs:
         self._permissions = permissions
         self._clock = clock
         self._ids = ids
+        self._receiving = receiving
+
+    def receiving(self, run: Run) -> bool:
+        return self._receiving is not None and self._receiving(run.id, run.lease_epoch)
 
     async def _load(self, ctx: TenantContext, task: Task) -> DeviceJob | None:
         try:
