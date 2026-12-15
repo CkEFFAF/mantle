@@ -1,0 +1,26 @@
+export const workflowsZh = {
+  title: '工作流', back: '返回自动化', add: '导入工作流', close: '收起导入', format: '来源格式', source: '粘贴工作流内容', bot: '任务与审批机器人',
+  choose: '仅等待和通知无需选择', upload: '选择文件', preview: '检查并预览', confirm: '确认保存', imported: '导入', empty: '尚未创建工作流。',
+  help: '限 128 KiB。请先移除凭证与敏感内容。预览不会保存或运行，确认后仍需手动启动。',
+  mapping: '只转换手动触发的流程。sleep 转为等待，单条静态 echo 转为收件箱通知。不会运行源脚本或连接外部服务。',
+  example: '填入示例', reject: '无法导入，未保存任何节点', checked: '转换预览', attached: '将绑定到 {{name}}', more: '加载更多', version: '版本 {{version}}',
+  start: '启动工作流', run: '运行进度', cancel: '取消运行', inspect: '查看完整定义', disabled: '已停用', enabled: '可运行', seconds: '等待 {{value}} 秒',
+  state: { running: '运行中', waiting: '等待中', done: '已完成', failed: '失败', cancelled: '已取消' },
+  kind: { task: '任务', approval: '审批', wait: '等待', notify: '通知', parallel: '并行', join: '汇合', branch: '条件', loop: '循环', tool: '工具' },
+  issue: { syntax: '文件格式错误，或包含重复键、标签及引用', limit: '文件、嵌套层级或节点数超限', shape: '缺少必要字段或结构不正确',
+    unsupported: '不支持此动作、选项或凭证', expression: '不支持动态表达式', connections: '连接存在断点、循环或无法等价转换的依赖',
+    parameters: '参数无效或无法转换', bot: '请为任务或审批选择机器人', empty: '没有可执行步骤', trigger: '仅支持单个手动触发入口' },
+}
+export const workflowsEn = {
+  title: 'Workflows', back: 'Back to automations', add: 'Import workflow', close: 'Close import', format: 'Source format', source: 'Workflow source', bot: 'Bot for tasks and approvals',
+  choose: 'Optional for waits and notices', upload: 'Choose file', preview: 'Check and preview', confirm: 'Confirm and save', imported: 'Imported', empty: 'No workflows yet.',
+  help: 'Up to 128 KiB. Remove credentials and sensitive data first. Preview does not save or run the workflow. Start it separately after saving.',
+  mapping: 'Manual workflows only. A literal sleep becomes a timer and a static echo becomes an inbox notice. Source scripts and external services are never invoked.',
+  example: 'Use example', reject: 'Import blocked. No steps were saved.', checked: 'Conversion preview', attached: 'Bound to {{name}}', more: 'Load more', version: 'Version {{version}}',
+  start: 'Start workflow', run: 'Run progress', cancel: 'Cancel run', inspect: 'View full definition', disabled: 'Disabled', enabled: 'Ready', seconds: 'Wait {{value}} seconds',
+  state: { running: 'Running', waiting: 'Waiting', done: 'Completed', failed: 'Failed', cancelled: 'Cancelled' },
+  kind: { task: 'Task', approval: 'Approval', wait: 'Wait', notify: 'Notify', parallel: 'Parallel', join: 'Join', branch: 'Branch', loop: 'Loop', tool: 'Tool' },
+  issue: { syntax: 'Invalid syntax, duplicate keys, tags or references', limit: 'File size, nesting or step limit exceeded', shape: 'Missing fields or invalid structure',
+    unsupported: 'Unsupported action, option or credentials', expression: 'Dynamic expressions cannot be imported', connections: 'Disconnected steps, cycle or unsupported dependencies',
+    parameters: 'Invalid or unsupported parameters', bot: 'Select a bot for tasks or approvals', empty: 'No executable steps', trigger: 'Only a single manual trigger is supported' },
+}

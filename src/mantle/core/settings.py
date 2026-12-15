@@ -77,6 +77,7 @@ class Settings(BaseSettings):
     database_pool_min_size: int = Field(default=1, ge=0, le=100)
     database_pool_max_size: int = Field(default=10, ge=1, le=200)
     database_command_timeout: float = Field(default=5, gt=0, le=3600)
+    notification_webhook_hosts: str = Field(default="", max_length=4096)
     smtp_host: str | None = Field(default=None, min_length=1)
     smtp_port: int | None = Field(default=None, ge=1, le=65535)
     smtp_from: str | None = Field(default=None, repr=False)

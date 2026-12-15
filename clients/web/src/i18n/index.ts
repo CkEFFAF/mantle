@@ -7,9 +7,12 @@ import { experimentsEn, experimentsZh } from './experiments'
 import { mobileEn, mobileZh } from './mobile'
 import { m2En, m2Zh } from './m2'
 import { importsEn, importsZh } from './imports'
+import { autoEn, autoZh } from './automation'
 import { panelsEn, panelsZh } from './panels'
 import { continuityEn, continuityZh } from './continuity'
 import { actionsEn, actionsZh } from './actions'
+import { workflowsEn, workflowsZh } from './workflows'
+import { channelsEn, channelsZh } from './channels'
 import { inboxEn, inboxZh } from './inbox'
 import { commandsEn, commandsZh } from './commands'
 import { libraryEn, libraryZh } from './library'
@@ -32,8 +35,8 @@ const en = {
   memory: memoryEn,
   imports: importsEn,
   layouts: layoutsEn,
-  panels: panelsEn,
-  commands: commandsEn, inbox: inboxEn, actions: actionsEn, continuity: continuityEn,
+  panels: panelsEn, auto: autoEn,
+  commands: commandsEn, inbox: inboxEn, channels: channelsEn, workflows: workflowsEn, actions: actionsEn, continuity: continuityEn,
   library: libraryEn,
   comments: commentsEn,
   documents: documentsEn,
@@ -72,8 +75,8 @@ const zh = {
   memory: memoryZh,
   imports: importsZh,
   layouts: layoutsZh,
-  panels: panelsZh,
-  commands: commandsZh, inbox: inboxZh, actions: actionsZh, continuity: continuityZh,
+  panels: panelsZh, auto: autoZh,
+  commands: commandsZh, inbox: inboxZh, channels: channelsZh, workflows: workflowsZh, actions: actionsZh, continuity: continuityZh,
   library: libraryZh,
   comments: commentsZh,
   documents: documentsZh,

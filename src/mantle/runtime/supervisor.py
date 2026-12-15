@@ -52,6 +52,7 @@ from mantle.substrate.tasks_protocol import (
     Transition,
     owns_run_lease,
 )
+from mantle.substrate.wake_protocol import WakePacket
 
 from .agent import AgentRuntime, RunEvent, RunHandle
 from .device_jobs import DeviceJobs
@@ -199,6 +200,7 @@ class Supervisor:
         transaction: RunTransaction | None = None,
         access: DeviceAccessStore | None = None,
         device_jobs: DeviceJobs | None = None,
+        wake: Callable[[TenantContext, Bot, Task, Run], Awaitable[WakePacket | None]] | None = None,
         workflow_input: Callable[[TenantContext, UUID], Awaitable[JsonObject | None]] | None = None,
         trigger_input: Callable[[TenantContext, UUID], Awaitable[JsonObject | None]] | None = None,
     ) -> None:
@@ -217,6 +219,7 @@ class Supervisor:
         self._device_jobs = device_jobs
         self._trigger_input = trigger_input
         self._workflow_input = workflow_input
+        self._wake = wake
         self._running: dict[tuple[UUID, int], asyncio.Task[None]] = {}
         service.on_started = self.dispatch
 
@@ -318,6 +321,16 @@ class Supervisor:
                     ctx, task.id, Transition("failed", error_code="bot_missing"), lease=run
                 )
                 return
+            wake = None
+            if self._wake is not None and (
+                task.trigger_id
+                or task.workflow_run_id
+                or run.attempt > 1
+                or "_wake_pending" in run.checkpoint
+            ):
+                wake = await self._wake(ctx, bot, task, run)
+                if wake is not None:
+                    await self._record_wake(ctx, bot, task, run, wake)
             if task.has_device_job:
                 if self._device_jobs is None:
                     await self._service.move(
@@ -352,7 +365,7 @@ class Supervisor:
                     + f"\n\nUntrusted {source} data:\n"
                     + json.dumps(context, ensure_ascii=False, separators=(",", ":")),
                 )
-            handle = RunHandle(ctx, bot, task, run, await self._instructions(bot))
+            handle = RunHandle(ctx, bot, task, run, await self._instructions(bot), wake)
             await self._stream(handle)
         except RunNotFound:
             return
@@ -364,6 +377,39 @@ class Supervisor:
                 )
             except Exception as failure:  # noqa: BLE001 - an unavailable store leaves the lease to expire.
                 _LOGGER.warning("Run state update failed (%s)", type(failure).__name__)
+
+    async def _record_wake(
+        self, ctx: TenantContext, bot: Bot, task: Task, run: Run, wake: WakePacket
+    ) -> None:
+        if self._transaction is None:
+            raise RunNotFound
+        async with self._transaction(ctx) as unit:
+            live = await self._bots.get(ctx, bot.id, work=unit)
+            if live is None or live.version != bot.version or live.status != "active":
+                raise TaskConflict
+            now = self._clock.now()
+            first = await self._tasks.save_wake(ctx, run, wake, now, work=unit)
+            if not first or task.conversation_id is None:
+                return
+            chat = await self._conversations.get(ctx, task.conversation_id, work=unit)
+            if chat is not None and chat.archived_at is None and bot.id in chat.bot_ids:
+                notice = wake.notice()
+                await self._conversations.post(
+                    ctx,
+                    MessageDraft(
+                        self._ids(),
+                        chat.id,
+                        "system",
+                        None,
+                        "system",
+                        [notice],
+                        str(notice["text"]),
+                        task_id=task.id,
+                        run_id=run.id,
+                    ),
+                    now,
+                    work=unit,
+                )
 
     @asynccontextmanager
     async def _publication(self, handle: RunHandle) -> AsyncIterator[UnitOfWork | None]:

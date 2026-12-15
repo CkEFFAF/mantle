@@ -47,6 +47,7 @@ from mantle.substrate.device_access_protocol import APPLY_APPROVAL, EXPIRE_APPRO
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_protocol import StreamEvent
 from mantle.substrate.experiments import PostgresExperimentStore
+from mantle.substrate.inbox import PostgresInboxStore
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job, JobDraft
 from mantle.substrate.memory import PostgresMemoryStore
@@ -57,6 +58,7 @@ from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.tasks import PostgresSupervisionWork, PostgresTaskStore
 from mantle.substrate.tasks_protocol import DEVICE_RECHECK, Task, TaskFilter
 from mantle.substrate.triggers import PostgresTriggerStore
+from mantle.substrate.usage import PostgresUsageStore
 from mantle.substrate.workflows import PostgresWorkflowStore
 
 from .agent_briefs import AgentBriefs
@@ -73,6 +75,7 @@ from .device_work import LinkBridge
 from .model_router import RouterCaller, process_router, query_embedding
 from .quarantine import allowed_preload, isolate_selected, isolated_reader
 from .readiness import DatabaseProvider
+from .wake import PrepareWake
 
 HISTORY = 20
 ROUTE_MESSAGE = "conversation.route"
@@ -317,6 +320,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 query_trust=trust,
                 query_source=source,
             )
+            assembled = replace(assembled, wake=handle.wake)
             if permissions is None:
                 return assembled
             return allowed_preload(assembled, allowed_bot, handle.run.id, clock)
@@ -567,6 +571,16 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         execute=execute,
         transaction=lambda ctx: database.unit_of_work(ctx, None),
         access=access,
+        wake=PrepareWake(
+            tasks,
+            PostgresUsageStore(database, events),
+            PostgresInboxStore(database, events),
+            devices.candidates,
+            clock,
+            conversations,
+        )
+        if permissions
+        else None,
         workflow_input=PostgresWorkflowStore(database, events).input_for if permissions else None,
         trigger_input=PostgresTriggerStore(database, events).input_for if permissions else None,
         device_jobs=DeviceJobs(
