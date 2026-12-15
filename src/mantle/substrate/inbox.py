@@ -7,6 +7,7 @@ import asyncpg
 
 from mantle.core.tenancy import TenantContext
 
+from .channel_queue import queue_channels
 from .database import Connection, Database
 from .events_protocol import EventLog
 from .inbox_protocol import (
@@ -187,6 +188,25 @@ class PostgresInboxStore:
             result = merge(previous, item)
             if result is previous:
                 return result
+            promoted = False
+            if previous and result.id == previous.id:
+                promoted = bool(
+                    previous.snoozed_until
+                    and not result.snoozed_until
+                    and result.priority == "urgent"
+                )
+                result = result.model_copy(
+                    update={
+                        "delivered": result.delivered.model_copy(
+                            update={"external": previous.delivered.external}
+                        )
+                    }
+                )
+            result = await queue_channels(self._db, unit, user, result, promoted=promoted)
+            if not (
+                result.delivered.external or result.delivered.in_app or result.delivered.digest
+            ):
+                return None
             if old and old["id"] != result.id:
                 # Retain the older unread entry outside the merge window.
                 await conn.execute(

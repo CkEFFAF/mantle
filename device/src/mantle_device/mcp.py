@@ -29,6 +29,9 @@ PORT_ENV = "MANTLE_TOOL_PORT"
 TOKEN_ENV = "MANTLE_TOOL_TOKEN"
 CATALOG = "mantle.tools"
 
+PERMISSION_TOOL = "agent.permission"
+"""Reserved for the device itself: the agent's MCP session may not use ``agent.*`` calls."""
+
 type Call = Callable[[str, dict[str, Any]], Awaitable[tuple[bool, str]]]
 """Send one tool call to the gateway: (tool, arguments) → (ok, content or error)."""
 
@@ -95,7 +98,11 @@ class ToolRelay:
                     break
                 if not hmac.compare_digest(presented.encode(), self.token.encode()):
                     break
-                if not isinstance(tool, str) or not isinstance(args, dict):
+                if (
+                    not isinstance(tool, str)
+                    or not isinstance(args, dict)
+                    or tool.startswith(("agent.", "mantle.agent."))
+                ):
                     answer = {"ok": False, "error": "Invalid tool call"}
                 else:
                     try:

@@ -7,6 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
+from starlette.requests import HTTPConnection
 
 from mantle.automation.approval_replies import interpret
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
@@ -16,7 +17,7 @@ from mantle.fabric.links import DeviceLinks, DeviceUnavailable, InvokeEvent
 from mantle.runtime.devices import DeviceOffline, DeviceView, InvokeOutcome, LogSink
 from mantle.runtime.placement import Candidate
 from mantle.runtime.protocol import ProgressSink
-from mantle.runtime.transfer import TransferFailed, copy_file
+from mantle.runtime.transfer import TransferFailed, copy_path
 from mantle.substrate.actions import device_action
 from mantle.substrate.actions_protocol import ActionUnavailable
 from mantle.substrate.database import CONNECTION_ERRORS, Database
@@ -91,6 +92,14 @@ class LinkBridge:
                 )
             )
         return tuple(found)
+
+    async def owned(self, ctx: TenantContext, device_id: UUID) -> DeviceView | None:
+        device = await self._registry.get(ctx, device_id)
+        if device is None or device.owner_id != ctx.user_id or device.revoked_at is not None:
+            return None
+        links = self._find_links()
+        features = None if links is None else links.online(ctx.user_id, device.id)
+        return DeviceView(device.id, device.name, features is not None, features or frozenset())
 
     async def devices(self, ctx: TenantContext) -> list[DeviceView]:
         found = await self._registry.list_devices(ctx, limit=100)
@@ -194,7 +203,7 @@ class LinkBridge:
         )
 
 
-async def bridge(request: Request) -> LinkBridge:
+async def bridge(request: HTTPConnection) -> LinkBridge:
     database = await identity_database(request)
     return LinkBridge(
         lambda: getattr(request.app.state, "device_links", None),
@@ -462,7 +471,7 @@ async def transfer(
         request.app.state.work_clock.now(),
     )
     try:
-        copied = await copy_file(
+        copied = await copy_path(
             found,
             ctx,
             source=source.id,
@@ -545,8 +554,14 @@ async def list_approvals(
     access: Access,
     status: ApprovalStatus | None = "pending",
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    approval_id: UUID | None = None,
 ) -> list[ApprovalReply]:
     response.headers["Cache-Control"] = "no-store"
+    if approval_id is not None:
+        entry = await access.get(principal.tenant(), approval_id)
+        if entry is None or (status is not None and entry.status != status):
+            return []
+        return [approval_reply(entry)]
     found = await access.approvals(principal.tenant(), status=status, limit=limit)
     return [approval_reply(a) for a in found]
 

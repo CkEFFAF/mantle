@@ -90,6 +90,13 @@ def _template(row: asyncpg.Record) -> RoleTemplate:
 
 
 def _bot(row: asyncpg.Record) -> Bot:
+    # The M2 bot API keeps its list of names after the first M5 layout save.
+    sidebar = cast(list[object], _json(row["sidebar"]))
+    names = [
+        item if isinstance(item, str) else str(item["panel"])
+        for item in sidebar
+        if isinstance(item, str) or (isinstance(item, dict) and item["config"]["visible"])
+    ]
     return Bot(
         id=row["id"],
         slug=row["slug"],
@@ -100,7 +107,7 @@ def _bot(row: asyncpg.Record) -> Bot:
         scope_id=row["scope_id"],
         projects=list(row["projects"]),
         publishes=list(row["publishes"]),
-        sidebar=cast(list[str], _json(row["sidebar"])),
+        sidebar=names,
         permission_mode=cast(JsonObject, _json(row["permission_mode"])),
         notify=cast(JsonObject, _json(row["notify"])),
         model_profiles=cast(JsonObject, _json(row["model_profiles"])),

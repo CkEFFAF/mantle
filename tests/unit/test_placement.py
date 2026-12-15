@@ -412,3 +412,45 @@ async def test_movement_policy_rechecked_before_fallback(world):
     await world.supervisor.wait_idle()
     assert (await world.tasks.get(OWNER, TASK)).waiting_on == "device"
     assert len(world.bridge.executions) == 1 and not await world.access.approvals(OWNER)
+
+
+async def test_seven_experiments_resume_on_backup_after_laptop_sleeps(world, monkeypatch):
+    # In addition to the database journey, exercise actual supervisor dispatch
+    # with a simulated device disappearing immediately after the first response.
+    invoke = world.bridge.invoke
+
+    async def sleep_after_step(*args, **kwargs):
+        result = await invoke(*args, **kwargs)
+        if world.bridge.executions[-1][1] == "first":
+            world.bridge.online.remove(H)
+        return result
+
+    monkeypatch.setattr(world.bridge, "invoke", sleep_after_step)
+    world.bridge.online.remove(RESIDENT)
+    world.clock.advance(timedelta(hours=22))
+    for night in range(7):
+        world.bridge.online.add(H)
+        key = UUID(int=50000 + night)
+        plan = DeviceJob.model_validate({**BASE, "steps": STEPS, "environment": "py"})
+        draft = TaskDraft(
+            key, BOT, f"Trial {night + 1}", {}, device_job=plan.model_dump(mode="json")
+        )
+        await world.tasks.create(OWNER, draft, world.clock.now())
+        await world.service.fill(OWNER, BOT)
+        await world.supervisor.wait_idle()
+        for number, device in enumerate((H, AWAY, AWAY), 1):
+            [pending] = await world.access.approvals(OWNER)
+            assert pending.device_id == device
+            decided = await world.supervisor.decide_approval(OWNER, pending.id, APPROVE_ONCE)
+            assert decided
+            await world.supervisor.wait_idle()
+            [run] = await world.tasks.runs(OWNER, key)
+            assert run.checkpoint["next_step"] == number
+        assert run.status == "done"
+        assert [(d, step) for d, step, _ in world.bridge.executions[-3:]] == [
+            (H, "first"),
+            (AWAY, "second"),
+            (AWAY, "third"),
+        ]
+        world.clock.advance(timedelta(days=1))
+    assert len(world.bridge.executions) == 21

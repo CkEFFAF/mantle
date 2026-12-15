@@ -12,6 +12,7 @@ adds one. Common ACP adapters are known by name.
 import asyncio
 import json
 import os
+import secrets
 import shutil
 import sys
 from collections.abc import Awaitable, Callable
@@ -36,8 +37,14 @@ KNOWN_AGENTS: dict[str, list[str]] = {
     "gemini": ["gemini", "--experimental-acp"],
 }
 
+PERMISSION_WAIT_S = 900.0
+UNKNOWN_LIMIT = 15
+"""Polls without an approval on the server before the device declines on its own."""
+
 type Emit = Callable[[str, str], Awaitable[None]]
 type Inside = Callable[[object], Path]
+type Ask = Callable[[str], Awaitable[str]]
+"""Ask the gateway how the owner answered a permission request; returns its status."""
 
 
 class AgentError(Exception):
@@ -99,6 +106,8 @@ class _Client:
     text: list[str] = field(default_factory=list)
     tool_calls: int = 0
     replaying: bool = False
+    ask: Ask | None = None
+    permission_wait: float = PERMISSION_WAIT_S
     _ids: Any = field(default_factory=lambda: count(1))
     _waiting: dict[int, asyncio.Future[Any]] = field(default_factory=dict)
     _writing: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -170,16 +179,7 @@ class _Client:
 
     async def _serve(self, method: str, params: dict[str, Any]) -> Any:
         if method == "session/request_permission":
-            options = params.get("options") or []
-            chosen = next(
-                (o for o in options if isinstance(o, dict) and o.get("kind") == "reject_once"),
-                None,
-            )
-            title = str((params.get("toolCall") or {}).get("title") or "a tool")[:300]
-            await self.emit("warning", json.dumps({"acp": "permission", "denied": title}))
-            if chosen is None:
-                return {"outcome": {"outcome": "cancelled"}}
-            return {"outcome": {"outcome": "selected", "optionId": chosen.get("optionId")}}
+            return await self._permission(params)
         if method == "fs/read_text_file":
             path = self.inside(params.get("path"))
             lines = path.read_text("utf-8", errors="replace").splitlines(keepends=True)
@@ -194,6 +194,72 @@ class _Client:
             await self.emit("info", json.dumps({"acp": "wrote", "path": str(path)}))
             return None
         raise AgentError("not_found", f"Mantle does not offer {method}")
+
+    async def _permission(self, params: dict[str, Any]) -> dict[str, Any]:
+        options = [o for o in params.get("options") or [] if isinstance(o, dict)]
+        call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
+        title = str(call.get("title") or "a tool")[:300]
+        approved = False
+        if self.ask is not None and any(o.get("kind") == "allow_once" for o in options):
+            approved = await self._ask_owner(call, title)
+        else:
+            await self.emit("warning", json.dumps({"acp": "permission", "denied": title}))
+        wanted = "allow_once" if approved else "reject_once"
+        chosen = next((o for o in options if o.get("kind") == wanted), None)
+        if chosen is None:
+            return {"outcome": {"outcome": "cancelled"}}
+        return {"outcome": {"outcome": "selected", "optionId": chosen.get("optionId")}}
+
+    async def _ask_owner(self, call: dict[str, Any], title: str) -> bool:
+        """Report the request and wait for the owner. Only an approval allows it."""
+        assert self.ask is not None
+        request = secrets.token_hex(12)
+        paths = [
+            str(location.get("path"))[:500]
+            for location in call.get("locations") or []
+            if isinstance(location, dict) and location.get("path")
+        ][:5]
+        # Never log rawInput (commands and credentials). Show only the declared
+        # locations. Size the JSON itself before sending to the 4096-char log.
+        detail = ", ".join(paths)[:500]
+        report = {
+            "acp": "permission",
+            "request": request,
+            "title": title,
+            "kind": str(call.get("kind") or "")[:40],
+            "paths": paths,
+            "detail": detail,
+        }
+        while len(json.dumps(report, ensure_ascii=False)) > 4096:
+            if report["detail"]:
+                report["detail"] = ""
+            elif paths:
+                paths.pop()
+            else:
+                return False
+        await self.emit("info", json.dumps(report, ensure_ascii=False))
+        status, unknown = "unknown", 0
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.permission_wait
+        while loop.time() < deadline:
+            try:
+                status = await asyncio.wait_for(self.ask(request), deadline - loop.time())
+            except TimeoutError:
+                status = "expired"
+            except Exception:  # noqa: BLE001 - an unreachable gateway means no.
+                status = "unavailable"
+            if status == "unknown":
+                unknown += 1
+                if unknown >= UNKNOWN_LIMIT:
+                    break
+                await asyncio.sleep(min(2.0, max(0.0, deadline - loop.time())))
+                continue
+            if status != "pending":
+                break
+        approved = status == "approved"
+        outcome = {"acp": "permission_done", "request": request, "approved": approved}
+        await self.emit("info", json.dumps(outcome))
+        return approved
 
     async def _update(self, message: dict[str, Any]) -> None:
         if message.get("method") != "session/update" or self.replaying:
@@ -247,6 +313,8 @@ async def run_agent(
     via_file: bool = False,
     timeout: float = 3600,
     mcp_servers: list[dict[str, object]] | None = None,
+    ask: Ask | None = None,
+    permission_wait: float = PERMISSION_WAIT_S,
 ) -> dict[str, object]:
     """Run one prompt turn and return the stop reason, the reply text and the session id."""
     if shutil.which(command[0]) is None:
@@ -262,7 +330,7 @@ async def run_agent(
         start_new_session=sys.platform != "win32",
     )
     servers = list(mcp_servers or [])
-    client = _Client(process, inside, emit)
+    client = _Client(process, inside, emit, ask=ask, permission_wait=permission_wait)
     reader = asyncio.create_task(client.read())
     session = session_id
     handoff = ExitStack()
@@ -347,6 +415,8 @@ async def run_agent(
             finally:
                 # On Windows a live agent may still hold a read handle.
                 handoff.close()
+    from .agents.runner import usage
+
     reply = "".join(client.text)
     return {
         "stop_reason": (finished or {}).get("stopReason", "end_turn"),
@@ -354,4 +424,5 @@ async def run_agent(
         "session_id": session,
         "resumed": resumed,
         "tool_calls": client.tool_calls,
+        "usage": usage((finished or {}).get("usage")),
     }

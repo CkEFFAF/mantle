@@ -3,7 +3,7 @@ import type { InfiniteData } from '@tanstack/react-query'
 import { Link, getRouteApi } from '@tanstack/react-router'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { Archive, ArrowDown, ArrowLeft, ScrollText } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
 import { describeError, errorCode } from '../../api/errors'
@@ -12,6 +12,7 @@ import { useAction } from '../../ui/use-action'
 import { ActionError, QueryStatus } from '../../ui/workspace'
 import shared from '../../ui/workspace.module.css'
 import { useViewer } from '../auth/viewer'
+import { workspaceFeatures } from '../auth/features'
 import { TaskPanel } from '../tasks/page'
 import { HandoffButton } from '../continuity/button'
 import { BotAvatar, useWorkbench } from '../workbench/layout'
@@ -72,6 +73,7 @@ export function ConversationView({ id, docked = false, focus }: { id: string; do
   const query = useQueryClient()
   const retryRead = (count: number, error: unknown) => !accessLost(error) && count < 2
   const lookup = useQuery({ ...conversationQuery(user, id), retry: retryRead })
+  const features = useQuery(workspaceFeatures)
   const allBots = useQuery(botsQuery(user))
   const fetchInterval = connection === 'live' ? false : 5_000
   const feed = useInfiniteQuery({
@@ -277,7 +279,9 @@ export function ConversationView({ id, docked = false, focus }: { id: string; do
           reply={byId.get(drafts[id]?.replyTo ?? '')} />}
     </section>
     {!docked && <aside className={styles.taskSide}>
-      <TaskPanel filter={{ conversation: id }} compact />
+      {features.data?.approvals && botList.length > 0
+        ? <Suspense><ChatSidebar key={id} bots={botList} /></Suspense>
+        : <TaskPanel filter={{ conversation: id }} compact />}
     </aside>}
   </div>
 }
@@ -287,3 +291,5 @@ export function ConversationPage() {
   const { focus } = route.useSearch()
   return <ConversationView key={conversationId + (focus ?? '')} id={conversationId} focus={focus} />
 }
+
+const ChatSidebar = lazy(() => import('../panels/sidebar'))

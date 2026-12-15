@@ -1,0 +1,16 @@
+# Discovery never invokes a package manager or authenticates a user.
+[claude]
+detect = ["claude", "claude-code-acp"]
+tiers = ["acp", "cli", "terminal"]
+
+[codex]
+detect = ["codex", "codex-acp"]
+tiers = ["acp", "cli", "terminal"]
+
+[gemini]
+detect = ["gemini"]
+tiers = ["acp", "cli", "terminal"]
+
+[opencode]
+detect = ["opencode"]
+tiers = ["acp", "cli", "terminal"]

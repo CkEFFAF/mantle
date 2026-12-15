@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     web_dir: Path | None = None
     public_url: str | None = None
     office_url: str | None = None
+    proxy_origin: str | None = None
+    """Where local web services on devices open (M6-07); a hostname of its own."""
     office_preview_enabled: bool = False
     device_endpoint: str | None = None
     device_auth: Literal["mtls", "challenge"] = "mtls"
@@ -77,6 +79,7 @@ class Settings(BaseSettings):
     database_pool_min_size: int = Field(default=1, ge=0, le=100)
     database_pool_max_size: int = Field(default=10, ge=1, le=200)
     database_command_timeout: float = Field(default=5, gt=0, le=3600)
+    notification_webhook_hosts: str = Field(default="", max_length=4096)
     smtp_host: str | None = Field(default=None, min_length=1)
     smtp_port: int | None = Field(default=None, ge=1, le=65535)
     smtp_from: str | None = Field(default=None, repr=False)
@@ -125,7 +128,7 @@ class Settings(BaseSettings):
             return frozenset(feature for item in value.split(",") if (feature := item.strip()))
         return value
 
-    @field_validator("public_url", "office_url")
+    @field_validator("public_url", "office_url", "proxy_origin")
     @classmethod
     def validate_public_url(cls, value: str | None) -> str | None:
         if value in (None, ""):
@@ -161,6 +164,17 @@ class Settings(BaseSettings):
             == (urlsplit(self.public_url).hostname or "").rstrip(".")
         ):
             raise ValueError("Office requires a separate hostname")
+        # Proxied pages are untrusted: they must never see the instance's cookies or origin.
+        if self.proxy_origin and (
+            not self.public_url
+            or (urlsplit(self.proxy_origin).hostname or "").rstrip(".").lower()
+            in {
+                (urlsplit(url).hostname or "").rstrip(".").lower()
+                for url in (self.public_url, self.office_url)
+                if url
+            }
+        ):
+            raise ValueError("MANTLE_PROXY_ORIGIN requires a separate hostname")
         return self
 
     @field_validator("database_url")

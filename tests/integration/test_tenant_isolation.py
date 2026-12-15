@@ -24,8 +24,10 @@ import mantle.substrate.repository as repositories
 from mantle.core.clock import SystemClock
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.actions import PostgresActionStore
+from mantle.substrate.agents import PostgresAgentStore
 from mantle.substrate.auth import PostgresTokenStore
 from mantle.substrate.bots import PostgresBotStore
+from mantle.substrate.channels import PostgresChannelStore
 from mantle.substrate.context_source import PostgresContextSource
 from mantle.substrate.context_traces import PostgresContextTraceStore
 from mantle.substrate.continuity import PostgresContinuityStore
@@ -49,6 +51,8 @@ from mantle.substrate.library import PostgresLibraryStore, PostgresLibraryUnit
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_writer import PostgresMemoryWriterStore
 from mantle.substrate.nightly import PostgresNightStore
+from mantle.substrate.panels import PostgresPanelStore
+from mantle.substrate.paths import PostgresPathStore
 from mantle.substrate.protocol import MissingTenantContext, Owner, ScopeRepository
 from mantle.substrate.providers import PostgresProviderStore
 from mantle.substrate.records import PostgresRecordStore
@@ -86,6 +90,15 @@ TENANT_TOKEN_QUERIES = {
 }
 # The fake/PostgreSQL cases for these methods live in test_device_store.py.
 TENANT_DEVICE_QUERIES = {
+    "PostgresAgentStore.refresh",
+    "PostgresAgentStore.installs",
+    "PostgresAgentStore.start",
+    "PostgresAgentStore.finish",
+    "PostgresAgentStore.sessions",
+    "PostgresPathStore.links",
+    "PostgresPathStore.add",
+    "PostgresPathStore.probe",
+    "PostgresPathStore.remove",
     "PostgresDeviceRegistry.create_enrollment",
     "PostgresDeviceRegistry.get",
     "PostgresDeviceRegistry.list_devices",
@@ -315,6 +328,8 @@ TENANT_TASK_QUERIES = {
         "transition",
         "start_next",
         "checkpoint",
+        "wake_facts",
+        "save_wake",
         "runs",
         "get_run",
         "claim_run",
@@ -342,6 +357,8 @@ TENANT_DEVICE_ACCESS_QUERIES = {
         "attach_message",
         "take_invocation",
         "consume_review",
+        "agent_request",
+        "close_agent_requests",
         "expire",
         "approvals",
         "get",
@@ -445,6 +462,8 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresEventLog,
             PostgresTokenStore,
             PostgresDeviceRegistry,
+            PostgresPathStore,
+            PostgresAgentStore,
             PostgresSharingStore,
             PostgresGroupStore,
             PostgresScopeStore,
@@ -461,6 +480,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresDirectory,
             PostgresActionStore,
             PostgresInboxStore,
+            PostgresChannelStore,
             PostgresLibraryUnit,
             PostgresImportStore,
             PostgresNightStore,
@@ -470,6 +490,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresRoutingStore,
             PostgresBotStore,
             PostgresTaskStore,
+            PostgresPanelStore,
             PostgresTriggerStore,
             PostgresWorkflowStore,
             PostgresConversationStore,
@@ -538,6 +559,18 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             "PostgresActionStore.page",
             "PostgresActionStore.undo",
         }
+        | {  # test_channels.py
+            "PostgresChannelStore.create",
+            "PostgresChannelStore.list_channels",
+            "PostgresChannelStore.verify",
+            "PostgresChannelStore.resend",
+            "PostgresChannelStore.update",
+            "PostgresChannelStore.remove",
+            "PostgresChannelStore.activity",
+            "PostgresChannelStore.schedule",
+            "PostgresChannelStore.prepare",
+            "PostgresChannelStore.finish",
+        }
         | {  # test_inbox.py
             "PostgresInboxStore.deliver",
             "PostgresInboxStore.page",
@@ -559,6 +592,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_BOT_QUERIES
         | TENANT_TASK_QUERIES
         | TENANT_TRIGGER_QUERIES
+        | {"PostgresPanelStore.read", "PostgresPanelStore.configure"}
         | TENANT_WORKFLOW_QUERIES
         | TENANT_CONVERSATION_QUERIES
         | TENANT_DEVICE_ACCESS_QUERIES

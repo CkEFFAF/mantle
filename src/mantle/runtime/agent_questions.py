@@ -1,0 +1,46 @@
+"""Route a single, server-validated MCP pause to the owning run attempt."""
+
+import asyncio
+from dataclasses import dataclass
+from typing import Any
+from uuid import UUID
+
+from mantle.core.tenancy import TenantContext
+from mantle.substrate.tasks_protocol import Run
+
+from .tools import ToolResult
+
+type Key = tuple[UUID, UUID, int]
+
+
+@dataclass(slots=True)
+class Channel:
+    updates: asyncio.Queue[Any]
+    posted: bool = False
+    busy: bool = False
+
+
+class AgentQuestions:
+    def __init__(self) -> None:
+        self._queues: dict[Key, Channel] = {}
+
+    def open(self, ctx: TenantContext, run: Run, updates: asyncio.Queue[Any]) -> None:
+        self._queues[ctx.user_id, run.id, run.lease_epoch] = Channel(updates)
+
+    def close(self, ctx: TenantContext, run: Run, updates: asyncio.Queue[Any]) -> None:
+        key = ctx.user_id, run.id, run.lease_epoch
+        found = self._queues.get(key)
+        if found and found.updates is updates:
+            del self._queues[key]
+
+    def active(self, ctx: TenantContext, run: Run) -> Channel | None:
+        found = self._queues.get((ctx.user_id, run.id, run.lease_epoch))
+        return found if found and not found.posted else None
+
+    def post(self, ctx: TenantContext, run: Run, result: ToolResult) -> bool:
+        found = self.active(ctx, run)
+        if not found or not result.question:
+            return False
+        found.posted = True
+        found.updates.put_nowait(result)
+        return True

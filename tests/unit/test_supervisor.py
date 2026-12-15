@@ -493,3 +493,224 @@ async def test_trigger_input_is_private_and_never_part_of_system_instructions(
     assert [m.role for m in request.messages if "private-hook-marker" in (m.content or "")] == [
         "user"
     ]
+
+
+def _enable_wake(world, monkeypatch):
+    from mantle.gateway.wake import PrepareWake
+    from mantle.substrate.inbox_fakes import InMemoryInboxStore
+    from mantle.substrate.usage_fakes import InMemoryUsageStore
+
+    events = world.tasks._events
+    world.tasks.conversations = world.conversations
+
+    async def candidates(ctx, ids):
+        return ()
+
+    wake = PrepareWake(
+        world.tasks,
+        InMemoryUsageStore(events),
+        InMemoryInboxStore(events),
+        candidates,
+        world.clock,
+        world.conversations,
+    )
+    monkeypatch.setattr(world.supervisor, "_transaction", events.unit_of_work)
+    monkeypatch.setattr(world.supervisor, "_wake", wake)
+    return wake
+
+
+async def test_wake_notice_only_on_resume_and_never_as_chat_history(monkeypatch):
+    world = await _world(
+        [_reply("", ("ask_user", {"question": "Which week?"})), _reply("Next week planned.")], []
+    )
+    _enable_wake(world, monkeypatch)
+    chat = world.conversation
+    await world.supervisor.handle(ALICE, chat, await world.say("Plan my week"))
+    await world.supervisor.wait_idle()
+    (question,) = await world.bot_messages()
+    assert question.task_id
+    (run,) = await world.tasks.runs(ALICE, question.task_id)
+    assert "wake" not in run.checkpoint
+    answer = await world.say("Next week", reply_to=question.id)
+    await world.supervisor.handle(ALICE, chat, answer)
+    await world.supervisor.wait_idle()
+    saved = await world.tasks.get_run(ALICE, run.id)
+    assert saved.status == "done" and saved.checkpoint["wake"]["cause"] == "resumed after user"
+    page = await world.conversations.messages(ALICE, chat.id, limit=20)
+    [notice] = [item for item in page if item.role == "system"]
+    assert notice.run_id == run.id and notice.content[0]["kind"] == "wake"
+    assert saved.checkpoint["wake"]["changes_since"] == ["user.message: 1"]
+    assert all(notice.text not in message.content for message in world.agent.calls[-1].messages)
+    assert any(
+        "Wake: resumed after user" in message.content for message in world.agent.calls[-1].messages
+    )
+
+
+async def test_trigger_hands_off_previous_result_as_data_only(monkeypatch):
+    world = await _world([_reply("Next: inspect split B."), _reply("Checked.")], [])
+    _enable_wake(world, monkeypatch)
+
+    async def load(ctx, key):
+        return {"payload": "PRIVATE-MARKER"}
+
+    monkeypatch.setattr(world.supervisor, "_trigger_input", load)
+    trigger_id = world.id()
+    for _ in range(2):
+        draft = TaskDraft(
+            world.id(),
+            world.bot_id,
+            "Night job",
+            {
+                "kind": "trigger",
+                "source": "trigger",
+                "trust": "untrusted",
+                "generation": 2,
+                "bot_version": 1,
+            },
+            trigger_id=trigger_id,
+            scope_id=f"user:{ALICE.user_id}/agent:helper",
+        )
+        await world.tasks.create(ALICE, draft, world.clock.now())
+        await world.supervisor.start_queued(ALICE, world.bot_id)
+        await world.supervisor.wait_idle()
+        (run,) = await world.tasks.runs(ALICE, draft.id)
+        assert run.status == "done" and "wake" in run.checkpoint
+        assert "PRIVATE-MARKER" not in repr(run.checkpoint) and "split B" not in repr(
+            run.checkpoint
+        )
+        world.clock.advance(timedelta(days=1))
+    assert len(world.agent.calls) == 2
+    messages = world.agent.calls[-1].messages
+    assert [m.role for m in messages if "split B" in m.content] == ["user"]
+    assert not any("PRIVATE-MARKER" in m.content and m.role == "system" for m in messages)
+    assert not await world.conversations.messages(ALICE, world.conversation.id, limit=10)
+
+
+async def test_prepare_wake_enforces_read_scope_devices_and_window_expiry(monkeypatch):
+    from dataclasses import replace
+    from decimal import Decimal
+
+    from mantle.runtime.placement import Candidate
+    from mantle.substrate.usage_protocol import LimitDraft, QuotaWindow
+
+    world = await _world([], [], execute=False)
+    prepare = _enable_wake(world, monkeypatch)
+    bot = await world.supervisor._bots.get(ALICE, world.bot_id)
+    device, offline, denied = world.id(), world.id(), world.id()
+
+    async def candidates(ctx, allowed):
+        assert set(allowed) == {device, offline}
+        return tuple(
+            Candidate(i, ctx.user_id, i != offline, frozenset(), ())
+            for i in (device, offline, denied)
+        )
+
+    prepare = replace(prepare, candidates=candidates)
+    bot = replace(bot, home_device=device, allowed_devices=[offline])
+    now = world.clock.now()
+    task = await world.tasks.create(
+        ALICE, TaskDraft(world.id(), bot.id, "Report", {}, scope_id=bot.scope_id), now
+    )
+    run = await world.service.start_next(ALICE, bot.id)
+    run = await world.tasks.claim_run(ALICE, run.id, now)
+    assert (
+        await prepare(
+            ALICE, bot, replace(task, scope_id=f"user:{ALICE.user_id}/agent:foreign"), run
+        )
+        is None
+    )
+    for mode in ("ask_every_time", "invalid"):
+        assert (
+            await prepare(
+                ALICE, replace(bot, permission_mode={"preset": mode, "rules": []}), task, run
+            )
+            is None
+        )
+    for target, amount in [
+        ({}, 400),
+        ({"project": bot.scope_id}, 300),
+        ({"bot": str(world.id())}, 900),
+    ]:
+        await prepare.usage.create_limit(
+            ALICE,
+            LimitDraft(world.id(), "private", target, "day", Decimal(amount), "tokens", "pause"),
+            now,
+        )
+    await prepare.usage.observe(
+        ALICE,
+        [
+            QuotaWindow(
+                world.id(),
+                "weekly",
+                "provider",
+                None,
+                None,
+                "requests",
+                "near",
+                now + timedelta(days=n),
+                now,
+                {"meta": "SECRET"},
+            )
+            for n in (1, -1)
+        ],
+    )
+    packet = await prepare(ALICE, bot, task, run)
+    assert packet.constraints == (
+        "night policy: normal, quiet hours: inactive",
+        "online allowed devices: 1/2",
+        "day tokens left: 400 (pause)",
+        "day tokens left: 300 (pause)",
+        "quota weekly near: 1",
+        f"device: {device}",
+        "pending approvals: 0",
+    )
+
+
+async def test_wake_compacts_changes_tracks_questions_and_never_injects_titles():
+    from dataclasses import replace
+
+    from mantle.context.wake import WakeBuilder
+    from mantle.substrate.wake_protocol import WakeFacts
+
+    world = await _world([], [], execute=False)
+    task = await world.tasks.create(
+        ALICE,
+        TaskDraft(
+            world.id(),
+            world.bot_id,
+            "UNTRUSTED-TITLE",
+            {
+                "source": "workflow",
+                "trust": "untrusted",
+                "node_id": "step",
+                "stop": {"metric": True},
+            },
+            workflow_run_id=world.id(),
+        ),
+        world.clock.now(),
+    )
+    run = await world.service.start_next(ALICE, world.bot_id)
+    facts = WakeFacts(
+        remaining_tokens=45,
+        changes=tuple((f"record.created:data{i:02}", i >= 20, 2) for i in range(22)),
+        approvals=2,
+        approval_result="approved",
+        questions=(world.id(),),
+        waiting_tasks=(world.id(),),
+    )
+    packet = WakeBuilder().build(task, run, facts, ())
+    assert len(packet.changes_since) == 20
+    assert packet.changes_since[-1] == "6 more events; use records.query for records [untrusted]"
+    assert packet.open_questions == (
+        f"awaiting user task:{facts.waiting_tasks[0]}",
+        f"unanswered message:{facts.questions[0]}",
+    )
+    assert packet.constraints == ("workflow tokens left: 45", "pending approvals: 2")
+    assert "metric target" in packet.goal and "budget exhaustion" in packet.goal
+    assert "UNTRUSTED-TITLE" not in packet.render(len, 4096)
+    resumed = replace(
+        run, checkpoint={"_wake_pending": {"reason": "approval"}, "in_flight_tool": "PRIVATE"}
+    )
+    packet = WakeBuilder().build(task, resumed, facts, ())
+    assert packet.cause == "resumed after approval (approved)"
+    assert "PRIVATE" not in packet.last_state and "verify" in packet.last_state

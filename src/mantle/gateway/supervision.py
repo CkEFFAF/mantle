@@ -21,6 +21,7 @@ from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId, TrustLevel, external_sources, external_text
 from mantle.ops.jobs import Worker
 from mantle.runtime.agent import AgentRuntime, RunHandle, RunPrompt, RunPromptUnavailable
+from mantle.runtime.agent_questions import AgentQuestions
 from mantle.runtime.agent_tools import AgentToolCalls
 from mantle.runtime.core_tools import build_core_tools
 from mantle.runtime.device_jobs import DeviceJobs
@@ -35,6 +36,7 @@ from mantle.runtime.tool_permissions import ToolPermissions
 from mantle.runtime.tools import ToolContext, ToolError, ToolRegistry
 from mantle.substrate.actions import device_action
 from mantle.substrate.actions_protocol import ActionUnavailable
+from mantle.substrate.agents import PostgresAgentStore
 from mantle.substrate.bots import PostgresBotStore, PostgresTemplateStore
 from mantle.substrate.bots_protocol import Bot, TemplateNotFound
 from mantle.substrate.context_protocol import ContextPiece, ContextTrace, ContextTraceItem
@@ -47,6 +49,7 @@ from mantle.substrate.device_access_protocol import APPLY_APPROVAL, EXPIRE_APPRO
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_protocol import StreamEvent
 from mantle.substrate.experiments import PostgresExperimentStore
+from mantle.substrate.inbox import PostgresInboxStore
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job, JobDraft
 from mantle.substrate.memory import PostgresMemoryStore
@@ -57,6 +60,7 @@ from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.tasks import PostgresSupervisionWork, PostgresTaskStore
 from mantle.substrate.tasks_protocol import DEVICE_RECHECK, Task, TaskFilter
 from mantle.substrate.triggers import PostgresTriggerStore
+from mantle.substrate.usage import PostgresUsageStore
 from mantle.substrate.workflows import PostgresWorkflowStore
 
 from .agent_briefs import AgentBriefs
@@ -73,6 +77,7 @@ from .device_work import LinkBridge
 from .model_router import RouterCaller, process_router, query_embedding
 from .quarantine import allowed_preload, isolate_selected, isolated_reader
 from .readiness import DatabaseProvider
+from .wake import PrepareWake
 
 HISTORY = 20
 ROUTE_MESSAGE = "conversation.route"
@@ -172,6 +177,9 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 clock=clock,
                 ids=ids,
                 before_effect=record_effect,
+                ledger=PostgresAgentStore(database)
+                if getattr(app.state, "agent_inventory", False)
+                else None,
                 permissions=permissions,
             ),
             *build_experiment_tools(PostgresExperimentStore(database)),
@@ -180,6 +188,9 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
 
     caller = RouterCaller(router)
     reader = isolated_reader(caller, TokenEstimator().count) if permissions else None
+    questions = (
+        AgentQuestions() if getattr(app.state, "agent_inventory", False) and permissions else None
+    )
     app.state.agent_tool_calls = AgentToolCalls(
         registry,
         tasks,
@@ -189,6 +200,8 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         conversations,
         permissions,
         reader.read if reader else None,
+        access=access,
+        questions=questions,
     )
     history = conversation_history(conversations, HISTORY)
 
@@ -316,6 +329,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 query_trust=trust,
                 query_source=source,
             )
+            assembled = replace(assembled, wake=handle.wake)
             if permissions is None:
                 return assembled
             return allowed_preload(assembled, allowed_bot, handle.run.id, clock)
@@ -532,6 +546,11 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         prepare_prompt=prepare_prompt if app.state.local_background_models else None,
     )
     external = ExternalRuntime(
+        questions=questions,
+        resume_mcp=app.state.agent_tool_calls.resume if questions else None,
+        ledger=PostgresAgentStore(database)
+        if getattr(app.state, "agent_inventory", False)
+        else None,
         bridge=devices,
         permissions=permissions,
         access=access,
@@ -566,6 +585,16 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         execute=execute,
         transaction=lambda ctx: database.unit_of_work(ctx, None),
         access=access,
+        wake=PrepareWake(
+            tasks,
+            PostgresUsageStore(database, events),
+            PostgresInboxStore(database, events),
+            devices.candidates,
+            clock,
+            conversations,
+        )
+        if permissions
+        else None,
         workflow_input=PostgresWorkflowStore(database, events).input_for if permissions else None,
         trigger_input=PostgresTriggerStore(database, events).input_for if permissions else None,
         device_jobs=DeviceJobs(

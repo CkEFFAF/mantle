@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -37,12 +38,15 @@ from .routes import (
     account,
     actions,
     admin,
+    agents,
     bots,
+    channels,
     comments,
     context,
     continuity,
     conversations,
     device_files,
+    device_proxy,
     devices,
     documents,
     episodes,
@@ -56,7 +60,9 @@ from .routes import (
     login,
     memory,
     mfa,
+    network,
     office,
+    panels,
     passkeys,
     providers,
     records,
@@ -101,6 +107,7 @@ class FeaturesResponse(BaseModel):
     memory: bool | None = None
     layouts: bool | None = None
     approvals: bool | None = None
+    network: bool | None = None
 
 
 class _SliderMailer:
@@ -186,6 +193,7 @@ def create_app(
     )
     app.state.embedding_model = config.embedding_model if "m3" in config.features else None
     app.state.local_background_models = "m3" in config.features
+    app.state.agent_inventory = {"m2", "m6"} <= config.features
     app.state.action_permissions = "m5" in config.features
     app.state.approval_seconds = config.approval_seconds
     app.state.local_model_url = config.local_model_url
@@ -255,6 +263,7 @@ def create_app(
                 memory=True if {"m2", "m3"} <= config.features else None,
                 layouts=True if {"m2", "m4"} <= config.features else None,
                 approvals=True if {"m2", "m5"} <= config.features else None,
+                network=True if {"m2", "m6"} <= config.features else None,
             )
 
     @api.get(
@@ -293,6 +302,10 @@ def create_app(
         passkeys.install(app, public_url=config.public_url)
         tokens.install(app)
         admin.install(app)
+        if {"m2", "m6"} <= config.features:
+            app.state.path_locks = [asyncio.Lock() for _ in range(64)]
+            app.include_router(network.router)
+            app.include_router(agents.router)
         devices.install(app, config, clock, next_id)
         sharing.install(app)
         if config.device_endpoint is not None and config.device_auth == "challenge":
@@ -309,10 +322,14 @@ def create_app(
             routing.install(app, clock=clock)
             bots.install(app, clock=clock, ids=next_id)
             install_device_work(app, clock=clock, ids=next_id)
+            device_proxy.install(app, config)
             experiments.install(app, clock=clock, ids=next_id)
             tasks.install(app, clock=clock, ids=next_id)
             if "m5" in config.features:
                 triggers.install(app)
+                app.state.panel_files = "m4" in config.features
+                app.include_router(panels.router)
+                app.state.workflow_import_slots = asyncio.Semaphore(2)
                 app.include_router(workflows.router)
             conversations.install(app, clock=clock, ids=next_id)
             if "m3" in config.features:
@@ -322,6 +339,10 @@ def create_app(
                 context.install(app)
             if "m4" in config.features:
                 inbox.install(app, clock=clock)
+                if "m5" in config.features:
+                    app.state.channel_config = config
+                    app.state.channel_ids = next_id
+                    app.include_router(channels.router)
                 actions.install(app, clock=clock)
                 layouts.install(app, clock=clock, ids=next_id)
                 continuity.install(app)
@@ -339,6 +360,7 @@ def create_app(
             memory="m3" in config.features,
             layouts="m4" in config.features,
             approvals="m5" in config.features,
+            network="m6" in config.features,
             office_url=config.office_url if {"m2", "m4"} <= config.features else None,
         )
     return app

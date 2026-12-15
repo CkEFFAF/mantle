@@ -3,7 +3,7 @@ import type { InfiniteData } from '@tanstack/react-query'
 import { expect, test, vi } from 'vitest'
 import { messageKey } from './queries'
 import type { ChatMessage } from './queries'
-import { messageRefresher } from './realtime'
+import { messageRefresher, queryRefresher } from './realtime'
 
 function pageOf(text: string): InfiniteData<ChatMessage[]> {
   const message: ChatMessage = {
@@ -137,5 +137,33 @@ test('rereads after an older paused request resumes', async () => {
     query.clear()
     query.unmount()
     onlineManager.setOnline(wasOnline)
+  }
+})
+
+test('coalesces events during the first sidebar read and follows it with one new snapshot', async () => {
+  const query = new QueryClient()
+  const panels = queryRefresher(query)
+  const key = ['viewer', 'user', 'm2', 'sidebar', 'bot']
+  const reads: ((text: string) => void)[] = []
+  const observer = new QueryObserver(query, {
+    queryKey: key, retry: false,
+    queryFn: () => new Promise<string>(resolve => reads.push(resolve)),
+  })
+  const stop = observer.subscribe(() => {})
+  try {
+    const subscribed = panels.request(key)
+    void panels.request(key)
+    void panels.request(key)
+    expect(reads).toHaveLength(1)
+    reads[0]?.('waiting')
+    await vi.waitFor(() => expect(reads).toHaveLength(2))
+    reads[1]?.('done')
+    await subscribed
+    expect(observer.getCurrentResult().data).toBe('done')
+    expect(reads).toHaveLength(2)
+  } finally {
+    stop()
+    panels.close()
+    query.clear()
   }
 })
