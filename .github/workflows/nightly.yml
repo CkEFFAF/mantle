@@ -44,7 +44,11 @@ jobs:
           npm run build
           npx playwright install --with-deps chromium
       - name: Run browser journeys
-        run: uv run --locked pytest tests/integration/web_journey.py tests/integration/web_m2_journey.py -s --tb=short
+        run: >-
+          uv run --locked pytest -s --tb=short
+          tests/integration/web_journey.py
+          tests/integration/web_m2_journey.py
+          tests/integration/web_m6_journey.py
       - name: Run identity, device, event, and recall benchmarks
         run: >-
           uv run --locked pytest -s --tb=short
