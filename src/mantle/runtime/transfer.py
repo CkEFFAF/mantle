@@ -13,9 +13,11 @@ A folder is copied file by file, each with its own transfer id.
 
 import asyncio
 import base64
+import hashlib
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
+from typing import Protocol
 from uuid import UUID, uuid5
 
 from pydantic import JsonValue
@@ -76,6 +78,21 @@ class CheckedBridge:
         )
 
 
+class Receipts(Protocol):
+    async def summary(self, size: int, digest: str | None, offset: int) -> bool:
+        """True if the target should discard an unconfirmed prefix."""
+        raise NotImplementedError
+
+    def confirmed(self) -> int:
+        raise NotImplementedError
+
+    async def received(self, sha256: str, length: int) -> None:
+        raise NotImplementedError
+
+    async def verify(self) -> None:
+        raise NotImplementedError
+
+
 class TransferFailed(Exception):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -118,6 +135,7 @@ async def copy_file(
     sleep: Sleep = asyncio.sleep,
     hashed_source: bool = True,
     stat_target: bool = True,
+    receipts: Receipts | None = None,
 ) -> Copied:
     """Raises ``TransferFailed`` (or ``DeviceOffline``) when the copy cannot finish.
 
@@ -244,7 +262,16 @@ async def copy_file(
                 offset = held
             else:
                 await write("abort")
-        while True:
+        if receipts and await receipts.summary(size, digest, offset):
+            if offset:
+                await write("abort")
+            offset = 0
+        # A target may have fsynced the last chunk before its reply was lost.
+        # Reread only that unconfirmed range, never resend the verified prefix.
+        held_bytes = offset
+        if receipts:
+            offset = receipts.confirmed()
+        while offset < size or size == 0:
             read = await invoke(
                 source,
                 "files.read",
@@ -265,22 +292,47 @@ async def copy_file(
             try:
                 if not isinstance(chunk, str):
                     raise ValueError("Missing data")
-                length = len(base64.b64decode(chunk, validate=True))
+                raw = base64.b64decode(chunk, validate=True)
+                length = len(raw)
             except ValueError:
                 raise TransferFailed(
                     "invalid_reply", "The source returned invalid file data"
                 ) from None
             end = offset + length
             eof = read.get("eof") is True
-            if length > CHUNK or end > size or eof != (end == size) or (length == 0 and not eof):
+            if (
+                (receipts and not eof and length != CHUNK)
+                or length > CHUNK
+                or end > size
+                or eof != (end == size)
+                or (length == 0 and not eof)
+            ):
                 raise TransferFailed(
                     "source_changed", "The source did not return the expected file range"
                 )
+            if receipts and offset < held_bytes:
+                actual = hashlib.sha256(raw).hexdigest()
+                if end != held_bytes or status.get("chunk_sha256") != actual:
+                    raise TransferFailed("corrupt", "The staged prefix cannot be confirmed")
+                await receipts.received(actual, length)
+                offset = end
+                continue
             staged = True
             source_version: JsonValue = version if isinstance(version, str) else None
-            written = await write("stage", offset, data=chunk, source_version=source_version)
+            extra: dict[str, JsonValue] = {}
+            if receipts:
+                extra["chunk_sha256"] = hashlib.sha256(raw).hexdigest()
+            written = await write(
+                "stage", offset, data=chunk, source_version=source_version, **extra
+            )
             if written.get("written") != length:
                 raise TransferFailed("short_write", "The target did not accept the entire chunk")
+            if receipts:
+                chunk_hash = written.get("chunk_sha256")
+                if not isinstance(chunk_hash, str) or chunk_hash != extra["chunk_sha256"]:
+                    raise TransferFailed("corrupt", "The destination did not verify the chunk")
+                if length:
+                    await receipts.received(chunk_hash, length)
             offset = end
             # Charge downtime, not healthy streaming, to the reconnect window.
             deadline = None
@@ -289,6 +341,8 @@ async def copy_file(
                 await progress(offset, size)
             if eof:
                 break
+        if receipts:
+            await receipts.verify()
         committing = offset, digest
         committed = await (
             write("commit", offset) if digest is None else write("commit", offset, sha256=digest)
@@ -325,7 +379,7 @@ async def copy_file(
                 await sleep(pause)
                 pause = min(pause * 2, 15.0)
     finally:
-        if staged:
+        if staged and receipts is None:
             with suppress(_Interrupted, TransferFailed):
                 await write("abort")
 

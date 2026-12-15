@@ -64,6 +64,7 @@ from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.search import PostgresDirectory
 from mantle.substrate.shares import PostgresSharingStore
 from mantle.substrate.tasks import PostgresTaskStore
+from mantle.substrate.transfers import PostgresTransferStore
 from mantle.substrate.triggers import PostgresTriggerStore
 from mantle.substrate.usage import PostgresUsageStore
 from mantle.substrate.workflows import PostgresWorkflowStore
@@ -90,6 +91,10 @@ TENANT_TOKEN_QUERIES = {
 }
 # The fake/PostgreSQL cases for these methods live in test_device_store.py.
 TENANT_DEVICE_QUERIES = {
+    "PostgresTransferStore.create",
+    "PostgresTransferStore.get",
+    "PostgresTransferStore.recent",
+    "PostgresTransferStore.change",
     "PostgresAgentStore.refresh",
     "PostgresAgentStore.installs",
     "PostgresAgentStore.start",
@@ -464,6 +469,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresDeviceRegistry,
             PostgresPathStore,
             PostgresAgentStore,
+            PostgresTransferStore,
             PostgresSharingStore,
             PostgresGroupStore,
             PostgresScopeStore,

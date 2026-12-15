@@ -23,6 +23,7 @@ from mantle.core.protocol import Clock, IdSource
 from mantle.core.secrets import load_secrets
 from mantle.core.settings import Settings
 from mantle.models.embedding import LocalEmbedder
+from mantle.runtime.transfer_jobs import TransferJobs
 from mantle.substrate.events import PostgresOutbox
 
 from .conversation_summaries import run_summaries
@@ -77,6 +78,7 @@ from .routes import (
     step_up,
     tasks,
     tokens,
+    transfers,
     triggers,
     usage,
     workflows,
@@ -178,6 +180,8 @@ def create_app(
             ):
                 yield
         finally:
+            if getattr(app.state, "transfer_jobs", None) is not None:
+                await app.state.transfer_jobs.close()
             running = getattr(app.state, "supervisor", None)
             if running is not None:
                 await running.shutdown()
@@ -306,6 +310,8 @@ def create_app(
             app.state.path_locks = [asyncio.Lock() for _ in range(64)]
             app.include_router(network.router)
             app.include_router(agents.router)
+            app.state.transfer_jobs = TransferJobs()
+            app.include_router(transfers.router)
         devices.install(app, config, clock, next_id)
         sharing.install(app)
         if config.device_endpoint is not None and config.device_auth == "challenge":

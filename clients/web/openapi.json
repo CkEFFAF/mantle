@@ -2578,6 +2578,13 @@
         "title": "Confirmation",
         "type": "object"
       },
+      "ConflictPolicy": {
+        "enum": [
+          "fail",
+          "overwrite"
+        ],
+        "type": "string"
+      },
       "ContextBlock": {
         "enum": [
           "stable",
@@ -3508,6 +3515,45 @@
           "grants"
         ],
         "title": "CreateTokenRequest",
+        "type": "object"
+      },
+      "CreateTransfer": {
+        "additionalProperties": false,
+        "properties": {
+          "from_device": {
+            "format": "uuid",
+            "title": "From Device",
+            "type": "string"
+          },
+          "from_path": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "From Path",
+            "type": "string"
+          },
+          "on_conflict": {
+            "$ref": "#/components/schemas/ConflictPolicy",
+            "default": "fail"
+          },
+          "to_device": {
+            "format": "uuid",
+            "title": "To Device",
+            "type": "string"
+          },
+          "to_path": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "To Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from_device",
+          "from_path",
+          "to_device",
+          "to_path"
+        ],
+        "title": "CreateTransfer",
         "type": "object"
       },
       "CreateUser": {
@@ -13809,6 +13855,17 @@
         "title": "StartWorkflow",
         "type": "object"
       },
+      "State": {
+        "enum": [
+          "running",
+          "paused",
+          "verifying",
+          "done",
+          "cancelled",
+          "failed"
+        ],
+        "type": "string"
+      },
       "StepStatus": {
         "enum": [
           "waiting",
@@ -14742,6 +14799,22 @@
         "title": "TransferBody",
         "type": "object"
       },
+      "TransferList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TransferView"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "TransferList",
+        "type": "object"
+      },
       "TransferReply": {
         "properties": {
           "bytes": {
@@ -14758,6 +14831,131 @@
           "bytes"
         ],
         "title": "TransferReply",
+        "type": "object"
+      },
+      "TransferView": {
+        "properties": {
+          "bytes_done": {
+            "title": "Bytes Done",
+            "type": "integer"
+          },
+          "chunk_size": {
+            "title": "Chunk Size",
+            "type": "integer"
+          },
+          "content_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Hash"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "dest_device": {
+            "format": "uuid",
+            "title": "Dest Device",
+            "type": "string"
+          },
+          "dest_path": {
+            "title": "Dest Path",
+            "type": "string"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "manifest_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Sha256"
+          },
+          "on_conflict": {
+            "$ref": "#/components/schemas/ConflictPolicy"
+          },
+          "route": {
+            "const": "via_server",
+            "default": "via_server",
+            "title": "Route",
+            "type": "string"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size"
+          },
+          "source_device": {
+            "format": "uuid",
+            "title": "Source Device",
+            "type": "string"
+          },
+          "source_path": {
+            "title": "Source Path",
+            "type": "string"
+          },
+          "stale": {
+            "default": false,
+            "title": "Stale",
+            "type": "boolean"
+          },
+          "status": {
+            "$ref": "#/components/schemas/State"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source_device",
+          "source_path",
+          "dest_device",
+          "dest_path",
+          "on_conflict",
+          "status",
+          "size",
+          "bytes_done",
+          "chunk_size",
+          "content_hash",
+          "manifest_sha256",
+          "created_at",
+          "updated_at",
+          "error_code"
+        ],
+        "title": "TransferView",
         "type": "object"
       },
       "Transport": {
@@ -43129,6 +43327,168 @@
           "tokens"
         ],
         "x-mantle-idempotent": true
+      }
+    },
+    "/v1/transfers": {
+      "get": {
+        "operationId": "list_transfers_v1_transfers_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Transfers",
+        "tags": [
+          "transfers"
+        ]
+      },
+      "post": {
+        "operationId": "create_transfer_v1_transfers_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTransfer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Transfer",
+        "tags": [
+          "transfers"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/transfers/{transfer_id}": {
+      "get": {
+        "operationId": "get_transfer_v1_transfers__transfer_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "transfer_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Transfer Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Transfer",
+        "tags": [
+          "transfers"
+        ]
+      }
+    },
+    "/v1/transfers/{transfer_id}/{action}": {
+      "post": {
+        "operationId": "control_transfer_v1_transfers__transfer_id___action__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "transfer_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Transfer Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "action",
+            "required": true,
+            "schema": {
+              "enum": [
+                "pause",
+                "resume",
+                "cancel"
+              ],
+              "title": "Action",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Control Transfer",
+        "tags": [
+          "transfers"
+        ],
+        "x-mantle-idempotent": false
       }
     },
     "/v1/triggers": {

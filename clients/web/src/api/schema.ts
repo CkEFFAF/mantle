@@ -3509,6 +3509,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/transfers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Transfers */
+        get: operations["list_transfers_v1_transfers_get"];
+        put?: never;
+        /** Create Transfer */
+        post: operations["create_transfer_v1_transfers_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/transfers/{transfer_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Transfer */
+        get: operations["get_transfer_v1_transfers__transfer_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/transfers/{transfer_id}/{action}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Control Transfer */
+        post: operations["control_transfer_v1_transfers__transfer_id___action__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/triggers": {
         parameters: {
             query?: never;
@@ -4786,6 +4838,8 @@ export interface components {
             grantee_id?: string | null;
         };
         /** @enum {string} */
+        ConflictPolicy: "fail" | "overwrite";
+        /** @enum {string} */
         ContextBlock: "stable" | "recalled" | "conversation";
         ContextKind: components["schemas"]["MemoryKind"] | ("episode" | "pin" | "plugin" | "message");
         /** ContextTrace */
@@ -5081,6 +5135,25 @@ export interface components {
             grants: components["schemas"]["GrantInput"][];
             /** Name */
             name: string;
+        };
+        /** CreateTransfer */
+        CreateTransfer: {
+            /**
+             * From Device
+             * Format: uuid
+             */
+            from_device: string;
+            /** From Path */
+            from_path: string;
+            /** @default fail */
+            on_conflict: components["schemas"]["ConflictPolicy"];
+            /**
+             * To Device
+             * Format: uuid
+             */
+            to_device: string;
+            /** To Path */
+            to_path: string;
         };
         /** CreateUser */
         CreateUser: {
@@ -8887,6 +8960,8 @@ export interface components {
             version?: number | null;
         };
         /** @enum {string} */
+        State: "running" | "paused" | "verifying" | "done" | "cancelled" | "failed";
+        /** @enum {string} */
         StepStatus: "waiting" | "done" | "failed" | "cancelled";
         /** StepUpRequest */
         StepUpRequest: {
@@ -9228,12 +9303,74 @@ export interface components {
             /** To Path */
             to_path: string;
         };
+        /** TransferList */
+        TransferList: {
+            /** Items */
+            items: components["schemas"]["TransferView"][];
+        };
         /** TransferReply */
         TransferReply: {
             /** Bytes */
             bytes: number;
             /** Path */
             path: string;
+        };
+        /** TransferView */
+        TransferView: {
+            /** Bytes Done */
+            bytes_done: number;
+            /** Chunk Size */
+            chunk_size: number;
+            /** Content Hash */
+            content_hash: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Dest Device
+             * Format: uuid
+             */
+            dest_device: string;
+            /** Dest Path */
+            dest_path: string;
+            /** Error Code */
+            error_code: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Manifest Sha256 */
+            manifest_sha256: string | null;
+            on_conflict: components["schemas"]["ConflictPolicy"];
+            /**
+             * Route
+             * @default via_server
+             * @constant
+             */
+            route: "via_server";
+            /** Size */
+            size: number | null;
+            /**
+             * Source Device
+             * Format: uuid
+             */
+            source_device: string;
+            /** Source Path */
+            source_path: string;
+            /**
+             * Stale
+             * @default false
+             */
+            stale: boolean;
+            status: components["schemas"]["State"];
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
         };
         /** @enum {string} */
         Transport: "email" | "web_push" | "telegram" | "qq" | "webhook";
@@ -29797,6 +29934,122 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_transfers_v1_transfers_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferList"];
+                };
+            };
+        };
+    };
+    create_transfer_v1_transfers_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateTransfer"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_transfer_v1_transfers__transfer_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                transfer_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    control_transfer_v1_transfers__transfer_id___action__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                transfer_id: string;
+                action: "pause" | "resume" | "cancel";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

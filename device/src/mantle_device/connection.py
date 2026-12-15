@@ -253,7 +253,7 @@ async def _session(
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        operations.close_transfers()
+        operations.close_transfers(reconnect=True)
         await operations.sockets.close()
         await operations.relays.close()
 
@@ -363,6 +363,12 @@ async def _invoke(wire: _Wire, operations: Operations, frame: InvokeFrame) -> No
             or (frame.p.op == "agent.run" and "session_key" in frame.p.args)
         ) and "agents.v1" not in wire.negotiated:
             raise OperationError("forbidden", "Agent features not negotiated")
+        if (
+            frame.p.op == "files.write"
+            and "chunk_sha256" in frame.p.args
+            and "transfer.v1" not in wire.negotiated
+        ):
+            raise OperationError("forbidden", "Chunk verification was not negotiated")
         if frame.p.op.startswith("relay.") and "relay.v1" not in wire.negotiated:
             raise OperationError("forbidden", "Relay not negotiated")
         if frame.p.op.startswith("proxy.") and (
@@ -429,6 +435,8 @@ async def run_device(
     ):
         raise DeviceError("A relay requires a link ID and unprivileged port")
     delay = 1
+    active: UUID | None = None
+    operations: Operations | None = None
     with config.running():
         try:
             while True:
@@ -457,7 +465,11 @@ async def run_device(
                         close_timeout=2,
                     ) as socket:
                         wire = _Wire(socket)
-                        operations = Operations(config.directory)
+                        if operations is None or active != enrolled.device_id:
+                            if operations:
+                                operations.close_transfers()
+                            operations = Operations(config.directory)
+                            active = enrolled.device_id
                         operations.relays.upstream = via_port
                         heartbeat, granted = await _welcome(
                             wire,
@@ -508,4 +520,6 @@ async def run_device(
                 await asyncio.sleep(min(60, delay * random.uniform(0.8, 1.2)))
                 delay = min(delay * 2, 60)
         finally:
+            if operations:
+                operations.close_transfers()
             _status(config, online=False)
