@@ -22,8 +22,8 @@ function storage(key: string, value?: string | null) {
 
 // The session ID survives reloads in this tab. Local bytes and filenames never enter web storage.
 export async function uploadFile(file: File, scope: string, parent: string | null, revision: LibraryItem | null,
-    signal: AbortSignal, progress: (percent: number, cancel: () => Promise<void>) => void) {
-  const slot = JSON.stringify([scope, parent, revision?.id, revision?.version, file.name, file.size])
+    signal: AbortSignal, progress: (percent: number, cancel: () => Promise<void>) => void, expectedSha256?: string) {
+  const slot = JSON.stringify([scope, parent, revision?.id, revision?.version, file.name, file.size, ...(expectedSha256 ? [expectedSha256] : [])])
   const key = 'mantle:upload:' + await partHash(new TextEncoder().encode(slot).buffer)
   const previous = storage(key)
   let session: Session | undefined
@@ -32,11 +32,12 @@ export async function uploadFile(file: File, scope: string, parent: string | nul
     if (result.data) {
       const row = result.data
       if (row.scope_id === scope && row.parent_id === parent && row.item_id === (revision?.id ?? null)
+        && (!expectedSha256 || row.expected_sha256 === expectedSha256)
         && row.size === file.size && row.name === (revision?.name ?? file.name.normalize('NFC'))) session = row
     } else if (errorCode(result.error) !== 'not_found') throw result.error
   }
   session ??= responseData(await api.POST('/v1/uploads', { signal, body: {
-    scope_id: scope, name: file.name, size: file.size, parent_id: parent, item_id: revision?.id, version: revision?.version,
+    scope_id: scope, name: file.name, size: file.size, expected_sha256: expectedSha256, parent_id: parent, item_id: revision?.id, version: revision?.version,
   } }))
   // A completed session may have lost its final HTTP reply. Recheck all part hashes
   // before retrying the idempotent completion, including after a page reload.

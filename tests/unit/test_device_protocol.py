@@ -69,6 +69,39 @@ def test_every_frame_round_trips_as_messagepack(
             ),
         ),
         protocol.PingFrame(id=frame_id, p=protocol.TimestampPayload(ts=timestamp)),
+        protocol.OutboxBatchFrame(
+            id=frame_id,
+            p=protocol.OutboxBatch(
+                items=[
+                    protocol.OutboxItem(
+                        seq=1,
+                        kind="run.progress",
+                        epoch=1,
+                        run_id=DEVICE_ID,
+                        dispatch_id=DEVICE_ID,
+                        payload={"percent": int(percent)},
+                    ),
+                    protocol.OutboxItem(
+                        seq=2,
+                        kind="run.result",
+                        epoch=1,
+                        run_id=DEVICE_ID,
+                        dispatch_id=DEVICE_ID,
+                        payload={"exit_code": 0, "timed_out": False},
+                    ),
+                ]
+            ),
+        ),
+        protocol.OutboxAckFrame(
+            id=frame_id,
+            re=UINT_BOUNDARY,
+            p=protocol.OutboxAck(
+                results=[
+                    protocol.OutboxReceipt(seq=1, result="applied"),
+                    protocol.OutboxReceipt(seq=2, result="fenced"),
+                ]
+            ),
+        ),
         protocol.PongFrame(
             id=frame_id, re=UINT_BOUNDARY, p=protocol.TimestampPayload(ts=timestamp)
         ),

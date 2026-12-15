@@ -4,6 +4,8 @@ import asyncio
 import ipaddress
 import socket
 import ssl
+from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from uuid import UUID
@@ -23,6 +25,11 @@ from mantle_protocol import (
     HelloPayload,
     InventoryFrame,
     InventoryPayload,
+    InvokeFrame,
+    OutboxAckFrame,
+    OutboxBatch,
+    OutboxBatchFrame,
+    OutboxItem,
     PingFrame,
     PongFrame,
     ProofFrame,
@@ -31,6 +38,8 @@ from mantle_protocol import (
     RenewCSRPayload,
     RenewedFrame,
     RenewFrame,
+    ResultFrame,
+    ResultPayload,
     RevokedFrame,
     TimestampPayload,
     WelcomeFrame,
@@ -50,6 +59,7 @@ from mantle.core.device_pki import init_device_ca, load_device_ca
 from mantle.core.fakes import FakeClock
 from mantle.core.secrets import init_secrets
 from mantle.core.settings import Settings
+from mantle.fabric.links import DeviceUnavailable
 from mantle.gateway.app import create_app
 from mantle.substrate.database import Database
 from mantle.substrate.devices import PostgresDeviceRegistry
@@ -373,3 +383,170 @@ async def test_signed_challenge_binds_proof_and_missed_heartbeats_go_offline(
         finally:
             server.should_exit = True
             await runner
+
+
+@asynccontextmanager
+async def _mtls_session(
+    migrated_database: DatabaseUrls, registry_db: Database, tmp_path: Path, features: list[str]
+):
+    secrets = tmp_path / "secrets"
+    clock = FakeClock(SystemClock().now())
+    _, device_key, device_pem = await _seed(registry_db, secrets, clock)
+    cert, key = _server_certificate(tmp_path, clock)
+    with _loopback_socket() as reservation:
+        port = reservation.getsockname()[1]
+    endpoint = f"wss://127.0.0.1:{port}/device/v4"
+    app = create_app(
+        Settings(
+            database_url=SecretStr(migrated_database.app),
+            secrets_dir=secrets,
+            features=frozenset({"m1", "m2", "m6"}),
+            public_url="http://127.0.0.1:8000",
+            device_endpoint=endpoint,
+            device_port=port,
+            device_tls_cert=cert,
+            device_tls_key=key,
+        )
+    )
+    app.state.device_clock = clock
+    device_context = ssl.create_default_context(cafile=cert)
+    device_cert = tmp_path / "device.pem"
+    device_cert.write_bytes(device_pem)
+    device_context.load_cert_chain(device_cert, _key_file(tmp_path / "device-key.pem", device_key))
+    async with app.router.lifespan_context(app), asyncio.timeout(15):
+        while await app.state.databases.get() is None:
+            await asyncio.sleep(0.01)
+        async with connect(endpoint, ssl=device_context, proxy=None) as peer:
+            await peer.send(
+                encode_frame(
+                    HelloFrame(
+                        id=1,
+                        p=HelloPayload(
+                            versions=[4],
+                            features=features,
+                            client_version="0.1.3",
+                            device_id=str(DEVICE),
+                        ),
+                    )
+                )
+            )
+            welcome = await _frame(peer)
+            assert isinstance(welcome, WelcomeFrame)
+            yield peer, app.state.device_links, welcome
+
+
+@pytest.mark.integration
+async def test_outbox_over_mtls_rejects_an_unissued_dispatch(
+    migrated_database: DatabaseUrls, registry_db: Database, tmp_path: Path
+) -> None:
+    async with _mtls_session(
+        migrated_database, registry_db, tmp_path, ["invoke.v1", "jobs.v1", "outbox"]
+    ) as (peer, _, welcome):
+        assert "outbox" in welcome.p.features
+        report = OutboxItem(
+            seq=2,
+            epoch=1,
+            dispatch_id=str(UUID(int=387)),
+            run_id=str(UUID(int=389)),
+            kind="run.result",
+            payload={"exit_code": 0, "timed_out": False},
+        )
+        await peer.send(encode_frame(OutboxBatchFrame(id=2, p=OutboxBatch(items=[report]))))
+        response = await _frame(peer)
+        assert isinstance(response, OutboxAckFrame) and response.re == 2
+        assert [(r.seq, r.result) for r in response.p.results] == [(2, "rejected")]
+
+
+@pytest.mark.integration
+async def test_route_timing_uses_the_authenticated_target_and_tracks_file_throughput(
+    migrated_database: DatabaseUrls, registry_db: Database, tmp_path: Path
+):
+    key = UUID(int=978)
+    features = ["invoke.v1", "files.v2", "via." + key.hex]
+    async with _mtls_session(migrated_database, registry_db, tmp_path, features) as (
+        peer,
+        links,
+        _,
+    ):
+        (target,) = links.routed()
+        assert target.target == DEVICE and target.link == key and not target.busy
+        with pytest.raises(DeviceUnavailable):
+            await links.route_rtt(replace(target, connection=UUID(int=398)))
+        timing = asyncio.create_task(links.route_rtt(target))
+        ping = await _frame(peer)
+        assert isinstance(ping, PingFrame)
+        await peer.send(encode_frame(PongFrame(id=2, re=ping.id, p=ping.p)))
+        assert 0 <= await timing < 5000
+        meter = links.transfer_meter(target.owner, DEVICE)
+        request = asyncio.create_task(
+            links.invoke(
+                target.owner,
+                DEVICE,
+                "files.read",
+                {"version": "v1", "offset": 0, "length": 24576},
+                run_id=UUID(int=979),
+                timeout_s=3,
+            )
+        )
+        call = await _frame(peer)
+        assert isinstance(call, InvokeFrame)
+        await peer.send(
+            encode_frame(
+                ResultFrame(
+                    id=3,
+                    re=call.id,
+                    p=ResultPayload(
+                        ok=True, data={"version": "v1", "offset": 0, "data": "a" * 32768}
+                    ),
+                )
+            )
+        )
+        answer = await request
+        assert answer.ok
+        assert links.routed()[0].mbps is None
+        assert meter
+        meter(24576)
+        (sampled,) = links.routed()
+        assert sampled.busy and sampled.mbps and sampled.mbps > 0
+        with pytest.raises(DeviceUnavailable):
+            await links.route_rtt(replace(target, owner=UUID(int=77)))
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "advertised",
+    [
+        ["invoke.v1", "relay.v1"],
+        ["invoke.v1", "relay.enroll.v1"],
+        ["invoke.v1", "relay.v1", "relay.enroll.v1"],
+    ],
+)
+async def test_enrollment_tunnel_over_mtls_requires_both_relay_features(
+    migrated_database: DatabaseUrls, registry_db: Database, tmp_path: Path, advertised: list[str]
+):
+    async with _mtls_session(migrated_database, registry_db, tmp_path, advertised) as (
+        peer,
+        links,
+        welcome,
+    ):
+        args = {"link": str(UUID(int=7000)), "alias": "gpu2"}
+        request = links.invoke(
+            OWNER.user_id, DEVICE, "relay.enroll", args, run_id=UUID(int=7001), timeout_s=3
+        )
+        if len(advertised) < 3:
+            assert "relay.enroll.v1" not in welcome.p.features
+            with pytest.raises(DeviceUnavailable):
+                await request
+            return
+        assert "relay.enroll.v1" in welcome.p.features
+        pending = asyncio.create_task(request)
+        frame = await _frame(peer)
+        assert (
+            isinstance(frame, InvokeFrame) and frame.p.op == "relay.enroll" and frame.p.args == args
+        )
+        await peer.send(
+            encode_frame(
+                ResultFrame(id=2, re=frame.id, p=ResultPayload(ok=True, data={"port": 17557}))
+            )
+        )
+        assert (await pending).data == {"port": 17557}

@@ -2578,6 +2578,13 @@
         "title": "Confirmation",
         "type": "object"
       },
+      "ConflictPolicy": {
+        "enum": [
+          "fail",
+          "overwrite"
+        ],
+        "type": "string"
+      },
       "ContextBlock": {
         "enum": [
           "stable",
@@ -3508,6 +3515,45 @@
           "grants"
         ],
         "title": "CreateTokenRequest",
+        "type": "object"
+      },
+      "CreateTransfer": {
+        "additionalProperties": false,
+        "properties": {
+          "from_device": {
+            "format": "uuid",
+            "title": "From Device",
+            "type": "string"
+          },
+          "from_path": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "From Path",
+            "type": "string"
+          },
+          "on_conflict": {
+            "$ref": "#/components/schemas/ConflictPolicy",
+            "default": "fail"
+          },
+          "to_device": {
+            "format": "uuid",
+            "title": "To Device",
+            "type": "string"
+          },
+          "to_path": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "To Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from_device",
+          "from_path",
+          "to_device",
+          "to_path"
+        ],
+        "title": "CreateTransfer",
         "type": "object"
       },
       "CreateUser": {
@@ -5156,6 +5202,18 @@
             "title": "Token",
             "type": "string",
             "writeOnly": true
+          },
+          "via": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Via"
           }
         },
         "required": [
@@ -6656,6 +6714,94 @@
         ],
         "type": "string"
       },
+      "GuestActivity": {
+        "properties": {
+          "grantee_id": {
+            "format": "uuid",
+            "title": "Grantee Id",
+            "type": "string"
+          },
+          "job_id": {
+            "format": "uuid",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "stage": {
+            "$ref": "#/components/schemas/GuestStage"
+          },
+          "ts": {
+            "format": "date-time",
+            "title": "Ts",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "grantee_id",
+          "stage",
+          "ts"
+        ],
+        "title": "GuestActivity",
+        "type": "object"
+      },
+      "GuestRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed": {
+            "default": false,
+            "title": "Confirmed",
+            "type": "boolean"
+          },
+          "input": {
+            "maxLength": 16384,
+            "title": "Input",
+            "type": "string"
+          },
+          "timeout_s": {
+            "default": 60,
+            "maximum": 300.0,
+            "minimum": 1.0,
+            "title": "Timeout S",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "input"
+        ],
+        "title": "GuestRequest",
+        "type": "object"
+      },
+      "GuestResult": {
+        "additionalProperties": false,
+        "properties": {
+          "exit_code": {
+            "maximum": 255.0,
+            "minimum": -1.0,
+            "title": "Exit Code",
+            "type": "integer"
+          },
+          "output": {
+            "maxLength": 32768,
+            "title": "Output",
+            "type": "string"
+          }
+        },
+        "required": [
+          "exit_code",
+          "output"
+        ],
+        "title": "GuestResult",
+        "type": "object"
+      },
+      "GuestStage": {
+        "enum": [
+          "started",
+          "finished",
+          "failed",
+          "cancelled"
+        ],
+        "type": "string"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -7678,6 +7824,65 @@
         "maxLength": 120,
         "minLength": 1,
         "type": "string"
+      },
+      "LateResultView": {
+        "properties": {
+          "adopted_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adopted At"
+          },
+          "device_id": {
+            "format": "uuid",
+            "title": "Device Id",
+            "type": "string"
+          },
+          "dispatch_id": {
+            "format": "uuid",
+            "title": "Dispatch Id",
+            "type": "string"
+          },
+          "epoch": {
+            "title": "Epoch",
+            "type": "integer"
+          },
+          "exit_code": {
+            "title": "Exit Code",
+            "type": "integer"
+          },
+          "received_at": {
+            "format": "date-time",
+            "title": "Received At",
+            "type": "string"
+          },
+          "step": {
+            "title": "Step",
+            "type": "integer"
+          },
+          "timed_out": {
+            "title": "Timed Out",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "dispatch_id",
+          "device_id",
+          "epoch",
+          "step",
+          "received_at",
+          "exit_code",
+          "timed_out",
+          "adopted_at"
+        ],
+        "title": "LateResultView",
+        "type": "object"
       },
       "LayoutBody": {
         "additionalProperties": false,
@@ -12549,6 +12754,35 @@
         "title": "RegistrationPolicy",
         "type": "object"
       },
+      "RelayInvitation": {
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "port": {
+            "title": "Port",
+            "type": "integer"
+          },
+          "server": {
+            "title": "Server",
+            "type": "string"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "server",
+          "token",
+          "expires_at",
+          "port"
+        ],
+        "title": "RelayInvitation",
+        "type": "object"
+      },
       "RememberBody": {
         "additionalProperties": false,
         "properties": {
@@ -13809,6 +14043,17 @@
         "title": "StartWorkflow",
         "type": "object"
       },
+      "State": {
+        "enum": [
+          "running",
+          "paused",
+          "verifying",
+          "done",
+          "cancelled",
+          "failed"
+        ],
+        "type": "string"
+      },
       "StepStatus": {
         "enum": [
           "waiting",
@@ -14742,6 +14987,22 @@
         "title": "TransferBody",
         "type": "object"
       },
+      "TransferList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TransferView"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "TransferList",
+        "type": "object"
+      },
       "TransferReply": {
         "properties": {
           "bytes": {
@@ -14758,6 +15019,131 @@
           "bytes"
         ],
         "title": "TransferReply",
+        "type": "object"
+      },
+      "TransferView": {
+        "properties": {
+          "bytes_done": {
+            "title": "Bytes Done",
+            "type": "integer"
+          },
+          "chunk_size": {
+            "title": "Chunk Size",
+            "type": "integer"
+          },
+          "content_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Hash"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "dest_device": {
+            "format": "uuid",
+            "title": "Dest Device",
+            "type": "string"
+          },
+          "dest_path": {
+            "title": "Dest Path",
+            "type": "string"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "manifest_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Sha256"
+          },
+          "on_conflict": {
+            "$ref": "#/components/schemas/ConflictPolicy"
+          },
+          "route": {
+            "const": "via_server",
+            "default": "via_server",
+            "title": "Route",
+            "type": "string"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size"
+          },
+          "source_device": {
+            "format": "uuid",
+            "title": "Source Device",
+            "type": "string"
+          },
+          "source_path": {
+            "title": "Source Path",
+            "type": "string"
+          },
+          "stale": {
+            "default": false,
+            "title": "Stale",
+            "type": "boolean"
+          },
+          "status": {
+            "$ref": "#/components/schemas/State"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source_device",
+          "source_path",
+          "dest_device",
+          "dest_path",
+          "on_conflict",
+          "status",
+          "size",
+          "bytes_done",
+          "chunk_size",
+          "content_hash",
+          "manifest_sha256",
+          "created_at",
+          "updated_at",
+          "error_code"
+        ],
+        "title": "TransferView",
         "type": "object"
       },
       "Transport": {
@@ -24713,6 +25099,62 @@
         ]
       }
     },
+    "/v1/devices/{device_id}/agents/sessions/{session_id}/patch": {
+      "post": {
+        "description": "Return an owner's completed, digest-verified patch as untrusted data.",
+        "operationId": "session_patch_v1_devices__device_id__agents_sessions__session_id__patch_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Session Patch",
+        "tags": [
+          "agents"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
     "/v1/devices/{device_id}/capabilities": {
       "get": {
         "operationId": "capabilities_v1_devices__device_id__capabilities_get",
@@ -26197,6 +26639,146 @@
         ]
       }
     },
+    "/v1/devices/{device_id}/guest-jobs": {
+      "get": {
+        "description": "Only the requester's own metadata, even after a grant is withdrawn.",
+        "operationId": "guest_activity_v1_devices__device_id__guest_jobs_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/GuestActivity"
+                  },
+                  "title": "Response Guest Activity V1 Devices  Device Id  Guest Jobs Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Guest Activity",
+        "tags": [
+          "device sharing"
+        ]
+      },
+      "post": {
+        "operationId": "submit_guest_job_v1_devices__device_id__guest_jobs_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuestResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Submit Guest Job",
+        "tags": [
+          "device sharing"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
     "/v1/devices/{device_id}/inventory": {
       "get": {
         "operationId": "inventory_v1_devices__device_id__inventory_get",
@@ -26609,6 +27191,62 @@
           "network"
         ],
         "x-mantle-idempotent": false
+      }
+    },
+    "/v1/devices/{device_id}/links/{link_id}/enrollment": {
+      "post": {
+        "description": "Start an enrollment-only forward. The SSH relay never receives the token.",
+        "operationId": "invite_target_v1_devices__device_id__links__link_id__enrollment_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "link_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Link Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayInvitation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Invite Target",
+        "tags": [
+          "network"
+        ],
+        "x-mantle-idempotent": false,
+        "x-mantle-step-up": true
       }
     },
     "/v1/devices/{device_id}/links/{link_id}/{action}": {
@@ -40717,6 +41355,101 @@
         "x-mantle-idempotent": false
       }
     },
+    "/v1/runs/{run_id}/late-results": {
+      "get": {
+        "operationId": "late_results_v1_runs__run_id__late_results_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/LateResultView"
+                  },
+                  "title": "Response Late Results V1 Runs  Run Id  Late Results Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Late Results",
+        "tags": [
+          "devices"
+        ]
+      }
+    },
+    "/v1/runs/{run_id}/late-results/{dispatch_id}/adopt": {
+      "post": {
+        "description": "Record an owner decision without changing the active run's cursor or state.",
+        "operationId": "adopt_v1_runs__run_id__late_results__dispatch_id__adopt_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "dispatch_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Dispatch Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Adopt",
+        "tags": [
+          "devices"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
     "/v1/scopes": {
       "get": {
         "operationId": "list_scopes_v1_scopes_get",
@@ -43129,6 +43862,168 @@
           "tokens"
         ],
         "x-mantle-idempotent": true
+      }
+    },
+    "/v1/transfers": {
+      "get": {
+        "operationId": "list_transfers_v1_transfers_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Transfers",
+        "tags": [
+          "transfers"
+        ]
+      },
+      "post": {
+        "operationId": "create_transfer_v1_transfers_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTransfer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Transfer",
+        "tags": [
+          "transfers"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/transfers/{transfer_id}": {
+      "get": {
+        "operationId": "get_transfer_v1_transfers__transfer_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "transfer_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Transfer Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Transfer",
+        "tags": [
+          "transfers"
+        ]
+      }
+    },
+    "/v1/transfers/{transfer_id}/{action}": {
+      "post": {
+        "operationId": "control_transfer_v1_transfers__transfer_id___action__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "transfer_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Transfer Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "action",
+            "required": true,
+            "schema": {
+              "enum": [
+                "pause",
+                "resume",
+                "cancel"
+              ],
+              "title": "Action",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Control Transfer",
+        "tags": [
+          "transfers"
+        ],
+        "x-mantle-idempotent": false
       }
     },
     "/v1/triggers": {

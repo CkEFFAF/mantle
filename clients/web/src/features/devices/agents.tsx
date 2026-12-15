@@ -1,14 +1,24 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
+import { useEffect, useRef, useState } from 'react'
+import { useStepUp } from '../auth/step-up'
+import { workspaceFeatures } from '../auth/features'
+import { useAction } from '../../ui/use-action'
+import { useMobile } from '../../ui/mobile'
+import { panelKey } from '../../panels/api'
+import { partHash, uploadFile } from '../../panels/library-upload'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
 import { responseData } from '../../api/result'
-import { QueryStatus, Section, formatTime } from '../../ui/workspace'
+import { ActionError, QueryStatus, Section, formatTime } from '../../ui/workspace'
 import styles from '../../ui/workspace.module.css'
 import { useViewer, viewerKey } from '../auth/viewer'
 
 export function AgentInventory({ deviceId }: { deviceId: string }) {
   const { t, i18n } = useTranslation()
   const { profile } = useViewer()
+  const features = useQuery(workspaceFeatures)
+  const mobile = useMobile()
   const agents = useQuery({
     queryKey: [...viewerKey(profile.user_id), 'devices', deviceId, 'agents'],
     queryFn: async ({ signal }) => responseData(await api.GET('/v1/devices/{device_id}/agents', {
@@ -38,7 +48,45 @@ export function AgentInventory({ deviceId }: { deviceId: string }) {
         {(typeof run.usage.input_tokens === 'number' || typeof run.usage.output_tokens === 'number') &&
           <div>{t('devices.agentInventory.tokens', { input: run.usage.input_tokens ?? '—', output: run.usage.output_tokens ?? '—' })}</div>}
         {typeof run.workspace.branch === 'string' && <code className={styles.meta}>{run.workspace.branch}</code>}
+        {features.data?.layouts && !mobile && run.status === 'done' && run.workspace.patch === run.id.replaceAll('-', '') + '.patch'
+          && typeof run.workspace.patch_sha256 === 'string' && /^[0-9a-f]{64}$/.test(run.workspace.patch_sha256) &&
+          <SavePatch device={deviceId} session={run.id} digest={run.workspace.patch_sha256} />}
       </li>)}</ul>
     </>}
   </Section>
+}
+
+function SavePatch({ device, session, digest }: { device: string; session: string; digest: string }) {
+  const { t } = useTranslation()
+  const user = useViewer().profile.user_id
+  const query = useQueryClient()
+  const confirm = useStepUp()
+  const { busy, action, error } = useAction()
+  const [saved, setSaved] = useState<string>()
+  const pending = useRef<AbortController | null>(null)
+  useEffect(() => () => pending.current?.abort(), [])
+  const save = () => action(async () => {
+    const controller = new AbortController()
+    pending.current = controller
+    const scope = 'user:' + user
+    const bytes = await confirm(async headers => responseData(await api.POST('/v1/devices/{device_id}/agents/sessions/{session_id}/patch', {
+      headers, params: { path: { device_id: device, session_id: session } },
+      parseAs: 'arrayBuffer', signal: controller.signal,
+    })))
+    if (await partHash(bytes) !== digest) throw { error: { code: 'upload_changed' } }
+    controller.signal.throwIfAborted()
+    const file = new File([bytes], 'mantle-' + session.replaceAll('-', '') + '.patch', { type: 'application/octet-stream' })
+    const item = await uploadFile(file, scope, null, null, controller.signal, () => {}, digest)
+    setSaved(item.id)
+    pending.current = null
+    await query.invalidateQueries({ queryKey: [...panelKey(user, scope), 'library'] })
+  })
+  return <div>
+    <p className={styles.meta}>{t('devices.patch.note')}</p>
+    {saved ? <Link to="/library" search={{ focus: saved }}>{t('devices.patch.open')}</Link>
+      : <button className={styles.button} type="button" disabled={busy} onClick={() => { void save() }}>
+        {t(busy ? 'devices.patch.saving' : 'devices.patch.save')}
+      </button>}
+    <ActionError error={error} />
+  </div>
 }
