@@ -6,7 +6,7 @@
 
 很多计算资源（实验室 GPU 服务器、集群节点）不能直接访问 Mantle 服务器，只能经某台已登记设备（跳板）到达。本模块建立设备图，让服务器经中继与这些机器通信，并把其上的 Web 服务（TensorBoard、Jupyter）安全地呈现给用户。
 
-## 2. 数据模型（迁移 0034）
+## 2. 数据模型（迁移 0047）
 
 | 表 | 关键列 |
 | --- | --- |
@@ -33,6 +33,10 @@
 - `GET /v1/devices/{id}/proxy/{port}/...`：服务器经设备连接（必要时多跳）转发 HTTP 与 WebSocket 到目标设备的 `localhost:<port>`。
 - 只允许设备本地策略中登记的端口（如 6006、8888），每个代理会话签发短期令牌（10 分钟，绑定用户、设备、端口），通过独立子路径 Cookie 携带。
 - 代理响应在沙箱化 iframe 中显示，`Content-Security-Policy: sandbox allow-scripts allow-forms`，独立源（`proxy.<host>` 子域，配置 `MANTLE_PROXY_ORIGIN`）防止与主站共享 Cookie。
+
+### 3.4 首版部署约束（M6-07）
+
+主站不放开外源框架，使用独立主机名的新标签页。服务端在响应上设置 sandbox，并允许同源脚本请求携带路径 Cookie。此源仅用于属主信任的本机服务，多个视图共享源，禁止注册服务工作线程。链接和会话 Cookie 使用两种签名域，拒绝跨源写入、无有效登录或端口不符的调用。WebSocket 额外校验 Origin 与协商能力，按 [操作说明](../../development/m6-proxy-views.md) 限流并检查登录状态。访客接入前必须隔离不同信任域。
 
 ## 4. 行为
 

@@ -26,7 +26,7 @@ from mantle_protocol.model_completion import (
 )
 from pydantic import ValidationError
 
-from . import files, jobs
+from . import files, jobs, proxy, proxy_socket
 from .acp import AgentError, agent_settings, available_agents, run_agent
 from .brief import BriefUnavailable
 from .files import OperationError, allowed_roots
@@ -39,7 +39,18 @@ set_allowed = files.set_allowed
 MAX_LINE = 4000
 TAIL = 16 * 1024
 MAX_TIMEOUT = 24 * 3600
-FEATURES = ("invoke.v1", "call.v1", "brief.v1", "files", "files.v2", "shell", "acp", "jobs.v1")
+FEATURES = (
+    "invoke.v1",
+    "call.v1",
+    "brief.v1",
+    "files",
+    "files.v2",
+    "shell",
+    "acp",
+    "jobs.v1",
+    proxy.FEATURE,
+    proxy_socket.FEATURE,
+)
 
 type Emit = Callable[[str, str], Awaitable[None]]
 type ToolCall = Callable[[str, dict[str, Any]], Awaitable[tuple[bool, str]]]
@@ -53,9 +64,13 @@ class Operations:
 
     local_model: LocalModel | None = field(default_factory=LocalModel.from_environment)
     _files: files.DeviceFiles = field(init=False)
+    sockets: proxy_socket.Sockets = field(init=False)
+    _proxy: proxy.LocalProxy = field(init=False)
 
     def __post_init__(self) -> None:
         self._files = files.DeviceFiles(self.directory)
+        self.sockets = proxy_socket.Sockets(self.directory)
+        self._proxy = proxy.LocalProxy(self.directory)
 
     def features(self) -> tuple[str, ...]:
         return (
@@ -105,6 +120,10 @@ class Operations:
                 ) from None
         if op in ("files.list", "files.stat", "files.read", "files.search", "files.write"):
             return await asyncio.to_thread(self._files.run, op, args)
+        if op.startswith("proxy.ws."):
+            return await self.sockets.run(op, args)
+        if op in ("proxy.http", "proxy.read"):
+            return await asyncio.to_thread(self._proxy.run, op, args)
         handler = {
             "system.info": self.info,
             "shell.exec": self.execute,
