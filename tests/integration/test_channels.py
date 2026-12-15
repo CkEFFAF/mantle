@@ -216,7 +216,8 @@ async def test_gateway_delivery_retries_activity_and_ciphertext(
         assert (
             await http.post(channel + "/verify", json={"code": "11111111"}, headers=theirs)
         ).status_code == 404
-        assert (await http.delete(channel + "?version=1", headers=theirs)).status_code == 404
+        foreign_delete = await http.delete(channel + "?version=1", headers=theirs)
+        assert foreign_delete.status_code == 404
         clock = FakeClock(SystemClock().now())
         db = await state.databases.get()
         sent = []
@@ -287,9 +288,8 @@ async def test_gateway_delivery_retries_activity_and_ciphertext(
                 and secret.encode() not in crypt
                 and secret not in str(jobs)
             )
-        assert (
-            await http.delete(channel + "?version=" + str(version), headers=mine)
-        ).status_code == 204
+        removed = await http.delete(channel + "?version=" + str(version), headers=mine)
+        assert removed.status_code == 204
 
 
 @pytest.mark.integration

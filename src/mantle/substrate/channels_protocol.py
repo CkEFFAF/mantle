@@ -235,19 +235,37 @@ def digest_job(owner: UUID, due: datetime) -> JobDraft:
 
 
 class ChannelStore(Protocol):
-    async def list_channels(self, ctx: TenantContext) -> list[Channel]: ...
+    async def list_channels(self, ctx: TenantContext) -> list[Channel]:
+        raise NotImplementedError
+
     async def create(
         self, ctx: TenantContext, key: UUID, body: NewChannel, now: datetime
-    ) -> Channel: ...
+    ) -> Channel:
+        raise NotImplementedError
+
     async def verify(
         self, ctx: TenantContext, key: UUID, code: str, now: datetime
-    ) -> Channel | None: ...
-    async def resend(self, ctx: TenantContext, key: UUID, now: datetime) -> Channel: ...
-    async def update(self, ctx: TenantContext, key: UUID, body: ChannelChange) -> Channel: ...
-    async def remove(self, ctx: TenantContext, key: UUID, version: int) -> None: ...
-    async def prepare(self, ctx: TenantContext, job: Job, now: datetime) -> Outgoing | None: ...
-    async def finish(self, ctx: TenantContext, job: Job, result: Result, now: datetime) -> None: ...
-    async def schedule(self, ctx: TenantContext) -> Schedule | None: ...
+    ) -> Channel | None:
+        raise NotImplementedError
+
+    async def resend(self, ctx: TenantContext, key: UUID, now: datetime) -> Channel:
+        raise NotImplementedError
+
+    async def update(self, ctx: TenantContext, key: UUID, body: ChannelChange) -> Channel:
+        raise NotImplementedError
+
+    async def remove(self, ctx: TenantContext, key: UUID, version: int) -> None:
+        raise NotImplementedError
+
+    async def prepare(self, ctx: TenantContext, job: Job, now: datetime) -> Outgoing | None:
+        raise NotImplementedError
+
+    async def finish(self, ctx: TenantContext, job: Job, result: Result, now: datetime) -> None:
+        raise NotImplementedError
+
+    async def schedule(self, ctx: TenantContext) -> Schedule | None:
+        raise NotImplementedError
+
     async def activity(
         self,
         ctx: TenantContext,
@@ -257,4 +275,5 @@ class ChannelStore(Protocol):
         settings: Schedule | None = None,
         job: Job | None = None,
         initialize: bool = False,
-    ) -> Summary | None: ...
+    ) -> Summary | None:
+        raise NotImplementedError

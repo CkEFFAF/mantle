@@ -13,7 +13,7 @@ from pydantic import SecretStr
 from mantle.core.tenancy import TenantContext
 
 from .actions import record_action
-from .channel_queue import _FIELDS, queue_channels
+from .channel_queue import queue_channels
 from .channels_protocol import (
     MORNING,
     SEND,
@@ -51,7 +51,7 @@ from .jobs import PostgresJobQueue
 from .jobs_protocol import Job
 from .registry import tenant_query
 
-_READ = f"""SELECT {_FIELDS},destination,failures,generation FROM public.notification_channels
+_READ = """SELECT id,kind,name,minimum,enabled,verified_at,version,requested_at,last_result,last_attempt,destination,failures,generation FROM public.notification_channels
             WHERE owner_id=$1 AND id=$2 FOR UPDATE"""
 _SUMMARY = """
     SELECT count(*) FROM public.notifications WHERE owner_id=$1 AND resolved_at IS NULL

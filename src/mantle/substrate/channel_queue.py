@@ -8,10 +8,6 @@ from .database import Connection, Database, DatabaseUnitOfWork
 from .inbox_protocol import PRIORITIES, Notice
 from .jobs import PostgresJobQueue
 
-_FIELDS = (
-    """id,kind,name,minimum,enabled,verified_at,version,requested_at,last_result,last_attempt"""
-)
-
 
 async def count_activity(
     conn: Connection,
