@@ -343,6 +343,7 @@ class DeviceLinks:
                                 BRIEF_FEATURE,
                                 "files.v2",
                                 "jobs.v1",
+                                "proxy.v1",
                             )
                             if feature in session.features
                         ],
@@ -430,6 +431,8 @@ class DeviceLinks:
                 or self._active.get(device_id) is not session
             ):
                 raise DeviceUnavailable("File service unavailable")
+        if op.startswith("proxy.") and "proxy.v1" not in session.features:
+            raise DeviceUnavailable("The device cannot open local web services")
         if op == "agent.run" and ("brief" in args or "fallback_brief" in args):
             if BRIEF_FEATURE not in session.features or lease_epoch is None or lease_epoch < 0:
                 raise DeviceUnavailable("The device cannot receive a session brief")
