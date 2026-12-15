@@ -22,8 +22,6 @@ from itertools import count
 from pathlib import Path
 from typing import Any
 
-import psutil
-
 from .brief import brief_prompt
 from .errors import DeviceError
 from .storage import _read, atomic_write
@@ -317,6 +315,9 @@ async def run_agent(
     permission_wait: float = PERMISSION_WAIT_S,
 ) -> dict[str, object]:
     """Run one prompt turn and return the stop reason, the reply text and the session id."""
+    if sys.platform == "win32":
+        import psutil
+
     if shutil.which(command[0]) is None:
         raise AgentError("not_found", f"{command[0]} is not installed on this device")
     process = await asyncio.create_subprocess_exec(

@@ -18,7 +18,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import httpx
 from mantle_protocol.model_completion import (
     MODEL_COMPLETE,
     LocalCompletionRequest,
@@ -162,6 +161,9 @@ class Operations:
             raise OperationError("validation_failed", "Invalid local model request") from None
         if request.model_id != model_id_feature(self.local_model.model):
             raise OperationError("provider_unavailable", "The configured device model changed")
+
+        import httpx
+
         try:
             response = await self.local_model.complete(request)
         except (httpx.HTTPError, ValueError):

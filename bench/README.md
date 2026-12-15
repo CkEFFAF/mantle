@@ -1,5 +1,19 @@
 # Mantle benchmarks
 
+## Standalone device idle
+
+From `device/`, run `uv run --locked pytest tests/test_idle.py -q -s` with
+`MANTLE_TEST_DEVICE_IDLE_REPORT` set to a new JSON file. Set
+`MANTLE_REQUIRE_DEVICE_IDLE_BUDGET=1` as well for the release check. This mode
+writes both measurements before failing on any missed target. Passing these
+two diagnostic profiles still requires separate default deployment measurements
+before release. Without a report
+path the normal device suite checks both handshakes and deferred imports in a
+few seconds. The gateway, personal credentials and PostgreSQL are unnecessary.
+See the [profiles and measurement limits](../docs/development/m7-device-idle.md).
+
+## Server benchmarks
+
 Run these commands from the repository root while `mantle-server` is running locally.
 
 ```sh

@@ -11,9 +11,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-import keyring
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from keyring.errors import KeyringError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .errors import DeviceError
@@ -104,6 +102,9 @@ class Vault:
         self.directory = directory
 
     def store(self, key: Ed25519PrivateKey) -> KeyRef:
+        import keyring
+        from keyring.errors import KeyringError
+
         key_id = secrets.token_hex(16)
         material = key.private_bytes_raw()
         encoded = base64.b64encode(material).decode("ascii")
@@ -122,23 +123,37 @@ class Vault:
             return KeyRef(id=key_id, backend="file")
         return KeyRef(id=key_id, backend="keyring")
 
+    @staticmethod
+    def _load_keyring(ref: KeyRef) -> bytes:
+        # Loading a file or DPAPI credential doesn't need the keyring backends.
+        import keyring
+        from keyring.errors import KeyringError
+
+        try:
+            value = keyring.get_password(_KEYRING, ref.id)
+        except KeyringError:
+            raise DeviceError("The device key could not be opened") from None
+        if value is None:
+            raise DeviceError("The device key is missing from the system key store")
+        return base64.b64decode(value, validate=True)
+
     def load(self, ref: KeyRef) -> Ed25519PrivateKey:
         try:
             if ref.backend == "keyring":
-                value = keyring.get_password(_KEYRING, ref.id)
-                if value is None:
-                    raise DeviceError("The device key is missing from the system key store")
-                material = base64.b64decode(value, validate=True)
+                material = self._load_keyring(ref)
             else:
                 material = _read(self.directory / f"{ref.id}.key", 4096)
                 if ref.backend == "dpapi":
                     material = _dpapi(material, protect=False)
             return Ed25519PrivateKey.from_private_bytes(material)
-        except (KeyringError, OSError, ValueError):
+        except (OSError, ValueError):
             raise DeviceError("The device key could not be opened") from None
 
     def delete(self, ref: KeyRef) -> None:
         if ref.backend == "keyring":
+            import keyring
+            from keyring.errors import KeyringError
+
             try:
                 if keyring.get_password(_KEYRING, ref.id) is not None:
                     keyring.delete_password(_KEYRING, ref.id)

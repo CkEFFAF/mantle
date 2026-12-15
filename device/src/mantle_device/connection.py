@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from itertools import count
 from pathlib import Path
 from time import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -72,8 +72,10 @@ from .enrollment import _url, make_csr, tls_context, verify_certificate
 from .errors import DeviceError
 from .inventory import JsonObject, collect_inventory
 from .operations import OperationError, Operations
-from .outbox import Outbox
 from .storage import Configuration, Enrollment, PreviousCredential, _read, atomic_write
+
+if TYPE_CHECKING:
+    from .outbox import Outbox
 
 _REFRESH_SECONDS = 86400
 CANCEL_OP = "invoke.cancel"
@@ -110,7 +112,7 @@ class _Wire:
         self.negotiated: frozenset[str] = frozenset()
         self.calls: dict[int, asyncio.Future[CallResultPayload]] = {}
 
-    async def flush(self, journal: Outbox) -> None:
+    async def flush(self, journal: "Outbox") -> None:
         while True:
             journal.changed.clear()
             batch = await asyncio.to_thread(journal.batch)
@@ -594,7 +596,9 @@ async def run_device(
                             await journal.stop()
                             journal = None
                         if "outbox" in granted:
-                            journal = journal or Outbox(config.directory, enrolled.device_id)
+                            from . import outbox
+
+                            journal = journal or outbox.Outbox(config.directory, enrolled.device_id)
                             wire.journal = journal
                         wire.files_v2 = "files.v2" in granted
                         wire.jobs_v1 = "jobs.v1" in granted

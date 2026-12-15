@@ -10,8 +10,6 @@ import warnings
 from pathlib import Path
 from uuid import UUID
 
-from cryptography import x509
-
 from . import relay
 from .acp import available_agents, configured_agents, set_agent
 from .agents import catalog, sandbox
@@ -105,6 +103,8 @@ def _arguments() -> argparse.ArgumentParser:
 
 
 def _display_status(config: Configuration) -> None:
+    from cryptography import x509
+
     enrolled = config.load()
     try:
         certificate = x509.load_pem_x509_certificate(enrolled.certificate_pem.encode("ascii"))
