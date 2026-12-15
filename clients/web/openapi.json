@@ -10616,6 +10616,40 @@
         "title": "ProjectReply",
         "type": "object"
       },
+      "ProxySessionBody": {
+        "properties": {
+          "port": {
+            "maximum": 65535.0,
+            "minimum": 1.0,
+            "title": "Port",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "port"
+        ],
+        "title": "ProxySessionBody",
+        "type": "object"
+      },
+      "ProxySessionReply": {
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "expires_at"
+        ],
+        "title": "ProxySessionReply",
+        "type": "object"
+      },
       "Quantity": {
         "minimum": 0.0,
         "type": "number"
@@ -24666,6 +24700,66 @@
         ],
         "x-mantle-confirm": "shell.exec",
         "x-mantle-idempotent": false
+      }
+    },
+    "/v1/devices/{device_id}/proxy-sessions": {
+      "post": {
+        "description": "Return a short-lived link to a local web service (such as TensorBoard on port 6006)\non one of your devices. The device must allow the port.",
+        "operationId": "open_view_v1_devices__device_id__proxy_sessions_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProxySessionBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProxySessionReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "The device is not yours"
+          },
+          "409": {
+            "description": "Local web services cannot be opened"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "description": "The device is offline"
+          }
+        },
+        "summary": "Open a web service running on a device"
       }
     },
     "/v1/devices/{device_id}/revoke": {
