@@ -31,9 +31,11 @@ from mantle.runtime.agent_tools import AgentToolCalls
 from mantle.substrate.database import CONNECTION_ERRORS
 from mantle.substrate.devices import PostgresDeviceRegistry, device_link_notifications
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.paths import PostgresPathStore
 from mantle.substrate.sync import PostgresDeviceSync
 from mantle.substrate.sync_protocol import Report
 
+from .path_sampling import PathSampler
 from .readiness import DatabaseProvider
 
 DEVICE_PATH = "/device/v4"
@@ -270,9 +272,26 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
             if config.database_url is not None
             else None
         )
+
+        async def sample_routes() -> None:
+            sampler = PathSampler(links, clock, ids, app.state.path_locks)
+            while True:
+                await asyncio.sleep(10)
+                try:
+                    db = await app.state.databases.get()
+                    if db is not None:
+                        await sampler.tick(PostgresPathStore(db))
+                except CONNECTION_ERRORS:
+                    _LOG.warning("Relay sampling storage unavailable")
+
+        sampling = asyncio.create_task(sample_routes()) if {"m2", "m6"} <= config.features else None
         try:
             yield
         finally:
+            if sampling is not None:
+                sampling.cancel()
+                with suppress(asyncio.CancelledError):
+                    await sampling
             if monitor is not None:
                 monitor.cancel()
                 with suppress(asyncio.CancelledError):

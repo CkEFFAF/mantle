@@ -775,3 +775,44 @@ async def test_stale_delivery_can_be_verified_while_the_source_is_offline():
     job.clock.advance(STALE_AFTER)
     await job.reconcile()
     assert job.item.status == "done" and devices.calls == [(SERVER, "files.stat")]
+
+
+@pytest.mark.parametrize("invalid", [None, "size", "base64", "offset", "eof"])
+async def test_rejected_reads_never_report_throughput(invalid):
+    from dataclasses import replace
+
+    sizes = []
+
+    class Metered(TwoDevices):
+        async def invoke(self, ctx, device_id, op, args, **kwargs):
+            reply = await super().invoke(ctx, device_id, op, args, **kwargs)
+            if op == "files.read":
+                if invalid == "size":
+                    reply.data["size"] += 1
+                if invalid == "base64":
+                    reply.data["data"] = "?" * 32768
+                if invalid == "offset":
+                    reply.data["offset"] = 123
+                if invalid == "eof":
+                    reply.data["eof"] = False
+                return replace(reply, measured=sizes.append)
+            return reply
+
+    devices = Metered()
+    devices.files[LAPTOP]["/data/sample"] = b"a" * 24576
+    request = copy_file(
+        devices,
+        ALICE,
+        source=LAPTOP,
+        source_path="/data/sample",
+        target=SERVER,
+        target_path="/srv/sample",
+        run_id=RUN,
+    )
+    if invalid:
+        with pytest.raises(TransferFailed):
+            await request
+        assert not sizes
+    else:
+        await request
+        assert sizes == [24576]

@@ -1,6 +1,5 @@
 """Device topology and explicitly user-initiated SSH links (M6-03)."""
 
-import asyncio
 from dataclasses import asdict
 from datetime import datetime
 from typing import Literal
@@ -11,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from mantle.core.errors import ErrorCode, MantleError
 from mantle.core.tenancy import TenantContext
+from mantle.fabric.links import DeviceLinks, DeviceUnavailable
 from mantle.fabric.paths import SERVER, Edge, best_path
 from mantle.runtime.devices import DeviceOffline, DeviceView
 from mantle.substrate.devices import PostgresDeviceRegistry
@@ -102,13 +102,15 @@ def _target(row: PathLink, views: dict[UUID, DeviceView]) -> UUID | None:
         for v in views.values()
         if v.online
         and v.id != row.from_device
-        and "via." + row.id.hex in v.features
+        and {f for f in v.features if f.startswith("via.")} == {"via." + row.id.hex}
         and row.to_device == v.id
     ]
     return candidates[0] if len(candidates) == 1 else None
 
 
-def _graph(views: dict[UUID, DeviceView], links: list[PathLink]) -> GraphView:
+def _graph(
+    views: dict[UUID, DeviceView], links: list[PathLink], confirmed: set[UUID] | None = None
+) -> GraphView:
     edges = [
         Edge(SERVER, v.id, 0, 1)
         for v in views.values()
@@ -123,6 +125,7 @@ def _graph(views: dict[UUID, DeviceView], links: list[PathLink]) -> GraphView:
             link.status = "unavailable"
         elif (
             target
+            and (confirmed is None or row.id in confirmed)
             and row.last_probe_at
             and row.status == "online"
             and "relay.v1" in source.features
@@ -151,10 +154,18 @@ def _graph(views: dict[UUID, DeviceView], links: list[PathLink]) -> GraphView:
 @router.get("/graph")
 async def graph(request: Request, principal: BrowserPrincipal) -> GraphView:
     ctx = principal.tenant()
-    return _graph(
-        await _owned(request, ctx),
-        await PostgresPathStore(await identity_database(request)).links(ctx),
-    )
+    views = await _owned(request, ctx)
+    rows = await PostgresPathStore(await identity_database(request)).links(ctx)
+    links: DeviceLinks | None = getattr(request.app.state, "device_links", None)
+    verified = {
+        r.id
+        for r in rows
+        if r.to_device
+        and r.last_probe_at
+        and links
+        and links.confirmed(ctx.user_id, r.from_device, r.to_device, r.id, r.last_probe_at)
+    }
+    return _graph(views, rows, verified)
 
 
 @router.post("/{device_id}/links", status_code=201, openapi_extra=_WRITE)
@@ -232,20 +243,45 @@ async def _operate(
 ) -> LinkView:
     store, row = await _find(request, ctx, device_id, link_id)
     now = request.app.state.work_clock.now()
-    start = asyncio.get_running_loop().time()
     rtt = None
+    rate = None
+    links: DeviceLinks | None = getattr(request.app.state, "device_links", None)
+    source = links.connection(ctx.user_id, device_id) if links else None
+    current = None
     target = None
     status: LinkStatus = "unavailable"
     try:
         active = await _call(request, ctx, row, "open" if action == "connect" else action)
-        rtt = round((asyncio.get_running_loop().time() - start) * 1000, 3)
         if active:
+            status = "pending"
             target = _target(row, await _owned(request, ctx))
-            status = "online" if target else "pending"
-    except DeviceOffline:
+            if links and target and source:
+                current = next(
+                    (
+                        d
+                        for d in links.routed()
+                        if d.target == target and d.link == row.id and d.owner == ctx.user_id
+                    ),
+                    None,
+                )
+                if current:
+                    rtt = await links.route_rtt(current)
+                    rate = current.mbps
+                    status = "online"
+    except (DeviceOffline, DeviceUnavailable, TimeoutError):
         status = "unavailable"
     try:
-        return LinkView(**asdict(await store.probe(ctx, row.id, target, status, now, rtt)))
+        saved = await store.probe(ctx, row.id, target, status, now, rtt, rate)
+        view = LinkView(**asdict(saved))
+        if (
+            links
+            and current
+            and source
+            and status == "online"
+            and not links.confirm(current, device_id, source, now)
+        ):
+            view.status = "unavailable"
+        return view
     except LinkMissing:
         raise _missing() from None
     except LinkConflict:

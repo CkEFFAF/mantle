@@ -219,6 +219,11 @@ class LinkBridge:
             self._pending.add((dispatch.run_id, dispatch.epoch))
         try:
             try:
+                meter = (
+                    links.transfer_meter(ctx.user_id, device_id)
+                    if isinstance(links, DeviceLinks) and op in ("files.read", "files.write")
+                    else None
+                )
                 result = await links.invoke(
                     ctx.user_id,
                     device_id,
@@ -240,7 +245,7 @@ class LinkBridge:
             if result.ok:
                 if dispatch:
                     return await delivery(dispatch)
-                return InvokeOutcome(True, result.data)
+                return InvokeOutcome(True, result.data, measured=meter)
             error = result.error
             return InvokeOutcome(
                 False,

@@ -74,7 +74,8 @@ export function NetworkPage() {
             <div><strong>{name(link.from_device)} → {link.to_device ? name(link.to_device) : link.alias}</strong>
               <div className={styles.meta}>{link.alias} · {t('devices.network.' + link.status)}
                 {link.last_probe_at && ' · ' + t('devices.network.recent') + ' ' + formatTime(link.last_probe_at, i18n.language)}
-                {link.rtt_ms != null && ' · ' + link.rtt_ms.toFixed(1) + ' ms'}</div></div>
+                {link.rtt_ms != null && ' · ' + link.rtt_ms.toFixed(1) + ' ms'}
+                {link.bandwidth_mbps != null && ' · ' + link.bandwidth_mbps.toFixed(2) + ' Mbit/s'}</div></div>
             {!readOnly && <div className={styles.actions}>
               {(['connect', 'probe', 'remove'] as const).map(op =>
                 <button key={op} className={op === 'remove' ? styles.danger : styles.button} disabled={busy}

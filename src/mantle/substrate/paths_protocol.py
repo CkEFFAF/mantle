@@ -52,5 +52,10 @@ class PathStore(Protocol):
     ) -> PathLink:
         raise NotImplementedError
 
+    async def rate(
+        self, ctx: TenantContext, link: UUID, target: UUID, stamp: datetime, mbps: float
+    ) -> bool:
+        raise NotImplementedError
+
     async def remove(self, ctx: TenantContext, link: UUID) -> None:
         raise NotImplementedError

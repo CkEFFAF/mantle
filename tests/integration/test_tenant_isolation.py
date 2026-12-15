@@ -109,6 +109,7 @@ TENANT_DEVICE_QUERIES = {
     "PostgresPathStore.links",
     "PostgresPathStore.add",
     "PostgresPathStore.probe",
+    "PostgresPathStore.rate",
     "PostgresPathStore.remove",
     "PostgresDeviceRegistry.create_enrollment",
     "PostgresDeviceRegistry.get",
