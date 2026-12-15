@@ -7,11 +7,14 @@
 """
 
 import argparse
+import math
+import os
 import sys
 from pathlib import Path
 
-from ._ingest import FORMATS, alive, ingest, read_config
-from ._run import MantleError, init
+from . import _run as sdk
+from ._ingest import FORMATS, ImportRun, alive, ingest, read_config
+from ._run import MantleError
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -39,14 +42,30 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"{args.path} is not a file")
     if args.pid is not None and not args.follow:
         parser.error("--pid needs --follow")
+    if args.pid is not None and not 0 < args.pid < 2**31:
+        parser.error("Invalid PID")
+    if not math.isfinite(args.poll) or args.poll <= 0:
+        parser.error("Invalid poll interval")
+    config = None
     try:
         config = read_config(args.config) if args.config else None
     except (OSError, ValueError) as error:
         parser.error(f"Could not read the config: {error}")
     name = args.name or args.path.resolve().parent.name or args.path.stem
     try:
-        run = init(args.project, name, config=config, tags=args.tags, notes=args.notes)
-    except MantleError as error:
+        url, token = os.getenv("MANTLE_URL"), os.getenv("MANTLE_TOKEN")
+        if not url or not token or os.getenv("MANTLE_MODE", "").lower() == "disabled":
+            raise MantleError("Import needs an enabled SDK with MANTLE_URL and MANTLE_TOKEN")
+        run = ImportRun(
+            sdk.http_transport(url, token),
+            project=args.project,
+            name=name,
+            config=config,
+            tags=args.tags,
+            notes=args.notes,
+            background=False,
+        )
+    except (MantleError, ValueError) as error:
         print(f"mantle: {error}", file=sys.stderr)
         return 1
     status = args.status
@@ -59,14 +78,21 @@ def main(argv: list[str] | None = None) -> int:
             keep_going=(lambda: alive(args.pid)) if args.pid is not None else (lambda: True),
             poll_s=max(0.2, args.poll),
         )
+        if not counts.records:
+            raise ValueError("No metrics were imported")
+        run.summary({"_import": {"file": args.path.name}})
     except KeyboardInterrupt:
+        status = "failed"
         counts = None
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, MantleError, OverflowError, RecursionError) as error:
         print(f"mantle: {error}", file=sys.stderr)
         status = "failed"
         counts = None
-    run.summary({"_import": {"file": args.path.name}})
-    run.finish(status)
+    try:
+        run.finish(status)
+    except (MantleError, ValueError) as error:
+        print(f"mantle: {error}", file=sys.stderr)
+        return 1
     if counts is not None:
         skipped = (
             f", skipped {counts.skipped_lines} unreadable lines" if counts.skipped_lines else ""

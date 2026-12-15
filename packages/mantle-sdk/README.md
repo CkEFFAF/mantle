@@ -40,10 +40,12 @@ python -m mantle_sdk import out/trainer_state.json --project nlp --name bert-ft 
 - Formats: JSON Lines (one object per line), CSV or TSV with a header row, and Hugging Face
   `trainer_state.json`. The format comes from the file name, or `--format`.
 - Each record is one step, taken from `step`, `global_step`, `iteration` or `iter` when it is a
-  whole number; otherwise steps continue from the last one. Text, timestamps and `_` fields
+  valid nonnegative integer. Omit the step for automatic numbering. Text, timestamps and `_` fields
   are skipped; nested values become `a/b` keys. Unreadable lines are counted and skipped.
 - `--follow` keeps reading as the job appends (a half-written last line waits for its end).
   `--pid` stops when that process exits; Ctrl-C also stops. `trainer_state.json` is re-read
   when it changes, and only new entries are logged.
 - The run is named after the log's folder unless `--name` is given, and closes as
-  `finished` (or `--status`). `--config` takes a JSON object of hyperparameters.
+  `finished` (or `--status`). A failed batch, invalid metric or interrupt exits nonzero.
+  Earlier batches may remain stored. Lines and CSV records are limited to 1 MiB and
+  trainer state to 64 MiB. `--config` takes a JSON object of hyperparameters.

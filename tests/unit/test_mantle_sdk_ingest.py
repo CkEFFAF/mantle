@@ -156,3 +156,100 @@ def test_a_live_process_is_seen_without_signalling_it() -> None:
 
     assert ingest.alive(os.getpid())
     assert not ingest.alive(2**22 + 12345)
+
+
+@pytest.mark.parametrize(
+    ("data", "reject"),
+    [
+        ('{"loss":1}\n', True),
+        ('{"invalid name":2}\n', False),
+        ('{"step":4611686018427387905,"loss":1}', False),
+        ('{"step":-1,"loss":1}', False),
+        ('{"loss":NaN}', False),
+        ('{"note":"only"}', False),
+        (json.dumps({f"k{i}": i for i in range(501)}), False),
+    ],
+)
+def test_import_refuses_unacknowledged_and_invalid_points(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    data: str,
+    reject: bool,
+) -> None:
+    requests: list[dict[str, Any]] = []
+
+    def server(method: str, path: str, body: Any) -> tuple[int, Any]:
+        requests.append(body)
+        if path.endswith("/metrics"):
+            assert reject
+            return 422, {}
+        return (201, {"id": "test"}) if method == "POST" else (200, {})
+
+    monkeypatch.setattr(sdk, "http_transport", lambda url, token: server)
+    monkeypatch.setenv("MANTLE_URL", "https://mantle.example.test")
+    monkeypatch.setenv("MANTLE_TOKEN", "test")
+    f = tmp_path / "test.jsonl"
+    f.write_text(data)
+    assert cli.main(["import", str(f), "--project", "training"]) == 1
+    assert requests[-1] == {"status": "failed"}
+    assert "Imported" not in capsys.readouterr().out
+
+
+def test_small_queue_applies_backpressure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    received: list[int] = []
+
+    def server(method: str, path: str, body: Any) -> tuple[int, Any]:
+        if path.endswith("/metrics"):
+            assert len(body["points"]) <= 3
+            received.extend(p["step"] for p in body["points"])
+            return 200, {}
+        return 201, {"id": "test"}
+
+    monkeypatch.setattr(sdk, "BUFFER_LIMIT", 3)
+    run = ingest.ImportRun(server, project="p", name="test", background=False)
+    path = tmp_path / "test.csv"
+    path.write_text("loss\n" + "2\n" * 100)
+    assert ingest.ingest(run, path).records == 100
+    assert received == list(range(100))
+
+
+def test_rotation_and_exit_trigger_one_final_read(tmp_path: Path) -> None:
+    f = tmp_path / "unknown"
+    f.write_bytes(b'\xef\xbb\xbf \n{"loss":1}\n{"loss":')
+
+    def replace(_: float) -> None:
+        other = tmp_path / "new"
+        other.write_text('{"step":5,"loss":2}\n{"step":6')
+        other.replace(f)
+
+    def running() -> bool:
+        if not f.read_bytes().endswith(b"6"):
+            return True
+        with f.open("a") as stream:
+            stream.write(',"loss":1}')
+        return False
+
+    run = Recorder()
+    ingest.ingest(run, f, follow=True, keep_going=running, sleep=replace)
+    assert [s for s, _ in run.logged] == [None, 5, 6]
+
+
+def test_trainer_validation_csv_and_size_limits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = tmp_path / "trainer_state.json"
+    for data in ['{"log_history":[', "{}", '{"log_history":[3]}']:
+        state.write_text(data)
+        with pytest.raises(ValueError):
+            ingest.ingest(Recorder(), state)
+    csv = tmp_path / "log.csv"
+    csv.write_text('step,note,loss\n3,"a\nb",1.0\n')
+    run = Recorder()
+    ingest.ingest(run, csv)
+    assert run.logged == [(3, {"loss": 1.0})]
+    monkeypatch.setattr(ingest, "MAX_LINE", 6)
+    monkeypatch.setattr(ingest, "MAX_STATE", 6)
+    for f in (csv, state):
+        with pytest.raises(ValueError, match="exceeds"):
+            ingest.ingest(Recorder(), f)
