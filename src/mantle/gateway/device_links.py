@@ -9,7 +9,13 @@ from http import HTTPStatus
 from uuid import UUID
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from mantle_protocol import MAX_FRAME_BYTES, CallResultPayload
+from mantle_protocol import (
+    MAX_FRAME_BYTES,
+    CallResultPayload,
+    OutboxAck,
+    OutboxBatch,
+    OutboxReceipt,
+)
 from pydantic import JsonValue
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
@@ -25,6 +31,8 @@ from mantle.runtime.agent_tools import AgentToolCalls
 from mantle.substrate.database import CONNECTION_ERRORS
 from mantle.substrate.devices import PostgresDeviceRegistry, device_link_notifications
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.sync import PostgresDeviceSync
+from mantle.substrate.sync_protocol import Report
 
 from .readiness import DatabaseProvider
 
@@ -182,6 +190,35 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
                 )
 
         links.on_inventory = inventory
+
+    if {"m2", "m6"} <= config.features:
+
+        async def accept(owner: UUID, device_id: UUID, batch: OutboxBatch) -> OutboxAck:
+            db = await app.state.databases.get()
+            if db is None:
+                raise SocketClosed
+            reports = [
+                Report(
+                    item.seq,
+                    UUID(item.dispatch_id),
+                    UUID(item.run_id),
+                    item.epoch,
+                    item.kind,
+                    item.payload,
+                )
+                for item in batch.items
+            ]
+            decisions = await PostgresDeviceSync(db, clock).receive(
+                background_principal(owner).tenant(), device_id, reports, clock.now()
+            )
+            return OutboxAck(
+                results=[
+                    OutboxReceipt(seq=item.seq, result=status)
+                    for item, status in zip(batch.items, decisions, strict=True)
+                ]
+            )
+
+        links.on_outbox = accept
 
     async def call(
         owner: UUID,

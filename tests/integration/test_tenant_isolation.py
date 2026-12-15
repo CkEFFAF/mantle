@@ -63,6 +63,7 @@ from mantle.substrate.routing import PostgresRoutingStore
 from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.search import PostgresDirectory
 from mantle.substrate.shares import PostgresSharingStore
+from mantle.substrate.sync import PostgresDeviceSync
 from mantle.substrate.tasks import PostgresTaskStore
 from mantle.substrate.transfers import PostgresTransferStore
 from mantle.substrate.triggers import PostgresTriggerStore
@@ -95,6 +96,11 @@ TENANT_DEVICE_QUERIES = {
     "PostgresTransferStore.get",
     "PostgresTransferStore.recent",
     "PostgresTransferStore.change",
+    "PostgresDeviceSync.arm",
+    "PostgresDeviceSync.receive",
+    "PostgresDeviceSync.outcome",
+    "PostgresDeviceSync.late",
+    "PostgresDeviceSync.adopt",
     "PostgresAgentStore.refresh",
     "PostgresAgentStore.installs",
     "PostgresAgentStore.start",
@@ -469,6 +475,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresDeviceRegistry,
             PostgresPathStore,
             PostgresAgentStore,
+            PostgresDeviceSync,
             PostgresTransferStore,
             PostgresSharingStore,
             PostgresGroupStore,

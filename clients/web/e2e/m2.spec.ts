@@ -3551,3 +3551,27 @@ test('M6 verified file transfer can pause, resume and cancel from the files pane
   await expect(page.getByText('Cancelled', { exact: true })).toBeVisible()
   expect(actions).toEqual(['transfers', 'pause', 'resume', 'cancel'])
 })
+
+test('M6 keeps the winning run when accepting a late result as reference', async ({ page }) => {
+  await installWorkspace(page)
+  const run = { id: id(859), device_id: id(860), attempt: 1, status: 'failed', started_at: now, summary: 'Lease expired' }
+  const late = { dispatch_id: id(861), device_id: run.device_id, step: 1, epoch: 3, exit_code: 0, timed_out: false, received_at: now }
+  let accepted = 0
+  await page.route('**/v1/features', route => route.fulfill({ json: { workspace: true, network: true } }))
+  await page.route('**/v1/tasks/*/runs', route => route.fulfill({ json: [run] }))
+  const path = '**/v1/runs/' + run.id + '/late-results'
+  await page.route(path, route => route.fulfill({ json: [{ ...late, adopted_at: accepted ? now : null }] }))
+  await page.route(path + '/' + late.dispatch_id + '/adopt', route => {
+    expect(route.request().method()).toBe('POST')
+    expect(route.request().headers()['x-csrf-token']).toBe('fixture-csrf')
+    accepted += 1
+    return route.fulfill({ status: 204 })
+  })
+  await page.goto('/tasks')
+  await page.getByRole('button', { name: 'Run history' }).first().click()
+  await expect(page.getByText('Step 2 · Lease 3 · Exit 0')).toBeVisible()
+  await page.getByRole('button', { name: 'Accept as reference' }).click()
+  await expect(page.getByText('Accepted', { exact: true })).toBeVisible()
+  await expect(page.getByText('Lease expired', { exact: true })).toBeVisible()
+  expect(accepted).toBe(1)
+})

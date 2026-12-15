@@ -1,5 +1,6 @@
 """Device work: the bridge bots use, direct invocation, folder grants and approvals."""
 
+import asyncio
 from collections.abc import Callable
 from datetime import datetime
 from typing import Annotated, Literal, NoReturn
@@ -37,6 +38,8 @@ from mantle.substrate.devices_protocol import CapabilityAd
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_protocol import EventActor, EventDraft
 from mantle.substrate.protocol import Owner
+from mantle.substrate.sync import PostgresDeviceSync
+from mantle.substrate.sync_protocol import Dispatch
 from mantle.substrate.tasks import PostgresTaskStore
 from mantle.substrate.tasks_protocol import owns_run_lease
 
@@ -61,14 +64,25 @@ class LinkBridge:
     """Reach devices through this process's device links."""
 
     def __init__(
-        self, links: Callable[[], DeviceLinks | None], database: Database, clock: Clock
+        self,
+        links: Callable[[], DeviceLinks | None],
+        database: Database,
+        clock: Clock,
+        *,
+        dispatch_ids: IdSource | None = None,
     ) -> None:
         self._find_links = links
+        self._dispatch_ids = dispatch_ids
+        self._pending: set[tuple[UUID, int]] = set()
+        self._sync = PostgresDeviceSync(database, clock)
         self._clock = clock
         events = PostgresEventLog(database, clock)
         self._registry = PostgresDeviceRegistry(database, events)
         self._tasks = PostgresTaskStore(database, events)
         self._events = events
+
+    def receiving(self, run_id: UUID, epoch: int) -> bool:
+        return (run_id, epoch) in self._pending
 
     async def candidates(self, ctx: TenantContext, ids: tuple[UUID, ...]) -> tuple[Candidate, ...]:
         links = self._find_links()
@@ -175,32 +189,68 @@ class LinkBridge:
             elif on_log is not None and event.message and await current(reply=True):
                 await on_log(event.level or "info", event.message)
 
-        try:
-            result = await links.invoke(
-                ctx.user_id,
-                device_id,
-                op,
-                args,
-                run_id=run_id,
-                timeout_s=timeout_s,
-                listener=listen,
-                lease_epoch=lease_epoch,
-            )
-        except DeviceUnavailable:
-            raise DeviceOffline from None
-        except TimeoutError:
-            return InvokeOutcome(False, None, "timeout", "The device did not answer in time")
-        if not await current(reply=True):
+        dispatch = None
+        deadline = asyncio.get_running_loop().time() + timeout_s
+        if (
+            self._dispatch_ids
+            and lease_epoch
+            and (op == "compute.job" or (op == "shell.exec" and args.get("job_step") is True))
+            and "outbox" in (links.online(ctx.user_id, device_id) or ())
+        ):
+            latest = await self._tasks.get_run(ctx, run_id)
+            step = latest.checkpoint.get("next_step") if latest else None
+            if type(step) is not int:
+                raise DeviceOffline
+            dispatch = Dispatch(self._dispatch_ids(), run_id, device_id, lease_epoch, step)
+            if not await self._sync.arm(ctx, dispatch, self._clock.now()):
+                raise DeviceOffline
+            args = {**args, "dispatch_id": str(dispatch.id)}
+
+        async def delivery(bound: Dispatch) -> InvokeOutcome:
+            # During a disconnect the supervisor waits without extending the lease.
+            while asyncio.get_running_loop().time() < deadline and await current():
+                receipt = await self._sync.outcome(ctx, bound, self._clock.now())
+                if receipt is not None and await current(reply=True):
+                    return InvokeOutcome(True, receipt)
+                await asyncio.sleep(0.5)
             raise DeviceOffline
-        if result.ok:
-            return InvokeOutcome(True, result.data)
-        error = result.error
-        return InvokeOutcome(
-            False,
-            None,
-            None if error is None else error.code.value,
-            None if error is None else error.message,
-        )
+
+        if dispatch:
+            self._pending.add((dispatch.run_id, dispatch.epoch))
+        try:
+            try:
+                result = await links.invoke(
+                    ctx.user_id,
+                    device_id,
+                    op,
+                    args,
+                    run_id=run_id,
+                    timeout_s=timeout_s,
+                    listener=listen,
+                    lease_epoch=lease_epoch,
+                )
+            except DeviceUnavailable:
+                if dispatch:
+                    return await delivery(dispatch)
+                raise DeviceOffline from None
+            except TimeoutError:
+                return InvokeOutcome(False, None, "timeout", "The device did not answer in time")
+            if not await current(reply=True):
+                raise DeviceOffline
+            if result.ok:
+                if dispatch:
+                    return await delivery(dispatch)
+                return InvokeOutcome(True, result.data)
+            error = result.error
+            return InvokeOutcome(
+                False,
+                None,
+                None if error is None else error.code.value,
+                None if error is None else error.message,
+            )
+        finally:
+            if dispatch:
+                self._pending.discard((dispatch.run_id, dispatch.epoch))
 
 
 async def bridge(request: HTTPConnection) -> LinkBridge:

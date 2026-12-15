@@ -102,6 +102,7 @@ def test_m26_event_types_have_closed_json_schemas() -> None:
         "task.updated",
         "run.started",
         "run.progress",
+        "outbox.adopted",
         "outbox.fenced",
         "workflow.created",
         "workflow.updated",

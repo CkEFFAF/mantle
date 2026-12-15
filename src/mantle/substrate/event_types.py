@@ -392,6 +392,7 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "run.started": _RunPayload,
         "run.progress": _RunPayload,
         "outbox.fenced": _FencedPayload,
+        "outbox.adopted": _FencedPayload,
         "workflow.created": _WorkflowPayload,
         "workflow.updated": _WorkflowPayload,
         "workflow.deleted": _WorkflowPayload,

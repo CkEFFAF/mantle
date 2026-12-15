@@ -7725,6 +7725,65 @@
         "minLength": 1,
         "type": "string"
       },
+      "LateResultView": {
+        "properties": {
+          "adopted_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adopted At"
+          },
+          "device_id": {
+            "format": "uuid",
+            "title": "Device Id",
+            "type": "string"
+          },
+          "dispatch_id": {
+            "format": "uuid",
+            "title": "Dispatch Id",
+            "type": "string"
+          },
+          "epoch": {
+            "title": "Epoch",
+            "type": "integer"
+          },
+          "exit_code": {
+            "title": "Exit Code",
+            "type": "integer"
+          },
+          "received_at": {
+            "format": "date-time",
+            "title": "Received At",
+            "type": "string"
+          },
+          "step": {
+            "title": "Step",
+            "type": "integer"
+          },
+          "timed_out": {
+            "title": "Timed Out",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "dispatch_id",
+          "device_id",
+          "epoch",
+          "step",
+          "received_at",
+          "exit_code",
+          "timed_out",
+          "adopted_at"
+        ],
+        "title": "LateResultView",
+        "type": "object"
+      },
       "LayoutBody": {
         "additionalProperties": false,
         "properties": {
@@ -40911,6 +40970,101 @@
         "summary": "Interrupt Run",
         "tags": [
           "tasks"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/runs/{run_id}/late-results": {
+      "get": {
+        "operationId": "late_results_v1_runs__run_id__late_results_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/LateResultView"
+                  },
+                  "title": "Response Late Results V1 Runs  Run Id  Late Results Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Late Results",
+        "tags": [
+          "devices"
+        ]
+      }
+    },
+    "/v1/runs/{run_id}/late-results/{dispatch_id}/adopt": {
+      "post": {
+        "description": "Record an owner decision without changing the active run's cursor or state.",
+        "operationId": "adopt_v1_runs__run_id__late_results__dispatch_id__adopt_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "dispatch_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Dispatch Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Adopt",
+        "tags": [
+          "devices"
         ],
         "x-mantle-idempotent": false
       }
