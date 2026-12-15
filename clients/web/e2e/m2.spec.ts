@@ -3478,3 +3478,32 @@ test('M5 workflow deep links do not request data when automations are disabled',
   }
   expect(calls).toBe(0)
 })
+
+test('M6 device network shows actual hops and adds an owner link without sending credentials', async ({ page }, testInfo) => {
+  await installWorkspace(page)
+  const source = id(810)
+  const target = id(811)
+  const graph: Schemas['GraphView'] = {
+    devices: [
+      { id: source, name: 'Studio', online: true, relay: true, path: [source] },
+      { id: target, name: 'Lab GPU', online: true, relay: false, path: [source, target] },
+    ],
+    links: [],
+  }
+  await page.route('**/v1/features', route => route.fulfill({ json: { workspace: true, network: true } }))
+  await page.route('**/v1/devices/graph', route => route.fulfill({ json: graph }))
+  await page.route('**/v1/devices/*/links', route => {
+    expect(route.request().postDataJSON()).toEqual({ alias: 'research', kind: 'ssh', to_device: target })
+    const link = { id: id(812), from_device: source, to_device: target, alias: 'research', created_at: now,
+      status: 'online' as const, last_probe_at: now, rtt_ms: 5, bandwidth_mbps: null, kind: 'ssh' }
+    graph.links.push(link)
+    return route.fulfill({ status: 201, json: link })
+  })
+  await page.goto('/network')
+  await expect(page.getByText('Mantle → Studio →')).toBeVisible()
+  await page.locator('select[name=target]').selectOption(target)
+  await page.locator('input[name=alias]').fill('research')
+  await page.locator('form button[type=submit]').click()
+  await expect(page.getByText('research ·', { exact: false })).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('m6-network.png') })
+})

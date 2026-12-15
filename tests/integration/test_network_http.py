@@ -1,0 +1,98 @@
+import asyncio
+from pathlib import Path
+from uuid import UUID
+
+import pytest
+from conftest import DatabaseUrls
+from httpx2 import ASGITransport, AsyncClient
+from pydantic import SecretStr
+from test_device_links import _seed
+from test_device_store import DEVICE, OTHER, OWNER
+from test_device_store import registry_db as registry_db
+
+from mantle.auth.sessions import CSRF_HEADER
+from mantle.core.clock import SystemClock
+from mantle.core.fakes import FakeClock
+from mantle.core.settings import PasswordKdfSettings, Settings
+from mantle.core.tenancy import TenantContext
+from mantle.gateway.app import create_app
+from mantle.substrate.auth import PostgresAuthStore
+from mantle.substrate.database import Database
+
+
+@pytest.mark.integration
+async def test_network_is_owned_and_uses_recent_login(
+    migrated_database: DatabaseUrls, registry_db: Database, tmp_path: Path
+) -> None:
+    origin = "https://network.example.test"
+    secrets = tmp_path / "keys"
+    await _seed(registry_db, secrets, FakeClock(SystemClock().now()))
+    app = create_app(
+        Settings(
+            database_url=SecretStr(migrated_database.app),
+            secrets_dir=secrets,
+            features=frozenset({"m1", "m2", "m6"}),
+            public_url=origin,
+            password_kdf=PasswordKdfSettings(time_cost=1, memory_cost_kib=8),
+        )
+    )
+    transport = ASGITransport(app=app, client=("192.0.2.207", 12345))
+    password = "synthetic fourteen green mountains"
+    graph = "/v1/devices/graph"
+    root = f"/v1/devices/{DEVICE}/links"
+    body = {"alias": "lab"}
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(base_url=origin, transport=transport) as owner,
+        AsyncClient(base_url=origin, transport=transport) as other,
+        asyncio.timeout(30),
+    ):
+        while (db := await app.state.databases.get()) is None:
+            await asyncio.sleep(0.01)
+        auth = PostgresAuthStore(db)
+
+        async def login(client: AsyncClient, ctx: TenantContext) -> dict[str, str]:
+            user = await auth.user_by_id(ctx.user_id)
+            assert user
+            digest = await app.state.password_hasher.hash_new(
+                password, username=user.username, email=user.email
+            )
+            await auth.update_user(user.id, {"password_hash": digest})
+            logged = await client.post(
+                "/v1/auth/login", json={"login": user.username, "password": password}
+            )
+            headers = {CSRF_HEADER: logged.json()["csrf_token"]}
+            assert (await client.post(root, headers=headers, json=body)).status_code == 401
+            step = await client.post(
+                "/v1/auth/step-up", headers=headers, json={"password": password}
+            )
+            assert step.status_code == 204
+            return {CSRF_HEADER: step.headers[CSRF_HEADER]}
+
+        assert (await owner.get(graph)).status_code == 401
+        alice = await login(owner, OWNER)
+        bob = await login(other, OTHER)
+        assert (await other.post(root, headers=bob, json=body)).status_code == 404
+        for invalid in [
+            {"alias": "-oUnsafe"},
+            {"alias": "user@host"},
+            {"alias": "alias", "secret": "never"},
+        ]:
+            assert (await owner.post(root, headers=alice, json=invalid)).status_code == 422
+        assert (
+            await owner.post(root, headers=alice, json={**body, "to_device": str(UUID(int=123))})
+        ).status_code == 404
+        issued = await owner.post(root, headers=alice, json=body)
+        assert issued.status_code == 201, issued.text
+        assert (await owner.post(root, headers=alice, json=body)).status_code == 409
+        route = root + "/" + issued.json()["id"]
+        assert (await other.get(graph)).json() == {"devices": [], "links": []}
+        for action in ("probe", "connect"):
+            assert (await other.post(route + "/" + action, headers=bob)).status_code == 404
+            probe = await owner.post(route + "/" + action, headers=alice)
+            assert probe.status_code == 200 and probe.json()["status"] == "unavailable"
+        view = (await owner.get(graph)).json()
+        assert view["devices"][0]["path"] == [] and view["links"][0]["status"] == "unavailable"
+        assert (await other.delete(route, headers=bob)).status_code == 404
+        assert (await owner.delete(route, headers=alice)).status_code == 204
+        assert (await owner.get(graph)).json()["links"] == []

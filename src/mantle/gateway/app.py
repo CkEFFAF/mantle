@@ -59,6 +59,7 @@ from .routes import (
     login,
     memory,
     mfa,
+    network,
     office,
     panels,
     passkeys,
@@ -105,6 +106,7 @@ class FeaturesResponse(BaseModel):
     memory: bool | None = None
     layouts: bool | None = None
     approvals: bool | None = None
+    network: bool | None = None
 
 
 class _SliderMailer:
@@ -259,6 +261,7 @@ def create_app(
                 memory=True if {"m2", "m3"} <= config.features else None,
                 layouts=True if {"m2", "m4"} <= config.features else None,
                 approvals=True if {"m2", "m5"} <= config.features else None,
+                network=True if {"m2", "m6"} <= config.features else None,
             )
 
     @api.get(
@@ -297,6 +300,9 @@ def create_app(
         passkeys.install(app, public_url=config.public_url)
         tokens.install(app)
         admin.install(app)
+        if {"m2", "m6"} <= config.features:
+            app.state.path_locks = [asyncio.Lock() for _ in range(64)]
+            app.include_router(network.router)
         devices.install(app, config, clock, next_id)
         sharing.install(app)
         if config.device_endpoint is not None and config.device_auth == "challenge":
@@ -351,6 +357,7 @@ def create_app(
             memory="m3" in config.features,
             layouts="m4" in config.features,
             approvals="m5" in config.features,
+            network="m6" in config.features,
             office_url=config.office_url if {"m2", "m4"} <= config.features else None,
         )
     return app

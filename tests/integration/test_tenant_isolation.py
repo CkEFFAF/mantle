@@ -51,6 +51,7 @@ from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_writer import PostgresMemoryWriterStore
 from mantle.substrate.nightly import PostgresNightStore
 from mantle.substrate.panels import PostgresPanelStore
+from mantle.substrate.paths import PostgresPathStore
 from mantle.substrate.protocol import MissingTenantContext, Owner, ScopeRepository
 from mantle.substrate.providers import PostgresProviderStore
 from mantle.substrate.records import PostgresRecordStore
@@ -88,6 +89,10 @@ TENANT_TOKEN_QUERIES = {
 }
 # The fake/PostgreSQL cases for these methods live in test_device_store.py.
 TENANT_DEVICE_QUERIES = {
+    "PostgresPathStore.links",
+    "PostgresPathStore.add",
+    "PostgresPathStore.probe",
+    "PostgresPathStore.remove",
     "PostgresDeviceRegistry.create_enrollment",
     "PostgresDeviceRegistry.get",
     "PostgresDeviceRegistry.list_devices",
@@ -451,6 +456,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresEventLog,
             PostgresTokenStore,
             PostgresDeviceRegistry,
+            PostgresPathStore,
             PostgresSharingStore,
             PostgresGroupStore,
             PostgresScopeStore,
