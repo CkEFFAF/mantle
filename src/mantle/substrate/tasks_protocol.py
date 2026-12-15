@@ -167,7 +167,15 @@ def next_attempt_checkpoint(previous: JsonObject) -> JsonObject:
     return {
         key: value
         for key, value in previous.items()
-        if key not in ("approval_id", "native_pending", "wake", "_wake_pending")
+        if key
+        not in (
+            "approval_id",
+            "native_pending",
+            "mcp_pending",
+            "mcp_completed",
+            "wake",
+            "_wake_pending",
+        )
     }
 
 
@@ -316,6 +324,8 @@ class TaskStore(Protocol):
         changes: TaskChanges,
         expected_version: int,
         now: datetime,
+        *,
+        work: UnitOfWork | None = None,
     ) -> Task: ...
 
     async def transition(

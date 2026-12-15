@@ -22,6 +22,7 @@ from uuid import UUID
 from pydantic import JsonValue
 
 from mantle.core.protocol import Clock, IdSource, JsonObject
+from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId, external_text, origin
 from mantle.substrate.agents_protocol import AgentMissing, AgentStore
 from mantle.substrate.device_access_protocol import (
@@ -35,6 +36,7 @@ from mantle.substrate.device_access_protocol import (
     operation_fingerprint,
 )
 from mantle.substrate.tasks_protocol import (
+    Run,
     RunNotFound,
     Task,
     TaskConflict,
@@ -54,11 +56,12 @@ from .agent import (
     tainted_sources,
 )
 from .agent_meter import invoke_agent, launch_description, launch_scope, select_adapter
+from .agent_questions import AgentQuestions
 from .devices import DeviceBridge, DeviceOffline, InvokeOutcome
 from .model import Message
 from .tasks import TaskService
 from .tool_permissions import ToolPermissions
-from .tools import ToolContext, ToolError
+from .tools import ToolContext, ToolError, ToolResult
 
 AGENT_TIMEOUT_S = 3600.0
 _SESSION = "acp_session"
@@ -157,7 +160,11 @@ class ExternalRuntime:
         permissions: ToolPermissions | None = None,
         read_external: ReadExternal | None = None,
         ledger: AgentStore | None = None,
+        questions: AgentQuestions | None = None,
+        resume_mcp: Callable[[TenantContext, UUID, Run, UUID], Awaitable[ToolResult]] | None = None,
     ) -> None:
+        self._questions = questions
+        self._resume_mcp = resume_mcp
         self._ledger = ledger
         self._permissions = permissions
         self._read_external = read_external
@@ -181,12 +188,16 @@ class ExternalRuntime:
         *,
         continuing_session: str | None = None,
         approval_id: UUID | None = None,
+        mcp_pending: bool = False,
         user_message: str | None = None,
     ) -> None:
         run = handle.run
         checkpoint = dict(run.checkpoint)
         checkpoint["acp_active_version"] = handle.bot.version
         checkpoint.pop("approval_id", None)
+        checkpoint.pop("mcp_pending", None)
+        if mcp_pending and approval_id:
+            checkpoint["mcp_pending"] = True
         if approval_id is not None:
             checkpoint["approval_id"] = str(approval_id)
         checkpoint.pop("acp_user_message", None)
@@ -310,6 +321,38 @@ class ExternalRuntime:
             return
         device_ref = f"device:{device_id}"
         device_source = origin("device", device_ref)
+        if handle.run.checkpoint.get("mcp_pending") is True:
+            pending_key = handle.run.checkpoint.get("approval_id")
+            if self._resume_mcp and isinstance(pending_key, str):
+                result = await self._resume_mcp(ctx, device_id, handle.run, UUID(pending_key))
+            else:
+                result = ToolResult("Missing approved call", ok=False)
+            if not result.ok:
+                yield RunEvent(
+                    "error",
+                    "Could not resume the approved agent operation",
+                    {"code": "agent_resume"},
+                )
+                await self._end(handle, Transition("failed", error_code="agent_resume"))
+                return
+            if result.approval_id and result.question:
+                await self._save_sources(
+                    handle, {device_ref}, approval_id=result.approval_id, mcp_pending=True
+                )
+                yield RunEvent(
+                    "question",
+                    result.question,
+                    {"approval_id": str(result.approval_id), "wait_on": "approval"},
+                    "untrusted",
+                    device_source,
+                )
+                await self._end(handle, Transition("waiting", "approval", result.question[:500]))
+                return
+            checkpoint_after = {**handle.run.checkpoint, "mcp_completed": result.content}
+            checkpoint_after.pop("approval_id", None)
+            checkpoint_after.pop("mcp_pending", None)
+            handle = replace(handle, run=replace(handle.run, checkpoint=checkpoint_after))
+            await self._save_sources(handle, {device_ref})
         if not device.online:
             reason = f"{device.name} is offline"
             await self._save_sources(handle, {device_ref})
@@ -458,6 +501,11 @@ class ExternalRuntime:
                 handle, fallback_turns, False, briefed=briefed, fallback=True
             )
             sources.update(additional)
+        note = handle.run.checkpoint.get("mcp_completed")
+        if isinstance(note, str):
+            for field in ("prompt", "fallback_prompt"):
+                if field in args:
+                    args[field] = f"{args[field]}\n\n{note}"
         initial = delta = None
         if briefed and self._prepare_briefs is not None:
             try:
@@ -534,13 +582,31 @@ class ExternalRuntime:
             except AgentMissing:
                 return InvokeOutcome(False, None, "state_conflict", "Agent run is no longer active")
             finally:
+                if self._questions:
+                    self._questions.close(ctx, handle.run, updates)
                 await updates.put(_DONE)
 
+        if self._questions:
+            self._questions.open(ctx, handle.run, updates)
         job = asyncio.create_task(call())
         asked = 0
         requests: set[str] = set()
         try:
             async for event in _events(updates):
+                if isinstance(event, ToolResult):
+                    job.cancel()
+                    with suppress(asyncio.CancelledError, DeviceOffline):
+                        await job
+                    question = (event.question or "")[:2000]
+                    metadata: JsonObject = {"wait_on": event.wait_on}
+                    if event.approval_id:
+                        metadata["approval_id"] = str(event.approval_id)
+                    await self._save_sources(
+                        handle, sources, approval_id=event.approval_id, mcp_pending=True
+                    )
+                    yield RunEvent("question", question, metadata, "untrusted", provenance)
+                    await self._end(handle, Transition("waiting", event.wait_on, question[:500]))
+                    return
                 if isinstance(event, str):
                     await self._access.close_agent_requests(
                         ctx, handle.run.id, self._clock.now(), request=event
@@ -631,6 +697,8 @@ class ExternalRuntime:
             await self._end(handle, Transition("waiting", "device", reason))
             return
         finally:
+            if self._questions:
+                self._questions.close(ctx, handle.run, updates)
             if not job.done():
                 job.cancel()
                 with suppress(asyncio.CancelledError, DeviceOffline):
@@ -664,6 +732,7 @@ class ExternalRuntime:
             }
             checkpoint.pop(_PENDING_SESSION, None)
             checkpoint.pop(_SENT, None)
+            checkpoint.pop("mcp_completed", None)
             checkpoint.pop("acp_user_message", None)
             checkpoint.pop("acp_active_version", None)
             if initial is not None:
@@ -690,9 +759,14 @@ class ExternalRuntime:
         yield RunEvent("done", data={"status": "done"})
 
 
-async def _events(updates: "asyncio.Queue[Any]") -> AsyncIterator[RunEvent | _Permission | str]:
+async def _events(
+    updates: "asyncio.Queue[Any]",
+) -> AsyncIterator[RunEvent | _Permission | str | ToolResult]:
     """Turn the device's agent updates into run events until the call ends."""
     while (raw := await updates.get()) is not _DONE:
+        if isinstance(raw, ToolResult):
+            yield raw
+            continue
         try:
             update = json.loads(raw)
         except (TypeError, ValueError):

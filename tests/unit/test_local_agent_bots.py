@@ -61,6 +61,7 @@ RUNTIME: dict[str, JsonValue] = {
 class AgentDevice:
     online: bool = True
     inventory: bool = False
+    on_prompt: object = None
     briefs: bool = False
     load_success: bool = True
     prompts: list[dict[str, JsonValue]] = field(default_factory=list)
@@ -94,6 +95,8 @@ class AgentDevice:
         assert op == "agent.run" and on_log is not None
         assert lease_epoch is not None
         self.prompts.append(args)
+        if callable(self.on_prompt):
+            await self.on_prompt(run_id)
         number = len(self.prompts)
         await on_log(
             "info", json.dumps({"acp": "tool", "title": "Read main.py", "status": "pending"})
@@ -145,11 +148,18 @@ class World:
         self.counter += 1
         return UUID(int=self.counter)
 
-    async def say(self, text: str) -> Message:
+    async def say(self, text: str, *, reply_to: UUID | None = None) -> Message:
         self.clock.advance(timedelta(seconds=1))
         content, plain = validate_content([{"type": "text", "text": text}])
         draft = MessageDraft(
-            self.id(), self.conversation.id, "user", ALICE.user_id, "user", content, plain
+            self.id(),
+            self.conversation.id,
+            "user",
+            ALICE.user_id,
+            "user",
+            content,
+            plain,
+            reply_to=reply_to,
         )
         message = await self.conversations.post(ALICE, draft, self.clock.now())
         await self.supervisor.handle(ALICE, self.conversation, message)
@@ -162,13 +172,22 @@ class World:
 
 
 async def _world(
-    prepare: PrepareBriefs | None = None, *, m5: bool = False, deny_edits: bool = False, ledger=None
+    prepare: PrepareBriefs | None = None,
+    *,
+    m5: bool = False,
+    deny_edits: bool = False,
+    ledger=None,
+    questions=None,
+    records=None,
 ) -> World:
     clock = FakeClock(START)
     events = InMemoryEventLog(clock)
     root = f"user:{ALICE.user_id}"
     bots = InMemoryBotStore(events)
-    await bots.create(ALICE, BotDraft(BOT, "coder", "Coder", "#4f46e5", sample_template()), START)
+    template = sample_template()
+    if records:
+        template.tools.append("records.write")
+    await bots.create(ALICE, BotDraft(BOT, "coder", "Coder", "#4f46e5", template), START)
     await bots.update(ALICE, BOT, BotChanges(runtime=RUNTIME), None, START)
     if deny_edits:
         await bots.update(
@@ -204,8 +223,58 @@ async def _world(
         clock=clock,
         history=history,
     )
+    resume = None
+    if records:
+        from unittest.mock import AsyncMock
+
+        from mantle.runtime.agent_tools import AgentToolCalls
+        from mantle.runtime.core_tools import build_core_tools
+
+        registry = ToolRegistry(
+            build_core_tools(
+                memory=AsyncMock(),
+                refs=AsyncMock(),
+                records=records,
+                tasks=tasks,
+                clock=clock,
+                ids=ids,
+            )
+        )
+        gate = ToolPermissions(
+            PermissionEngine(bots, events, clock), access, clock, ids, 600, records=records
+        )
+        calls = AgentToolCalls(
+            registry,
+            tasks,
+            bots,
+            clock,
+            events.unit_of_work,
+            permissions=gate,
+            access=access,
+            questions=questions,
+        )
+        resume = calls.resume
+
+        async def request_write(run_id):
+            device.on_prompt = None
+            run = await tasks.get_run(ALICE, run_id)
+            result = await calls.call(
+                ALICE,
+                LAPTOP,
+                run_id,
+                run.lease_epoch,
+                "mantle.records.put",
+                {"type": "note", "body": {"text": "private first draft"}},
+            )
+            assert result.ok
+            async with asyncio.timeout(3):
+                await asyncio.Event().wait()
+
+        device.on_prompt = request_write
     external = ExternalRuntime(
+        resume_mcp=resume,
         ledger=ledger,
+        questions=questions,
         bridge=device,
         access=access,
         tasks=tasks,
@@ -668,3 +737,67 @@ async def test_cli_requires_task_bound_approval_despite_permanent_folder_grant()
         "workspace.read",
         "reply",
     ]
+
+
+async def test_mcp_question_stops_the_turn_and_routes_the_reply_to_the_same_task() -> None:
+    from mantle.runtime.agent_questions import AgentQuestions
+    from mantle.runtime.tools import ToolResult
+    from mantle.substrate.device_access_protocol import FolderGrant
+
+    questions = AgentQuestions()
+    world = await _world(questions=questions)
+    await world.access.grant(
+        ALICE, FolderGrant(UUID(int=1100), LAPTOP, "/home/me", "agent", None, None, START)
+    )
+    stopped = asyncio.Event()
+
+    async def ask(run_id):
+        run = await world.tasks.get_run(ALICE, run_id)
+        assert run
+        sent = questions.post(ALICE, run, ToolResult("waiting", question="Which format?"))
+        assert sent
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    world.device.on_prompt = ask
+    await world.say("Make the report")
+    (waiting,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    assert waiting.status == "waiting" and waiting.waiting_on == "user" and stopped.is_set()
+    question = next(m for m in await world.bot_messages() if "Which format?" in m.text)
+    world.device.on_prompt = None
+    await world.say("Use CSV", reply_to=question.id)
+    (finished,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    assert finished.id == waiting.id and finished.status == "done"
+    assert "Use CSV" in world.device.prompts[-1]["prompt"]
+
+
+async def test_mcp_owner_approval_resumes_the_exact_request_before_the_next_agent_launch() -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from mantle.runtime.agent_questions import AgentQuestions
+
+    records = AsyncMock()
+    records.create.return_value = SimpleNamespace(id=UUID(int=3101), version=1)
+    world = await _world(m5=True, questions=AgentQuestions(), records=records)
+    await world.say("Save the draft")
+
+    async def approve(op):
+        (review,) = await world.access.approvals(ALICE)
+        assert review.op == op and "private first draft" not in str(review)
+        decision = await world.supervisor.decide_approval(ALICE, review.id, APPROVE_ONCE)
+        assert decision
+        await world.supervisor.wait_idle()
+
+    await approve("agent.run")
+    assert not records.create.called
+    await approve("tool.execute")
+    records.create.assert_awaited_once()
+    assert records.create.await_args.args[1].body == {"text": "private first draft"}
+    await approve("agent.run")
+    assert records.create.await_count == 1
+    assert "completed the approved records.put" in world.device.prompts[-1]["prompt"]
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    assert task.status == "done"

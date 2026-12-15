@@ -28,7 +28,7 @@ from .protocol import InvokeOutcome as InvokeOutcome
 from .protocol import LogSink as LogSink
 from .tool_permissions import Check, ToolPermissions
 from .tools import Tool, ToolContext, ToolError, ToolResult
-from .transfer import TransferFailed, copy_path
+from .transfer import CheckedBridge, TransferFailed, copy_path
 
 MAX_TEXT = 32_000
 
@@ -55,8 +55,12 @@ def build_device_tools(
 ) -> list[Tool]:
     async def find(call: ToolContext, raw: JsonValue) -> DeviceView:
         wanted = str(raw).strip().lower()
-        for device in await bridge.devices(call.tenant):
-            if str(device.id) == wanted or device.name.lower() == wanted:
+        available = await bridge.devices(call.tenant)
+        for device in available:
+            if str(device.id) == wanted:
+                return device
+        for device in available:
+            if call.check_run is None and device.name.lower() == wanted:
                 return device
         raise ToolError("No such device; call devices.list")
 
@@ -377,7 +381,7 @@ def build_device_tools(
             await before_effect(call, target.id, "files.write")
         try:
             copied = await copy_path(
-                bridge,
+                CheckedBridge(bridge, call.check_run) if call.check_run else bridge,
                 call.tenant,
                 source=source.id,
                 source_path=source_path,

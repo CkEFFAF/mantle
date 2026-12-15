@@ -21,6 +21,7 @@ from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId, TrustLevel, external_sources, external_text
 from mantle.ops.jobs import Worker
 from mantle.runtime.agent import AgentRuntime, RunHandle, RunPrompt, RunPromptUnavailable
+from mantle.runtime.agent_questions import AgentQuestions
 from mantle.runtime.agent_tools import AgentToolCalls
 from mantle.runtime.core_tools import build_core_tools
 from mantle.runtime.device_jobs import DeviceJobs
@@ -187,6 +188,9 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
 
     caller = RouterCaller(router)
     reader = isolated_reader(caller, TokenEstimator().count) if permissions else None
+    questions = (
+        AgentQuestions() if getattr(app.state, "agent_inventory", False) and permissions else None
+    )
     app.state.agent_tool_calls = AgentToolCalls(
         registry,
         tasks,
@@ -197,6 +201,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         permissions,
         reader.read if reader else None,
         access=access,
+        questions=questions,
     )
     history = conversation_history(conversations, HISTORY)
 
@@ -541,6 +546,8 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         prepare_prompt=prepare_prompt if app.state.local_background_models else None,
     )
     external = ExternalRuntime(
+        questions=questions,
+        resume_mcp=app.state.agent_tool_calls.resume if questions else None,
         ledger=PostgresAgentStore(database)
         if getattr(app.state, "agent_inventory", False)
         else None,

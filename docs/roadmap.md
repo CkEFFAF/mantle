@@ -210,8 +210,8 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 
 | 编号 | 内容 | 规格 |
 | --- | --- | --- |
-| M6-01 | 外部代理：适配器目录、发现、ACP/CLI/终端三级、隔离、交付、提权。🔶 PR #92 [逐次提权](development/m6-agent-permissions.md)（[复核](reviews/2026-12-15-m6-M6-01-agent-permissions.md)）及[代理目录、会话计量、隔离与本地交付](development/m6-agent-sessions.md)已实现。交互接管、跨机交接与远端交付待完成 | [m10](specs/modules/m10-external-agents.md) |
-| M6-02 | 设备侧 MCP 服务器 | m10、m06 |
+| M6-01 | 外部代理：适配器目录、发现、ACP/CLI/终端三级、隔离、交付、提权。🔶 PR #92 [逐次提权](development/m6-agent-permissions.md)（[复核](reviews/2026-12-15-m6-M6-01-agent-permissions.md)）及 PR #111 [代理目录、会话计量、隔离与本地交付](development/m6-agent-sessions.md)已实现。交互接管、跨机交接与远端交付待完成 | [m10](specs/modules/m10-external-agents.md) |
+| M6-02 | [设备侧 MCP 服务器](development/m6-agent-mcp.md)，六项工具、审批与会话隔离，真机验收待完成 | m10、m06 |
 | M6-03 | 设备图与中继、SSH 链路 · 🔶 PR #110 [已登记目标与手动探测](development/m6-device-links.md) · [复核](reviews/2026-12-15-m6-M6-03-device-links.md) · 0047，首次经中继登记与真实链路验收待完成 | [m11](specs/modules/m11-private-networks.md) |
 | M6-04 | 设备离线：本地缓存、outbox、纪元围栏 | m12 |
 | M6-05 | 文件传输服务（预留迁移 0049）。🔶 PR #94 [校验、续传与文件夹复制](development/m6-verified-copies.md)（[复核](reviews/2026-12-15-m6-M6-05-verified-copies.md)）已实现；传输表与列表、局域网直连、中继待完成 | [m23](specs/modules/m23-file-transfer.md) |

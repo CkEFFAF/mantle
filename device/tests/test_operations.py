@@ -264,7 +264,8 @@ async def test_the_agent_mcp_session_cannot_reach_the_permission_channel() -> No
     async with ToolRelay(gateway) as relay:
         client = await asyncio.to_thread(_RelayClient, relay.port, relay.token)
         answer = await asyncio.to_thread(client.call, "agent.permission", {"request": "x"})
-    assert answer == (False, "Invalid tool call") and reached == []
+        alias = await asyncio.to_thread(client.call, "mantle.agent.permission", {"request": "x"})
+    assert alias == answer == (False, "Invalid tool call") and reached == []
 
 
 async def test_agents_reach_mantle_tools_through_the_session_mcp_server(

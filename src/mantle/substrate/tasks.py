@@ -350,8 +350,10 @@ class PostgresTaskStore:
         changes: TaskChanges,
         expected_version: int,
         now: datetime,
+        *,
+        work: UnitOfWork | None = None,
     ) -> Task:
-        async with self._database.unit_of_work(ctx, None) as unit:
+        async with self._database.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._database, ctx)
             current_row = await conn.fetchrow(_GET, task_id)
             if current_row is None:

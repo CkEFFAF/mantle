@@ -217,7 +217,9 @@ class InMemoryRecordStore:
             unit.undo.append(undo)
             return record
 
-    async def get(self, ctx: TenantContext, record_id: UUID) -> Record | None:
+    async def get(
+        self, ctx: TenantContext, record_id: UUID, *, work: UnitOfWork | None = None
+    ) -> Record | None:
         try:
             return self._visible(ctx, record_id)
         except RecordNotFound:
