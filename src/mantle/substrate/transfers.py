@@ -74,12 +74,13 @@ class PostgresTransferStore:
     async def create(self, ctx: TenantContext, item: Transfer) -> None:
         async with self._db.tenant_transaction(ctx) as conn:
             await _capacity(conn, item)
-            if not await conn.fetchval(
+            if not await conn.fetchrow(
                 """
                 INSERT INTO public.transfers(owner_kind,owner_id,id,source_device,dest_device,source,dest,on_conflict,
                     chunk_size,created_at,updated_at,status,revision,bytes_done,route)
                 VALUES('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$9,'running',0,0,'via_server')
-                ON CONFLICT(owner_id,id) DO NOTHING RETURNING id
+                ON CONFLICT(owner_id,id) DO NOTHING
+                RETURNING id, pg_catalog.pg_notify('mantle_transfers', owner_id::text)
             """,
                 ctx.user_id,
                 item.id,
@@ -153,6 +154,7 @@ class PostgresTransferStore:
                 """
                UPDATE public.transfers SET status=$2,revision=$3,size=$4,bytes_done=$5,content_hash=$6,
                  manifest_sha256=$7,error_code=$8,updated_at=$9,dest=$10 WHERE id=$1
+               RETURNING pg_catalog.pg_notify('mantle_transfers', owner_id::text)
             """,
                 item.id,
                 updated.status,

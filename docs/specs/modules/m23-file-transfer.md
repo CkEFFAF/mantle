@@ -1,6 +1,6 @@
 # m23 文件传输服务
 
-里程碑：M6 · 包：`mantle.transfer`、设备端 `device/mantle_device/transfer.py` · 依赖：m04、m11（路径）、m24（服务器端存储） · 技术设计：[模块 23](../../mantle/design/technical-design.md#module-23-file-transfer)
+里程碑：M6 · 包：`mantle.transfer`、设备端 `device/mantle_device/transfer.py` · 依赖：m04、m11（路径）、m24（服务器端存储） · 技术设计：[模块 23](../../mantle/design/technical-design.md#module-23-file-transfer-between-bots)
 
 ## 1. 范围
 
@@ -16,6 +16,8 @@
 ## 3. 接口
 
 HTTP：`POST /v1/transfers`、`GET /v1/transfers/{id}`、`POST /v1/transfers/{id}/pause|resume|cancel`。设备协议操作：`transfer.offer`（清单）、`transfer.accept`（缺失块列表）、`transfer.endpoint`（直连地址与一次性令牌）、`transfer.progress`、`transfer.complete`。
+
+后台进度使用详细设计 §6.1 的 `transfers` 频道。为避免按块复制持久事件，使用[易失更新提示](../../development/m6-transfer-service.md#实时进度)，按已提交的传输状态重读最近 100 条。仅当前所有者的浏览器会话可订阅，个人访问令牌及其他用户不能接收该用户的更新。设备帧与浏览器提示分别处理。
 
 ## 4. 行为
 

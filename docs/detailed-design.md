@@ -484,7 +484,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `document:<id>` | Yjs 同步与 awareness（二进制帧，Base64 包在 JSON 中） | M4 |
 | `approvals` | 新审批与决定 | M5 |
 | `triggers:<bot_id>` | 触发与结果 | M5 |
-| `transfers` | 进度 | M6 |
+| `transfers` | [个人传输进度](development/m6-transfer-service.md#实时进度)。易失的 `transfer.progress` 提示仅供当前用户浏览器会话使用，收到后重读列表 | M6 |
 
 已持久化的事件使用 `(xid, id)` 编码的不透明游标。流式事件保存消息 ID 和字符区间，网关只向通过会话读取权限检查的订阅者发送 `data.delta`。客户端可用事件游标恢复增量或读取持久化消息补齐。
 

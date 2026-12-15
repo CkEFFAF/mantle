@@ -209,3 +209,117 @@ async def test_presence_has_a_lease_and_no_durable_cursor(monkeypatch: pytest.Mo
     assert hub.position == EventPosition(0, 0)
     hub.remove(first)
     assert not first.visits
+
+
+async def test_transfer_hints_are_ephemeral_personal_and_coalesced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("mantle.gateway.realtime.TRANSFER_INTERVAL", 0.001)
+    hub = EventHub()
+    notices: asyncio.Queue[tuple[str, str] | None] = asyncio.Queue()
+    outbox = InMemoryOutbox(InMemoryEventLog(FakeClock()))
+    session = _issue_principal(kind=PrincipalKind.SESSION, user_id=ALICE)
+    alice = Subscriber(session, channels={"transfers"})
+    others = [
+        Subscriber(session, channels={"user"}),
+        Subscriber(
+            _issue_principal(kind=PrincipalKind.SESSION, user_id=LAB), channels={"transfers"}
+        ),
+        Subscriber(_issue_principal(kind=PrincipalKind.PAT, user_id=ALICE), channels={"transfers"}),
+    ]
+    for peer in [alice, *others]:
+        hub.add(peer)
+    for _ in range(50):
+        notices.put_nowait(("mantle_transfers", str(ALICE)))
+    notices.put_nowait(("mantle_transfers", "not-an-id"))
+    notices.put_nowait(None)
+    await dispatch(hub, outbox, notices, None)
+    await asyncio.sleep(0.02)
+    assert alice.queue.qsize() == 1
+    hub.transfers_changed(ALICE)
+    await asyncio.sleep(0.02)
+    assert alice.queue.qsize() == 1  # Slow reader, already queued.
+    expected = {"ch": "transfers", "type": "transfer.progress"}
+    assert await alice.next_frame() == expected
+    hub.transfers_changed(ALICE)
+    assert await asyncio.wait_for(alice.next_frame(), 1) == expected
+    assert all(peer.queue.empty() for peer in others)
+    hub.transfers_changed(ALICE)
+    hub.remove(alice)
+    await asyncio.sleep(0.02)
+    assert alice.queue.empty()
+
+
+async def test_transfer_overflow_resyncs_and_unsubscribe_cancels_pending_hint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("mantle.gateway.realtime.TRANSFER_INTERVAL", 0.001)
+    peer = Subscriber(
+        _issue_principal(kind=PrincipalKind.SESSION, user_id=ALICE),
+        channels={"transfers"},
+        queue=asyncio.Queue(1),
+    )
+    peer.schedule_transfers()
+    peer.channels.clear()
+    await asyncio.sleep(0.02)
+    assert peer.queue.empty() and peer.transfer_timer is None
+    peer.channels.add("transfers")
+    peer.offer({"op": "pong"})
+    peer.schedule_transfers()
+    await asyncio.sleep(0.02)
+    assert "transfers" not in peer.channels
+    assert await peer.next_frame() == {"op": "pong"}
+    assert await asyncio.wait_for(peer.next_frame(), 1) == {"op": "resync", "ch": "transfers"}
+
+
+async def test_transfer_hints_do_not_delay_polling_for_missed_events(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("mantle.gateway.realtime.POLL_SECONDS", 0.03)
+    log = InMemoryEventLog(FakeClock())
+    hub = EventHub()
+    peer = Subscriber(
+        _issue_principal(kind=PrincipalKind.SESSION, user_id=ALICE), channels={"user"}
+    )
+    hub.add(peer)
+    notices: asyncio.Queue[tuple[str, str] | None] = asyncio.Queue()
+
+    async def continuous_hints() -> None:
+        while True:
+            notices.put_nowait(("mantle_transfers", str(ALICE)))
+            await asyncio.sleep(0.002)
+
+    task = asyncio.create_task(dispatch(hub, InMemoryOutbox(log), notices, None))
+    hints = asyncio.create_task(continuous_hints())
+    try:
+        await asyncio.wait_for(hub.ready.wait(), 1)
+        draft = EventDraft(Owner.user(ALICE), EventActor("user", ALICE), "user.verified", {})
+        await log.append(TenantContext(ALICE), draft)  # No corresponding mantle_events notice.
+        frame = await asyncio.wait_for(peer.next_frame(), 1)
+        assert frame["type"] == "user.verified"
+    finally:
+        hints.cancel()
+        await asyncio.gather(hints, return_exceptions=True)
+        notices.put_nowait(None)
+        await asyncio.wait_for(task, 1)
+
+
+async def test_listener_reconnect_refreshes_subscribers_without_a_new_transfer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("mantle.gateway.realtime.TRANSFER_INTERVAL", 0.001)
+    hub = EventHub()
+    outbox = InMemoryOutbox(InMemoryEventLog(FakeClock()))
+    notices: asyncio.Queue[tuple[str, str] | None] = asyncio.Queue()
+    notices.put_nowait(None)
+    await dispatch(hub, outbox, notices, None)
+    peer = Subscriber(
+        _issue_principal(kind=PrincipalKind.SESSION, user_id=ALICE), channels={"transfers"}
+    )
+    hub.add(peer)
+    notices.put_nowait(None)
+    await dispatch(hub, outbox, notices, None)
+    assert await asyncio.wait_for(peer.next_frame(), 1) == {
+        "ch": "transfers",
+        "type": "transfer.progress",
+    }

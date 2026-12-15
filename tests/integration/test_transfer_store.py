@@ -1,12 +1,15 @@
+import asyncio
 import hashlib
 from dataclasses import replace
 from uuid import UUID
 
 import pytest
+from conftest import DatabaseUrls
 from test_device_access_store import ALICE, BOB, LAPTOP, NOW
 from test_device_access_store import access_db as access_db
 
 from mantle.substrate.database import Database
+from mantle.substrate.notifications import listen
 from mantle.substrate.transfers import PostgresTransferStore
 from mantle.substrate.transfers_fakes import InMemoryTransferStore
 from mantle.substrate.transfers_protocol import (
@@ -94,3 +97,26 @@ async def test_selected_name_is_fenced_and_persisted_across_resume(store: Transf
     resumed = await store.change(ALICE, paused, Change("running"), NOW)
     assert resumed.dest_resolved and resumed.dest_path == "/b (1)"
     await store.change(ALICE, resumed, Change("cancelled"), NOW)
+
+
+@pytest.mark.integration
+async def test_committed_transfer_changes_notify_only_the_owner_id(
+    migrated_database: DatabaseUrls, access_db: Database
+) -> None:
+    store = PostgresTransferStore(access_db)
+    channel = "mantle_transfers"
+    expected = (channel, str(ALICE.user_id))
+    async with listen(migrated_database.app, [channel]) as notices:
+        await store.create(ALICE, COPY)
+        assert await asyncio.wait_for(notices.get(), 3) == expected
+        item = await store.change(ALICE, COPY, Change("running", 3, "f" * 64), NOW)
+        assert await asyncio.wait_for(notices.get(), 3) == expected
+        item = await store.change(ALICE, item, Change("running", chunk="a" * 64, length=3), NOW)
+        assert await asyncio.wait_for(notices.get(), 3) == expected
+        assert (await store.recent(ALICE))[0].bytes_done == 3
+        with pytest.raises(TransferConflict):
+            await store.change(ALICE, COPY, Change("cancelled"), NOW)
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(notices.get(), 0.1)
+        await store.change(ALICE, item, Change("paused"), NOW)
+        assert await asyncio.wait_for(notices.get(), 3) == expected

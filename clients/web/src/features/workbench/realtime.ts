@@ -1,10 +1,13 @@
-import { hashKey, useQueryClient } from '@tanstack/react-query'
-import type { InfiniteData, QueryClient, QueryKey } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
+import type { InfiniteData, QueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 import type { Presence } from '../../realtime/presence'
+import { queryRefresher } from '../../realtime/query-refresher'
 import { connectEvents } from '../../realtime/socket'
 import type { Connection, EventFrame } from '../../realtime/socket'
+import { recheckSession } from '../auth/session'
+import { createTransferFeed } from '../devices/transfer-feed'
 import { m2Key, messageKey } from './queries'
 import type { ChatMessage } from './queries'
 
@@ -38,44 +41,6 @@ function applyDelta(query: QueryClient, user: string, id: string, frame: EventFr
   return applied
 }
 
-export function queryRefresher(query: QueryClient) {
-  const active = new Map<string, { dirty: boolean }>()
-  async function request(queryKey: QueryKey) {
-    const id = hashKey(queryKey)
-    const current = active.get(id)
-    if (current) {
-      current.dirty = true
-      return
-    }
-    const refresh = { dirty: false }
-    const filters = { queryKey, exact: true }
-    active.set(id, refresh)
-    try {
-      while (active.get(id) === refresh) {
-        const cached = query.getQueryCache().find(filters)
-        const alreadyFetching = cached?.isActive() && cached.state.fetchStatus !== 'idle'
-        refresh.dirty = false
-        const invalidation = query.invalidateQueries(filters, { cancelRefetch: false })
-        // TanStack resolves invalidation immediately when a request is paused.
-        const paused = cached?.isActive() && cached.state.fetchStatus === 'paused'
-          ? cached.promise : undefined
-        await Promise.allSettled([invalidation, paused])
-        // Fetching an older page can replace the current read without updating its first page.
-        const paginated = cached?.isActive() && cached.state.fetchStatus === 'idle'
-          && cached.state.fetchMeta?.fetchMore !== undefined
-        if (!alreadyFetching && !refresh.dirty && !paginated) break
-      }
-    } finally {
-      if (active.get(id) === refresh) active.delete(id)
-    }
-  }
-  return {
-    request,
-    forget(key: QueryKey) { active.delete(hashKey(key)) },
-    close() { active.clear() },
-  }
-}
-
 export function messageRefresher(query: QueryClient, user: string) {
   const history = queryRefresher(query)
   const request = (id: string) => history.request(messageKey(user, id))
@@ -99,6 +64,8 @@ export function useWorkbenchEvents(user: string, watched: string[], discardDraft
   const [presence, setPresence] = useState<Record<string, Presence>>({})
   const activity = useRef(new Map<string, { cursor: number; expiry: number }>())
   const events = useRef<ReturnType<typeof connectEvents> | null>(null)
+  const [transfers, watchTransfers] = useState(false)
+  const [transferFeed] = useState(() => createTransferFeed(watchTransfers))
 
   useEffect(() => {
     const usage = ['usage-totals', 'usage-cards', 'usage-limits']
@@ -114,6 +81,7 @@ export function useWorkbenchEvents(user: string, watched: string[], discardDraft
     }
 
     const client = connectEvents({
+      reauthorize: () => recheckSession(query, user),
       status(state) {
         setConnection(state)
         if (state !== 'live') setPresence({})
@@ -122,6 +90,7 @@ export function useWorkbenchEvents(user: string, watched: string[], discardDraft
         setPresence((old) => ({ ...old, [channel.slice('conversation:'.length)]: snapshot }))
       },
       revoke(channel) {
+        if (channel === 'transfers') return transferFeed.revoke()
         if (channel.startsWith('sidebar:')) {
           query.removeQueries({ queryKey: [...m2Key(user), 'sidebar', channel.slice(8)] })
           query.removeQueries({ queryKey: [...m2Key(user), 'triggers'] })
@@ -146,6 +115,7 @@ export function useWorkbenchEvents(user: string, watched: string[], discardDraft
         void navigate({ to: '/', replace: true })
       },
       refresh(channel) {
+        if (channel === 'transfers') return transferFeed.refresh()
         if (channel.startsWith('sidebar:')) {
           invalidate('sidebar', channel.slice(8))
           invalidate('triggers')
@@ -209,11 +179,11 @@ export function useWorkbenchEvents(user: string, watched: string[], discardDraft
       panels.close()
       client.close()
     }
-  }, [discardDraft, navigate, publish, query, user])
+  }, [discardDraft, navigate, publish, query, transferFeed, user])
 
   useEffect(() => {
     const ids = new Set(watched)
-    events.current?.setChannels(['user', ...(inbox ? ['notifications'] : []), ...Array.from(new Set(watchedBots), (id) => 'sidebar:' + id), ...Array.from(ids, (id) => 'conversation:' + id)])
+    events.current?.setChannels(['user', ...(transfers ? ['transfers'] : []), ...(inbox ? ['notifications'] : []), ...Array.from(new Set(watchedBots), (id) => 'sidebar:' + id), ...Array.from(ids, (id) => 'conversation:' + id)])
     setPresence((old) => Object.fromEntries(Object.entries(old).filter(([id]) => ids.has(id))))
     for (const [id, state] of activity.current) {
       if (!ids.has(id)) { window.clearTimeout(state.expiry); activity.current.delete(id) }
@@ -227,7 +197,7 @@ export function useWorkbenchEvents(user: string, watched: string[], discardDraft
     }
     const interval = window.setInterval(beat, 10_000)
     return () => window.clearInterval(interval)
-  }, [inbox, user, watched, watchedBots])
+  }, [inbox, transfers, user, watched, watchedBots])
 
   useEffect(() => {
     if (!inbox || connection !== 'live') return
@@ -248,5 +218,5 @@ export function useWorkbenchEvents(user: string, watched: string[], discardDraft
     }, 3500)
     activity.current.set(id, { cursor, expiry })
   }
-  return { connection, presence, typing }
+  return { connection, presence, typing, transferFeed }
 }

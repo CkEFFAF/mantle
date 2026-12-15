@@ -1,4 +1,5 @@
 import { queryOptions } from '@tanstack/react-query'
+import type { QueryClient } from '@tanstack/react-query'
 import { api, setCsrf } from '../../api/client'
 
 export const authConfig = queryOptions({
@@ -29,3 +30,13 @@ export const browserSession = queryOptions({
   refetchOnWindowFocus: false,
   retry: false,
 })
+
+// Step-up replaces the browser cookie while a WebSocket still carries the old session.
+export async function recheckSession(query: QueryClient, userId: string) {
+  try {
+    const current = await query.fetchQuery({ ...browserSession, staleTime: 0 })
+    return current?.id === userId && !current.pending
+  } catch {
+    return false
+  }
+}

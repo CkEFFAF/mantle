@@ -132,6 +132,7 @@ async def _gateway(
     documents: bool = False,
     office: bool = False,
     automation: bool = False,
+    transfers: bool = False,
     pool_size: int = 4,
 ) -> AsyncIterator[tuple[str, Any]]:
     secrets = tmp_path / "secrets"
@@ -144,7 +145,10 @@ async def _gateway(
             database_pool_max_size=pool_size,
             secrets_dir=secrets,
             features=frozenset(
-                {"m1", "m2"} | ({"m4"} if documents else set()) | ({"m5"} if automation else set())
+                {"m1", "m2"}
+                | ({"m4"} if documents else set())
+                | ({"m5"} if automation else set())
+                | ({"m6"} if transfers else set())
             ),
             storage_path=tmp_path / "objects",
             public_url=ORIGIN,
@@ -749,3 +753,83 @@ async def test_logged_out_session_cannot_publish_presence(
             await live.send(json.dumps({"op": "ping"}))
             reply = json.loads(await asyncio.wait_for(live.recv(), 5))
             assert reply["op"] == "pong"
+
+
+@pytest.mark.integration
+async def test_transfers_channel_requires_network_feature(
+    migrated_database: DatabaseUrls, server: tuple[str, Any]
+) -> None:
+    async with AsyncClient(trust_env=False) as http:
+        alice, _ = await _login_users(migrated_database, server, http)
+        async with alice.socket() as socket:
+            await socket.send(json.dumps({"op": "subscribe", "channels": [{"name": "transfers"}]}))
+            assert (await _next(socket, "error"))["code"] == "not_found"
+
+
+@pytest.mark.integration
+async def test_transfer_progress_is_session_only_and_stops_at_logout(
+    migrated_database: DatabaseUrls, users: None, tmp_path: Path
+) -> None:
+    alice_id, _ = USERS
+    subscribe = json.dumps({"op": "subscribe", "channels": [{"name": "transfers"}]})
+    async with (
+        AsyncClient(trust_env=False) as http,
+        _gateway(migrated_database, tmp_path, transfers=True) as server,
+    ):
+        base, app = server
+        alice, bob = await _login_users(migrated_database, server, http)
+        stepped = await http.post(
+            base + "/v1/auth/step-up",
+            json={"password": PASSWORD},
+            headers={"Cookie": alice.cookie, CSRF_HEADER: alice.csrf},
+        )
+        assert stepped.status_code == 204
+        alice.csrf = stepped.headers[CSRF_HEADER]
+        cookies = stepped.headers.get_list("set-cookie")
+        if cookies:
+            alice.cookie = "; ".join(value.split(";", 1)[0] for value in cookies)
+        issued = await alice.post(
+            "/v1/tokens",
+            {
+                "name": "Device observer",
+                "expires_at": (SystemClock().now() + timedelta(minutes=10)).isoformat(),
+                "grants": [
+                    {"scope_pattern": f"user:{alice_id}", "ops": ["events.read", "devices.read"]}
+                ],
+            },
+        )
+        url = base.replace("http://", "ws://") + "/v1/ws"
+        async with connect(
+            url, subprotocols=["mantle.v1", "bearer." + issued["token"]], proxy=None
+        ) as pat:
+            await pat.send(subscribe)
+            assert (await _next(pat, "error"))["code"] == "not_found"
+
+        async def notify() -> None:
+            db = await app.state.databases.get()
+            async with db.tenant_transaction(TenantContext(alice_id)) as conn:
+                await conn.execute("SELECT pg_notify('mantle_transfers', $1)", str(alice_id))
+
+        async with alice.socket() as live, bob.socket() as other, alice.socket() as idle:
+            for peer in (live, other):
+                await peer.send(subscribe)
+                assert await _next(peer, "subscribed") == {"op": "subscribed", "ch": "transfers"}
+            await notify()
+            assert await _next(live, "transfer.progress") == {
+                "ch": "transfers",
+                "type": "transfer.progress",
+            }
+            await other.send(json.dumps({"op": "ping"}))
+            assert json.loads(await asyncio.wait_for(other.recv(), 5)) == {"op": "pong"}
+            reply = await http.post(
+                base + "/v1/auth/logout", headers={"Cookie": alice.cookie, CSRF_HEADER: alice.csrf}
+            )
+            assert reply.status_code == 204
+            await idle.send(subscribe)
+            with pytest.raises(ConnectionClosed):
+                await asyncio.wait_for(idle.recv(), 5)
+            assert idle.close_code == 4401
+            await notify()
+            with pytest.raises(ConnectionClosed):
+                await asyncio.wait_for(live.recv(), 5)
+            assert live.close_code == 4401
