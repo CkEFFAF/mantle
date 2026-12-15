@@ -203,7 +203,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | M5-05 | 自然语言审批回复 | [m09](specs/modules/m09-automation.md) | ✅ PR #90 · [使用与验证](development/m5-approval-replies.md) · [复核](reviews/2026-12-13-m5-M5-05-approval-replies.md) · 复用 0043 |
 | M5-06 | 唤醒包 | [m18](specs/modules/m18-wake-context.md) | ✅ PR #97 · [使用与验证](development/m5-wake.md) · [复核](reviews/2026-12-15-m5-M5-06-wake.md) · 复用 0028、0029、0044、0045 |
 | M5-07 | 任务与触发器面板 | [m21](specs/modules/m21-task-trigger-panels.md) | ✅ PR #99 · [使用与验证](development/m5-panels.md) · [复核](reviews/2026-12-15-m5-M5-07-panels.md) · 复用 bots.sidebar，无迁移 |
-| M5-08 | 通知渠道（邮件、浏览器推送、Telegram、QQ 等适配器）与离开期间摘要 | m25 §25.3 | ✅ PR #100 · [配置与验证](development/m5-channels.md) · [复核](reviews/2026-12-15-m5-M5-08-channels.md) · 迁移 0046，真实渠道待验收 |
+| M5-08 | 通知渠道（邮件、浏览器推送、Telegram、QQ 等适配器）与离开期间摘要 | m25 §25.3 | ✅ PR #108 · [配置与验证](development/m5-channels.md) · [复核](reviews/2026-12-15-m5-M5-08-channels.md) · 迁移 0046，真实渠道待验收 |
 | M5-09 | 工作流导入转换器 | m09 | ⬜ |
 
 ### M6 设备网络
