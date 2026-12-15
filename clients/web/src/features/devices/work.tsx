@@ -103,6 +103,7 @@ export function DeviceFiles({ deviceId, shared }: {
   const [typed, setTyped] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
   const transferCache = useQueryClient()
+  const [trackedCopy, setTrackedCopy] = useState(false)
   const [copying, setCopying] = useState<string | null>(null)
   const info = useQuery({
     queryKey: [...viewerKey(profile.user_id), 'devices', deviceId, 'info'],
@@ -219,7 +220,8 @@ export function DeviceFiles({ deviceId, shared }: {
         setNotice(null)
         responseData(await api.POST('/v1/transfers', { body: {
           from_device: deviceId, from_path: join(current, name), to_device: to, to_path: path,
-          on_conflict: fields.get('overwrite') === 'on' ? 'overwrite' : 'fail',
+          on_conflict: fields.get('conflict') === 'rename' ? 'rename'
+            : fields.get('conflict') === 'overwrite' ? 'overwrite' : 'fail',
         } }))
         setCopying(null)
         setNotice(t('devices.transfers.started'))
@@ -274,7 +276,7 @@ export function DeviceFiles({ deviceId, shared }: {
             {v2 && <button type="button" className={styles.button} onClick={() => inspect(join(current, entry.name))}>{t('devices.files.details')}</button>}
             <button type="button" className={styles.button} disabled={action.busy} onClick={() => download(entry)}>{t('devices.work.download')}</button>
           </span>}
-          {!readOnly && !shared && (entry.kind === 'file' || (v2 && entry.kind === 'dir')) && <button type="button" className={styles.button} onClick={() => setCopying(copying === entry.name ? null : entry.name)}>{t('devices.work.copyTo')}</button>}
+          {!readOnly && !shared && (entry.kind === 'file' || (v2 && entry.kind === 'dir')) && <button type="button" className={styles.button} onClick={() => { setTrackedCopy(false); setCopying(copying === entry.name ? null : entry.name) }}>{t('devices.work.copyTo')}</button>}
           {!readOnly && !shared && copying === entry.name && <form className={styles.form} onSubmit={(event) => copy(event, entry.name)}>
             <label>{t('devices.work.targetDevice')}<select name="to_device" required defaultValue={entry.kind === 'dir' ? '' : deviceId}>
               {devices.data?.filter((device) => entry.kind !== 'dir' || device.id !== deviceId).map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}
@@ -282,8 +284,16 @@ export function DeviceFiles({ deviceId, shared }: {
             <Input name="to_path" label={t('devices.work.targetPath')} required maxLength={1024}
               defaultValue={join(current, entry.name)} />
             {features.data?.network && v2 && entry.kind === 'file' &&
-              <label><input type="checkbox" name="track" /> {t('devices.transfers.track')}</label>}
-            <label><input type="checkbox" name="overwrite" /> {t('devices.work.overwrite')}</label>
+              <label><input type="checkbox" name="track" checked={trackedCopy} onChange={event => setTrackedCopy(event.currentTarget.checked)} /> {t('devices.transfers.track')}</label>}
+            {features.data?.network && v2 && entry.kind === 'file' && trackedCopy
+              ? <label>{t('devices.transfers.conflict')}
+                <select name="conflict" defaultValue="fail">
+                  <option value="fail">{t('devices.transfers.fail')}</option>
+                  <option value="rename">{t('devices.transfers.rename')}</option>
+                  <option value="overwrite">{t('devices.work.overwrite')}</option>
+                </select>
+              </label>
+              : <label><input type="checkbox" name="overwrite" /> {t('devices.work.overwrite')}</label>}
             <button type="submit" className={styles.primary} disabled={action.busy}>{t('devices.work.copy')}</button>
           </form>}
         </li>)}

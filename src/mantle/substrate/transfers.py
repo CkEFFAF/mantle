@@ -38,6 +38,7 @@ def _item(row: asyncpg.Record) -> Transfer:
         row["content_hash"],
         row["manifest_sha256"],
         row["error_code"],
+        row["dest"].get("resolved", False),
     )
 
 
@@ -85,7 +86,11 @@ class PostgresTransferStore:
                 item.source_device,
                 item.dest_device,
                 {"device": str(item.source_device), "path": item.source_path},
-                {"device": str(item.dest_device), "path": item.dest_path},
+                {
+                    "device": str(item.dest_device),
+                    "path": item.dest_path,
+                    "resolved": item.dest_resolved,
+                },
                 item.on_conflict,
                 item.chunk_size,
                 item.created_at,
@@ -147,7 +152,7 @@ class PostgresTransferStore:
             await conn.execute(
                 """
                UPDATE public.transfers SET status=$2,revision=$3,size=$4,bytes_done=$5,content_hash=$6,
-                 manifest_sha256=$7,error_code=$8,updated_at=$9 WHERE id=$1
+                 manifest_sha256=$7,error_code=$8,updated_at=$9,dest=$10 WHERE id=$1
             """,
                 item.id,
                 updated.status,
@@ -158,5 +163,10 @@ class PostgresTransferStore:
                 updated.manifest_sha256,
                 updated.error_code,
                 now,
+                {
+                    "device": str(updated.dest_device),
+                    "path": updated.dest_path,
+                    "resolved": updated.dest_resolved,
+                },
             )
             return updated

@@ -10,7 +10,7 @@ from uuid import UUID
 from mantle.core.tenancy import TenantContext
 
 type State = Literal["running", "paused", "verifying", "done", "cancelled", "failed"]
-type ConflictPolicy = Literal["fail", "overwrite"]
+type ConflictPolicy = Literal["fail", "overwrite", "rename"]
 ACTIVE = ("running", "verifying")
 MAX_PER_DEVICE = 3
 
@@ -45,6 +45,7 @@ class Transfer:
     content_hash: str | None = None
     manifest_sha256: str | None = None
     error_code: str | None = None
+    dest_resolved: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +57,7 @@ class Change:
     length: int = 0
     reset: bool = False
     error: str | None = None
+    destination: str | None = None
 
 
 def advance(
@@ -77,7 +79,20 @@ def advance(
         updated_at=now,
         error_code=change.error,
     )
+    if change.destination is not None:
+        if (
+            old.on_conflict != "rename"
+            or old.dest_resolved
+            or old.size is not None
+            or old.status != "running"
+            or not 1 <= len(change.destination) <= 1024
+            or change != Change("running", destination=change.destination)
+        ):
+            raise TransferConflict
+        return replace(new, dest_path=change.destination, dest_resolved=True)
     if change.status == "running" and old.status == "running":
+        if old.on_conflict == "rename" and not old.dest_resolved:
+            raise TransferConflict
         if change.chunk is not None:
             if (
                 old.size is None

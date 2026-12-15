@@ -3509,49 +3509,54 @@ test('M6 device network shows actual hops and adds an owner link without sending
   await page.screenshot({ path: testInfo.outputPath('m6-network.png') })
 })
 
-test('M6 verified file transfer can pause, resume and cancel from the files panel', async ({ page }, testInfo) => {
-  await installLayouts(page)
-  await page.route('**/v1/features', route => route.fulfill({ json: { workspace: true, layouts: true, network: true } }))
-  const source = { id: id(882), name: 'Studio', status: 'online', revoked_at: null }
-  const target = { ...source, id: id(883), name: 'Lab' }
-  const file = { name: 'report.csv', kind: 'file', path: '/work/report.csv', size: 1048576, mtime: 1700000000 }
-  await page.route('**/v1/devices**', route => {
-    const url = new URL(route.request().url())
-    if (url.pathname.endsWith('/invoke')) return route.fulfill({ json: { ok: true, data: { allowed: ['/work'], file_service: 'files.v2' } } })
-    if (url.pathname.endsWith('/files')) return route.fulfill({ json: { path: '/work', entries: [file], next_cursor: null } })
-    return route.fulfill({ json: url.pathname.endsWith(source.id) ? source : { items: [source, target], next_cursor: null } })
+for (const policy of ['fail', 'rename', 'overwrite'] as const) {
+  test(`M6 verified file transfer can pause, resume and cancel from the files panel (${policy})`, async ({ page }, testInfo) => {
+    await installLayouts(page)
+    await page.route('**/v1/features', route => route.fulfill({ json: { workspace: true, layouts: true, network: true } }))
+    const source = { id: id(882), name: 'Studio', status: 'online', revoked_at: null }
+    const target = { ...source, id: id(883), name: 'Lab' }
+    const file = { name: 'report.csv', kind: 'file', path: '/work/report.csv', size: 1048576, mtime: 1700000000 }
+    await page.route('**/v1/devices**', route => {
+      const url = new URL(route.request().url())
+      if (url.pathname.endsWith('/invoke')) return route.fulfill({ json: { ok: true, data: { allowed: ['/work'], file_service: 'files.v2' } } })
+      if (url.pathname.endsWith('/files')) return route.fulfill({ json: { path: '/work', entries: [file], next_cursor: null } })
+      return route.fulfill({ json: url.pathname.endsWith(source.id) ? source : { items: [source, target], next_cursor: null } })
+    })
+    const transfer = { id: id(884), source_device: source.id, dest_device: target.id, source_path: file.path,
+      dest_path: policy === 'rename' ? '/work/report (1).csv' : '/work/report.csv', status: 'running', size: 1048576, bytes_done: 524288, updated_at: now }
+    let created = false
+    const actions: string[] = []
+    await page.route('**/v1/transfers**', route => {
+      const request = route.request()
+      if (request.method() === 'GET') return route.fulfill({ json: { items: created ? [transfer] : [] } })
+      const op = request.url().split('/').pop() ?? ''
+      actions.push(op)
+      if (op === 'transfers') {
+        expect(request.postDataJSON()).toMatchObject({ from_device: source.id, to_device: target.id, on_conflict: policy })
+        created = true
+      }
+      transfer.status = op === 'pause' ? 'paused' : op === 'cancel' ? 'cancelled' : 'running'
+      return route.fulfill({ json: transfer, status: op === 'transfers' ? 202 : 200 })
+    })
+    await page.goto('/files/' + source.id)
+    await page.getByRole('button', { name: 'Copy to…' }).click()
+    await page.locator('select[name=to_device]').selectOption(target.id)
+    await page.locator('input[name=track]').check()
+    const conflict = page.locator('select[name=conflict]')
+    await expect(conflict).toHaveValue('fail')
+    if (policy !== 'fail') await conflict.selectOption(policy)
+    await page.getByRole('button', { name: 'Copy', exact: true }).click()
+    await expect(page.getByRole('progressbar', { name: transfer.dest_path })).toHaveAttribute('value', '50')
+    await page.getByRole('button', { name: 'Pause', exact: true }).click()
+    await expect(page.getByText('Paused', { exact: true })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath('m6-transfers.png') })
+    await page.getByRole('button', { name: 'Resume', exact: true }).click()
+    await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(page.getByText('Cancelled', { exact: true })).toBeVisible()
+    expect(actions).toEqual(['transfers', 'pause', 'resume', 'cancel'])
   })
-  const transfer = { id: id(884), source_device: source.id, dest_device: target.id, source_path: file.path,
-    dest_path: '/work/report.csv', status: 'running', size: 1048576, bytes_done: 524288, updated_at: now }
-  let created = false
-  const actions: string[] = []
-  await page.route('**/v1/transfers**', route => {
-    const request = route.request()
-    if (request.method() === 'GET') return route.fulfill({ json: { items: created ? [transfer] : [] } })
-    const op = request.url().split('/').pop() ?? ''
-    actions.push(op)
-    if (op === 'transfers') {
-      expect(request.postDataJSON()).toMatchObject({ from_device: source.id, to_device: target.id, on_conflict: 'fail' })
-      created = true
-    }
-    transfer.status = op === 'pause' ? 'paused' : op === 'cancel' ? 'cancelled' : 'running'
-    return route.fulfill({ json: transfer, status: op === 'transfers' ? 202 : 200 })
-  })
-  await page.goto('/files/' + source.id)
-  await page.getByRole('button', { name: 'Copy to…' }).click()
-  await page.locator('select[name=to_device]').selectOption(target.id)
-  await page.locator('input[name=track]').check()
-  await page.getByRole('button', { name: 'Copy', exact: true }).click()
-  await expect(page.getByRole('progressbar', { name: transfer.dest_path })).toHaveAttribute('value', '50')
-  await page.getByRole('button', { name: 'Pause', exact: true }).click()
-  await expect(page.getByText('Paused', { exact: true })).toBeVisible()
-  await page.screenshot({ path: testInfo.outputPath('m6-transfers.png') })
-  await page.getByRole('button', { name: 'Resume', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
-  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
-  await expect(page.getByText('Cancelled', { exact: true })).toBeVisible()
-  expect(actions).toEqual(['transfers', 'pause', 'resume', 'cancel'])
-})
+}
 
 test('M6 keeps the winning run when accepting a late result as reference', async ({ page }) => {
   await installWorkspace(page)

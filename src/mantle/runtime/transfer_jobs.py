@@ -4,7 +4,7 @@ import asyncio
 import logging
 import re
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from uuid import UUID
 
@@ -36,8 +36,50 @@ async def require_endpoints(bridge: DeviceBridge, ctx: TenantContext, item: Tran
             raise TransferFailed("unsupported", "Upgrade both devices to use verified transfers")
     if "transfer.v1" not in endpoints[item.dest_device].features:
         raise TransferFailed("unsupported", "Upgrade the destination for verified transfers")
-    if item.source_device == item.dest_device and item.source_path == item.dest_path:
+    if (
+        item.on_conflict != "rename"
+        and item.source_device == item.dest_device
+        and item.source_path == item.dest_path
+    ):
         raise TransferConflict
+
+
+async def choose_destination(bridge: DeviceBridge, ctx: TenantContext, item: Transfer) -> Transfer:
+    """Select a name after admission and before the first chunk. The final no-replace commit still decides races."""
+    await require_endpoints(bridge, ctx, item)
+    if item.on_conflict != "rename" or item.dest_resolved:
+        return item
+    path = item.dest_path
+    windows = bool(re.match(r"^(?:[A-Za-z]:|\\)", path))
+    split = (max(path.rfind("/"), path.rfind("\\")) if windows else path.rfind("/")) + 1
+    folder, name = path[:split], path[split:]
+    if not name or name in (".", "..") or (windows and ":" in name) or "\x00" in path:
+        raise TransferFailed("invalid_path", "Select a destination filename")
+    dot = name.rfind(".")
+    stem, extension = (name[:dot], name[dot:]) if 0 < dot < len(name) - 1 else (name, "")
+    async with asyncio.timeout(10):
+        for index in range(33):
+            candidate = path if not index else f"{folder}{stem} ({index}){extension}"
+            if len(candidate) > 1024:
+                raise TransferFailed("invalid_path", "Choose a shorter destination filename")
+            if item.source_device == item.dest_device and candidate == item.source_path:
+                continue
+            result = await bridge.invoke(
+                ctx,
+                item.dest_device,
+                "files.stat",
+                {"path": candidate, "hash": False},
+                run_id=item.id,
+                timeout_s=5,
+            )
+            if not result.ok:
+                if result.error_code == "not_found":
+                    return replace(item, dest_path=candidate, dest_resolved=True)
+                if result.error_code in ("timeout", "device_unavailable"):
+                    raise DeviceOffline
+                code = "forbidden" if result.error_code == "forbidden" else "unavailable"
+                raise TransferFailed(code, "Cannot inspect the destination path")
+    raise TransferFailed("already_exists", "Choose another filename")
 
 
 @dataclass(slots=True)
@@ -89,6 +131,8 @@ class CopyJob:
             await self.change(Change("verifying"))
 
     async def discard(self) -> None:
+        if self.item.on_conflict == "rename" and not self.item.dest_resolved:
+            return
         with suppress(DeviceOffline, TimeoutError):
             await self.bridge.invoke(
                 self.ctx,
@@ -138,9 +182,13 @@ class CopyJob:
         item = self.item
         try:
             try:
-                await require_endpoints(self.bridge, self.ctx, item)
+                checked = CheckedBridge(self.bridge, self.guard)
+                selected = await choose_destination(checked, self.ctx, item)
+                if selected.dest_resolved and not item.dest_resolved:
+                    await self.change(Change("running", destination=selected.dest_path))
+                    item = self.item
                 result = await copy_file(
-                    CheckedBridge(self.bridge, self.guard),
+                    checked,
                     self.ctx,
                     source=item.source_device,
                     source_path=item.source_path,
