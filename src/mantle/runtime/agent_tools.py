@@ -36,6 +36,9 @@ AGENT_TOOLS = (
     "records.query",
     "experiments.list",
     "experiments.get",
+    "experiments.compare",
+    "experiments.best",
+    "experiments.curve",
 )
 _EXTRA = {
     "records.put": "records.put",

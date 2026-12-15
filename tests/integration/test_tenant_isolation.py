@@ -390,6 +390,7 @@ TENANT_EXPERIMENT_QUERIES = {
         "update",
         "log",
         "keys",
+        "metric_stats",
         "series",
         "delete",
         "mark_stale",

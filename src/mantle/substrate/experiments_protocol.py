@@ -88,6 +88,12 @@ class MetricKey:
     points: int
     last_step: int
     last_value: float
+    min_value: float
+    min_step: int
+    """The first step at which the smallest value was logged."""
+    max_value: float
+    max_step: int
+    """The first step at which the largest value was logged."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,6 +177,12 @@ class ExperimentStore(Protocol):
         raise NotImplementedError
 
     async def keys(self, ctx: TenantContext, experiment_id: UUID) -> list[MetricKey]:
+        raise NotImplementedError
+
+    async def metric_stats(
+        self, ctx: TenantContext, ids: list[UUID], metric: str
+    ) -> dict[UUID, MetricKey]:
+        """One metric for each visible experiment that recorded it."""
         raise NotImplementedError
 
     async def series(
