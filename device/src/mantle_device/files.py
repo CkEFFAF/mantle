@@ -30,6 +30,7 @@ MAX_SEARCH_BYTES = 64 * 1024 * 1024
 MAX_VISITS = 20_000
 _TEMP = ".mantle-staged-"
 _DIGEST = re.compile(r"[a-f0-9]{64}")
+
 _FLAGS = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
 
 
@@ -39,6 +40,13 @@ class OperationError(Exception):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
+
+
+class _Corrupt(OperationError):
+    """A staged copy whose hash does not match its source."""
+
+    def __init__(self) -> None:
+        super().__init__("state_conflict", "The copy does not match the source")
 
 
 def _invalid(message: str) -> OperationError:
@@ -478,6 +486,9 @@ class _Stage:
     grant: Path | None
     version: str
     touched: float
+    source: str | None = None
+    """The source file's version this staged copy was taken from, so a resumed copy can
+    tell whether its staged bytes still belong to the same source (M6-05)."""
 
 
 def _check_base(folder: Folder, name: str, base: str) -> os.stat_result:
@@ -491,9 +502,19 @@ def _check_base(folder: Folder, name: str, base: str) -> os.stat_result:
         raise _changed() from None
 
 
-def _commit(folder: Folder, stage: _Stage, size: int) -> dict[str, Any]:
+def _commit(
+    folder: Folder, stage: _Stage, size: int, expected: str | None = None
+) -> dict[str, Any]:
     path = stage.target
     result: dict[str, Any] = {"path": str(path), "written": size}
+    if expected is not None:
+        # The copy must match the source byte for byte before it replaces anything.
+        with folder.open(stage.name, "rb") as handle:
+            if _version(os.fstat(handle.fileno())) != stage.version:
+                raise _changed()
+            result["content_hash"] = _hash(handle)
+        if result["content_hash"] != expected:
+            raise _Corrupt
     if stage.base is not None:
         with folder.open(stage.name, "rb") as handle:
             if _version(os.fstat(handle.fileno())) != stage.version:
@@ -631,6 +652,23 @@ class DeviceFiles:
                     folder.unlink(stage.name)
                 del self.staged[key]
             return {"path": str(path), "written": 0}
+        if mode == "status":
+            # How much of this transfer is staged, for a copy resuming after an interruption.
+            if stage is None:
+                return {"path": str(path), "offset": 0, "source": None}
+            info = folder.info(stage.name)
+            if _version(info) != stage.version:
+                raise _changed()
+            stage.touched = time.monotonic()
+            return {"path": str(path), "offset": info.st_size, "source": stage.source}
+        expected = args.get("sha256")
+        if expected is not None and (
+            mode != "commit" or not isinstance(expected, str) or not _DIGEST.fullmatch(expected)
+        ):
+            raise _invalid("Invalid content hash")
+        source = args.get("source_version")
+        if source is not None and (not isinstance(source, str) or len(source) > 200):
+            raise _invalid("Invalid source version")
         offset = _number(args.get("offset"), 0, MAX_TRANSFER)
         if (
             mode not in ("stage", "commit")
@@ -654,6 +692,7 @@ class DeviceFiles:
                 grant,
                 _version(folder.info(name)),
                 time.monotonic(),
+                source,
             )
             self.staged[key] = stage
         if stage is None:
@@ -669,6 +708,13 @@ class DeviceFiles:
             stage.version = _version(folder.info(stage.name))
             stage.touched = time.monotonic()
             return {"path": str(path), "written": len(data)}
-        result = _commit(folder, stage, offset)
+        try:
+            result = _commit(folder, stage, offset, expected)
+        except _Corrupt:
+            # Corrupt bytes are useless for a resume: start the next attempt afresh.
+            with suppress(OSError):
+                folder.unlink(stage.name)
+            del self.staged[key]
+            raise
         del self.staged[key]
         return result
