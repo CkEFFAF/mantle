@@ -97,6 +97,7 @@ class _Wire:
         self.briefs_allowed = False
         self.files_v2 = False
         self.jobs_v1 = False
+        self.proxy_features: frozenset[str] = frozenset()
         self.calls: dict[int, asyncio.Future[CallResultPayload]] = {}
 
     async def call(self, invoke_id: int, tool: str, args: dict[str, object]) -> tuple[bool, str]:
@@ -250,6 +251,7 @@ async def _session(
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         operations.close_transfers()
+        await operations.sockets.close()
 
 
 async def _loop(
@@ -352,6 +354,11 @@ async def _invoke(wire: _Wire, operations: Operations, frame: InvokeFrame) -> No
             and not wire.files_v2
         ):
             raise OperationError("forbidden", "File service was not negotiated")
+        if frame.p.op.startswith("proxy.") and (
+            "proxy.v1" not in wire.proxy_features
+            or (frame.p.op.startswith("proxy.ws.") and "proxy.ws.v1" not in wire.proxy_features)
+        ):
+            raise OperationError("forbidden", "Proxy not negotiated")
         if frame.p.op == "compute.job" and (not wire.jobs_v1 or frame.p.lease_epoch < 1):
             raise OperationError("forbidden", "Device jobs require a negotiated lease")
         job = (
@@ -425,6 +432,7 @@ async def run_device(
                         heartbeat, granted = await _welcome(
                             wire, enrolled, key, operations.features()
                         )
+                        wire.proxy_features = granted
                         wire.files_v2 = "files.v2" in granted
                         wire.jobs_v1 = "jobs.v1" in granted
                         wire.calls_allowed = CALL_FEATURE in granted

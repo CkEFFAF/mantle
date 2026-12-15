@@ -7,6 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
+from starlette.requests import HTTPConnection
 
 from mantle.automation.approval_replies import interpret
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
@@ -91,6 +92,14 @@ class LinkBridge:
                 )
             )
         return tuple(found)
+
+    async def owned(self, ctx: TenantContext, device_id: UUID) -> DeviceView | None:
+        device = await self._registry.get(ctx, device_id)
+        if device is None or device.owner_id != ctx.user_id or device.revoked_at is not None:
+            return None
+        links = self._find_links()
+        features = None if links is None else links.online(ctx.user_id, device.id)
+        return DeviceView(device.id, device.name, features is not None, features or frozenset())
 
     async def devices(self, ctx: TenantContext) -> list[DeviceView]:
         found = await self._registry.list_devices(ctx, limit=100)
@@ -194,7 +203,7 @@ class LinkBridge:
         )
 
 
-async def bridge(request: Request) -> LinkBridge:
+async def bridge(request: HTTPConnection) -> LinkBridge:
     database = await identity_database(request)
     return LinkBridge(
         lambda: getattr(request.app.state, "device_links", None),

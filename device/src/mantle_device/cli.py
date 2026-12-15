@@ -15,6 +15,7 @@ from .enrollment import enroll
 from .errors import DeviceError
 from .files import OperationError, allowed_roots, excluded_roots, set_allowed, set_excluded
 from .inventory import collect_inventory, exclusions
+from .proxy import allowed_ports, set_ports
 from .storage import Configuration
 
 
@@ -60,6 +61,20 @@ def _arguments() -> argparse.ArgumentParser:
     agent_commands.add_parser("list", help="List configured agents and whether they are installed")
     remove = agent_commands.add_parser("remove", help="Remove a configured agent")
     remove.add_argument("name")
+    served = commands.add_parser(
+        "proxy", help="Let Mantle open local web services (TensorBoard, Jupyter) on ports"
+    )
+    proxy_commands = served.add_subparsers(dest="proxy_command", required=True)
+    for name, text in (("allow", "Allow a local port"), ("disallow", "Stop allowing a port")):
+        action = proxy_commands.add_parser(name, help=text)
+        if name == "allow":
+            action.add_argument(
+                "--mounted",
+                action="store_true",
+                help="Keep the external view prefix for a service with a base URL",
+            )
+        action.add_argument("port", type=int, choices=range(1, 65536), metavar="PORT")
+    proxy_commands.add_parser("list", help="List the allowed ports")
     return parser
 
 
@@ -165,6 +180,19 @@ def main(argv: list[str] | None = None) -> int:
                     for name, argv in sorted(configured_agents(config.directory).items()):
                         state = "installed" if name in installed else "missing"
                         print(f"{name}\t{state}\t{' '.join(argv)}")
+            case "proxy":
+                ports = allowed_ports(config.directory)
+                if args.proxy_command == "allow":
+                    set_ports(
+                        config.directory, [*ports, args.port], configure=(args.port, args.mounted)
+                    )
+                    print(f"Mantle may open 127.0.0.1:{args.port} on this device")
+                elif args.proxy_command == "disallow":
+                    set_ports(config.directory, [p for p in ports if p != args.port])
+                    print(f"Port {args.port} is no longer allowed")
+                else:
+                    for port in ports:
+                        print(port)
             case "forget":
                 with config.running():
                     config.forget()

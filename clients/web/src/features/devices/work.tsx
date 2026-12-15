@@ -88,6 +88,7 @@ export function DeviceWork({ deviceId, online }: { deviceId: string; online: boo
     {online ? <>
       <DeviceFiles deviceId={deviceId} />
       <DeviceCommand deviceId={deviceId} />
+      <DeviceService deviceId={deviceId} />
     </> : <Section title={t('devices.work.files')}><p className={styles.meta}>{t('devices.work.offline')}</p></Section>}
     <BotAccess deviceId={deviceId} />
   </>
@@ -320,6 +321,42 @@ function DeviceCommand({ deviceId }: { deviceId: string }) {
       <pre className={styles.data}>{result.out || result.logs.join('\n')}</pre>
       {result.err && <pre className={styles.data}>{result.err}</pre>}
     </div>}
+  </Section>
+}
+
+/** Open TensorBoard, Jupyter or another page served on the device, on Mantle's proxy origin. */
+function DeviceService({ deviceId }: { deviceId: string }) {
+  const { t } = useTranslation()
+  const action = useAction()
+  const [notice, setNotice] = useState('')
+  return <Section title={t('devices.work.service')}>
+    <p className={styles.meta}>{t('devices.work.serviceHint')}</p>
+    <form className={styles.form} onSubmit={(event) => {
+      event.preventDefault()
+      const port = Number(new FormData(event.currentTarget).get('port'))
+      // Open the tab now, while the click still counts, then point it at the view.
+      const tab = window.open('', '_blank')
+      if (tab) tab.opener = null
+      setNotice('')
+      void action.action(async () => {
+        try {
+          const opened = responseData(await api.POST('/v1/devices/{device_id}/proxy-sessions', {
+            params: { path: { device_id: deviceId } }, body: { port },
+          }))
+          if (tab) tab.location.href = opened.url
+          else window.open(opened.url, '_blank', 'noopener,noreferrer')
+          setNotice(t('devices.work.serviceOpened', { port }))
+        } catch (error) {
+          tab?.close()
+          throw error
+        }
+      })
+    }}>
+      <Input name="port" label={t('devices.work.port')} type="number" min={1} max={65535} required defaultValue="6006" />
+      <button type="submit" className={styles.primary} disabled={action.busy}>{t('devices.work.openService')}</button>
+    </form>
+    {notice && <p className={styles.meta} role="status">{notice}</p>}
+    <ActionError error={action.error} />
   </Section>
 }
 
