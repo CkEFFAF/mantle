@@ -1,5 +1,7 @@
 """In-memory tasks, runs and steering messages."""
 
+import re
+from collections import Counter
 from collections.abc import AsyncIterator, Callable, Collection
 from contextlib import asynccontextmanager
 from copy import deepcopy
@@ -11,8 +13,9 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId
 
+from .conversations_fakes import InMemoryConversationStore
 from .events_fakes import InMemoryEventLog, _MemoryUnitOfWork
-from .protocol import UnitOfWork
+from .protocol import Owner, UnitOfWork
 from .tasks_protocol import (
     ACTIVE_RUN,
     RUN_LEASE_SECONDS,
@@ -28,12 +31,17 @@ from .tasks_protocol import (
     TaskFilter,
     TaskNotFound,
     Transition,
+    keep_wake,
     next_attempt_checkpoint,
     owns_run_lease,
+    resume_marker,
     run_event,
     run_status_after,
     task_event,
+    wake_checkpoint,
+    wake_since,
 )
+from .wake_protocol import PreviousRun, WakeFacts, WakePacket
 
 type BotLookup = Callable[[TenantContext, UUID], tuple[int, str] | None]
 """The bot's ``(max_concurrent_runs, status)`` for its owner, or ``None``."""
@@ -46,6 +54,8 @@ class InMemoryTaskStore:
         self._tasks: dict[UUID, tuple[UUID, Task]] = {}
         self._device_jobs: dict[UUID, JsonObject] = {}
         self._runs: dict[UUID, tuple[UUID, Run]] = {}
+        self.wake_metadata: dict[UUID, WakeFacts] = {}
+        self.conversations: InMemoryConversationStore | None = None
         self._steering: dict[UUID, tuple[UUID, Steering, bool]] = {}
 
     @asynccontextmanager
@@ -217,6 +227,7 @@ class InMemoryTaskStore:
             run = replace(
                 active,
                 status=run_status,
+                checkpoint={**active.checkpoint, **resume_marker(current, run_status)},
                 ended_at=None if run_status in ACTIVE_RUN else now,
                 summary=change.summary or active.summary,
                 error_code=change.error_code or active.error_code,
@@ -283,6 +294,149 @@ class InMemoryTaskStore:
         await self._events.append(ctx, run_event(ctx, run, "run.started"))
         return run
 
+    async def wake_facts(self, ctx: TenantContext, lease: Run, now: datetime) -> WakeFacts:
+        run = await self.get_run(ctx, lease.id)
+        if lease.lease_expires_at is None or run is None or not owns_run_lease(run, lease, now):
+            raise RunNotFound
+        task = self._mine(ctx, run.task_id)
+        if task is None:
+            raise RunNotFound
+
+        def matches(other: Task | None) -> bool:
+            if not other or (other.bot_id, other.scope_id) != (task.bot_id, task.scope_id):
+                return False
+            if task.id != other.id and (
+                task.created_by.get("bot_version") is None
+                or task.created_by.get("bot_version") != other.created_by.get("bot_version")
+            ):
+                return False
+            return (
+                task.id == other.id
+                or (
+                    task.trigger_id is not None
+                    and task.trigger_id == other.trigger_id
+                    and task.created_by.get("generation") is not None
+                    and task.created_by.get("generation") == other.created_by.get("generation")
+                )
+                or (
+                    task.workflow_run_id is not None
+                    and task.workflow_run_id == other.workflow_run_id
+                    and task.created_by.get("node_id") == other.created_by.get("node_id")
+                )
+            )
+
+        ended = [
+            r
+            for r in self._own_runs(ctx)
+            if r.ended_at
+            and r.ended_at <= run.started_at
+            and r.status != "cancelled"
+            and matches(self._mine(ctx, r.task_id))
+        ]
+        previous = None
+        if ended:
+            prior = max(
+                ended, key=lambda r: (r.task_id == task.id, r.ended_at or now, r.attempt, r.id)
+            )
+            assert prior.ended_at
+            previous = PreviousRun(
+                prior.id,
+                prior.ended_at,
+                prior.status,
+                None
+                if any(source.startswith(("web:", "email:")) for source in prior.tainted_by)
+                else prior.summary,
+                {key: prior.checkpoint.get(key) for key in ("next_step", "turn")},
+            )
+        since = wake_since(run, previous.ended_at if previous else task.created_at)
+
+        def nearby(other: Task) -> bool:
+            if task.conversation_id:
+                return other.conversation_id == task.conversation_id
+            return task.scope_id is not None and other.scope_id == task.scope_id
+
+        counts: Counter[tuple[str, bool]] = Counter()
+        for event in self._events._events:
+            if (
+                event.owner != Owner.user(ctx.user_id)
+                or not since < event.ts <= now
+                or not (task.scope_id or task.conversation_id)
+            ):
+                continue
+            if event.type == "run.ended" and event.payload.get("status") == "failed":
+                if not any(
+                    str(other.id) == event.payload.get("task_id")
+                    and owner == ctx.user_id
+                    and nearby(other)
+                    and other.bot_id == task.bot_id
+                    for owner, other in self._tasks.values()
+                ):
+                    continue
+                label = "run.failed"
+            elif (
+                event.type in ("record.created", "record.updated")
+                and task.scope_id
+                and event.scope_id == task.scope_id
+            ):
+                kind = str(event.payload.get("type") or "")
+                label = (
+                    event.type
+                    + ":"
+                    + (kind if re.fullmatch(r"[a-z][a-z0-9_.-]{0,47}", kind) else "other")
+                )
+            elif (
+                event.type == "message.created"
+                and (
+                    event.payload.get("conversation_id") == str(task.conversation_id)
+                    if task.conversation_id
+                    else event.scope_id == task.scope_id
+                )
+                and event.actor.kind == "user"
+                and event.payload.get("status") == "complete"
+            ):
+                label = "user.message"
+            else:
+                continue
+            counts[label, event.trust == "untrusted"] += 1
+        waiting = sorted(
+            (
+                other
+                for owner, other in self._tasks.values()
+                if owner == ctx.user_id
+                and other.bot_id == task.bot_id
+                and nearby(other)
+                and other.status == "waiting"
+                and other.waiting_on == "user"
+            ),
+            key=lambda other: (-other.updated_at.timestamp(), other.id),
+        )
+        facts = self.wake_metadata.get(task.id, WakeFacts())
+        return replace(
+            facts,
+            questions=self.conversations.wake_questions(
+                ctx, task.bot_id, task.conversation_id, task.scope_id
+            )
+            if self.conversations
+            else facts.questions,
+            waiting_tasks=tuple(other.id for other in waiting[:8]),
+            previous=previous,
+            changes=tuple((k, u, n) for (k, u), n in sorted(counts.items())),
+        )
+
+    async def save_wake(
+        self, ctx: TenantContext, lease: Run, packet: WakePacket, now: datetime, *, work: UnitOfWork
+    ) -> bool:
+        async with self._work(ctx, work) as unit:
+            run = await self.get_run(ctx, lease.id)
+            if lease.lease_expires_at is None or run is None or not owns_run_lease(run, lease, now):
+                raise RunNotFound
+            saved = wake_checkpoint(run, packet)
+            if saved is None:
+                return False
+            self._runs[run.id] = (ctx.user_id, replace(run, checkpoint=deepcopy(saved)))
+            unit.undo.append(lambda: self._runs.__setitem__(run.id, (ctx.user_id, run)))
+            return True
+
     async def checkpoint(
         self,
         ctx: TenantContext,
@@ -301,7 +455,7 @@ class InMemoryTaskStore:
         ):
             raise RunNotFound
         sources = tuple(sorted(set(run.tainted_by).union(tainted_by)))
-        saved = replace(run, checkpoint=dict(checkpoint), tainted_by=sources)
+        saved = replace(run, checkpoint=keep_wake(run, checkpoint), tainted_by=sources)
         self._runs[run_id] = (ctx.user_id, saved)
         task = self._mine(ctx, run.task_id)
         if task is not None and progress is not None:

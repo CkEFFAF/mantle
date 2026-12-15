@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -38,6 +39,7 @@ from .routes import (
     actions,
     admin,
     bots,
+    channels,
     comments,
     context,
     continuity,
@@ -57,6 +59,7 @@ from .routes import (
     memory,
     mfa,
     office,
+    panels,
     passkeys,
     providers,
     records,
@@ -313,6 +316,9 @@ def create_app(
             tasks.install(app, clock=clock, ids=next_id)
             if "m5" in config.features:
                 triggers.install(app)
+                app.state.panel_files = "m4" in config.features
+                app.include_router(panels.router)
+                app.state.workflow_import_slots = asyncio.Semaphore(2)
                 app.include_router(workflows.router)
             conversations.install(app, clock=clock, ids=next_id)
             if "m3" in config.features:
@@ -322,6 +328,10 @@ def create_app(
                 context.install(app)
             if "m4" in config.features:
                 inbox.install(app, clock=clock)
+                if "m5" in config.features:
+                    app.state.channel_config = config
+                    app.state.channel_ids = next_id
+                    app.include_router(channels.router)
                 actions.install(app, clock=clock)
                 layouts.install(app, clock=clock, ids=next_id)
                 continuity.install(app)

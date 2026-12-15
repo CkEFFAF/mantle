@@ -545,8 +545,14 @@ async def list_approvals(
     access: Access,
     status: ApprovalStatus | None = "pending",
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    approval_id: UUID | None = None,
 ) -> list[ApprovalReply]:
     response.headers["Cache-Control"] = "no-store"
+    if approval_id is not None:
+        entry = await access.get(principal.tenant(), approval_id)
+        if entry is None or (status is not None and entry.status != status):
+            return []
+        return [approval_reply(entry)]
     found = await access.approvals(principal.tenant(), status=status, limit=limit)
     return [approval_reply(a) for a in found]
 

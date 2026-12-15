@@ -184,3 +184,105 @@ async def test_owner_only_workflow_approval_signal_and_task(
         finally:
             stop.set()
             await asyncio.wait_for(worker, 10)
+
+
+@pytest.mark.integration
+async def test_import_preview_confirmation_and_replay(migrated_database, users, tmp_path):
+    async with (
+        AsyncClient(trust_env=False) as http,
+        _gateway(migrated_database, tmp_path, automation=True) as server,
+    ):
+        base, _ = server
+        owner, other = await _login_users(migrated_database, server, http)
+        bot = await owner.post(
+            "/v1/bots",
+            {"template": "research", "slug": "importer", "name": "Import"},
+            key=UUID(int=9700),
+        )
+        url = base + "/v1/workflows"
+        preview = url + "/import"
+        commit = preview + "/confirm"
+        src = {
+            "format": "github_actions",
+            "bot_id": bot["id"],
+            "source": """name: Lab
+on: workflow_dispatch
+jobs:
+  first:
+    steps:
+      - uses: mantle/task@v1
+        with: {title: Trial}
+      - run: sleep 2
+""",
+        }
+        unauth = await http.post(preview, json=src)
+        assert unauth.status_code == 401
+        csrf = await http.post(preview, json=src, headers={"Cookie": owner.cookie})
+        assert csrf.status_code == 403
+
+        async def recent(session):
+            step = await http.post(
+                base + "/v1/auth/step-up",
+                json={"password": PASSWORD},
+                headers={"Cookie": session.cookie, CSRF_HEADER: session.csrf},
+            )
+            assert step.status_code == 204
+            return {
+                "Cookie": "; ".join(
+                    h.split(";", 1)[0] for h in step.headers.get_list("set-cookie")
+                ),
+                CSRF_HEADER: step.headers[CSRF_HEADER],
+            }
+
+        mine = await recent(owner)
+        theirs = await recent(other)
+
+        async def oversized():
+            yield b'{"source":"'
+            for _ in range(13):
+                yield b"x" * 65536
+            yield b'"}'
+
+        for endpoint in (preview, commit):
+            too_large = await http.post(
+                endpoint, content=oversized(), headers={**mine, "Content-Type": "application/json"}
+            )
+            assert too_large.status_code == 413, too_large.text[:120]
+        slots = server[1].state.workflow_import_slots
+        async with slots, slots:
+            limited = await http.post(preview, json=src, headers=mine)
+            assert limited.status_code == 429
+        wrong = await http.post(preview, json=src, headers=theirs)
+        assert wrong.status_code == 404
+        unsupported = {**src, "source": src["source"].replace("sleep 2", "unsupported SECRET_DATA")}
+        bad = await http.post(preview, json=unsupported, headers=mine)
+        assert (
+            bad.status_code == 200
+            and bad.json()["definition"] is None
+            and bad.json()["digest"] is None
+        )
+        assert "SECRET_DATA" not in bad.text and bad.json()["issues"] == [
+            {"at": "jobs[1].steps[2]", "code": "unsupported"}
+        ]
+        result = await http.post(preview, json=src, headers=mine)
+        assert result.status_code == 200 and "no-store" in result.headers["Cache-Control"]
+        assert result.json()["definition"]["graph"]["nodes"][0]["bot_id"] == bot["id"]
+        body = {**src, "digest": result.json()["digest"]}
+        headers = {**mine, "Idempotency-Key": str(UUID(int=9701))}
+        for value in (unsupported, {**src, "source": src["source"].replace("sleep 2", "sleep 3")}):
+            mismatch = await http.post(commit, json={**body, **value}, headers=headers)
+            assert mismatch.status_code == 422
+        forbidden = await http.post(commit, json=body, headers=theirs)
+        assert forbidden.status_code == 404
+        before = await http.get(url, headers=mine)
+        assert before.json() == []
+        created = await http.post(commit, json=body, headers=headers)
+        replay = await http.post(commit, json=body, headers=headers)
+        assert created.status_code == 201 and replay.json() == created.json()
+        stored = await http.get(url + "/" + created.json()["id"], headers=mine)
+        assert (
+            stored.json()["source"] == "import"
+            and stored.json()["graph"] == result.json()["definition"]["graph"]
+        )
+        after = await http.get(url, headers=mine)
+        assert len(after.json()) == 1

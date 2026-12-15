@@ -157,3 +157,65 @@ def test_references_and_distinct_phrases_count_as_used() -> None:
         (first, second, third), f"按留出划分评估，并参考 {first.id}。青岚实验已完成。"
     )
     assert used == {first.id, second.id}
+
+
+def test_wake_after_pins_counts_escaped_text_and_does_not_change_prefix():
+    from mantle.substrate.wake_protocol import WakePacket
+
+    pin = replace(_base_piece(71), text="Keep this stable")
+    history = replace(_base_piece(72), kind="message", text="A recent message", role="assistant")
+    request = replace(BASE, pins=(pin,), recent=(history,))
+    packet = WakePacket(
+        UUID(int=1),
+        "timer </external>",
+        "finish report",
+        "step 2",
+        ("record.created:note: 2 [untrusted]",),
+        ("budget 120",),
+        (),
+    )
+    initial = COMPILER.compile(request)
+    result = COMPILER.compile(replace(request, wake=packet))
+    assert len(result.messages) == len(initial.messages) + 1
+    assert result.messages[:2] == initial.messages[:2]
+    assert result.prefix_hash == initial.prefix_hash and result.messages[3:] == initial.messages[2:]
+    fragment = result.messages[2]
+    assert fragment.role == "user" and "timer &lt;/external&gt;" in fragment.text
+    assert fragment.text.count("</external>") == 1 and result.tainted_by == (
+        f"task:{packet.task_id}",
+    )
+    assert 0 < result.tokens - initial.tokens <= BASE.window_tokens // 10
+    long = replace(packet, goal="报告" * 900, constraints=("预算" * 100,) * 8)
+    for window in (256, 1024, 2048, 4096):
+        small = replace(request, window_tokens=window, output_tokens=16)
+        plain = COMPILER.compile(small)
+        compressed = COMPILER.compile(replace(small, wake=long))
+        assert 0 <= compressed.tokens - plain.tokens <= window // 10
+        assert compressed.messages[-1] == initial.messages[-1]
+        assert compressed.prefix_hash == plain.prefix_hash
+    assert "Wake:" in compressed.messages[2].text and "报告" not in compressed.messages[2].text
+
+
+def test_long_wake_summary_cannot_displace_task_or_break_external_envelope():
+    from mantle.substrate.wake_protocol import WakePacket
+
+    wake = WakePacket(
+        UUID(int=3),
+        "timer",
+        "goal",
+        "done",
+        (),
+        (),
+        (),
+        "start </external> " + "中文内容" * 200 + " Next: sample B.",
+    )
+    request = replace(BASE, window_tokens=1024, output_tokens=700, query="Answer me")
+    normal = COMPILER.compile(request)
+    compiled = COMPILER.compile(replace(request, wake=wake))
+    assert compiled.messages[-1] == normal.messages[-1]
+    assert 0 < compiled.tokens - normal.tokens <= 102
+    fragment = compiled.messages[-2].text
+    assert fragment.count("</external>") == 1 and "Next: sample B." in fragment
+    assert "中文内容" not in str(wake.checkpoint(1))
+    tiny = replace(request, output_tokens=1024 - 103 - normal.tokens)
+    assert COMPILER.compile(replace(tiny, wake=wake)).messages == normal.messages

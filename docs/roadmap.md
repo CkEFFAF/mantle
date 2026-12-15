@@ -18,10 +18,10 @@
 | M2 | 🔶 旅程 7 与模拟供应商对账已验证，[退出验收](development/m2-exit.md)跟踪性能、真实对账与评审 |
 | M3 | 🔶 已落地来源与信任、后台模型链路、情节、编译器与写入器。本地代理已接入共享记忆，Web 记忆面板已接通。[历史导入](development/m3-knowledge-import.md)和只读旧库导出已接通。[夜间维护](development/m3-nightly-maintenance.md)已通过单用户 1 万条压测。[Octopus 合成迁移演练](development/m3-octopus-migration.md)通过。真实迁移与个人评估仍待验收 |
 | M4 | 🔶 [工作区布局](development/m4-workspace-layouts.md)、[首方面板 SDK](development/m4-panel-sdk.md)、[资料库](development/m4-library.md)、[设备文件服务](development/m4-device-files.md)、[多格式查看器](development/m4-file-viewers.md)、[协同文档](development/m4-collaborative-documents.md)、[选区评论](development/m4-comments.md)、[办公文件编辑](development/m4-office-editor.md)、[命令面板和全局搜索](development/m4-command-search.md)、[收件箱](development/m4-inbox.md)、[动作日志](development/m4-action-history.md)、[交接、模板库与在场](development/m4-continuity.md)及[移动视图与安装](development/m4-mobile-pwa.md)已接通（13/13）。[退出验收](development/m4-exit.md)记录旅程 5、6 和前端目标。真实导入待测，Word 内机器人修订尚未接通，资料库上传 CPU 超标。设备索引与本地文件旧版保留策略待定 |
-| M5 | 🔶 [机器人权限与审批](development/m5-permissions.md)、[设备作业与租约](development/m5-placement.md)、[触发器](development/m5-triggers.md)、[持久工作流](development/m5-workflows.md)、[自然语言审批回复](development/m5-approval-replies.md)已接通（5/9），下一项为 M5-06 唤醒包 |
+| M5 | 🔶 [机器人权限与审批](development/m5-permissions.md)、[设备作业与租约](development/m5-placement.md)、[触发器](development/m5-triggers.md)、[持久工作流](development/m5-workflows.md)、[自然语言审批回复](development/m5-approval-replies.md)、[唤醒包](development/m5-wake.md)、[任务与触发器面板](development/m5-panels.md)、[通知渠道与摘要](development/m5-channels.md)、[工作流导入](development/m5-workflow-import.md)已接通（9/9）。[七晚模拟](development/m5-exit.md)通过，R-M5 全库评审与默认开启待验收 |
 | M6–M7 | ⬜ 未开始 |
 
-后续工作从 `main` 开分支，数据库迁移头为 `0045`。M1 的退出门槛见 §2。
+后续工作从 `main` 开分支，数据库迁移头为 `0046`。M1 的退出门槛见 §2。
 
 ---
 
@@ -180,7 +180,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | --- | --- | --- | --- |
 | M4-01 | 布局系统、分割、标签组、保存布局、独立链接 | [m07](specs/modules/m07-workspace-ui.md) | ✅ PR #66 · [使用说明](development/m4-workspace-layouts.md) · [复核](development/review-m4-01-layouts.md) · 迁移 0041c |
 | M4-02 | 面板契约与 SDK；首方面板迁移 | m07、[m05](specs/modules/m05-plugin-system.md) | ✅ PR #67 · [使用与接入](development/m4-panel-sdk.md) · 无新增迁移 |
-| M4-03 | blob、资料库条目、文件版本；对象存储 | [m24](specs/modules/m24-library.md) | ✅ PR #68 · #70 修复 Windows 并发去重 · [配置与验收](development/m4-library.md) · 迁移 0041d · 上传 CPU 未达标，参考机待测 |
+| M4-03 | blob、资料库条目、文件版本；对象存储 | [m24](specs/modules/m24-library.md) | ✅ PR #68 · #70、[#98](reviews/2026-12-15-m4-M4-03-windows-verify.md) 修复 Windows 并发去重与校验 · [配置与验收](development/m4-library.md) · 迁移 0041d · 上传 CPU 未达标，参考机待测 |
 | M4-04 | 设备文件服务：列表、范围读取、搜索、写回 | [m19](specs/modules/m19-files-documents.md) | ✅ PR #69 · [使用与验证](development/m4-device-files.md) · 无新增迁移 |
 | M4-05 | 查看器：文本、代码、Markdown、日志、PDF、图片、表格、笔记本 | m19 | ✅ PR #71 · [使用与验证](development/m4-file-viewers.md) · [合并复核](development/review-m4-05-viewers.md) · 无新增迁移 |
 | M4-06 | 编辑与协同文档（Yjs） | m19、[m12](specs/modules/m12-offline-sync.md) | ✅ PR #72 · [使用与验证](development/m4-collaborative-documents.md) · [合并复核](development/review-m4-06-documents.md) · 迁移 0041e · 跨机性能待测 |
@@ -201,10 +201,10 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | M5-03 | 触发器、条件求值、调度与缺席检测 | [m09](specs/modules/m09-automation.md) | ✅ PR #88 · [使用与修复](development/m5-triggers.md) · [复核](reviews/2026-12-13-m5-M5-03-triggers.md) · 迁移 0044 |
 | M5-04 | 持久工作流引擎、节点、计时器、停止条件 | [m09](specs/modules/m09-automation.md) | ✅ PR #89 · [使用与修复](development/m5-workflows.md) · [复核](reviews/2026-12-13-m5-M5-04-workflows.md) · 迁移 0045 |
 | M5-05 | 自然语言审批回复 | [m09](specs/modules/m09-automation.md) | ✅ PR #90 · [使用与验证](development/m5-approval-replies.md) · [复核](reviews/2026-12-13-m5-M5-05-approval-replies.md) · 复用 0043 |
-| M5-06 | 唤醒包 | [m18](specs/modules/m18-wake-context.md) | ⬜ |
-| M5-07 | 任务与触发器面板 | m21 | ⬜ |
-| M5-08 | 通知渠道（邮件、浏览器推送、Telegram、QQ 等适配器）与离开期间摘要 | m25 §25.3 | ⬜ |
-| M5-09 | 工作流导入转换器 | m09 | ⬜ |
+| M5-06 | 唤醒包 | [m18](specs/modules/m18-wake-context.md) | ✅ PR #97 · [使用与验证](development/m5-wake.md) · [复核](reviews/2026-12-15-m5-M5-06-wake.md) · 复用 0028、0029、0044、0045 |
+| M5-07 | 任务与触发器面板 | [m21](specs/modules/m21-task-trigger-panels.md) | ✅ PR #99 · [使用与验证](development/m5-panels.md) · [复核](reviews/2026-12-15-m5-M5-07-panels.md) · 复用 bots.sidebar，无迁移 |
+| M5-08 | 通知渠道（邮件、浏览器推送、Telegram、QQ 等适配器）与离开期间摘要 | m25 §25.3 | ✅ PR #108 · [配置与验证](development/m5-channels.md) · [复核](reviews/2026-12-15-m5-M5-08-channels.md) · 迁移 0046，真实渠道待验收 |
+| M5-09 | 工作流导入转换器 | m09 | ✅ PR #109 · [转换范围](development/m5-workflow-import.md) · [复核](reviews/2026-12-15-m5-M5-09-workflow-import.md) · [七晚模拟](development/m5-exit.md) · 复用 0045，迁移头 0046 |
 
 ### M6 设备网络
 
@@ -286,7 +286,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 
 ## 6. 迁移编号分配
 
-`0001` 至 `0045` 已合并。后续迁移计划见[详细设计](detailed-design.md) §4.1。新增迁移按合并顺序取下一个可用数字，合并时写回实际编号。`SCHEMA_HEAD`（`mantle.core.roles`）随每个迁移更新。
+`0001` 至 `0046` 已合并。后续迁移计划见[详细设计](detailed-design.md) §4.1。新增迁移按合并顺序取下一个可用数字，合并时写回实际编号。`SCHEMA_HEAD`（`mantle.core.roles`）随每个迁移更新。
 
 | 编号 | 内容 | 工作项 |
 | --- | --- | --- |
@@ -346,6 +346,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | 0043a | 加密设备作业、跨网关能力和运行设备归属约束 | M5-02 |
 | 0044 | 触发器定义、加密触发记录、任务关联及事件消费游标 | M5-03 |
 | 0045 | 工作流定义、运行快照、步骤、一次性审批、用量累计和唤醒恢复 | M5-04 |
+| 0046 | 加密通知渠道、目标验证、摘要日程及离开游标 | M5-08 |
 
 ---
 
