@@ -1358,6 +1358,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/devices/{device_id}/links/{link_id}/enrollment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Invite Target
+         * @description Start an enrollment-only forward. The SSH relay never receives the token.
+         */
+        post: operations["invite_target_v1_devices__device_id__links__link_id__enrollment_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/devices/{device_id}/links/{link_id}/{action}": {
         parameters: {
             query?: never;
@@ -5829,6 +5849,8 @@ export interface components {
              * Format: password
              */
             token: string;
+            /** Via */
+            via?: string | null;
         };
         /** EnrollPasskeyRequest */
         EnrollPasskeyRequest: {
@@ -8621,6 +8643,20 @@ export interface components {
             registration_mode: components["schemas"]["RegistrationMode"];
             /** Settings Version */
             settings_version: number;
+        };
+        /** RelayInvitation */
+        RelayInvitation: {
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Port */
+            port: number;
+            /** Server */
+            server: string;
+            /** Token */
+            token: string;
         };
         /** RememberBody */
         RememberBody: {
@@ -17341,6 +17377,38 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    invite_target_v1_devices__device_id__links__link_id__enrollment_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+                link_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RelayInvitation"];
+                };
             };
             /** @description Validation Error */
             422: {

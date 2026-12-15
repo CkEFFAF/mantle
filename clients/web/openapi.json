@@ -5202,6 +5202,18 @@
             "title": "Token",
             "type": "string",
             "writeOnly": true
+          },
+          "via": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Via"
           }
         },
         "required": [
@@ -12740,6 +12752,35 @@
           "settings_version"
         ],
         "title": "RegistrationPolicy",
+        "type": "object"
+      },
+      "RelayInvitation": {
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "port": {
+            "title": "Port",
+            "type": "integer"
+          },
+          "server": {
+            "title": "Server",
+            "type": "string"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "server",
+          "token",
+          "expires_at",
+          "port"
+        ],
+        "title": "RelayInvitation",
         "type": "object"
       },
       "RememberBody": {
@@ -27150,6 +27191,62 @@
           "network"
         ],
         "x-mantle-idempotent": false
+      }
+    },
+    "/v1/devices/{device_id}/links/{link_id}/enrollment": {
+      "post": {
+        "description": "Start an enrollment-only forward. The SSH relay never receives the token.",
+        "operationId": "invite_target_v1_devices__device_id__links__link_id__enrollment_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "link_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Link Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayInvitation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Invite Target",
+        "tags": [
+          "network"
+        ],
+        "x-mantle-idempotent": false,
+        "x-mantle-step-up": true
       }
     },
     "/v1/devices/{device_id}/links/{link_id}/{action}": {

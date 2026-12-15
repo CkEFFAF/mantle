@@ -55,6 +55,7 @@ FEATURES = (
     proxy.FEATURE,
     proxy_socket.FEATURE,
     relay.FEATURE,
+    relay.ENROLL_FEATURE,
     catalog.FEATURE,
     patch.FEATURE,
 )

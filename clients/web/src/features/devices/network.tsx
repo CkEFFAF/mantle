@@ -11,6 +11,7 @@ import styles from '../../ui/workspace.module.css'
 import { useStepUp } from '../auth/step-up'
 import { useViewer, viewerKey } from '../auth/viewer'
 import { workspaceFeatures } from '../auth/features'
+import { RelayEnrollment } from './relay-enrollment'
 
 const route = getRouteApi('/workspace/network')
 
@@ -77,7 +78,8 @@ export function NetworkPage() {
                 {link.rtt_ms != null && ' · ' + link.rtt_ms.toFixed(1) + ' ms'}
                 {link.bandwidth_mbps != null && ' · ' + link.bandwidth_mbps.toFixed(2) + ' Mbit/s'}</div></div>
             {!readOnly && <div className={styles.actions}>
-              {(['connect', 'probe', 'remove'] as const).map(op =>
+              <RelayEnrollment link={link} source={name(link.from_device)} reload={() => { void graph.refetch() }} />
+              {(['connect', 'probe', 'remove'] as const).filter(op => link.to_device || op === 'remove').map(op =>
                 <button key={op} className={op === 'remove' ? styles.danger : styles.button} disabled={busy}
                   onClick={() => change(link.from_device, link.id, op)}>
                   {t('devices.network.' + (op === 'connect' ? 'start' : op))}
@@ -95,7 +97,7 @@ export function NetworkPage() {
             const target = String(fields.get('target') || '')
             void action(async () => {
               await confirm(async () => requireOk(await api.POST('/v1/devices/{device_id}/links', {
-                params: { path: { device_id: source.id } }, body: { alias, to_device: target, kind: 'ssh' },
+                params: { path: { device_id: source.id } }, body: { alias, to_device: target === 'new' ? null : target, kind: 'ssh' },
               })))
               form.reset()
               await graph.refetch()
@@ -107,6 +109,7 @@ export function NetworkPage() {
               </select></label>
               <label>{t('devices.network.target')}<select key={source.id} name="target" required>
                 <option value="">{t('devices.network.waiting')}</option>
+                <option value="new">{t('devices.network.fresh')}</option>
                 {devices.filter(d => d.id !== source.id).map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
               </select></label>
               <Input label={t('devices.network.alias')} name="alias" required maxLength={63} />

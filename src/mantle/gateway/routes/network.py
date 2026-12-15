@@ -1,5 +1,6 @@
 """Device topology and explicitly user-initiated SSH links (M6-03)."""
 
+import re
 from dataclasses import asdict
 from datetime import datetime
 from typing import Literal
@@ -14,12 +15,14 @@ from mantle.fabric.links import DeviceLinks, DeviceUnavailable
 from mantle.fabric.paths import SERVER, Edge, best_path
 from mantle.runtime.devices import DeviceOffline, DeviceView
 from mantle.substrate.devices import PostgresDeviceRegistry
+from mantle.substrate.devices_protocol import EnrollmentHints, EnrollmentRelay
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.paths import PostgresPathStore
 from mantle.substrate.paths_protocol import LinkConflict, LinkMissing, LinkStatus, PathLink
 
 from ..authentication import BrowserPrincipal, RecentPrincipal, identity_database
 from ..device_work import LinkBridge, bridge
+from .devices import enrollment_service
 
 router = APIRouter(prefix="/v1/devices", tags=["network"])
 _WRITE = {"x-mantle-idempotent": False}
@@ -224,6 +227,66 @@ async def _call(request: Request, ctx: TenantContext, row: PathLink, action: str
             )
         raise DeviceOffline
     return isinstance(result.data, dict) and result.data.get("active") is True
+
+
+class RelayInvitation(BaseModel):
+    server: str
+    token: str = Field(repr=False)
+    expires_at: datetime
+    port: int
+
+
+@router.post(
+    "/{device_id}/links/{link_id}/enrollment",
+    status_code=201,
+    openapi_extra={**_WRITE, "x-mantle-step-up": True},
+)
+async def invite_target(
+    device_id: UUID, link_id: UUID, request: Request, response: Response, principal: RecentPrincipal
+) -> RelayInvitation:
+    """Start an enrollment-only forward. The SSH relay never receives the token."""
+    ctx = principal.tenant()
+    async with request.app.state.path_locks[link_id.int % 64]:
+        _, row = await _find(request, ctx, device_id, link_id)
+        if row.kind != "ssh" or row.to_device is not None:
+            raise _conflict()
+        found, source = await _source(request, ctx, device_id)
+        issue = await enrollment_service(request)
+        unavailable = MantleError(
+            ErrorCode.DEVICE_UNAVAILABLE, "Enrollment forward unavailable", status_code=503
+        )
+        server: str | None = request.app.state.device_settings.public_url
+        if not server or not re.fullmatch(
+            r"https://(?:[A-Za-z0-9.-]+|\[[A-Fa-f0-9:]+\])(?::[0-9]+)?", server
+        ):
+            raise unavailable
+        if not source.online or not {"relay.v1", "relay.enroll.v1"} <= source.features:
+            raise unavailable
+        try:
+            outcome = await found.invoke(
+                ctx,
+                device_id,
+                "relay.enroll",
+                {"link": str(row.id), "alias": row.alias},
+                run_id=request.app.state.work_ids(),
+                timeout_s=15,
+            )
+        except (DeviceOffline, DeviceUnavailable, TimeoutError):
+            raise unavailable from None
+        if not outcome.ok and outcome.error_code == "forbidden":
+            raise MantleError(
+                ErrorCode.FORBIDDEN, "Prepare this link on the relay first", status_code=403
+            )
+        port = outcome.data.get("port") if isinstance(outcome.data, dict) else None
+        if not outcome.ok or type(port) is not int or not 1024 <= port <= 65535:
+            raise unavailable
+        invitation = await issue.issue(
+            ctx, EnrollmentHints(relay=EnrollmentRelay(device_id, link_id)), 15
+        )
+        response.headers["Cache-Control"] = "private, no-store"
+        return RelayInvitation(
+            server=server, token=invitation.token, expires_at=invitation.expires_at, port=port
+        )
 
 
 @router.post("/{device_id}/links/{link_id}/{action}", openapi_extra=_WRITE)

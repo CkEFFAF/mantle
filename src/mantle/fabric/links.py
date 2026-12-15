@@ -369,6 +369,8 @@ class DeviceLinks:
                     or INVOKE_FEATURE not in features
                 ):
                     features = features.difference({"outbox"})
+                if not {INVOKE_FEATURE, "relay.v1"} <= features:
+                    features = features.difference({"relay.enroll.v1"})
                 if self.on_call is None or INVOKE_FEATURE not in features:
                     features = features.difference({CALL_FEATURE})
                 if CALL_FEATURE not in features or "acp" not in features:
@@ -397,6 +399,7 @@ class DeviceLinks:
                                 "guest.v1",
                                 "proxy.v1",
                                 "relay.v1",
+                                "relay.enroll.v1",
                                 "agents.v1",
                                 "agent.patch.v1",
                                 "proxy.ws.v1",
@@ -606,7 +609,7 @@ class DeviceLinks:
             raise DeviceUnavailable("Guest jobs were not negotiated")
 
         async def check_link() -> None:
-            if (lease_epoch is not None or guest or op == "agent.patch") and (
+            if (lease_epoch is not None or guest or op in {"agent.patch", "relay.enroll"}) and (
                 self._clock.now() >= session.identity.expires_at
                 or not await session.store.current_link(session.link)
                 or self._active.get(device_id) is not session
@@ -638,6 +641,7 @@ class DeviceLinks:
             raise DeviceUnavailable("Catalog unavailable")
         if op.startswith("relay.") and (
             "relay.v1" not in session.features
+            or (op == "relay.enroll" and "relay.enroll.v1" not in session.features)
             or self._clock.now() >= session.identity.expires_at
             or not await session.store.current_link(session.link)
             or self._active.get(device_id) is not session

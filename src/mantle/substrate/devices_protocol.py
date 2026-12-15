@@ -19,11 +19,22 @@ type CapabilityHealth = Literal["ok", "degraded", "unavailable"]
 type LinkAction = Literal["attach", "touch", "detach"]
 
 
+class RelayUnavailable(Exception):
+    """No unbound SSH link on the enrolled jump device for this tenant."""
+
+
+@dataclass(frozen=True, slots=True)
+class EnrollmentRelay:
+    device: UUID
+    link: UUID
+
+
 @dataclass(frozen=True, slots=True)
 class EnrollmentHints:
     name: str | None = None
     labels: tuple[str, ...] = ()
     projects: tuple[UUID, ...] = ()
+    relay: EnrollmentRelay | None = None
 
 
 @dataclass(frozen=True, slots=True)
