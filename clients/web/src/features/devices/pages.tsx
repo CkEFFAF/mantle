@@ -11,6 +11,7 @@ import { useStepUp } from '../auth/step-up'
 import { useViewer, viewerKey } from '../auth/viewer'
 import { EnrollDialog } from './enrollment'
 import { DeviceSharing } from './sharing'
+import { AgentInventory } from './agents'
 import { workspaceFeatures } from '../auth/features'
 import { DeviceFiles, DeviceWork } from './work'
 
@@ -112,6 +113,7 @@ function DeviceDetail({ deviceId }: { deviceId: string }) {
           {'shared_by' in row && <p className={styles.meta}>{t('devices.sharedAccess')} · {Object.keys(row.permissions).join(', ')}</p>}
           {owns && !revoked && features.data?.network && <Link to="/network" search={{ via: deviceId }}>{t('devices.network.add')}</Link>}
           {manage && <DeviceSettings device={row} />}
+          {owns && !revoked && features.data?.network && <AgentInventory deviceId={deviceId} />}
           {owns && !revoked && <DeviceWork deviceId={deviceId} online={row.status === 'online'} />}
           {device.isSuccess && features.data?.layouts && row.status === 'online' && (read === true || roots.length > 0) &&
             <DeviceFiles key={JSON.stringify([read, write])} deviceId={deviceId}

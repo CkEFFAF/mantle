@@ -415,6 +415,8 @@ async def run_agent(
             finally:
                 # On Windows a live agent may still hold a read handle.
                 handoff.close()
+    from .agents.runner import usage
+
     reply = "".join(client.text)
     return {
         "stop_reason": (finished or {}).get("stopReason", "end_turn"),
@@ -422,4 +424,5 @@ async def run_agent(
         "session_id": session,
         "resumed": resumed,
         "tool_calls": client.tool_calls,
+        "usage": usage((finished or {}).get("usage")),
     }

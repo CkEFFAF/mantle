@@ -33,6 +33,7 @@ export const devicesEn = {
     class: { files_read: 'Read files', files_write: 'Write files', shell: 'Run commands', agent: 'Run coding agents' },
   },
   title: 'Devices',
+  agentInventory: { title: 'Local agents', noData: 'Waiting for the device to report its agents.', available: 'Available', missing: 'Not detected', sessions: 'Recent sessions', usage: 'Agent usage is separate from Mantle model charges.', tokens: '{{input}} input · {{output}} output tokens' },
   network: {
     title: 'Device network', add: 'Add a link through this device', routes: 'Paths from Mantle',
     via: 'Relay device', target: 'Enrolled target', alias: 'Local SSH alias', create: 'Save link',
@@ -133,6 +134,7 @@ export const devicesZh = {
     class: { files_read: '读取文件', files_write: '写入文件', shell: '运行命令', agent: '运行编程代理' },
   },
   title: '设备',
+  agentInventory: { title: '本地代理', noData: '等待设备上报代理。', available: '可用', missing: '未检测到', sessions: '近期运行', usage: '本地代理用量单独记录，不计入 Mantle 模型费用。', tokens: '输入 {{input}} · 输出 {{output}} 个词元' },
   network: {
     title: '设备网络', add: '经此设备添加链路', routes: '从 Mantle 到设备的路径',
     via: '跳板设备', target: '已登记目标', alias: '本机 SSH 别名', create: '保存链路',
