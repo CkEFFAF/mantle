@@ -380,13 +380,27 @@ def test_missing_storage_keys_or_snapshot_objects_do_not_publish_runs(
     assert not backup.runs(tmp_path / "dest")
 
 
-def test_concurrent_runs_share_complete_objects_only(tmp_path: Path, tools: object) -> None:
+def test_concurrent_runs_share_complete_objects_only(
+    tmp_path: Path, tools: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    ready = Barrier(2, timeout=15)
+    publish = backup._publish_object  # noqa: SLF001
+
+    def race(partial: Path, target: Path, digest: str) -> bool:
+        ready.wait()
+        return publish(partial, target, digest)
+
+    monkeypatch.setattr(backup, "_publish_object", race)
 
     storage, keys = _instance(tmp_path)
     with ThreadPoolExecutor(max_workers=2) as pool:
         jobs = [pool.submit(_create, tmp_path, storage, keys) for _ in range(2)]
-        ids = {job.result().run_id for job in jobs}
+        results = [job.result() for job in jobs]
+        ids = {item.run_id for item in results}
+        assert sum(item.new_blobs for item in results) == 2
     dest = tmp_path / "dest"
     assert len(ids) == 2 and set(backup.runs(dest)) == ids
     for uid in ids:
@@ -407,3 +421,40 @@ def test_pg_tool_failure_does_not_print_the_server_diagnostic(
     with pytest.raises(BackupError, match="exit 2") as error:
         backup._run(["pg_dump"], {})  # noqa: SLF001
     assert "private" not in str(error.value)
+
+
+def test_concurrent_publisher_never_replaces_a_damaged_object(tmp_path: Path) -> None:
+    target = tmp_path / "original"
+    target.write_bytes(b"invalid")
+    partial = tmp_path / "partial"
+    partial.write_bytes(b"expected")
+    with pytest.raises(BackupError, match="damaged"):
+        backup._publish_object(partial, target, backup._sha256(partial))  # noqa: SLF001
+    assert target.read_bytes() == b"invalid"
+
+
+@pytest.mark.parametrize("permanent", [False, True])
+def test_concurrent_digest_open_has_bounded_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, permanent: bool
+) -> None:
+    import hashlib
+
+    path = tmp_path / "open"
+    path.write_bytes(b"object")
+    waits: list[float] = []
+    original = Path.open
+
+    def delayed(self: Path, *args, **kwargs):
+        if self == path and (permanent or len(waits) < 2):
+            raise PermissionError
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", delayed)
+    monkeypatch.setattr(backup.time, "sleep", waits.append)
+    if permanent:
+        with pytest.raises(PermissionError):
+            backup._sha256(path)  # noqa: SLF001
+        assert len(waits) == 5
+    else:
+        assert backup._sha256(path) == hashlib.sha256(b"object").hexdigest()  # noqa: SLF001
+        assert len(waits) == 2
