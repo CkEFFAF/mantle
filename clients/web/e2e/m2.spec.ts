@@ -3373,3 +3373,108 @@ test('M5 channels verify privately, pause, schedule a digest and remove on mobil
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
   expect(calls).toHaveLength(5)
 })
+
+test('M5 workflow import rejects whole files, invalidates stale previews and runs only after an explicit start', async ({ page }, info) => {
+  await installAutomations(page)
+  const workflowId = id(1401)
+  const runId = id(1402)
+  const graph = { nodes: [{ id: 'n2', kind: 'wait', seconds: 3 }, { id: 'n3', kind: 'notify', text: 'Ready for review' }] }
+  const definition = { name: 'Morning check', graph, enabled: true }
+  const row = { id: workflowId, version: 1, created_at: now, updated_at: now, source: 'import', ...definition }
+  let saved = 0
+  let started = 0
+  let cancelled = 0
+  let checked = ''
+  let firstKey: string | undefined
+  await page.route('**/v1/workflows**', async route => {
+    const req = route.request()
+    const path = new URL(req.url()).pathname
+    if (req.method() === 'GET') return route.fulfill({ json: path.endsWith(workflowId) ? row : saved ? [row] : [] })
+    const body = req.postDataJSON()
+    if (path.endsWith('/import')) {
+      checked = body.source
+      if (checked === 'unsupported') return route.fulfill({ json: { definition: null, digest: null, issues: [
+        { at: 'jobs[1].steps[1]', code: 'unsupported' }, { at: 'jobs[1].steps[2]', code: 'expression' },
+      ] } })
+      return route.fulfill({ json: { definition, issues: [], digest: 'a'.repeat(64) } })
+    }
+    expect(req.headers()['idempotency-key']).toBeTruthy()
+    if (path.endsWith('/confirm')) {
+      expect(body.digest).toBe('a'.repeat(64))
+      expect(body.source).toBe(checked)
+      expect(body.format).toBe('n8n')
+      const key = req.headers()['idempotency-key']
+      if (!firstKey) {
+        firstKey = key
+        saved++
+        return route.abort('failed')
+      }
+      expect(key).toBe(firstKey)
+      return route.fulfill({ status: 201, json: { id: workflowId, version: 1 } })
+    }
+    expect(path).toBe('/v1/workflows/' + workflowId + '/runs')
+    expect(body).toEqual({ inputs: {}, version: 1 })
+    started++
+    return route.fulfill({ status: 201, json: { id: runId } })
+  })
+  await page.route('**/v1/workflow-runs/**', route => {
+    if (route.request().method() === 'POST') cancelled++
+    return route.fulfill({ json: { id: runId, workflow_id: workflowId, status: cancelled ? 'cancelled' : 'waiting',
+      ended_at: cancelled ? now : null, steps: [{ id: id(1403), node_id: 'n2', status: 'waiting' }] } })
+  })
+  await page.goto('/automations')
+  await page.getByRole('link', { name: 'Workflows', exact: true }).click()
+  await page.getByRole('button', { name: 'Import workflow' }).click()
+  const text = page.getByLabel('Workflow source')
+  const check = page.getByRole('button', { name: 'Check and preview' })
+  const save = page.getByRole('button', { name: 'Confirm and save' })
+  await text.fill('unsupported')
+  await check.click()
+  await expect(page.getByText('jobs[1].steps[1]')).toBeVisible()
+  await expect(page.getByText('jobs[1].steps[2]')).toBeVisible()
+  await expect(save).toHaveCount(0)
+  await text.fill('first draft')
+  await check.click()
+  await expect(save).toBeVisible()
+  await text.fill('')
+  await expect(save).toHaveCount(0)
+  await page.getByLabel('Source format').selectOption('n8n')
+  await page.getByRole('button', { name: 'Use example' }).click()
+  await check.click()
+  await expect(page.getByText('Ready for review', { exact: true })).toBeVisible()
+  expect(saved).toBe(0)
+  expect(started).toBe(0)
+  await page.screenshot({ path: info.outputPath('workflow.png'), fullPage: true })
+  await page.setViewportSize({ width: 375, height: 812 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
+  await save.click()
+  await expect(page.getByRole('alert').last()).toBeVisible()
+  await page.getByRole('button', { name: 'Close import' }).click()
+  await page.getByRole('button', { name: 'Import workflow' }).click()
+  await page.getByLabel('Source format').selectOption('n8n')
+  await page.getByRole('button', { name: 'Use example' }).click()
+  await check.click()
+  await save.click()
+  await expect(page.getByRole('heading', { name: 'Morning check' })).toBeVisible()
+  expect(saved).toBe(1)
+  expect(started).toBe(0)
+  await page.getByRole('button', { name: 'Start workflow' }).click()
+  await expect(page.getByText('n2', { exact: true }).first()).toBeVisible()
+  await page.getByRole('button', { name: 'Cancel run' }).click()
+  await expect(page.getByText('Cancelled', { exact: true })).toBeVisible()
+  expect(started).toBe(1)
+  expect(cancelled).toBe(1)
+})
+
+test('M5 workflow deep links do not request data when automations are disabled', async ({ page }) => {
+  await installWorkspace(page)
+  let calls = 0
+  await page.route('**/v1/features', route => route.fulfill({ json: { workspace: true, approvals: false } }))
+  await page.route('**/v1/workflows**', route => { calls++; return route.abort() })
+  for (const path of ['/automations/workflows', '/automations/workflows/' + id(1401)]) {
+    await page.goto(path)
+    await expect(page.getByRole('main').getByRole('link', { name: 'Tasks', exact: true }).nth(1)).toBeVisible()
+    await expect(page.getByRole('button', { name: /Import workflow|Start workflow/ })).toHaveCount(0)
+  }
+  expect(calls).toBe(0)
+})

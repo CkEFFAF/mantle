@@ -59,6 +59,9 @@ export function AutomationsPage() {
   const bot = bots.data?.find(row => row.id === preferred) ?? bots.data?.[0]
   if (!features.data?.approvals) return <Link to="/tasks">{t('m2.tasks')}</Link>
   return <div className={styles.page}>
+    <div className={shared.actions}>
+      <Link className={shared.button} to="/automations/workflows"><Workflow size={16} />{t('workflows.title')}</Link>
+    </div>
     <QueryStatus {...bots} />
     {!bots.data?.length && bots.isSuccess && <Link to="/bots/new" className={shared.primary}>{t('m2.newBot')}</Link>}
     {bot && <div className={styles.columns}>
