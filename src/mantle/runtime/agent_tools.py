@@ -163,7 +163,7 @@ class AgentToolCalls:
         if name == "mantle.tools":
             return CallOutcome(True, _json(self.catalog()))
         if name == PERMISSION_TOOL:
-            return await self._permission(ctx, run, args.get("request"))
+            return await self._permission(ctx, run, args.get("request"), device_id, bot.version)
         tool = self._registry.get(name) if name in AGENT_TOOLS else None
         if tool is None:
             return refused("This tool is not available to agents")
@@ -220,7 +220,9 @@ class AgentToolCalls:
             else refused(result.content[:4096] or "The tool failed")
         )
 
-    async def _permission(self, ctx: TenantContext, run: Run, request: object) -> CallOutcome:
+    async def _permission(
+        self, ctx: TenantContext, run: Run, request: object, device_id: UUID, version: int
+    ) -> CallOutcome:
         """Report the owner's decision, waiting briefly while it is still pending.
 
         ``unknown`` means the request has no approval yet (the device's report may still be
@@ -235,11 +237,32 @@ class AgentToolCalls:
         while True:
             found = await self._access.agent_request(ctx, run.id, request)
             status = "unknown" if found is None else found.status
+            current = await self._tasks.get_run(ctx, run.id)
+            now = self._clock.now()
+            if not owns_run_lease(current, run, now):
+                return refused("The operation is no longer running")
+            if found and (
+                found.bot_id != run.bot_id
+                or found.device_id != device_id
+                or found.task_id != run.task_id
+                or found.detail.get("lease_epoch", run.lease_epoch) != run.lease_epoch
+            ):
+                return refused("This permission is not available")
+            if found and found.review and found.review.expires_at <= now:
+                status = "expired"
+            if status == "approved":
+                active = await self._bots.get(ctx, run.bot_id)
+                if (
+                    active is None
+                    or active.version != version
+                    or active.status != "active"
+                    or (
+                        found and found.review and found.review.action.get("bot_version") != version
+                    )
+                ):
+                    return refused("The bot permissions have changed")
             if status not in ("unknown", "pending") or loop.time() >= deadline:
                 return CallOutcome(True, _json({"status": status}))
-            current = await self._tasks.get_run(ctx, run.id)
-            if not owns_run_lease(current, run, self._clock.now()):
-                return refused("The operation is no longer running")
             await asyncio.sleep(PERMISSION_POLL_S)
 
 

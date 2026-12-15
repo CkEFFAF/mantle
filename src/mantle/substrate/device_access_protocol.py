@@ -241,7 +241,7 @@ class DeviceAccessStore(Protocol):
         ...
 
     async def close_agent_requests(
-        self, ctx: TenantContext, run_id: UUID, now: datetime
+        self, ctx: TenantContext, run_id: UUID, now: datetime, *, request: str | None = None
     ) -> list[Approval]:
         """Cancel the run's undecided agent permission requests when the agent stops."""
         ...

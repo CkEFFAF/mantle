@@ -244,6 +244,7 @@ async def test_agent_permission_requests_wait_for_the_owner(
     (report,) = reports
     assert report["title"] == "Edit notes.md" and report["kind"] == "edit"
     assert report["paths"] == [str(target)] and str(target) in report["detail"]
+    assert all("must-stay-local" not in e for e in events)
     assert {call["request"] for call in asked} == {report["request"]}
     done = [json.loads(e) for e in events if '"permission_done"' in e]
     assert done == [

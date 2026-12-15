@@ -222,7 +222,7 @@ class InMemoryDeviceAccessStore:
         return max(found, key=lambda a: (a.created_at, a.id)) if found else None
 
     async def close_agent_requests(
-        self, ctx: TenantContext, run_id: UUID, now: datetime
+        self, ctx: TenantContext, run_id: UUID, now: datetime, *, request: str | None = None
     ) -> list[Approval]:
         closed: list[Approval] = []
         for approval_id, (owner, a) in list(self._approvals.items()):
@@ -231,6 +231,7 @@ class InMemoryDeviceAccessStore:
                 and a.run_id == run_id
                 and a.op == AGENT_PERMISSION
                 and a.status == "pending"
+                and (request is None or a.detail.get("request") == request)
             ):
                 done = replace(a, status="cancelled", decided_at=now, decided_via="rule")
                 self._approvals[approval_id] = (owner, done)

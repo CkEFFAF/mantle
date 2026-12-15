@@ -15,6 +15,7 @@ import re
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, replace
+from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
@@ -28,6 +29,7 @@ from mantle.substrate.device_access_protocol import (
     ApprovalUse,
     DeviceAccessStore,
     InvalidPath,
+    Review,
     normal_path,
     operation_fingerprint,
 )
@@ -76,7 +78,6 @@ class _Permission:
     title: str
     kind: str
     paths: tuple[str, ...]
-    detail: str
 
     @classmethod
     def parse(cls, update: dict[str, Any]) -> "_Permission | None":
@@ -89,7 +90,6 @@ class _Permission:
             str(update.get("title") or "a tool")[:300],
             str(update.get("kind") or "")[:40],
             tuple(str(p)[:500] for p in paths[:5]) if isinstance(paths, list) else (),
-            str(update.get("detail") or "")[:1000],
         )
 
     def question(self, agent: str, device: str) -> str:
@@ -97,8 +97,7 @@ class _Permission:
         if self.kind:
             lines.append(f"Kind: {self.kind}")
         lines += [f"Path: {path}" for path in self.paths]
-        if self.detail:
-            lines.append(f"Details: {self.detail}")
+
         return "\n".join(lines)[:1500]
 
 
@@ -515,13 +514,61 @@ class ExternalRuntime:
 
         job = asyncio.create_task(call())
         asked = 0
+        requests: set[str] = set()
         try:
             async for event in _events(updates):
+                if isinstance(event, str):
+                    await self._access.close_agent_requests(
+                        ctx, handle.run.id, self._clock.now(), request=event
+                    )
+                    continue
                 if isinstance(event, _Permission):
                     # Agent output is untrusted, so every request it makes goes to the owner.
                     asked += 1
-                    if asked > MAX_PERMISSION_REQUESTS:
-                        continue
+                    if asked > MAX_PERMISSION_REQUESTS or event.request in requests:
+                        yield RunEvent("error", "Invalid agent request", {"code": "forbidden"})
+                        await self._end(handle, Transition("failed", error_code="agent_forbidden"))
+                        return
+                    requests.add(event.request)
+                    question = event.question(agent, device.name)
+                    expires = self._clock.now() + timedelta(minutes=15)
+                    review = Review(
+                        {
+                            "class": "agent.elevate",
+                            "operation": AGENT_PERMISSION,
+                            "bot_version": bot.version,
+                        },
+                        question,
+                        expires,
+                        (device_ref,),
+                    )
+                    if self._permissions is not None:
+                        try:
+                            permission = await self._permissions.elevation(
+                                ToolContext(
+                                    ctx,
+                                    bot,
+                                    handle.task,
+                                    handle.run,
+                                    "untrusted",
+                                    tainted_by=(device_ref,),
+                                ),
+                                device_id,
+                                event.request,
+                                event.kind,
+                                question,
+                            )
+                        except ToolError:
+                            yield RunEvent(
+                                "error", "Agent request denied by policy", {"code": "forbidden"}
+                            )
+                            await self._end(
+                                handle, Transition("failed", error_code="agent_forbidden")
+                            )
+                            return
+                        review = replace(
+                            permission.review, expires_at=min(expires, permission.review.expires_at)
+                        )
                     approval = await self._access.request(
                         ctx,
                         ApprovalDraft(
@@ -536,10 +583,11 @@ class ExternalRuntime:
                                 "request": event.request,
                                 "fingerprint": event.request,
                                 "agent": agent,
-                                "title": event.title,
+                                "kind": event.kind,
                                 "device_name": device.name,
                                 "lease_epoch": handle.run.lease_epoch,
                             },
+                            review,
                         ),
                         self._clock.now(),
                     )
@@ -618,7 +666,7 @@ class ExternalRuntime:
         yield RunEvent("done", data={"status": "done"})
 
 
-async def _events(updates: "asyncio.Queue[Any]") -> AsyncIterator[RunEvent | _Permission]:
+async def _events(updates: "asyncio.Queue[Any]") -> AsyncIterator[RunEvent | _Permission | str]:
     """Turn the device's agent updates into run events until the call ends."""
     while (raw := await updates.get()) is not _DONE:
         try:
@@ -636,6 +684,10 @@ async def _events(updates: "asyncio.Queue[Any]") -> AsyncIterator[RunEvent | _Pe
             yield RunEvent(
                 "tool_call", str(update.get("title", "tool")), {"status": update.get("status")}
             )
+        elif kind == "permission_done":
+            finished = update.get("request")
+            if isinstance(finished, str) and _REQUEST_ID.fullmatch(finished):
+                yield finished
         elif kind == "permission" and (request := _Permission.parse(update)) is not None:
             yield request
         elif kind == "plan" and isinstance(update.get("entries"), list):

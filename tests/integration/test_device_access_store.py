@@ -336,7 +336,8 @@ async def test_agent_permission_requests_are_once_only_and_never_grant(
     denied = await store.request(ALICE, _agent_request(4624, "r3"), NOW)
     await store.decide(ALICE, denied.id, False, False, UUID(int=4625), NOW)
     assert await store.close_agent_requests(BOB, RUN_ID, NOW) == []
-    closed = await store.close_agent_requests(ALICE, RUN_ID, NOW)
+    assert await store.close_agent_requests(ALICE, RUN_ID, NOW, request="another") == []
+    closed = await store.close_agent_requests(ALICE, RUN_ID, NOW, request="r2")
     assert [(a.id, a.status, a.decided_via) for a in closed] == [(waiting.id, "cancelled", "rule")]
     assert (await store.get(ALICE, denied.id)).status == "denied"  # type: ignore[union-attr]
     assert (await store.get(ALICE, approved.id)).status == "approved"  # type: ignore[union-attr]

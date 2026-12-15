@@ -219,8 +219,9 @@ class _Client:
             for location in call.get("locations") or []
             if isinstance(location, dict) and location.get("path")
         ][:5]
-        raw = call.get("rawInput")
-        detail = json.dumps(raw, ensure_ascii=False)[:1000] if raw is not None else ""
+        # Never log rawInput (commands and credentials). Show only the declared
+        # locations. Size the JSON itself before sending to the 4096-char log.
+        detail = ", ".join(paths)[:500]
         report = {
             "acp": "permission",
             "request": request,
@@ -229,6 +230,13 @@ class _Client:
             "paths": paths,
             "detail": detail,
         }
+        while len(json.dumps(report, ensure_ascii=False)) > 4096:
+            if report["detail"]:
+                report["detail"] = ""
+            elif paths:
+                paths.pop()
+            else:
+                return False
         await self.emit("info", json.dumps(report, ensure_ascii=False))
         status, unknown = "unknown", 0
         loop = asyncio.get_running_loop()

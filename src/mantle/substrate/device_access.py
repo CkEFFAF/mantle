@@ -127,6 +127,7 @@ _AGENT_REQUEST = f"""
 _CLOSE_AGENT_REQUESTS = f"""
     UPDATE public.approvals SET status = 'cancelled', decided_at = $2, decided_via = 'rule'
     WHERE run_id = $1 AND op = 'agent.permission' AND status = 'pending'
+      AND ($3::text IS NULL OR detail->>'request'=$3)
     RETURNING {_APPROVAL}
 """
 _EXPIRE = f"""
@@ -449,12 +450,13 @@ class PostgresDeviceAccessStore:
 
     @tenant_query
     async def close_agent_requests(
-        self, ctx: TenantContext, run_id: UUID, now: datetime
+        self, ctx: TenantContext, run_id: UUID, now: datetime, *, request: str | None = None
     ) -> list[Approval]:
         async with self._database.unit_of_work(ctx) as unit:
             conn = unit.connection_for(self._database, ctx)
             closed = [
-                _approval(row) for row in await conn.fetch(_CLOSE_AGENT_REQUESTS, run_id, now)
+                _approval(row)
+                for row in await conn.fetch(_CLOSE_AGENT_REQUESTS, run_id, now, request)
             ]
             for approval in closed:
                 await record_approval(self._database, self._events, ctx, unit, approval, now)

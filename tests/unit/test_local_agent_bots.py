@@ -157,13 +157,28 @@ class World:
         return [m for m in page if m.author_kind == "bot"]
 
 
-async def _world(prepare: PrepareBriefs | None = None, *, m5: bool = False) -> World:
+async def _world(
+    prepare: PrepareBriefs | None = None, *, m5: bool = False, deny_edits: bool = False
+) -> World:
     clock = FakeClock(START)
     events = InMemoryEventLog(clock)
     root = f"user:{ALICE.user_id}"
     bots = InMemoryBotStore(events)
     await bots.create(ALICE, BotDraft(BOT, "coder", "Coder", "#4f46e5", sample_template()), START)
     await bots.update(ALICE, BOT, BotChanges(runtime=RUNTIME), None, START)
+    if deny_edits:
+        await bots.update(
+            ALICE,
+            BOT,
+            BotChanges(
+                permission_mode={
+                    "preset": "custom",
+                    "rules": [{"class": "files.write", "decision": "deny"}],
+                }
+            ),
+            None,
+            START,
+        )
     tasks = InMemoryTaskStore(events, lambda ctx, bot: (3, "active") if bot == BOT else None)
     conversations = InMemoryConversationStore(
         events, lambda ctx, bot: bot == BOT, lambda ctx, scope: scope.startswith(root)
@@ -544,6 +559,7 @@ async def test_agent_permission_requests_reach_the_owner_during_the_run() -> Non
         "agent",
         "/home/me/project",
     )
+    assert asked.review and asked.review.expires_at == asked.created_at + timedelta(minutes=15)
     *before, card = await world.bot_messages()
     assert (before[-1].text, before[-1].status) == ("Editing. ", "complete")
     (choice,) = [block for block in card.content if block.get("type") == "choice"]
@@ -571,3 +587,18 @@ async def test_agent_permission_requests_reach_the_owner_during_the_run() -> Non
     assert "Answer 1: done." in texts
     # The request the agent stopped waiting for is closed when the run ends.
     assert texts[-1] == "Approval expired or cancelled. The action was not authorized."
+
+
+async def test_explicit_edit_denial_blocks_live_elevation() -> None:
+    world = await _world(m5=True, deny_edits=True)
+    world.device.requests = ("blocked",)
+    await world.say("Edit a file")
+    (launch,) = await world.access.approvals(ALICE)
+    assert launch.op == "agent.run"
+    assert await world.supervisor.decide_approval(ALICE, launch.id, APPROVE_ONCE)
+    await world.supervisor.wait_idle()
+    assert world.device.prompts
+    assert not await world.access.approvals(ALICE)
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    assert task.status == "failed"
+    assert any("denied by policy" in m.text for m in await world.bot_messages())

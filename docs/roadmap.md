@@ -210,7 +210,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 
 | 编号 | 内容 | 规格 |
 | --- | --- | --- |
-| M6-01 | 外部代理：适配器目录、发现、ACP/CLI/终端三级、隔离、交付、提权。🔶 [逐次提权](development/m6-agent-permissions.md)已实现，目录、发现、隔离与交付待完成 | [m10](specs/modules/m10-external-agents.md) |
+| M6-01 | 外部代理：适配器目录、发现、ACP/CLI/终端三级、隔离、交付、提权。🔶 [逐次提权](development/m6-agent-permissions.md)（[复核](reviews/2026-12-15-m6-M6-01-agent-permissions.md)）已实现，目录、发现、隔离与交付待完成 | [m10](specs/modules/m10-external-agents.md) |
 | M6-02 | 设备侧 MCP 服务器 | m10、m06 |
 | M6-03 | 设备图与中继、SSH 链路（预留迁移 0047） | [m11](specs/modules/m11-private-networks.md) |
 | M6-04 | 设备离线：本地缓存、outbox、纪元围栏 | m12 |

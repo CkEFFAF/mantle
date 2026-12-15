@@ -145,7 +145,7 @@ for line in sys.stdin:
                     "title": "Edit notes.md",
                     "kind": "edit",
                     "locations": [{"path": prompt.split("|")[1]}],
-                    "rawInput": {"file_path": prompt.split("|")[1]},
+                    "rawInput": {"file_path": prompt.split("|")[1], "private": "must-stay-local"},
                 },
                 "options": [
                     {"optionId": "no", "name": "Reject", "kind": "reject_once"},
