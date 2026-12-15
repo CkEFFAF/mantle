@@ -1,7 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
-import { Activity, Blocks, BookOpen, Bot as BotIcon, Cable, ChartNoAxesColumn, FlaskConical, History, PanelsTopLeft, LayoutGrid, Laptop, LogOut, Plus, Search, Settings2, ShieldCheck } from 'lucide-react'
+import { Activity, Blocks, BookOpen, Bot as BotIcon, Cable, ChartNoAxesColumn, FlaskConical, History, PanelsTopLeft, LayoutGrid, Laptop, LogOut, Plus, Search, Settings2, ShieldCheck, Workflow } from 'lucide-react'
 import { createContext, use, useCallback, useEffect, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -33,6 +33,7 @@ type WorkspaceState = {
   presence: ReturnType<typeof useWorkbenchEvents>['presence']
   typing: (id: string, cursor: number) => void
   panelEvents: PanelEvents
+  watchBot: (id: string) => () => void
   watchChat: (id: string) => () => void
   noteDrafts: ReturnType<typeof createNoteDrafts>
   drafts: Record<string, ChatDraft>
@@ -82,6 +83,7 @@ export function WorkbenchNav() {
     {features.data?.layouts && <Link to="/templates"><PanelsTopLeft />{t('continuity.nav')}</Link>}
     {features.data?.layouts && <Link to="/actions"><History />{t('actions.nav')}</Link>}
     <Link to="/tasks"><Activity />{t('m2.tasks')}</Link>
+    {features.data?.approvals && <Link to="/automations"><Workflow />{t('auto.nav')}</Link>}
     <Link to="/experiments"><FlaskConical />{t('experiments.nav')}</Link>
     {features.data?.memory && <Link to="/memory"><BookOpen />{t('memory.nav')}</Link>}
     <Link to="/usage"><ChartNoAxesColumn />{t('m2.usage')}</Link>
@@ -224,6 +226,11 @@ function Workbench({ children }: { children: ReactNode }) {
     const { [id]: discarded, ...remaining } = current
     return discarded ? remaining : current
   }, true), [chatDrafts])
+  const [watchedBots, setWatchedBots] = useState<string[]>([])
+  const watchBot = useCallback((id: string) => {
+    setWatchedBots((ids) => [...ids, id])
+    return () => setWatchedBots((ids) => ids.filter((_, index) => index !== ids.indexOf(id)))
+  }, [])
   const [watched, setWatched] = useState<string[]>([])
   const watchChat = useCallback((id: string) => {
     setWatched((ids) => [...ids, id])
@@ -237,7 +244,7 @@ function Workbench({ children }: { children: ReactNode }) {
   const features = useQuery(workspaceFeatures)
   const enabled = !!features.data?.layouts
   const mobile = useMobile() && enabled
-  const { connection, presence, typing } = useWorkbenchEvents(profile.user_id, watched, discardDraft, panelEvents.publish, enabled)
+  const { connection, presence, typing } = useWorkbenchEvents(profile.user_id, watched, discardDraft, panelEvents.publish, enabled, watchedBots)
   useEffect(() => {
     if (!enabled) return
     function open(event: KeyboardEvent) {
@@ -262,7 +269,7 @@ function Workbench({ children }: { children: ReactNode }) {
     : path.includes('/providers') ? 'providers' : path.includes('/models') ? 'models'
       : path.startsWith('/bots') ? 'bots' : 'overview'
 
-  return <workspaceContext.Provider value={{ connection, presence, typing, panelEvents, noteDrafts, watchChat, drafts, changeDraft, search: () => setSearching(true), openNew: (initialBot, project, prompt) => setNewChat({ initialBot, project, prompt }) }}>
+  return <workspaceContext.Provider value={{ connection, presence, typing, panelEvents, noteDrafts, watchChat, watchBot, drafts, changeDraft, search: () => setSearching(true), openNew: (initialBot, project, prompt) => setNewChat({ initialBot, project, prompt }) }}>
     {panels ? <div data-mantle-workspace>{children}</div> : <div className={styles.workspace} data-mobile={mobile || undefined} data-mantle-workspace data-home={path === '/' || undefined}>
       <WorkbenchNav />
       {(!mobile || path === '/') && <WorkspaceSidebar />}
@@ -270,7 +277,7 @@ function Workbench({ children }: { children: ReactNode }) {
         <header className={styles.topbar}>
           <div className={styles.titleGroup}>
             {mobile && path === '/' ? <span className={styles.brand}>Mantle</span>
-              : <strong>{path.startsWith('/templates') ? t('continuity.title') : path.startsWith('/actions') ? t('actions.title') : path.startsWith('/approvals') ? t('inbox.approvals') : path.startsWith('/inbox') ? t('inbox.title') : path.startsWith('/imports') ? t('imports.title') : /^\/memory\/?$/.test(path) ? t('memory.nav') : t(`m2.${label}`)}</strong>}
+              : <strong>{path.startsWith('/automations') ? t('auto.title') : path.startsWith('/templates') ? t('continuity.title') : path.startsWith('/actions') ? t('actions.title') : path.startsWith('/approvals') ? t('inbox.approvals') : path.startsWith('/inbox') ? t('inbox.title') : path.startsWith('/imports') ? t('imports.title') : /^\/memory\/?$/.test(path) ? t('memory.nav') : t(`m2.${label}`)}</strong>}
             <span className={styles.connection} data-state={connection} role="status">{t(`m2.connection.${connection}`)}</span>
           </div>
           {mobile ? <div className={styles.mobileTools}><SearchTrigger /><MobileMenu /></div>
