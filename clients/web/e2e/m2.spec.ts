@@ -3575,3 +3575,46 @@ test('M6 keeps the winning run when accepting a late result as reference', async
   await expect(page.getByText('Lease expired', { exact: true })).toBeVisible()
   expect(accepted).toBe(1)
 })
+
+test('M6 guest sandbox requires consent and hides output after the grant is withdrawn', async ({ page }) => {
+  await installWorkspace(page)
+  const deviceId = id(862)
+  const device = { id: deviceId, name: 'Shared workstation', shared_by: id(99), permissions: { 'device.view': true, exec: true }, status: 'online' }
+  let revoked = false
+  let count = 0
+  await page.route('**/v1/features', route => route.fulfill({ json: { workspace: true, network: true } }))
+  const root = '**/v1/devices/' + deviceId
+  await page.route(root, route => route.fulfill({ json: { ...device, permissions: { ...device.permissions, exec: !revoked } } }))
+  await page.route(root + '/capabilities', route => route.fulfill({ json: [] }))
+  await page.route(root + '/guest-jobs', route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: [{ job_id: id(865), grantee_id: user, stage: 'finished', ts: now }] })
+    count += 1
+    expect(route.request().headers()['x-csrf-token']).toBe('fixture-csrf')
+    expect(route.request().postDataJSON()).toEqual({ input: 'sample', timeout_s: 60, confirmed: true })
+    if (count === 2) {
+      revoked = true
+      return route.fulfill({ status: 404, json: { error: { code: 'not_found' } } })
+    }
+    return route.fulfill({ json: { exit_code: 0, output: '<b>guest text</b>' } })
+  })
+  await page.goto('/devices/' + deviceId)
+  const run = page.getByRole('button', { name: 'Run guest job' })
+  const consent = page.getByLabel('Send this input to the shared device')
+  await expect(run).toBeDisabled()
+  await consent.check()
+  await page.getByLabel('Job input').fill('sample')
+  await expect(run).toBeDisabled()
+  await consent.check()
+  await run.click()
+  await expect(page.getByText('<b>guest text</b>', { exact: true })).toBeVisible()
+  await expect(consent).not.toBeChecked()
+  await page.getByText('Guest job history', { exact: true }).click()
+  await expect(page.getByText(/Finished ·/).first()).toBeVisible()
+  await consent.check()
+  await run.click()
+  await expect.poll(() => count).toBe(2)
+  await expect(page.getByText('<b>guest text</b>')).not.toBeVisible()
+  await page.reload()
+  await expect(page.getByText('Shared workstation', { exact: true }).first()).toBeVisible()
+  await expect(run).toHaveCount(0)
+})

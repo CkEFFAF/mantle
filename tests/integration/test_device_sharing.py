@@ -302,3 +302,209 @@ def test_custom_permissions_only_accept_named_capabilities_and_absolute_folders(
     ):
         with pytest.raises(MantleError):
             permissions(invalid)
+
+
+async def test_guest_jobs_are_grant_bound_and_audited_for_both_users(stores: Stores):
+    _, enroll = await stores.issue(1580)
+    now = stores.clock.now()
+    assert await stores.devices.enroll(enroll, now, stores.candidate)
+    sharing = _sharing(stores)
+    draft = Invitation(
+        UUID(int=1581),
+        DEVICE,
+        OWNER.user_id,
+        {"device.view": True},
+        now,
+        now + timedelta(hours=1),
+        None,
+        1,
+        True,
+    )
+    token = sha256(b"shared-job-fixture").digest()
+    assert await sharing.invite(OWNER, draft, token)
+    grant = await sharing.redeem(OTHER, token, UUID(int=1582), now)
+    assert grant
+    job = UUID(int=1583)
+    assert not await sharing.guest_job(OTHER, DEVICE, grant.id, job, "started", now)
+    assert await sharing.confirm(OWNER, draft.id, None, True, now)
+    assert not await sharing.guest_job(OTHER, DEVICE, grant.id, job, "started", now)
+    assert await sharing.change(
+        OWNER, grant.id, GrantChanges({"exec": True, "device.view": True}, grace_seconds=2), now
+    )
+    for wrong in (OWNER, STRANGER):
+        assert not await sharing.guest_job(wrong, DEVICE, grant.id, job, "started", now)
+    assert not await sharing.guest_job(OTHER, UUID(int=1584), grant.id, job, "started", now)
+    assert await sharing.guest_job(OTHER, DEVICE, grant.id, job, "started", now)
+    assert await sharing.guest_job(OTHER, DEVICE, grant.id, job, "finished", now)
+    second = UUID(int=1585)
+    assert await sharing.guest_job(OTHER, DEVICE, grant.id, second, "started", now)
+    assert await sharing.revoke(OWNER, grant.id, now)
+    assert not await sharing.guest_job(OTHER, DEVICE, grant.id, second, "finished", now)
+    assert not await sharing.guest_job(OTHER, DEVICE, grant.id, second, "started", now)
+    assert await sharing.guest_job(OTHER, DEVICE, grant.id, second, "cancelled", now)
+    for actor in (OWNER, OTHER):
+        activity = await sharing.guest_history(actor, DEVICE)
+        assert [a.stage for a in activity] == ["cancelled", "started", "finished", "started"]
+        assert all(a.grantee_id == OTHER.user_id for a in activity)
+        assert not await sharing.guest_history(actor, UUID(int=1584))
+        history = [e.payload for e in await stores.events.list(actor) if e.type == "guest.job"]
+        assert len(history) == 4
+        assert {row["stage"] for row in history} == {"started", "finished", "cancelled"}
+        assert all(
+            set(row) == {"user_id", "device_id", "grantee_id", "grant_id", "job_id", "stage"}
+            for row in history
+        )
+    assert not await sharing.guest_history(STRANGER, DEVICE)
+    assert not [e for e in await stores.events.list(STRANGER) if e.type == "guest.job"]
+
+
+@pytest.mark.integration
+async def test_guest_job_http_requires_consent_live_grant_and_current_session(
+    migrated_database: DatabaseUrls, registry_db: Database, tmp_path: Path
+) -> None:
+    origin = "https://mantle.example.test"
+    clock = FakeClock(SystemClock().now())
+    secrets = tmp_path / "secrets"
+    await _seed(registry_db, secrets, clock)
+    app = create_app(
+        Settings(
+            database_url=SecretStr(migrated_database.app),
+            database_pool_min_size=1,
+            database_pool_max_size=3,
+            secrets_dir=secrets,
+            features=frozenset({"m1", "m2", "m6"}),
+            public_url=origin,
+            password_kdf=PasswordKdfSettings(time_cost=1, memory_cost_kib=8),
+        )
+    )
+    app.state.device_clock = clock
+    transport = ASGITransport(app=app, client=("192.0.2.115", 12345))
+    password = "synthetic cherry sky and sandy fields"
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(base_url=origin, transport=transport) as owner,
+        AsyncClient(base_url=origin, transport=transport) as guest,
+        asyncio.timeout(20),
+    ):
+        while (db := await app.state.databases.get()) is None:
+            await asyncio.sleep(0.01)
+        auth = PostgresAuthStore(db)
+
+        async def login(client: AsyncClient, ctx: TenantContext) -> dict[str, str]:
+            user = await auth.user_by_id(ctx.user_id)
+            assert user is not None
+            digest = await app.state.password_hasher.hash_new(
+                password, username=user.username, email=user.email
+            )
+            await auth.update_user(user.id, {"password_hash": digest})
+            logged_in = await client.post(
+                "/v1/auth/login", json={"login": user.username, "password": password}
+            )
+            assert logged_in.status_code == 200
+            return {CSRF_HEADER: logged_in.json()["csrf_token"]}
+
+        owner_headers = await login(owner, OWNER)
+        guest_headers = await login(guest, OTHER)
+        root = f"/v1/devices/{DEVICE}"
+        from mantle_protocol import ResultPayload
+
+        from mantle.substrate.events import PostgresEventLog
+        from mantle.substrate.shares import PostgresSharingStore
+
+        shares = PostgresSharingStore(db, PostgresEventLog(db, clock))
+        now = clock.now()
+        draft = Invitation(
+            UUID(int=1631),
+            DEVICE,
+            OWNER.user_id,
+            {"exec": True, "device.view": True},
+            now,
+            now + timedelta(hours=1),
+            None,
+            1,
+            True,
+        )
+        token = sha256(b"guest-job-api-fixture").digest()
+        assert await shares.invite(OWNER, draft, token)
+        grant = await shares.redeem(OTHER, token, UUID(int=1632), now)
+        assert grant is not None
+        url = root + "/guest-jobs"
+        data = {"input": "private document", "timeout_s": 6, "confirmed": True}
+        assert (await guest.post(url, json=data, headers=guest_headers)).status_code == 404
+        assert await shares.confirm(OWNER, draft.id, None, True, now)
+        assert (await owner.post(url, json=data, headers=owner_headers)).status_code == 404
+        assert (await guest.post(url, json=data)).status_code == 403
+        assert (
+            await guest.post(url, json={**data, "confirmed": False}, headers=guest_headers)
+        ).status_code == 403
+        for change in (
+            {"image": "other"},
+            {"input": "国" * 5500},
+            {"timeout_s": 301},
+            {"argv": ["test"]},
+        ):
+            assert (
+                await guest.post(url, json={**data, **change}, headers=guest_headers)
+            ).status_code == 422
+        assert (await guest.post(url, json=data, headers=guest_headers)).status_code == 503
+        started = asyncio.Event()
+        finish = asyncio.Event()
+
+        class Links:
+            count = 0
+
+            def online(self, owner, device):
+                assert owner == OWNER.user_id and device == DEVICE
+                return frozenset({"invoke.v1", "guest.v1"})
+
+            async def invoke(self, owner, device, op, args, *, run_id, timeout_s):
+                assert owner == OWNER.user_id and device == DEVICE and args["job_id"] == str(run_id)
+                if op == "guest.finish":
+                    assert set(args) == {"job_id"}
+                    finish.set()
+                    return ResultPayload(ok=True, data={"signalled": True})
+                assert op == "guest.job" and args == {
+                    "input": data["input"],
+                    "timeout_s": 6,
+                    "job_id": str(run_id),
+                }
+                self.count += 1
+                if self.count > 1:
+                    started.set()
+                    await finish.wait()
+                return ResultPayload(ok=True, data={"exit_code": 0, "output": "private result"})
+
+        real = getattr(app.state, "device_links", None)
+        links = Links()
+        app.state.device_links = links
+        try:
+            await auth.update_user(OWNER.user_id, {"status": "suspended"})
+            assert (await guest.post(url, json=data, headers=guest_headers)).status_code == 404
+            assert not await shares.guest_job(
+                OTHER, DEVICE, grant.id, UUID(int=1635), "finished", now
+            )
+            assert links.count == 0
+            await auth.update_user(OWNER.user_id, {"status": "active"})
+            reply = await guest.post(url, json=data, headers=guest_headers)
+            assert reply.status_code == 200 and reply.json() == {
+                "exit_code": 0,
+                "output": "private result",
+            }
+            request = asyncio.create_task(guest.post(url, json=data, headers=guest_headers))
+            await asyncio.wait_for(started.wait(), 3)
+            assert await shares.revoke(OWNER, grant.id, clock.now())
+            assert (await guest.post(url, json=data, headers=guest_headers)).status_code == 404
+            denied = await asyncio.wait_for(request, 3)
+            assert denied.status_code == 404 and "private" not in denied.text
+            assert finish.is_set() and links.count == 2
+            for client in (owner, guest):
+                history = await client.get(url)
+                assert history.status_code == 200 and "private" not in history.text
+                assert [row["stage"] for row in history.json()] == [
+                    "cancelled",
+                    "started",
+                    "finished",
+                    "started",
+                ]
+        finally:
+            app.state.device_links = real

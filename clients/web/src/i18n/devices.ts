@@ -39,6 +39,13 @@ export const devicesEn = {
     pause: 'Pause', resume: 'Resume', cancel: 'Cancel', running: 'Copying', verifying: 'Verifying', paused: 'Paused', cancelled: 'Cancelled', failed: 'Failed', done: 'Complete',
     verified: 'SHA-256 verified', uncertain: 'Delivery could not be confirmed. Check the destination before copying again.',
   },
+  guest: {
+    title: 'Guest sandbox', note: 'The owner must enable a local container. Only send data you trust this device to process. Output is shown here once.',
+    input: 'Job input', limit: 'Time limit in seconds', consent: 'Send this input to the shared device',
+    run: 'Run guest job', stop: 'Stop job', stopped: 'Stop requested. No further output will be shown.',
+    share: 'View and run guest jobs', history: 'Guest job history', noHistory: 'No guest jobs yet.',
+    stage: { started: 'Started', finished: 'Finished', cancelled: 'Stopped', failed: 'Failed' },
+  },
   offline: {
     title: 'Late device results', note: 'These results arrived after the lease ended. Accepting one records your decision and leaves the current task unchanged.',
     result: 'Step {{step}} · Lease {{epoch}} · Exit {{code}}', timeout: ' · Timed out', adopt: 'Accept as reference', adopted: 'Accepted',
@@ -149,6 +156,13 @@ export const devicesZh = {
     track: '后台复制并校验分块（需要目标设备升级）',
     pause: '暂停', resume: '继续', cancel: '取消', running: '复制中', verifying: '校验中', paused: '已暂停', cancelled: '已取消', failed: '失败', done: '已完成',
     verified: 'SHA-256 校验通过', uncertain: '无法确认是否送达，请先检查目标文件再决定是否重新复制。',
+  },
+  guest: {
+    title: '访客沙箱', note: '需要设备所有者启用本地容器。请只提交你信任该设备处理的数据。输出仅在这里显示一次。',
+    input: '作业输入', limit: '最长运行时间（秒）', consent: '同意将本次输入发送至共享设备',
+    run: '运行访客作业', stop: '停止作业', stopped: '已请求停止，将不再接收输出。',
+    share: '查看设备并运行访客作业', history: '访客作业记录', noHistory: '暂无访客作业。',
+    stage: { started: '已启动', finished: '已结束', cancelled: '已停止', failed: '失败' },
   },
   offline: {
     title: '迟到的设备结果', note: '以下结果在租约失效后到达。采纳后会保留你的决定，当前任务的进度和状态维持不变。',

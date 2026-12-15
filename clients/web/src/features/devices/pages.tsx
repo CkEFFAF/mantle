@@ -11,6 +11,7 @@ import { useStepUp } from '../auth/step-up'
 import { useViewer, viewerKey } from '../auth/viewer'
 import { EnrollDialog } from './enrollment'
 import { DeviceSharing } from './sharing'
+import { GuestActivity, GuestJob } from './guest-job'
 import { AgentInventory } from './agents'
 import { DeviceTransfers } from './transfers'
 import { workspaceFeatures } from '../auth/features'
@@ -113,6 +114,8 @@ function DeviceDetail({ deviceId }: { deviceId: string }) {
           </p>}
           {'shared_by' in row && <p className={styles.meta}>{t('devices.sharedAccess')} · {Object.keys(row.permissions).join(', ')}</p>}
           {owns && !revoked && features.data?.network && <Link to="/network" search={{ via: deviceId }}>{t('devices.network.add')}</Link>}
+          {device.isSuccess && features.data?.network && row.status === 'online' && permissions?.exec === true &&
+            <GuestJob key={deviceId} deviceId={deviceId} />}
           {manage && <DeviceSettings device={row} />}
           {owns && !revoked && features.data?.network && <AgentInventory deviceId={deviceId} />}
           {owns && !revoked && <DeviceWork deviceId={deviceId} online={row.status === 'online'} />}
@@ -121,8 +124,9 @@ function DeviceDetail({ deviceId }: { deviceId: string }) {
               shared={{ roots, write: Array.isArray(write) ? write.filter((path): path is string => typeof path === 'string') : write === true }} />}
           {owns && !revoked && row.status !== 'online' && features.data?.network && <DeviceTransfers deviceId={deviceId} />}
           <DeviceInventory deviceId={deviceId} showInventory={owns || manage} />
+          {features.data?.network && (owns || permissions?.exec === true) && <GuestActivity deviceId={deviceId} />}
           {owns && <DeviceEvents deviceId={deviceId} />}
-          {owns && <DeviceSharing deviceId={deviceId} revoked={revoked} />}
+          {owns && <DeviceSharing deviceId={deviceId} revoked={revoked} guestJobs={!!features.data?.network} />}
         </>
       )}
     </>

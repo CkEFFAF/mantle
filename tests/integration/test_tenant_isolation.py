@@ -131,6 +131,8 @@ TENANT_SHARING_QUERIES = {
         "grants",
         "shared_devices",
         "shared_capabilities",
+        "guest_history",
+        "guest_job",
         "edit_shared",
     )
 }

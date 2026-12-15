@@ -44,6 +44,7 @@ def test_m26_event_types_have_closed_json_schemas() -> None:
         "invitation.created",
         "invitation.redeemed",
         "invitation.confirmed",
+        "guest.job",
         "grant.created",
         "grant.changed",
         "grant.revoked",
