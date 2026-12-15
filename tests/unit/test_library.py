@@ -252,3 +252,60 @@ async def test_simultaneous_local_publication_preserves_open_reader(tmp_path: Pa
         await publish(8)
         assert reader.read() == data
     assert target.read_bytes() == data
+
+
+@pytest.mark.parametrize(
+    ("refusals", "winner", "expected_attempts", "succeeds"),
+    [(2, b"same", 3, True), (2, b"diff", 3, False), (9, b"same", 4, False)],
+)
+async def test_windows_concurrent_publish_only_retries_open_and_verifies_bytes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    refusals: int,
+    winner: bytes,
+    expected_attempts: int,
+    succeeds: bool,
+):
+    from mantle.files import objects
+
+    data = b"same"
+    store = LocalBlobs(tmp_path)
+    user = UUID(int=1)
+    staged = tmp_path / "pending"
+    staged.write_bytes(data)
+    prepared = Prepared(staged, sha256(data).hexdigest(), "text/plain", len(data))
+    target = tmp_path / object_key(user, prepared.sha256)
+    target.parent.mkdir(parents=True)
+    target.write_bytes(winner)
+    moves = attempts = 0
+    waits = []
+    original = Path.open
+
+    def publish(path, destination):
+        nonlocal moves
+        assert path == staged and destination == target
+        moves += 1
+        raise FileExistsError
+
+    def sharing_violation(path, *args, **kwargs):
+        nonlocal attempts
+        if path == target:
+            assert args == ("rb",)
+            attempts += 1
+            if attempts <= refusals:
+                raise PermissionError
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(objects, "_VERIFY_DELAYS", (0.002, 0.008, 0.032))
+        patch.setattr(objects, "sleep", waits.append)
+        patch.setattr(os, "rename", publish)
+        patch.setattr(Path, "open", sharing_violation)
+        if succeeds:
+            await store.put(user, prepared)
+        else:
+            with pytest.raises(PermissionError if refusals > 3 else FileExistsError):
+                await store.put(user, prepared)
+    assert moves == 1 and attempts == expected_attempts
+    assert waits == [0.002, 0.008, 0.032][: attempts - 1]
+    assert target.read_bytes() == winner and staged.read_bytes() == data
