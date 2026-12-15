@@ -1,6 +1,8 @@
 # Mantle
 
-Mantle 是独立开发的个人上下文服务器，面向自托管的知识、设备和机器人协作。[设计交接稿](docs/mantle/START-HERE.md)记录完整产品。M0 基础设施已完成，M1 的评审结论和整体计划见 [M1 开发文档](docs/development/m1-accounts-and-devices.md)，接下来一个阶段的工作见 [下一阶段开发计划](docs/development/next-phase-plan.md)。
+Mantle 是独立开发的个人上下文服务器，面向自托管的知识、设备和机器人协作。[设计交接稿](docs/mantle/START-HERE.md)记录完整产品。当前进展见[路线图](docs/roadmap.md)、[M6 设备实验室清单](docs/development/m6-exit.md)和[M7 退出条件](docs/development/m7-exit.md)。
+
+**Mantle 1.0 尚未发布。** 试用前请查看[验收结果](docs/releases/1.0/acceptance.md)、[发布说明草案](docs/releases/1.0/release-notes.md)及[发布检查清单](docs/releases/1.0/checklist.md)。
 
 本仓库使用独立的 `pyproject.toml`、`src/mantle/` 和 CI。这个仓库安排取代交接稿第 3 节的工作区集成建议。Web 客户端位于 `clients/web/`。
 
