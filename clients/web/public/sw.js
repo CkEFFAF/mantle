@@ -42,3 +42,23 @@ self.addEventListener('fetch', (event) => {
     })
   }))
 })
+
+function notificationPath(value) {
+  return typeof value === 'string' && /^\/approvals\?focus=[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value) ? value : '/inbox'
+}
+
+self.addEventListener('push', (event) => {
+  let payload
+  try { payload = event.data?.json() } catch { return }
+  if (typeof payload?.text !== 'string') return
+  const path = notificationPath(payload.path)
+  event.waitUntil(self.registration.showNotification('Mantle', {
+    body: payload.text.slice(0, 512), data: { path },
+  }))
+})
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close()
+  const path = notificationPath(event.notification.data?.path)
+  event.waitUntil(self.clients.openWindow(new URL(path, self.location.origin).href))
+})

@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next'
 import { useStore } from 'zustand'
 import { api } from '../../api/client'
 import { responseData } from '../../api/result'
+import { useInboxActivity } from '../inbox/activity'
 import { workspaceFeatures } from '../auth/features'
 import { useAction } from '../../ui/use-action'
 import { ActionError, Input, QueryStatus } from '../../ui/workspace'
@@ -243,6 +244,7 @@ function Workbench({ children }: { children: ReactNode }) {
   const [searching, setSearching] = useState(false)
   const features = useQuery(workspaceFeatures)
   const enabled = !!features.data?.layouts
+  useInboxActivity(enabled && !!features.data?.approvals, profile.user_id, profile.time_zone)
   const mobile = useMobile() && enabled
   const { connection, presence, typing } = useWorkbenchEvents(profile.user_id, watched, discardDraft, panelEvents.publish, enabled, watchedBots)
   useEffect(() => {

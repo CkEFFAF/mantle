@@ -38,6 +38,7 @@ from .routes import (
     actions,
     admin,
     bots,
+    channels,
     comments,
     context,
     continuity,
@@ -325,6 +326,10 @@ def create_app(
                 context.install(app)
             if "m4" in config.features:
                 inbox.install(app, clock=clock)
+                if "m5" in config.features:
+                    app.state.channel_config = config
+                    app.state.channel_ids = next_id
+                    app.include_router(channels.router)
                 actions.install(app, clock=clock)
                 layouts.install(app, clock=clock, ids=next_id)
                 continuity.install(app)

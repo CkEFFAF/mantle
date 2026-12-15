@@ -448,7 +448,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 审批（M5） | `GET /v1/approvals?status=`、`POST /v1/approvals/reply`（会话登录、CSRF、一次性决定）、`POST /v1/approvals/{id}/approve|deny`（`{remember?}`，`remember` 需 S↑） |
 | 触发器（M5） | `/v1/triggers[/{id}]`、`POST /v1/triggers/{id}/fire`、`GET /v1/triggers/{id}/fires`、`POST /v1/hooks/{trigger_id}/{secret}`（无会话；秘密常量时间比较；每触发器 60/分钟） |
 | 工作流（M5） | `/v1/workflows[/{id}]`、`POST /v1/workflows/import`、`POST /v1/workflows/{id}/runs`、`GET /v1/workflow-runs/{id}`、`POST /v1/workflow-runs/{id}/cancel|signal` |
-| 通知渠道（M5） | `/v1/notification-channels[/{id}]`、`POST …/{id}/verify` |
+| 通知渠道（M5） | `/v1/notification-channels[/{id}]`、`POST …/{id}/verify`、`POST …/{id}/resend`、`POST …/activity`、`PUT …/schedule`，见[投递配置](development/m5-channels.md) |
 | 设备网络（M6） | `POST /v1/devices/{id}/links`（经此设备添加）、`GET /v1/devices/graph`、`GET /v1/devices/{id}/agents`、`/v1/transfers[/{id}]`、`POST /v1/transfers/{id}/pause|resume|cancel`、`GET /v1/devices/{id}/proxy/{port}/{path}`（代理源，见 m11） |
 | 插件（M7） | `GET /v1/plugins`（目录与已安装）、`POST /v1/plugins/install`（上传 `.mpk`，S↑）、`PATCH /v1/plugins/{id}`（启停、权限）、`DELETE /v1/plugins/{id}`、`/plugin-api/v1/*`（仅插件宿主经 Unix socket） |
 | 导出与账户（M7） | `POST /v1/me/export`（S↑）、`GET /v1/me/exports/{id}`、`GET /v1/me/exports/{id}/download?token=`、`POST /v1/me/delete`（S↑，7 天冷静期） |
@@ -515,7 +515,8 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | `usage.poll_provider` | background | 有活动每 5 分钟，否则每小时 | M2 |
 | `models.refresh_catalog` | background | 每日、手动 | M2 |
 | `conversation.summarize` | background | 空闲 30 分钟、手动 | M2 |
-| `notification.deliver` | interactive | 与源写入同事务入队，按用户投递或关闭。外部渠道归 M5-08 | M4/M5 |
+| `notification.deliver` | interactive | 与源写入同事务入队，按用户投递或关闭。外部渠道同事务入队 | M4/M5 |
+| `notification.send`、`notification.morning` | interactive、background | 渠道验证与外发，按用户时区汇总后安排下一次执行 | M5 |
 | `episode.close` | background | 会话空闲 30 分钟、原生运行结束、ACP 会话结束或空闲 30 分钟、导入批次完成 | M3 |
 | `memory.write` | background | 情节关闭（每情节一次） | M3 |
 | `memory.schedule` | background | 每个 UTC 整点按页投递该小时到期的个人维护与询问过期作业。启动或漏过整点时补投当地当日已到期的作业 | M3 |
@@ -640,7 +641,7 @@ M5-02 的入口为 `PUT /v1/bots/{id}/placement` 和带 `device_job` 的 `POST /
 
 ### 7.7 审批（M5）
 
-审批卡片在收件箱、会话（`approval` 块）和外部渠道出现；三处任一决定即生效（`approvals` 行用 `WHERE status = 'pending'` 原子更新），M4 收件箱随 `notification.changed` 重新读取。M5 其余入口随 `approval.decided` 事件刷新。自然语言回复经 `classify` 档案映射，置信度 < 0.9 时追问。
+审批卡片在收件箱、会话（`approval` 块）和外部渠道出现；三处任一决定即生效（`approvals` 行用 `WHERE status = 'pending'` 原子更新），M4 收件箱随 `notification.changed` 重新读取。M5 其余入口随 `approval.decided` 事件刷新。外部卡片只携带本站 `/approvals?focus=…` 的入口。未建立外部账号与 Mantle 会话等价的认证机制，先回本站复核该条请求，禁止在链接中作决定。自然语言回复经 `classify` 档案映射，置信度 < 0.9 时追问。
 
 ### 7.8 外部代理委派（M6）
 

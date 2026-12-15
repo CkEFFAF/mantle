@@ -3300,6 +3300,9 @@ test('M5 sidebar retrieves a specific approval outside the account list and asks
     sidebar.approvals = []
     return route.fulfill({ json: { ...request, status: 'approved' } })
   })
+  await page.goto('/approvals?focus=' + request.id)
+  await expect(page.getByText('Review mapping')).toBeVisible()
+  expect(decisions).toBe(0)
   await page.goto('/automations')
   await expect(page.getByText('Review mapping')).toHaveCount(0)
   const review = page.getByRole('button', { name: /Review approval/ })
@@ -3311,4 +3314,62 @@ test('M5 sidebar retrieves a specific approval outside the account list and asks
   await page.getByRole('button', { name: 'Confirm one-time access' }).click()
   await expect(review).toHaveCount(0)
   expect(decisions).toBe(1)
+})
+
+test('M5 channels verify privately, pause, schedule a digest and remove on mobile', async ({ page }, info) => {
+  await installInbox(page)
+  await page.route('**/v1/features', route => route.fulfill({ json: { workspace: true, layouts: true, approvals: true } }))
+  const items: Schemas['Channel'][] = []
+  const calls: string[] = []
+  let schedule: Schemas['Schedule'] | null = null
+  await page.route('**/v1/notification-channels**', route => {
+    const req = route.request()
+    const path = new URL(req.url()).pathname.split('/').pop()
+    if (req.method() === 'GET') return route.fulfill({ json: { items, schedule, application_key: null, relay: false, smtp: true } })
+    if (path === 'activity') return route.fulfill({ body: 'null', contentType: 'application/json' })
+    calls.push(req.method() + ' ' + path)
+    if (path === 'schedule') {
+      schedule = req.postDataJSON()
+      return route.fulfill({ json: schedule })
+    }
+    if (req.method() === 'DELETE') {
+      expect(req.url()).toContain('version=3')
+      items.pop()
+      return route.fulfill({ status: 204 })
+    }
+    if (path === 'notification-channels') {
+      expect(req.postDataJSON().destination).toEqual({ address: 'test@example.org' })
+      items.push({ id: id(1200), name: 'Personal', kind: 'email', minimum: 'normal', enabled: false, verified_at: null,
+        version: 1, requested_at: now, last_result: 'sent', last_attempt: now })
+    } else if (path === 'verify') {
+      expect(req.postDataJSON().code).toBe('01234567')
+      Object.assign(items[0] ?? {}, { enabled: true, verified_at: now, version: 2 })
+    } else {
+      expect(req.postDataJSON()).toEqual({ enabled: false, minimum: 'normal', version: 2 })
+      Object.assign(items[0] ?? {}, { enabled: false, version: 3 })
+    }
+    return route.fulfill({ json: items[0] })
+  })
+  await page.goto('/inbox')
+  await page.getByRole('link', { name: 'Notification channels' }).click()
+  await page.getByLabel('Channel name').fill('Personal')
+  await page.getByLabel('Email', { exact: true }).fill('test@example.org')
+  await page.getByRole('button', { name: 'Send code' }).click()
+  await expect(page.getByLabel('8-digit code')).toBeVisible()
+  await expect(page.getByLabel('Email', { exact: true })).toHaveValue('')
+  await page.screenshot({ path: info.outputPath('channels.png') })
+  await page.getByLabel('8-digit code').fill('01234567')
+  await page.getByRole('button', { name: 'Verify and enable' }).click()
+  await page.getByRole('button', { name: 'Pause', exact: true }).click()
+  await expect(page.getByText('Paused', { exact: true })).toBeVisible()
+  await page.getByLabel('Delivery hour').fill('9')
+  await page.getByRole('heading', { name: 'Daily digest' }).locator('..').getByRole('button', { name: 'Save' }).click()
+  await expect(page.getByText('Digest schedule saved')).toBeVisible()
+  expect(schedule).toMatchObject({ hour: 9, zone: 'Asia/Tokyo', away_hours: 6 })
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.getByRole('button', { name: 'Remove', exact: true }).click()
+  await page.getByRole('button', { name: 'Confirm removal' }).click()
+  await expect(page.getByText('No external channels yet.', { exact: false })).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
+  expect(calls).toHaveLength(5)
 })
