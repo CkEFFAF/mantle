@@ -1,6 +1,7 @@
 """Per-run Git branches. Retain the worktree for inspection even on failure."""
 
 import asyncio
+import hashlib
 import re
 from contextlib import suppress
 from dataclasses import dataclass
@@ -97,4 +98,6 @@ class Workspace:
             output = self.root.parent / (self.key + ".patch")
             atomic_write(output, patch)
             report["patch"] = output.name
+            if patch:
+                report["patch_sha256"] = hashlib.sha256(patch).hexdigest()
         return report

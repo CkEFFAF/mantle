@@ -398,6 +398,7 @@ class DeviceLinks:
                                 "proxy.v1",
                                 "relay.v1",
                                 "agents.v1",
+                                "agent.patch.v1",
                                 "proxy.ws.v1",
                             )
                             if feature in session.features
@@ -605,7 +606,7 @@ class DeviceLinks:
             raise DeviceUnavailable("Guest jobs were not negotiated")
 
         async def check_link() -> None:
-            if (lease_epoch is not None or guest) and (
+            if (lease_epoch is not None or guest or op == "agent.patch") and (
                 self._clock.now() >= session.identity.expires_at
                 or not await session.store.current_link(session.link)
                 or self._active.get(device_id) is not session
@@ -625,7 +626,11 @@ class DeviceLinks:
                 or self._active.get(device_id) is not session
             ):
                 raise DeviceUnavailable("File service unavailable")
-        if op == "agent.catalog" and (
+        if op == "agent.patch" and (
+            "agent.patch.v1" not in session.features or args.get("session_key") != run_id.hex
+        ):
+            raise DeviceUnavailable("Patch delivery unavailable")
+        if op in ("agent.catalog", "agent.patch") and (
             "agents.v1" not in session.features
             or self._clock.now() >= session.identity.expires_at
             or not await session.store.current_link(session.link)
