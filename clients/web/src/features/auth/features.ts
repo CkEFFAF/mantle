@@ -6,7 +6,7 @@ export const workspaceFeatures = queryOptions({
   queryKey: ['features'],
   queryFn: async ({ signal }) => {
     const result = await api.GET('/v1/features', { signal })
-    return result.response.status === 404 ? { workspace: false, memory: false, layouts: false, approvals: false } : responseData(result)
+    return result.response.status === 404 ? { workspace: false, memory: false, layouts: false, approvals: false, network: false } : responseData(result)
   },
   staleTime: 60_000,
   retry: false,

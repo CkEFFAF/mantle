@@ -6092,6 +6092,17 @@
             ],
             "title": "Memory"
           },
+          "network": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Network"
+          },
           "workspace": {
             "title": "Workspace",
             "type": "boolean"
@@ -6500,6 +6511,30 @@
           "expired"
         ],
         "type": "string"
+      },
+      "GraphView": {
+        "properties": {
+          "devices": {
+            "items": {
+              "$ref": "#/components/schemas/NodeView"
+            },
+            "title": "Devices",
+            "type": "array"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/LinkView"
+            },
+            "title": "Links",
+            "type": "array"
+          }
+        },
+        "required": [
+          "devices",
+          "links"
+        ],
+        "title": "GraphView",
+        "type": "object"
       },
       "GroupBody": {
         "additionalProperties": false,
@@ -8341,6 +8376,40 @@
           }
         ]
       },
+      "LinkBody": {
+        "additionalProperties": false,
+        "properties": {
+          "alias": {
+            "maxLength": 63,
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$",
+            "title": "Alias",
+            "type": "string"
+          },
+          "kind": {
+            "const": "ssh",
+            "default": "ssh",
+            "title": "Kind",
+            "type": "string"
+          },
+          "to_device": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To Device"
+          }
+        },
+        "required": [
+          "alias"
+        ],
+        "title": "LinkBody",
+        "type": "object"
+      },
       "LinkReply": {
         "properties": {
           "created_at": {
@@ -8370,6 +8439,104 @@
           "created_at"
         ],
         "title": "LinkReply",
+        "type": "object"
+      },
+      "LinkStatus": {
+        "enum": [
+          "pending",
+          "online",
+          "unavailable"
+        ],
+        "type": "string"
+      },
+      "LinkView": {
+        "properties": {
+          "alias": {
+            "title": "Alias",
+            "type": "string"
+          },
+          "bandwidth_mbps": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bandwidth Mbps"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "from_device": {
+            "format": "uuid",
+            "title": "From Device",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "last_probe_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Probe At"
+          },
+          "rtt_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rtt Ms"
+          },
+          "status": {
+            "$ref": "#/components/schemas/LinkStatus"
+          },
+          "to_device": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To Device"
+          }
+        },
+        "required": [
+          "id",
+          "from_device",
+          "to_device",
+          "alias",
+          "kind",
+          "created_at",
+          "status",
+          "last_probe_at",
+          "rtt_ms",
+          "bandwidth_mbps"
+        ],
+        "title": "LinkView",
         "type": "object"
       },
       "LogBody": {
@@ -9765,6 +9932,44 @@
       "NodeId": {
         "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,47}$",
         "type": "string"
+      },
+      "NodeView": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "online": {
+            "title": "Online",
+            "type": "boolean"
+          },
+          "path": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Path",
+            "type": "array"
+          },
+          "relay": {
+            "title": "Relay",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "online",
+          "relay",
+          "path"
+        ],
+        "title": "NodeView",
+        "type": "object"
       },
       "Notice": {
         "additionalProperties": false,
@@ -24103,6 +24308,27 @@
         "x-mantle-step-up": true
       }
     },
+    "/v1/devices/graph": {
+      "get": {
+        "operationId": "graph_v1_devices_graph_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GraphView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Graph",
+        "tags": [
+          "network"
+        ]
+      }
+    },
     "/v1/devices/{device_id}": {
       "get": {
         "operationId": "get_device_v1_devices__device_id__get",
@@ -26089,6 +26315,174 @@
           "device work"
         ],
         "x-mantle-confirm": "shell.exec",
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/devices/{device_id}/links": {
+      "post": {
+        "operationId": "add_link_v1_devices__device_id__links_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add Link",
+        "tags": [
+          "network"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/devices/{device_id}/links/{link_id}": {
+      "delete": {
+        "operationId": "remove_link_v1_devices__device_id__links__link_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "link_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Link Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Remove Link",
+        "tags": [
+          "network"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/devices/{device_id}/links/{link_id}/{action}": {
+      "post": {
+        "operationId": "connect_link_v1_devices__device_id__links__link_id___action__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "link_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Link Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "action",
+            "required": true,
+            "schema": {
+              "enum": [
+                "connect",
+                "probe"
+              ],
+              "title": "Action",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Connect Link",
+        "tags": [
+          "network"
+        ],
         "x-mantle-idempotent": false
       }
     },

@@ -27,6 +27,7 @@ function DeviceStatus({ device }: { device: Device }) {
 export function DeviceListPage() {
   const { t, i18n } = useTranslation()
   const { profile } = useViewer()
+  const features = useQuery(workspaceFeatures)
   const devices = useInfiniteQuery({
     queryKey: [...viewerKey(profile.user_id), 'devices', 'list'],
     initialPageParam: undefined as string | undefined,
@@ -41,7 +42,7 @@ export function DeviceListPage() {
     <>
       <div className={styles.heading}>
         <h1>{t('devices.title')}</h1>
-        <div className={styles.actions}><Link to="/devices/share">{t('devices.acceptInvite')}</Link><EnrollDialog /></div>
+        <div className={styles.actions}>{features.data?.network && <Link to="/network">{t('devices.network.title')}</Link>}<Link to="/devices/share">{t('devices.acceptInvite')}</Link><EnrollDialog /></div>
       </div>
       <QueryStatus {...devices} />
       {devices.isSuccess && rows.length === 0 && <p className={styles.meta}>{t('devices.empty')}</p>}
@@ -109,6 +110,7 @@ function DeviceDetail({ deviceId }: { deviceId: string }) {
             {row.labels.length > 0 && ' · ' + row.labels.join(', ')}
           </p>}
           {'shared_by' in row && <p className={styles.meta}>{t('devices.sharedAccess')} · {Object.keys(row.permissions).join(', ')}</p>}
+          {owns && !revoked && features.data?.network && <Link to="/network" search={{ via: deviceId }}>{t('devices.network.add')}</Link>}
           {manage && <DeviceSettings device={row} />}
           {owns && !revoked && <DeviceWork deviceId={deviceId} online={row.status === 'online'} />}
           {device.isSuccess && features.data?.layouts && row.status === 'online' && (read === true || roots.length > 0) &&

@@ -11,6 +11,9 @@ from dataclasses import dataclass
 from itertools import count
 from pathlib import Path
 from time import time
+from typing import Any
+from urllib.parse import urlsplit
+from uuid import UUID
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
@@ -97,7 +100,7 @@ class _Wire:
         self.briefs_allowed = False
         self.files_v2 = False
         self.jobs_v1 = False
-        self.proxy_features: frozenset[str] = frozenset()
+        self.negotiated: frozenset[str] = frozenset()
         self.calls: dict[int, asyncio.Future[CallResultPayload]] = {}
 
     async def call(self, invoke_id: int, tool: str, args: dict[str, object]) -> tuple[bool, str]:
@@ -252,6 +255,7 @@ async def _session(
         await asyncio.gather(*tasks, return_exceptions=True)
         operations.close_transfers()
         await operations.sockets.close()
+        await operations.relays.close()
 
 
 async def _loop(
@@ -354,9 +358,11 @@ async def _invoke(wire: _Wire, operations: Operations, frame: InvokeFrame) -> No
             and not wire.files_v2
         ):
             raise OperationError("forbidden", "File service was not negotiated")
+        if frame.p.op.startswith("relay.") and "relay.v1" not in wire.negotiated:
+            raise OperationError("forbidden", "Relay not negotiated")
         if frame.p.op.startswith("proxy.") and (
-            "proxy.v1" not in wire.proxy_features
-            or (frame.p.op.startswith("proxy.ws.") and "proxy.ws.v1" not in wire.proxy_features)
+            "proxy.v1" not in wire.negotiated
+            or (frame.p.op.startswith("proxy.ws.") and "proxy.ws.v1" not in wire.negotiated)
         ):
             raise OperationError("forbidden", "Proxy not negotiated")
         if frame.p.op == "compute.job" and (not wire.jobs_v1 or frame.p.lease_epoch < 1):
@@ -409,18 +415,36 @@ async def run_device(
     config: Configuration,
     *,
     collect: Callable[[tuple[str, ...]], JsonObject] = collect_inventory,
+    via_port: int | None = None,
+    via_link: UUID | None = None,
+    expected_device: UUID | None = None,
 ) -> None:
+    if (via_port is None) != (via_link is None) or (
+        via_port is not None and not 1024 <= via_port <= 65535
+    ):
+        raise DeviceError("A relay requires a link ID and unprivileged port")
     delay = 1
     with config.running():
         try:
             while True:
                 enrolled = config.load()
+                if via_link is not None and expected_device != enrolled.device_id:
+                    raise DeviceError("The relay targets a different device")
                 endpoint = _url(enrolled.device_endpoint, device=True)
                 key = config.vault.load(enrolled.key)
                 accepted = False
                 try:
+                    options: dict[str, Any] = {}
+                    if via_port is not None:
+                        options = {
+                            "proxy": None,
+                            "host": "127.0.0.1",
+                            "port": via_port,
+                            "server_hostname": urlsplit(endpoint).hostname,
+                        }
                     async with connect(
                         endpoint,
+                        **options,
                         ssl=_ssl(config, enrolled, key),
                         compression=None,
                         max_size=MAX_FRAME_BYTES,
@@ -429,10 +453,14 @@ async def run_device(
                     ) as socket:
                         wire = _Wire(socket)
                         operations = Operations(config.directory)
+                        operations.relays.upstream = via_port
                         heartbeat, granted = await _welcome(
-                            wire, enrolled, key, operations.features()
+                            wire,
+                            enrolled,
+                            key,
+                            operations.features() + (("via." + via_link.hex,) if via_link else ()),
                         )
-                        wire.proxy_features = granted
+                        wire.negotiated = granted
                         wire.files_v2 = "files.v2" in granted
                         wire.jobs_v1 = "jobs.v1" in granted
                         wire.calls_allowed = CALL_FEATURE in granted

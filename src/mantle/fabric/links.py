@@ -344,6 +344,7 @@ class DeviceLinks:
                                 "files.v2",
                                 "jobs.v1",
                                 "proxy.v1",
+                                "relay.v1",
                                 "proxy.ws.v1",
                             )
                             if feature in session.features
@@ -432,6 +433,13 @@ class DeviceLinks:
                 or self._active.get(device_id) is not session
             ):
                 raise DeviceUnavailable("File service unavailable")
+        if op.startswith("relay.") and (
+            "relay.v1" not in session.features
+            or self._clock.now() >= session.identity.expires_at
+            or not await session.store.current_link(session.link)
+            or self._active.get(device_id) is not session
+        ):
+            raise DeviceUnavailable("Relay connection unavailable")
         if op.startswith("proxy.") and (
             "proxy.v1" not in session.features
             or (op.startswith("proxy.ws.") and "proxy.ws.v1" not in session.features)

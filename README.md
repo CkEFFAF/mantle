@@ -36,11 +36,11 @@ docker compose down
 
 ### 分屏工作区
 
-数据库升级至 `0046` 后，设置 `MANTLE_FEATURES=m1,m2,m3,m4` 并重新构建及启动服务。登录后进入 `/workspace`，可按项目或机器人保存布局。点击面板标签上的箭头可在新窗口独立打开。文件、文档与记录表格可从右侧栏或「面板」打开。详见[工作区布局](docs/development/m4-workspace-layouts.md)和[面板使用与 SDK](docs/development/m4-panel-sdk.md)。
+数据库升级至 `0047` 后，设置 `MANTLE_FEATURES=m1,m2,m3,m4` 并重新构建及启动服务。登录后进入 `/workspace`，可按项目或机器人保存布局。点击面板标签上的箭头可在新窗口独立打开。文件、文档与记录表格可从右侧栏或「面板」打开。详见[工作区布局](docs/development/m4-workspace-layouts.md)和[面板使用与 SDK](docs/development/m4-panel-sdk.md)。
 
 ### 机器人操作审批
 
-升级到 `0046` 后，可在网关和 worker 设置 `MANTLE_FEATURES=m1,m2,m3,m4,m5`。从收件箱打开「待审批」或直接访问 `/approvals`，核对操作目标、来源和截止时间。默认 24 小时后到期。保存长期规则需要再次验证身份。详见[权限模式与审批](docs/development/m5-permissions.md)。在[通知渠道](docs/development/m5-channels.md)（`/inbox/channels`）验证外部目标、选择最低优先级和晨间摘要时间。
+升级到 `0047` 后，可在网关和 worker 设置 `MANTLE_FEATURES=m1,m2,m3,m4,m5`。从收件箱打开「待审批」或直接访问 `/approvals`，核对操作目标、来源和截止时间。默认 24 小时后到期。保存长期规则需要再次验证身份。详见[权限模式与审批](docs/development/m5-permissions.md)。在[通知渠道](docs/development/m5-channels.md)（`/inbox/channels`）验证外部目标、选择最低优先级和晨间摘要时间。
 
 [设备作业与租约](docs/development/m5-placement.md)支持按机器人配置选择设备、指定固定设备、断线后从已确认步骤恢复。计算作业需要更新设备客户端并重新连接。创建和设备排序暂用 API，审批可在 `/approvals` 完成。
 
@@ -119,3 +119,7 @@ Web 客户端位于 `clients/web`。运行 `npm ci` 后可用 `npm run dev` 开�
 数据库初始化时创建四个角色：`mantle_owner` 运行迁移，`mantle_app` 供应用使用，二者都受强制行级安全约束；`mantle_maintenance` 不能登录、可绕过行级安全，只能由 `mantle_owner` 通过 `SET ROLE` 切换，用于跨租户的数据迁移（见 `migrations/rls.py` 的 `maintenance()`）；`mantle_backup` 只读并可绕过行级安全，供 `pg_dump` 备份。更改密码时也要更新数据库角色，因为初始化只在新数据库卷上运行。`mantle-worker` 在 M0 提供进程入口，任务调度在后续里程碑实施。
 
 使用 `uv run pytest tests/integration` 运行数据库隔离套件。有 Docker 时测试可以启动临时 PostgreSQL，也可以用 `MANTLE_TEST_ADMIN_DATABASE_URL`、`MANTLE_TEST_MIGRATION_DATABASE_URL`、`MANTLE_TEST_DATABASE_URL`、`MANTLE_TEST_BACKUP_DATABASE_URL` 指向可供测试重置的数据库。模拟器和基准分别见 [sim](sim/README.md) 和 [bench](bench/README.md)。
+
+## M6 设备网络
+
+升级至 `0047` 后启用 `MANTLE_FEATURES=m1,m2,m3,m4,m5,m6`，从设备列表进入 `/network`。参阅[已登记设备的 SSH 中继](docs/development/m6-device-links.md)、[代理视图](docs/development/m6-proxy-views.md)、[逐次提权](docs/development/m6-agent-permissions.md)和[跨设备复制](docs/development/m6-verified-copies.md)。

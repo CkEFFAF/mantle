@@ -1019,6 +1019,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/devices/graph": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Graph */
+        get: operations["graph_v1_devices_graph_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/devices/{device_id}": {
         parameters: {
             query?: never;
@@ -1243,6 +1260,57 @@ export interface paths {
          * @description Run an operation on your own device with explicit command confirmation in M4.
          */
         post: operations["invoke_v1_devices__device_id__invoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/devices/{device_id}/links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Add Link */
+        post: operations["add_link_v1_devices__device_id__links_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/devices/{device_id}/links/{link_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove Link */
+        delete: operations["remove_link_v1_devices__device_id__links__link_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/devices/{device_id}/links/{link_id}/{action}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Connect Link */
+        post: operations["connect_link_v1_devices__device_id__links__link_id___action__post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5986,6 +6054,8 @@ export interface components {
             layouts?: boolean | null;
             /** Memory */
             memory?: boolean | null;
+            /** Network */
+            network?: boolean | null;
             /** Workspace */
             workspace: boolean;
         };
@@ -6138,6 +6208,13 @@ export interface components {
         };
         /** @enum {string} */
         GrantStatus: "pending_confirmation" | "active" | "rejected" | "revoking" | "revoked" | "expired";
+        /** GraphView */
+        GraphView: {
+            /** Devices */
+            devices: components["schemas"]["NodeView"][];
+            /** Links */
+            links: components["schemas"]["LinkView"][];
+        };
         /** GroupBody */
         GroupBody: {
             /** Name */
@@ -6799,6 +6876,19 @@ export interface components {
             undone_by: string | null;
         };
         LineageOperation: components["schemas"]["WriteAction"] | ("promote" | "demote" | "archive" | "edit" | "forget" | "undo");
+        /** LinkBody */
+        LinkBody: {
+            /** Alias */
+            alias: string;
+            /**
+             * Kind
+             * @default ssh
+             * @constant
+             */
+            kind: "ssh";
+            /** To Device */
+            to_device?: string | null;
+        };
         /** LinkReply */
         LinkReply: {
             /**
@@ -6818,6 +6908,39 @@ export interface components {
              * Format: uuid
              */
             src_id: string;
+        };
+        /** @enum {string} */
+        LinkStatus: "pending" | "online" | "unavailable";
+        /** LinkView */
+        LinkView: {
+            /** Alias */
+            alias: string;
+            /** Bandwidth Mbps */
+            bandwidth_mbps: number | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * From Device
+             * Format: uuid
+             */
+            from_device: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Last Probe At */
+            last_probe_at: string | null;
+            /** Rtt Ms */
+            rtt_ms: number | null;
+            status: components["schemas"]["LinkStatus"];
+            /** To Device */
+            to_device: string | null;
         };
         /** LogBody */
         LogBody: {
@@ -7317,6 +7440,22 @@ export interface components {
         /** @enum {string} */
         NightPolicy: "quiet" | "normal" | "urgent_only";
         NodeId: string;
+        /** NodeView */
+        NodeView: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Online */
+            online: boolean;
+            /** Path */
+            path: string[];
+            /** Relay */
+            relay: boolean;
+        };
         /** Notice */
         Notice: {
             /** Body */
@@ -15164,6 +15303,26 @@ export interface operations {
             };
         };
     };
+    graph_v1_devices_graph_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GraphView"];
+                };
+            };
+        };
+    };
     get_device_v1_devices__device_id__get: {
         parameters: {
             query?: never;
@@ -16593,6 +16752,104 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    add_link_v1_devices__device_id__links_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LinkBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_link_v1_devices__device_id__links__link_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+                link_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    connect_link_v1_devices__device_id__links__link_id___action__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+                link_id: string;
+                action: "connect" | "probe";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

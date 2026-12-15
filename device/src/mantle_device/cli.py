@@ -6,9 +6,11 @@ import json
 import os
 import sys
 from pathlib import Path
+from uuid import UUID
 
 from cryptography import x509
 
+from . import relay
 from .acp import available_agents, configured_agents, set_agent
 from .connection import connected_recently, run_device
 from .enrollment import enroll
@@ -37,7 +39,20 @@ def _arguments() -> argparse.ArgumentParser:
     inventory.add_argument("--exclude", default="")
     inventory.add_argument("--json", action="store_true", help="Write compact JSON")
     commands.add_parser("status", help="Show local enrollment and connection status")
-    commands.add_parser("run", help="Connect and stay online")
+    run = commands.add_parser("run", help="Connect and stay online")
+    run.add_argument("--via-port", type=int)
+    run.add_argument("--via-link", type=UUID)
+    run.add_argument("--expected-device", type=UUID)
+    jump = commands.add_parser(
+        "relay", help="Manage local SSH aliases allowed to connect registered targets"
+    )
+    sub = jump.add_subparsers(dest="relay_action", required=True)
+    grant = sub.add_parser("allow")
+    grant.add_argument("alias")
+    grant.add_argument("--target", required=True, type=UUID)
+    grant.add_argument("--port", type=int, required=True, help="Unused loopback port on the target")
+    sub.add_parser("disallow").add_argument("alias")
+    sub.add_parser("list")
     commands.add_parser("forget", help="Remove this device's local credentials")
     allow = commands.add_parser("allow", help="Let Mantle work inside a folder on this device")
     allow.add_argument("path", type=Path)
@@ -135,7 +150,28 @@ def main(argv: list[str] | None = None) -> int:
             case "status":
                 _display_status(config)
             case "run":
-                asyncio.run(run_device(config))
+                asyncio.run(
+                    run_device(
+                        config,
+                        via_port=args.via_port,
+                        via_link=args.via_link,
+                        expected_device=args.expected_device,
+                    )
+                )
+            case "relay":
+                if args.relay_action == "list":
+                    for alias, port in sorted(relay.allowed(config.directory).items()):
+                        print(f"{alias} {port}")
+                else:
+                    try:
+                        relay.configure(
+                            config.directory,
+                            args.alias,
+                            args.port if args.relay_action == "allow" else None,
+                            args.target if args.relay_action == "allow" else None,
+                        )
+                    except ValueError:
+                        raise DeviceError("Invalid relay alias or port") from None
             case "allow":
                 folder = args.path.expanduser().resolve()
                 if not folder.is_dir():
