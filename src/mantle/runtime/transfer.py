@@ -90,13 +90,24 @@ async def copy_file(
     """
     key = str(transfer_id or run_id)
     staged = False
+    committing: tuple[int, str | None] | None = None
+    deadline: float | None = None
+    pause = 1.0
+    loop = asyncio.get_running_loop()
 
     async def invoke(
         device: UUID, op: str, args: dict[str, JsonValue], timeout_s: float
     ) -> dict[str, JsonValue]:
+        if deadline is not None and args.get("mode") != "abort":
+            timeout_s = min(timeout_s, deadline - loop.time())
+            if timeout_s <= 0:
+                raise _Interrupted
         try:
-            result = await bridge.invoke(ctx, device, op, args, run_id=run_id, timeout_s=timeout_s)
-        except DeviceOffline:
+            async with asyncio.timeout(timeout_s):
+                result = await bridge.invoke(
+                    ctx, device, op, args, run_id=run_id, timeout_s=timeout_s
+                )
+        except (DeviceOffline, TimeoutError):
             raise _Interrupted from None
         if not result.ok:
             if result.error_code in _TRANSIENT:
@@ -145,15 +156,51 @@ async def copy_file(
         return size, info.get("version"), digest
 
     async def attempt() -> Copied:
-        nonlocal staged
+        nonlocal staged, committing, deadline, pause
+        if committing is not None:
+            # A lost commit reply is ambiguous. Check the intended bytes before
+            # touching a path that may already have been atomically installed.
+            sent, expected = committing
+            if not stat_target or expected is None:
+                raise TransferFailed("state_conflict", "The destination could not confirm delivery")
+            try:
+                info = await invoke(
+                    target,
+                    "files.stat",
+                    {"path": target_path, "hash": True, "allowed_root": target_root},
+                    HASH_TIMEOUT_S,
+                )
+            except TransferFailed as error:
+                if error.code != "not_found":
+                    raise
+            else:
+                if (
+                    info.get("kind") == "file"
+                    and info.get("size") == sent
+                    and info.get("content_hash") == expected
+                ):
+                    staged = False
+                    return Copied(target_path, sent, 1, expected, verified=True)
+                raise TransferFailed("state_conflict", "The destination changed during delivery")
+            committing = None
         size, version, digest = await summary()
         if size > max_bytes:
             raise TransferFailed("too_large", f"The file is larger than {max_bytes} bytes")
         offset = 0
         try:
             status = await write("status")
-        except TransferFailed:
-            status = {}  # A device from before M6-05 cannot resume; start from the beginning.
+        except TransferFailed as error:
+            if error.code not in {"validation_failed", "not_found", "unsupported"}:
+                raise
+            if overwrite:
+                raise TransferFailed(
+                    "state_conflict", "Upgrade the destination to verify before replacing files"
+                ) from None
+            if staged:
+                await write("abort")
+            status = {}
+        if overwrite and digest is None:
+            raise TransferFailed("state_conflict", "Upgrade the source before replacing files")
         held = status.get("offset")
         if type(held) is int and held > 0:
             if status.get("source") == version and held <= size:
@@ -198,10 +245,14 @@ async def copy_file(
             if written.get("written") != length:
                 raise TransferFailed("short_write", "The target did not accept the entire chunk")
             offset = end
+            # Charge downtime, not healthy streaming, to the reconnect window.
+            deadline = None
+            pause = 1.0
             if progress is not None:
                 await progress(offset, size)
             if eof:
                 break
+        committing = offset, digest
         committed = await (
             write("commit", offset) if digest is None else write("commit", offset, sha256=digest)
         )
@@ -225,14 +276,13 @@ async def copy_file(
             raise TransferFailed("corrupt", "The copy does not match the source")
         return Copied(path, offset, 1, digest, verified=True)
 
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + resume_window_s
-    pause = 1.0
     try:
         while True:
             try:
                 return await attempt()
             except _Interrupted:
+                if deadline is None:
+                    deadline = loop.time() + resume_window_s
                 if loop.time() + pause > deadline:
                     raise DeviceOffline from None
                 await sleep(pause)
@@ -308,6 +358,9 @@ async def copy_path(
             sleep=sleep,
             stat_target=stat_target,
         )
+    # Only the device could prove two roots disjoint across aliases and links.
+    if source == target:
+        raise TransferFailed("state_conflict", "Folder transfers require two distinct devices")
     files = await _walk(bridge, ctx, source, source_path, source_root, run_id, max_files)
     total = sum(size for _, size in files)
     if total > max_folder_bytes:
@@ -321,6 +374,7 @@ async def copy_path(
             source_path=f"{source_path.rstrip('/')}/{relative}",
             target=target,
             target_path=f"{target_path.rstrip('/')}/{relative}",
+            max_bytes=min(MAX_BYTES, max_folder_bytes - copied),
             run_id=run_id,
             overwrite=overwrite,
             source_root=source_root,
@@ -347,9 +401,11 @@ async def _walk(
     """Every regular file under ``root`` as (relative path, size), breadth first."""
     found: list[tuple[str, int]] = []
     pending = [""]
+    seen: set[str] = set()
     while pending:
         folder = pending.pop(0)
         cursor: str | None = None
+        cursors: set[str] = set()
         while True:
             args: dict[str, JsonValue] = {
                 "path": f"{root.rstrip('/')}/{folder}" if folder else root,
@@ -364,13 +420,31 @@ async def _walk(
                     listed.error_code or "failed", listed.error or "The folder could not be listed"
                 )
             entries = listed.data.get("entries")
-            for entry in entries if isinstance(entries, list) else []:
-                if not isinstance(entry, dict) or not isinstance(name := entry.get("name"), str):
-                    continue
+            if not isinstance(entries, list):
+                raise TransferFailed("invalid_reply", "Invalid directory listing")
+            for entry in entries:
+                if (
+                    not isinstance(entry, dict)
+                    or not isinstance(name := entry.get("name"), str)
+                    or not name
+                    or name in (".", "..")
+                    or name.endswith((" ", "."))
+                    or any(c in name for c in "/\\:\x00")
+                ):
+                    raise TransferFailed("invalid_reply", "Invalid directory entry")
                 relative = f"{folder}/{name}" if folder else name
+                if (
+                    len(relative) > 1024
+                    or relative.casefold() in seen
+                    or len(seen) >= MAX_FOLDER_FILES * 4
+                ):
+                    raise TransferFailed("invalid_reply", "Unsafe or ambiguous directory listing")
+                seen.add(relative.casefold())
                 if entry.get("kind") == "dir":
                     pending.append(relative)
                 elif entry.get("kind") == "file" and type(size := entry.get("size")) is int:
+                    if not 0 <= size <= MAX_BYTES:
+                        raise TransferFailed("too_large", "Invalid file size")
                     found.append((relative, size))
                     if len(found) > max_files:
                         raise TransferFailed(
@@ -379,5 +453,8 @@ async def _walk(
             next_cursor = listed.data.get("next_cursor")
             if not isinstance(next_cursor, str):
                 break
+            if not next_cursor or next_cursor in cursors or len(cursors) >= MAX_FOLDER_FILES * 4:
+                raise TransferFailed("invalid_reply", "Invalid directory cursor")
+            cursors.add(next_cursor)
             cursor = next_cursor
     return found

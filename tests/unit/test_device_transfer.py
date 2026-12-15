@@ -43,6 +43,8 @@ class TwoDevices:
     fail_after: int | None = None
     drops: int = 1_000_000
     """How many reads at or past ``fail_after`` drop the link before it recovers."""
+    lose_commit: bool = False
+    commits: int = 0
     corrupt: bool = False
     legacy: set[UUID] = field(default_factory=set)
     """Devices from before M6-05: no staged status and no hash check at commit."""
@@ -179,6 +181,10 @@ class TwoDevices:
                     False, None, "state_conflict", "The copy does not match the source"
                 )
         disk[path] = self.staged.pop(key)
+        self.commits += 1
+        if self.lose_commit:
+            self.lose_commit = False
+            raise DeviceOffline
         self.sources.pop(key, None)
         return InvokeOutcome(True, result)
 
@@ -525,3 +531,115 @@ async def test_devices_without_files_v2_still_copy_without_a_hash() -> None:
     )
     # The target cannot be checked after the commit, so the copy is not reported as checked.
     assert not target_only.verified and devices.files[SERVER]["/srv/again.bin"] == payload
+
+
+async def test_lost_commit_reply_is_verified_without_a_second_write() -> None:
+    devices = TwoDevices(lose_commit=True)
+    devices.files[LAPTOP]["/a"] = b"once"
+    _, sleep = _no_wait()
+    copy = await copy_file(
+        devices,
+        ALICE,
+        source=LAPTOP,
+        source_path="/a",
+        target=SERVER,
+        target_path="/b",
+        run_id=RUN,
+        sleep=sleep,
+    )
+    assert copy.verified and devices.commits == 1 and devices.reads == [0]
+
+
+async def test_folder_aliases_cannot_clobber_the_source() -> None:
+    devices = TwoDevices()
+    source = {"/a/f": b"first", "/a/sub/f": b"second"}
+    devices.files[LAPTOP].update(source)
+    for target_path in ("/a/sub", "/a", "/a/sub/.."):
+        with pytest.raises(TransferFailed, match="distinct devices"):
+            await copy_path(
+                devices,
+                ALICE,
+                source=LAPTOP,
+                source_path="/a",
+                target=LAPTOP,
+                target_path=target_path,
+                overwrite=True,
+                run_id=RUN,
+            )
+    assert devices.files[LAPTOP] == source and devices.commits == 0
+
+
+async def test_legacy_resets_partial_stages_but_cannot_replace_files() -> None:
+    devices = TwoDevices(legacy={SERVER}, fail_after=CHUNK, drops=1)
+    devices.files[LAPTOP]["/a"] = b"x" * (CHUNK + 1)
+    _, sleep = _no_wait()
+    copy = await copy_file(
+        devices,
+        ALICE,
+        source=LAPTOP,
+        source_path="/a",
+        target=SERVER,
+        target_path="/b",
+        run_id=RUN,
+        sleep=sleep,
+    )
+    assert copy.verified and devices.reads == [0, 0, CHUNK]
+    devices.files[SERVER]["/b"] = b"original"
+    with pytest.raises(TransferFailed, match="Upgrade"):
+        await copy_file(
+            devices,
+            ALICE,
+            source=LAPTOP,
+            source_path="/a",
+            target=SERVER,
+            target_path="/b",
+            run_id=RUN,
+            overwrite=True,
+        )
+    assert devices.files[SERVER]["/b"] == b"original"
+
+
+async def test_malformed_source_listing_cannot_redirect_destination() -> None:
+    devices = TwoDevices()
+    devices.files[LAPTOP]["/a/../other"] = b"unsafe"
+    with pytest.raises(TransferFailed, match="directory entry"):
+        await copy_path(
+            devices,
+            ALICE,
+            source=LAPTOP,
+            source_path="/a",
+            target=SERVER,
+            target_path="/b",
+            run_id=RUN,
+        )
+    assert devices.commits == 0
+
+
+async def test_retry_budget_starts_on_interruption(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    loop = asyncio.get_running_loop()
+    old_time = loop.time
+    elapsed = 0.0
+    monkeypatch.setattr(loop, "time", lambda: old_time() + elapsed)
+    devices = TwoDevices(fail_after=CHUNK, drops=1)
+    devices.files[LAPTOP]["/large"] = b"z" * (CHUNK + 1)
+
+    async def progress(done: int, total: int) -> None:
+        nonlocal elapsed
+        if done == CHUNK:
+            elapsed += 301
+
+    _, sleep = _no_wait()
+    result = await copy_file(
+        devices,
+        ALICE,
+        source=LAPTOP,
+        source_path="/large",
+        target=SERVER,
+        target_path="/dest",
+        run_id=RUN,
+        progress=progress,
+        sleep=sleep,
+    )
+    assert result.verified and devices.reads == [0, CHUNK]
