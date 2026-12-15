@@ -58,6 +58,7 @@ from .routes import (
     layouts,
     library,
     login,
+    mcp,
     memory,
     mfa,
     network,
@@ -301,6 +302,8 @@ def create_app(
         step_up.install(app)
         passkeys.install(app, public_url=config.public_url)
         tokens.install(app)
+        if "m7" in config.features:
+            mcp.install(app, config.public_url)
         admin.install(app)
         if {"m2", "m6"} <= config.features:
             app.state.path_locks = [asyncio.Lock() for _ in range(64)]
