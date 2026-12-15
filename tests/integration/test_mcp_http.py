@@ -6,8 +6,9 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+import psycopg
 import pytest
-from conftest import DatabaseUrls
+from conftest import DatabaseUrls, psycopg_url
 from httpx2 import ASGITransport, AsyncClient
 from pydantic import SecretStr
 from test_group_store import OWNER, STRANGER
@@ -43,6 +44,15 @@ def _settings(migrated_database: DatabaseUrls, secrets: Path, features: set[str]
 async def test_tokens_see_and_use_only_the_tools_their_grants_cover(
     migrated_database: DatabaseUrls, group_db: Database, tmp_path: Path
 ) -> None:
+    try:
+        await _journey(migrated_database, tmp_path)
+    finally:
+        # The shared user fixture removes scopes, not memory: drop what this test wrote.
+        with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+            conn.execute("DELETE FROM public.memory_items WHERE owner_id = %s", (OWNER,))
+
+
+async def _journey(migrated_database: DatabaseUrls, tmp_path: Path) -> None:
     secrets = tmp_path / "secrets"
     init_secrets(secrets)
     init_device_ca(secrets, FakeClock(SystemClock().now()))
