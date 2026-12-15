@@ -111,6 +111,13 @@ class _GrantPayload(_DevicePayload):
     grantee_id: UUID | None = None
 
 
+class _GuestJobPayload(_DevicePayload):
+    grant_id: UUID
+    grantee_id: UUID
+    job_id: UUID
+    stage: Literal["started", "finished", "failed", "cancelled"]
+
+
 class _GroupPayload(_UserPayload):
     group_id: UUID
     member_id: UUID | None = None
@@ -333,6 +340,7 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "invitation.created": _InvitationPayload,
         "invitation.redeemed": _InvitationPayload,
         "invitation.confirmed": _InvitationPayload,
+        "guest.job": _GuestJobPayload,
         "grant.created": _GrantPayload,
         "grant.changed": _GrantPayload,
         "grant.revoked": _GrantPayload,

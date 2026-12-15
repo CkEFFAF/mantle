@@ -434,6 +434,12 @@ async def _invoke(wire: _Wire, operations: Operations, frame: InvokeFrame) -> No
             and "transfer.v1" not in wire.negotiated
         ):
             raise OperationError("forbidden", "Chunk verification was not negotiated")
+        if frame.p.op.startswith("guest.") and (
+            "guest.v1" not in wire.negotiated
+            or not frame.p.run_id
+            or frame.p.args.get("job_id") != frame.p.run_id
+        ):
+            raise OperationError("forbidden", "Guest dispatch was not negotiated")
         if frame.p.op.startswith("relay.") and "relay.v1" not in wire.negotiated:
             raise OperationError("forbidden", "Relay not negotiated")
         if frame.p.op.startswith("proxy.") and (

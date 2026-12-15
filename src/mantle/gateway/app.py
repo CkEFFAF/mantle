@@ -55,6 +55,7 @@ from .routes import (
     evaluations,
     experiments,
     groups,
+    guest,
     imports,
     inbox,
     layouts,
@@ -314,6 +315,7 @@ def create_app(
             app.state.transfer_jobs = TransferJobs()
             app.include_router(transfers.router)
             app.include_router(device_sync.router)
+            app.include_router(guest.router)
         devices.install(app, config, clock, next_id)
         sharing.install(app)
         if config.device_endpoint is not None and config.device_auth == "challenge":

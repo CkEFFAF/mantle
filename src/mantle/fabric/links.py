@@ -359,6 +359,7 @@ class DeviceLinks:
                                 "transfer.v1",
                                 "jobs.v1",
                                 "outbox",
+                                "guest.v1",
                                 "proxy.v1",
                                 "relay.v1",
                                 "agents.v1",
@@ -431,8 +432,12 @@ class DeviceLinks:
         ):
             raise DeviceUnavailable("Device jobs require a negotiated lease")
 
+        guest = op.startswith("guest.")
+        if guest and "guest.v1" not in session.features:
+            raise DeviceUnavailable("Guest jobs were not negotiated")
+
         async def check_link() -> None:
-            if lease_epoch is not None and (
+            if (lease_epoch is not None or guest) and (
                 self._clock.now() >= session.identity.expires_at
                 or not await session.store.current_link(session.link)
                 or self._active.get(device_id) is not session

@@ -60,7 +60,7 @@ export function AcceptSharePage() {
   )
 }
 
-export function DeviceSharing({ deviceId, revoked }: { deviceId: string; revoked: boolean }) {
+export function DeviceSharing({ deviceId, revoked, guestJobs }: { deviceId: string; revoked: boolean; guestJobs: boolean }) {
   const { t, i18n } = useTranslation()
   const { profile } = useViewer()
   const confirm = useStepUp()
@@ -81,7 +81,8 @@ export function DeviceSharing({ deviceId, revoked }: { deviceId: string; revoked
           event.preventDefault()
           const fields = new FormData(event.currentTarget)
           const selected = fields.get('permission')
-          const permissions = selected === 'use' || selected === 'full' ? selected : 'view'
+          const permissions = selected === 'guest' && guestJobs ? { 'device.view': true, exec: true }
+            : selected === 'use' || selected === 'full' ? selected : 'view'
           const ends = String(fields.get('ends'))
           void action(async () => {
             const result = await confirm(async (headers) => responseData(await api.POST('/v1/devices/{device_id}/invitations', {
@@ -101,6 +102,7 @@ export function DeviceSharing({ deviceId, revoked }: { deviceId: string; revoked
             <label>{t('devices.permission')}<select name="permission" defaultValue="view">
               <option value="view">{t('devices.permissionView')}</option>
               <option value="use">{t('devices.permissionUse')}</option>
+              {guestJobs && <option value="guest">{t('devices.guest.share')}</option>}
               <option value="full">{t('devices.permissionFull')}</option>
             </select></label>
             <Input name="ends" label={t('devices.accessEnds')} type="datetime-local" />

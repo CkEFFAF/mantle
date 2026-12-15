@@ -213,9 +213,9 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | M6-01 | 外部代理：适配器目录、发现、ACP/CLI/终端三级、隔离、交付、提权。🔶 PR #92 [逐次提权](development/m6-agent-permissions.md)（[复核](reviews/2026-12-15-m6-M6-01-agent-permissions.md)）及 PR #111 [代理目录、会话计量、隔离与本地交付](development/m6-agent-sessions.md)已实现。交互接管、跨机交接与远端交付待完成 | [m10](specs/modules/m10-external-agents.md) |
 | M6-02 | PR #112 [设备侧 MCP 服务器](development/m6-agent-mcp.md)，六项工具、审批与会话隔离，真机验收待完成 | m10、m06 |
 | M6-03 | 设备图与中继、SSH 链路 · 🔶 PR #110 [已登记目标与手动探测](development/m6-device-links.md) · [复核](reviews/2026-12-15-m6-M6-03-device-links.md) · 0047，首次经中继登记与真实链路验收待完成 | [m11](specs/modules/m11-private-networks.md) |
-| M6-04 | 设备离线（0050）。🔶 [作业回执、本地状态缓存、纪元围栏和迟到结果](development/m6-device-sync.md)已实现。其他写入类型和断网真机验收待完成 | [m12](specs/modules/m12-offline-sync.md) |
+| M6-04 | 设备离线（0050）。🔶 PR #115 [作业回执、本地状态缓存、纪元围栏和迟到结果](development/m6-device-sync.md)已实现。其他写入类型和断网真机验收待完成 | [m12](specs/modules/m12-offline-sync.md) |
 | M6-05 | 文件传输服务（0049）。🔶 PR #94 [校验、续传与文件夹复制](development/m6-verified-copies.md)（[复核](reviews/2026-12-15-m6-M6-05-verified-copies.md)）及 PR #113 [后台传输、分块回执与进度列表](development/m6-transfer-service.md)已实现。局域网直连、中继调度与真机吞吐待完成 | [m23](specs/modules/m23-file-transfer.md) |
-| M6-06 | 共享设备访客沙箱 | m26、m04 |
+| M6-06 | 共享设备访客沙箱。🔶 [显式授权、隔离短作业、撤销收尾和双边审计](development/m6-guest-sandbox.md)已实现。跨机放置、持久检查点和真机验收待完成 | m26、m04 |
 | M6-07 | 代理视图（TensorBoard、Jupyter 经路径打开）。🔶 PR #96 [HTTP 与 WebSocket 代理视图](development/m6-proxy-views.md) · [复核](reviews/2026-12-15-m6-M6-07-proxy-views.md) · 多跳与来宾联调待验收 | m11 |
 
 ### M7 平台与发布

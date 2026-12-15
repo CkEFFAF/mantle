@@ -26,7 +26,7 @@ from mantle_protocol.model_completion import (
 )
 from pydantic import ValidationError
 
-from . import files, jobs, proxy, proxy_socket, relay
+from . import files, guest, jobs, proxy, proxy_socket, relay
 from .acp import AgentError, agent_settings, available_agents, run_agent
 from .agents import catalog, runner, sandbox
 from .agents.workspace import Workspace
@@ -70,6 +70,7 @@ class Operations:
 
     local_model: LocalModel | None = field(default_factory=LocalModel.from_environment)
     _files: files.DeviceFiles = field(init=False)
+    _guests: guest.GuestJobs = field(default_factory=guest.GuestJobs, init=False)
     relays: relay.Relays = field(init=False)
     sockets: proxy_socket.Sockets = field(init=False)
     _proxy: proxy.LocalProxy = field(init=False)
@@ -81,15 +82,10 @@ class Operations:
         self._proxy = proxy.LocalProxy(self.directory)
 
     def features(self) -> tuple[str, ...]:
-        return (
-            FEATURES
-            if self.local_model is None
-            else (
-                *FEATURES,
-                MODEL_COMPLETE,
-                model_id_feature(self.local_model.model),
-            )
-        )
+        features = (*FEATURES, "guest.v1") if guest.image() else FEATURES
+        if self.local_model is not None:
+            return (*features, MODEL_COMPLETE, model_id_feature(self.local_model.model))
+        return features
 
     def close_transfers(self, *, reconnect: bool = False) -> None:
         self._files.close(reconnect=reconnect)
@@ -130,6 +126,8 @@ class Operations:
                 ) from None
         if op in ("files.list", "files.stat", "files.read", "files.search", "files.write"):
             return await asyncio.to_thread(self._files.run, op, args)
+        if op.startswith("guest."):
+            return await self._guests.run(op, args)
         if op.startswith("relay."):
             return await self.relays.run(op, args)
         if op.startswith("proxy.ws."):

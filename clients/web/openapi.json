@@ -6702,6 +6702,94 @@
         ],
         "type": "string"
       },
+      "GuestActivity": {
+        "properties": {
+          "grantee_id": {
+            "format": "uuid",
+            "title": "Grantee Id",
+            "type": "string"
+          },
+          "job_id": {
+            "format": "uuid",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "stage": {
+            "$ref": "#/components/schemas/GuestStage"
+          },
+          "ts": {
+            "format": "date-time",
+            "title": "Ts",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "grantee_id",
+          "stage",
+          "ts"
+        ],
+        "title": "GuestActivity",
+        "type": "object"
+      },
+      "GuestRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed": {
+            "default": false,
+            "title": "Confirmed",
+            "type": "boolean"
+          },
+          "input": {
+            "maxLength": 16384,
+            "title": "Input",
+            "type": "string"
+          },
+          "timeout_s": {
+            "default": 60,
+            "maximum": 300.0,
+            "minimum": 1.0,
+            "title": "Timeout S",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "input"
+        ],
+        "title": "GuestRequest",
+        "type": "object"
+      },
+      "GuestResult": {
+        "additionalProperties": false,
+        "properties": {
+          "exit_code": {
+            "maximum": 255.0,
+            "minimum": -1.0,
+            "title": "Exit Code",
+            "type": "integer"
+          },
+          "output": {
+            "maxLength": 32768,
+            "title": "Output",
+            "type": "string"
+          }
+        },
+        "required": [
+          "exit_code",
+          "output"
+        ],
+        "title": "GuestResult",
+        "type": "object"
+      },
+      "GuestStage": {
+        "enum": [
+          "started",
+          "finished",
+          "failed",
+          "cancelled"
+        ],
+        "type": "string"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -26452,6 +26540,146 @@
         "tags": [
           "device sharing"
         ]
+      }
+    },
+    "/v1/devices/{device_id}/guest-jobs": {
+      "get": {
+        "description": "Only the requester's own metadata, even after a grant is withdrawn.",
+        "operationId": "guest_activity_v1_devices__device_id__guest_jobs_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/GuestActivity"
+                  },
+                  "title": "Response Guest Activity V1 Devices  Device Id  Guest Jobs Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Guest Activity",
+        "tags": [
+          "device sharing"
+        ]
+      },
+      "post": {
+        "operationId": "submit_guest_job_v1_devices__device_id__guest_jobs_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuestResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Submit Guest Job",
+        "tags": [
+          "device sharing"
+        ],
+        "x-mantle-idempotent": false
       }
     },
     "/v1/devices/{device_id}/inventory": {
