@@ -79,3 +79,18 @@ async def test_limit_three_active_per_device_across_resume(store: TransferStore)
     await store.change(ALICE, another, Change("cancelled"), NOW)
     resumed = await store.change(ALICE, paused, Change("running"), NOW)
     assert resumed.revision == 2
+
+
+async def test_selected_name_is_fenced_and_persisted_across_resume(store: TransferStore) -> None:
+    item = replace(COPY, id=UUID(int=9900), on_conflict="rename")
+    await store.create(ALICE, item)
+    with pytest.raises(TransferConflict):
+        await store.change(ALICE, item, Change("running", size=5, digest="a" * 64), NOW)
+    chosen = await store.change(ALICE, item, Change("running", destination="/b (1)"), NOW)
+    assert chosen.dest_resolved and chosen == await store.get(ALICE, item.id)
+    with pytest.raises(TransferConflict):
+        await store.change(ALICE, chosen, Change("running", destination="/b (2)"), NOW)
+    paused = await store.change(ALICE, chosen, Change("paused"), NOW)
+    resumed = await store.change(ALICE, paused, Change("running"), NOW)
+    assert resumed.dest_resolved and resumed.dest_path == "/b (1)"
+    await store.change(ALICE, resumed, Change("cancelled"), NOW)

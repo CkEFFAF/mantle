@@ -13,13 +13,7 @@ from mantle.core.errors import ErrorCode, MantleError
 from mantle.core.protocol import Clock, IdSource
 from mantle.runtime.protocol import DeviceOffline
 from mantle.runtime.transfer import CHUNK, TransferFailed
-from mantle.runtime.transfer_jobs import (
-    STALE_AFTER,
-    CopyJob,
-    TransferJobs,
-    choose_destination,
-    require_endpoints,
-)
+from mantle.runtime.transfer_jobs import STALE_AFTER, CopyJob, TransferJobs, require_endpoints
 from mantle.substrate.actions import device_action
 from mantle.substrate.transfers import PostgresTransferStore
 from mantle.substrate.transfers_protocol import (
@@ -151,7 +145,7 @@ async def create_transfer(
     )
     store = PostgresTransferStore(db)
     with translate():
-        item = await choose_destination(found, ctx, item)
+        await require_endpoints(found, ctx, item)
         await device_action(db, ctx, item.dest_device, "files.write", item.id, now)
         await store.create(ctx, item)
         jobs.start(CopyJob(ctx, item, store, found, clock))

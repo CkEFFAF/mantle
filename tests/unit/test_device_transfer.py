@@ -825,6 +825,8 @@ async def test_rejected_reads_never_report_throughput(invalid):
         ("/.env", "/.env (1)"),
         (r"C:\a.b\study.tar.gz", r"C:\a.b\study.tar (1).gz"),
         ("/run", "/run (1)"),
+        ("/lab/report:final.csv", "/lab/report:final (1).csv"),
+        (r"/lab/example.\name", r"/lab/example (1).\name"),
     ],
 )
 async def test_rename_preserves_the_original_and_persists_the_chosen_name(dest, expected):
@@ -867,3 +869,32 @@ async def test_rename_never_overwrites_a_late_conflict_and_bounds_probes():
     with pytest.raises(TransferFailed) as err:
         await choose_destination(devices, ALICE, row)
     assert err.value.code == "already_exists"
+
+
+@pytest.mark.parametrize(
+    ("code", "state", "error"),
+    [
+        ("timeout", "paused", "device_offline"),
+        ("device_unavailable", "paused", "device_offline"),
+        ("forbidden", "failed", "forbidden"),
+        ("unsupported", "failed", "transfer_failed"),
+    ],
+)
+async def test_rename_probes_do_not_treat_device_failures_as_an_available_path(code, state, error):
+    from mantle.runtime.protocol import InvokeOutcome
+    from mantle.runtime.transfer_jobs import CopyJob
+    from mantle.substrate.transfers_fakes import InMemoryTransferStore
+    from mantle.substrate.transfers_protocol import Transfer
+
+    class FailedProbe(TwoDevices):
+        async def invoke(self, ctx, device_id, op, args, **kwargs):
+            assert op == "files.stat" and args["hash"] is False
+            return InvokeOutcome(False, None, code, "denied")
+
+    devices = FailedProbe()
+    row = Transfer(RUN, LAPTOP, "/item", SERVER, "/item", "rename", CHUNK, NOW, NOW)
+    store = InMemoryTransferStore(lambda ctx, d: ctx == ALICE)
+    await store.create(ALICE, row)
+    job = CopyJob(ALICE, row, store, devices, FakeClock(NOW))
+    await job.run()
+    assert (job.item.status, job.item.error_code, job.item.dest_resolved) == (state, error, False)

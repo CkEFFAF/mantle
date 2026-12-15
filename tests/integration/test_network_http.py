@@ -142,10 +142,10 @@ async def test_network_is_owned_and_uses_recent_login(
             started.clear()
             renamed = await owner.post("/v1/transfers", headers=alice, json=rename)
             assert renamed.status_code == 202
-            chosen = renamed.json()
+            url = "/v1/transfers/" + renamed.json()["id"]
+            await asyncio.wait_for(started.wait(), 5)
+            chosen = (await owner.get(url)).json()
             assert chosen["dest_path"] == "/dst (1)" and chosen["on_conflict"] == "rename"
-            url = "/v1/transfers/" + chosen["id"]
-            await started.wait()
             assert (await owner.post(url + "/pause", headers=alice)).status_code == 200
             started.clear()
             resumed = await owner.post(url + "/resume", headers=alice)
@@ -153,6 +153,17 @@ async def test_network_is_owned_and_uses_recent_login(
             await started.wait()
             assert probes == ["/dst", "/dst (1)"]
             assert (await owner.post(url + "/cancel", headers=alice)).status_code == 200
+            active = []
+            for _ in range(3):
+                active.append(
+                    (await owner.post("/v1/transfers", headers=alice, json=source)).json()["id"]
+                )
+            busy = await owner.post("/v1/transfers", headers=alice, json=rename)
+            assert busy.status_code == 429 and probes == ["/dst", "/dst (1)"]
+            for key in active:
+                assert (
+                    await owner.post("/v1/transfers/" + key + "/cancel", headers=alice)
+                ).status_code == 200
         finally:
             app.dependency_overrides.pop(bridge)
 
