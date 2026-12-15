@@ -18,6 +18,7 @@
   "memory_nightly_10000_seconds": 120,
   "memory_recall_p95_ms": 80,
   "context_compile_p95_ms": 150,
+  "wake_packet_p95_ms": 150,
   "permission_evaluate_p95_ms": 2,
   "placement_p95_ms": 50,
   "triggers":{"tick_10000_ms":100,"start_p95_ms":1000,"precision_seconds":5},

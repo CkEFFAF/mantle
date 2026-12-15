@@ -229,6 +229,8 @@ class TriggerEngine:
                     {
                         "kind": "trigger",
                         "source": "trigger",
+                        "generation": item.version,
+                        "bot_version": bot.version,
                         "id": str(item.id),
                         "trust": "untrusted",
                     },

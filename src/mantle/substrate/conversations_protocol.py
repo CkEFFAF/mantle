@@ -99,6 +99,7 @@ class ChoiceBlock(_Block):
 
 class NoticeBlock(_Block):
     type: Literal["notice"]
+    kind: Literal["wake"] | None = None
     level: Literal["info", "warning", "error"]
     text: Annotated[str, Field(min_length=1, max_length=2000)]
 

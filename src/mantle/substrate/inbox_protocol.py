@@ -154,12 +154,16 @@ def merge(previous: Notice | None, item: Notice) -> Notice:
     return item.model_copy(
         update={
             "priority": strongest,
-            "delivered": previous.delivered if previous.delivered.in_app else item.delivered,
+            "delivered": previous.delivered
+            if previous.delivered.in_app
+            and not item.delivered.in_app
+            and item.snoozed_until is None
+            else item.delivered,
             "id": previous.id,
             "count": previous.count + 1,
             "updated_at": max(previous.updated_at, item.updated_at),
             "created_at": previous.created_at,
-            "snoozed_until": None
+            "snoozed_until": item.snoozed_until
             if strongest == "urgent" and previous.priority != "urgent"
             else max((v for v in (previous.snoozed_until, item.snoozed_until) if v), default=None),
         }

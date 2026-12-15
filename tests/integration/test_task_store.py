@@ -468,3 +468,88 @@ async def test_agent_observation_requires_the_same_users_current_explicit_reques
     )
     stale = await calls.call(ALICE, device, run.id, lease.lease_epoch, "mantle.tools", {})
     assert not stale.ok and not stale.content
+
+
+async def test_scopeless_wake_only_counts_its_own_conversation(world, request):
+    from mantle.substrate.conversations import PostgresConversationStore
+    from mantle.substrate.conversations_fakes import InMemoryConversationStore
+    from mantle.substrate.conversations_protocol import ConversationDraft, MessageDraft
+    from mantle.substrate.scopes import PostgresScopeStore
+
+    now = world.clock.now
+    if isinstance(world.events, InMemoryEventLog):
+        chats = InMemoryConversationStore(
+            world.events, lambda ctx, bot: True, lambda ctx, scope: True
+        )
+        world.tasks.conversations = chats
+    else:
+        db = request.getfixturevalue("task_db")
+        await PostgresScopeStore(db, world.events).roots(ALICE, now())
+        chats = PostgresConversationStore(db, world.events)
+    bot = await world.bot(ALICE, "chat")
+    root = f"user:{ALICE.user_id}"
+    first, other = [
+        await chats.create(
+            ALICE, ConversationDraft(world.id(), "direct", root, name, (bot,)), now()
+        )
+        for name in ("First", "Other")
+    ]
+    task = await world.tasks.create(
+        ALICE, TaskDraft(world.id(), bot, "Chat", CREATOR, conversation_id=first.id), now()
+    )
+    (run,) = await TaskService(world.tasks, world.clock, world.id).fill(ALICE, bot)
+    await world.tasks.transition(
+        ALICE, task.id, Transition("waiting", "user", "Plan?"), None, now()
+    )
+    world.clock.advance(timedelta(seconds=1))
+    for chat in (first, other, other):
+        await chats.post(
+            ALICE,
+            MessageDraft(
+                world.id(),
+                chat.id,
+                "user",
+                ALICE.user_id,
+                "user",
+                [{"type": "text", "text": "private reply"}],
+                "private reply",
+            ),
+            now(),
+        )
+    await world.tasks.transition(ALICE, task.id, Transition("running"), None, now())
+    lease = await world.tasks.claim_run(ALICE, run.id, now())
+
+    async def choice(chat):
+        message_id = world.id()
+        await chats.post(
+            ALICE,
+            MessageDraft(
+                message_id,
+                chat.id,
+                "bot",
+                bot,
+                "assistant",
+                [
+                    {
+                        "type": "choice",
+                        "question_id": str(message_id),
+                        "prompt": "private question",
+                        "options": [{"id": "false", "label": "No"}],
+                    }
+                ],
+                "private question",
+                provenance={"routing": "ask"},
+            ),
+            now(),
+        )
+        return message_id
+
+    current = await choice(first)
+    await choice(other)
+    answered = await choice(first)
+    assert await chats.mark_answered(ALICE, answered, "false")
+    facts = await world.tasks.wake_facts(ALICE, lease, now())
+    assert facts.questions == (current,)
+    assert "private question" not in str(facts)
+    assert facts.changes == (("user.message", False, 1),)
+    assert "private reply" not in repr(facts)

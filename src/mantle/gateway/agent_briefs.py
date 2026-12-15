@@ -71,6 +71,7 @@ class AgentBriefs:
         if current is None or current.status != "active" or current.version != bot.version:
             raise RunPromptUnavailable
 
+        request = replace(request, wake=handle.wake)
         if self.reader:
             request = allowed_preload(request, current, handle.run.id, self.clock)
             full, change = self._pair(handle, request, sent)
