@@ -116,10 +116,14 @@ async def test_tokens_see_and_use_only_the_tools_their_grants_cover(
             stranger, stranger_headers, STRANGER, ["records.read", "records.write"]
         )
 
-        # Cookies never reach MCP, and web pages from other origins are refused.
-        assert (
-            await owner.post("/v1/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
-        ).status_code == 401
+        # Cookies never reach MCP (the session's CSRF check refuses first), and web pages
+        # from other origins are refused.
+        browser = await owner.post("/v1/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+        assert browser.status_code == 403 and "result" not in browser.json()
+        with_csrf = await owner.post(
+            "/v1/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}, headers=headers
+        )
+        assert with_csrf.status_code == 401
         assert (await rpc({}, "ping")).status_code == 401
         assert (await rpc(full, "ping", Origin="https://evil.example")).status_code == 403
         assert (await rpc(full, "ping", Origin=ORIGIN)).json()["result"] == {}
