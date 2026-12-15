@@ -104,6 +104,8 @@ async def test_tokens_see_and_use_only_the_tools_their_grants_cover(
             return reply
 
         headers = await login(owner, OWNER)
+        # Listing scopes creates the personal root, as the web app does on first visit.
+        assert (await owner.get("/v1/scopes")).status_code == 200
         stranger_headers = await login(stranger, STRANGER)
         full = await token(
             owner,
