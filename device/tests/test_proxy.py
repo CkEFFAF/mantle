@@ -129,6 +129,7 @@ async def test_websocket_stays_on_an_allowed_loopback_port(tmp_path: Path) -> No
     from websockets.asyncio.server import ServerConnection, serve
 
     async def echo(ws: ServerConnection) -> None:
+        assert ws.request is not None and ws.request.path == prefix + "channels"
         async for msg in ws:
             await ws.send(msg)
 
@@ -138,7 +139,9 @@ async def test_websocket_stays_on_an_allowed_loopback_port(tmp_path: Path) -> No
         args = {"port": port, "target": "/channels"}
         with pytest.raises(OperationError):
             await sockets.run("proxy.ws.open", args)
-        proxy.set_ports(tmp_path, [port])
+        prefix = f"/v1/devices/{'a' * 36}/proxy/{port}/"
+        args["prefix"] = prefix
+        proxy.set_ports(tmp_path, [port], configure=(port, True))
         for bad in ["//other", "/abc#url", "/\r\nrequest"]:
             with pytest.raises(OperationError):
                 await sockets.run("proxy.ws.open", {**args, "target": bad})
@@ -150,4 +153,23 @@ async def test_websocket_stays_on_an_allowed_loopback_port(tmp_path: Path) -> No
         proxy.set_ports(tmp_path, [])
         with pytest.raises(OperationError):
             await sockets.run("proxy.ws.write", {**key, "text": "denied"})
+        await sockets.run("proxy.ws.close", key)
+        assert not sockets._live
         await sockets.close()
+
+
+def test_mounted_paths_and_active_replies(
+    tmp_path: Path, service: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proxy.set_ports(tmp_path, [service], configure=(service, True))
+    local = proxy.LocalProxy(tmp_path)
+    prefix = f"/v1/devices/{'b' * 36}/proxy/{service}/"
+    request = {"port": service, "prefix": prefix, "method": "GET", "target": "/notebook%20file"}
+    local.run("proxy.http", request)
+    assert seen[-1]["path"] == prefix + "notebook%20file"
+    proxy.set_ports(tmp_path, [service], configure=(service, False))
+    monkeypatch.setattr(proxy, "MAX_HELD", 1)
+    big = local.run("proxy.http", request | {"target": "/big"})
+    with pytest.raises(OperationError):
+        local.run("proxy.http", request | {"target": "/big"})
+    assert local.run("proxy.read", {"handle": big["handle"], "offset": proxy.CHUNK})["data"]

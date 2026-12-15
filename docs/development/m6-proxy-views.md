@@ -20,7 +20,7 @@
 
 - 视图在新标签页打开，而不是嵌入 iframe。实例页面的 CSP 只允许同源框架；新标签页不需要放宽它。
 - m11 要求 `sandbox allow-scripts allow-forms`。此处加上 `allow-same-origin` 等：没有它，页面的请求成为不透明源，带不上视图 Cookie，TensorBoard 无法加载数据。隔离由独立主机名提供，主站 Cookie 不会发送到代理源。同一用户的多个视图共用代理源，彼此可访问；它们都属于同一属主。
-- WebSocket 需要双方协商 `proxy.ws.v1`。客户端只连接允许的回环端口，拒绝跳转，支持 Jupyter 内核子协议和文本、二进制帧。单条消息上限 512 KiB，每设备最多 16 个连接。打开视图后配置服务的 base URL 为视图路径。到期时需重新连接。
+- WebSocket 需要双方协商 `proxy.ws.v1`。客户端只连接允许的回环端口，拒绝跳转，支持 Jupyter 内核子协议和文本、二进制帧。单条消息上限 512 KiB，每设备最多 16 个连接。对于支持路径前缀的服务，先执行 `mantle device proxy allow 8888 --mounted`，再将 Jupyter 的 `ServerApp.base_url` 配置为 `/v1/devices/<设备 UUID>/proxy/8888/`。HTTP 和 WebSocket 都会保留此前缀。未设置 `--mounted` 时转发至本机根路径。到期时需重新连接。
 
 ## 验证
 

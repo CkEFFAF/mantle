@@ -10,7 +10,9 @@ import base64
 import http.client
 import json
 import os
+import re
 import secrets
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -59,16 +61,55 @@ def allowed_ports(directory: Path) -> list[int]:
     return sorted({p for p in ports if type(p) is int and 1 <= p <= 65535})
 
 
-def set_ports(directory: Path, ports: list[int]) -> None:
+def _mounted(directory: Path) -> set[int]:
+    try:
+        raw = json.loads((directory / _CONFIG).read_text("utf8")).get("mounted", [])
+        return {p for p in raw if type(p) is int}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return set()
+
+
+def local_target(directory: Path, port: int, args: dict[str, Any]) -> str:
+    target = args.get("target")
+    if (
+        not isinstance(target, str)
+        or not re.fullmatch(r"/(?!/)[!-~]{0,8191}", target)
+        or "\\" in target
+        or "#" in target
+    ):
+        raise OperationError("validation_failed", "Invalid request target")
+    if port in _mounted(directory):
+        prefix = args.get("prefix")
+        if not isinstance(prefix, str) or not re.fullmatch(
+            rf"/v1/devices/[0-9a-f-]{{36}}/proxy/{port}/", prefix
+        ):
+            raise OperationError("validation_failed", "Missing service prefix")
+        return prefix + target[1:]
+    return target
+
+
+def set_ports(
+    directory: Path, ports: list[int], *, configure: tuple[int, bool] | None = None
+) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / _CONFIG
     staged = target.with_suffix(".tmp")
-    staged.write_text(json.dumps({"ports": sorted(set(ports))}), "utf-8")
+    mounted = _mounted(directory).intersection(ports)
+    if configure:
+        port, enabled = configure
+        if enabled:
+            mounted.add(port)
+        else:
+            mounted.discard(port)
+    staged.write_text(
+        json.dumps({"ports": sorted(set(ports)), "mounted": sorted(mounted)}), "utf-8"
+    )
     os.replace(staged, target)
 
 
 @dataclass(slots=True)
 class _Held:
+    port: int
     body: bytes
     until: float
 
@@ -77,12 +118,22 @@ class _Held:
 class LocalProxy:
     directory: Path
     held: dict[str, _Held] = field(default_factory=dict)
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+    _slots: threading.BoundedSemaphore = field(
+        default_factory=lambda: threading.BoundedSemaphore(2)
+    )
 
     def run(self, op: str, args: dict[str, Any]) -> dict[str, Any]:
-        self._expire()
-        if op == "proxy.read":
-            return self._read(args)
-        return self._request(args)
+        with self._lock:
+            self._expire()
+            if op == "proxy.read":
+                return self._read(args)
+        if not self._slots.acquire(timeout=TIMEOUT_S):
+            raise OperationError("service_unavailable", "Device web service busy")
+        try:
+            return self._request(args)
+        finally:
+            self._slots.release()
 
     def _expire(self) -> None:
         now = time.monotonic()
@@ -96,7 +147,7 @@ class LocalProxy:
                 "forbidden", "That port is not allowed on this device (mantle device proxy allow)"
             )
         method = args.get("method")
-        target = args.get("target")
+        target = local_target(self.directory, port, args)
         if method not in _METHODS:
             raise OperationError("validation_failed", "Unsupported method")
         if (
@@ -158,10 +209,15 @@ class LocalProxy:
             "handle": None,
         }
         if len(content) > CHUNK:
-            while len(self.held) >= MAX_HELD:
-                del self.held[min(self.held, key=lambda h: self.held[h].until)]
-            handle = secrets.token_urlsafe(18)
-            self.held[handle] = _Held(content, time.monotonic() + HELD_S)
+            with self._lock:
+                if (
+                    len(self.held) >= MAX_HELD
+                    or sum(len(h.body) for h in self.held.values()) + len(content)
+                    > 2 * MAX_RESPONSE
+                ):
+                    raise OperationError("service_unavailable", "Device web service busy")
+                handle = secrets.token_urlsafe(18)
+                self.held[handle] = _Held(port, content, time.monotonic() + HELD_S)
             result["handle"] = handle
         return result
 
@@ -170,6 +226,9 @@ class LocalProxy:
         held = self.held.get(handle) if isinstance(handle, str) else None
         if held is None:
             raise OperationError("not_found", "The response is no longer held")
+        if held.port not in allowed_ports(self.directory):
+            self.held.pop(str(handle), None)
+            raise OperationError("forbidden", "Port not allowed")
         if type(offset) is not int or not 0 <= offset <= len(held.body):
             raise OperationError("validation_failed", "Invalid offset")
         chunk = held.body[offset : offset + CHUNK]

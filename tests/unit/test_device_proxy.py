@@ -109,6 +109,8 @@ def test_headers_keep_mantle_cookies_and_forwarding_out() -> None:
             ["Content-Type", "text/html"],
             ["Set-Cookie", "evil=1\r\nOther: bad"],
             ["Bad\rHeader", "injection"],
+            ["Location", "/login"],
+            ["Location", "//other"],
             ["Content-Security-Policy", "default-src *"],
             ["X-Frame-Options", "DENY"],
             ["Set-Cookie", "_xsrf=1; Domain=mantle.example; Path=/; Secure"],
@@ -122,6 +124,7 @@ def test_headers_keep_mantle_cookies_and_forwarding_out() -> None:
     )
     assert reply == [
         ("Content-Type", "text/html"),
+        ("Location", VIEW + "login"),
         ("Set-Cookie", f"_xsrf=1; Secure; Path={VIEW}"),
     ]
 

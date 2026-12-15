@@ -93,6 +93,14 @@ class LinkBridge:
             )
         return tuple(found)
 
+    async def owned(self, ctx: TenantContext, device_id: UUID) -> DeviceView | None:
+        device = await self._registry.get(ctx, device_id)
+        if device is None or device.owner_id != ctx.user_id or device.revoked_at is not None:
+            return None
+        links = self._find_links()
+        features = None if links is None else links.online(ctx.user_id, device.id)
+        return DeviceView(device.id, device.name, features is not None, features or frozenset())
+
     async def devices(self, ctx: TenantContext) -> list[DeviceView]:
         found = await self._registry.list_devices(ctx, limit=100)
         views = []

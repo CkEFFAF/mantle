@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from struct import Struct
 from typing import Annotated, cast
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, FastAPI, Request, Response, WebSocket, WebSocketDisconnect
@@ -243,7 +243,7 @@ async def open_view(
         )
     ctx = principal.tenant()
     found = await bridge(request)
-    device = next((d for d in await found.devices(ctx) if d.id == device_id), None)
+    device = await found.owned(ctx, device_id)
     if device is None:
         raise MantleError(ErrorCode.NOT_FOUND, "Device unavailable", status_code=404)
     if not device.online:
@@ -307,6 +307,14 @@ def _cookie_path(device: UUID, port: int) -> str:
     return f"/v1/devices/{device}/proxy/{port}/"
 
 
+def _local_path(request: HTTPConnection, device: UUID, port: int, rest: str) -> str:
+    prefix = _cookie_path(device, port)
+    raw: bytes = request.scope.get("raw_path", b"")
+    if raw.startswith(prefix.encode()) and raw.isascii():
+        return "/" + raw[len(prefix) :].decode("ascii")
+    return "/" + quote(rest, safe="/")
+
+
 def _set_cookie(response: Response, token: str, device: UUID, port: int) -> None:
     response.set_cookie(
         COOKIE,
@@ -350,7 +358,11 @@ def _reply_headers(raw: object, device: UUID, port: int) -> list[tuple[str, str]
         ):
             continue
         lower = name.lower()
-        if lower == "set-cookie":
+        if lower == "location":
+            prefix = _cookie_path(device, port)
+            if value.startswith("/") and not value.startswith("//") and "\\" not in value:
+                kept.append((name, value if value.startswith(prefix) else prefix + value[1:]))
+        elif lower == "set-cookie":
             if "=" in value and value.split("=", 1)[0].strip() not in {
                 COOKIE,
                 SESSION_COOKIE,
@@ -404,14 +416,18 @@ async def proxied(device_id: UUID, port: int, rest: str, request: Request) -> Re
         # Trade the link's capability for a cookie, and drop it from the address bar.
         if request.method not in ("GET", "HEAD"):
             return _refused(400, "Open this view with its link.")
-        target = request.url.path + (f"?{urlencode(query)}" if query else "")
+        target = (
+            _cookie_path(device_id, port).rstrip("/")
+            + _local_path(request, device_id, port, rest)
+            + (f"?{urlencode(query)}" if query else "")
+        )
         moved = RedirectResponse(target, status_code=303)
         _set_cookie(moved, issue(keys, now, access, cookie=True), device_id, port)
         moved.headers["Referrer-Policy"] = "no-referrer"
         moved.headers["Cache-Control"] = "no-store"
         return moved
     found: LinkBridge = await bridge(request)
-    device = next((d for d in await found.devices(ctx) if d.id == device_id), None)
+    device = await found.owned(ctx, device_id)
     if device is None:
         return _refused(404, "Not found")
     if not device.online or FEATURE not in device.features:
@@ -423,7 +439,7 @@ async def proxied(device_id: UUID, port: int, rest: str, request: Request) -> Re
         body.extend(part)
     ids: IdSource = state.work_ids
     run = ids()
-    target = "/" + rest + (f"?{urlencode(query)}" if query else "")
+    target = _local_path(request, device_id, port, rest) + (f"?{urlencode(query)}" if query else "")
     try:
         first = await found.invoke(
             ctx,
@@ -433,6 +449,7 @@ async def proxied(device_id: UUID, port: int, rest: str, request: Request) -> Re
                 "port": port,
                 "method": request.method,
                 "target": target,
+                "prefix": _cookie_path(device_id, port),
                 "headers": cast(JsonValue, _forwarded_headers(request)),
                 "body": base64.b64encode(body).decode("ascii"),
             },
@@ -538,10 +555,8 @@ async def proxied_socket(device_id: UUID, port: int, rest: str, websocket: WebSo
         await websocket.close(code=1008)
         return
     found = await bridge(websocket)
-    if not any(
-        d.id == device_id and d.online and "proxy.ws.v1" in d.features
-        for d in await found.devices(ctx)
-    ):
+    device = await found.owned(ctx, device_id)
+    if not device or not device.online or "proxy.ws.v1" not in device.features:
         await websocket.close(code=1008)
         return
     ids: IdSource = state.work_ids
@@ -596,7 +611,8 @@ async def proxied_socket(device_id: UUID, port: int, rest: str, websocket: WebSo
     requested = protocol if protocol in websocket.scope.get("subprotocols", ()) else None
     query = urlencode(websocket.query_params.multi_items())
     fields: dict[str, JsonValue] = {
-        "target": "/" + rest + ("?" + query if query else ""),
+        "prefix": _cookie_path(device_id, port),
+        "target": _local_path(websocket, device_id, port, rest) + ("?" + query if query else ""),
         "protocol": requested,
     }
     for key, value in _forwarded_headers(websocket):

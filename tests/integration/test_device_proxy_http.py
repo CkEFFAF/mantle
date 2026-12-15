@@ -185,6 +185,10 @@ async def test_the_owner_opens_a_device_service_on_its_own_origin(
                         assert (sent.op, sent.args["target"]) == ("proxy.http", "/")
                         assert "mantle_proxy" not in str(sent.args["headers"])
 
+                        encoded = "%E4%BD%A0%20file"
+                        assert (await viewer.get(view + encoded)).status_code == 200
+                        assert peer.invokes[-1].args["target"] == "/" + encoded
+                        assert peer.invokes[-1].args["prefix"] == view
                         big = await viewer.get(f"{view}data/big")
                         assert big.content == BIG
                         assert [c.op for c in peer.invokes[-2:]] == ["proxy.http", "proxy.read"]

@@ -13,7 +13,7 @@ from websockets.exceptions import WebSocketException
 from websockets.typing import Subprotocol
 
 from .files import OperationError
-from .proxy import CHUNK, MAX_HELD, allowed_ports
+from .proxy import CHUNK, MAX_HELD, allowed_ports, local_target
 
 FEATURE = "proxy.ws.v1"
 
@@ -37,7 +37,9 @@ class Sockets:
 
     async def run(self, op: str, args: dict[str, Any]) -> dict[str, Any]:
         port = args.get("port")
-        if type(port) is not int or port not in allowed_ports(self.directory):
+        if type(port) is not int or (
+            op != "proxy.ws.close" and port not in allowed_ports(self.directory)
+        ):
             raise OperationError("forbidden", "Port not allowed")
         handle = str(args.get("handle") or "")
         try:
@@ -79,7 +81,7 @@ class Sockets:
             raise OperationError("service_unavailable", "Local WebSocket unavailable") from None
 
     async def _open(self, port: int, args: dict[str, Any]) -> dict[str, Any]:
-        target = args.get("target")
+        target = local_target(self.directory, port, args)
         if (
             not isinstance(target, str)
             or not re.fullmatch(r"/(?!/)[!-~]{0,8191}", target)
