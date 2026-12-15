@@ -10,9 +10,12 @@ folder grant of class ``agent``; without one the bot asks the owner first.
 
 import asyncio
 import json
+import logging
+import re
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, replace
+from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
@@ -21,10 +24,12 @@ from pydantic import JsonValue
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.trust import RefId, external_text, origin
 from mantle.substrate.device_access_protocol import (
+    AGENT_PERMISSION,
     ApprovalDraft,
     ApprovalUse,
     DeviceAccessStore,
     InvalidPath,
+    Review,
     normal_path,
     operation_fingerprint,
 )
@@ -60,6 +65,40 @@ _DONE = object()
 _SENT = "acp_sent_ids"
 _BOT_VERSION = "acp_bot_version"
 _MAX_SENT = 1024
+MAX_PERMISSION_REQUESTS = 50
+_REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_LOGGER = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class _Permission:
+    """A permission request the agent made mid-turn, as the device reported it."""
+
+    request: str
+    title: str
+    kind: str
+    paths: tuple[str, ...]
+
+    @classmethod
+    def parse(cls, update: dict[str, Any]) -> "_Permission | None":
+        request = update.get("request")
+        if not isinstance(request, str) or not _REQUEST_ID.match(request):
+            return None
+        paths = update.get("paths")
+        return cls(
+            request,
+            str(update.get("title") or "a tool")[:300],
+            str(update.get("kind") or "")[:40],
+            tuple(str(p)[:500] for p in paths[:5]) if isinstance(paths, list) else (),
+        )
+
+    def question(self, agent: str, device: str) -> str:
+        lines = [f"The {agent} agent on {device} asks to: {self.title}"]
+        if self.kind:
+            lines.append(f"Kind: {self.kind}")
+        lines += [f"Path: {path}" for path in self.paths]
+
+        return "\n".join(lines)[:1500]
 
 
 @dataclass(frozen=True, slots=True)
@@ -474,8 +513,92 @@ class ExternalRuntime:
                 await updates.put(_DONE)
 
         job = asyncio.create_task(call())
+        asked = 0
+        requests: set[str] = set()
         try:
             async for event in _events(updates):
+                if isinstance(event, str):
+                    await self._access.close_agent_requests(
+                        ctx, handle.run.id, self._clock.now(), request=event
+                    )
+                    continue
+                if isinstance(event, _Permission):
+                    # Agent output is untrusted, so every request it makes goes to the owner.
+                    asked += 1
+                    if asked > MAX_PERMISSION_REQUESTS or event.request in requests:
+                        yield RunEvent("error", "Invalid agent request", {"code": "forbidden"})
+                        await self._end(handle, Transition("failed", error_code="agent_forbidden"))
+                        return
+                    requests.add(event.request)
+                    question = event.question(agent, device.name)
+                    expires = self._clock.now() + timedelta(minutes=15)
+                    review = Review(
+                        {
+                            "class": "agent.elevate",
+                            "operation": AGENT_PERMISSION,
+                            "bot_version": bot.version,
+                        },
+                        question,
+                        expires,
+                        (device_ref,),
+                    )
+                    if self._permissions is not None:
+                        try:
+                            permission = await self._permissions.elevation(
+                                ToolContext(
+                                    ctx,
+                                    bot,
+                                    handle.task,
+                                    handle.run,
+                                    "untrusted",
+                                    tainted_by=(device_ref,),
+                                ),
+                                device_id,
+                                event.request,
+                                event.kind,
+                                question,
+                            )
+                        except ToolError:
+                            yield RunEvent(
+                                "error", "Agent request denied by policy", {"code": "forbidden"}
+                            )
+                            await self._end(
+                                handle, Transition("failed", error_code="agent_forbidden")
+                            )
+                            return
+                        review = replace(
+                            permission.review, expires_at=min(expires, permission.review.expires_at)
+                        )
+                    approval = await self._access.request(
+                        ctx,
+                        ApprovalDraft(
+                            self._ids(),
+                            device_id,
+                            bot.id,
+                            AGENT_PERMISSION,
+                            cwd,
+                            handle.task.id,
+                            handle.run.id,
+                            {
+                                "request": event.request,
+                                "fingerprint": event.request,
+                                "agent": agent,
+                                "kind": event.kind,
+                                "device_name": device.name,
+                                "lease_epoch": handle.run.lease_epoch,
+                            },
+                            review,
+                        ),
+                        self._clock.now(),
+                    )
+                    yield RunEvent(
+                        "question",
+                        event.question(agent, device.name),
+                        {"approval_id": str(approval.id), "live": True},
+                        "untrusted",
+                        provenance,
+                    )
+                    continue
                 yield RunEvent(event.kind, event.text, event.data, "untrusted", provenance)
             outcome = await job
         except DeviceOffline:
@@ -488,6 +611,11 @@ class ExternalRuntime:
                 job.cancel()
                 with suppress(asyncio.CancelledError, DeviceOffline):
                     await job
+            if asked:
+                try:
+                    await self._access.close_agent_requests(ctx, handle.run.id, self._clock.now())
+                except Exception as failure:  # noqa: BLE001 - an open request expires with its card.
+                    _LOGGER.warning("Closing agent requests failed (%s)", type(failure).__name__)
         if not outcome.ok:
             message = outcome.error or "The agent failed"
             yield RunEvent(
@@ -538,7 +666,7 @@ class ExternalRuntime:
         yield RunEvent("done", data={"status": "done"})
 
 
-async def _events(updates: "asyncio.Queue[Any]") -> AsyncIterator[RunEvent]:
+async def _events(updates: "asyncio.Queue[Any]") -> AsyncIterator[RunEvent | _Permission | str]:
     """Turn the device's agent updates into run events until the call ends."""
     while (raw := await updates.get()) is not _DONE:
         try:
@@ -556,6 +684,12 @@ async def _events(updates: "asyncio.Queue[Any]") -> AsyncIterator[RunEvent]:
             yield RunEvent(
                 "tool_call", str(update.get("title", "tool")), {"status": update.get("status")}
             )
+        elif kind == "permission_done":
+            finished = update.get("request")
+            if isinstance(finished, str) and _REQUEST_ID.fullmatch(finished):
+                yield finished
+        elif kind == "permission" and (request := _Permission.parse(update)) is not None:
+            yield request
         elif kind == "plan" and isinstance(update.get("entries"), list):
             yield RunEvent("progress", "\n".join(str(e) for e in update["entries"]))
 

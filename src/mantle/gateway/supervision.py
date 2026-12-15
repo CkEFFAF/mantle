@@ -192,6 +192,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         conversations,
         permissions,
         reader.read if reader else None,
+        access=access,
     )
     history = conversation_history(conversations, HISTORY)
 

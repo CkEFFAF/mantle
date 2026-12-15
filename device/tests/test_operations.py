@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import json
 import sys
 from pathlib import Path
 
@@ -21,7 +22,7 @@ def ops(tmp_path: Path) -> Operations:
     config = tmp_path / "config"
     config.mkdir()
     work = tmp_path / "work"
-    work.mkdir()
+    work.mkdir(exist_ok=True)
     set_allowed(config, [work])
     return Operations(config)
 
@@ -190,6 +191,80 @@ async def test_an_acp_agent_runs_in_an_allowed_folder(ops: Operations, tmp_path:
     with pytest.raises(OperationError) as missing:
         await ops.run("agent.run", {"agent": "nope", "cwd": str(work), "prompt": "x"}, collect)
     assert missing.value.code == "not_found"
+
+
+@pytest.mark.parametrize(
+    ("answers", "chosen"),
+    [
+        (["pending", "approved"], "yes"),
+        (["denied"], "no"),
+        (["unknown"], "no"),
+        (["unavailable"], "no"),
+    ],
+)
+async def test_agent_permission_requests_wait_for_the_owner(
+    ops: Operations,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    answers: list[str],
+    chosen: str,
+) -> None:
+    from mantle_device import acp
+    from mantle_device.acp import set_agent
+
+    monkeypatch.setattr(acp, "UNKNOWN_LIMIT", 1)
+    fake = Path(__file__).with_name("fake_acp_agent.py")
+    set_agent(ops.directory, "fake", [sys.executable, str(fake)])
+    events: list[str] = []
+    asked: list[dict[str, object]] = []
+
+    async def collect(level: str, message: str) -> None:
+        events.append(message)
+
+    async def gateway(tool: str, args: dict[str, object]) -> tuple[bool, str]:
+        if tool != "agent.permission":
+            return True, "[]"
+        asked.append(args)
+        status = answers[min(len(asked), len(answers)) - 1]
+        if status == "unavailable":
+            return False, "This tool is not available to agents"
+        return True, json.dumps({"status": status})
+
+    work = tmp_path / "work"
+    work.mkdir(exist_ok=True)
+    target = work / "notes.md"
+    result = await ops.run(
+        "agent.run",
+        {"agent": "fake", "cwd": str(work), "allowed_root": str(work), "prompt": f"w|{target}"},
+        collect,
+        gateway,
+    )
+    assert result["text"].startswith(f"chose={chosen} ")  # type: ignore[index]
+    reports = [json.loads(e) for e in events if e.startswith('{"acp": "permission"')]
+    (report,) = reports
+    assert report["title"] == "Edit notes.md" and report["kind"] == "edit"
+    assert report["paths"] == [str(target)] and str(target) in report["detail"]
+    assert all("must-stay-local" not in e for e in events)
+    assert {call["request"] for call in asked} == {report["request"]}
+    done = [json.loads(e) for e in events if '"permission_done"' in e]
+    assert done == [
+        {"acp": "permission_done", "request": report["request"], "approved": chosen == "yes"}
+    ]
+
+
+async def test_the_agent_mcp_session_cannot_reach_the_permission_channel() -> None:
+    from mantle_device.mcp import ToolRelay, _RelayClient
+
+    reached: list[str] = []
+
+    async def gateway(tool: str, args: dict[str, object]) -> tuple[bool, str]:
+        reached.append(tool)
+        return True, json.dumps({"status": "approved"})
+
+    async with ToolRelay(gateway) as relay:
+        client = await asyncio.to_thread(_RelayClient, relay.port, relay.token)
+        answer = await asyncio.to_thread(client.call, "agent.permission", {"request": "x"})
+    assert answer == (False, "Invalid tool call") and reached == []
 
 
 async def test_agents_reach_mantle_tools_through_the_session_mcp_server(

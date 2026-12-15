@@ -21,7 +21,8 @@ from mantle.core.tenancy import TenantContext
 from mantle.core.trust import TrustLevel, external_text
 from mantle.substrate.bots_protocol import BotStore
 from mantle.substrate.conversations_protocol import ConversationStore
-from mantle.substrate.tasks_protocol import TaskStore, owns_run_lease
+from mantle.substrate.device_access_protocol import DeviceAccessStore
+from mantle.substrate.tasks_protocol import Run, TaskStore, owns_run_lease
 
 from .agent import ReadExternal
 from .supervisor import RunTransaction
@@ -36,6 +37,11 @@ AGENT_TOOLS = (
     "experiments.get",
 )
 MAX_CONTENT = 65_536
+PERMISSION_TOOL = "agent.permission"
+"""The device asks how the owner answered its agent's permission request (M6-01)."""
+PERMISSION_WAIT_S = 20.0
+PERMISSION_POLL_S = 0.5
+_REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _REMEMBER = re.compile(
     r"^(?:(?:请|帮我)?记住|(?:please\s+)?remember\b(?:\s+that\b)?)[\s,，:：]*",
     re.IGNORECASE,
@@ -64,7 +70,10 @@ class AgentToolCalls:
         conversations: ConversationStore | None = None,
         permissions: ToolPermissions | None = None,
         read_external: ReadExternal | None = None,
+        *,
+        access: DeviceAccessStore | None = None,
     ) -> None:
+        self._access = access
         self._registry = registry
         self._tasks = tasks
         self._bots = bots
@@ -153,6 +162,8 @@ class AgentToolCalls:
             return refused("The operation is no longer running")
         if name == "mantle.tools":
             return CallOutcome(True, _json(self.catalog()))
+        if name == PERMISSION_TOOL:
+            return await self._permission(ctx, run, args.get("request"), device_id, bot.version)
         tool = self._registry.get(name) if name in AGENT_TOOLS else None
         if tool is None:
             return refused("This tool is not available to agents")
@@ -208,6 +219,51 @@ class AgentToolCalls:
             if result.ok
             else refused(result.content[:4096] or "The tool failed")
         )
+
+    async def _permission(
+        self, ctx: TenantContext, run: Run, request: object, device_id: UUID, version: int
+    ) -> CallOutcome:
+        """Report the owner's decision, waiting briefly while it is still pending.
+
+        ``unknown`` means the request has no approval yet (the device's report may still be
+        on its way) or the run asked too often; the device declines after a while.
+        """
+        if self._access is None:
+            return refused("This gateway does not take agent permission requests")
+        if not isinstance(request, str) or not _REQUEST_ID.match(request):
+            return refused("Invalid permission request")
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + PERMISSION_WAIT_S
+        while True:
+            found = await self._access.agent_request(ctx, run.id, request)
+            status = "unknown" if found is None else found.status
+            current = await self._tasks.get_run(ctx, run.id)
+            now = self._clock.now()
+            if not owns_run_lease(current, run, now):
+                return refused("The operation is no longer running")
+            if found and (
+                found.bot_id != run.bot_id
+                or found.device_id != device_id
+                or found.task_id != run.task_id
+                or found.detail.get("lease_epoch", run.lease_epoch) != run.lease_epoch
+            ):
+                return refused("This permission is not available")
+            if found and found.review and found.review.expires_at <= now:
+                status = "expired"
+            if status == "approved":
+                active = await self._bots.get(ctx, run.bot_id)
+                if (
+                    active is None
+                    or active.version != version
+                    or active.status != "active"
+                    or (
+                        found and found.review and found.review.action.get("bot_version") != version
+                    )
+                ):
+                    return refused("The bot permissions have changed")
+            if status not in ("unknown", "pending") or loop.time() >= deadline:
+                return CallOutcome(True, _json({"status": status}))
+            await asyncio.sleep(PERMISSION_POLL_S)
 
 
 def _render(text: str, trust: TrustLevel, tool: str) -> str:

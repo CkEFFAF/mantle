@@ -155,6 +155,34 @@ class ToolPermissions:
         )
         return Check(use, review)
 
+    async def elevation(
+        self, call: ToolContext, device: UUID, request: str, kind: str, description: str
+    ) -> Check:
+        """An untrusted request needs both the agent policy and its action policy."""
+        scope = call.task.scope_id or call.bot.scope_id
+        args: dict[str, JsonValue] = {"request": request, "kind": kind}
+        basic = await self._check(
+            call, "agent.elevate", scope, device, "agent.permission", args, description
+        )
+        category: ActionClass
+        if kind in {"edit", "delete", "move", "write", "create"}:
+            category = "files.write"
+        elif kind in {"read", "search", "think"}:
+            category = "read"
+        else:
+            category = "device.exec"
+        await self._check(
+            call,
+            category,
+            scope,
+            device,
+            "agent.permission",
+            args,
+            description,
+            irreversible=kind == "delete",
+        )
+        return basic
+
     async def job(
         self,
         call: ToolContext,

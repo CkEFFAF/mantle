@@ -346,6 +346,8 @@ TENANT_DEVICE_ACCESS_QUERIES = {
         "attach_message",
         "take_invocation",
         "consume_review",
+        "agent_request",
+        "close_agent_requests",
         "expire",
         "approvals",
         "get",

@@ -140,7 +140,13 @@ for line in sys.stdin:
             "session/request_permission",
             {
                 "sessionId": session,
-                "toolCall": {"toolCallId": "t1", "title": "Edit notes.md"},
+                "toolCall": {
+                    "toolCallId": "t1",
+                    "title": "Edit notes.md",
+                    "kind": "edit",
+                    "locations": [{"path": prompt.split("|")[1]}],
+                    "rawInput": {"file_path": prompt.split("|")[1], "private": "must-stay-local"},
+                },
                 "options": [
                     {"optionId": "no", "name": "Reject", "kind": "reject_once"},
                     {"optionId": "yes", "name": "Allow", "kind": "allow_once"},

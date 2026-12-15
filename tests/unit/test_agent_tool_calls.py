@@ -1,10 +1,12 @@
 """Local coding agents call Mantle tools only during their own running operation."""
 
+import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 from uuid import UUID
 
+import pytest
 from pydantic import JsonValue
 
 from mantle.core.fakes import FakeClock
@@ -15,6 +17,12 @@ from mantle.runtime.tasks import TaskService
 from mantle.runtime.tools import Tool, ToolContext, ToolError, ToolRegistry, ToolResult
 from mantle.substrate.bots_fakes import InMemoryBotStore, sample_template
 from mantle.substrate.bots_protocol import BotChanges, BotDraft
+from mantle.substrate.device_access_fakes import InMemoryDeviceAccessStore
+from mantle.substrate.device_access_protocol import (
+    AGENT_PERMISSION,
+    ApprovalDraft,
+    DeviceAccessStore,
+)
 from mantle.substrate.events_fakes import InMemoryEventLog
 from mantle.substrate.tasks_fakes import InMemoryTaskStore
 from mantle.substrate.tasks_protocol import TaskDraft
@@ -50,6 +58,7 @@ def _tool(name: str, seen: list[ToolContext], *, fail: bool = False) -> Tool:
 
 async def _world(
     reader: ReadExternal | None = None,
+    access: DeviceAccessStore | None = None,
 ) -> tuple[AgentToolCalls, list[ToolContext], UUID, InMemoryTaskStore]:
     clock = FakeClock(START)
     events = InMemoryEventLog(clock)
@@ -80,7 +89,9 @@ async def _world(
         ]
     )
     return (
-        AgentToolCalls(registry, tasks, bots, clock, events.unit_of_work, read_external=reader),
+        AgentToolCalls(
+            registry, tasks, bots, clock, events.unit_of_work, read_external=reader, access=access
+        ),
         seen,
         run.id,
         tasks,
@@ -125,6 +136,51 @@ async def test_catalog_requires_the_same_active_lease_as_tool_execution() -> Non
         stale = await calls.call(ALICE, LAPTOP, run_id, 1, tool, {})
         assert not any(result.ok for result in (foreign, wrong_device, stale))
     assert seen == []
+
+
+async def test_the_device_reads_the_owner_decision_on_its_agent_permission_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mantle.runtime import agent_tools
+
+    monkeypatch.setattr(agent_tools, "PERMISSION_WAIT_S", 0.0)
+    access = InMemoryDeviceAccessStore(lambda ctx, thing: ctx == ALICE)
+    calls, seen, run_id, tasks = await _world(access=access)
+    run = await tasks.get_run(ALICE, run_id)
+    assert run is not None
+
+    async def status(request: str, ctx: TenantContext = ALICE, epoch: int = 0) -> object:
+        found = await calls.call(
+            ctx, LAPTOP, run_id, epoch, "agent.permission", {"request": request}
+        )
+        return json.loads(found.content)["status"] if found.ok else found.error
+
+    assert await status("r1") == "unknown"
+    asked = await access.request(
+        ALICE,
+        ApprovalDraft(
+            UUID(int=5140),
+            LAPTOP,
+            BOT,
+            AGENT_PERMISSION,
+            "/home/me/project",
+            run.task_id,
+            run_id,
+            {"request": "r1"},
+        ),  # fmt: skip
+        START,
+    )
+    assert await status("r1") == "pending"
+    await access.decide(ALICE, asked.id, True, False, UUID(int=5141), START)
+    assert await status("r1") == "approved"
+    assert await status("r2") == "unknown"
+    assert await status("../r1") == "Invalid permission request"
+    assert await status("r1", BOB) == "The operation is no longer running"
+    assert await status("r1", epoch=1) == "The operation is no longer running"
+    assert "agent.permission" not in str(calls.catalog()) and seen == []
+    without, _, other_run, _ = await _world()
+    refused = await without.call(ALICE, LAPTOP, other_run, 0, "agent.permission", {"request": "r1"})
+    assert not refused.ok
 
 
 def test_external_results_keep_their_delimiters_within_the_wire_budget() -> None:

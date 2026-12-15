@@ -18,6 +18,8 @@ import { isMobile, useMobile } from '../../ui/mobile'
 import { FileInspector, FileSearch, readDeviceFile } from './file-service'
 import ui from './files.module.css'
 
+type Decision = 'once' | 'always' | 'deny'
+
 type Invoked = components['schemas']['DeviceInvokeReply']
 type OpClass = components['schemas']['FolderGrantReply']['op_class']
 type Entry = { name: string; kind: string; size: number; mtime: number }
@@ -397,8 +399,12 @@ function BotAccess({ deviceId }: { deviceId: string }) {
       <span><strong>{botName(approval.bot_id)}</strong> · {approval.op} · <code>{approval.path}</code>
         {typeof approval.detail.description === 'string' && <span className={styles.meta}> · {approval.detail.description}</span>}
         {typeof approval.detail.agent === 'string' && <span className={styles.meta}> · {approval.detail.agent}</span>}
+        {typeof approval.detail.title === 'string' && <span className={styles.meta}> · {approval.detail.title}</span>}
       </span>
-      <span className={styles.actions}>{(['once', 'always', 'deny'] as const).map((decision) => <button key={decision}
+      {/* A running agent's own request is once-only: "always" would widen its folder grant. */}
+      <span className={styles.actions}>{(approval.op === 'agent.permission'
+        ? ['once', 'deny'] satisfies Decision[]
+        : ['once', 'always', 'deny'] satisfies Decision[]).map((decision) => <button key={decision}
         type="button" className={decision === 'deny' ? styles.danger : styles.button} disabled={action.busy}
         onClick={() => { void action.action(async () => {
           await verify(async (headers) => responseData(await api.POST('/v1/approvals/{approval_id}/decide', {

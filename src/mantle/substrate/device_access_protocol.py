@@ -27,6 +27,8 @@ type ApprovalStatus = Literal["pending", "approved", "denied", "expired", "cance
 type ApprovalClass = OpClass | Literal["permission"]
 EXPIRE_APPROVAL = "approval.expire"
 APPLY_APPROVAL = "approval.apply"
+# A local agent's own permission request during a run (M6-01): decided once, never a grant.
+AGENT_PERMISSION = "agent.permission"
 OP_CLASSES: dict[str, OpClass] = {
     "files.list": "files.read",
     "files.read": "files.read",
@@ -34,6 +36,7 @@ OP_CLASSES: dict[str, OpClass] = {
     "shell.exec": "shell",
     "compute.job": "shell",
     "agent.run": "agent",
+    AGENT_PERMISSION: "agent",
 }
 
 
@@ -231,6 +234,18 @@ class DeviceAccessStore(Protocol):
         """Close a due review or return its current state for reconciliation."""
         ...
 
+    async def agent_request(
+        self, ctx: TenantContext, run_id: UUID, request: str
+    ) -> Approval | None:
+        """The approval created for a local agent's permission request in this run."""
+        ...
+
+    async def close_agent_requests(
+        self, ctx: TenantContext, run_id: UUID, now: datetime, *, request: str | None = None
+    ) -> list[Approval]:
+        """Cancel the run's undecided agent permission requests when the agent stops."""
+        ...
+
     async def decide(
         self,
         ctx: TenantContext,
@@ -244,5 +259,6 @@ class DeviceAccessStore(Protocol):
         reply_message: UUID | None = None,
     ) -> Approval:
         """Decide a pending approval once. Approving grants one use, or a standing grant
-        for the folder when ``remember``. A decided approval raises ``AccessNotFound``."""
+        for the folder when ``remember``. An agent permission request grants nothing and
+        cannot be remembered. A decided approval raises ``AccessNotFound``."""
         ...
