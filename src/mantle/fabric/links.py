@@ -5,9 +5,9 @@ import secrets
 from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import count
-from time import monotonic
+from time import monotonic, perf_counter
 from typing import Literal, Protocol
 from uuid import UUID
 
@@ -183,6 +183,36 @@ class _Wire:
                 pass
 
 
+@dataclass(frozen=True, slots=True)
+class RoutedDevice:
+    owner: UUID
+    target: UUID
+    connection: UUID
+    link: UUID
+    busy: bool
+    mbps: float | None
+
+
+def _via(features: frozenset[str]) -> UUID | None:
+    tags = [f[4:] for f in features if f.startswith("via.")]
+    if len(tags) != 1 or len(tags[0]) != 32:
+        return None
+    try:
+        link = UUID(hex=tags[0])
+    except ValueError:
+        return None
+    return link if link.hex == tags[0] else None
+
+
+@dataclass(frozen=True, slots=True)
+class TransferRate:
+    owner: UUID
+    link: UUID
+    target: UUID
+    probed_at: datetime
+    mbps: float
+
+
 @dataclass(slots=True)
 class _Session:
     wire: _Wire
@@ -196,6 +226,10 @@ class _Session:
     features: frozenset[str] = frozenset()
     pending: dict[int, _Pending] = field(default_factory=dict)
     touched: float = 0.0
+    last_work: datetime | None = None
+    mbps: float | None = None
+    confirmed: tuple[UUID, UUID, datetime] | None = None
+    measurement: tuple[int, float, asyncio.Future[float]] | None = None
     calls: set["asyncio.Task[None]"] = field(default_factory=set)
 
 
@@ -208,6 +242,7 @@ class DeviceLinks:
         self._ids = ids
         self._heartbeat_s = heartbeat_s
         self._active: dict[UUID, _Session] = {}
+        self._rates: OrderedDict[tuple[UUID, UUID], TransferRate] = OrderedDict()
         self._attach_locks = tuple(asyncio.Lock() for _ in range(64))
         self._reconnects: OrderedDict[UUID, deque[float]] = OrderedDict()
         self._hooks: set[asyncio.Task[None]] = set()
@@ -389,6 +424,8 @@ class DeviceLinks:
             pass
         finally:
             if session is not None:
+                if session.measurement and not session.measurement[2].done():
+                    session.measurement[2].set_exception(DeviceUnavailable("Relay disconnected"))
                 for pending in session.pending.values():
                     if not pending.result.done():
                         pending.result.set_exception(DeviceUnavailable("The device disconnected"))
@@ -399,6 +436,137 @@ class DeviceLinks:
                 if self._active.get(device_id) is session:
                     del self._active[device_id]
                 await store.change_link(session.link, "detach", self._clock.now())
+
+    def connection(self, owner: UUID, device: UUID) -> UUID | None:
+        live = self._active.get(device)
+        if (
+            live
+            and live.identity.owner_id == owner
+            and live.identity.expires_at > self._clock.now()
+        ):
+            return live.link.connection_id
+        return None
+
+    def confirm(self, d: RoutedDevice, source: UUID, connection: UUID, stamp: datetime) -> bool:
+        if (
+            self.connection(d.owner, source) != connection
+            or self.connection(d.owner, d.target) != d.connection
+        ):
+            return False
+        live = self._active[d.target]
+        if _via(live.features) != d.link:
+            return False
+        live.confirmed = (source, connection, stamp)
+        return True
+
+    def confirmed(
+        self, owner: UUID, source: UUID, target: UUID, link: UUID, stamp: datetime
+    ) -> bool:
+        live = self._active.get(target)
+        connection = self.connection(owner, source)
+        return bool(
+            connection
+            and live
+            and self.connection(owner, target)
+            and _via(live.features) == link
+            and live.confirmed == (source, connection, stamp)
+        )
+
+    def transfer_meter(self, owner: UUID, device: UUID) -> Callable[[int], None] | None:
+        live = self._active.get(device)
+        if not live or live.identity.owner_id != owner or not (link := _via(live.features)):
+            return None
+        started = perf_counter()
+
+        def record(size: int) -> None:
+            elapsed = perf_counter() - started
+            if size < 16384 or elapsed <= 0:
+                return
+            speed = size * 8 / elapsed / 1_000_000
+            if not 0 < speed <= 1_000_000:
+                return
+            live.mbps = speed if live.mbps is None else 0.75 * live.mbps + 0.25 * speed
+            if live.confirmed is None:
+                return
+            stamp = live.confirmed[2]
+            key = (owner, link)
+            previous = self._rates.get(key)
+            if previous is None or previous.probed_at <= stamp:
+                self._rates[key] = TransferRate(owner, link, device, stamp, live.mbps)
+                self._rates.move_to_end(key)
+                if len(self._rates) > 4096:
+                    self._rates.popitem(last=False)
+
+        return record
+
+    def rates(self) -> list[TransferRate]:
+        return list(self._rates.values())
+
+    def collected(self, sample: TransferRate) -> None:
+        key = (sample.owner, sample.link)
+        if self._rates.get(key) is sample:
+            del self._rates[key]
+
+    def routed(self) -> list[RoutedDevice]:
+        now = self._clock.now()
+        live = []
+        for device, session in self._active.items():
+            via = _via(session.features)
+            if not via or session.identity.expires_at <= now:
+                continue
+            recent = session.last_work is not None and now - session.last_work < timedelta(
+                minutes=1
+            )
+            live.append(
+                RoutedDevice(
+                    session.identity.owner_id,
+                    device,
+                    session.link.connection_id,
+                    via,
+                    bool(session.pending) or recent,
+                    session.mbps,
+                )
+            )
+        return live
+
+    def _routed_session(self, target: RoutedDevice) -> _Session:
+        session = self._active.get(target.target)
+        if (
+            not session
+            or session.link.connection_id != target.connection
+            or session.identity.owner_id != target.owner
+            or _via(session.features) != target.link
+            or self._clock.now() >= session.identity.expires_at
+        ):
+            raise DeviceUnavailable("Relay target disconnected")
+        return session
+
+    async def route_rtt(self, target: RoutedDevice) -> float:
+        """Measure an authenticated round trip through the relay all the way to the target."""
+        session = self._routed_session(target)
+        if not await session.store.current_link(session.link) or session.measurement:
+            raise DeviceUnavailable("Relay target unavailable")
+        answer: asyncio.Future[float] = asyncio.get_running_loop().create_future()
+
+        def track(number: int) -> None:
+            session.pings.append(number)
+            session.measurement = (number, perf_counter(), answer)
+
+        try:
+            async with asyncio.timeout(5):
+                await session.wire.send(
+                    PingFrame(id=0, p=TimestampPayload(ts=self._timestamp())), on_id=track
+                )
+                latency = await answer
+            if not await session.store.current_link(session.link):
+                raise DeviceUnavailable("Relay target changed")
+            self._routed_session(target)
+            return round(latency * 1000, 3)
+        except SocketClosed:
+            raise DeviceUnavailable("Relay target disconnected") from None
+        finally:
+            if session.measurement and session.measurement[2] is answer:
+                session.measurement = None
 
     def online(self, owner_id: UUID, device_id: UUID) -> frozenset[str] | None:
         """The connected device's features, or ``None`` when it is not online for this owner."""
@@ -495,6 +663,8 @@ class DeviceLinks:
             run_id,
             lease_epoch if op == "agent.run" else None,
         )
+        if op != "relay.probe":
+            session.last_work = self._clock.now()
         frame_id = -1
 
         def track(number: int) -> None:
@@ -646,6 +816,7 @@ class DeviceLinks:
                 session.renewal_id = await wire.send(RenewFrame(id=0, p=EmptyPayload()))
             try:
                 frame = await wire.receive(self._heartbeat_s)
+                received_at = perf_counter()
             except TimeoutError:
                 quiet += 1
                 if quiet >= 3:
@@ -706,6 +877,10 @@ class DeviceLinks:
                         CloseCode.INVALID_FRAME, "Pong must refer to a pending ping"
                     )
                 session.pings.remove(frame.re)
+                if session.measurement and session.measurement[0] == frame.re:
+                    _, since, future = session.measurement
+                    if not future.done():
+                        future.set_result(received_at - since)
             elif isinstance(frame, RenewCSRFrame):
                 await self._renew(session, frame)
             else:

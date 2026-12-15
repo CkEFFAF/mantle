@@ -3495,7 +3495,7 @@ test('M6 device network shows actual hops and adds an owner link without sending
   await page.route('**/v1/devices/*/links', route => {
     expect(route.request().postDataJSON()).toEqual({ alias: 'research', kind: 'ssh', to_device: target })
     const link = { id: id(812), from_device: source, to_device: target, alias: 'research', created_at: now,
-      status: 'online' as const, last_probe_at: now, rtt_ms: 5, bandwidth_mbps: null, kind: 'ssh' }
+      status: 'online' as const, last_probe_at: now, rtt_ms: 5, bandwidth_mbps: 12.45, kind: 'ssh' }
     graph.links.push(link)
     return route.fulfill({ status: 201, json: link })
   })
@@ -3505,6 +3505,7 @@ test('M6 device network shows actual hops and adds an owner link without sending
   await page.locator('input[name=alias]').fill('research')
   await page.locator('form button[type=submit]').click()
   await expect(page.getByText('research ·', { exact: false })).toBeVisible()
+  await expect(page.getByText(/5\.0 ms · 12\.45 Mbit\/s/)).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('m6-network.png') })
 })
 

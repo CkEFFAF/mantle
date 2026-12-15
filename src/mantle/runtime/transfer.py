@@ -149,6 +149,7 @@ async def copy_file(
     deadline: float | None = None
     pause = 1.0
     loop = asyncio.get_running_loop()
+    measured: dict[str, Callable[[int], None]] = {}
 
     async def invoke(
         device: UUID, op: str, args: dict[str, JsonValue], timeout_s: float
@@ -170,6 +171,10 @@ async def copy_file(
             raise TransferFailed(result.error_code or "failed", result.error or f"{op} failed")
         if not isinstance(result.data, dict):
             raise TransferFailed("invalid_reply", f"The device returned an invalid {op} result")
+        if op in ("files.read", "files.write"):
+            measured.pop(op, None)
+            if result.measured:
+                measured[op] = result.measured
         return result.data
 
     async def write(mode: str, offset: int = 0, **extra: JsonValue) -> dict[str, JsonValue]:
@@ -310,6 +315,9 @@ async def copy_file(
                 raise TransferFailed(
                     "source_changed", "The source did not return the expected file range"
                 )
+            # Only a decoded, version-matched chunk of the expected range may be counted.
+            if meter := measured.pop("files.read", None):
+                meter(length)
             if receipts and offset < held_bytes:
                 actual = hashlib.sha256(raw).hexdigest()
                 if end != held_bytes or status.get("chunk_sha256") != actual:
@@ -332,6 +340,8 @@ async def copy_file(
                 if not isinstance(chunk_hash, str) or chunk_hash != extra["chunk_sha256"]:
                     raise TransferFailed("corrupt", "The destination did not verify the chunk")
                 if length:
+                    if meter := measured.pop("files.write", None):
+                        meter(length)
                     await receipts.received(chunk_hash, length)
             offset = end
             # Charge downtime, not healthy streaming, to the reconnect window.
