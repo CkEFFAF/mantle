@@ -1,6 +1,7 @@
 """PostgreSQL isolation tests use a disposable, initially empty database."""
 
 import asyncio
+import gc
 import os
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -72,6 +73,17 @@ def pytest_asyncio_loop_factories(
     factory = ServerConfig("mantle.gateway.app:create_app", log_config=None).get_loop_factory()
     assert factory is not None
     return {"gateway": factory}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def release_module_cycles() -> Iterator[None]:
+    """Retire discarded gateways between independent integration modules.
+
+    FastAPI routers and dependency graphs retain cycles after lifespan shutdown.
+    Leave the normal collector and every deadline enabled inside each test.
+    """
+    yield
+    gc.collect()
 
 
 @pytest.fixture(scope="session")
