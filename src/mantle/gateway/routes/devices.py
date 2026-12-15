@@ -65,6 +65,7 @@ class EnrollDevice(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     token: SecretStr = Field(max_length=128)
+    via: UUID | None = None
     public_key: str = Field(min_length=44, max_length=44)
     csr: SecretStr = Field(min_length=1, max_length=8192)
     inventory: JsonObject = Field(max_length=9)
@@ -452,6 +453,8 @@ async def create_enrollment_token(
 async def enroll(
     body: EnrollDevice, service: EnrollmentDependency, idem: IdempotentRequest, request: Request
 ) -> Response:
+    if body.via is not None and not {"m2", "m6"} <= request.app.state.device_settings.features:
+        raise MantleError(ErrorCode.NOT_FOUND, "Enrollment unavailable", status_code=404)
     draft = DeviceEnrollmentRequest(
         body.token.get_secret_value(),
         body.public_key,
@@ -461,6 +464,7 @@ async def enroll(
         body.client_version,
         body.protocol_versions,
         body.name,
+        body.via,
     )
 
     async def create(work: UnitOfWork | None) -> WriteResponse:

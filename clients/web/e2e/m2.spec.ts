@@ -3681,3 +3681,60 @@ test('M6 owner saves a verified patch to their personal library without applying
   await expect(page.getByRole('link', { name: 'Open saved patch' })).toHaveAttribute('href', '/library?focus=' + uploaded)
   expect(calls).toEqual(['read', 'read', 'begin', 'write', 'complete'])
 })
+
+test('M6 enrolls a new relay target without a secret in either terminal command', async ({ page }, testInfo) => {
+  await installWorkspace(page)
+  const source = id(910)
+  const link = id(911)
+  const target = id(912)
+  const token = 'only-for-the-enrollment-dialog'
+  const graph: Schemas['GraphView'] = {
+    devices: [{ id: source, name: 'Studio', online: true, relay: true, path: [source] }], links: [],
+  }
+  let verified = false
+  await page.route('**/v1/features', route => route.fulfill({ json: { workspace: true, network: true } }))
+  await page.route('**/v1/devices/graph', route => route.fulfill({ json: graph }))
+  await page.route('**/v1/auth/step-up', route => {
+    verified = true
+    return route.fulfill({ status: 204 })
+  })
+  await page.route('**/v1/devices/*/links', route => {
+    expect(route.request().postDataJSON()).toEqual({ alias: 'gpu2', kind: 'ssh', to_device: null })
+    graph.links.push({ id: link, from_device: source, to_device: null, kind: 'ssh', alias: 'gpu2',
+      status: 'pending', last_probe_at: null, created_at: now, rtt_ms: null, bandwidth_mbps: null })
+    return route.fulfill({ status: 201, json: graph.links[0] })
+  })
+  await page.route(`**/v1/devices/${source}/links/${link}/enrollment`, route => {
+    expect(verified).toBe(true)
+    expect(route.request().headers()['x-csrf-token']).toBe('fixture-csrf')
+    expect(route.request().postData()).toBeNull()
+    return route.fulfill({ status: 201, json: { server: 'https://example.test:9443', token,
+      port: 18003, expires_at: new Date(Date.now() + 900_000).toISOString() } })
+  })
+  await page.goto('/network')
+  await page.locator('select[name=target]').selectOption('new')
+  await page.locator('input[name=alias]').fill('gpu2')
+  await page.locator('form button[type=submit]').click()
+  await expect(page.getByRole('button', { name: 'Connect', exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Enroll new device' }).click()
+  await expect(page.locator('code')).toHaveText(`mantle device relay prepare gpu2 --link ${link}`)
+  await page.getByRole('button', { name: 'Start enrollment' }).click()
+  const credential = page.locator('input[name=credential]')
+  await credential.fill('synthetic-confirmation')
+  await credential.press('Enter')
+  await expect(page.locator('code')).toHaveText(`mantle device enroll --server "https://example.test:9443" --via ${source} --via-port 18003`)
+  await expect(page.getByText(token)).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath('m6-enrollment.png') })
+  await page.getByRole('button', { name: 'Show token' }).click()
+  await expect(page.getByText(token)).toBeVisible()
+  expect(page.url()).not.toContain(token)
+  const pending = graph.links[0]
+  if (!pending) throw new Error('Expected a reserved SSH link')
+  pending.to_device = target
+  graph.devices.push({ id: target, name: 'GPU2', online: false, relay: false, path: [] })
+  await page.getByRole('button', { name: 'Check enrollment' }).click()
+  await expect(page.getByText(token)).toHaveCount(0)
+  await expect(page.locator('code')).toContainText(`mantle device relay allow gpu2 --target ${target}`)
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('button', { name: 'Connect', exact: true })).toBeEnabled()
+})

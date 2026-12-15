@@ -510,3 +510,43 @@ async def test_route_timing_uses_the_authenticated_target_and_tracks_file_throug
         assert sampled.busy and sampled.mbps and sampled.mbps > 0
         with pytest.raises(DeviceUnavailable):
             await links.route_rtt(replace(target, owner=UUID(int=77)))
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "advertised",
+    [
+        ["invoke.v1", "relay.v1"],
+        ["invoke.v1", "relay.enroll.v1"],
+        ["invoke.v1", "relay.v1", "relay.enroll.v1"],
+    ],
+)
+async def test_enrollment_tunnel_over_mtls_requires_both_relay_features(
+    migrated_database: DatabaseUrls, registry_db: Database, tmp_path: Path, advertised: list[str]
+):
+    async with _mtls_session(migrated_database, registry_db, tmp_path, advertised) as (
+        peer,
+        links,
+        welcome,
+    ):
+        args = {"link": str(UUID(int=7000)), "alias": "gpu2"}
+        request = links.invoke(
+            OWNER.user_id, DEVICE, "relay.enroll", args, run_id=UUID(int=7001), timeout_s=3
+        )
+        if len(advertised) < 3:
+            assert "relay.enroll.v1" not in welcome.p.features
+            with pytest.raises(DeviceUnavailable):
+                await request
+            return
+        assert "relay.enroll.v1" in welcome.p.features
+        pending = asyncio.create_task(request)
+        frame = await _frame(peer)
+        assert (
+            isinstance(frame, InvokeFrame) and frame.p.op == "relay.enroll" and frame.p.args == args
+        )
+        await peer.send(
+            encode_frame(
+                ResultFrame(id=2, re=frame.id, p=ResultPayload(ok=True, data={"port": 17557}))
+            )
+        )
+        assert (await pending).data == {"port": 17557}
