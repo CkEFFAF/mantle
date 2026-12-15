@@ -13,6 +13,7 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId
 
+from .channel_queue import count_activity
 from .conversations import PostgresConversationStore
 from .database import Connection, Database
 from .device_access import close_run_reviews
@@ -404,6 +405,13 @@ class PostgresTaskStore:
             )
             assert moved is not None
             task = _task(moved)
+            if self._database.channels_enabled and task.status in ("done", "failed"):
+                await count_activity(
+                    conn,
+                    ctx.user_id,
+                    completed=int(task.status == "done"),
+                    failed=int(task.status == "failed"),
+                )
             event = await self._events.append(ctx, task_event(ctx, task, "task.updated"), uow=unit)
             if current.status == "waiting" and current.waiting_on != "approval":
                 await schedule_notice(

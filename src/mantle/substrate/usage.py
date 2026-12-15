@@ -12,6 +12,7 @@ from pydantic import JsonValue
 from mantle.core.protocol import Clock
 from mantle.core.tenancy import TenantContext
 
+from .channel_queue import count_activity
 from .database import Database
 from .events import PostgresEventLog
 from .registry import tenant_query
@@ -347,6 +348,10 @@ class PostgresUsageStore:
                 entry.prompt_adapter,
                 entry.prompt_bytes,
             )
+            if self._database.channels_enabled:
+                await count_activity(
+                    conn, ctx.user_id, requests=1, tokens=entry.input_tokens + entry.output_tokens
+                )
             if entry.task_id and (tokens := entry.input_tokens + entry.output_tokens):
                 await conn.execute(
                     """

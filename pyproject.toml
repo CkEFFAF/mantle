@@ -162,6 +162,7 @@ ignore_imports = [
     "mantle.** -> mantle.substrate.continuity_protocol",
     "mantle.** -> mantle.substrate.actions_protocol",
     "mantle.** -> mantle.substrate.inbox_protocol",
+    "mantle.** -> mantle.substrate.channels_protocol",
     "mantle.** -> mantle.substrate.library_protocol",
     "mantle.** -> mantle.substrate.search_protocol",
     "mantle.** -> mantle.substrate.nightly_protocol",

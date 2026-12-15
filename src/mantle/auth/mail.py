@@ -2,6 +2,7 @@
 
 import asyncio
 import smtplib
+import socket
 import ssl
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -9,6 +10,7 @@ from email.errors import MessageError
 from email.headerregistry import Address
 from email.message import EmailMessage
 from email.policy import SMTP
+from threading import Event
 from typing import Protocol
 
 from mantle.core.settings import Settings
@@ -68,9 +70,23 @@ class SmtpMailer:
         envelope["To"] = recipient
         envelope["Subject"] = message.subject
         envelope.set_content(message.text)
-        await asyncio.to_thread(self._deliver, envelope, recipient.addr_spec)
+        cancelled = Event()
+        active: list[smtplib.SMTP] = []
+        try:
+            await asyncio.to_thread(self._deliver, envelope, recipient.addr_spec, cancelled, active)
+        except asyncio.CancelledError:
+            # A timed-out DNS lookup / greeting must never proceed to sending.
+            cancelled.set()
+            for client in active:
+                sock = client.sock
+                if sock:
+                    with suppress(OSError):
+                        sock.shutdown(socket.SHUT_RDWR)
+            raise
 
-    def _deliver(self, message: EmailMessage, recipient: str) -> None:
+    def _deliver(
+        self, message: EmailMessage, recipient: str, cancelled: Event, active: list[smtplib.SMTP]
+    ) -> None:
         try:
             if self._security == "tls":
                 client: smtplib.SMTP = smtplib.SMTP_SSL(
@@ -82,12 +98,17 @@ class SmtpMailer:
             else:
                 client = smtplib.SMTP(self._host, self._port, timeout=self._timeout)
             try:
+                active.append(client)
+                if cancelled.is_set():
+                    return
                 if self._security == "starttls":
                     client.starttls(context=ssl.create_default_context())
                 if self._username is not None and self._password is not None:
                     client.login(
                         self._username.get_secret_value(), self._password.get_secret_value()
                     )
+                if cancelled.is_set():
+                    return
                 client.send_message(message, from_addr=self._sender.addr_spec, to_addrs=[recipient])
                 # A failed QUIT does not undo a message that the relay already accepted.
                 with suppress(OSError):

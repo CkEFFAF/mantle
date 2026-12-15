@@ -1,6 +1,6 @@
 """Private inbox records. Notification sources only contain identifiers."""
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal, Protocol, Self
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -24,6 +24,7 @@ type NoticeKind = Literal[
     "memory.question",
     "trigger.disabled",
     "workflow.notice",
+    "digest.ready",
 ]
 type Change = Literal["read", "unread", "snooze", "resume"]
 type Minute = Annotated[str, StringConstraints(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")]
@@ -80,6 +81,7 @@ class Preferences(Model):
 
 
 class NoticeSource(Model):
+    digest_id: UUID | None = None
     bot_id: UUID | None = None
     task_id: UUID | None = None
     conversation_id: UUID | None = None
@@ -107,6 +109,7 @@ class Intent(Model):
             or self.source.task_id
             or self.source.trigger_id
             or self.source.workflow_step_id
+            or self.source.digest_id
         )
         if target is None:
             raise ValueError("A notification requires a target")
@@ -124,6 +127,7 @@ class Intent(Model):
 
 
 class Delivery(Model):
+    external: dict[str, str] = Field(default_factory=dict)
     in_app: bool
     digest: bool
 
@@ -216,3 +220,22 @@ class InboxStore(Protocol):
         through_event: int | None = None,
         job: Job | None = None,
     ) -> None: ...
+
+
+def quiet_until(now: datetime, hours: QuietHours) -> datetime | None:
+    if not hours.enabled:
+        return None
+    zone = ZoneInfo(hours.time_zone)
+    local = now.astimezone(zone)
+    start_hour, start_min = map(int, hours.start.split(":"))
+    end_hour, end_min = map(int, hours.end.split(":"))
+    # Compare actual instants. Wall times can disappear or occur twice.
+    # Start on the first fold and use the later end, including a spring gap.
+    for day in (local, local - timedelta(days=1)):
+        start = day.replace(hour=start_hour, minute=start_min, second=0, microsecond=0, fold=0)
+        end_day = day + timedelta(days=int(hours.start > hours.end))
+        end = end_day.replace(hour=end_hour, minute=end_min, second=0, microsecond=0, fold=0)
+        until = max(end.astimezone(UTC), end.replace(fold=1).astimezone(UTC))
+        if start.astimezone(UTC) <= now.astimezone(UTC) < until:
+            return until
+    return None

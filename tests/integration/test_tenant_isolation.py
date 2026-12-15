@@ -26,6 +26,7 @@ from mantle.core.tenancy import TenantContext
 from mantle.substrate.actions import PostgresActionStore
 from mantle.substrate.auth import PostgresTokenStore
 from mantle.substrate.bots import PostgresBotStore
+from mantle.substrate.channels import PostgresChannelStore
 from mantle.substrate.context_source import PostgresContextSource
 from mantle.substrate.context_traces import PostgresContextTraceStore
 from mantle.substrate.continuity import PostgresContinuityStore
@@ -464,6 +465,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresDirectory,
             PostgresActionStore,
             PostgresInboxStore,
+            PostgresChannelStore,
             PostgresLibraryUnit,
             PostgresImportStore,
             PostgresNightStore,
@@ -541,6 +543,18 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             "PostgresActionStore.add",
             "PostgresActionStore.page",
             "PostgresActionStore.undo",
+        }
+        | {  # test_channels.py
+            "PostgresChannelStore.create",
+            "PostgresChannelStore.list_channels",
+            "PostgresChannelStore.verify",
+            "PostgresChannelStore.resend",
+            "PostgresChannelStore.update",
+            "PostgresChannelStore.remove",
+            "PostgresChannelStore.activity",
+            "PostgresChannelStore.schedule",
+            "PostgresChannelStore.prepare",
+            "PostgresChannelStore.finish",
         }
         | {  # test_inbox.py
             "PostgresInboxStore.deliver",
