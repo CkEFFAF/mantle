@@ -27,3 +27,25 @@ mantle.finish()
   heard from for 10 minutes is shown as `crashed`.
 - `with mantle.init(...) as run:` closes the run at the end of the block.
 - `MANTLE_MODE=disabled` turns every call into a no-op.
+
+## Import a training log
+
+Jobs that don't call the SDK can still be tracked from the logs they write:
+
+```sh
+python -m mantle_sdk import runs/exp7/metrics.jsonl --project 3dssg --config runs/exp7/config.json
+python -m mantle_sdk import out/trainer_state.json --project nlp --name bert-ft --follow --pid 4242
+```
+
+- Formats: JSON Lines (one object per line), CSV or TSV with a header row, and Hugging Face
+  `trainer_state.json`. The format comes from the file name, or `--format`.
+- Each record is one step, taken from `step`, `global_step`, `iteration` or `iter` when it is a
+  valid nonnegative integer. Omit the step for automatic numbering. Text, timestamps and `_` fields
+  are skipped; nested values become `a/b` keys. Unreadable lines are counted and skipped.
+- `--follow` keeps reading as the job appends (a half-written last line waits for its end).
+  `--pid` stops when that process exits; Ctrl-C also stops. `trainer_state.json` is re-read
+  when it changes, and only new entries are logged.
+- The run is named after the log's folder unless `--name` is given, and closes as
+  `finished` (or `--status`). A failed batch, invalid metric or interrupt exits nonzero.
+  Earlier batches may remain stored. Lines and CSV records are limited to 1 MiB and
+  trainer state to 64 MiB. `--config` takes a JSON object of hyperparameters.
