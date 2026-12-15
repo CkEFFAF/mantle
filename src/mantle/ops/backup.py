@@ -2,8 +2,8 @@
 
 A backup destination is a folder that holds content-addressed blobs shared by every run
 (``objects/``) and one folder per run (``runs/<run>/``) with the database dump, the encrypted
-secrets archive and a manifest. Blobs are listed before the database is dumped, so every blob
-the dump refers to was present when the run started; uploads still in progress are skipped.
+secrets archive and a manifest. The dump and required library objects use one exported snapshot.
+Uploads still in progress are skipped.
 
 The dump is taken with ``pg_dump`` as ``mantle_backup`` (read-only, ``BYPASSRLS``). The secrets
 folder is encrypted with AES-256-GCM under a key derived from an operator passphrase with
@@ -24,6 +24,7 @@ import subprocess
 import tarfile
 import tempfile
 from collections.abc import Iterator, Mapping
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -32,6 +33,12 @@ from urllib.parse import unquote, urlsplit
 
 from argon2.low_level import Type, hash_secret_raw
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from mantle.core.clock import SystemClock
+from mantle.core.device_pki import load_device_ca
+from mantle.core.secrets import DEVICE_CA_FILE, SecretError, load_secrets
+from mantle.substrate.backup_protocol import BackupDatabase
+from mantle.substrate.backup_protocol import BackupError as BackupError
 
 FORMAT = "mantle-backup/1"
 MIN_PASSPHRASE = 12
@@ -43,10 +50,6 @@ BOOTSTRAP_EXTENSIONS = frozenset({"vector"})
 _RUN = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
 _SHA = re.compile(r"^[0-9a-f]{64}$")
 _EXTENSION = re.compile(r"^\d+;\s+\d+\s+\d+\s+(?:EXTENSION\s+-|COMMENT\s+-\s+EXTENSION)\s+(\S+)")
-
-
-class BackupError(RuntimeError):
-    """A failure whose message is safe to print for the operator."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,7 +76,7 @@ def _libpq_env(url: str) -> dict[str, str]:
     env = {
         key: value
         for key, value in os.environ.items()
-        if not key.startswith("PG") or key in ("PGSSLROOTCERT",)
+        if (not key.startswith(("PG", "MANTLE_")) or key == "PGSSLROOTCERT")
     }
     if parts.hostname:
         env["PGHOST"] = parts.hostname
@@ -84,7 +87,7 @@ def _libpq_env(url: str) -> dict[str, str]:
     if parts.password:
         env["PGPASSWORD"] = unquote(parts.password)
     database = parts.path.lstrip("/")
-    if not database:
+    if not re.fullmatch("[A-Za-z0-9_.-]+", unquote(database)):
         raise BackupError("The database URL must name a database")
     env["PGDATABASE"] = unquote(database)
     for pair in filter(None, parts.query.split("&")):
@@ -132,10 +135,10 @@ def _run(argv: list[str], env: Mapping[str, str]) -> str:
         )
     except subprocess.TimeoutExpired:
         raise BackupError(f"{Path(argv[0]).name} did not finish in time") from None
+    except (OSError, UnicodeError):
+        raise BackupError("PostgreSQL client unavailable or unreadable") from None
     if done.returncode != 0:
-        # The tools' own messages name objects and roles, never passwords.
-        detail = done.stderr.strip().splitlines()[-3:]
-        raise BackupError(f"{Path(argv[0]).name} failed: {' | '.join(detail)[:600]}")
+        raise BackupError(f"{Path(argv[0]).name} failed (exit {done.returncode})")
     return done.stdout
 
 
@@ -152,8 +155,8 @@ def _object(destination: Path, sha: str) -> Path:
 
 
 def _storage_files(storage: Path) -> Iterator[Path]:
-    if not storage.is_dir():
-        return
+    if not storage.is_dir() or storage.is_symlink():
+        raise BackupError("Select the existing local storage directory")
     for path in sorted(storage.rglob("*")):
         relative = path.relative_to(storage)
         if relative.parts[0] in SKIPPED_STORAGE or path.is_symlink() or not path.is_file():
@@ -194,8 +197,35 @@ def _check_passphrase(passphrase: str) -> None:
         raise BackupError(f"The backup passphrase needs at least {MIN_PASSPHRASE} characters")
 
 
+def _keys(path: Path) -> None:
+    try:
+        load_secrets(path)
+        if (path / DEVICE_CA_FILE).exists():
+            load_device_ca(path, SystemClock())
+    except (SecretError, ValueError):
+        raise BackupError("Missing or invalid instance keys") from None
+
+
+def _separate(*paths: Path | None) -> None:
+    seen: list[Path] = []
+    for path in paths:
+        if path is None:
+            continue
+        resolved = path.resolve()
+        if (
+            path.is_symlink()
+            or resolved == Path(resolved.anchor)
+            or any(
+                resolved.is_relative_to(other) or other.is_relative_to(resolved) for other in seen
+            )
+        ):
+            raise BackupError("Use separate, non-overlapping backup, storage and secrets folders")
+        seen.append(resolved)
+
+
 def create_backup(
     *,
+    database: BackupDatabase,
     database_url: str,
     storage: Path,
     secrets_dir: Path | None,
@@ -207,22 +237,28 @@ def create_backup(
     now: datetime | None = None,
 ) -> BackupResult:
     """Write one backup run into ``destination`` and return what it holds."""
+    _separate(storage, secrets_dir, destination)
+    if not storage.is_dir():
+        raise BackupError("Select the existing local storage directory")
     if secrets_dir is not None:
         if passphrase is None:
             raise BackupError("Set a backup passphrase, or back up without the secrets folder")
         _check_passphrase(passphrase)
         if not secrets_dir.is_dir():
             raise BackupError("The secrets folder does not exist")
-    moment = now or datetime.now(UTC)
+        _keys(secrets_dir)
+    moment = (now or SystemClock().now()).astimezone(UTC)
     run_id = f"{moment:%Y%m%dT%H%M%SZ}-{secrets.token_hex(4)}"
-    run = destination / "runs" / run_id
+    destination.mkdir(parents=True, exist_ok=True, mode=0o700)
+    final = destination / "runs" / run_id
+    run = final.with_name(".pending-" + run_id)
     run.mkdir(parents=True, mode=0o700)
-    destination.chmod(0o700)
     try:
         return _fill_run(
             run,
             run_id=run_id,
             moment=moment,
+            database=database,
             database_url=database_url,
             storage=storage,
             secrets_dir=secrets_dir,
@@ -243,6 +279,7 @@ def _fill_run(
     *,
     run_id: str,
     moment: datetime,
+    database: BackupDatabase,
     database_url: str,
     storage: Path,
     secrets_dir: Path | None,
@@ -252,6 +289,20 @@ def _fill_run(
     version: str,
     kdf: KdfParameters,
 ) -> BackupResult:
+    env = _libpq_env(database_url)
+    dump = run / "database.dump"
+    with database.snapshot(env, schema_head) as snapshot:
+        required = dict(snapshot.required)
+        _run(
+            [
+                _tool("pg_dump"),
+                "--format=custom",
+                "--no-password",
+                f"--snapshot={snapshot.name}",
+                f"--file={dump}",
+            ],
+            env,
+        )
     blobs: list[dict[str, Any]] = []
     new_blobs = 0
     for path in _storage_files(storage):
@@ -260,16 +311,25 @@ def _fill_run(
             target = _object(destination, sha)
             if not target.exists():
                 target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                partial = target.with_suffix(".partial")
-                shutil.copyfile(path, partial)
-                if _sha256(partial) != sha:
+                with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as pending:
+                    partial = Path(pending.name)
+                try:
+                    shutil.copyfile(path, partial)
+                    if _sha256(partial) != sha:
+                        raise BackupError("A stored file changed while it was being copied")
+                    partial.replace(target)
+                    new_blobs += 1
+                finally:
                     partial.unlink(missing_ok=True)
-                    raise BackupError("A stored file changed while it was being copied")
-                partial.replace(target)
-                new_blobs += 1
+            elif _sha256(target) != sha:
+                raise BackupError("Stored object is damaged")
         except FileNotFoundError:
-            # Deleted since it was listed; the database dump, taken later, no longer needs it.
+            # Missing references are checked against the exported snapshot below.
             continue
+        relative = path.relative_to(storage).as_posix()
+        expected = required.pop(relative, None)
+        if expected and expected != (sha, target.stat().st_size):
+            raise BackupError("Referenced storage object is damaged")
         blobs.append(
             {
                 "path": path.relative_to(storage).as_posix(),
@@ -278,9 +338,8 @@ def _fill_run(
             }
         )
 
-    env = _libpq_env(database_url)
-    dump = run / "database.dump"
-    _run([_tool("pg_dump"), "--format=custom", "--no-password", f"--file={dump}"], env)
+    if required:
+        raise BackupError("Snapshot references missing storage objects")
     toc = _run([_tool("pg_restore"), "--list", str(dump)], env)
     extensions = sorted(
         {match.group(1) for line in toc.splitlines() if (match := _EXTENSION.match(line))}
@@ -328,14 +387,23 @@ def _fill_run(
     for path in run.iterdir():
         path.chmod(0o600)
     size = sum(path.stat().st_size for path in run.iterdir())
-    return BackupResult(run_id, run, len(blobs), new_blobs, size)
+    final = run.with_name(run_id)
+    run.rename(final)
+    return BackupResult(run_id, final, len(blobs), new_blobs, size)
 
 
 def runs(destination: Path) -> list[str]:
     folder = destination / "runs"
     if not folder.is_dir():
         return []
-    return sorted(path.name for path in folder.iterdir() if _RUN.match(path.name))
+    return sorted(
+        path.name
+        for path in folder.iterdir()
+        if _RUN.fullmatch(path.name)
+        and path.is_dir()
+        and not path.is_symlink()
+        and (path / "manifest.sha256").is_file()
+    )
 
 
 def load_manifest(destination: Path, run_id: str | None = None) -> tuple[Path, dict[str, Any]]:
@@ -354,7 +422,12 @@ def load_manifest(destination: Path, run_id: str | None = None) -> tuple[Path, d
         raise BackupError("The backup manifest is missing") from None
     if hashlib.sha256(body).hexdigest() != recorded:
         raise BackupError("The backup manifest does not match its hash")
-    manifest = json.loads(body)
+    try:
+        manifest = json.loads(body)
+    except ValueError:
+        raise BackupError("Invalid backup manifest") from None
+    if not isinstance(manifest, dict):
+        raise BackupError("Invalid backup manifest")
     if manifest.get("format") != FORMAT or manifest.get("run_id") != chosen:
         raise BackupError("This is not a Mantle backup run")
     return run, manifest
@@ -368,12 +441,27 @@ def verify_backup(destination: Path, run_id: str | None = None) -> dict[str, Any
         path = run / Path(part["file"]).name
         if not path.is_file() or _sha256(path) != part["sha256"]:
             raise BackupError(f"{path.name} is missing or damaged")
+    seen: set[str] = set()
     for blob in manifest["blobs"]:
+        name = blob["path"]
+        relative = Path(name)
+        if (
+            not name
+            or relative.anchor
+            or ".." in relative.parts
+            or ":" in name
+            or "\\" in name
+            or relative.as_posix() != name
+            or name in seen
+            or name == "."
+        ):
+            raise BackupError("The manifest lists an unsafe storage path")
+        seen.add(name)
         sha = blob["sha256"]
         if not _SHA.match(sha):
             raise BackupError("The manifest lists an invalid blob")
         target = _object(destination, sha)
-        if not target.is_file() or _sha256(target) != sha:
+        if not target.is_file() or target.stat().st_size != blob["size"] or _sha256(target) != sha:
             raise BackupError(f"A stored file is missing or damaged ({sha[:12]})")
     return manifest
 
@@ -383,6 +471,12 @@ def _restore_secrets(run: Path, manifest: Mapping[str, Any], passphrase: str, ta
     kdf = sealed_meta["kdf"]
     if kdf.get("name") != "argon2id" or sealed_meta.get("cipher") != "aes-256-gcm":
         raise BackupError("The secrets archive uses an unknown format")
+    if not (
+        1 <= kdf["time_cost"] <= 10
+        and 8 <= kdf["memory_cost"] <= 262144
+        and 1 <= kdf["parallelism"] <= 8
+    ):
+        raise BackupError("Invalid archive parameters")
     key = derive_key(
         passphrase,
         base64.b64decode(kdf["salt"]),
@@ -403,7 +497,14 @@ def _restore_secrets(run: Path, manifest: Mapping[str, Any], passphrase: str, ta
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as members:
         for member in members.getmembers():
             name = member.name
-            if not member.isfile() or "/" in name or name in ("", ".", ".."):
+            if (
+                not member.isfile()
+                or "/" in name
+                or "\\" in name
+                or ":" in name
+                or name in ("", ".", "..")
+                or member.size > 1024 * 1024
+            ):
                 raise BackupError("The secrets archive holds an unexpected entry")
             source = members.extractfile(member)
             assert source is not None
@@ -413,6 +514,7 @@ def _restore_secrets(run: Path, manifest: Mapping[str, Any], passphrase: str, ta
                 handle.write(source.read())
             count += 1
     target.chmod(0o700)
+    _keys(target)
     return count
 
 
@@ -420,21 +522,69 @@ def restore_backup(
     *,
     destination: Path,
     run_id: str | None,
+    database: BackupDatabase,
     superuser_url: str,
     storage: Path,
     secrets_dir: Path | None,
     passphrase: str | None,
 ) -> dict[str, Any]:
     """Restore a verified run into an empty, bootstrapped database and folders."""
+    _separate(storage, secrets_dir, destination)
     manifest = verify_backup(destination, run_id)
     run = destination / "runs" / manifest["run_id"]
-    if manifest["secrets"] and secrets_dir is not None:
-        if passphrase is None:
-            raise BackupError("The backup passphrase is required to restore the secrets")
-        _restore_secrets(run, manifest, passphrase, secrets_dir)
-
     env = _libpq_env(superuser_url)
+    database.require_empty(env)
     dump = run / Path(manifest["database"]["file"]).name
+    with ExitStack() as stack:
+        pending = stack.enter_context(_staged(storage))
+        for blob in manifest["blobs"]:
+            target = pending / blob["path"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(_object(destination, blob["sha256"]), target)
+            if _sha256(target) != blob["sha256"]:
+                raise BackupError("Stored object changed during restore")
+        if manifest["secrets"] and secrets_dir is not None:
+            if passphrase is None:
+                raise BackupError("The backup passphrase is required to restore the secrets")
+            keys = stack.enter_context(_staged(secrets_dir))
+            _restore_secrets(run, manifest, passphrase, keys)
+        # Publish only after all validation. Unwind both folders on a database error.
+        with ExitStack() as publication:
+            publication.enter_context(_publish(pending, storage))
+            if manifest["secrets"] and secrets_dir is not None:
+                publication.enter_context(_publish(keys, secrets_dir))
+            _restore_database(env, dump)
+    return manifest
+
+
+@contextmanager
+def _staged(target: Path) -> Iterator[Path]:
+    if target.exists() and (not target.is_dir() or any(target.iterdir())):
+        raise BackupError("Restore folder is not empty")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".mantle-restore-") as folder:
+        yield Path(folder)
+
+
+@contextmanager
+def _publish(source: Path, target: Path) -> Iterator[None]:
+    existed = target.exists()
+    if existed:
+        target.rmdir()
+    published = False
+    try:
+        source.rename(target)
+        published = True
+        yield
+    except BaseException:
+        if published:
+            target.rename(source)
+        if existed:
+            target.mkdir(mode=0o700)
+        raise
+
+
+def _restore_database(env: Mapping[str, str], dump: Path) -> None:
     listing = _run([_tool("pg_restore"), "--list", str(dump)], env)
     kept = [
         line
@@ -458,18 +608,5 @@ def restore_backup(
             env,
         )
     finally:
-        Path(selection).unlink(missing_ok=True)
-
-    storage.mkdir(parents=True, exist_ok=True)
-    for blob in manifest["blobs"]:
-        relative = Path(blob["path"])
-        if relative.is_absolute() or ".." in relative.parts:
-            raise BackupError("The manifest lists an unsafe storage path")
-        target = storage / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if target.exists():
-            if _sha256(target) == blob["sha256"]:
-                continue
-            raise BackupError("The storage folder already holds different files")
-        shutil.copyfile(_object(destination, blob["sha256"]), target)
-    return manifest
+        with suppress(OSError):
+            Path(selection).unlink(missing_ok=True)

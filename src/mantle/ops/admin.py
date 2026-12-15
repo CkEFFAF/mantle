@@ -14,6 +14,7 @@ from mantle.core.clock import SystemClock
 from mantle.core.device_pki import init_device_ca
 from mantle.core.secrets import SecretError, init_secrets, load_secrets
 from mantle.core.settings import Settings
+from mantle.substrate.backup_protocol import BackupDatabase
 
 type DatabaseCheck = Callable[[str], Awaitable[bool]]
 
@@ -65,6 +66,7 @@ def run_admin(
     argv: Sequence[str] | None = None,
     *,
     octopus_export: OctopusExport | None = None,
+    backup_database: BackupDatabase | None = None,
 ) -> int:
     parser = argparse.ArgumentParser(prog="mantle-admin")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -116,9 +118,19 @@ def run_admin(
     restore.add_argument(
         "--without-secrets", action="store_true", help="Keep the current secrets folder"
     )
+    for command in (create, restore):
+        command.add_argument(
+            "--storage",
+            type=Path,
+            required=True,
+            help="Explicit local storage root of the offline instance",
+        )
     args = parser.parse_args(argv)
     if args.command in ("backup", "restore"):
-        return _backup_command(args)
+        if backup_database is None:
+            print("No backup database adapter configured.", file=sys.stderr)
+            return 2
+        return _backup_command(args, backup_database)
     if args.command == "import":
         if not args.dsn or args.user_id <= 0 or octopus_export is None:
             print("Provide the source DSN and a positive Octopus user ID.", file=sys.stderr)
@@ -177,10 +189,12 @@ def run_admin(
     return 0
 
 
-def _backup_command(args: argparse.Namespace) -> int:
+def _backup_command(args: argparse.Namespace, database: BackupDatabase) -> int:
+    import tarfile
     from importlib.metadata import PackageNotFoundError, version
 
     from mantle.core.roles import SCHEMA_HEAD
+    from mantle.core.secrets import DEVICE_CA_FILE
 
     from .backup import BackupError, create_backup, restore_backup, runs, verify_backup
 
@@ -199,6 +213,8 @@ def _backup_command(args: argparse.Namespace) -> int:
             manifest = verify_backup(args.source, args.run)
             print(f"Backup {manifest['run_id']} is complete ({len(manifest['blobs'])} files).")
             return 0
+        if settings.s3_endpoint is not None:
+            raise BackupError("Offline backup and restore require local storage")
         if args.command == "backup":
             url = os.environ.get("MANTLE_BACKUP_DATABASE_URL")
             if not url:
@@ -208,9 +224,16 @@ def _backup_command(args: argparse.Namespace) -> int:
                 current = version("mantle")
             except PackageNotFoundError:
                 current = "unknown"
+            if (
+                settings.device_endpoint is not None
+                and not args.without_secrets
+                and not (settings.secrets_dir / DEVICE_CA_FILE).is_file()
+            ):
+                raise BackupError("The configured device CA is missing")
             result = create_backup(
+                database=database,
                 database_url=url,
-                storage=settings.storage_path,
+                storage=args.storage,
                 secrets_dir=None if args.without_secrets else settings.secrets_dir,
                 destination=args.to,
                 passphrase=passphrase,
@@ -233,8 +256,9 @@ def _backup_command(args: argparse.Namespace) -> int:
         manifest = restore_backup(
             destination=args.source,
             run_id=args.run,
+            database=database,
             superuser_url=url,
-            storage=settings.storage_path,
+            storage=args.storage,
             secrets_dir=None if args.without_secrets else settings.secrets_dir,
             passphrase=passphrase,
         )
@@ -245,4 +269,10 @@ def _backup_command(args: argparse.Namespace) -> int:
         return 0
     except BackupError as error:
         print(str(error), file=sys.stderr)
+        return 1
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, tarfile.TarError):
+        print(
+            "Backup operation failed. Check configuration, paths and archive integrity.",
+            file=sys.stderr,
+        )
         return 1

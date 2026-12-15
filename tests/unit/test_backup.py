@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import tarfile
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -9,8 +10,10 @@ from pathlib import Path
 
 import pytest
 
+from mantle.core.secrets import init_secrets
 from mantle.ops import backup
 from mantle.ops.backup import BackupError, KdfParameters
+from mantle.substrate.backup_fakes import InMemoryBackupDatabase
 
 FAST = KdfParameters(time_cost=1, memory_cost=8, parallelism=1)
 PASSPHRASE = "correct horse battery staple"
@@ -51,7 +54,7 @@ def _instance(root: Path) -> tuple[Path, Path]:
     (storage / "objects" / "two").write_bytes(b"second file")
     (storage / "library-parts" / "u").mkdir(parents=True)
     (storage / "library-parts" / "u" / "part").write_bytes(b"in progress")
-    keys.mkdir()
+    init_secrets(keys)
     (keys / "data_key").write_bytes(b"k" * 32)
     (keys / "device_ca.key").write_bytes(b"ca secret")
     return storage, keys
@@ -59,6 +62,7 @@ def _instance(root: Path) -> tuple[Path, Path]:
 
 def _create(root: Path, storage: Path, keys: Path | None, at: int = 1) -> backup.BackupResult:
     return backup.create_backup(
+        database=InMemoryBackupDatabase("0045"),
         database_url=URL,
         storage=storage,
         secrets_dir=keys,
@@ -130,6 +134,7 @@ def test_restore_needs_the_passphrase_and_an_empty_instance(
         backup.restore_backup(
             destination=dest,
             run_id=None,
+            database=InMemoryBackupDatabase("0045"),
             superuser_url=URL,
             storage=new / "storage",
             secrets_dir=new / "secrets",
@@ -138,13 +143,16 @@ def test_restore_needs_the_passphrase_and_an_empty_instance(
     manifest = backup.restore_backup(
         destination=dest,
         run_id=None,
+        database=InMemoryBackupDatabase("0045"),
         superuser_url=URL,
         storage=new / "storage",
         secrets_dir=new / "secrets",
         passphrase=PASSPHRASE,
     )
     assert (new / "secrets" / "device_ca.key").read_bytes() == b"ca secret"
-    assert (new / "secrets" / "data_key").stat().st_mode & 0o777 == 0o600
+    assert (new / "secrets" / "data_key").read_bytes() == b"k" * 32
+    if os.name == "posix":
+        assert (new / "secrets" / "data_key").stat().st_mode & 0o777 == 0o600
     assert (new / "storage" / "objects" / "ab" / "one").read_bytes() == b"first file"
     assert not (new / "storage" / "library-parts").exists()
     restore = [argv for argv, _ in tools if "--single-transaction" in argv]
@@ -158,6 +166,7 @@ def test_restore_needs_the_passphrase_and_an_empty_instance(
         backup.restore_backup(
             destination=dest,
             run_id=None,
+            database=InMemoryBackupDatabase("0045"),
             superuser_url=URL,
             storage=new / "storage",
             secrets_dir=new / "secrets",
@@ -171,6 +180,7 @@ def test_backups_refuse_weak_passphrases_and_unsafe_archives(
     storage, keys = _instance(tmp_path)
     with pytest.raises(BackupError, match="at least 12"):
         backup.create_backup(
+            database=InMemoryBackupDatabase("0045"),
             database_url=URL,
             storage=storage,
             secrets_dir=keys,
@@ -217,6 +227,7 @@ def test_selection_keeps_everything_but_the_bootstrap_extension(
     monkeypatch.setattr(backup, "_tool", lambda name: f"/usr/bin/{name}")
     storage, _ = _instance(tmp_path)
     backup.create_backup(
+        database=InMemoryBackupDatabase("0045"),
         database_url=URL,
         storage=storage,
         secrets_dir=None,
@@ -228,6 +239,7 @@ def test_selection_keeps_everything_but_the_bootstrap_extension(
     backup.restore_backup(
         destination=tmp_path / "dest",
         run_id=None,
+        database=InMemoryBackupDatabase("0045"),
         superuser_url=URL,
         storage=tmp_path / "restored",
         secrets_dir=tmp_path / "unused",
@@ -249,6 +261,13 @@ def _fake_client(folder: Path, name: str, version: str) -> None:
 def test_client_tools_must_match_the_server_major_version(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    if os.name == "nt":
+        # Windows cannot execute a POSIX shebang fixture.
+        def version(argv: list[str], env: Mapping[str, str]) -> str:
+            assert argv[1:] == ["--version"]
+            return Path(argv[0]).read_text().splitlines()[1].removeprefix("echo '").rstrip("'")
+
+        monkeypatch.setattr(backup, "_run", version)
     _fake_client(tmp_path / "pg16", "pg_restore", "16.6")
     monkeypatch.setenv("MANTLE_PG_BIN", str(tmp_path / "pg16"))
     assert backup._tool("pg_restore") == str(tmp_path / "pg16" / "pg_restore")
@@ -280,3 +299,111 @@ def test_files_deleted_mid_backup_are_skipped_and_failed_runs_leave_nothing(
     with pytest.raises(backup.BackupError):
         _create(tmp_path, storage, keys, at=2)
     assert backup.runs(tmp_path / "dest") == [made.run_id]
+
+
+def test_restore_rejects_occupied_target_and_rolls_back_file_publication(
+    tmp_path: Path, tools: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, keys = _instance(tmp_path)
+    _create(tmp_path, source, keys)
+    storage = tmp_path / "new"
+    storage.mkdir()
+    secrets = tmp_path / "fresh"
+    database = InMemoryBackupDatabase("0045", empty=False)
+
+    def restore() -> None:
+        backup.restore_backup(
+            destination=tmp_path / "dest",
+            run_id=None,
+            superuser_url=URL,
+            database=database,
+            storage=storage,
+            secrets_dir=secrets,
+            passphrase=PASSPHRASE,
+        )
+
+    with pytest.raises(BackupError, match="database is not empty"):
+        restore()
+    database.empty = True
+
+    def fail(*args: object) -> None:
+        assert (storage / "objects" / "two").is_file()
+        assert (secrets / "password_pepper").is_file()
+        raise BackupError("restore interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backup, "_restore_database", fail)
+        with pytest.raises(BackupError, match="interrupted"):
+            restore()
+    assert list(storage.iterdir()) == [] and not secrets.exists()
+    assert not list(tmp_path.glob(".mantle-restore-*"))
+    restore()
+    assert (storage / "objects" / "two").is_file()
+
+
+def test_missing_storage_keys_or_snapshot_objects_do_not_publish_runs(
+    tmp_path: Path, tools: object
+) -> None:
+    storage, keys = _instance(tmp_path)
+    with pytest.raises(BackupError, match="storage directory"):
+        _create(tmp_path, tmp_path / "wrong", keys)
+    (keys / "password_pepper").unlink()
+    with pytest.raises(BackupError, match="invalid instance keys"):
+        _create(tmp_path, storage, keys)
+    with pytest.raises(BackupError, match="separate"):
+        backup.create_backup(
+            database=InMemoryBackupDatabase("0045"),
+            database_url=URL,
+            storage=storage,
+            secrets_dir=None,
+            destination=storage / "dest",
+            passphrase=None,
+            schema_head="0045",
+            version="test",
+        )
+    for database, problem in [
+        (InMemoryBackupDatabase("0001"), "schema version"),
+        (InMemoryBackupDatabase("0045", {"objects/absent": ("0" * 64, 0)}), "missing storage"),
+        (InMemoryBackupDatabase("0045", {"objects/two": ("0" * 64, 0)}), "damaged"),
+    ]:
+        with pytest.raises(BackupError, match=problem):
+            backup.create_backup(
+                database=database,
+                database_url=URL,
+                storage=storage,
+                secrets_dir=None,
+                destination=tmp_path / "dest",
+                passphrase=None,
+                schema_head="0045",
+                version="test",
+            )
+    assert not backup.runs(tmp_path / "dest")
+
+
+def test_concurrent_runs_share_complete_objects_only(tmp_path: Path, tools: object) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    storage, keys = _instance(tmp_path)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = [pool.submit(_create, tmp_path, storage, keys) for _ in range(2)]
+        ids = {job.result().run_id for job in jobs}
+    dest = tmp_path / "dest"
+    assert len(ids) == 2 and set(backup.runs(dest)) == ids
+    for uid in ids:
+        assert len(backup.verify_backup(dest, uid)["blobs"]) == 2
+    assert len([p for p in (dest / "objects").rglob("*") if p.is_file()]) == 2
+
+
+def test_pg_tool_failure_does_not_print_the_server_diagnostic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess([], 2, "", "private diagnostic"),
+    )
+    with pytest.raises(BackupError, match="exit 2") as error:
+        backup._run(["pg_dump"], {})  # noqa: SLF001
+    assert "private" not in str(error.value)
