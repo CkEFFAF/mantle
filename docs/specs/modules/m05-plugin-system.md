@@ -6,7 +6,7 @@
 
 插件扩展 Mantle：记录模式、工具、面板、触发器条件、通知渠道、模型适配器、导入配方。插件不能绕过租户隔离与权限引擎。
 
-## 2. 数据模型（迁移 0038）
+## 2. 数据模型（预留迁移 0051）
 
 | 表 | 关键列 |
 | --- | --- |
@@ -17,24 +17,47 @@
 
 ### 3.1 清单 v2（`mantle-plugin.toml`）
 
+M7-01 首先实现[离线校验与差异报告](../../development/m7-plugin-manifest.md)。[示例清单](../../../examples/plugins/manifest/mantle-plugin.toml)只含声明，测试直接读取该文件。
+
 ```toml
-id = "org.mantle.experiments"      # 反向域名
+id = "org.mantle.examples.study"
 version = "1.0.0"
 mantle = ">=1.0,<2"
-[runtime]  kind = "python" | "wasm" | "http"   ; entry = "experiments:plugin"
+
+[runtime]
+kind = "python"
+entry = "study:plugin"
+
 [permissions]
-records = ["experiment", "run_metric"]         # 可读写的记录种类（插件自定义的种类自动包含）
-tools = ["compute.job"]                        # 可调用的能力
-network = ["api.wandb.ai"]                      # 出站域名白名单
-events = ["run.ended"]                          # 可订阅事件
-[[contributes.record_schemas]] ...  [[contributes.tools]] ...  [[contributes.panels]] ...
-[[contributes.triggers]] ...  [[contributes.channels]] ...  [[contributes.importers]] ...
+records = ["experiment"]
+tools = ["compute.job"]
+events = ["run.ended"]
+network = []
+
+[[contributes.record_schemas]]
+name = "run_metric"
+version = 1
+
+[[contributes.tools]]
+name = "study.compare"
+action_class = "read"
+
+[[contributes.panels]]
+name = "study.summary"
 ```
+
+**离线输入约定**
+
+- 只读最多 256 KiB 的 UTF-8 TOML 常规文件，拒绝符号链接和各层未知字段。文件名沿用 `mantle-plugin.toml`。v2 指清单结构，`version` 表示插件版本。
+- `id` 使用至少两段的小写反向域名，以字母开头。插件版本遵循 SemVer。服务器兼容范围 `mantle` 使用非空 PEP 440 约束，逗号连接各条件，不接受 `===`。显式给定的预发布和开发版本按实际版本比较。
+- 按[详细设计](../../detailed-design.md)插件运行时 Q4 的范围接受 `python` 与 `http`。Python 入口形如 `package.module:object`，使用非关键字 ASCII 标识符。HTTP 入口要求小写 `https://` 前缀、ASCII 地址和已逐项声明的主机名，不含凭据、端口、查询或片段。网络权限仅接受完整小写域名，拒绝 IP 字面量、通配符和本地主机名。域名语法校验不能证明目标可访问或安全，实际出站仍须由宿主逐次执行网络策略。
+- `permissions` 可声明 `records`、`tools`、`events` 和 `network`。每类最多 128 项且名称唯一。报告中的记录权限取显式声明与自定义记录类型的并集，去重后最多 256 项。记录、工具、事件和各类贡献的名称只接受点分隔的小写字母、数字和下划线，每段以字母开头。记录权限和记录类型名遵循现有记录 API 的 64 字符上限，其他名称最多 100 字符。
+- `contributes` 可声明 `record_schemas`、`tools`、`panels`、`triggers`、`channels`、`importers`。每类最多 128 项，`name` 在同类内唯一。记录声明另需正整数 `version`，工具声明另需权限引擎支持的 `action_class`。目前只校验这些元数据，尚未加载模式正文或注册贡献。
 
 ### 3.2 宿主
 
 - **Python 插件**：在独立进程（`mantle-plugin-host`，每个插件一个进程，非服务器进程）中运行，经 JSON-RPC over Unix socket 与服务器通信；进程以低权限用户、只读根文件系统运行（Compose 中为独立服务容器，seccomp 默认配置），出站网络经服务器代理按白名单放行。
-- **WASM 插件**：`wasmtime` 中运行（M7 评估后决定是否首发），只暴露宿主函数。
+- **WASM 插件**：按详细设计推迟到 1.0 之后，当前清单校验拒绝此运行时。
 - **HTTP 插件**：外部服务实现同一 RPC，经签名 Webhook 调用。
 - 插件只能通过宿主 API 访问数据：`records.*`、`memory.recall`（只读，需权限）、`events.subscribe`、`storage.*`、`http.fetch`（白名单）、`notify`；每次调用携带调用来源的 `Principal`（插件代表用户行动），由服务器执行与权限检查。
 

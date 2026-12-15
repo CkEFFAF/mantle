@@ -21,6 +21,7 @@ dependencies = [
     "jsonschema>=4.23,<5",
     "mantle-protocol>=0.1.3,<0.2",
     "msgpack>=1.1,<2",
+    "packaging>=24,<27",
     "pillow>=11,<14",
     "prometheus-client>=0.22,<1",
     "psycopg[binary]>=3.2,<4",
@@ -42,6 +43,7 @@ mantle-admin = "mantle.gateway.admin:main"
 mantle-bench = "mantle.bench.cli:main"
 mantle-embed = "mantle.models.embedding_worker:main"
 mantle-eval = "mantle.evaluate:main"
+mantle-plugin = "mantle.plugins.cli:main"
 mantle-server = "mantle.gateway.app:main"
 mantle-worker = "mantle.worker:main"
 
