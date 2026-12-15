@@ -122,3 +122,32 @@ def test_a_closed_port_reports_that_nothing_answered(tmp_path: Path) -> None:
             "proxy.http", {"port": port, "method": "GET", "target": "/", "headers": []}
         )
     assert failed.value.code == "service_unavailable"
+
+
+async def test_websocket_stays_on_an_allowed_loopback_port(tmp_path: Path) -> None:
+    from mantle_device.proxy_socket import Sockets
+    from websockets.asyncio.server import ServerConnection, serve
+
+    async def echo(ws: ServerConnection) -> None:
+        async for msg in ws:
+            await ws.send(msg)
+
+    sockets = Sockets(tmp_path)
+    async with serve(echo, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        args = {"port": port, "target": "/channels"}
+        with pytest.raises(OperationError):
+            await sockets.run("proxy.ws.open", args)
+        proxy.set_ports(tmp_path, [port])
+        for bad in ["//other", "/abc#url", "/\r\nrequest"]:
+            with pytest.raises(OperationError):
+                await sockets.run("proxy.ws.open", {**args, "target": bad})
+        opened = await sockets.run("proxy.ws.open", args)
+        key = {"port": port, "handle": opened["handle"]}
+        for field in [{"text": "你好"}, {"binary": "AAEC"}]:
+            await sockets.run("proxy.ws.write", {**key, **field})
+            assert await sockets.run("proxy.ws.read", key) == field
+        proxy.set_ports(tmp_path, [])
+        with pytest.raises(OperationError):
+            await sockets.run("proxy.ws.write", {**key, "text": "denied"})
+        await sockets.close()

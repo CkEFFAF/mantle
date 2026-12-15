@@ -15,6 +15,7 @@ from test_device_links import _loopback_socket, _seed
 from test_device_store import DEVICE, OTHER, OWNER
 from test_device_store import registry_db as registry_db
 from websockets.asyncio.client import connect
+from websockets.exceptions import InvalidStatus
 
 from mantle.auth.sessions import CSRF_HEADER
 from mantle.core.clock import SystemClock
@@ -39,6 +40,13 @@ def _encoded(data: bytes) -> str:
 
 async def _answer(call: InvokePayload) -> tuple[list[str], ResultPayload]:
     args = call.args
+    if call.op == "proxy.ws.open":
+        return [], ResultPayload(ok=True, data={"handle": "channels", "protocol": args["protocol"]})
+    if call.op == "proxy.ws.read":
+        await asyncio.sleep(0.05)
+        return [], ResultPayload(ok=True, data={"binary": "AAEC"})
+    if call.op in {"proxy.ws.write", "proxy.ws.close"}:
+        return [], ResultPayload(ok=True, data={})
     if call.op == "proxy.read":
         offset = int(args["offset"])  # type: ignore[arg-type]
         return [], ResultPayload(
@@ -133,7 +141,7 @@ async def test_the_owner_opens_a_device_service_on_its_own_origin(
 
                 async with connect(f"ws://127.0.0.1:{port}/device/v4", proxy=None) as socket:
                     peer = SimulatedPeer(
-                        socket, features=("invoke.v1", "proxy.v1"), on_invoke=_answer
+                        socket, features=("invoke.v1", "proxy.v1", "proxy.ws.v1"), on_invoke=_answer
                     )
                     await peer.start(DEVICE, device_key)
                     assert "proxy.v1" in peer.granted
@@ -158,6 +166,15 @@ async def test_the_owner_opens_a_device_service_on_its_own_origin(
                         assert moved.status_code == 303 and moved.headers["location"] == view
                         cookie = moved.headers["set-cookie"]
                         assert f"Path={view}" in cookie and "HttpOnly" in cookie
+                        assert (
+                            await viewer.get(view + "?" + link.query + "&" + link.query)
+                        ).status_code == 400
+                        assert (
+                            await viewer.post(view, headers={"Origin": "https://other.test"})
+                        ).status_code == 403
+                        assert (
+                            await viewer.get(view, headers={"Service-Worker": "script"})
+                        ).status_code == 400
                         page = await viewer.get(view)
                         assert (page.status_code, page.content) == (200, PAGE)
                         assert page.headers["content-security-policy"].startswith("sandbox ")
@@ -176,6 +193,37 @@ async def test_the_owner_opens_a_device_service_on_its_own_origin(
                         )
                         assert refused.status_code == 401  # Bound to its port.
 
+                        ws_url = f"ws://{link.netloc}{view}api/kernels/channels"
+                        auth_cookie = {"Cookie": cookie.split(";", 1)[0]}
+                        with pytest.raises(InvalidStatus):
+                            async with connect(
+                                ws_url,
+                                host="127.0.0.1",
+                                port=port,
+                                origin=ORIGIN,
+                                proxy=None,
+                                additional_headers=auth_cookie,
+                            ):
+                                pytest.fail("cross-origin websocket")
+                        async with connect(
+                            ws_url,
+                            host="127.0.0.1",
+                            port=port,
+                            origin=PROXY,
+                            proxy=None,
+                            additional_headers=auth_cookie,
+                        ) as channels:
+                            await channels.send("kernel_info")
+                            assert await asyncio.wait_for(channels.recv(), 5) == bytes(range(3))
+                            async with asyncio.timeout(5):
+                                while not any(
+                                    c.op == "proxy.ws.write" and c.args["text"] == "kernel_info"
+                                    for c in peer.invokes
+                                ):
+                                    await asyncio.sleep(0.01)
+                        async with asyncio.timeout(5):
+                            while not any(c.op == "proxy.ws.close" for c in peer.invokes):
+                                await asyncio.sleep(0.01)
                         signed_out = await owner.post("/v1/auth/logout", headers=headers)
                         assert signed_out.status_code == 204
                         assert (await viewer.get(view)).status_code == 401

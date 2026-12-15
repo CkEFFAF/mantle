@@ -6,10 +6,10 @@ share the instance's origin or cookies. The link carries a 10-minute capability 
 user, device, port and login session. The first request trades it for a cookie scoped to that
 device and port, and every request renews it, so an idle view expires after 10 minutes and a
 signed-out session ends every view at once. Requests reach ``127.0.0.1:PORT`` on the device,
-which allows only the ports its owner listed (``mantle device proxy allow``). WebSockets are
-not relayed yet.
+which allows only the ports its owner listed (``mantle device proxy allow``). WebSockets require a separate negotiated capability.
 """
 
+import asyncio
 import base64
 import hmac
 import re
@@ -21,12 +21,13 @@ from typing import Annotated, cast
 from urllib.parse import parse_qsl, urlencode, urlsplit
 from uuid import UUID
 
-from fastapi import APIRouter, FastAPI, Request, Response
-from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
+from fastapi import APIRouter, FastAPI, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import PlainTextResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field, JsonValue
+from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from mantle.auth.sessions import SessionService, browser_session_id
+from mantle.auth.sessions import SESSION_COOKIE, SessionService, browser_session_id
 from mantle.core.errors import ErrorCode, MantleError
 from mantle.core.protocol import Clock, IdSource
 from mantle.core.secrets import KeyRing
@@ -73,6 +74,10 @@ _DROPPED_REPLY = frozenset(
         "content-security-policy-report-only",
         "x-frame-options",
         "strict-transport-security",
+        "service-worker-allowed",
+        "clear-site-data",
+        "alt-svc",
+        "refresh",
         "set-cookie",
         "access-control-allow-origin",
         "access-control-allow-credentials",
@@ -104,7 +109,7 @@ def _encode(message: bytes) -> str:
     return base64.urlsafe_b64encode(message).rstrip(b"=").decode("ascii")
 
 
-def issue(keys: KeyRing, now: datetime, access: ProxyAccess) -> str:
+def issue(keys: KeyRing, now: datetime, access: ProxyAccess, *, cookie: bool = False) -> str:
     start = int(now.timestamp())
     claims = _CLAIMS.pack(
         access.user.bytes,
@@ -115,11 +120,17 @@ def issue(keys: KeyRing, now: datetime, access: ProxyAccess) -> str:
         start + int(TTL.total_seconds()),
     )
     signed = keys.active_id.encode("ascii") + claims
-    tag = hmac.digest(keys.active.get_secret_value(), _DOMAIN + signed, "sha256")
+    tag = hmac.digest(
+        keys.active.get_secret_value(),
+        _DOMAIN + (b"cookie:" if cookie else b"link:") + signed,
+        "sha256",
+    )
     return _encode(signed + tag)
 
 
-def verify(keys: KeyRing, now: datetime, raw: str, device: UUID, port: int) -> ProxyAccess:
+def verify(
+    keys: KeyRing, now: datetime, raw: str, device: UUID, port: int, *, cookie: bool = False
+) -> ProxyAccess:
     """Authenticate the claims for this device and port. The caller still checks the session,
     the device's owner and whether it is online."""
     if not 1 <= len(raw) <= 160 or not raw.isascii():
@@ -132,7 +143,12 @@ def verify(keys: KeyRing, now: datetime, raw: str, device: UUID, port: int) -> P
     if len(data) != 8 + _CLAIMS.size + 32 or not key or not hmac.compare_digest(raw, _encode(data)):
         raise InvalidProxyAccess
     if not hmac.compare_digest(
-        data[-32:], hmac.digest(key.get_secret_value(), _DOMAIN + data[:-32], "sha256")
+        data[-32:],
+        hmac.digest(
+            key.get_secret_value(),
+            _DOMAIN + (b"cookie:" if cookie else b"link:") + data[:-32],
+            "sha256",
+        ),
     ):
         raise InvalidProxyAccess
     user, target, session, bound_port, start, end = _CLAIMS.unpack(data[8:-32])
@@ -177,11 +193,15 @@ class ProxyHostGuard:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] in ("http", "websocket"):
             on_proxy = self.proxy_host is not None and _request_host(scope) == self.proxy_host
-            if on_proxy != bool(_PATH.match(scope.get("path", ""))):
+            path = scope.get("path", "")
+            # Reject non-canonical parameters too: UUID and int coercion accepts
+            # forms which do not match the canonical view pattern.
+            view_route = re.match(r"^/v1/devices/[^/]+/proxy(?:/|$)", path)
+            if (on_proxy and not _PATH.fullmatch(path)) or (not on_proxy and view_route):
                 if scope["type"] == "websocket":
                     await send({"type": "websocket.close", "code": 1008})
                     return
-                await HTMLResponse("Not found", status_code=404)(scope, receive, send)
+                await PlainTextResponse("Not found", status_code=404)(scope, receive, send)
                 return
         await self.app(scope, receive, send)
 
@@ -245,19 +265,20 @@ async def open_view(
     )
 
 
-def _refused(status: int, message: str) -> HTMLResponse:
-    return HTMLResponse(
-        f"<!doctype html><title>Mantle</title><p>{message}</p>",
+def _refused(status: int, message: str) -> PlainTextResponse:
+    return PlainTextResponse(
+        message,
         status_code=status,
         headers={
             "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
             "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
             "Referrer-Policy": "no-referrer",
         },
     )
 
 
-async def _owner(request: Request, access: ProxyAccess) -> TenantContext | None:
+async def _owner(request: HTTPConnection, access: ProxyAccess) -> TenantContext | None:
     """The owner's context, if the login session the view was opened from is still live."""
     clock: Clock = request.app.state.work_clock
     database = await identity_database(request)
@@ -298,7 +319,7 @@ def _set_cookie(response: Response, token: str, device: UUID, port: int) -> None
     )
 
 
-def _forwarded_headers(request: Request) -> list[list[str]]:
+def _forwarded_headers(request: HTTPConnection) -> list[list[str]]:
     kept: list[list[str]] = []
     for name, value in request.headers.items():
         lower = name.lower()
@@ -306,7 +327,11 @@ def _forwarded_headers(request: Request) -> list[list[str]]:
             continue
         kept.append([name, value])
     # The service's own cookies pass through; Mantle's capability never does.
-    cookies = [f"{name}={value}" for name, value in request.cookies.items() if name != COOKIE]
+    cookies = [
+        f"{name}={value}"
+        for name, value in request.cookies.items()
+        if name not in {COOKIE, SESSION_COOKIE}
+    ]
     if cookies:
         kept.append(["Cookie", "; ".join(cookies)])
     return kept
@@ -320,9 +345,16 @@ def _reply_headers(raw: object, device: UUID, port: int) -> list[tuple[str, str]
         ):
             continue
         name, value = pair
+        if not re.fullmatch(r"[A-Za-z0-9-]+", name) or not all(
+            32 <= ord(c) <= 255 and ord(c) != 127 for c in value
+        ):
+            continue
         lower = name.lower()
         if lower == "set-cookie":
-            if value.split("=", 1)[0].strip() != COOKIE:  # A service cannot replace ours.
+            if "=" in value and value.split("=", 1)[0].strip() not in {
+                COOKIE,
+                SESSION_COOKIE,
+            }:  # A service cannot replace ours.
                 kept.append((name, _scoped_cookie(value, device, port)))
         elif lower not in _HOP and lower not in _DROPPED_REPLY and "\n" not in value:
             kept.append((name, value))
@@ -352,10 +384,17 @@ async def proxied(device_id: UUID, port: int, rest: str, request: Request) -> Re
     now = clock.now()
     query = parse_qsl(request.url.query, keep_blank_values=True)
     offered = [value for name, value in query if name == COOKIE]
-    query = [(name, value) for name, value in query if name != COOKIE]
-    raw = offered[0] if len(offered) == 1 else request.cookies.get(COOKIE)
+    query = [(name, value) for name, value in query if name not in {COOKIE, SESSION_COOKIE}]
+    if len(offered) > 1 or request.headers.get("service-worker"):
+        return _refused(400, "Invalid proxy request.")
+    if (
+        request.method not in ("GET", "HEAD", "OPTIONS")
+        and request.headers.get("origin") != state.proxy_origin
+    ):
+        return _refused(403, "Open this view from the proxy origin.")
+    raw = offered[0] if offered else request.cookies.get(COOKIE)
     try:
-        access = verify(keys, now, raw or "", device_id, port)
+        access = verify(keys, now, raw or "", device_id, port, cookie=not offered)
     except InvalidProxyAccess:
         return _refused(401, "This view has expired. Open it again from Mantle.")
     ctx = await _owner(request, access)
@@ -367,7 +406,7 @@ async def proxied(device_id: UUID, port: int, rest: str, request: Request) -> Re
             return _refused(400, "Open this view with its link.")
         target = request.url.path + (f"?{urlencode(query)}" if query else "")
         moved = RedirectResponse(target, status_code=303)
-        _set_cookie(moved, raw or "", device_id, port)
+        _set_cookie(moved, issue(keys, now, access, cookie=True), device_id, port)
         moved.headers["Referrer-Policy"] = "no-referrer"
         moved.headers["Cache-Control"] = "no-store"
         return moved
@@ -377,9 +416,11 @@ async def proxied(device_id: UUID, port: int, rest: str, request: Request) -> Re
         return _refused(404, "Not found")
     if not device.online or FEATURE not in device.features:
         return _refused(503, "The device is offline.")
-    body = await request.body()
-    if len(body) > MAX_REQUEST:
-        return _refused(413, "The request is too large to send to the device.")
+    body = bytearray()
+    async for part in request.stream():
+        if len(body) + len(part) > MAX_REQUEST:
+            return _refused(413, "The request is too large to send to the device.")
+        body.extend(part)
     ids: IdSource = state.work_ids
     run = ids()
     target = "/" + rest + (f"?{urlencode(query)}" if query else "")
@@ -404,7 +445,7 @@ async def proxied(device_id: UUID, port: int, rest: str, request: Request) -> Re
         if first.error_code == "forbidden":
             return _refused(403, "This port is not allowed on the device.")
         if first.error_code == "service_unavailable":
-            return _refused(502, f"Nothing answered on port {port} of the device.")
+            return _refused(502, "Nothing answered on this port of the device.")
         return _refused(502, "The device could not open this page.")
     data = first.data
     status, size = data.get("status"), data.get("size")
@@ -412,7 +453,13 @@ async def proxied(device_id: UUID, port: int, rest: str, request: Request) -> Re
         opening = base64.b64decode(str(data.get("data") or ""), validate=True)
     except ValueError:
         return _refused(502, "The device returned an invalid page.")
-    if type(status) is not int or not 100 <= status <= 599 or type(size) is not int:
+    if (
+        type(status) is not int
+        or not 200 <= status <= 599
+        or type(size) is not int
+        or not len(opening) <= size <= 64 * 1024 * 1024
+        or (len(opening) < size and not isinstance(data.get("handle"), str))
+    ):
         return _refused(502, "The device returned an invalid page.")
     handle = data.get("handle")
 
@@ -440,14 +487,16 @@ async def proxied(device_id: UUID, port: int, rest: str, request: Request) -> Re
     response = StreamingResponse(stream(), status_code=status)
     for name, value in headers:
         response.headers.append(name, value)
-    response.headers["Content-Length"] = str(size)
+    if status not in {204, 304}:
+        response.headers["Content-Length"] = str(size)
+    response.headers["Cache-Control"] = "private, no-store"
     response.headers["Content-Security-Policy"] = _CSP
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
     if access.expires - now < RENEW_BELOW:
         renewed = ProxyAccess(access.user, device_id, access.session, port, now)
-        _set_cookie(response, issue(keys, now, renewed), device_id, port)
+        _set_cookie(response, issue(keys, now, renewed, cookie=True), device_id, port)
     return response
 
 
@@ -457,3 +506,129 @@ def install(app: FastAPI, settings: Settings) -> None:
         ProxyHostGuard, proxy_host=host_of(settings.proxy_origin) if settings.proxy_origin else None
     )
     app.include_router(router)
+
+
+@router.websocket("/v1/devices/{device_id}/proxy/{port}/{rest:path}")
+async def proxied_socket(device_id: UUID, port: int, rest: str, websocket: WebSocket) -> None:
+    """Only a view opened over HTTPS can upgrade, never a link from the query."""
+    state = websocket.app.state
+    clock: Clock = state.work_clock
+    if (
+        not state.proxy_origin
+        or websocket.headers.get("origin") != state.proxy_origin
+        or COOKIE in websocket.query_params
+        or not 1 <= port <= 65535
+    ):
+        await websocket.close(code=1008)
+        return
+    try:
+        access = verify(
+            state.secrets.token_hmac_key,
+            clock.now(),
+            websocket.cookies.get(COOKIE, ""),
+            device_id,
+            port,
+            cookie=True,
+        )
+    except InvalidProxyAccess:
+        await websocket.close(code=1008)
+        return
+    ctx = await _owner(websocket, access)
+    if ctx is None or ctx.user_id != access.user:
+        await websocket.close(code=1008)
+        return
+    found = await bridge(websocket)
+    if not any(
+        d.id == device_id and d.online and "proxy.ws.v1" in d.features
+        for d in await found.devices(ctx)
+    ):
+        await websocket.close(code=1008)
+        return
+    ids: IdSource = state.work_ids
+    run = ids()
+    handle: str | None = None
+
+    async def send_op(action: str, extra: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        if action != "close" and (
+            clock.now() >= access.expires or await _owner(websocket, access) is None
+        ):
+            raise InvalidProxyAccess
+        result = await found.invoke(
+            ctx,
+            device_id,
+            "proxy.ws." + action,
+            {"port": port, "handle": handle, **extra},
+            run_id=run,
+            timeout_s=12,
+        )
+        if not result.ok or not isinstance(result.data, dict):
+            raise DeviceOffline
+        return result.data
+
+    async def upstream() -> None:
+        while True:
+            data = await websocket.receive()
+            if data["type"] == "websocket.disconnect":
+                return
+            if (text := data.get("text")) is not None:
+                if len(text.encode()) > MAX_REQUEST:
+                    raise InvalidProxyAccess
+                await send_op("write", {"text": text})
+            else:
+                raw = data.get("bytes", b"")
+                if len(raw) > MAX_REQUEST:
+                    raise InvalidProxyAccess
+                await send_op("write", {"binary": base64.b64encode(raw).decode("ascii")})
+
+    async def downstream() -> None:
+        while True:
+            event = await send_op("read", {})
+            if clock.now() >= access.expires or await _owner(websocket, access) is None:
+                raise InvalidProxyAccess
+            if isinstance(text := event.get("text"), str):
+                await websocket.send_text(text)
+            elif isinstance(binary := event.get("binary"), str):
+                await websocket.send_bytes(base64.b64decode(binary, validate=True))
+            elif event.get("idle") is not True:
+                raise InvalidProxyAccess
+
+    protocol = "v1.kernel.websocket.jupyter.org"
+    requested = protocol if protocol in websocket.scope.get("subprotocols", ()) else None
+    query = urlencode(websocket.query_params.multi_items())
+    fields: dict[str, JsonValue] = {
+        "target": "/" + rest + ("?" + query if query else ""),
+        "protocol": requested,
+    }
+    for key, value in _forwarded_headers(websocket):
+        if key.lower() in {"cookie", "authorization"}:
+            fields[key.title()] = value
+    code = 1000
+    try:
+        ready = await send_op("open", fields)
+        session_key = ready.get("handle")
+        if not isinstance(session_key, str) or not 1 <= len(session_key) <= 128:
+            raise InvalidProxyAccess
+        handle = session_key
+        selected = ready.get("protocol")
+        if selected not in (None, requested):
+            raise InvalidProxyAccess
+        await websocket.accept(subprotocol=requested if selected else None)
+        tasks = [asyncio.create_task(upstream()), asyncio.create_task(downstream())]
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+    except (WebSocketDisconnect, DeviceOffline, OSError, ValueError, InvalidProxyAccess):
+        code = 1008
+    finally:
+        if handle is not None:
+            try:
+                await send_op("close", {})
+            except DeviceOffline:
+                pass
+        if websocket.client_state.name != "DISCONNECTED":
+            await websocket.close(code=code)

@@ -7,6 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
+from starlette.requests import HTTPConnection
 
 from mantle.automation.approval_replies import interpret
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
@@ -194,7 +195,7 @@ class LinkBridge:
         )
 
 
-async def bridge(request: Request) -> LinkBridge:
+async def bridge(request: HTTPConnection) -> LinkBridge:
     database = await identity_database(request)
     return LinkBridge(
         lambda: getattr(request.app.state, "device_links", None),

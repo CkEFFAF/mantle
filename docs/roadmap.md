@@ -216,7 +216,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | M6-04 | 设备离线：本地缓存、outbox、纪元围栏 | m12 |
 | M6-05 | 文件传输服务（预留迁移 0049） | [m23](specs/modules/m23-file-transfer.md) |
 | M6-06 | 共享设备访客沙箱 | m26、m04 |
-| M6-07 | 代理视图（TensorBoard、Jupyter 经路径打开）。🔶 [HTTP 代理视图](development/m6-proxy-views.md)已实现；WebSocket 与多跳待完成 | m11 |
+| M6-07 | 代理视图（TensorBoard、Jupyter 经路径打开）。🔶 [HTTP 与 WebSocket 代理视图](development/m6-proxy-views.md) · 多跳与来宾联调待验收 | m11 |
 
 ### M7 平台与发布
 

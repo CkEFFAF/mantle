@@ -1,6 +1,6 @@
 # M6-07 代理视图
 
-在设备上运行的 TensorBoard、Jupyter 等网页服务，可以从 Mantle 在浏览器中打开，无需开放端口或建立隧道。本项实现 [m11 §3.3](../specs/modules/m11-private-networks.md)，限于直接连接的设备和 HTTP 请求；不需要新迁移，数据库仍为 `0045`。
+在设备上运行的 TensorBoard、Jupyter 等网页服务，可以从 Mantle 在浏览器中打开，无需开放端口或建立隧道。本项实现 [m11 §3.3](../specs/modules/m11-private-networks.md)，覆盖 HTTP 和 WebSocket，不需要新迁移，数据库为 `0046`。
 
 ## 部署与使用
 
@@ -20,7 +20,7 @@
 
 - 视图在新标签页打开，而不是嵌入 iframe。实例页面的 CSP 只允许同源框架；新标签页不需要放宽它。
 - m11 要求 `sandbox allow-scripts allow-forms`。此处加上 `allow-same-origin` 等：没有它，页面的请求成为不透明源，带不上视图 Cookie，TensorBoard 无法加载数据。隔离由独立主机名提供，主站 Cookie 不会发送到代理源。同一用户的多个视图共用代理源，彼此可访问；它们都属于同一属主。
-- WebSocket 尚未转发，Jupyter 内核等需要 WebSocket 的功能暂不可用；TensorBoard 不依赖它。
+- WebSocket 需要双方协商 `proxy.ws.v1`。客户端只连接允许的回环端口，拒绝跳转，支持 Jupyter 内核子协议和文本、二进制帧。单条消息上限 512 KiB，每设备最多 16 个连接。打开视图后配置服务的 base URL 为视图路径。到期时需重新连接。
 
 ## 验证
 
@@ -30,4 +30,4 @@
 
 ## 后续
 
-WebSocket 转发（Jupyter）、经中继的多跳设备（M6-03）、访客的 `device.proxy` 权限（M6-06）。
+真实 Jupyter 与 TensorBoard 首屏计时、经中继的多跳设备（M6-03）、访客的 `device.proxy` 权限（M6-06）。

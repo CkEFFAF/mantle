@@ -45,6 +45,13 @@ def test_the_capability_is_bound_to_device_port_and_ten_minutes() -> None:
     ):
         with pytest.raises(InvalidProxyAccess):
             verify(KEYS, at, token, device, port)
+    cookie = issue(KEYS, NOW, access, cookie=True)
+    assert cookie != token
+    assert verify(KEYS, NOW, cookie, DEVICE, 6006, cookie=True) == access
+    with pytest.raises(InvalidProxyAccess):
+        verify(KEYS, NOW, cookie, DEVICE, 6006)
+    with pytest.raises(InvalidProxyAccess):
+        verify(KEYS, NOW, token, DEVICE, 6006, cookie=True)
     tampered = token[:-2] + ("A" if token[-2] != "A" else "B") + token[-1]
     other = KeyRing(SecretBytes(bytes(reversed(range(32)))), {})
     for bad, keys in ((tampered, KEYS), (token, other), ("", KEYS), ("é" * 10, KEYS)):
@@ -70,6 +77,9 @@ def test_proxied_views_and_the_instance_never_share_a_hostname() -> None:
     assert client.get("/v1/auth/session", headers=on_proxy).status_code == 404
     assert client.get("/", headers={"Host": "PROXY.mantle.example."}).status_code == 404
     assert client.get(VIEW).status_code == 404  # Never on the instance origin.
+    for alt in (VIEW.replace(str(DEVICE), DEVICE.hex), VIEW.replace("6006", "+6006")):
+        assert client.get(alt).status_code == 404
+        assert client.get(alt, headers=on_proxy).status_code == 404
     assert client.get("/v1/health").text == "reached"
     assert client.get(f"/v1/devices/{DEVICE}/proxy-sessions").text == "reached"
     disabled = _guarded(None)
@@ -97,6 +107,8 @@ def test_headers_keep_mantle_cookies_and_forwarding_out() -> None:
     reply = _reply_headers(
         [
             ["Content-Type", "text/html"],
+            ["Set-Cookie", "evil=1\r\nOther: bad"],
+            ["Bad\rHeader", "injection"],
             ["Content-Security-Policy", "default-src *"],
             ["X-Frame-Options", "DENY"],
             ["Set-Cookie", "_xsrf=1; Domain=mantle.example; Path=/; Secure"],
