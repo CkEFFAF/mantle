@@ -26,7 +26,7 @@ from .protocol import InvokeOutcome as InvokeOutcome
 from .protocol import LogSink as LogSink
 from .tool_permissions import Check, ToolPermissions
 from .tools import Tool, ToolContext, ToolError, ToolResult
-from .transfer import TransferFailed, copy_file
+from .transfer import TransferFailed, copy_path
 
 MAX_TEXT = 32_000
 
@@ -346,7 +346,7 @@ def build_device_tools(
         if before_effect:
             await before_effect(call, target.id, "files.write")
         try:
-            copied = await copy_file(
+            copied = await copy_path(
                 bridge,
                 call.tenant,
                 source=source.id,
@@ -362,8 +362,14 @@ def build_device_tools(
             raise ToolError(f"The copy failed: {error.message}", trust="untrusted") from None
         except DeviceOffline:
             raise ToolError("A device went offline during the copy") from None
+        what = (
+            f"{copied.files} files ({copied.bytes} bytes)"
+            if copied.folder
+            else f"{copied.bytes} bytes"
+        )
+        checked_note = ", checked against the source" if copied.verified else ""
         return ToolResult(
-            f"Copied {copied.bytes} bytes to {target.name}:{copied.path}.",
+            f"Copied {what} to {target.name}:{copied.path}{checked_note}.",
             trust="untrusted",
             references=(f"device:{target.id}",),
         )
@@ -448,7 +454,7 @@ def build_device_tools(
         ),
         Tool(
             "device.copy",
-            "Copy a file from one of the user's devices to another (or within one device).",
+            "Copy a file or folder from one of the user's devices to another (or within one).",
             {
                 "type": "object",
                 "properties": {

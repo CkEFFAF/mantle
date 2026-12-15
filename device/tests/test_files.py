@@ -177,3 +177,48 @@ async def test_staged_save_rechecks_original_and_discards_on_abort(tree):
     await ops.run("files.write", args | {"mode": "abort"}, quiet)
     assert path.read_bytes() == b"edited elsewhere"
     assert list(root.iterdir()) == [path]
+
+
+async def test_staged_copies_report_progress_and_must_match_their_source(tree):
+    ops, root = tree
+    path = root / "copy.bin"
+    args = {"path": str(path), "transfer_id": "22222222-2222-2222-2222-222222222222"}
+    assert await ops.run("files.write", args | {"mode": "status"}, quiet) == {
+        "path": str(path),
+        "offset": 0,
+        "source": None,
+    }
+    first = base64.b64encode(b"hello ").decode()
+    await ops.run(
+        "files.write",
+        args | {"mode": "stage", "offset": 0, "data": first, "source_version": "v1"},
+        quiet,
+    )
+    # A resumed copy learns how far it got and which source version that was.
+    status = await ops.run("files.write", args | {"mode": "status"}, quiet)
+    assert (status["offset"], status["source"]) == (6, "v1")
+    rest = base64.b64encode(b"world").decode()
+    await ops.run("files.write", args | {"mode": "stage", "offset": 6, "data": rest}, quiet)
+    with pytest.raises(OperationError) as invalid:
+        await ops.run("files.write", args | {"mode": "stage", "offset": 11, "sha256": "x"}, quiet)
+    assert invalid.value.code == "validation_failed"
+    wrong = hashlib.sha256(b"something else").hexdigest()
+    with pytest.raises(OperationError) as corrupt:
+        await ops.run(
+            "files.write", args | {"mode": "commit", "offset": 11, "sha256": wrong}, quiet
+        )
+    assert (corrupt.value.code, str(corrupt.value)) == (
+        "state_conflict",
+        "The copy does not match the source",
+    )
+    # Corrupt bytes are discarded: nothing is left to resume and nothing was written.
+    assert (await ops.run("files.write", args | {"mode": "status"}, quiet))["offset"] == 0
+    assert list(root.iterdir()) == []
+
+    await ops.run("files.write", args | {"mode": "stage", "offset": 0, "data": first}, quiet)
+    await ops.run("files.write", args | {"mode": "stage", "offset": 6, "data": rest}, quiet)
+    right = hashlib.sha256(b"hello world").hexdigest()
+    done = await ops.run(
+        "files.write", args | {"mode": "commit", "offset": 11, "sha256": right}, quiet
+    )
+    assert done["content_hash"] == right and path.read_bytes() == b"hello world"
