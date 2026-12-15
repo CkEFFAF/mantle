@@ -21,8 +21,10 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
+import time
 from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
@@ -142,9 +144,19 @@ def _run(argv: list[str], env: Mapping[str, str]) -> str:
     return done.stdout
 
 
+def _open_object(path: Path) -> io.BufferedReader:
+    # A Windows rename can make a name visible just before releasing its handle.
+    for delay in (0.01, 0.02, 0.04, 0.08, 0.16):
+        try:
+            return path.open("rb")
+        except PermissionError:
+            time.sleep(delay)
+    return path.open("rb")
+
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
-    with path.open("rb") as handle:
+    with _open_object(path) as handle:
         while chunk := handle.read(1024 * 1024):
             digest.update(chunk)
     return digest.hexdigest()
@@ -274,6 +286,34 @@ def create_backup(
         raise
 
 
+def _publish_object(partial: Path, target: Path, digest: str) -> bool:
+    """Atomically add one immutable object. A simultaneous publisher can win."""
+    try:
+        if sys.platform == "win32":
+            # Windows rename refuses to overwrite an existing destination.
+            partial.rename(target)
+        else:
+            # Serialize the existence check and rename on local POSIX filesystems.
+            # A stable directory inode avoids lock-file creation/removal races.
+            import fcntl
+
+            fd = os.open(target.parent, os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                if target.exists() or target.is_symlink():
+                    raise FileExistsError
+                partial.rename(target)
+            finally:
+                os.close(fd)
+    except OSError as error:
+        if not target.is_file() or target.is_symlink():
+            raise BackupError("Cannot publish a backup object") from error
+        if _sha256(target) != digest:
+            raise BackupError("Stored object is damaged") from None
+        return False
+    return True
+
+
 def _fill_run(
     run: Path,
     *,
@@ -317,11 +357,11 @@ def _fill_run(
                     shutil.copyfile(path, partial)
                     if _sha256(partial) != sha:
                         raise BackupError("A stored file changed while it was being copied")
-                    partial.replace(target)
-                    new_blobs += 1
+                    if _publish_object(partial, target, sha):
+                        new_blobs += 1
                 finally:
                     partial.unlink(missing_ok=True)
-            elif _sha256(target) != sha:
+            elif target.is_symlink() or _sha256(target) != sha:
                 raise BackupError("Stored object is damaged")
         except FileNotFoundError:
             # Missing references are checked against the exported snapshot below.
