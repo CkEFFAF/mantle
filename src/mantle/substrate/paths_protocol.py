@@ -34,8 +34,12 @@ class PathLink:
 
 
 class PathStore(Protocol):
-    async def links(self, ctx: TenantContext) -> list[PathLink]: ...
-    async def add(self, ctx: TenantContext, link: PathLink) -> PathLink: ...
+    async def links(self, ctx: TenantContext) -> list[PathLink]:
+        raise NotImplementedError
+
+    async def add(self, ctx: TenantContext, link: PathLink) -> PathLink:
+        raise NotImplementedError
+
     async def probe(
         self,
         ctx: TenantContext,
@@ -45,5 +49,8 @@ class PathStore(Protocol):
         now: datetime,
         rtt: float | None,
         bandwidth: float | None = None,
-    ) -> PathLink: ...
-    async def remove(self, ctx: TenantContext, link: UUID) -> None: ...
+    ) -> PathLink:
+        raise NotImplementedError
+
+    async def remove(self, ctx: TenantContext, link: UUID) -> None:
+        raise NotImplementedError

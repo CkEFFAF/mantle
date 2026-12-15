@@ -243,7 +243,7 @@ async def _operate(
             target = _target(row, await _owned(request, ctx))
             status = "online" if target else "pending"
     except DeviceOffline:
-        pass
+        status = "unavailable"
     try:
         return LinkView(**asdict(await store.probe(ctx, row.id, target, status, now, rtt)))
     except LinkMissing:

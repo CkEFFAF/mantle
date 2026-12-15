@@ -93,6 +93,8 @@ async def test_network_is_owned_and_uses_recent_login(
             assert probe.status_code == 200 and probe.json()["status"] == "unavailable"
         view = (await owner.get(graph)).json()
         assert view["devices"][0]["path"] == [] and view["links"][0]["status"] == "unavailable"
-        assert (await other.delete(route, headers=bob)).status_code == 404
-        assert (await owner.delete(route, headers=alice)).status_code == 204
+        forbidden = await other.delete(route, headers=bob)
+        assert forbidden.status_code == 404
+        removed = await owner.delete(route, headers=alice)
+        assert removed.status_code == 204
         assert (await owner.get(graph)).json()["links"] == []

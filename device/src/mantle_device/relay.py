@@ -107,7 +107,8 @@ async def _stop(proc: asyncio.subprocess.Process) -> None:
             proc.kill()
             await proc.wait()
         except ProcessLookupError:
-            pass
+            # The client exited between checking returncode and terminating it.
+            return
 
 
 @dataclass(slots=True)
