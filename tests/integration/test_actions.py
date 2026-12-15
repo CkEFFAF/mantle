@@ -412,8 +412,8 @@ async def test_bot_secret_permissions_and_device_confirmation(journal, monkeypat
     calls = []
 
     class Devices:
-        async def devices(self, ctx):
-            return [DeviceView(device, "laptop", True, frozenset())]
+        async def owned(self, ctx, key):
+            return DeviceView(device, "laptop", True, frozenset()) if key == device else None
 
         async def invoke(self, ctx, key, op, args, **kwargs):
             calls.append(kwargs["run_id"])

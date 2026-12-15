@@ -74,6 +74,7 @@ async def test_network_is_owned_and_uses_recent_login(
         assert (await owner.get(catalog)).status_code == 401
         assert (await owner.get(graph)).status_code == 401
         alice = await login(owner, OWNER)
+        assert "library_transfers" not in (await owner.get("/v1/features")).json()
         bob = await login(other, OTHER)
         assert (await other.get(catalog)).status_code == 404
         assert (await owner.get(catalog)).json() == {"items": [], "sessions": []}
@@ -99,7 +100,10 @@ async def test_network_is_owned_and_uses_recent_login(
                 return []
             return [DeviceView(DEVICE, "laptop", True, frozenset({"files.v2", "transfer.v1"}))]
 
-        connection.devices = views
+        async def owned(ctx, key):
+            return next((d for d in await views(ctx) if d.id == key), None)
+
+        connection.owned = owned
         started = asyncio.Event()
 
         probes = []

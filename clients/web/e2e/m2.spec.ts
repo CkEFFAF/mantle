@@ -3806,7 +3806,8 @@ test('M6 standalone transfers refresh after reconnect and hide paths on denied r
   const live = await installWorkspace(page)
   const device = { id: id(887), name: 'Lab', status: 'offline', revoked_at: null, labels: [],
     certificate_expires_at: now, client_version: '0.1', protocol_version: 4, inventory: {}, last_seen_at: now }
-  await page.route('**/v1/features', route => route.fulfill({ json: { workspace: true, network: true } }))
+  // Earlier gateways have both features without the mixed library queue.
+  await page.route('**/v1/features', route => route.fulfill({ json: { workspace: true, network: true, layouts: true } }))
   await page.route('**/v1/devices/' + device.id, route => route.fulfill({ json: device }))
   const item = { id: id(888), source_device: device.id, dest_device: id(889), source_path: '/work/draft',
     dest_path: '/work/result', status: 'paused', size: 1024, bytes_done: 256, updated_at: now }

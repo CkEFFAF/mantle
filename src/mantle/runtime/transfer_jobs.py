@@ -3,9 +3,11 @@
 import asyncio
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import timedelta
+from typing import Protocol
 from uuid import UUID
 
 from mantle.core.protocol import Clock
@@ -18,24 +20,39 @@ from mantle.substrate.transfers_protocol import (
     TransferStore,
 )
 
-from .protocol import DeviceBridge, DeviceOffline
-from .transfer import FILES_V2, HASH_TIMEOUT_S, CheckedBridge, TransferFailed, copy_file
+from .protocol import DeviceBridge, DeviceOffline, DeviceView
+from .transfer import (
+    FILES_V2,
+    HASH_TIMEOUT_S,
+    CheckedBridge,
+    LibrarySource,
+    TransferFailed,
+    copy_file,
+)
 
 _LOG = logging.getLogger(__name__)
 STALE_AFTER = timedelta(minutes=20)
 
 
-async def require_endpoints(bridge: DeviceBridge, ctx: TenantContext, item: Transfer) -> None:
-    endpoints = {device.id: device for device in await bridge.devices(ctx)}
-    for key in (item.source_device, item.dest_device):
-        if key not in endpoints:
+class TransferBridge(DeviceBridge, Protocol):
+    async def owned(self, ctx: TenantContext, device_id: UUID) -> DeviceView | None: ...
+
+    def with_file_guard(self, guard: Callable[[], Awaitable[None]]) -> DeviceBridge:
+        """Revalidate a write after acquiring the device's send lock."""
+        ...
+
+
+async def require_endpoints(bridge: TransferBridge, ctx: TenantContext, item: Transfer) -> None:
+    for key in sorted(item.devices()):
+        endpoint = await bridge.owned(ctx, key)
+        if endpoint is None:
             raise TransferMissing
-        if not endpoints[key].online:
+        if not endpoint.online:
             raise DeviceOffline
-        if FILES_V2 not in endpoints[key].features:
-            raise TransferFailed("unsupported", "Upgrade both devices to use verified transfers")
-    if "transfer.v1" not in endpoints[item.dest_device].features:
-        raise TransferFailed("unsupported", "Upgrade the destination for verified transfers")
+        if FILES_V2 not in endpoint.features:
+            raise TransferFailed("unsupported", "Upgrade the device to use verified transfers")
+        if key == item.dest_device and "transfer.v1" not in endpoint.features:
+            raise TransferFailed("unsupported", "Upgrade the destination for verified transfers")
     if (
         item.on_conflict != "rename"
         and item.source_device == item.dest_device
@@ -46,7 +63,6 @@ async def require_endpoints(bridge: DeviceBridge, ctx: TenantContext, item: Tran
 
 async def choose_destination(bridge: DeviceBridge, ctx: TenantContext, item: Transfer) -> Transfer:
     """Select a name after admission and before the first chunk. The final no-replace commit still decides races."""
-    await require_endpoints(bridge, ctx, item)
     if item.on_conflict != "rename" or item.dest_resolved:
         return item
     path = item.dest_path
@@ -87,8 +103,9 @@ class CopyJob:
     ctx: TenantContext
     item: Transfer
     store: TransferStore
-    bridge: DeviceBridge
+    bridge: TransferBridge
     clock: Clock
+    library: LibrarySource | None = None
 
     async def change(self, request: Change) -> None:
         self.item = await self.store.change(self.ctx, self.item, request, self.clock.now())
@@ -96,6 +113,11 @@ class CopyJob:
     async def guard(self) -> None:
         if await self.store.get(self.ctx, self.item.id) != self.item:
             raise TransferConflict
+
+    async def guard_write(self) -> None:
+        await self.guard()
+        if self.library is not None:
+            await self.library.check()
 
     async def summary(self, size: int, digest: str | None, offset: int) -> bool:
         if (
@@ -128,6 +150,10 @@ class CopyJob:
 
     async def verify(self) -> None:
         if self.item.status == "running":
+            # Reject a withdrawal during the last stage before entering the
+            # ambiguous delivery window. The commit invocation checks again.
+            if self.library is not None:
+                await self.library.check()
             await self.change(Change("verifying"))
 
     async def discard(self) -> None:
@@ -153,9 +179,7 @@ class CopyJob:
         row = self.item
         if row.status != "verifying" or self.clock.now() - row.updated_at < STALE_AFTER:
             raise TransferConflict
-        dest = next(
-            (d for d in await self.bridge.devices(self.ctx) if d.id == row.dest_device), None
-        )
+        dest = await self.bridge.owned(self.ctx, row.dest_device)
         if not dest:
             raise TransferMissing
         if not dest.online:
@@ -182,7 +206,20 @@ class CopyJob:
         item = self.item
         try:
             try:
-                checked = CheckedBridge(self.bridge, self.guard)
+                origin = item.source_device or self.library
+                if origin is None or (
+                    self.library is not None
+                    and (self.library.item, self.library.version)
+                    != (item.source_item, item.source_version)
+                ):
+                    raise TransferFailed("source_changed", "The library version is unavailable")
+                await require_endpoints(self.bridge, self.ctx, item)
+                # Read-only reconciliation after a lost commit reply checks the
+                # destination even if the library version has since changed.
+                bridge = (
+                    self.bridge.with_file_guard(self.guard_write) if self.library else self.bridge
+                )
+                checked = CheckedBridge(bridge, self.guard)
                 selected = await choose_destination(checked, self.ctx, item)
                 if selected.dest_resolved and not item.dest_resolved:
                     await self.change(Change("running", destination=selected.dest_path))
@@ -190,7 +227,7 @@ class CopyJob:
                 result = await copy_file(
                     checked,
                     self.ctx,
-                    source=item.source_device,
+                    source=origin,
                     source_path=item.source_path,
                     target=item.dest_device,
                     target_path=item.dest_path,
@@ -209,6 +246,7 @@ class CopyJob:
             except TransferFailed as exc:
                 known = {
                     "source_changed",
+                    "storage_unavailable",
                     "corrupt",
                     "too_large",
                     "already_exists",

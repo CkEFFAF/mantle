@@ -1,4 +1,9 @@
 export const libraryZh = {
+  personal: '个人资料库', send: '发送到设备', confirmSend: '确认写入设备', track: '查看传输', close: '关闭',
+  sendHint: '将当前版本复制到自己的在线设备。单个文件最大 1 GiB，关闭网页后仍会继续传输。',
+  noDevice: '没有可用的在线设备。请连接自己的设备后重试。', chooseDevice: '选择在线设备',
+  noRoot: '未检测到可用目录。请更新设备端并允许访问目标文件夹。', badName: '请填写有效的文件名，勿包含路径。',
+  queued: '已加入传输队列', checkFirst: '重试前请先查看传输记录，避免重复发送。',
   title: '资料库', all: '根目录', back: '返回资料库', up: '上一级', trash: '回收站',
   trashHint: '删除的内容保留 30 天。恢复文件夹时会一起恢复当时包含的内容。',
   noTrash: '回收站为空', empty: '这里还没有资料', emptyHint: '上传文件、新建文件夹，或保存一个网页链接。',
@@ -13,6 +18,11 @@ export const libraryZh = {
 }
 
 export const libraryEn = {
+  personal: 'Personal library', send: 'Send to device', confirmSend: 'Confirm write to device', track: 'View transfers', close: 'Close',
+  sendHint: 'Copy the current version to one of your online devices. Files up to 1 GiB keep transferring after you close the page.',
+  noDevice: 'No devices available. Connect one of your devices and try again.', chooseDevice: 'Choose an online device',
+  noRoot: 'No folders available. Update the device client and allow a destination folder.', badName: 'Enter a valid filename without a path.',
+  queued: 'Transfer queued', checkFirst: 'Check your transfers before retrying to avoid duplicate copies.',
   title: 'Library', all: 'Root folder', back: 'Back to library', up: 'Up one folder', trash: 'Trash',
   trashHint: 'Items stay in trash for 30 days. Restoring a folder also restores its contents.',
   noTrash: 'Trash is empty', empty: 'This folder is empty', emptyHint: 'Upload a file, create a folder or save a web link.',

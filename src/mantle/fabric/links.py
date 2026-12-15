@@ -154,7 +154,13 @@ class _Wire:
         self._received_id = frame.id
         return frame
 
-    async def send(self, frame: Frame, *, on_id: Callable[[int], None] | None = None) -> int:
+    async def send(
+        self,
+        frame: Frame,
+        *,
+        on_id: Callable[[int], None] | None = None,
+        before_send: Callable[[], Awaitable[None]] | None = None,
+    ) -> int:
         """Number the frame as it is sent, so identifiers always increase on the wire.
 
         ``on_id`` runs before the bytes leave, so a reply cannot outrun its bookkeeping.
@@ -162,6 +168,8 @@ class _Wire:
         async with self._sending:
             if self._closed:
                 raise SocketClosed
+            if before_send is not None:
+                await before_send()
             number = self.next_id()
             numbered = frame.model_copy(update={"id": number})
             if on_id is not None:
@@ -590,6 +598,7 @@ class DeviceLinks:
         lease_epoch: int | None = None,
         timeout_s: float = 600,
         listener: InvokeListener | None = None,
+        before_send: Callable[[], Awaitable[None]] | None = None,
     ) -> ResultPayload:
         """Run an operation on a connected device of the owner and wait for its result."""
         session = self._active.get(device_id)
@@ -681,6 +690,20 @@ class DeviceLinks:
             frame_id = number
             session.pending[number] = pending
 
+        async def revalidate() -> None:
+            # A version or link may be withdrawn while queued behind another frame.
+            # Release all database transactions before writing to the socket.
+            async with asyncio.timeout(5):
+                if (
+                    not {"files.v2", "transfer.v1"}.issubset(session.features)
+                    or not await session.store.current_link(session.link)
+                    or self._clock.now() >= session.identity.expires_at
+                    or self._active.get(device_id) is not session
+                ):
+                    raise DeviceUnavailable("The transfer connection changed")
+                if before_send is not None:
+                    await before_send()
+
         try:
             await session.wire.send(
                 InvokeFrame(
@@ -690,6 +713,7 @@ class DeviceLinks:
                     ),
                 ),
                 on_id=track,
+                before_send=revalidate if before_send is not None else None,
             )
             result = await asyncio.wait_for(asyncio.shield(pending.result), timeout_s)
             await check_link()
@@ -698,7 +722,8 @@ class DeviceLinks:
             raise DeviceUnavailable("The device disconnected") from None
         except (TimeoutError, asyncio.CancelledError):
             pending.stop_calls()
-            await self._cancel(session, frame_id, run_id)
+            if frame_id >= 0:
+                await self._cancel(session, frame_id, run_id)
             raise
         finally:
             session.pending.pop(frame_id, None)

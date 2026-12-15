@@ -190,6 +190,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0049 | `transfers`、`transfer_chunks` | M6-05 |
 | 0050 | `sync_epochs`、`device_outbox_receipts` | M6-04 |
 | 0050a | `mantle_backup` 读取 `admin.record_schemas` 与 `admin.jobs_id_seq`（备份可读全部表与序列） | M7-05 |
+| 0050b | `transfers` 的 `source_device` 可空，个人资料库来源通过所有者、条目、版本外键绑定 `file_versions` | M6-05 |
 | 0051 | `plugin_installs`、`plugin_storage` | M7-01 |
 | 0052 | `admin.backup_destinations`、`admin.backup_runs`、`export_jobs` | M7-05 |
 | 0053 | `user_data_keys` 的口令包装模式与加密列标记 | M7-07 |
@@ -450,7 +451,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 触发器（M5） | `/v1/triggers[/{id}]`、`POST /v1/triggers/{id}/fire`、`GET /v1/triggers/{id}/fires`、`POST /v1/hooks/{trigger_id}/{secret}`（无会话；秘密常量时间比较；每触发器 60/分钟） |
 | 工作流（M5） | `/v1/workflows[/{id}]`、`POST /v1/workflows/import` 预览、`POST /v1/workflows/import/confirm` 确认保存、`POST /v1/workflows/{id}/runs`、`GET /v1/workflow-runs/{id}`、`POST /v1/workflow-runs/{id}/cancel|signal` |
 | 通知渠道（M5） | `/v1/notification-channels[/{id}]`、`POST …/{id}/verify`、`POST …/{id}/resend`、`POST …/activity`、`PUT …/schedule`，见[投递配置](development/m5-channels.md) |
-| 设备网络（M6） | `POST /v1/devices/{id}/links`（经此设备添加）、`GET /v1/devices/graph`、`GET /v1/devices/{id}/agents`、`/v1/transfers[/{id}]`、`POST /v1/transfers/{id}/pause|resume|cancel`、`GET /v1/devices/{id}/proxy/{port}/{path}`（代理源，见 m11） |
+| 设备网络（M6） | `POST /v1/devices/{id}/links`（经此设备添加）、`GET /v1/devices/graph`、`GET /v1/devices/{id}/agents`、`/v1/transfers[/{id}]`、`GET /v1/transfers/queue/recent`、`POST /v1/transfers/from-library`（自有设备、指定当前版本、确认写入，见 [m23](specs/modules/m23-file-transfer.md)）、`POST /v1/transfers/{id}/pause|resume|cancel`、`GET /v1/devices/{id}/proxy/{port}/{path}`（代理源，见 m11） |
 | 插件（M7） | `GET /v1/plugins`（目录与已安装）、`POST /v1/plugins/install`（上传 `.mpk`，S↑）、`PATCH /v1/plugins/{id}`（启停、权限）、`DELETE /v1/plugins/{id}`、`/plugin-api/v1/*`（仅插件宿主经 Unix socket） |
 | 导出与账户（M7） | `POST /v1/me/export`（S↑）、`GET /v1/me/exports/{id}`、`GET /v1/me/exports/{id}/download?token=`、`POST /v1/me/delete`（S↑，7 天冷静期） |
 | 运维（M7，管理员） | `/admin/v1/backups/destinations[/{id}]`、`POST /admin/v1/backups/run`、`GET /admin/v1/backups/runs`、`POST /admin/v1/backups/runs/{id}/verify`、`GET /admin/v1/upgrade/plan` |

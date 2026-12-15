@@ -30,7 +30,7 @@ class TransferBusy(Exception):
 @dataclass(frozen=True, slots=True)
 class Transfer:
     id: UUID
-    source_device: UUID
+    source_device: UUID | None
     source_path: str
     dest_device: UUID
     dest_path: str
@@ -46,6 +46,24 @@ class Transfer:
     manifest_sha256: str | None = None
     error_code: str | None = None
     dest_resolved: bool = False
+    source_item: UUID | None = None
+    source_version: UUID | None = None
+
+    def __post_init__(self) -> None:
+        if self.source_device is not None:
+            if self.source_item is not None or self.source_version is not None:
+                raise TransferConflict
+        elif (
+            self.source_item is None
+            or self.source_version is None
+            or self.on_conflict == "overwrite"
+        ):
+            raise TransferConflict
+
+    def devices(self) -> set[UUID]:
+        if self.source_device is None:
+            return {self.dest_device}
+        return {self.source_device, self.dest_device}
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,7 +159,7 @@ class TransferStore(Protocol):
     async def get(self, ctx: TenantContext, key: UUID) -> Transfer | None:
         raise NotImplementedError
 
-    async def recent(self, ctx: TenantContext) -> list[Transfer]:
+    async def recent(self, ctx: TenantContext, *, devices_only: bool = False) -> list[Transfer]:
         raise NotImplementedError
 
     async def change(

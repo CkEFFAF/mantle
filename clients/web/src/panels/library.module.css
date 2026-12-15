@@ -11,7 +11,7 @@
 .library small, .library p { color: var(--muted); }
 .library small { display: block; font-size: 12px; line-height: 1.65; }
 .library svg { width: 16px; height: 16px; flex: none; }
-.library :is(button, a), .box input, .tools input {
+.library :is(button, a), .box input, .box select, .tools input {
   font: inherit;
   background: var(--surface);
   color: var(--ink);
@@ -52,6 +52,10 @@
 .box { display: grid; gap: 12px; background: var(--canvas); padding: 16px; border: 1px solid var(--border); border-radius: 12px; margin-top: 14px; }
 .box label { display: grid; gap: 5px; min-width: 0; font-weight: 500; }
 .box progress { width: 100%; accent-color: var(--primary); }
+.send { flex: 1 0 100%; min-width: 0; box-sizing: border-box; margin-top: 4px; }
+.send :is(input, select) { width: 100%; font-weight: 400; }
+.send h3, .send p { margin: 0; }
+.send bdi { font-family: monospace; }
 .rows { margin: 0 0 12px; padding: 0; list-style: none; }
 .rows li { border-bottom: 1px solid var(--border); }
 .rows li[data-active=true] { background: var(--canvas); border-radius: 12px; border-bottom-color: transparent; }

@@ -19,13 +19,24 @@ from .transfers_protocol import (
 
 
 class InMemoryTransferStore:
-    def __init__(self, owns: Callable[[TenantContext, UUID], bool]) -> None:
+    def __init__(
+        self,
+        owns: Callable[[TenantContext, UUID], bool],
+        current: Callable[[TenantContext, UUID, UUID], bool] | None = None,
+    ) -> None:
         self.owns = owns
+        self.current = current
         self.rows: dict[tuple[UUID, UUID], Transfer] = {}
         self.chunks: dict[tuple[UUID, UUID], list[str]] = {}
 
     def _capacity(self, ctx: TenantContext, item: Transfer) -> None:
-        for d in {item.source_device, item.dest_device}:
+        if item.source_item is not None and (
+            not self.current
+            or not item.source_version
+            or not self.current(ctx, item.source_item, item.source_version)
+        ):
+            raise TransferMissing
+        for d in item.devices():
             if not self.owns(ctx, d):
                 raise TransferMissing
             if (
@@ -50,9 +61,13 @@ class InMemoryTransferStore:
     async def get(self, ctx: TenantContext, key: UUID) -> Transfer | None:
         return self.rows.get((ctx.user_id, key))
 
-    async def recent(self, ctx: TenantContext) -> list[Transfer]:
+    async def recent(self, ctx: TenantContext, *, devices_only: bool = False) -> list[Transfer]:
         return sorted(
-            [item for (owner, _), item in self.rows.items() if owner == ctx.user_id],
+            [
+                item
+                for (owner, _), item in self.rows.items()
+                if owner == ctx.user_id and (not devices_only or item.source_device is not None)
+            ],
             key=lambda t: (t.created_at, t.id),
             reverse=True,
         )[:100]

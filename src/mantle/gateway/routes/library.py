@@ -171,23 +171,27 @@ def _fail(error: LibraryError) -> NoReturn:
     ) from None
 
 
+async def open_library(request: Request, principal: CurrentPrincipal) -> Library:
+    state = request.app.state
+    db = await identity_database(request)
+    return Library(
+        PostgresLibraryStore(db, state.library_clock),
+        state.library_objects,
+        state.library_staging,
+        principal.tenant(),
+        state.library_clock,
+        state.library_ids,
+        state.library_quota,
+        "pat" if principal.kind is PrincipalKind.PAT else "session",
+    )
+
+
 async def library_service(
     request: Request, principal: CurrentPrincipal, response: Response
 ) -> AsyncIterator[Library]:
     response.headers["Cache-Control"] = "private, no-store"
-    state = request.app.state
-    db = await identity_database(request)
     try:
-        yield Library(
-            PostgresLibraryStore(db, state.library_clock),
-            state.library_objects,
-            state.library_staging,
-            principal.tenant(),
-            state.library_clock,
-            state.library_ids,
-            state.library_quota,
-            "pat" if principal.kind is PrincipalKind.PAT else "session",
-        )
+        yield await open_library(request, principal)
     except LibraryError as error:
         _fail(error)
 
