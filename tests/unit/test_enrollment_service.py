@@ -54,6 +54,7 @@ async def test_enrollment_service_rejects_invalid_inputs_without_consuming_token
     )
     for changed, code in (
         (replace(draft, token="invalid"), ErrorCode.NOT_FOUND),
+        (replace(draft, via=UUID(int=108)), ErrorCode.NOT_FOUND),
         (replace(draft, public_key="!"), ErrorCode.VALIDATION_FAILED),
         (replace(draft, csr="not a CSR"), ErrorCode.VALIDATION_FAILED),
         (replace(draft, protocol_versions=(3,)), ErrorCode.VALIDATION_FAILED),

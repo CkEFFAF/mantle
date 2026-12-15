@@ -16,10 +16,14 @@ from .protocol import UnitOfWork, validate_scope_limit
 from .shares_protocol import (
     AmbiguousConfirmation,
     GrantChanges,
+    GuestActivity,
+    GuestStage,
     Invitation,
     InvitationLimit,
     SharedDevice,
     SharedGrant,
+    can_run_guest,
+    guest_event,
     share_event,
 )
 
@@ -257,6 +261,52 @@ class InMemorySharingStore:
             self._audit(unit, grant, ctx.user_id, event="grant.revoked")
             self._grants[grant.id] = grant
             return deepcopy(grant)
+
+    async def guest_history(self, ctx: TenantContext, device_id: UUID) -> list[GuestActivity]:
+        from typing import cast
+
+        from .protocol import Owner
+
+        return [
+            GuestActivity(
+                UUID(str(row.payload["job_id"])),
+                UUID(str(row.payload["grantee_id"])),
+                cast("GuestStage", row.payload["stage"]),
+                row.ts,
+            )
+            for row in reversed(self._events._events)
+            if row.type == "guest.job"
+            and row.owner == Owner.user(ctx.user_id)
+            and row.payload.get("device_id") == str(device_id)
+        ][:20]
+
+    async def guest_job(
+        self,
+        ctx: TenantContext,
+        device_id: UUID,
+        grant_id: UUID,
+        job: UUID,
+        stage: GuestStage,
+        now: datetime,
+    ) -> bool:
+        async with self._events._unit_of_work(None) as unit:
+            grant = self._grants.get(grant_id)
+            if (
+                not grant
+                or grant.grantee_id != ctx.user_id
+                or grant.device_id != device_id
+                or (
+                    stage != "cancelled"
+                    and (
+                        not can_run_guest(grant, now)
+                        or not await self.shared_devices(ctx, now, device_id=device_id, limit=1)
+                    )
+                )
+            ):
+                return False
+            for owner in (grant.owner_id, grant.grantee_id):
+                self._events._append(unit, guest_event(owner, grant, job, stage))
+            return True
 
     async def grants(self, ctx: TenantContext, device_id: UUID) -> list[SharedGrant]:
         visible = [

@@ -3495,7 +3495,7 @@ test('M6 device network shows actual hops and adds an owner link without sending
   await page.route('**/v1/devices/*/links', route => {
     expect(route.request().postDataJSON()).toEqual({ alias: 'research', kind: 'ssh', to_device: target })
     const link = { id: id(812), from_device: source, to_device: target, alias: 'research', created_at: now,
-      status: 'online' as const, last_probe_at: now, rtt_ms: 5, bandwidth_mbps: null, kind: 'ssh' }
+      status: 'online' as const, last_probe_at: now, rtt_ms: 5, bandwidth_mbps: 12.45, kind: 'ssh' }
     graph.links.push(link)
     return route.fulfill({ status: 201, json: link })
   })
@@ -3505,5 +3505,236 @@ test('M6 device network shows actual hops and adds an owner link without sending
   await page.locator('input[name=alias]').fill('research')
   await page.locator('form button[type=submit]').click()
   await expect(page.getByText('research ·', { exact: false })).toBeVisible()
+  await expect(page.getByText(/5\.0 ms · 12\.45 Mbit\/s/)).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('m6-network.png') })
+})
+
+test('M6 verified file transfer can pause, resume and cancel from the files panel', async ({ page }, testInfo) => {
+  await installLayouts(page)
+  await page.route('**/v1/features', route => route.fulfill({ json: { workspace: true, layouts: true, network: true } }))
+  const source = { id: id(882), name: 'Studio', status: 'online', revoked_at: null }
+  const target = { ...source, id: id(883), name: 'Lab' }
+  const file = { name: 'report.csv', kind: 'file', path: '/work/report.csv', size: 1048576, mtime: 1700000000 }
+  await page.route('**/v1/devices**', route => {
+    const url = new URL(route.request().url())
+    if (url.pathname.endsWith('/invoke')) return route.fulfill({ json: { ok: true, data: { allowed: ['/work'], file_service: 'files.v2' } } })
+    if (url.pathname.endsWith('/files')) return route.fulfill({ json: { path: '/work', entries: [file], next_cursor: null } })
+    return route.fulfill({ json: url.pathname.endsWith(source.id) ? source : { items: [source, target], next_cursor: null } })
+  })
+  const transfer = { id: id(884), source_device: source.id, dest_device: target.id, source_path: file.path,
+    dest_path: '/work/report.csv', status: 'running', size: 1048576, bytes_done: 524288, updated_at: now }
+  let created = false
+  const actions: string[] = []
+  await page.route('**/v1/transfers**', route => {
+    const request = route.request()
+    if (request.method() === 'GET') return route.fulfill({ json: { items: created ? [transfer] : [] } })
+    const op = request.url().split('/').pop() ?? ''
+    actions.push(op)
+    if (op === 'transfers') {
+      expect(request.postDataJSON()).toMatchObject({ from_device: source.id, to_device: target.id, on_conflict: 'fail' })
+      created = true
+    }
+    transfer.status = op === 'pause' ? 'paused' : op === 'cancel' ? 'cancelled' : 'running'
+    return route.fulfill({ json: transfer, status: op === 'transfers' ? 202 : 200 })
+  })
+  await page.goto('/files/' + source.id)
+  await page.getByRole('button', { name: 'Copy to…' }).click()
+  await page.locator('select[name=to_device]').selectOption(target.id)
+  await page.locator('input[name=track]').check()
+  await page.getByRole('button', { name: 'Copy', exact: true }).click()
+  await expect(page.getByRole('progressbar', { name: transfer.dest_path })).toHaveAttribute('value', '50')
+  await page.getByRole('button', { name: 'Pause', exact: true }).click()
+  await expect(page.getByText('Paused', { exact: true })).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('m6-transfers.png') })
+  await page.getByRole('button', { name: 'Resume', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(page.getByText('Cancelled', { exact: true })).toBeVisible()
+  expect(actions).toEqual(['transfers', 'pause', 'resume', 'cancel'])
+})
+
+test('M6 keeps the winning run when accepting a late result as reference', async ({ page }) => {
+  await installWorkspace(page)
+  const run = { id: id(859), device_id: id(860), attempt: 1, status: 'failed', started_at: now, summary: 'Lease expired' }
+  const late = { dispatch_id: id(861), device_id: run.device_id, step: 1, epoch: 3, exit_code: 0, timed_out: false, received_at: now }
+  let accepted = 0
+  await page.route('**/v1/features', route => route.fulfill({ json: { workspace: true, network: true } }))
+  await page.route('**/v1/tasks/*/runs', route => route.fulfill({ json: [run] }))
+  const path = '**/v1/runs/' + run.id + '/late-results'
+  await page.route(path, route => route.fulfill({ json: [{ ...late, adopted_at: accepted ? now : null }] }))
+  await page.route(path + '/' + late.dispatch_id + '/adopt', route => {
+    expect(route.request().method()).toBe('POST')
+    expect(route.request().headers()['x-csrf-token']).toBe('fixture-csrf')
+    accepted += 1
+    return route.fulfill({ status: 204 })
+  })
+  await page.goto('/tasks')
+  await page.getByRole('button', { name: 'Run history' }).first().click()
+  await expect(page.getByText('Step 2 · Lease 3 · Exit 0')).toBeVisible()
+  await page.getByRole('button', { name: 'Accept as reference' }).click()
+  await expect(page.getByText('Accepted', { exact: true })).toBeVisible()
+  await expect(page.getByText('Lease expired', { exact: true })).toBeVisible()
+  expect(accepted).toBe(1)
+})
+
+test('M6 guest sandbox requires consent and hides output after the grant is withdrawn', async ({ page }) => {
+  await installWorkspace(page)
+  const deviceId = id(862)
+  const device = { id: deviceId, name: 'Shared workstation', shared_by: id(99), permissions: { 'device.view': true, exec: true }, status: 'online' }
+  let revoked = false
+  let count = 0
+  await page.route('**/v1/features', route => route.fulfill({ json: { workspace: true, network: true } }))
+  const root = '**/v1/devices/' + deviceId
+  await page.route(root, route => route.fulfill({ json: { ...device, permissions: { ...device.permissions, exec: !revoked } } }))
+  await page.route(root + '/capabilities', route => route.fulfill({ json: [] }))
+  await page.route(root + '/guest-jobs', route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: [{ job_id: id(865), grantee_id: user, stage: 'finished', ts: now }] })
+    count += 1
+    expect(route.request().headers()['x-csrf-token']).toBe('fixture-csrf')
+    expect(route.request().postDataJSON()).toEqual({ input: 'sample', timeout_s: 60, confirmed: true })
+    if (count === 2) {
+      revoked = true
+      return route.fulfill({ status: 404, json: { error: { code: 'not_found' } } })
+    }
+    return route.fulfill({ json: { exit_code: 0, output: '<b>guest text</b>' } })
+  })
+  await page.goto('/devices/' + deviceId)
+  const run = page.getByRole('button', { name: 'Run guest job' })
+  const consent = page.getByLabel('Send this input to the shared device')
+  await expect(run).toBeDisabled()
+  await consent.check()
+  await page.getByLabel('Job input').fill('sample')
+  await expect(run).toBeDisabled()
+  await consent.check()
+  await run.click()
+  await expect(page.getByText('<b>guest text</b>', { exact: true })).toBeVisible()
+  await expect(consent).not.toBeChecked()
+  await page.getByText('Guest job history', { exact: true }).click()
+  await expect(page.getByText(/Finished ·/).first()).toBeVisible()
+  await consent.check()
+  await run.click()
+  await expect.poll(() => count).toBe(2)
+  await expect(page.getByText('<b>guest text</b>')).not.toBeVisible()
+  await page.reload()
+  await expect(page.getByText('Shared workstation', { exact: true }).first()).toBeVisible()
+  await expect(run).toHaveCount(0)
+})
+
+test('M6 owner saves a verified patch to their personal library without applying it', async ({ page }) => {
+  await installWorkspace(page)
+  const device = { id: id(875), name: 'Studio', status: 'online', labels: [], revoked_at: null,
+    client_version: '0.1.3', protocol_version: 4, certificate_expires_at: resetAt }
+  const root = '**/v1/devices/' + device.id
+  const session = id(876)
+  const tag = session.replaceAll('-', '')
+  const digest = 'af2bdbe1aa9b6ec1e2ade1d694f41fc71a831d0268e9891562113d8a62add1bf'
+  const patch = Buffer.from('sample')
+  const name = 'mantle-' + tag + '.patch'
+  const uploaded = id(880)
+  const scope = 'user:' + user
+  const calls: string[] = []
+  await page.route('**/v1/features', route => route.fulfill({ json: { workspace: true, network: true, layouts: true } }))
+  await page.route(root, route => route.fulfill({ json: device }))
+  await page.route(root + '/inventory', route => route.fulfill({ json: { updated_at: now, excluded: [], data: {} } }))
+  await page.route(root + '/capabilities', route => route.fulfill({ json: [] }))
+  await page.route(root + '/events**', route => route.fulfill({ json: { items: [], next_cursor: null } }))
+  await page.route(root + '/grants', route => route.fulfill({ json: [] }))
+  await page.route(root + '/agents', route => route.fulfill({ json: {
+    items: [{ id: id(877), adapter: 'Editor', available: true, tier: 'acp' }],
+    sessions: [{ id: session, install_id: id(877), status: 'done', started_at: now, usage: {},
+      workspace: { patch: tag + '.patch', patch_sha256: digest } },
+    { id: id(878), install_id: id(877), status: 'done', started_at: now, usage: {}, workspace: { patch: 'unverified.patch' } }],
+  } }))
+  await page.route(root + '/agents/sessions/' + session + '/patch', route => {
+    const request = route.request()
+    expect(request.method()).toBe('POST')
+    expect(request.headers()['x-csrf-token']).toBe('fixture-csrf')
+    calls.push('read')
+    return route.fulfill({ contentType: 'application/octet-stream', body: calls.length === 1 ? Buffer.from('changed') : patch })
+  })
+  await page.route('**/v1/uploads**', route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (path === '/v1/uploads') {
+      expect(request.postDataJSON()).toMatchObject({ scope_id: scope, parent_id: null, name, size: patch.length, expected_sha256: digest })
+      calls.push('begin')
+      return route.fulfill({ json: { id: id(879), scope_id: scope, name, size: patch.length, part_size: 8388608, received: {}, expected_sha256: digest } })
+    }
+    if (request.method() === 'PUT') {
+      expect(request.postDataBuffer()).toEqual(patch)
+      expect(request.headers()['x-part-sha256']).toBe(digest)
+      calls.push('write')
+      return route.fulfill({ json: { sha256: digest } })
+    }
+    expect(path).toBe('/v1/uploads/' + id(879) + '/complete')
+    calls.push('complete')
+    return route.fulfill({ json: { ...base, id: uploaded, name, scope_id: scope, trust: 'untrusted' } })
+  })
+  await page.goto('/devices/' + device.id)
+  const save = page.getByRole('button', { name: 'Save patch to personal library' })
+  await expect(save).toHaveCount(1)
+  await save.click()
+  await expect.poll(() => calls.length).toBe(1)
+  await expect(save).toBeEnabled()
+  expect(calls).toEqual(['read'])
+  await save.click()
+  await expect(page.getByRole('link', { name: 'Open saved patch' })).toHaveAttribute('href', '/library?focus=' + uploaded)
+  expect(calls).toEqual(['read', 'read', 'begin', 'write', 'complete'])
+})
+
+test('M6 enrolls a new relay target without a secret in either terminal command', async ({ page }, testInfo) => {
+  await installWorkspace(page)
+  const source = id(910)
+  const link = id(911)
+  const target = id(912)
+  const token = 'only-for-the-enrollment-dialog'
+  const graph: Schemas['GraphView'] = {
+    devices: [{ id: source, name: 'Studio', online: true, relay: true, path: [source] }], links: [],
+  }
+  let verified = false
+  await page.route('**/v1/features', route => route.fulfill({ json: { workspace: true, network: true } }))
+  await page.route('**/v1/devices/graph', route => route.fulfill({ json: graph }))
+  await page.route('**/v1/auth/step-up', route => {
+    verified = true
+    return route.fulfill({ status: 204 })
+  })
+  await page.route('**/v1/devices/*/links', route => {
+    expect(route.request().postDataJSON()).toEqual({ alias: 'gpu2', kind: 'ssh', to_device: null })
+    graph.links.push({ id: link, from_device: source, to_device: null, kind: 'ssh', alias: 'gpu2',
+      status: 'pending', last_probe_at: null, created_at: now, rtt_ms: null, bandwidth_mbps: null })
+    return route.fulfill({ status: 201, json: graph.links[0] })
+  })
+  await page.route(`**/v1/devices/${source}/links/${link}/enrollment`, route => {
+    expect(verified).toBe(true)
+    expect(route.request().headers()['x-csrf-token']).toBe('fixture-csrf')
+    expect(route.request().postData()).toBeNull()
+    return route.fulfill({ status: 201, json: { server: 'https://example.test:9443', token,
+      port: 18003, expires_at: new Date(Date.now() + 900_000).toISOString() } })
+  })
+  await page.goto('/network')
+  await page.locator('select[name=target]').selectOption('new')
+  await page.locator('input[name=alias]').fill('gpu2')
+  await page.locator('form button[type=submit]').click()
+  await expect(page.getByRole('button', { name: 'Connect', exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Enroll new device' }).click()
+  await expect(page.locator('code')).toHaveText(`mantle device relay prepare gpu2 --link ${link}`)
+  await page.getByRole('button', { name: 'Start enrollment' }).click()
+  const credential = page.locator('input[name=credential]')
+  await credential.fill('synthetic-confirmation')
+  await credential.press('Enter')
+  await expect(page.locator('code')).toHaveText(`mantle device enroll --server "https://example.test:9443" --via ${source} --via-port 18003`)
+  await expect(page.getByText(token)).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath('m6-enrollment.png') })
+  await page.getByRole('button', { name: 'Show token' }).click()
+  await expect(page.getByText(token)).toBeVisible()
+  expect(page.url()).not.toContain(token)
+  const pending = graph.links[0]
+  if (!pending) throw new Error('Expected a reserved SSH link')
+  pending.to_device = target
+  graph.devices.push({ id: target, name: 'GPU2', online: false, relay: false, path: [] })
+  await page.getByRole('button', { name: 'Check enrollment' }).click()
+  await expect(page.getByText(token)).toHaveCount(0)
+  await expect(page.locator('code')).toContainText(`mantle device relay allow gpu2 --target ${target}`)
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('button', { name: 'Connect', exact: true })).toBeEnabled()
 })

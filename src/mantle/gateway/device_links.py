@@ -9,7 +9,13 @@ from http import HTTPStatus
 from uuid import UUID
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from mantle_protocol import MAX_FRAME_BYTES, CallResultPayload
+from mantle_protocol import (
+    MAX_FRAME_BYTES,
+    CallResultPayload,
+    OutboxAck,
+    OutboxBatch,
+    OutboxReceipt,
+)
 from pydantic import JsonValue
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
@@ -22,14 +28,43 @@ from mantle.core.protocol import Clock, IdSource
 from mantle.core.settings import Settings
 from mantle.fabric.links import DeviceLinks, DeviceSocket, SocketClosed
 from mantle.runtime.agent_tools import AgentToolCalls
-from mantle.substrate.database import CONNECTION_ERRORS
+from mantle.substrate.database import CONNECTION_ERRORS, Database
 from mantle.substrate.devices import PostgresDeviceRegistry, device_link_notifications
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.paths import PostgresPathStore
+from mantle.substrate.sync import PostgresDeviceSync
+from mantle.substrate.sync_protocol import Report
 
+from .path_sampling import PathSampler
 from .readiness import DatabaseProvider
 
 DEVICE_PATH = "/device/v4"
 _LOG = logging.getLogger(__name__)
+
+
+async def _accept_outbox(
+    db: Database, clock: Clock, owner: UUID, device_id: UUID, batch: OutboxBatch
+) -> OutboxAck:
+    reports = [
+        Report(
+            item.seq,
+            UUID(item.dispatch_id),
+            UUID(item.run_id),
+            item.epoch,
+            item.kind,
+            item.payload,
+        )
+        for item in batch.items
+    ]
+    decisions = await PostgresDeviceSync(db, clock).receive(
+        background_principal(owner).tenant(), device_id, reports, clock.now()
+    )
+    return OutboxAck(
+        results=[
+            OutboxReceipt(seq=item.seq, result=status)
+            for item, status in zip(batch.items, decisions, strict=True)
+        ]
+    )
 
 
 class _BrowserSocket:
@@ -183,6 +218,16 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
 
         links.on_inventory = inventory
 
+    if {"m2", "m6"} <= config.features:
+
+        async def accept(owner: UUID, device_id: UUID, batch: OutboxBatch) -> OutboxAck:
+            db = await app.state.databases.get()
+            if db is None:
+                raise SocketClosed
+            return await _accept_outbox(db, clock, owner, device_id, batch)
+
+        links.on_outbox = accept
+
     async def call(
         owner: UUID,
         device_id: UUID,
@@ -233,9 +278,26 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
             if config.database_url is not None
             else None
         )
+
+        async def sample_routes() -> None:
+            sampler = PathSampler(links, clock, ids, app.state.path_locks)
+            while True:
+                await asyncio.sleep(10)
+                try:
+                    db = await app.state.databases.get()
+                    if db is not None:
+                        await sampler.tick(PostgresPathStore(db))
+                except CONNECTION_ERRORS:
+                    _LOG.warning("Relay sampling storage unavailable")
+
+        sampling = asyncio.create_task(sample_routes()) if {"m2", "m6"} <= config.features else None
         try:
             yield
         finally:
+            if sampling is not None:
+                sampling.cancel()
+                with suppress(asyncio.CancelledError):
+                    await sampling
             if monitor is not None:
                 monitor.cancel()
                 with suppress(asyncio.CancelledError):

@@ -47,7 +47,7 @@ uv run --locked mantle-admin restore --from /srv/mantle-backups [--run RUN_ID]
 
 - [单元测试](../../tests/unit/test_backup.py)：秘密密封、文件去重、损坏与篡改检测、错误口令、非空秘密目录、口令长度、归档路径穿越、恢复时只跳过引导创建的扩展。
 - [集成测试](../../tests/integration/test_backup_restore.py)：真实 `pg_dump`/`pg_restore` 备份迁移后的数据库，恢复到新建库后逐表比对行数与迁移版本，应用角色仍受行级安全约束。另一项检查 `mantle_backup` 能读取全部表。
-- 迁移 `0048a` 补上 `admin.record_schemas` 与序列 `admin.jobs_id_seq` 对 `mantle_backup` 的读取权限；此前 `pg_dump` 会因它们失败。
+- 迁移 `0050a` 补上 `admin.record_schemas` 与序列 `admin.jobs_id_seq` 对 `mantle_backup` 的读取权限；此前 `pg_dump` 会因它们失败。
 
 ## 后续
 

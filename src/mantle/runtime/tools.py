@@ -60,6 +60,9 @@ ALWAYS_AVAILABLE = frozenset(
         "experiments.get",
     }
 )
+EXPERIMENT_ANALYSIS = frozenset({"experiments.compare", "experiments.best", "experiments.curve"})
+"""Offered to bots with the experiments panel (or that list them), so other bots' prompts
+do not pay for their schemas."""
 
 
 class ToolError(Exception):
@@ -223,6 +226,8 @@ class ToolRegistry:
     def for_bot(self, bot: Bot) -> list[Tool]:
         """The bot's tools that its permission class allows, in a stable order."""
         wanted = set(bot.tools) | ALWAYS_AVAILABLE
+        if "experiments" in bot.sidebar:
+            wanted |= EXPERIMENT_ANALYSIS
         return [
             tool
             for name, tool in sorted(self._tools.items())

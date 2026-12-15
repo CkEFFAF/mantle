@@ -16,6 +16,8 @@ import { PreviewButton } from '../viewers/preview'
 import { botsQuery } from '../workbench/queries'
 import { isMobile, useMobile } from '../../ui/mobile'
 import { FileInspector, FileSearch, readDeviceFile } from './file-service'
+import { size } from './file-size'
+import { DeviceTransfers } from './transfers'
 import ui from './files.module.css'
 
 type Decision = 'once' | 'always' | 'deny'
@@ -47,14 +49,6 @@ function canEdit(path: string, write: string[] | boolean): boolean {
   const normalize = (value: string) => (/^[A-Za-z]:[\\/]/.test(value)
     ? value.replaceAll('\\', '/').toLowerCase() : value).replace(/\/+$/, '')
   return write.some((root) => normalize(path).startsWith(normalize(root) + '/'))
-}
-
-function size(bytes: number, locale: string): string {
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  let value = bytes
-  let unit = 0
-  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1 }
-  return `${new Intl.NumberFormat(locale, { maximumFractionDigits: unit ? 1 : 0 }).format(value)} ${units[unit]}`
 }
 
 function toBase64(bytes: Uint8Array): string {
@@ -108,6 +102,7 @@ export function DeviceFiles({ deviceId, shared }: {
   const [folder, setFolder] = useState<string | null>(null)
   const [typed, setTyped] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
+  const transferCache = useQueryClient()
   const [copying, setCopying] = useState<string | null>(null)
   const info = useQuery({
     queryKey: [...viewerKey(profile.user_id), 'devices', deviceId, 'info'],
@@ -220,6 +215,17 @@ export function DeviceFiles({ deviceId, shared }: {
     const to = String(fields.get('to_device') ?? '')
     const path = String(fields.get('to_path') ?? '').trim()
     void action.action(async () => {
+      if (features.data?.network && fields.get('track') === 'on') {
+        setNotice(null)
+        responseData(await api.POST('/v1/transfers', { body: {
+          from_device: deviceId, from_path: join(current, name), to_device: to, to_path: path,
+          on_conflict: fields.get('overwrite') === 'on' ? 'overwrite' : 'fail',
+        } }))
+        setCopying(null)
+        setNotice(t('devices.transfers.started'))
+        await transferCache.invalidateQueries({ queryKey: [...viewerKey(profile.user_id), 'transfers'] })
+        return
+      }
       setNotice(t('devices.work.copying'))
       const copied = responseData(await api.POST('/v1/device-transfers', { body: {
         from_device: deviceId, from_path: join(current, name), to_device: to, to_path: path,
@@ -230,7 +236,8 @@ export function DeviceFiles({ deviceId, shared }: {
     })
   }
 
-  return <Section title={t('devices.work.files')}>
+  return <>
+  <Section title={t('devices.work.files')}>
     {readOnly && <p className={styles.meta}>{t('mobile.readOnly')}</p>}
     {!shared && <QueryStatus {...info} />}
     {!shared && info.data && allowed.length === 0 && <p className={styles.meta}>{t('devices.work.noFolders')}</p>}
@@ -274,6 +281,8 @@ export function DeviceFiles({ deviceId, shared }: {
             </select></label>
             <Input name="to_path" label={t('devices.work.targetPath')} required maxLength={1024}
               defaultValue={join(current, entry.name)} />
+            {features.data?.network && v2 && entry.kind === 'file' &&
+              <label><input type="checkbox" name="track" /> {t('devices.transfers.track')}</label>}
             <label><input type="checkbox" name="overwrite" /> {t('devices.work.overwrite')}</label>
             <button type="submit" className={styles.primary} disabled={action.busy}>{t('devices.work.copy')}</button>
           </form>}
@@ -292,6 +301,8 @@ export function DeviceFiles({ deviceId, shared }: {
     {notice && <p className={styles.meta} role="status">{notice}</p>}
     <ActionError error={action.error} />
   </Section>
+  {!shared && features.data?.network && <DeviceTransfers deviceId={deviceId} />}
+  </>
 }
 
 function DeviceCommand({ deviceId }: { deviceId: string }) {

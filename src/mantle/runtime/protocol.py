@@ -26,6 +26,7 @@ class InvokeOutcome:
     data: JsonValue = None
     error_code: str | None = None
     error: str | None = None
+    measured: Callable[[int], None] | None = None
 
 
 type ProgressSink = Callable[[float], Awaitable[None]]

@@ -24,6 +24,7 @@ from mantle.substrate.devices_protocol import (
     EnrollmentCandidate,
     EnrollmentHints,
     EnrollmentToken,
+    RelayUnavailable,
 )
 from mantle.substrate.protocol import UnitOfWork
 
@@ -57,6 +58,7 @@ class DeviceEnrollmentRequest:
     client_version: str
     protocol_versions: tuple[int, ...]
     name: str | None = None
+    via: UUID | None = None
 
 
 def _rejected() -> MantleError:
@@ -118,7 +120,13 @@ class EnrollmentService:
             self._ids(), tenant.user_id, hints, now + timedelta(minutes=ttl_minutes)
         )
         digest = sha256(token.encode("ascii")).digest()
-        await self._store.create_enrollment(tenant, record, digest, now, work=work)
+        try:
+            await self._store.create_enrollment(tenant, record, digest, now, work=work)
+        except RelayUnavailable:
+            raise _rejected() from None
+        if hints.relay:
+            # A relay token is shown once in the owner's browser only.
+            return EnrollmentLink(record.id, token, record.expires_at, {}, "")
         posix = f"mantle device enroll --server {shlex.quote(self._public_url)} --token {token}"
         origin = self._public_url.replace("'", "''")
         windows = f"mantle device enroll --server '{origin}' --token {token}"
@@ -146,6 +154,9 @@ class EnrollmentService:
         digest = sha256(request.token.encode("ascii")).digest()
 
         def build(token: EnrollmentToken) -> EnrollmentCandidate:
+            relay = token.hints.relay
+            if (relay.device if relay else None) != request.via:
+                raise _rejected()
             try:
                 certificate = self._authority.issue(
                     self._ids(), token.owner_id, public_key, request.csr.encode("utf-8")
@@ -169,7 +180,10 @@ class EnrollmentService:
                 request.name,
             )
 
-        enrolled = await self._store.enroll(digest, self._clock.now(), build, work=work)
+        try:
+            enrolled = await self._store.enroll(digest, self._clock.now(), build, work=work)
+        except RelayUnavailable:
+            raise _rejected() from None
         if enrolled is None:
             raise _rejected()
         return EnrolledDevice(

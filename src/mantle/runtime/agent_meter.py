@@ -46,6 +46,13 @@ def finish_session(
             item = delivery.get(key)
             if isinstance(item, str) and re.fullmatch(pattern, item):
                 workspace[key] = item
+        digest = delivery.get("patch_sha256")
+        if (
+            workspace.get("patch") == session.id.hex + ".patch"
+            and isinstance(digest, str)
+            and re.fullmatch("[a-f0-9]{64}", digest)
+        ):
+            workspace["patch_sha256"] = digest
     external = values.get("session_id")
     return replace(
         session,

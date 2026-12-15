@@ -144,6 +144,11 @@ _PROGRESS = "UPDATE public.tasks SET progress = $2 WHERE id = $1"
 _RUNS = f"SELECT {_RUN} FROM public.runs WHERE task_id = $1 ORDER BY attempt"
 _GET_RUN = f"SELECT {_RUN} FROM public.runs WHERE id = $1"
 _LOCK_RUN = f"SELECT {_RUN} FROM public.runs WHERE id = $1 FOR NO KEY UPDATE"
+_LOCK_BATCH_RUNS = f"""
+    SELECT {_RUN} FROM public.runs
+    WHERE id=ANY($1::uuid[]) AND task_id=ANY($2::uuid[])
+    ORDER BY id FOR NO KEY UPDATE
+"""
 _LOCK_TASK_ID = "SELECT id FROM public.tasks WHERE id = $1 FOR NO KEY UPDATE"
 _RUN_TASK_ID = "SELECT task_id FROM public.runs WHERE id = $1"
 _CLAIM_RUN = f"""
@@ -651,6 +656,19 @@ class PostgresTaskStore:
                 )
                 is not None
             )
+
+    async def _locked_runs(self, conn: Connection, run_ids: set[UUID]) -> dict[UUID, Run]:
+        # Like _locked_run, lock the parent tasks first. Use a stable order across devices.
+        ids = sorted(run_ids)
+        # Keep the two tenant-filtered lookups independent. A subquery here can
+        # turn into a repeated scan of the runs table under row-level security.
+        parents = await conn.fetch("SELECT task_id FROM public.runs WHERE id=ANY($1::uuid[])", ids)
+        tasks = await conn.fetch(
+            "SELECT id FROM public.tasks WHERE id=ANY($1::uuid[]) ORDER BY id FOR NO KEY UPDATE",
+            [parent["task_id"] for parent in parents],
+        )
+        rows = await conn.fetch(_LOCK_BATCH_RUNS, ids, [task["id"] for task in tasks])
+        return {row["id"]: _run(row) for row in rows}
 
     async def _locked_run(self, conn: Connection, run_id: UUID) -> Run | None:
         task_id = await conn.fetchval(_RUN_TASK_ID, run_id)

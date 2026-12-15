@@ -122,8 +122,15 @@ async def enroll(
     inventory: JsonObject,
     excluded: tuple[str, ...],
     tls_ca: Path | None,
+    via: UUID | None = None,
+    via_port: int | None = None,
 ) -> Enrollment:
     origin = _url(server, device=False)
+    if (via is None) != (via_port is None) or (
+        via_port is not None
+        and (not origin.startswith("https://") or not 1024 <= via_port <= 65535)
+    ):
+        raise DeviceError("Relay enrollment requires HTTPS, a jump device and a local port")
     try:
         inventory_digest(inventory, excluded)
     except ValueError:
@@ -141,8 +148,18 @@ async def enroll(
         "protocol_versions": [DEVICE_PROTOCOL],
     }
     headers = {"Idempotency-Key": secrets.token_hex(16)}
+    destination = origin
+    extensions = {}
+    if via and via_port:
+        # Change only the TCP destination. TLS authenticates the original gateway,
+        # and virtual hosting uses the original HTTPS authority, including its port.
+        address = httpx.URL(origin)
+        destination = f"https://127.0.0.1:{via_port}"
+        headers["Host"] = address.netloc.decode("ascii")
+        extensions["sni_hostname"] = address.raw_host.decode("ascii")
+        request["via"] = str(via)
     async with httpx.AsyncClient(
-        base_url=origin,
+        base_url=destination,
         verify=tls_context(tls_ca),
         follow_redirects=False,
         timeout=10,
@@ -150,7 +167,9 @@ async def enroll(
     ) as client:
         for attempt in range(2):
             try:
-                response = await client.post("/v1/devices/enroll", json=request, headers=headers)
+                response = await client.post(
+                    "/v1/devices/enroll", json=request, headers=headers, extensions=extensions
+                )
                 break
             except httpx.TransportError:
                 if attempt:

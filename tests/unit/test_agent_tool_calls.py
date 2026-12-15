@@ -60,6 +60,7 @@ async def _world(
     reader: ReadExternal | None = None,
     access: DeviceAccessStore | None = None,
     *,
+    extra: list[Tool] | None = None,
     questions=None,
     permissions=None,
     records=None,
@@ -101,6 +102,7 @@ async def _world(
             _tool("memory.recall", seen),
             _tool("memory.remember", seen, fail=True),
             _tool("device.run", seen),
+            *(extra or []),
         ]
     )
     if questions:
@@ -447,3 +449,17 @@ async def test_share_deadline_cancels_the_copy_before_the_device_callback_expire
         {"from_device": str(LAPTOP), "to_device": str(UUID(int=894))},
     )
     assert not result.ok and cancelled.is_set()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_agent_experiment_tools_require_feature_and_project(enabled: bool) -> None:
+    from mantle.runtime.experiment_tools import build_experiment_tools
+    from mantle.substrate.experiments_fakes import InMemoryExperimentStore
+
+    calls, _, run_id, _ = await _world(
+        extra=build_experiment_tools(InMemoryExperimentStore(), analysis=enabled)
+    )
+    assert ("experiments.best" in {item["name"] for item in calls.catalog()}) is enabled
+    outcome = await calls.call(ALICE, LAPTOP, run_id, 0, "experiments.best", {"metric": "loss"})
+    assert not outcome.ok
+    assert ("project" if enabled else "available") in (outcome.error or "")

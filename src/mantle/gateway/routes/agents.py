@@ -1,10 +1,14 @@
 """Agent inventory for a device's owner. Never return command lines or external session IDs."""
 
+import asyncio
+import base64
+import hashlib
+import re
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from mantle.core.errors import ErrorCode, MantleError
@@ -15,7 +19,7 @@ from mantle.substrate.agents import PostgresAgentStore
 from mantle.substrate.agents_protocol import Adapter, Tier
 from mantle.substrate.database import Database
 
-from ..authentication import BrowserPrincipal, identity_database
+from ..authentication import BrowserPrincipal, RecentPrincipal, identity_database
 from ..device_work import bridge
 
 router = APIRouter(prefix="/v1/devices", tags=["agents"])
@@ -116,4 +120,124 @@ async def agents(device_id: UUID, request: Request, principal: BrowserPrincipal)
             )
             for s in await store.sessions(ctx, device_id)
         ],
+    )
+
+
+_PATCH_BLOCK = 512 * 1024
+_PATCH_LIMIT = 8 * 1024 * 1024
+_downloading: set[UUID] = set()
+
+
+def _unavailable() -> MantleError:
+    return MantleError(ErrorCode.NOT_FOUND, "Session patch unavailable", status_code=404)
+
+
+async def _fetch_patch(
+    links: DeviceLinks, ctx: TenantContext, device: UUID, key: UUID, digest: str
+) -> bytes:
+    # One gateway event loop owns the live link. Reserve the whole download, not each RPC.
+    if device in _downloading:
+        raise MantleError(ErrorCode.STATE_CONFLICT, "Patch request in progress", status_code=409)
+    _downloading.add(device)
+    try:
+        return await _download_patch(links, ctx, device, key, digest)
+    finally:
+        _downloading.remove(device)
+
+
+async def _download_patch(
+    links: DeviceLinks, ctx: TenantContext, device: UUID, key: UUID, digest: str
+) -> bytes:
+    connection = links.connection(ctx.user_id, device)
+    if connection is None or "agent.patch.v1" not in (links.online(ctx.user_id, device) or ()):
+        raise _unavailable()
+    result = bytearray()
+    total = None
+    try:
+        async with asyncio.timeout(90):
+            while total is None or len(result) < total:
+                if links.connection(ctx.user_id, device) != connection:
+                    raise _unavailable()
+                reply = await links.invoke(
+                    ctx.user_id,
+                    device,
+                    "agent.patch",
+                    {"session_key": key.hex, "offset": len(result), "sha256": digest},
+                    run_id=key,
+                    timeout_s=15,
+                )
+                if not reply.ok or not isinstance(reply.data, dict):
+                    raise _unavailable()
+                size, offset, data = (
+                    reply.data.get("size"),
+                    reply.data.get("offset"),
+                    reply.data.get("data"),
+                )
+                if (
+                    type(size) is not int
+                    or not 0 < size <= _PATCH_LIMIT
+                    or (total is not None and size != total)
+                    or type(offset) is not int
+                    or offset != len(result)
+                    or not isinstance(data, str)
+                ):
+                    raise _unavailable()
+                total = size
+                block = base64.b64decode(data, validate=True)
+                if len(block) != min(_PATCH_BLOCK, total - offset):
+                    raise _unavailable()
+                result.extend(block)
+    except (TimeoutError, DeviceUnavailable, ValueError):
+        raise _unavailable() from None
+    if (
+        links.connection(ctx.user_id, device) != connection
+        or hashlib.sha256(result).hexdigest() != digest
+    ):
+        raise _unavailable()
+    return bytes(result)
+
+
+@router.post(
+    "/{device_id}/agents/sessions/{session_id}/patch",
+    response_class=Response,
+    responses={
+        200: {
+            "content": {
+                "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}
+            }
+        }
+    },
+    openapi_extra={"x-mantle-idempotent": False},
+)
+async def session_patch(
+    device_id: UUID, session_id: UUID, request: Request, principal: RecentPrincipal
+) -> Response:
+    """Return an owner's completed, digest-verified patch as untrusted data."""
+    ctx = principal.tenant()
+    devices = await bridge(request)
+    if not await devices.owned(ctx, device_id):
+        raise _unavailable()
+    store = PostgresAgentStore(await identity_database(request))
+    session = next((s for s in await store.sessions(ctx, device_id) if s.id == session_id), None)
+    if (
+        not session
+        or session.status != "done"
+        or session.workspace.get("patch") != session_id.hex + ".patch"
+    ):
+        raise _unavailable()
+    digest = session.workspace.get("patch_sha256")
+    links: DeviceLinks | None = getattr(request.app.state, "device_links", None)
+    if not links or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+        raise _unavailable()
+    data = await _fetch_patch(links, ctx, device_id, session_id, digest)
+    if not await devices.owned(ctx, device_id):
+        raise _unavailable()
+    return Response(
+        content=data,
+        media_type="application/octet-stream",
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": f'attachment; filename="mantle-{session_id.hex}.patch"',
+        },
     )

@@ -187,9 +187,9 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 0046 | `notification_channels` | M5-08 |
 | 0047 | `device_links` | M6-03 |
 | 0048 | `agent_installs`、`agent_sessions` | M6-01 |
-| 0048a | `mantle_backup` 读取 `admin.record_schemas` 与 `admin.jobs_id_seq`（备份可读全部表与序列） | M7-05 |
 | 0049 | `transfers`、`transfer_chunks` | M6-05 |
 | 0050 | `sync_epochs`、`device_outbox_receipts` | M6-04 |
+| 0050a | `mantle_backup` 读取 `admin.record_schemas` 与 `admin.jobs_id_seq`（备份可读全部表与序列） | M7-05 |
 | 0051 | `plugin_installs`、`plugin_storage` | M7-01 |
 | 0052 | `admin.backup_destinations`、`admin.backup_runs`、`export_jobs` | M7-05 |
 | 0053 | `user_data_keys` 的口令包装模式与加密列标记 | M7-07 |
@@ -504,7 +504,7 @@ import-linter 契约保持现有五条。每个新的 `substrate/<d>_protocol.py
 | 文件与文档 | `library.item_created|updated|deleted`、`document.snapshot`、`comment.created|updated|resolved|deleted` |
 | 收件箱 | `notification.changed`，仅个人通知频道，负载为 `user_id` 与 `reason`（`received`、`updated`、`settings`） |
 | 自动化 | `approval.requested|decided|expired`、`trigger.created|updated|deleted|fired|settled|disabled`、`workflow.created|updated|deleted|run_started|step_changed|run_ended` |
-| 设备网络 | `device.link_added|link_changed`、`agent.detected`、`agent.session_started|ended`、`transfer.started|completed|failed`、`outbox.fenced` |
+| 设备网络 | `device.link_added|link_changed`、`agent.detected`、`agent.session_started|ended`、`transfer.started|completed|failed`、`outbox.fenced|adopted`、`guest.job` |
 | 平台 | `plugin.installed|updated|removed`、`backup.completed|failed|verified`、`export.ready`、`account.deletion_scheduled`、`upgrade.completed` |
 
 ### 6.3 作业种类与定时器
@@ -790,7 +790,7 @@ M3-11 的[旧库记忆核对](development/m3-octopus-migration.md)沿用 0041 �
 | `agents/` | 适配器目录、ACP 客户端、CLI 包装、PTY 终端、本地 MCP 服务器 | M6 |
 | `update.py` | 签名校验与自更新 | M7 |
 
-协议 v4 的特性开关（`hello.features`）：`invoke`（M5）、`outbox`（M6）、`transfer`（M6）、`relay`（M6）、`agents`（M6）、`update`（M7）。服务器只对双方都声明的特性发送相应帧。
+协议 v4 的特性开关（`hello.features`）：`invoke`（M5）、`outbox`（M6）、`transfer`（M6）、`relay`（M6）、`agents`（M6）、`guest.v1`（M6）、`update`（M7）。服务器只对双方都声明的特性发送相应帧。
 
 ---
 

@@ -36,6 +36,10 @@ from mantle_protocol import (
     InvokeFrame,
     LogFrame,
     LogPayload,
+    OutboxAck,
+    OutboxAckFrame,
+    OutboxBatchFrame,
+    OutboxItem,
     PingFrame,
     PongFrame,
     ProgressFrame,
@@ -68,6 +72,7 @@ from .enrollment import _url, make_csr, tls_context, verify_certificate
 from .errors import DeviceError
 from .inventory import JsonObject, collect_inventory
 from .operations import OperationError, Operations
+from .outbox import Outbox
 from .storage import Configuration, Enrollment, PreviousCredential, _read, atomic_write
 
 _REFRESH_SECONDS = 86400
@@ -100,8 +105,30 @@ class _Wire:
         self.briefs_allowed = False
         self.files_v2 = False
         self.jobs_v1 = False
+        self.journal: Outbox | None = None
+        self.sent: tuple[int, asyncio.Future[OutboxAck]] | None = None
         self.negotiated: frozenset[str] = frozenset()
         self.calls: dict[int, asyncio.Future[CallResultPayload]] = {}
+
+    async def flush(self, journal: Outbox) -> None:
+        while True:
+            journal.changed.clear()
+            batch = await asyncio.to_thread(journal.batch)
+            if not batch:
+                await journal.changed.wait()
+                continue
+            answer: asyncio.Future[OutboxAck] = asyncio.get_running_loop().create_future()
+            try:
+                async with self._sending:
+                    number = self.next_id()
+                    self.sent = number, answer
+                    await self._socket.send(encode_frame(OutboxBatchFrame(id=number, p=batch)))
+                ack = await asyncio.wait_for(answer, 30)
+                await asyncio.to_thread(journal.acknowledge, batch, ack)
+            except TimeoutError:
+                continue
+            finally:
+                self.sent = None
 
     async def call(self, invoke_id: int, tool: str, args: dict[str, object]) -> tuple[bool, str]:
         """Ask the gateway to run a Mantle tool for the operation ``invoke_id``."""
@@ -246,14 +273,27 @@ async def _session(
 ) -> None:
     running: dict[int, asyncio.Task[None]] = {}
     await _inventory(wire, enrolled, collect)
+    flush = asyncio.create_task(wire.flush(wire.journal)) if wire.journal else None
+    receiver = asyncio.create_task(
+        _loop(wire, config, enrolled, heartbeat_s, collect, operations, running, None)
+    )
     try:
-        await _loop(wire, config, enrolled, heartbeat_s, collect, operations, running, None)
+        if flush:
+            ready, _ = await asyncio.wait((receiver, flush), return_when=asyncio.FIRST_COMPLETED)
+            if flush in ready:
+                await flush
+        await receiver
     finally:
-        tasks = list(running.values())
+        tasks = [
+            job for job in running.values() if not wire.journal or job not in wire.journal.detached
+        ]
+        tasks.append(receiver)
+        if flush:
+            tasks.append(flush)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        operations.close_transfers()
+        operations.close_transfers(reconnect=True)
         await operations.sockets.close()
         await operations.relays.close()
 
@@ -305,6 +345,11 @@ async def _loop(
                 raise DeviceError("The returned certificate does not match the renewal request")
             _save_renewal(config, enrolled, frame, pending)
             raise _Reconnect
+        elif isinstance(frame, OutboxAckFrame):
+            if not wire.journal:
+                raise DeviceError("Unexpected journal acknowledgment")
+            if wire.sent and frame.re == wire.sent[0] and not wire.sent[1].done():
+                wire.sent[1].set_result(frame.p)
         elif isinstance(frame, InvokeFrame):
             if frame.p.op == CANCEL_OP:
                 task = running.get(int(frame.p.args.get("invoke", -1)))  # type: ignore[arg-type]
@@ -312,6 +357,9 @@ async def _loop(
                     task.cancel()
                 continue
             job = asyncio.create_task(_invoke(wire, operations, frame))
+            if wire.journal and _durable(wire, frame):
+                wire.journal.detached.add(job)
+                job.add_done_callback(wire.journal.detached.discard)
             running[frame.id] = job
             job.add_done_callback(lambda _, key=frame.id: running.pop(key, None))
         elif isinstance(frame, CallResultFrame):
@@ -324,8 +372,25 @@ async def _loop(
             raise DeviceError("The gateway sent a frame outside the device session protocol")
 
 
+def _durable(wire: _Wire, frame: InvokeFrame) -> bool:
+    return bool(
+        wire.journal
+        and wire.jobs_v1
+        and frame.p.lease_epoch > 0
+        and frame.p.run_id
+        and isinstance(frame.p.args.get("dispatch_id"), str)
+        and (
+            frame.p.op == "compute.job"
+            or (frame.p.op == "shell.exec" and frame.p.args.get("job_step") is True)
+        )
+    )
+
+
 async def _invoke(wire: _Wire, operations: Operations, frame: InvokeFrame) -> None:
     """Run one operation and answer with logs and a result; failures become safe errors."""
+
+    journal = wire.journal if _durable(wire, frame) else None
+    report: OutboxItem | None = None
 
     async def emit(level: str, message: str) -> None:
         if job:
@@ -359,10 +424,30 @@ async def _invoke(wire: _Wire, operations: Operations, frame: InvokeFrame) -> No
         ):
             raise OperationError("forbidden", "File service was not negotiated")
         if (
-            frame.p.op == "agent.catalog"
+            frame.p.op in ("agent.catalog", "agent.patch")
             or (frame.p.op == "agent.run" and "session_key" in frame.p.args)
         ) and "agents.v1" not in wire.negotiated:
             raise OperationError("forbidden", "Agent features not negotiated")
+        if frame.p.op == "agent.patch" and (
+            "agent.patch.v1" not in wire.negotiated
+            or not frame.p.run_id
+            or frame.p.args.get("session_key") != UUID(frame.p.run_id).hex
+        ):
+            raise OperationError("forbidden", "Patch delivery not negotiated for this session")
+        if (
+            frame.p.op == "files.write"
+            and "chunk_sha256" in frame.p.args
+            and "transfer.v1" not in wire.negotiated
+        ):
+            raise OperationError("forbidden", "Chunk verification was not negotiated")
+        if frame.p.op.startswith("guest.") and (
+            "guest.v1" not in wire.negotiated
+            or not frame.p.run_id
+            or frame.p.args.get("job_id") != frame.p.run_id
+        ):
+            raise OperationError("forbidden", "Guest dispatch was not negotiated")
+        if frame.p.op == "relay.enroll" and "relay.enroll.v1" not in wire.negotiated:
+            raise OperationError("forbidden", "Enrollment forwarding not negotiated")
         if frame.p.op.startswith("relay.") and "relay.v1" not in wire.negotiated:
             raise OperationError("forbidden", "Relay not negotiated")
         if frame.p.op.startswith("proxy.") and (
@@ -381,18 +466,33 @@ async def _invoke(wire: _Wire, operations: Operations, frame: InvokeFrame) -> No
                 and frame.p.args.get("job_step") is True
             )
         )
-        if job:
+        args = dict(frame.p.args)
+        if journal:
+            start_report = OutboxItem(
+                seq=1,
+                run_id=str(frame.p.run_id),
+                epoch=frame.p.lease_epoch,
+                dispatch_id=str(args.pop("dispatch_id")),
+                kind="run.progress",
+                payload={"percent": 0},
+            )
+            await journal.put(start_report)
+            report = start_report
+        elif "dispatch_id" in args:
+            raise OperationError("forbidden", "Offline delivery was not negotiated")
+        if job and not journal:
             await wire.send(ProgressFrame(id=0, re=frame.id, p=ProgressPayload(percent=0)))
         data = await operations.run(
             frame.p.op,
-            dict(frame.p.args),
+            args,
             emit,
             call if frame.p.op == "agent.run" and wire.calls_allowed else None,
         )
         if job and isinstance(data, dict):
             # Device tasks need a status only. Their output is never a prompt.
             data = {k: data[k] for k in ("exit_code", "timed_out", "duration_s") if k in data}
-            await wire.send(ProgressFrame(id=0, re=frame.id, p=ProgressPayload(percent=100)))
+            if not journal:
+                await wire.send(ProgressFrame(id=0, re=frame.id, p=ProgressPayload(percent=100)))
         result = ResultPayload(ok=True, data=data)  # type: ignore[arg-type]
     except asyncio.CancelledError:
         result = _failure("state_conflict", "The operation was cancelled")
@@ -400,6 +500,23 @@ async def _invoke(wire: _Wire, operations: Operations, frame: InvokeFrame) -> No
         result = _failure(refused.code, str(refused))
     except Exception as error:  # noqa: BLE001 - the gateway sees only the type.
         result = _failure("internal_error", f"The operation failed ({type(error).__name__})")
+    if journal and report:
+        summary = result.data if result.ok and isinstance(result.data, dict) else {}
+        try:
+            complete = OutboxItem(
+                seq=1,
+                run_id=report.run_id,
+                epoch=report.epoch,
+                dispatch_id=report.dispatch_id,
+                kind="run.result",
+                payload={
+                    "exit_code": summary.get("exit_code", -1),
+                    "timed_out": summary.get("timed_out", False),
+                },
+            )
+            await journal.put(complete)
+        except Exception:
+            result = _failure("internal_error", "Could not persist the device result")
     try:
         await wire.send(ResultFrame(id=0, re=frame.id, p=result))
     except (ConnectionClosed, OSError):
@@ -429,6 +546,9 @@ async def run_device(
     ):
         raise DeviceError("A relay requires a link ID and unprivileged port")
     delay = 1
+    active: UUID | None = None
+    journal: Outbox | None = None
+    operations: Operations | None = None
     with config.running():
         try:
             while True:
@@ -457,7 +577,11 @@ async def run_device(
                         close_timeout=2,
                     ) as socket:
                         wire = _Wire(socket)
-                        operations = Operations(config.directory)
+                        if operations is None or active != enrolled.device_id:
+                            if operations:
+                                operations.close_transfers()
+                            operations = Operations(config.directory)
+                            active = enrolled.device_id
                         operations.relays.upstream = via_port
                         heartbeat, granted = await _welcome(
                             wire,
@@ -466,6 +590,12 @@ async def run_device(
                             operations.features() + (("via." + via_link.hex,) if via_link else ()),
                         )
                         wire.negotiated = granted
+                        if journal and journal.device != enrolled.device_id:
+                            await journal.stop()
+                            journal = None
+                        if "outbox" in granted:
+                            journal = journal or Outbox(config.directory, enrolled.device_id)
+                            wire.journal = journal
                         wire.files_v2 = "files.v2" in granted
                         wire.jobs_v1 = "jobs.v1" in granted
                         wire.calls_allowed = CALL_FEATURE in granted
@@ -508,4 +638,8 @@ async def run_device(
                 await asyncio.sleep(min(60, delay * random.uniform(0.8, 1.2)))
                 delay = min(delay * 2, 60)
         finally:
+            if journal:
+                await journal.stop()
+            if operations:
+                operations.close_transfers()
             _status(config, online=False)

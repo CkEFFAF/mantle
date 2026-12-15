@@ -62,6 +62,19 @@ class InMemoryPathStore:
         self._rows[ctx.user_id, link] = updated
         return updated
 
+    async def rate(
+        self, ctx: TenantContext, link: UUID, target: UUID, stamp: datetime, mbps: float
+    ) -> bool:
+        row = self._rows.get((ctx.user_id, link))
+        if (
+            not row
+            or (row.status, row.to_device, row.last_probe_at) != ("online", target, stamp)
+            or not self._owns(ctx, target)
+        ):
+            return False
+        self._rows[ctx.user_id, link] = replace(row, bandwidth_mbps=mbps)
+        return True
+
     async def remove(self, ctx: TenantContext, link: UUID) -> None:
         if self._rows.pop((ctx.user_id, link), None) is None:
             raise LinkMissing

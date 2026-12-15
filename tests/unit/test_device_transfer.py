@@ -55,7 +55,9 @@ class TwoDevices:
 
     async def devices(self, ctx: TenantContext) -> list[DeviceView]:
         def features(device: UUID) -> frozenset[str]:
-            return frozenset({"files"} if device in self.without_v2 else {"files", "files.v2"})
+            return frozenset(
+                {"files"} if device in self.without_v2 else {"files", "files.v2", "transfer.v1"}
+            )
 
         return [
             DeviceView(LAPTOP, "Laptop", LAPTOP not in self.offline, features(LAPTOP)),
@@ -75,6 +77,7 @@ class TwoDevices:
         run_id: UUID,
         timeout_s: float,
         on_log: LogSink | None = None,
+        on_progress=None,
         lease_epoch: int | None = None,
     ) -> InvokeOutcome:
         if device_id in self.offline:
@@ -163,7 +166,9 @@ class TwoDevices:
             if self.corrupt and data:
                 data = bytes([data[0] ^ 1]) + data[1:]
             self.staged[key] = held + data
-            return InvokeOutcome(True, {"path": path, "written": len(data)})
+            return InvokeOutcome(
+                True, {"path": path, "written": len(data), "chunk_sha256": sha256(data).hexdigest()}
+            )
         if mode == "abort":
             self.staged.pop(key, None)
             self.sources.pop(key, None)
@@ -644,3 +649,170 @@ async def test_retry_budget_starts_on_interruption(monkeypatch: pytest.MonkeyPat
         sleep=sleep,
     )
     assert result.verified and devices.reads == [0, CHUNK]
+
+
+@pytest.mark.parametrize("payload", [b"", b"small", b"1" * CHUNK + b"last"])
+async def test_durable_copy_stores_only_chunk_digests_and_checks_delivery(payload):
+    from mantle.runtime.transfer_jobs import CopyJob
+    from mantle.substrate.transfers_fakes import InMemoryTransferStore
+    from mantle.substrate.transfers_protocol import Transfer
+
+    devices = TwoDevices()
+    devices.files[LAPTOP]["/item"] = payload
+    row = Transfer(RUN, LAPTOP, "/item", SERVER, "/copy", "fail", CHUNK, NOW, NOW)
+    store = InMemoryTransferStore(lambda ctx, d: ctx == ALICE)
+    await store.create(ALICE, row)
+    job = CopyJob(ALICE, row, store, devices, FakeClock(NOW))
+    await job.run()
+    final = await store.get(ALICE, RUN)
+    assert final.status == "done" and final.bytes_done == len(payload)
+    assert devices.files[SERVER]["/copy"] == payload
+    parts = b"".join(sha256(payload[i : i + CHUNK]).digest() for i in range(0, len(payload), CHUNK))
+    assert final.manifest_sha256 == sha256(parts).hexdigest()
+    assert final.content_hash == sha256(payload).hexdigest()
+
+
+async def test_stale_worker_cannot_commit_paused_copy_and_resume_reuses_verified_bytes():
+    from mantle.runtime.transfer_jobs import CopyJob
+    from mantle.substrate.transfers_fakes import InMemoryTransferStore
+    from mantle.substrate.transfers_protocol import Change, Transfer
+
+    class PauseStore(InMemoryTransferStore):
+        async def change(self, ctx, item, request, now):
+            new = await super().change(ctx, item, request, now)
+            if request.chunk and new.bytes_done == CHUNK:
+                await super().change(ctx, new, Change("paused"), now)
+            return new
+
+    devices = TwoDevices()
+    payload = b"A" * CHUNK + b"end"
+    devices.files[LAPTOP]["/item"] = payload
+    row = Transfer(RUN, LAPTOP, "/item", SERVER, "/copy", "fail", CHUNK, NOW, NOW)
+    store = PauseStore(lambda ctx, d: ctx == ALICE)
+    await store.create(ALICE, row)
+    await CopyJob(ALICE, row, store, devices, FakeClock(NOW)).run()
+    paused = await store.get(ALICE, RUN)
+    assert paused.status == "paused" and paused.bytes_done == CHUNK and not devices.commits
+    restarted = await store.change(ALICE, paused, Change("running"), NOW)
+    await CopyJob(ALICE, restarted, store, devices, FakeClock(NOW)).run()
+    final = await store.get(ALICE, RUN)
+    assert final.status == "done" and devices.files[SERVER]["/copy"] == payload
+    assert devices.reads == [0, CHUNK]
+
+
+async def test_durable_corrupt_receipt_prevents_install_and_preserves_original():
+    from mantle.runtime.transfer_jobs import CopyJob
+    from mantle.substrate.transfers_fakes import InMemoryTransferStore
+    from mantle.substrate.transfers_protocol import Transfer
+
+    devices = TwoDevices(corrupt=True)
+    devices.files[LAPTOP]["/item"] = b"replacement"
+    devices.files[SERVER]["/copy"] = b"original"
+    row = Transfer(RUN, LAPTOP, "/item", SERVER, "/copy", "overwrite", CHUNK, NOW, NOW)
+    store = InMemoryTransferStore(lambda ctx, d: ctx == ALICE)
+    await store.create(ALICE, row)
+    await CopyJob(ALICE, row, store, devices, FakeClock(NOW)).run()
+    result = await store.get(ALICE, RUN)
+    assert result.status == "failed" and result.error_code == "corrupt"
+    assert devices.files[SERVER]["/copy"] == b"original" and not devices.staged
+
+
+@pytest.mark.parametrize("lost", ["stage", "commit"])
+async def test_durable_delivery_recovers_missing_chunk_ack_and_will_not_replay_ambiguous_commit(
+    lost,
+):
+    from mantle.runtime.transfer_jobs import CopyJob
+    from mantle.substrate.transfers_fakes import InMemoryTransferStore
+    from mantle.substrate.transfers_protocol import Change, Transfer, TransferConflict
+
+    offsets = []
+
+    class LostReply(TwoDevices):
+        async def invoke(self, ctx, device_id, op, args, **kwargs):
+            result = await super().invoke(ctx, device_id, op, args, **kwargs)
+            if args.get("mode") == "stage":
+                offsets.append(args["offset"])
+                if lost == "stage" and len(offsets) == 2:
+                    raise DeviceOffline
+            if args.get("mode") == "status" and offsets and result.data.get("offset"):
+                result.data["chunk_sha256"] = sha256(b"last").hexdigest()
+            if args.get("mode") == "commit" and lost == "commit":
+                self.files[SERVER]["/copy"] = b"changed after delivery"
+                raise DeviceOffline
+            return result
+
+    devices = LostReply()
+    devices.files[LAPTOP]["/item"] = b"A" * CHUNK + b"last"
+    row = Transfer(RUN, LAPTOP, "/item", SERVER, "/copy", "overwrite", CHUNK, NOW, NOW)
+    store = InMemoryTransferStore(lambda ctx, d: ctx == ALICE)
+    await store.create(ALICE, row)
+    await CopyJob(ALICE, row, store, devices, FakeClock(NOW)).run()
+    result = await store.get(ALICE, RUN)
+    assert offsets == [0, CHUNK] and devices.commits == 1
+    if lost == "stage":
+        assert result.status == "done" and result.bytes_done == CHUNK + 4
+    else:
+        assert result.status == "failed" and result.error_code == "commit_uncertain"
+        with pytest.raises(TransferConflict):
+            await store.change(ALICE, result, Change("running"), NOW)
+        assert devices.files[SERVER]["/copy"] == b"changed after delivery"
+
+
+async def test_stale_delivery_can_be_verified_while_the_source_is_offline():
+    from mantle.runtime.transfer_jobs import STALE_AFTER, CopyJob
+    from mantle.substrate.transfers_fakes import InMemoryTransferStore
+    from mantle.substrate.transfers_protocol import Change, Transfer
+
+    devices = TwoDevices()
+    devices.offline.add(LAPTOP)
+    devices.files[SERVER]["/copy"] = b""
+    row = Transfer(RUN, LAPTOP, "/item", SERVER, "/copy", "overwrite", CHUNK, NOW, NOW)
+    store = InMemoryTransferStore(lambda ctx, d: ctx == ALICE)
+    await store.create(ALICE, row)
+    job = CopyJob(ALICE, row, store, devices, FakeClock(NOW))
+    await job.change(Change("running", 0, sha256(b"").hexdigest()))
+    await job.verify()
+    job.clock.advance(STALE_AFTER)
+    await job.reconcile()
+    assert job.item.status == "done" and devices.calls == [(SERVER, "files.stat")]
+
+
+@pytest.mark.parametrize("invalid", [None, "size", "base64", "offset", "eof"])
+async def test_rejected_reads_never_report_throughput(invalid):
+    from dataclasses import replace
+
+    sizes = []
+
+    class Metered(TwoDevices):
+        async def invoke(self, ctx, device_id, op, args, **kwargs):
+            reply = await super().invoke(ctx, device_id, op, args, **kwargs)
+            if op == "files.read":
+                if invalid == "size":
+                    reply.data["size"] += 1
+                if invalid == "base64":
+                    reply.data["data"] = "?" * 32768
+                if invalid == "offset":
+                    reply.data["offset"] = 123
+                if invalid == "eof":
+                    reply.data["eof"] = False
+                return replace(reply, measured=sizes.append)
+            return reply
+
+    devices = Metered()
+    devices.files[LAPTOP]["/data/sample"] = b"a" * 24576
+    request = copy_file(
+        devices,
+        ALICE,
+        source=LAPTOP,
+        source_path="/data/sample",
+        target=SERVER,
+        target_path="/srv/sample",
+        run_id=RUN,
+    )
+    if invalid:
+        with pytest.raises(TransferFailed):
+            await request
+        assert not sizes
+    else:
+        await request
+        assert sizes == [24576]
