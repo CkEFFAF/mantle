@@ -12,7 +12,6 @@ import time
 from collections.abc import Callable, Collection
 from pathlib import Path
 
-import psutil
 from mantle_protocol import INVENTORY_CATEGORIES
 from pydantic import JsonValue
 
@@ -61,6 +60,8 @@ def _system() -> JsonObject:
 
 
 def _processor() -> JsonObject:
+    import psutil
+
     return {
         "model": platform.processor() or platform.machine(),
         "cores": psutil.cpu_count(logical=False),
@@ -70,6 +71,8 @@ def _processor() -> JsonObject:
 
 
 def _storage() -> JsonObject:
+    import psutil
+
     mounts: list[JsonValue] = []
     for disk in psutil.disk_partitions()[:32]:
         try:
@@ -172,6 +175,8 @@ def _browsers() -> JsonObject:
 
 
 def _display() -> JsonObject:
+    import psutil
+
     if platform.system() == "Windows":
         desktop = os.environ.get("SESSIONNAME", "").casefold() not in ("", "services")
     elif platform.system() == "Darwin":
@@ -183,6 +188,8 @@ def _display() -> JsonObject:
 
 
 def _network() -> JsonObject:
+    import psutil
+
     interfaces: list[JsonValue] = []
     for name, addresses in list(psutil.net_if_addrs().items())[:32]:
         members: list[JsonValue] = [
@@ -208,6 +215,13 @@ _COLLECT: dict[str, Callable[[], JsonObject]] = {
 }
 
 
+def _probe_errors() -> tuple[type[Exception], ...]:
+    # Collectors that don't use platform metrics need no psutil on their happy path.
+    import psutil
+
+    return (OSError, psutil.Error)
+
+
 def collect_inventory(excluded: Collection[str]) -> JsonObject:
     inventory: JsonObject = {}
     for name, collect in _COLLECT.items():
@@ -215,6 +229,6 @@ def collect_inventory(excluded: Collection[str]) -> JsonObject:
             continue
         try:
             inventory[name] = collect()
-        except (OSError, psutil.Error):
+        except _probe_errors():
             inventory[name] = {}
     return inventory

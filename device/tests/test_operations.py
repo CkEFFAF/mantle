@@ -6,6 +6,7 @@ import json
 import sys
 from pathlib import Path
 
+import httpx
 import pytest
 from mantle_device.local_model import LocalModel
 from mantle_device.operations import OperationError, Operations, allowed_roots, set_allowed
@@ -71,6 +72,28 @@ async def test_device_model_is_opt_in_and_uses_only_configured_models(tmp_path, 
     assert reply["content"] == "Fixture summary"
     with pytest.raises(OperationError, match="Invalid local model request"):
         await configured.run(MODEL_COMPLETE, {**args, "model": "not-configured"}, _quiet)
+
+
+async def test_local_model_transport_failure_is_sanitized(tmp_path, monkeypatch):
+    model = LocalModel("http://127.0.0.1:11434", "qwen3:4b")
+    ops = Operations(tmp_path, local_model=model)
+    args = {
+        "model_id": model_id_feature(model.model),
+        "messages": [{"role": "user", "content": "Example"}],
+    }
+
+    async def unavailable(request):
+        raise httpx.ConnectError("private diagnostic")
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: client(transport=httpx.MockTransport(unavailable), **kwargs),
+    )
+    with pytest.raises(OperationError, match="^The device model is unavailable$") as error:
+        await ops.run(MODEL_COMPLETE, args, _quiet)
+    assert error.value.code == "provider_unavailable"
 
 
 async def test_paths_cannot_escape_the_allowed_folder(ops: Operations, tmp_path: Path) -> None:

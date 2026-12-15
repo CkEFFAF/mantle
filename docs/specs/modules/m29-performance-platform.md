@@ -73,6 +73,8 @@ jobs (id bigint identity PK, lane text CHECK (lane IN ('interactive','background
 - M2-07 的手动夜间基准比较逐字短语、`zhparser` 与 `pg_bigm`。记录标注结果、索引体积、构建耗时和个人租户查询的 p95。[结果与复现](../../development/m2-cjk-search.md)
 - CI 守护前 30 条查询的计划（`pg_stat_statements` 采样后 `EXPLAIN` 比较索引使用）。
 
+设备空闲采用[独立设备进程基准](../../development/m7-device-idle.md)。工作集按十进制 MB 记录，取各配置每秒采样最大值，CPU 为单核平均占用。常规 CI 验证连接和按需加载，夜间任务记录平台差异并警告超标。硬预算命令只覆盖两组诊断配置。最终签收还需要各目标平台的默认清单与功能、系统密钥库、直接双向 TLS 和代理签名挑战、长连及重连实测，缺证据时保留待验收。
+
 ## 7. 测试与验收
 
 - 队列：并发领取不重复；租约过期重试；公平性；死信；幂等键去重；定时器在模拟时钟下按时入队。

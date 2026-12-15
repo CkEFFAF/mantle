@@ -12,6 +12,7 @@ from uuid import UUID
 
 import httpx
 import keyring
+import psutil
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
@@ -22,6 +23,7 @@ from mantle_device import inventory
 from mantle_device.cli import main
 from mantle_device.connection import connected_recently, run_device
 from mantle_device.enrollment import enroll
+from mantle_device.errors import DeviceError
 from mantle_device.storage import Configuration, Enrollment
 from mantle_protocol import (
     ChallengeFrame,
@@ -127,6 +129,43 @@ def test_local_protected_file_is_used_if_system_keyring_is_unavailable(
         assert stored.backend == "file" and path.stat().st_mode & 0o077 == 0
     client.vault.delete(stored)
     assert not path.exists()
+
+
+def test_keyring_read_fails_closed_without_switching_backend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, memory_keyring: dict[str, str]
+) -> None:
+    vault = Configuration(tmp_path).vault
+    key = Ed25519PrivateKey.generate()
+    ref = vault.store(key)
+    assert ref.backend == "keyring"
+    assert vault.load(ref).public_key() == key.public_key()
+    memory_keyring.clear()
+    with pytest.raises(DeviceError, match="missing from the system key store"):
+        vault.load(ref)
+
+    def unavailable(*args: object) -> None:
+        raise NoKeyringError("private backend diagnostic")
+
+    monkeypatch.setattr(keyring, "get_password", unavailable)
+    with pytest.raises(DeviceError, match="^The device key could not be opened$"):
+        vault.load(ref)
+    assert not list(tmp_path.iterdir())
+
+
+def test_inventory_tolerates_only_expected_probe_errors(monkeypatch: pytest.MonkeyPatch):
+    def fail() -> None:
+        raise psutil.AccessDenied()
+
+    monkeypatch.setattr(psutil, "net_if_addrs", fail)
+    skip = inventory.INVENTORY_CATEGORIES - {"network"}
+    assert inventory.collect_inventory(skip) == {"network": {}}
+
+    def broken() -> None:
+        raise RuntimeError("probe bug")
+
+    monkeypatch.setattr(psutil, "net_if_addrs", broken)
+    with pytest.raises(RuntimeError, match="probe bug"):
+        inventory.collect_inventory(skip)
 
 
 @pytest.mark.parametrize(

@@ -9,15 +9,13 @@ from base64 import b64encode
 from datetime import UTC, datetime
 from pathlib import Path
 from time import time
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 from uuid import UUID
 
-import httpx
-from cryptography import x509
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import Encoding
-from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from mantle_protocol import VERSION as DEVICE_PROTOCOL
 from mantle_protocol import inventory_digest
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -26,6 +24,9 @@ from . import VERSION
 from .errors import DeviceError
 from .inventory import JsonObject
 from .storage import Configuration, Enrollment
+
+if TYPE_CHECKING:
+    from cryptography import x509
 
 
 class IssuedDevice(BaseModel):
@@ -69,6 +70,9 @@ def _url(value: str, *, device: bool) -> str:
 
 
 def make_csr(key: Ed25519PrivateKey) -> str:
+    from cryptography import x509
+    from cryptography.x509.oid import NameOID
+
     request = (
         x509.CertificateSigningRequestBuilder()
         .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Mantle device")]))
@@ -79,7 +83,10 @@ def make_csr(key: Ed25519PrivateKey) -> str:
 
 def verify_certificate(
     certificate: str, authority: str, device_id: UUID, signer: Ed25519PrivateKey
-) -> x509.Certificate:
+) -> "x509.Certificate":
+    from cryptography import x509
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
     now = datetime.fromtimestamp(time(), UTC)
     try:
         ca = x509.load_pem_x509_certificate(authority.encode("ascii"))
@@ -125,6 +132,8 @@ async def enroll(
     via: UUID | None = None,
     via_port: int | None = None,
 ) -> Enrollment:
+    import httpx
+
     origin = _url(server, device=False)
     if (via is None) != (via_port is None) or (
         via_port is not None

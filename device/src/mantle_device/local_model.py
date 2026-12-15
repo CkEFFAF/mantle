@@ -3,7 +3,6 @@
 import os
 from dataclasses import dataclass
 
-import httpx
 from mantle_protocol.model_completion import (
     MODEL_TIMEOUT_S,
     LocalCompletionRequest,
@@ -35,6 +34,8 @@ class LocalModel:
             return None
 
     async def complete(self, request: LocalCompletionRequest) -> LocalCompletionResult:
+        import httpx
+
         async with httpx.AsyncClient(timeout=MODEL_TIMEOUT_S, trust_env=False) as client:
             response = await client.post(
                 f"{self.base_url}/chat/completions", json=request.provider_body(self.model)

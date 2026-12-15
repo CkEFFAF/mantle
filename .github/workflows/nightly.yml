@@ -9,6 +9,38 @@ permissions:
   contents: read
 
 jobs:
+  device-idle:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: "3.12"
+          - os: windows-latest
+            python: "3.13"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.10.9"
+          python-version: ${{ matrix.python }}
+          enable-cache: true
+          cache-dependency-glob: device/uv.lock
+      - name: Measure both device profiles and report budget gaps
+        working-directory: device
+        env:
+          MANTLE_TEST_DEVICE_IDLE_REPORT: bench-device-idle-results.json
+        run: uv run --locked pytest tests/test_idle.py -q -s --tb=short
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mantle-device-idle-${{ matrix.os }}
+          path: device/bench-device-idle-results.json
+          if-no-files-found: error
+
   browser-and-benchmarks:
     runs-on: ubuntu-latest
     timeout-minutes: 35

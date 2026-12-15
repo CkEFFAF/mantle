@@ -7,6 +7,10 @@
     "events.append": 5
   },
   "device_outbox_10000_seconds": 30,
+  "device_idle": {
+    "rss_bytes": 50000000,
+    "cpu_percent": 1
+  },
   "device_connections": {
     "handshake_p95_ms": 200,
     "cpu_percent": 20

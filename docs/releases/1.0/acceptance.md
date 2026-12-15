@@ -10,7 +10,8 @@
 | --- | --- | --- |
 | [#126 Python 插件工具](https://github.com/CkEFFAF/mantle/pull/126) | 服务端 1,034 项通过，4 项限 POSIX。数据库 622 项通过。独立 wheel 示例 2 项通过 | 真实插件宿主、安装授权、沙箱隔离和撤销 |
 | [#127 文件保存](https://github.com/CkEFFAF/mantle/pull/127) | Web 单测 54 项和 Edge 模拟场景 20 项通过 | 实际设备的目录授权、断网恢复、长时间摘要计算和吞吐 |
-| [设备到资料库联调](../../development/m6-transfer-service.md#浏览器与网关联调) | 回环网关、PostgreSQL、浏览器和协议模拟端验证丢失回执、下载校验和跨用户拒绝 | 真实设备与断网测试 |
+| [#129 设备到资料库联调](https://github.com/CkEFFAF/mantle/pull/129) | 回环网关、PostgreSQL、浏览器和协议模拟端验证丢失回执、下载校验和跨用户拒绝 | 真实设备与断网测试 |
+| [独立客户端空闲采样](../../development/m7-device-idle.md) | 设备回归 110 项通过。Windows 最小配置峰值从 56.74 MB 降为 48.80 MB。同步配置为 54.05 MB，复测 54.63 MB | 诊断配置硬预算拒绝超标结果。补各平台默认配置、双向 TLS 长连、凭据后端与长期在线 |
 | TypeScript 客户端 | 压缩包独立安装、8 项测试和网关联调通过。补齐权限声明后服务端 1,035 项、数据库 622 项、Web 54 项通过 | 真实设备及第三方应用互操作 |
 
 8 条旅程和 17 项性能目标按下文逐项判定。各批次的结果可能覆盖同一用例，不相加。真实设备、独立主机恢复、性能和全库评审都还缺证据。M3-10 个人评测材料和 Q4 加密方案仍待定。
@@ -80,6 +81,12 @@ CI 证据按变更查询。[训练日志 #95](https://github.com/CkEFFAF/mantle/
 
 新增的[夜间用例](../../development/m6-transfer-service.md#浏览器与网关联调)与原有 M1、M2 浏览器流程在本机临时 PostgreSQL 16 上连跑，三项通过。M6 使用协议 v4 模拟端、真实回环网关及临时存储。连续丢弃创建和首块回执后只建立一个会话。8,388,612 字节下载与源文件摘要一致，另一账号读取内容和上传状态均返回 404。[独立评审](../../reviews/2026-12-16-m6-M6-05-library-browser-journey.md)后增加数据库唯一性和创建事件断言，清理测试数据并确保不使用远程存储。在同一临时数据库连跑两次均通过。没有执行真实网络故障注入或多机吞吐验收。
 
+### 文件联调与性能复测
+
+[#129 夜间复测](https://github.com/CkEFFAF/mantle/actions/runs/49647962925)和[合并主线](https://github.com/CkEFFAF/mantle/commit/e6f546976ac7cf26fd2f93b457b270f138e36f8e)的文件树相同。Linux 三个浏览器用例通过，1,000 条连接下每秒交付 549.99 个事件，p95 为 16.49 ms。3,000 次心跳全部收到。回环环境下同步 1 万条回执耗时 7.07 秒。17 条合成中文查询在行级隔离下 p95 为 57.05 ms，精确率 95.45%，召回率 100%。这些结果补充下文的历史性能基线，未覆盖 m29 同时施压。
+
+常规 CI 中一次全局搜索耗时 304.5 ms，仅返回部分结果，[第一轮](https://github.com/CkEFFAF/mantle/actions/runs/49647928589/job/152912413596)在计算 p95 前失败。Windows 同文件三轮各 8 项通过，p95 为 8.5、13.7 和 12.2 ms。[同一提交重跑](https://github.com/CkEFFAF/mantle/actions/runs/49647928589/job/152919127363)和[合并后 CI](https://github.com/CkEFFAF/mantle/actions/runs/49650854972)均通过。未改超时和预算，首次波动原因待查。
+
 ## 八条端到端旅程
 
 以 [m30 §4](../../specs/modules/m30-testing.md#4-端到端旅程) 为准。跨里程碑的旅程按完整链路判断。
@@ -123,7 +130,7 @@ CI 证据按变更查询。[训练日志 #95](https://github.com/CkEFFAF/mantle/
 | Web 首次加载与交互 | 低于 1.5 s，壳压缩后低于 300 KB，INP 低于 100 ms | 本次壳为 211,879 字节 gzip，补加载和 INP |
 | 长列表 | 万行滚动 60 fps | [浏览器对照](../../development/m4-thread-performance.md)已有，待真机连续记录 |
 | 服务端空闲 | 排除 PostgreSQL 后低于 500 MB | Windows 网关加 worker 30 秒最大 221.44 MB，补发布拓扑数据 |
-| 设备空闲 | 低于 50 MB 和 1% CPU | 补各目标平台采样 |
+| 设备空闲 | 低于 50 MB 和 1% CPU | [Windows 同步配置峰值 54.05 MB](../../development/m7-device-idle.md)，未达标。补默认配置、各平台和长时复测 |
 | 持续负载 | 每秒 500 个事件、1,000 条 WebSocket | Linux 每秒 549.91 条。Windows 每秒 494.73 条，低于目标。待候选复测 |
 
 复现入口见 [AGENTS.md](../../../AGENTS.md#1-命令) 和 [bench](../../../bench/README.md)。将原始报告存放在受控环境，公开记录仅保留版本、环境、聚合结果和脱敏证据链接。

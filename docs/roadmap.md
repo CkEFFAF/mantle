@@ -231,7 +231,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | M7-06 | 升级流程、设备客户端分阶段更新、签名 | [m15](specs/modules/m15-upgrades.md) |
 | M7-07 | 每用户数据密钥（可选加密，预留迁移 0053）。Q4 待定，须确认搜索取舍 | m16 |
 | M7-08 | 全面安全评审与修复 | 系统设计 §5 |
-| M7-09 | 🔶 [验收结果](releases/1.0/acceptance.md)、[发布说明草案](releases/1.0/release-notes.md)与[发布检查清单](releases/1.0/checklist.md)已整理，发布待签收 | m30 |
+| M7-09 | 🔶 [验收结果](releases/1.0/acceptance.md)、[发布说明草案](releases/1.0/release-notes.md)与[发布检查清单](releases/1.0/checklist.md)已整理。[设备空闲采样](development/m7-device-idle.md)已覆盖两种配置，Windows 同步配置内存仍超标，发布待签收 | m29、m30 |
 
 ---
 
