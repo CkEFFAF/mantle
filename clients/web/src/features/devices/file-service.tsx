@@ -14,6 +14,24 @@ import ui from './files.module.css'
 
 const WINDOW = 4 * 1024 * 1024
 
+export async function readDeviceRange(deviceId: string, path: string, offset: number, length: number,
+    version?: string, total?: number, signal?: AbortSignal) {
+  const result = await api.GET('/v1/devices/{device_id}/files/content', {
+    params: { path: { device_id: deviceId }, query: { path, offset, length, version } },
+    parseAs: 'arrayBuffer', signal,
+  })
+  // openapi-fetch omits data on a successful response with Content-Length 0.
+  const data = result.response.ok && result.response.headers.get('Content-Length') === '0'
+    ? new ArrayBuffer(0) : responseData(result)
+  const stamp = result.response.headers.get('X-File-Version')
+  const size = Number(result.response.headers.get('X-File-Size') ?? -1)
+  if (!stamp || (version && version !== stamp) || !Number.isSafeInteger(size) || size < offset
+    || (total !== undefined && total !== size) || data.byteLength !== Math.min(length, size - offset)) {
+    throw { error: { code: 'version_conflict' } }
+  }
+  return { data, stamp, size }
+}
+
 export async function readDeviceFile(deviceId: string, path: string, progress: (done: number, total: number) => void,
     expected?: { version: string; size: number }) {
   let version = expected?.version
@@ -21,19 +39,7 @@ export async function readDeviceFile(deviceId: string, path: string, progress: (
   let offset = 0
   const parts: ArrayBuffer[] = []
   do {
-    const result = await api.GET('/v1/devices/{device_id}/files/content', {
-      params: { path: { device_id: deviceId }, query: { path, offset, length: WINDOW, version } },
-      parseAs: 'arrayBuffer',
-    })
-    // openapi-fetch omits data on a successful response with Content-Length 0.
-    const data = result.response.ok && result.response.headers.get('Content-Length') === '0'
-      ? new ArrayBuffer(0) : responseData(result)
-    const stamp = result.response.headers.get('X-File-Version')
-    const size = Number(result.response.headers.get('X-File-Size') ?? -1)
-    if (!stamp || (version && version !== stamp) || !Number.isSafeInteger(size) || size < offset
-      || (total !== undefined && total !== size) || data.byteLength !== Math.min(WINDOW, size - offset)) {
-      throw { error: { code: 'version_conflict' } }
-    }
+    const { data, stamp, size } = await readDeviceRange(deviceId, path, offset, WINDOW, version, total)
     version = stamp
     total = size
     parts.push(data)

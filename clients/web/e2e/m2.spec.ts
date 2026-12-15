@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { documentsFixture } from './document-fixtures'
 import { sampleScroll } from './scroll-sample'
 import { sampleShortcut } from './shortcut-sample'
@@ -1598,6 +1599,7 @@ test('device files page, search and confirm a versioned edit without losing conf
 
 test('device file sharing uses only read APIs within the granted folder', async ({ page }) => {
   await installLayouts(page)
+  await page.route('**/v1/features', route => route.fulfill({ json: { workspace: true, layouts: true, network: true } }))
   const shared = { id: id(502), name: 'Shared studio', shared_by: id(99), permissions: { 'device.view': true, 'files.read': ['/reports'] }, status: 'online' }
   const invoked: string[] = []
   await page.route('**/v1/devices**', (route) => {
@@ -1627,6 +1629,7 @@ test('device file sharing uses only read APIs within the granted folder', async 
   await expect(content).toHaveValue('')
   await expect(content).not.toBeEditable()
   await expect(page.getByText(/Upload|Copy to…|Run a command/)).toHaveCount(0)
+  await expect(page.getByText('Copy to personal library')).toHaveCount(0)
   expect(invoked).toEqual([])
 })
 
@@ -3507,6 +3510,208 @@ test('M6 device network shows actual hops and adds an owner link without sending
   await expect(page.getByText('research ·', { exact: false })).toBeVisible()
   await expect(page.getByText(/5\.0 ms · 12\.45 Mbit\/s/)).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('m6-network.png') })
+})
+
+async function deviceLibraryFixture(page: Page, data: Buffer) {
+  await installLayouts(page)
+  const device = { id: id(895), name: 'Studio', status: 'online', revoked_at: null }
+  const file = { name: 'result.bin', kind: 'file', path: '/work/result.bin', size: data.length, mtime: 1700000000 }
+  const digest = createHash('sha256').update(data).digest('hex')
+  const version = '1:2:' + data.length + ':1700000000000000000:0'
+  const session = { id: id(896), name: file.name, scope_id: 'user:' + user, size: data.length, expected_sha256: digest,
+    item_id: null, parent_id: null, part_size: 8388608, received: {} as Record<string, string>, completed_id: null as string | null }
+  const state = { lost: false, lostBegin: false, quota: false, timeout: false, keys: [] as string[], changed: false, deny: false, hold: false, network: true, stats: 0, cancelled: 0, begun: 0,
+    completed: 0, reads: [] as number[], writes: [] as number[] }
+  await page.route('**/v1/features', route => route.fulfill({ json: { workspace: true, layouts: true, network: state.network } }))
+  await page.route('**/v1/transfers**', route => {
+    expect(route.request().method()).toBe('GET')
+    return route.fulfill({ json: { items: [] } })
+  })
+  await page.route('**/v1/devices**', route => {
+    const { pathname, searchParams } = new URL(route.request().url())
+    if (pathname.endsWith('/invoke')) return route.fulfill({ json: { ok: true, data: { allowed: ['/work'], file_service: 'files.v2' } } })
+    if (pathname.endsWith('/files')) return route.fulfill({ json: { path: '/work', entries: [file], next_cursor: null } })
+    if (pathname.endsWith('/files/stat')) {
+      state.stats++
+      expect(searchParams.get('path')).toBe(file.path)
+      expect(searchParams.get('hash')).toBe('true')
+      if (state.deny) return route.fulfill({ status: 404, json: { error: { code: 'not_found' } } })
+      if (state.timeout) return route.fulfill({ status: 504, json: { error: { code: 'device_unavailable' } } })
+      return route.fulfill({ json: { ...file, version, content_hash: digest } })
+    }
+    if (pathname.endsWith('/files/content')) {
+      expect(searchParams.get('path')).toBe(file.path)
+      expect(searchParams.get('version')).toBe(version)
+      const offset = Number(searchParams.get('offset'))
+      const length = Number(searchParams.get('length'))
+      state.reads.push(offset)
+      if (state.hold) return
+      return route.fulfill({ contentType: 'application/octet-stream', body: data.subarray(offset, offset + length),
+        headers: { 'X-File-Version': state.changed ? '1:2:' + data.length + ':1700000000000000001:0' : version, 'X-File-Size': String(data.length) } })
+    }
+    return route.fulfill({ json: pathname.endsWith(device.id) ? device : { items: [device], next_cursor: null } })
+  })
+  await page.route('**/v1/uploads**', route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    const root = '/v1/uploads/' + session.id
+    if (request.method() === 'GET') {
+      expect(path).toBe(root)
+      return route.fulfill({ json: session })
+    }
+    expect(request.headers()['x-csrf-token']).toBe('fixture-csrf')
+    if (path === '/v1/uploads') {
+      const key = request.headers()['idempotency-key']
+      if (!key) throw new Error('Missing creation key')
+      if (!state.keys.includes(key)) state.begun++
+      state.keys.push(key)
+      if (state.quota) return route.fulfill({ status: 413, json: { error: { code: 'quota_exceeded' } } })
+      if (state.lostBegin && state.keys.length === 1) return route.abort('connectionreset')
+      expect(request.postDataJSON()).toEqual({ scope_id: session.scope_id, name: file.name,
+        parent_id: null, size: data.length, expected_sha256: digest })
+      return route.fulfill({ json: session })
+    }
+    if (request.method() === 'DELETE') {
+      expect(path).toBe(root)
+      state.cancelled++
+      return route.fulfill({ status: 204 })
+    }
+    if (request.method() === 'PUT') {
+      const part = Number(path.split('/').at(-1))
+      expect(path).toBe(root + '/parts/' + part)
+      const expected = createHash('sha256').update(data.subarray((part - 1) * session.part_size, part * session.part_size)).digest('hex')
+      expect(request.headers()['x-part-sha256']).toBe(expected)
+      const body = request.postDataBuffer()
+      if (!body) throw new Error('Missing library part')
+      expect(createHash('sha256').update(body).digest('hex')).toBe(expected)
+      session.received[String(part)] = expected
+      state.writes.push(part)
+      if (state.lost && state.writes.length === 1) return route.abort('connectionreset')
+      return route.fulfill({ json: { number: part, sha256: expected } })
+    }
+    expect(path).toBe(root + '/complete')
+    state.completed++
+    session.completed_id = id(897)
+    return route.fulfill({ json: { ...base, id: session.completed_id, name: file.name, scope_id: session.scope_id, trust: 'untrusted' } })
+  })
+  const open = async () => {
+    await page.goto('/files/' + device.id)
+    await page.getByRole('button', { name: 'Copy to…' }).click()
+  }
+  return { state, open, choose: page.getByRole('checkbox', { name: 'Copy to personal library' }),
+    save: page.getByRole('button', { name: 'Save to library', exact: true }),
+    link: page.getByRole('link', { name: 'Open saved file' }) }
+}
+
+test('M6 device library copy resumes verified parts after a lost reply and reload', async ({ page }) => {
+  const range = 2 * 1024 * 1024
+  const bytes = Buffer.concat([1, 2, 3, 4].map(value => Buffer.alloc(range, value)).concat(Buffer.from('tail')))
+  const { state, open, choose, save, link } = await deviceLibraryFixture(page, bytes)
+  state.lost = true
+  await open()
+  await choose.check()
+  await expect(page.locator('input[name=overwrite]')).toHaveCount(0)
+  await save.click()
+  await expect(page.getByRole('button', { name: 'Resume', exact: true })).toBeVisible()
+  expect(state.completed).toBe(0)
+  expect((await page.evaluate(() => JSON.stringify(sessionStorage)))).not.toContain('result.bin')
+  await open()
+  await choose.check()
+  await save.click()
+  await expect(link).toHaveAttribute('href', '/library?focus=' + id(897))
+  expect(state.reads.sort((a, b) => a - b)).toEqual([0, range, 2 * range, 3 * range, 4 * range])
+  expect(state.writes).toEqual([1, 2])
+  expect(state).toMatchObject({ stats: 2, begun: 1, completed: 1 })
+})
+
+test('M6 device library copy retries creation with the same key after a lost reply', async ({ page }) => {
+  const { state, open, choose, save, link } = await deviceLibraryFixture(page, Buffer.from('sample'))
+  state.lostBegin = true
+  await open()
+  await choose.check()
+  await save.click()
+  await expect.poll(() => state.keys.length).toBe(1)
+  await expect(save).toBeEnabled()
+  await open()
+  await choose.check()
+  await save.click()
+  await expect(link).toBeVisible()
+  expect(state.keys[0]).toBe(state.keys[1])
+  expect(state).toMatchObject({ begun: 1, completed: 1, writes: [1] })
+})
+
+test('M6 device library copy retries a definite quota rejection and stops when switching to mobile', async ({ page }) => {
+  const { state, open, choose, save } = await deviceLibraryFixture(page, Buffer.from('sample'))
+  state.quota = true
+  await open()
+  await choose.check()
+  await save.click()
+  await expect(page.getByText('Your library storage limit has been reached.')).toBeVisible()
+  state.quota = false
+  state.hold = true
+  await save.click()
+  await expect.poll(() => state.reads.length).toBe(1)
+  expect(state.keys[0]).not.toBe(state.keys[1])
+  await page.setViewportSize({ width: 375, height: 812 })
+  await expect(choose).toHaveCount(0)
+  await expect(save).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Copy to…' })).toHaveCount(0)
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await expect(page.getByRole('button', { name: 'Copy to…' })).toBeVisible()
+  expect(state.writes).toEqual([])
+  expect(state.completed).toBe(0)
+})
+
+test('M6 device library copy stops on denied access and changed versions, then allows cancellation', async ({ page }) => {
+  const { state, open, choose, save } = await deviceLibraryFixture(page, Buffer.from('sample'))
+  state.deny = true
+  await open()
+  await choose.check()
+  await save.click()
+  await expect.poll(() => state.stats).toBe(1)
+  await expect(save).toBeEnabled()
+  expect(state.begun).toBe(0)
+  state.deny = false
+  state.changed = true
+  await save.click()
+  const cancel = page.getByRole('button', { name: 'Cancel', exact: true })
+  await expect(cancel).toBeVisible()
+  expect(state.writes).toEqual([])
+  expect(state.completed).toBe(0)
+  state.deny = true
+  await page.getByRole('button', { name: 'Resume', exact: true }).click()
+  await expect.poll(() => state.stats).toBe(3)
+  await cancel.click()
+  state.deny = false
+  await expect(save).toBeEnabled()
+  expect(state.cancelled).toBe(1)
+  state.changed = false
+  state.hold = true
+  await save.click()
+  await expect.poll(() => state.reads.length).toBe(2)
+  await page.getByRole('button', { name: 'Pause', exact: true }).click()
+  state.hold = false
+  await page.getByRole('button', { name: 'Resume', exact: true }).click()
+  await expect.poll(() => state.completed).toBe(1)
+  expect(state.begun).toBe(2)
+})
+
+test('M6 device library copy checks feature availability and verifies empty files without reading bytes', async ({ page }) => {
+  const { state, open, choose, save, link } = await deviceLibraryFixture(page, Buffer.alloc(0))
+  state.network = false
+  await open()
+  await expect(choose).toHaveCount(0)
+  state.network = true
+  await open()
+  await choose.check()
+  state.timeout = true
+  await save.click()
+  await expect(page.getByText(/did not finish checking the file in 60 seconds/)).toBeVisible()
+  expect(state.begun).toBe(0)
+  state.timeout = false
+  await save.click()
+  await expect(link).toBeVisible()
+  expect(state).toMatchObject({ reads: [], writes: [], begun: 1, completed: 1 })
 })
 
 for (const policy of ['fail', 'rename', 'overwrite'] as const) {

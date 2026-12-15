@@ -18,6 +18,7 @@ import { isMobile, useMobile } from '../../ui/mobile'
 import { FileInspector, FileSearch, readDeviceFile } from './file-service'
 import { size } from './file-size'
 import { DeviceTransfers } from './transfers'
+import { SaveToLibrary } from './save-to-library'
 import ui from './files.module.css'
 
 type Decision = 'once' | 'always' | 'deny'
@@ -104,6 +105,7 @@ export function DeviceFiles({ deviceId, shared }: {
   const [notice, setNotice] = useState<string | null>(null)
   const transferCache = useQueryClient()
   const [trackedCopy, setTrackedCopy] = useState(false)
+  const [toLibrary, setToLibrary] = useState(false)
   const [copying, setCopying] = useState<string | null>(null)
   const info = useQuery({
     queryKey: [...viewerKey(profile.user_id), 'devices', deviceId, 'info'],
@@ -111,6 +113,7 @@ export function DeviceFiles({ deviceId, shared }: {
     retry: false, enabled: !shared, gcTime: 0,
   })
   const v2 = features.data?.layouts === true && (!!shared || info.data?.file_service === 'files.v2')
+  const canSave = !readOnly && !shared && v2 && features.data?.network === true
   const roots = shared?.roots ?? info.data?.allowed
   const allowed = Array.isArray(roots) ? roots.map(String) : []
   const current = folder ?? allowed[0] ?? null
@@ -142,6 +145,7 @@ export function DeviceFiles({ deviceId, shared }: {
     setFolder(path)
     setTyped('')
     setCopying(null)
+    setToLibrary(false)
     setNotice(null)
     action.setError(null)
   }
@@ -211,7 +215,7 @@ export function DeviceFiles({ deviceId, shared }: {
 
   function copy(event: FormEvent<HTMLFormElement>, name: string) {
     event.preventDefault()
-    if (readOnly || !current) return
+    if (readOnly || !current || (canSave && toLibrary)) return
     const fields = new FormData(event.currentTarget)
     const to = String(fields.get('to_device') ?? '')
     const path = String(fields.get('to_path') ?? '').trim()
@@ -276,25 +280,34 @@ export function DeviceFiles({ deviceId, shared }: {
             {v2 && <button type="button" className={styles.button} onClick={() => inspect(join(current, entry.name))}>{t('devices.files.details')}</button>}
             <button type="button" className={styles.button} disabled={action.busy} onClick={() => download(entry)}>{t('devices.work.download')}</button>
           </span>}
-          {!readOnly && !shared && (entry.kind === 'file' || (v2 && entry.kind === 'dir')) && <button type="button" className={styles.button} onClick={() => { setTrackedCopy(false); setCopying(copying === entry.name ? null : entry.name) }}>{t('devices.work.copyTo')}</button>}
+          {!readOnly && !shared && (entry.kind === 'file' || (v2 && entry.kind === 'dir')) && <button type="button" className={styles.button} onClick={() => { setToLibrary(false); setTrackedCopy(false); setCopying(copying === entry.name ? null : entry.name) }}>{t('devices.work.copyTo')}</button>}
           {!readOnly && !shared && copying === entry.name && <form className={styles.form} onSubmit={(event) => copy(event, entry.name)}>
-            <label>{t('devices.work.targetDevice')}<select name="to_device" required defaultValue={entry.kind === 'dir' ? '' : deviceId}>
-              {devices.data?.filter((device) => entry.kind !== 'dir' || device.id !== deviceId).map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}
-            </select></label>
-            <Input name="to_path" label={t('devices.work.targetPath')} required maxLength={1024}
-              defaultValue={join(current, entry.name)} />
-            {features.data?.network && v2 && entry.kind === 'file' &&
-              <label><input type="checkbox" name="track" checked={trackedCopy} onChange={event => setTrackedCopy(event.currentTarget.checked)} /> {t('devices.transfers.track')}</label>}
-            {features.data?.network && v2 && entry.kind === 'file' && trackedCopy
-              ? <label>{t('devices.transfers.conflict')}
-                <select name="conflict" defaultValue="fail">
-                  <option value="fail">{t('devices.transfers.fail')}</option>
-                  <option value="rename">{t('devices.transfers.rename')}</option>
-                  <option value="overwrite">{t('devices.work.overwrite')}</option>
-                </select>
-              </label>
-              : <label><input type="checkbox" name="overwrite" /> {t('devices.work.overwrite')}</label>}
-            <button type="submit" className={styles.primary} disabled={action.busy}>{t('devices.work.copy')}</button>
+            {canSave && entry.kind === 'file' &&
+              <label className={styles.checkbox}><input type="checkbox" name="library" checked={toLibrary}
+                onChange={event => { setTrackedCopy(false); setToLibrary(event.currentTarget.checked) }} />
+                {t('devices.transfers.library')}
+              </label>}
+            {canSave && entry.kind === 'file' && toLibrary
+              ? <SaveToLibrary device={deviceId} path={join(current, entry.name)} name={entry.name} />
+              : <>
+                <label>{t('devices.work.targetDevice')}<select name="to_device" required defaultValue={entry.kind === 'dir' ? '' : deviceId}>
+                  {devices.data?.filter((device) => entry.kind !== 'dir' || device.id !== deviceId).map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}
+                </select></label>
+                <Input name="to_path" label={t('devices.work.targetPath')} required maxLength={1024}
+                  defaultValue={join(current, entry.name)} />
+                {features.data?.network && v2 && entry.kind === 'file' &&
+                  <label><input type="checkbox" name="track" checked={trackedCopy} onChange={event => setTrackedCopy(event.currentTarget.checked)} /> {t('devices.transfers.track')}</label>}
+                {features.data?.network && v2 && entry.kind === 'file' && trackedCopy
+                  ? <label>{t('devices.transfers.conflict')}
+                    <select name="conflict" defaultValue="fail">
+                      <option value="fail">{t('devices.transfers.fail')}</option>
+                      <option value="rename">{t('devices.transfers.rename')}</option>
+                      <option value="overwrite">{t('devices.work.overwrite')}</option>
+                    </select>
+                  </label>
+                  : <label><input type="checkbox" name="overwrite" /> {t('devices.work.overwrite')}</label>}
+                <button type="submit" className={styles.primary} disabled={action.busy}>{t('devices.work.copy')}</button>
+              </>}
           </form>}
         </li>)}
       </ul>}
