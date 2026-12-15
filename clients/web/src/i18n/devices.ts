@@ -50,6 +50,7 @@ export const devicesEn = {
     title: 'Late device results', note: 'These results arrived after the lease ended. Accepting one records your decision and leaves the current task unchanged.',
     result: 'Step {{step}} · Lease {{epoch}} · Exit {{code}}', timeout: ' · Timed out', adopt: 'Accept as reference', adopted: 'Accepted',
   },
+  patch: { save: 'Save patch to personal library', saving: 'Verifying and saving…', open: 'Open saved patch', note: 'The patch can contain private code. Review it before applying or sharing.' },
   agentInventory: { title: 'Local agents', noData: 'Waiting for the device to report its agents.', available: 'Available', missing: 'Not detected', sessions: 'Recent sessions', usage: 'Agent usage is separate from Mantle model charges.', tokens: '{{input}} input · {{output}} output tokens' },
   network: {
     title: 'Device network', add: 'Add a link through this device', routes: 'Paths from Mantle',
@@ -168,6 +169,7 @@ export const devicesZh = {
     title: '迟到的设备结果', note: '以下结果在租约失效后到达。采纳后会保留你的决定，当前任务的进度和状态维持不变。',
     result: '步骤 {{step}} · 租约 {{epoch}} · 退出码 {{code}}', timeout: ' · 已超时', adopt: '采纳为参考', adopted: '已采纳',
   },
+  patch: { save: '将补丁保存至个人资料库', saving: '正在校验并保存…', open: '查看已保存的补丁', note: '补丁可能包含私有代码，应用或分享前请先查看内容。' },
   agentInventory: { title: '本地代理', noData: '等待设备上报代理。', available: '可用', missing: '未检测到', sessions: '近期运行', usage: '本地代理用量单独记录，不计入 Mantle 模型费用。', tokens: '输入 {{input}} · 输出 {{output}} 个词元' },
   network: {
     title: '设备网络', add: '经此设备添加链路', routes: '从 Mantle 到设备的路径',

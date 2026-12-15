@@ -28,7 +28,7 @@ from pydantic import ValidationError
 
 from . import files, guest, jobs, proxy, proxy_socket, relay
 from .acp import AgentError, agent_settings, available_agents, run_agent
-from .agents import catalog, runner, sandbox
+from .agents import catalog, patch, runner, sandbox
 from .agents.workspace import Workspace
 from .brief import BriefUnavailable
 from .files import OperationError, allowed_roots
@@ -56,6 +56,7 @@ FEATURES = (
     proxy_socket.FEATURE,
     relay.FEATURE,
     catalog.FEATURE,
+    patch.FEATURE,
 )
 
 type Emit = Callable[[str, str], Awaitable[None]]
@@ -113,6 +114,8 @@ class Operations:
     async def run(
         self, op: str, args: dict[str, Any], emit: Emit, call: ToolCall | None = None
     ) -> object:
+        if op == "agent.patch":
+            return await asyncio.to_thread(patch.read, self.directory, args)
         if op == "agent.catalog":
             return await asyncio.to_thread(catalog.detect, self.directory)
         if op == "agent.run":

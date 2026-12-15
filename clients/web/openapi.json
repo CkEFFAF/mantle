@@ -25058,6 +25058,62 @@
         ]
       }
     },
+    "/v1/devices/{device_id}/agents/sessions/{session_id}/patch": {
+      "post": {
+        "description": "Return an owner's completed, digest-verified patch as untrusted data.",
+        "operationId": "session_patch_v1_devices__device_id__agents_sessions__session_id__patch_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Session Patch",
+        "tags": [
+          "agents"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
     "/v1/devices/{device_id}/capabilities": {
       "get": {
         "operationId": "capabilities_v1_devices__device_id__capabilities_get",

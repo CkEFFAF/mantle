@@ -424,10 +424,16 @@ async def _invoke(wire: _Wire, operations: Operations, frame: InvokeFrame) -> No
         ):
             raise OperationError("forbidden", "File service was not negotiated")
         if (
-            frame.p.op == "agent.catalog"
+            frame.p.op in ("agent.catalog", "agent.patch")
             or (frame.p.op == "agent.run" and "session_key" in frame.p.args)
         ) and "agents.v1" not in wire.negotiated:
             raise OperationError("forbidden", "Agent features not negotiated")
+        if frame.p.op == "agent.patch" and (
+            "agent.patch.v1" not in wire.negotiated
+            or not frame.p.run_id
+            or frame.p.args.get("session_key") != UUID(frame.p.run_id).hex
+        ):
+            raise OperationError("forbidden", "Patch delivery not negotiated for this session")
         if (
             frame.p.op == "files.write"
             and "chunk_sha256" in frame.p.args

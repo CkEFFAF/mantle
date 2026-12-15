@@ -3619,3 +3619,65 @@ test('M6 guest sandbox requires consent and hides output after the grant is with
   await expect(page.getByText('Shared workstation', { exact: true }).first()).toBeVisible()
   await expect(run).toHaveCount(0)
 })
+
+test('M6 owner saves a verified patch to their personal library without applying it', async ({ page }) => {
+  await installWorkspace(page)
+  const device = { id: id(875), name: 'Studio', status: 'online', labels: [], revoked_at: null,
+    client_version: '0.1.3', protocol_version: 4, certificate_expires_at: resetAt }
+  const root = '**/v1/devices/' + device.id
+  const session = id(876)
+  const tag = session.replaceAll('-', '')
+  const digest = 'af2bdbe1aa9b6ec1e2ade1d694f41fc71a831d0268e9891562113d8a62add1bf'
+  const patch = Buffer.from('sample')
+  const name = 'mantle-' + tag + '.patch'
+  const uploaded = id(880)
+  const scope = 'user:' + user
+  const calls: string[] = []
+  await page.route('**/v1/features', route => route.fulfill({ json: { workspace: true, network: true, layouts: true } }))
+  await page.route(root, route => route.fulfill({ json: device }))
+  await page.route(root + '/inventory', route => route.fulfill({ json: { updated_at: now, excluded: [], data: {} } }))
+  await page.route(root + '/capabilities', route => route.fulfill({ json: [] }))
+  await page.route(root + '/events**', route => route.fulfill({ json: { items: [], next_cursor: null } }))
+  await page.route(root + '/grants', route => route.fulfill({ json: [] }))
+  await page.route(root + '/agents', route => route.fulfill({ json: {
+    items: [{ id: id(877), adapter: 'Editor', available: true, tier: 'acp' }],
+    sessions: [{ id: session, install_id: id(877), status: 'done', started_at: now, usage: {},
+      workspace: { patch: tag + '.patch', patch_sha256: digest } },
+    { id: id(878), install_id: id(877), status: 'done', started_at: now, usage: {}, workspace: { patch: 'unverified.patch' } }],
+  } }))
+  await page.route(root + '/agents/sessions/' + session + '/patch', route => {
+    const request = route.request()
+    expect(request.method()).toBe('POST')
+    expect(request.headers()['x-csrf-token']).toBe('fixture-csrf')
+    calls.push('read')
+    return route.fulfill({ contentType: 'application/octet-stream', body: calls.length === 1 ? Buffer.from('changed') : patch })
+  })
+  await page.route('**/v1/uploads**', route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (path === '/v1/uploads') {
+      expect(request.postDataJSON()).toMatchObject({ scope_id: scope, parent_id: null, name, size: patch.length, expected_sha256: digest })
+      calls.push('begin')
+      return route.fulfill({ json: { id: id(879), scope_id: scope, name, size: patch.length, part_size: 8388608, received: {}, expected_sha256: digest } })
+    }
+    if (request.method() === 'PUT') {
+      expect(request.postDataBuffer()).toEqual(patch)
+      expect(request.headers()['x-part-sha256']).toBe(digest)
+      calls.push('write')
+      return route.fulfill({ json: { sha256: digest } })
+    }
+    expect(path).toBe('/v1/uploads/' + id(879) + '/complete')
+    calls.push('complete')
+    return route.fulfill({ json: { ...base, id: uploaded, name, scope_id: scope, trust: 'untrusted' } })
+  })
+  await page.goto('/devices/' + device.id)
+  const save = page.getByRole('button', { name: 'Save patch to personal library' })
+  await expect(save).toHaveCount(1)
+  await save.click()
+  await expect.poll(() => calls.length).toBe(1)
+  await expect(save).toBeEnabled()
+  expect(calls).toEqual(['read'])
+  await save.click()
+  await expect(page.getByRole('link', { name: 'Open saved patch' })).toHaveAttribute('href', '/library?focus=' + uploaded)
+  expect(calls).toEqual(['read', 'read', 'begin', 'write', 'complete'])
+})
