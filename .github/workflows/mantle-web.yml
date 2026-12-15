@@ -38,6 +38,17 @@ jobs:
           npm run typecheck
           npm test
           npm run build
+      - name: Verify the packed TypeScript client without workspace dependencies
+        working-directory: clients/web
+        run: |
+          npm run build:sdk
+          sample=$(mktemp -d)
+          cd ../plugin-sdk
+          npm pack --ignore-scripts --offline --pack-destination "$sample"
+          npm install --offline --ignore-scripts --no-audit --no-fund --no-package-lock --prefix "$sample" "$sample"/*.tgz
+          cp test/consumer.mts test/client.test.mjs "$sample/"
+          ../web/node_modules/.bin/tsc --strict --module nodenext --target es2022 --noEmit "$sample/consumer.mts"
+          node --test "$sample/client.test.mjs"
       - name: Browser smoke test
         working-directory: clients/web
         run: |

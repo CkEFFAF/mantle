@@ -11,6 +11,7 @@
     "e2e:smoke": "playwright test --project=smoke",
     "e2e:m2": "playwright test --project=workspace",
     "build": "vite build && node scripts/bundle-budget.mjs",
+    "build:sdk": "node scripts/generate-sdk.mjs && tsc -p ../plugin-sdk/tsconfig.json",
     "gen:api": "openapi-typescript openapi.json -o src/api/schema.ts"
   },
   "engines": {

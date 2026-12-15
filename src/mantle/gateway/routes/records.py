@@ -42,6 +42,7 @@ _ERRORS: dict[int | str, dict[str, object]] = {
     503: {"model": ErrorEnvelope, "description": "Record storage unavailable"},
 }
 _READ = {"x-mantle-idempotent": False}
+_PAT_READ = {**_READ, "x-mantle-grant": GrantOperation.RECORDS_READ.value}
 _WRITE = {"x-mantle-idempotent": False}
 ScopeId = Annotated[str, StringConstraints(min_length=3, max_length=1024)]
 RecordType = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_.]{0,63}$")]
@@ -221,7 +222,7 @@ async def record_schemas(
     return await store.schemas()
 
 
-@router.post("/records/query", openapi_extra=_READ, responses=_ERRORS)
+@router.post("/records/query", openapi_extra=_PAT_READ, responses=_ERRORS)
 async def query_records(
     body: QueryBody,
     request: Request,
@@ -260,7 +261,11 @@ async def query_records(
     "/records",
     status_code=201,
     response_model=RecordReply,
-    openapi_extra={**_WRITE, "x-mantle-idempotent": True},
+    openapi_extra={
+        **_WRITE,
+        "x-mantle-idempotent": True,
+        "x-mantle-grant": GrantOperation.RECORDS_WRITE.value,
+    },
     responses=_ERRORS,
 )
 async def create_record(
@@ -300,7 +305,7 @@ async def create_record(
     return response
 
 
-@router.get("/records/{record_id}", openapi_extra=_READ, responses=_ERRORS)
+@router.get("/records/{record_id}", openapi_extra=_PAT_READ, responses=_ERRORS)
 async def get_record(
     record_id: UUID,
     request: Request,
@@ -353,7 +358,7 @@ async def delete_record(
     return Response(status_code=204)
 
 
-@router.get("/records/{record_id}/history", openapi_extra=_READ, responses=_ERRORS)
+@router.get("/records/{record_id}/history", openapi_extra=_PAT_READ, responses=_ERRORS)
 async def record_history(
     record_id: UUID,
     request: Request,

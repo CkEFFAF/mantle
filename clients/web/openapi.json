@@ -35352,6 +35352,7 @@
         "tags": [
           "memory"
         ],
+        "x-mantle-grant": "memory.recall",
         "x-mantle-idempotent": false
       },
       "post": {
@@ -35442,6 +35443,7 @@
         "tags": [
           "memory"
         ],
+        "x-mantle-grant": "memory.write",
         "x-mantle-idempotent": true
       }
     },
@@ -35929,6 +35931,7 @@
         "tags": [
           "memory"
         ],
+        "x-mantle-grant": "memory.recall",
         "x-mantle-idempotent": false
       }
     },
@@ -39393,6 +39396,7 @@
         "tags": [
           "records"
         ],
+        "x-mantle-grant": "records.write",
         "x-mantle-idempotent": true
       }
     },
@@ -39485,6 +39489,7 @@
         "tags": [
           "records"
         ],
+        "x-mantle-grant": "records.read",
         "x-mantle-idempotent": false
       }
     },
@@ -39664,6 +39669,7 @@
         "tags": [
           "records"
         ],
+        "x-mantle-grant": "records.read",
         "x-mantle-idempotent": false
       },
       "patch": {
@@ -39864,6 +39870,7 @@
         "tags": [
           "records"
         ],
+        "x-mantle-grant": "records.read",
         "x-mantle-idempotent": false
       }
     },
@@ -41176,6 +41183,7 @@
         "tags": [
           "tasks"
         ],
+        "x-mantle-grant": "tasks.read",
         "x-mantle-idempotent": false
       }
     },
@@ -42127,6 +42135,7 @@
         "tags": [
           "tasks"
         ],
+        "x-mantle-grant": "tasks.read",
         "x-mantle-idempotent": false
       },
       "post": {
@@ -42311,6 +42320,7 @@
         "tags": [
           "tasks"
         ],
+        "x-mantle-grant": "tasks.read",
         "x-mantle-idempotent": false
       },
       "patch": {
@@ -42793,6 +42803,7 @@
         "tags": [
           "tasks"
         ],
+        "x-mantle-grant": "tasks.read",
         "x-mantle-idempotent": false
       }
     },

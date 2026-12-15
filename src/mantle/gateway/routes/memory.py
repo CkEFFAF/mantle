@@ -56,6 +56,7 @@ _ERRORS: dict[int | str, dict[str, object]] = {
     503: {"model": ErrorEnvelope, "description": "Memory storage unavailable"},
 }
 _READ = {"x-mantle-idempotent": False}
+_PAT_READ = {**_READ, "x-mantle-grant": GrantOperation.MEMORY_RECALL.value}
 _WRITE = {"x-mantle-idempotent": False}
 ScopeId = Annotated[str, StringConstraints(min_length=3, max_length=1024)]
 Content = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
@@ -257,7 +258,11 @@ async def _changeable(
     "",
     status_code=201,
     response_model=MemoryReply,
-    openapi_extra={**_WRITE, "x-mantle-idempotent": True},
+    openapi_extra={
+        **_WRITE,
+        "x-mantle-idempotent": True,
+        "x-mantle-grant": GrantOperation.MEMORY_WRITE.value,
+    },
     responses=_ERRORS,
 )
 async def remember(
@@ -294,7 +299,7 @@ async def remember(
     return await idem.execute(tenant, body.model_dump(mode="json"), create)
 
 
-@router.post("/recall", openapi_extra=_READ, responses=_ERRORS)
+@router.post("/recall", openapi_extra=_PAT_READ, responses=_ERRORS)
 async def recall(
     body: RecallBody,
     request: Request,
@@ -329,7 +334,7 @@ async def recall(
     ]
 
 
-@router.get("", openapi_extra=_READ, responses=_ERRORS)
+@router.get("", openapi_extra=_PAT_READ, responses=_ERRORS)
 async def list_memory(
     request: Request,
     response: Response,
