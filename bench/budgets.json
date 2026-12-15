@@ -6,6 +6,7 @@
   "transaction_overhead_p95_ms": {
     "events.append": 5
   },
+  "device_outbox_10000_seconds": 30,
   "device_connections": {
     "handshake_p95_ms": 200,
     "cpu_percent": 20

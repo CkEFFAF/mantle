@@ -55,3 +55,7 @@ uv run mantle-bench check --results candidate.json --baseline baseline.json
 ```
 
 The exit status is 0 when the budgets pass, 1 when any budget fails, and 2 when the benchmark cannot run or read its inputs.
+
+## Device job receipts
+
+Run `uv run --locked pytest tests/integration/device_sync_benchmark.py -s --tb=short` with the disposable integration database. The nightly suite sets `MANTLE_TEST_SYNC_REPORT` to retain the aggregate JSON timings. The [local replay](../docs/development/m6-device-sync.md#一万条回执的本机基准) checks 10,000 receipts against `device_outbox_10000_seconds`. The device lab separately measures reconnection and LAN traffic.

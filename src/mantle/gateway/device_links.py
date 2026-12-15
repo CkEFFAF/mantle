@@ -28,7 +28,7 @@ from mantle.core.protocol import Clock, IdSource
 from mantle.core.settings import Settings
 from mantle.fabric.links import DeviceLinks, DeviceSocket, SocketClosed
 from mantle.runtime.agent_tools import AgentToolCalls
-from mantle.substrate.database import CONNECTION_ERRORS
+from mantle.substrate.database import CONNECTION_ERRORS, Database
 from mantle.substrate.devices import PostgresDeviceRegistry, device_link_notifications
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.paths import PostgresPathStore
@@ -40,6 +40,31 @@ from .readiness import DatabaseProvider
 
 DEVICE_PATH = "/device/v4"
 _LOG = logging.getLogger(__name__)
+
+
+async def _accept_outbox(
+    db: Database, clock: Clock, owner: UUID, device_id: UUID, batch: OutboxBatch
+) -> OutboxAck:
+    reports = [
+        Report(
+            item.seq,
+            UUID(item.dispatch_id),
+            UUID(item.run_id),
+            item.epoch,
+            item.kind,
+            item.payload,
+        )
+        for item in batch.items
+    ]
+    decisions = await PostgresDeviceSync(db, clock).receive(
+        background_principal(owner).tenant(), device_id, reports, clock.now()
+    )
+    return OutboxAck(
+        results=[
+            OutboxReceipt(seq=item.seq, result=status)
+            for item, status in zip(batch.items, decisions, strict=True)
+        ]
+    )
 
 
 class _BrowserSocket:
@@ -199,26 +224,7 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
             db = await app.state.databases.get()
             if db is None:
                 raise SocketClosed
-            reports = [
-                Report(
-                    item.seq,
-                    UUID(item.dispatch_id),
-                    UUID(item.run_id),
-                    item.epoch,
-                    item.kind,
-                    item.payload,
-                )
-                for item in batch.items
-            ]
-            decisions = await PostgresDeviceSync(db, clock).receive(
-                background_principal(owner).tenant(), device_id, reports, clock.now()
-            )
-            return OutboxAck(
-                results=[
-                    OutboxReceipt(seq=item.seq, result=status)
-                    for item, status in zip(batch.items, decisions, strict=True)
-                ]
-            )
+            return await _accept_outbox(db, clock, owner, device_id, batch)
 
         links.on_outbox = accept
 

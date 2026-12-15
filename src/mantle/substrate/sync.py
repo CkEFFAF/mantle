@@ -1,6 +1,7 @@
 """Job receipts under the current device registration and dispatch lease."""
 
 from datetime import datetime
+from typing import Literal, cast
 from uuid import UUID
 
 from mantle.core.protocol import Clock, JsonObject
@@ -79,6 +80,72 @@ def _event(ctx: TenantContext, item: Dispatch, adopted: bool) -> EventDraft:
     )
 
 
+async def _classify(
+    conn: Connection, ctx: TenantContext, device: UUID, batch: list[Report]
+) -> list[Dispatch | Literal["rejected", "duplicate"]]:
+    """The caller holds the device advisory lock through persistence of the whole batch."""
+    steps: dict[UUID, Dispatch] = {}
+    latest: dict[UUID, Report] = {}
+    for row in await conn.fetch(
+        """
+        SELECT e.dispatch_id,e.run_id,e.epoch,e.step,r.seq,r.kind,r.payload
+        FROM public.sync_epochs e
+        LEFT JOIN LATERAL (
+            SELECT seq,kind,payload FROM public.device_outbox_receipts
+            WHERE owner_id=e.owner_id AND device_id=e.holder_device AND dispatch_id=e.dispatch_id
+            ORDER BY seq DESC LIMIT 1
+        ) r ON true
+        WHERE e.owner_id=$1 AND e.holder_device=$2 AND e.dispatch_id=ANY($3::uuid[])
+        """,
+        ctx.user_id,
+        device,
+        [item.dispatch_id for item in batch],
+    ):
+        key = row["dispatch_id"]
+        steps[key] = Dispatch(key, row["run_id"], device, row["epoch"], row["step"])
+        if row["seq"] is not None:
+            latest[key] = Report(
+                row["seq"], key, row["run_id"], row["epoch"], row["kind"], row["payload"]
+            )
+    prior = {
+        row["seq"]: (row["dispatch_id"], row["kind"], row["payload"])
+        for row in await conn.fetch(
+            """
+            SELECT seq,dispatch_id,kind,payload FROM public.device_outbox_receipts
+            WHERE owner_id=$1 AND device_id=$2 AND seq=ANY($3::bigint[])
+            """,
+            ctx.user_id,
+            device,
+            [item.seq for item in batch],
+        )
+    }
+    # Include accepted rows in both indexes immediately. Later entries in the same
+    # transaction must see a terminal receipt, a higher percent or a used sequence.
+    actions: list[Dispatch | Literal["rejected", "duplicate"]] = []
+    for report in batch:
+        item = steps.get(report.dispatch_id)
+        identity = report.dispatch_id, report.kind, report.payload
+        last = latest.get(report.dispatch_id)
+        if not item or item.run_id != report.run_id or item.epoch != report.epoch:
+            actions.append("rejected")
+        elif report.seq in prior:
+            actions.append("duplicate" if prior[report.seq] == identity else "rejected")
+        elif last and (
+            last.kind == "run.result"
+            or last.seq >= report.seq
+            or (
+                report.kind == "run.progress"
+                and cast(int, last.payload["percent"]) >= cast(int, report.payload["percent"])
+            )
+        ):
+            actions.append("rejected")
+        else:
+            actions.append(item)
+            prior[report.seq] = identity
+            latest[item.id] = report
+    return actions
+
+
 class PostgresDeviceSync:
     def __init__(self, db: Database, clock: Clock) -> None:
         self._db = db
@@ -125,86 +192,57 @@ class PostgresDeviceSync:
                 "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,50))",
                 str(device),
             )
-            for report in batch:
-                prior = await conn.fetchrow(
-                    """
-                    SELECT dispatch_id,kind,payload FROM public.device_outbox_receipts
-                    WHERE device_id=$1 AND seq=$2
-                """,
-                    device,
-                    report.seq,
-                )
-                step = await conn.fetchval(
-                    """
-                    SELECT step FROM public.sync_epochs
-                    WHERE holder_device=$1 AND dispatch_id=$2 AND run_id=$3 AND epoch=$4
-                """,
-                    device,
-                    report.dispatch_id,
-                    report.run_id,
-                    report.epoch,
-                )
-                if step is None:
-                    decisions.append("rejected")
+            actions = await _classify(conn, ctx, device, batch)
+            run_ids = {item.run_id for item in actions if isinstance(item, Dispatch)}
+            if not run_ids:
+                return [item for item in actions if not isinstance(item, Dispatch)]
+            runs = await self._tasks._locked_runs(conn, run_ids)
+            progress: dict[UUID, int] = {}
+            receipts = []
+            for report, action in zip(batch, actions, strict=True):
+                if not isinstance(action, Dispatch):
+                    decisions.append(action)
                     continue
-                if prior:
-                    same = (prior["dispatch_id"], prior["kind"], prior["payload"]) == (
-                        report.dispatch_id,
-                        report.kind,
-                        report.payload,
-                    )
-                    decisions.append("duplicate" if same else "rejected")
-                    continue
-                latest = await conn.fetchrow(
-                    """
-                    SELECT kind,seq,payload FROM public.device_outbox_receipts WHERE device_id=$1 AND dispatch_id=$2
-                    ORDER BY seq DESC LIMIT 1
-                """,
-                    device,
-                    report.dispatch_id,
-                )
-                if latest and (
-                    latest["kind"] == "run.result"
-                    or latest["seq"] >= report.seq
-                    or (
-                        report.kind == "run.progress"
-                        and latest["payload"]["percent"] >= report.payload["percent"]
-                    )
-                ):
-                    decisions.append("rejected")
-                    continue
-                item = Dispatch(report.dispatch_id, report.run_id, device, report.epoch, step)
-                run = await self._tasks._locked_run(conn, item.run_id)
+                run = runs.get(action.run_id)
+                # Check the lease after acquiring the locks, even if the batch waited.
                 status: Decision = (
-                    "applied" if await _live(conn, item, max(now, self._clock.now())) else "fenced"
+                    "applied"
+                    if run and await _live(conn, action, max(now, self._clock.now()))
+                    else "fenced"
                 )
                 if status == "applied" and report.kind == "run.progress" and run:
-                    await conn.execute(
-                        """
-                        UPDATE public.tasks SET progress = progress || jsonb_build_object('step_percent',LEAST($2::int,99))
-                        WHERE id=$1
-                    """,
-                        run.task_id,
-                        report.payload["percent"],
-                    )
+                    progress[run.task_id] = cast(int, report.payload["percent"])
                     updates[run.id] = run_event(ctx, run, "run.progress")
-                await conn.execute(
-                    """
-                   INSERT INTO public.device_outbox_receipts(owner_kind,owner_id,device_id,seq,dispatch_id,received_at,kind,payload,result)
-                   VALUES('user',$1,$2,$3,$4,$5,$6,$7,$8)
-                """,
-                    ctx.user_id,
-                    device,
-                    report.seq,
-                    item.id,
-                    now,
-                    report.kind,
-                    report.payload,
-                    status,
+                receipts.append(
+                    (
+                        ctx.user_id,
+                        device,
+                        report.seq,
+                        action.id,
+                        now,
+                        report.kind,
+                        report.payload,
+                        status,
+                    )
                 )
                 if status == "fenced" and report.kind == "run.result":
-                    fenced.append(item)
+                    fenced.append(action)
                 decisions.append(status)
+            if progress:
+                await conn.executemany(
+                    """
+                    UPDATE public.tasks SET progress = progress || jsonb_build_object('step_percent',LEAST($2::int,99))
+                    WHERE id=$1
+                    """,
+                    list(progress.items()),
+                )
+            await conn.executemany(
+                """
+                INSERT INTO public.device_outbox_receipts(owner_kind,owner_id,device_id,seq,dispatch_id,received_at,kind,payload,result)
+                VALUES('user',$1,$2,$3,$4,$5,$6,$7,$8)
+                """,
+                receipts,
+            )
             for event in updates.values():
                 await self._events.append(ctx, event, uow=unit)
             for item in fenced:

@@ -6,6 +6,7 @@ from uuid import UUID
 
 import pytest
 from conftest import DatabaseUrls
+from device_sync_support import seed_dispatches
 from httpx2 import ASGITransport, AsyncClient
 from pydantic import SecretStr
 from test_device_access_store import ALICE, BOB, LAPTOP, NOW, RUN_ID, _running
@@ -258,3 +259,175 @@ async def test_late_result_http_requires_owner_and_csrf(
         assert (await owner.post(adopt, headers=alice)).status_code == 204
         assert (await owner.get(url)).json()[0]["adopted_at"]
         assert (await owner.post(adopt, headers=alice)).status_code == 404
+
+
+async def test_parallel_replay_applies_one_copy_and_rejects_wrong_dispatch(
+    sync_results: DeviceSync,
+):
+    s = sync_results
+    assert await s.arm(ALICE, STEP, NOW)
+    reports = [
+        replace(PROGRESS, dispatch_id=UUID(int=811)),
+        replace(PROGRESS, seq=2, payload={"percent": 22}),
+        replace(PROGRESS, seq=3, epoch=2),
+        replace(PROGRESS, seq=4, payload={"percent": 40}),
+        replace(DONE, seq=5),
+    ]
+    answers = await asyncio.gather(
+        s.receive(ALICE, LAPTOP, reports, NOW), s.receive(ALICE, LAPTOP, reports, NOW)
+    )
+    assert sorted(answers) == [
+        ["rejected", "applied", "rejected", "applied", "applied"],
+        ["rejected", "duplicate", "rejected", "duplicate", "duplicate"],
+    ]
+    assert await s.outcome(ALICE, STEP, NOW) == DONE.payload
+    assert await s.receive(ALICE, LAPTOP, [replace(DONE, seq=5, run_id=UUID(int=777))], NOW) == [
+        "rejected"
+    ]
+
+
+async def test_replay_across_batches_keeps_the_latest_percent(sync_results: DeviceSync):
+    s = sync_results
+    assert await s.arm(ALICE, STEP, NOW)
+    first = replace(PROGRESS, payload={"percent": 21})
+    second = replace(PROGRESS, seq=2, payload={"percent": 57})
+    assert await s.receive(ALICE, LAPTOP, [first, second], NOW) == ["applied", "applied"]
+    assert await s.receive(
+        ALICE,
+        LAPTOP,
+        [
+            second,
+            replace(first, seq=3),
+            replace(first, seq=4, payload={"percent": 58}),
+            replace(DONE, seq=5),
+        ],
+        NOW,
+    ) == ["duplicate", "rejected", "applied", "applied"]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("fault", ["event", "lease"])
+async def test_batch_rollback_and_fencing_while_waiting_for_task_lock(
+    access_db: Database, monkeypatch: pytest.MonkeyPatch, fault: str
+):
+    tasks = await _running(PostgresDeviceAccessStore(access_db))
+    run = await tasks.claim_run(ALICE, RUN_ID, NOW, device_id=LAPTOP)
+    await tasks.checkpoint(
+        ALICE,
+        RUN_ID,
+        {"in_flight": True, "next_step": 0},
+        {"total": 1, "completed": 0},
+        fence=(run, NOW),
+    )
+    clock = FakeClock(NOW)
+    store = PostgresDeviceSync(access_db, clock)
+    assert await store.arm(ALICE, STEP, NOW)
+    rows = [PROGRESS, replace(PROGRESS, seq=2, payload={"percent": 60}), replace(DONE, seq=3)]
+    if fault == "lease":
+        locking = asyncio.Event()
+        original = store._tasks._locked_runs
+
+        async def signal(*args):
+            locking.set()
+            return await original(*args)
+
+        monkeypatch.setattr(store._tasks, "_locked_runs", signal)
+        async with access_db.tenant_transaction(ALICE) as conn:
+            await conn.fetchval(
+                "SELECT id FROM public.tasks WHERE id=$1 FOR NO KEY UPDATE", run.task_id
+            )
+            waiting = asyncio.create_task(store.receive(ALICE, LAPTOP, rows, NOW))
+            await asyncio.wait_for(locking.wait(), 5)
+            clock.advance(timedelta(days=1))
+        assert await asyncio.wait_for(waiting, 5) == ["fenced"] * 3
+        assert len(await store.late(ALICE, RUN_ID)) == 1
+    else:
+
+        async def fail(*args, **kwargs):
+            raise RuntimeError("lost event")
+
+        with monkeypatch.context() as scope:
+            scope.setattr(store._events, "append", fail)
+            with pytest.raises(RuntimeError, match="lost event"):
+                await store.receive(ALICE, LAPTOP, rows, NOW)
+    assert not await store.outcome(ALICE, STEP, NOW)
+    assert (await tasks.get(ALICE, run.task_id)).progress == {"total": 1, "completed": 0}
+    if fault == "event":
+        assert await store.receive(ALICE, LAPTOP, rows, NOW) == ["applied"] * 3
+        assert (await tasks.get(ALICE, run.task_id)).progress["step_percent"] == 60
+
+
+@pytest.mark.integration
+async def test_two_devices_replay_reassigned_tasks_in_opposite_order(
+    access_db: Database, monkeypatch: pytest.MonkeyPatch
+):
+    other = UUID(int=4550)
+    old = [Dispatch(UUID(int=i + 1), UUID(int=i), LAPTOP, 1, 0) for i in (110, 120)]
+    # Keep both the run UUID order and the wire order opposite for the same pair of tasks.
+    new = [Dispatch(UUID(int=i + 1), UUID(int=i), other, 1, 0) for i in (220, 210)]
+    await seed_dispatches(access_db, [d.run_id for d in old], [d.id for d in old])
+    async with access_db.tenant_transaction(ALICE) as conn:
+        await conn.execute(
+            """
+            INSERT INTO public.devices (
+                id, owner_kind, owner_id, name, labels, projects, inventory, inventory_hash,
+                excluded, public_key, cert_serial, cert_expires_at, enrolled_at,
+                last_inventory_at, protocol_version, client_version
+            )
+            SELECT $1, owner_kind, owner_id, 'Workstation', labels, projects, inventory, inventory_hash,
+                excluded, $2, 'f02', cert_expires_at, enrolled_at, last_inventory_at,
+                protocol_version, client_version FROM public.devices WHERE id=$3
+            """,
+            other,
+            b"w" * 32,
+            LAPTOP,
+        )
+        for previous, current in zip(old, new, strict=True):
+            await conn.execute(
+                "UPDATE public.runs SET status='lost',ended_at=now(),lease_expires_at=NULL WHERE id=$1",
+                previous.run_id,
+            )
+            await conn.execute(
+                """
+                INSERT INTO public.runs(id,owner_kind,owner_id,task_id,bot_id,attempt,status,device_id,
+                    lease_epoch,lease_expires_at,checkpoint,started_at)
+                SELECT $1,owner_kind,owner_id,task_id,bot_id,2,'running',$2,
+                    1,now()+interval '5 minutes',checkpoint,now() FROM public.runs WHERE id=$3
+                """,
+                current.run_id,
+                other,
+                previous.run_id,
+            )
+
+    store = PostgresDeviceSync(access_db, FakeClock(NOW))
+    for item in new:
+        assert await store.arm(ALICE, item, NOW)
+
+    # Devices have independent advisory locks. Align the two transactions just
+    # before they try to lock both parent tasks, with both DB connections in use.
+    barrier = asyncio.Barrier(2)
+    original = store._tasks._locked_runs
+
+    async def together(conn, ids):
+        assert len(ids) == 2
+        await barrier.wait()
+        return await original(conn, ids)
+
+    monkeypatch.setattr(store._tasks, "_locked_runs", together)
+
+    async def replay(device, entries):
+        rows = [
+            replace(DONE, seq=seq, run_id=item.run_id, dispatch_id=item.id)
+            for seq, item in enumerate(entries, 1)
+        ]
+        return await store.receive(ALICE, device, rows, NOW)
+
+    async with asyncio.timeout(8):
+        a, b = await asyncio.gather(replay(LAPTOP, old), replay(other, reversed(new)))
+    assert a == ["fenced", "fenced"]
+    assert b == ["applied", "applied"]
+    for previous, current in zip(old, new, strict=True):
+        assert await store.outcome(ALICE, previous, NOW) is None
+        assert [late.dispatch for late in await store.late(ALICE, previous.run_id)] == [previous]
+        assert await store.outcome(ALICE, current, NOW) == DONE.payload
+        assert not await store.late(ALICE, current.run_id)
