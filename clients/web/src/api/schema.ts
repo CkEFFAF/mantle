@@ -754,6 +754,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/bots/{bot_id}/sidebar": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Bot Sidebar */
+        get: operations["bot_sidebar_v1_bots__bot_id__sidebar_get"];
+        /** Update Sidebar */
+        put: operations["update_sidebar_v1_bots__bot_id__sidebar_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/comments": {
         parameters: {
             query?: never;
@@ -7181,6 +7199,170 @@ export interface components {
             /** To Device */
             to_device?: string | null;
         };
+        /** Panel */
+        Panel: {
+            config: components["schemas"]["PanelConfig"];
+            /**
+             * Panel
+             * @enum {string}
+             */
+            panel: "tasks" | "questions" | "triggers" | "records" | "files" | "usage" | "devices" | "custom";
+        };
+        /** PanelApproval */
+        PanelApproval: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Op */
+            op: string;
+            /** Task Id */
+            task_id: string | null;
+        };
+        /** PanelChoice */
+        PanelChoice: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+        };
+        /** PanelConfig */
+        PanelConfig: {
+            /** Record Type */
+            record_type?: ("note" | "todo" | "bookmark" | "decision" | "item") | null;
+            /**
+             * Visible
+             * @default true
+             */
+            visible: boolean;
+        };
+        /** PanelDevice */
+        PanelDevice: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Online */
+            online: boolean;
+        };
+        /** PanelItem */
+        PanelItem: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Scope Id */
+            scope_id: string;
+            /** Title */
+            title: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** PanelLayout */
+        PanelLayout: {
+            /** Panels */
+            panels: components["schemas"]["Panel"][];
+        };
+        /** PanelLimit */
+        PanelLimit: {
+            /** Amount */
+            amount: string;
+            /** Period */
+            period: string;
+            /** Unit */
+            unit: string;
+        };
+        /** PanelQuestion */
+        PanelQuestion: {
+            /**
+             * Conversation Id
+             * Format: uuid
+             */
+            conversation_id: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Options */
+            options: components["schemas"]["PanelChoice"][];
+            /** Prompt */
+            prompt: string;
+        };
+        /** PanelTask */
+        PanelTask: {
+            /**
+             * Bot Id
+             * Format: uuid
+             */
+            bot_id: string;
+            /** Conversation Id */
+            conversation_id: string | null;
+            /** Device */
+            device: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Model */
+            model: string | null;
+            progress: components["schemas"]["JsonObject-Output"];
+            status: components["schemas"]["TaskStatus"];
+            /** Title */
+            title: string;
+            /** Version */
+            version: number;
+            waiting_on: components["schemas"]["WaitingOn"] | null;
+            /** Waiting Reason */
+            waiting_reason: string | null;
+        };
+        /** PanelTrigger */
+        PanelTrigger: {
+            /** Enabled */
+            enabled: boolean;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            kind: components["schemas"]["TriggerKind"];
+            /** Last Fired At */
+            last_fired_at: string | null;
+            last_result: components["schemas"]["Outcome"] | null;
+            /** Name */
+            name: string;
+            /** Next Fire At */
+            next_fire_at: string | null;
+            /** Version */
+            version: number;
+        };
+        /** PanelUpdate */
+        PanelUpdate: {
+            /** Panels */
+            panels: components["schemas"]["Panel"][];
+            /** Revision Id */
+            revision_id: string;
+        };
+        /** PanelUsage */
+        PanelUsage: {
+            /** Limits */
+            limits: components["schemas"]["PanelLimit"][];
+            /** Requests */
+            requests: number;
+            /** Tokens */
+            tokens: number;
+        };
         /** ParallelNode */
         "ParallelNode-Input": {
             /** Branches */
@@ -8071,6 +8253,58 @@ export interface components {
              */
             shared_by: string;
             status: components["schemas"]["DeviceStatus"];
+        };
+        /** Sidebar */
+        Sidebar: {
+            /**
+             * Approvals
+             * @default []
+             */
+            approvals: components["schemas"]["PanelApproval"][];
+            /**
+             * Bot Id
+             * Format: uuid
+             */
+            bot_id: string;
+            /**
+             * Custom
+             * @default []
+             */
+            custom: components["schemas"]["PanelItem"][];
+            /**
+             * Devices
+             * @default []
+             */
+            devices: components["schemas"]["PanelDevice"][];
+            /**
+             * Files
+             * @default []
+             */
+            files: components["schemas"]["PanelItem"][];
+            layout: components["schemas"]["PanelLayout"];
+            /**
+             * Questions
+             * @default []
+             */
+            questions: components["schemas"]["PanelQuestion"][];
+            /**
+             * Records
+             * @default []
+             */
+            records: components["schemas"]["PanelItem"][];
+            /** Revision Id */
+            revision_id: string;
+            /**
+             * Tasks
+             * @default []
+             */
+            tasks: components["schemas"]["PanelTask"][];
+            /**
+             * Triggers
+             * @default []
+             */
+            triggers: components["schemas"]["PanelTrigger"][];
+            usage?: components["schemas"]["PanelUsage"] | null;
         };
         /** @enum {string} */
         Signal: "useful" | "wrong" | "stale";
@@ -10906,6 +11140,7 @@ export interface operations {
             query?: {
                 status?: components["schemas"]["ApprovalStatus"] | null;
                 limit?: number;
+                approval_id?: string | null;
             };
             header?: never;
             path?: never;
@@ -12771,6 +13006,180 @@ export interface operations {
                 };
             };
             /** @description Bot storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    bot_sidebar_v1_bots__bot_id__sidebar_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Sidebar"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    update_sidebar_v1_bots__bot_id__sidebar_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PanelUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PanelLayout"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;

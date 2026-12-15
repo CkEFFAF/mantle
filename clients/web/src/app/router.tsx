@@ -127,6 +127,16 @@ const routeTree = root.addChildren([
         component: lazyRouteComponent(() => import('../features/inbox/page'), 'InboxPage'),
       }),
       createRoute({
+        getParentRoute: () => workbench, path: '/automations',
+        validateSearch: (search: Record<string, unknown>): { bot?: string } =>
+          typeof search.bot === 'string' ? { bot: search.bot } : {},
+        component: lazyRouteComponent(() => import('../features/panels/page'), 'AutomationsPage'),
+      }),
+      createRoute({
+        getParentRoute: () => workbench, path: '/automations/triggers/$triggerId',
+        component: lazyRouteComponent(() => import('../features/panels/page'), 'TriggerPage'),
+      }),
+      createRoute({
         getParentRoute: () => workbench, path: '/tasks', validateSearch: focusSearch,
         component: lazyRouteComponent(() => import('../features/tasks/page'), 'TasksPage'),
       }),

@@ -109,7 +109,7 @@ type = "forbidden"
 source_modules = ["mantle.core", "mantle.substrate"]
 forbidden_modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
-    "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention",
+    "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention", "mantle.panels",
     "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.gateway", "mantle.bench", "mantle.evals",
 ]
 
@@ -124,7 +124,7 @@ name = "Domain packages do not import each other"
 type = "independence"
 modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
-    "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention",
+    "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention", "mantle.panels",
     "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.evals",
 ]
 
@@ -133,7 +133,7 @@ name = "Feature packages only use the substrate protocol"
 type = "forbidden"
 source_modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
-    "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention",
+    "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention", "mantle.panels",
     "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.bench", "mantle.evals",
 ]
 forbidden_modules = ["mantle.substrate"]
@@ -144,6 +144,7 @@ ignore_imports = [
     "mantle.** -> mantle.substrate.events_protocol",
     "mantle.** -> mantle.substrate.triggers_protocol",
     "mantle.** -> mantle.substrate.wake_protocol",
+    "mantle.** -> mantle.substrate.panels_protocol",
     "mantle.** -> mantle.substrate.workflows_protocol",
     "mantle.** -> mantle.substrate.idempotency_protocol",
     "mantle.** -> mantle.substrate.devices_protocol",
@@ -182,7 +183,7 @@ name = "The gateway is the top-level composition root"
 type = "forbidden"
 source_modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
-    "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention",
+    "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention", "mantle.panels",
     "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.bench", "mantle.evals",
 ]
 forbidden_modules = ["mantle.gateway"]

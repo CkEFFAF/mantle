@@ -49,6 +49,7 @@ from mantle.substrate.library import PostgresLibraryStore, PostgresLibraryUnit
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_writer import PostgresMemoryWriterStore
 from mantle.substrate.nightly import PostgresNightStore
+from mantle.substrate.panels import PostgresPanelStore
 from mantle.substrate.protocol import MissingTenantContext, Owner, ScopeRepository
 from mantle.substrate.providers import PostgresProviderStore
 from mantle.substrate.records import PostgresRecordStore
@@ -472,6 +473,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresRoutingStore,
             PostgresBotStore,
             PostgresTaskStore,
+            PostgresPanelStore,
             PostgresTriggerStore,
             PostgresWorkflowStore,
             PostgresConversationStore,
@@ -561,6 +563,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_BOT_QUERIES
         | TENANT_TASK_QUERIES
         | TENANT_TRIGGER_QUERIES
+        | {"PostgresPanelStore.read", "PostgresPanelStore.configure"}
         | TENANT_WORKFLOW_QUERIES
         | TENANT_CONVERSATION_QUERIES
         | TENANT_DEVICE_ACCESS_QUERIES

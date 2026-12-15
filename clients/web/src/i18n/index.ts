@@ -7,6 +7,7 @@ import { experimentsEn, experimentsZh } from './experiments'
 import { mobileEn, mobileZh } from './mobile'
 import { m2En, m2Zh } from './m2'
 import { importsEn, importsZh } from './imports'
+import { autoEn, autoZh } from './automation'
 import { panelsEn, panelsZh } from './panels'
 import { continuityEn, continuityZh } from './continuity'
 import { actionsEn, actionsZh } from './actions'
@@ -32,7 +33,7 @@ const en = {
   memory: memoryEn,
   imports: importsEn,
   layouts: layoutsEn,
-  panels: panelsEn,
+  panels: panelsEn, auto: autoEn,
   commands: commandsEn, inbox: inboxEn, actions: actionsEn, continuity: continuityEn,
   library: libraryEn,
   comments: commentsEn,
@@ -72,7 +73,7 @@ const zh = {
   memory: memoryZh,
   imports: importsZh,
   layouts: layoutsZh,
-  panels: panelsZh,
+  panels: panelsZh, auto: autoZh,
   commands: commandsZh, inbox: inboxZh, actions: actionsZh, continuity: continuityZh,
   library: libraryZh,
   comments: commentsZh,

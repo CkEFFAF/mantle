@@ -3124,3 +3124,191 @@ test('a chat approval reply stays bound to the bot question and avoids ordinary 
   await expect(page.getByRole('button', { name: /Allow once/ })).toBeDisabled()
   expect(replies).toEqual(['Deny'])
 })
+
+async function installAutomations(page: Page) {
+  const { sockets } = await installWorkspace(page)
+  await page.route('**/v1/features', route => route.fulfill({ json: { workspace: true, approvals: true } }))
+  const row: Schemas['TriggerReply'] = {
+    ...base, id: id(984), name: 'Weekday digest', bot_id: botId, enabled: true, kind: 'schedule',
+    spec: { cron: '30 8 * * mon-fri', timezone: 'Asia/Shanghai' },
+    task_template: { title: 'Prepare digest', description: 'Summarize yesterday', priority: 1 },
+    failure_streak: 0, fire_count: 1, last_result: 'done', last_fired_at: now, next_fire_at: resetAt,
+  }
+  const task: Schemas['PanelTask'] = {
+    id: id(11), bot_id: botId, title: 'Collect evidence', status: 'running', progress: { percent: 25 },
+    waiting_on: null, waiting_reason: null, model: 'Research model', device: 'Laptop', conversation_id: chatId, version: 1,
+  }
+  const panels: Schemas['Panel'][] = (['tasks', 'questions', 'triggers', 'records', 'files', 'usage', 'devices', 'custom'] as const)
+    .map(panel => ({ panel, config: { visible: ['tasks', 'questions', 'triggers', 'usage'].includes(panel), record_type: panel === 'custom' ? 'todo' : null } }))
+  const sidebar: Schemas['Sidebar'] = {
+    bot_id: botId, revision_id: 'a'.repeat(64), layout: { panels }, tasks: [task], triggers: [row], approvals: [],
+    questions: [{ id: id(983), conversation_id: chatId, prompt: 'Which scope?', options: [{ id: 'local', label: 'Project only' }] }],
+    records: [], files: [], devices: [], custom: [], usage: { requests: 21, tokens: 20001, limits: [] },
+  }
+  await page.route('**/v1/bots/*/sidebar', route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: sidebar })
+    const body = route.request().postDataJSON() as Schemas['PanelUpdate']
+    expect(route.request().headers()['x-csrf-token']).toBe('fixture-csrf')
+    if (body.revision_id !== sidebar.revision_id) return route.fulfill({ status: 409, json: { error: { code: 'state_conflict' } } })
+    sidebar.layout.panels = body.panels
+    sidebar.revision_id = 'b'.repeat(64)
+    return route.fulfill({ json: sidebar.layout })
+  })
+  await page.route('**/v1/messages/*/choose', route => {
+    expect(route.request().postDataJSON()).toEqual({ option_id: 'local' })
+    sidebar.questions = []
+    return route.fulfill({ status: 204 })
+  })
+  await page.route('**/v1/tasks/*/pause', route => {
+    task.status = 'paused'
+    return route.fulfill({ json: task })
+  })
+  const requests: Schemas['TriggerDefinition'][] = []
+  const triggers = [row]
+  const history: Schemas['FireReply'][] = []
+  await page.route('**/v1/triggers**', route => {
+    const req = route.request()
+    const path = new URL(req.url()).pathname
+    if (req.method() !== 'GET') expect(req.headers()['x-csrf-token']).toBe('fixture-csrf')
+    if (path.endsWith('/fires')) return route.fulfill({ json: history })
+    if (path.endsWith('/fire')) {
+      expect(req.headers()['idempotency-key']).toBeTruthy()
+      history.push({ trigger_id: row.id, fired_at: now, outcome: 'queued', task_id: task.id })
+      return route.fulfill({ json: history[0] })
+    }
+    if (req.method() === 'POST') {
+      const input = req.postDataJSON() as Schemas['TriggerDefinition']
+      requests.push(input)
+      return route.fulfill({ status: 201, json: { ...row, ...input, id: id(988), webhook_secret: input.kind === 'webhook' ? 'one-time-fixture' : null } })
+    }
+    if (req.method() === 'DELETE') {
+      expect(new URL(req.url()).searchParams.get('version')).toBe(String(row.version))
+      triggers.pop()
+      return route.fulfill({ status: 204 })
+    }
+    if (req.method() === 'PATCH') {
+      const body = req.postDataJSON() as Schemas['TriggerChanges']
+      expect(body.version).toBe(row.version)
+      expect(body).not.toHaveProperty('spec')
+      Object.assign(row, body, { version: row.version + 1 })
+    }
+    return route.fulfill({ json: path.endsWith('/triggers') ? triggers : row })
+  })
+  return { sockets, sidebar, task, requests }
+}
+
+test('M5 sidebar follows bot events, pauses, answers and protects concurrent layout edits', async ({ page }) => {
+  const { sockets, sidebar, task } = await installAutomations(page)
+  await page.goto('/c/' + chatId)
+  const channel = 'sidebar:' + botId
+  await expect(page.getByText('Laptop · Research model')).toBeVisible()
+  await expect.poll(() => sockets.some(s => s.subscribed.some(c => c.name === channel))).toBe(true)
+  task.progress = { percent: 85 }
+  sockets.at(-1)?.route.send(JSON.stringify({ ch: channel, seq: 'cursor-1', type: 'task.updated', data: { payload: { bot_id: botId } } }))
+  await expect(page.getByText('85%')).toBeVisible()
+  await page.getByRole('button', { name: 'Pause', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Resume' })).toBeVisible()
+  await page.getByRole('button', { name: 'Project only' }).click()
+  await expect(page.getByText('Which scope?')).toHaveCount(0)
+  const customize = page.getByRole('button', { name: 'Customize sidebar' })
+  await customize.click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Move up Triggers' }).click()
+  await dialog.getByRole('checkbox', { name: 'Task progress' }).uncheck()
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(page.getByText('Collect evidence')).toHaveCount(0)
+  expect(sidebar.layout.panels[1]?.panel).toBe('triggers')
+  await customize.click()
+  sidebar.revision_id = 'c'.repeat(64)
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(dialog.getByRole('alert')).toContainText('Settings changed')
+  await expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled()
+})
+
+test('M5 automation management uses versioned edits, manual runs and a mobile friendly history', async ({ page }, testInfo) => {
+  await installAutomations(page)
+  await page.goto('/automations?bot=' + botId)
+  await expect(page.getByText('Weekday digest', { exact: true })).toBeVisible()
+  await expect(page.getByText('Collect evidence')).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('automations.png') })
+  await page.getByRole('button', { name: 'Disable Weekday digest' }).click()
+  await expect(page.getByRole('button', { name: 'Run now' })).toBeDisabled()
+  await page.getByRole('button', { name: 'Enable Weekday digest' }).click()
+  await page.getByRole('button', { name: 'Run now' }).click()
+  await expect(page.getByRole('article').getByRole('status')).toContainText('Queued')
+  await page.getByText('Weekday digest', { exact: true }).click()
+  await expect(page.getByText('Prepare digest')).toBeVisible()
+  await page.getByRole('button', { name: 'Edit trigger' }).click()
+  await page.getByLabel('Trigger name').fill('Morning digest')
+  await page.getByRole('button', { name: 'Save' }).click()
+  await expect(page.getByRole('heading', { name: 'Morning digest' })).toBeVisible()
+  await page.setViewportSize({ width: 375, height: 812 })
+  await expect(page.locator('a[href*="focus="]')).toHaveAttribute('href', /tasks/)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
+  await page.screenshot({ path: testInfo.outputPath('detail-mobile.png') })
+  await page.getByRole('button', { name: 'Delete trigger' }).click()
+  await page.getByRole('button', { name: 'Delete trigger' }).click()
+  await expect(page.getByText(/No triggers yet/)).toBeVisible()
+})
+
+test('M5 trigger creation sends only relevant fields and dismisses the webhook address', async ({ page }) => {
+  const { requests } = await installAutomations(page)
+  await page.goto('/automations')
+  for (const kind of ['absence', 'event', 'manual', 'schedule', 'webhook']) {
+    await page.getByRole('button', { name: 'New trigger' }).click()
+    await page.getByLabel('Trigger name').fill('Example')
+    await page.getByLabel('Trigger type').selectOption(kind)
+    if (kind === 'absence' || kind === 'event') await page.getByLabel('Event type').fill('run.ended')
+    await page.getByLabel('Task title').fill('Check results')
+    await page.getByRole('button', { name: 'Save' }).click()
+    if (kind === 'webhook') {
+      await expect(page.getByText(/one-time-fixture/)).toBeVisible()
+      await page.getByRole('button', { name: 'Close', exact: true }).click()
+      await expect(page.getByText(/one-time-fixture/)).toHaveCount(0)
+    }
+    await expect(page.getByRole('button', { name: 'New trigger' })).toBeVisible()
+    const created = requests.at(-1)
+    expect(created?.kind).toBe(kind)
+    const keys = kind === 'event' ? ['condition', 'event_type'] : kind === 'schedule' ? ['catch_up', 'cron', 'timezone']
+      : kind === 'absence' ? ['catch_up', 'condition', 'cron', 'event_type', 'timezone', 'window_seconds'] : []
+    expect(Object.keys(created?.spec ?? {}).sort()).toEqual(keys)
+  }
+})
+
+test('M5 sidebar retrieves a specific approval outside the account list and asks before deciding', async ({ page }) => {
+  const { sidebar } = await installAutomations(page)
+  const request = {
+    id: id(990), device_id: null, bot_id: botId, op: 'tool.execute', op_class: 'permission', path: 'project:paper',
+    action: { class: 'memory.write', operation: 'memory.remember', irreversible: false, scope: 'project:paper' },
+    summary: 'Review mapping', tainted_by: ['email:message-1'], detail: {}, expires_at: '2030-04-08T10:30:00Z',
+    status: 'pending', created_at: now, task_id: id(11), decided_at: null, remember: false, message_id: null,
+  } satisfies Schemas['ApprovalReply']
+  sidebar.approvals.push({ id: request.id, op: request.op, task_id: request.task_id })
+  let decisions = 0
+  await page.route('**/v1/approvals**', route => {
+    const req = route.request()
+    const url = new URL(req.url())
+    if (req.method() === 'GET') {
+      expect(url.searchParams.get('approval_id')).toBe(request.id)
+      expect(url.searchParams.get('status')).toBe('pending')
+      return route.fulfill({ json: sidebar.approvals.length ? [request] : [] })
+    }
+    expect(url.pathname).toBe('/v1/approvals/' + request.id + '/approve')
+    expect(req.postDataJSON()).toEqual({ remember: false })
+    expect(req.headers()['x-csrf-token']).toBe('fixture-csrf')
+    decisions++
+    sidebar.approvals = []
+    return route.fulfill({ json: { ...request, status: 'approved' } })
+  })
+  await page.goto('/automations')
+  await expect(page.getByText('Review mapping')).toHaveCount(0)
+  const review = page.getByRole('button', { name: /Review approval/ })
+  await review.click()
+  await expect(page.getByText('Review mapping')).toBeVisible()
+  await expect(page.getByText('email:message-1')).toBeVisible()
+  await page.getByRole('button', { name: 'Allow…' }).click()
+  expect(decisions).toBe(0)
+  await page.getByRole('button', { name: 'Confirm one-time access' }).click()
+  await expect(review).toHaveCount(0)
+  expect(decisions).toBe(1)
+})

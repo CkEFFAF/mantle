@@ -57,6 +57,7 @@ from .routes import (
     memory,
     mfa,
     office,
+    panels,
     passkeys,
     providers,
     records,
@@ -313,6 +314,8 @@ def create_app(
             tasks.install(app, clock=clock, ids=next_id)
             if "m5" in config.features:
                 triggers.install(app)
+                app.state.panel_files = "m4" in config.features
+                app.include_router(panels.router)
                 app.include_router(workflows.router)
             conversations.install(app, clock=clock, ids=next_id)
             if "m3" in config.features:
