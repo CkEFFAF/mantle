@@ -14,7 +14,7 @@ import type { components } from '../../api/schema'
 import { useAction } from '../../ui/use-action'
 import { ActionError, QueryStatus } from '../../ui/workspace'
 import styles from '../../ui/workspace.module.css'
-import { isWorkbenchPath, workspaceFeatures } from './features'
+import { isAccountPath, isWorkbenchPath, workspaceFeatures } from './features'
 import { browserSession } from './session'
 import { StepUpProvider } from './step-up'
 
@@ -77,9 +77,11 @@ export function useClearSession() {
 export function ViewerOutlet() {
   const session = useQuery(browserSession)
   const path = useRouterState({ select: ({ location }) => location.pathname })
-  const immersive = isWorkbenchPath(path)
+  const account = isAccountPath(path)
   const mobile = useMobile()
-  const features = useQuery({ ...workspaceFeatures, enabled: (immersive || mobile) && session.data != null && !session.data.pending })
+  const features = useQuery({ ...workspaceFeatures, enabled: (isWorkbenchPath(path) || account || mobile) && session.data != null && !session.data.pending })
+  // Account pages use the workbench too when the instance has one.
+  const immersive = isWorkbenchPath(path) || (account && features.data?.workspace === true)
   const layouts = !!features.data?.workspace && !!features.data.layouts
   useEffect(() => { if (layouts && session.data && !session.data.pending) preparePwa() }, [layouts, session.data])
   if (path === '/' && (session.data == null || session.data.pending || features.data?.workspace !== true)) {
@@ -87,7 +89,9 @@ export function ViewerOutlet() {
   }
   if (session.data === null || session.data?.pending) return <Navigate to="/login" replace />
   if (session.data === undefined) return <QueryStatus {...session} />
-  if (immersive && features.data === undefined) return <QueryStatus {...features} />
+  if (isWorkbenchPath(path) && features.data === undefined) return <QueryStatus {...features} />
+  // Account pages fall back to their own page when the features cannot be read.
+  if (account && features.data === undefined && !features.isError) return <QueryStatus {...features} />
   if (immersive && !features.data?.workspace) return <Navigate to="/" replace />
   if (/^\/approvals\/?$/.test(path) && !features.data?.approvals) return <Navigate to="/" replace />
   if (/^\/(?:(?:workspace|library|inbox|actions|templates)\/?$|(?:files|p|d)\/)/.test(path) && !features.data?.layouts) return <Navigate to="/" replace />
@@ -106,8 +110,8 @@ export function useSignOut() {
 }
 
 function Workspace({ userId, immersive, mobile, path }: { userId: string; immersive: boolean; mobile: boolean; path: string }) {
-  // Devices are outside the workbench. Keep the same in-memory store for this
-  // viewer so late send receipts can still clear the matching draft.
+  // Account pages may render outside the workbench. Keep the same in-memory store for
+  // this viewer so late send receipts can still clear the matching draft.
   const [chatDrafts] = useState(() => createStore<Record<string, ChatDraft>>(() => ({})))
   const { t } = useTranslation()
   const query = useQueryClient()
@@ -141,11 +145,13 @@ function Workspace({ userId, immersive, mobile, path }: { userId: string; immers
   if (mfa.data.setup_required && path !== '/settings/security') {
     return <Navigate to="/settings/security" replace />
   }
+  // Until a second factor is set up, the security page stands alone, outside the workbench.
+  const shell = immersive && !mfa.data.setup_required
 
   return (
     <viewerContext.Provider value={{ profile: profile.data, mfa: mfa.data, chatDrafts }}>
       <StepUpProvider>
-        {immersive ? <Outlet /> : <div className={styles.page}>
+        {shell ? <Outlet /> : <div className={styles.page}>
           <div className={styles.row}>
             <nav className={styles.actions} aria-label={t(mobile ? 'm2.account' : 'workspace.navigation')}>
               {!mobile && !mfa.data.setup_required && <Link to="/devices">{t('devices.title')}</Link>}

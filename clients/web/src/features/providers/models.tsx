@@ -12,7 +12,6 @@ import { useStepUp } from '../auth/step-up'
 import { useViewer } from '../auth/viewer'
 import work from '../workbench/workbench.module.css'
 import { HostedFallback } from './hosted-fallback'
-import { ProviderNavigation } from './navigation'
 import { adapters, hostedFallbackQuery, modelsQuery, providerNames, providerQuery, routingQuery } from './queries'
 import type { Adapter, Model, Provider } from './queries'
 import styles from './providers.module.css'
@@ -256,7 +255,6 @@ export function ModelsPage() {
   const filtered = models.data?.filter((row) => (!account || row.account_id === account)
     && row.model.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))
   return <div className={work.page}>
-    <ProviderNavigation />
     <Section title={t('m2.provider.catalogue')}>
       <QueryStatus {...accounts} />
       <QueryStatus {...models} />

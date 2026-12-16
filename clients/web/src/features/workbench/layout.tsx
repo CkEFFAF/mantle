@@ -1,7 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
-import { Activity, Blocks, BookOpen, Bot as BotIcon, Cable, ChartNoAxesColumn, FlaskConical, History, PanelsTopLeft, LayoutGrid, Laptop, LogOut, Plus, Search, Settings2, ShieldCheck, Workflow } from 'lucide-react'
+import { Activity, BookOpen, Bot as BotIcon, FlaskConical, History, PanelsTopLeft, LayoutGrid, LogOut, Plus, Search, Settings2, ShieldCheck, Workflow } from 'lucide-react'
 import { createContext, use, useCallback, useEffect, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -9,7 +9,7 @@ import { useStore } from 'zustand'
 import { api } from '../../api/client'
 import { responseData } from '../../api/result'
 import { useInboxActivity } from '../inbox/activity'
-import { workspaceFeatures } from '../auth/features'
+import { isSettingsPath, workspaceFeatures } from '../auth/features'
 import { useAction } from '../../ui/use-action'
 import { ActionError, Input, QueryStatus } from '../../ui/workspace'
 import shared from '../../ui/workspace.module.css'
@@ -27,6 +27,8 @@ import type { ChatDraft } from '../auth/viewer'
 import { InboxLink } from './mobile-tabs'
 import { MobileMenu } from './mobile-menu'
 import Palette from './palette'
+import { titledContext } from './page-title'
+import { SettingsNavigation } from './settings-nav'
 import styles from './workbench.module.css'
 
 export type { ChatDraft } from '../auth/viewer'
@@ -73,8 +75,10 @@ export function WorkbenchNav() {
   const { profile } = useViewer()
   const mobile = useMobile()
   const features = useQuery(workspaceFeatures)
+  const path = useRouterState({ select: ({ location }) => location.pathname })
   const { t } = useTranslation()
   if (mobile && features.data?.layouts) return null
+  // Daily work stays here; providers, models, usage, devices, security and admin share Settings.
   return <nav className={styles.rail} aria-label={t('workspace.navigation')}>
     <Link to="/" aria-label="Mantle" className={styles.logo}>M</Link>
     {features.data?.layouts && <SearchTrigger />}
@@ -88,11 +92,8 @@ export function WorkbenchNav() {
     {features.data?.approvals && <Link to="/automations"><Workflow />{t('auto.nav')}</Link>}
     <Link to="/experiments"><FlaskConical />{t('experiments.nav')}</Link>
     {features.data?.memory && <Link to="/memory"><BookOpen />{t('memory.nav')}</Link>}
-    <Link to="/usage"><ChartNoAxesColumn />{t('m2.usage')}</Link>
-    <Link to="/settings/providers" className={styles.desktopNav}><Cable />{t('m2.providers')}</Link>
-    <Link to="/settings/models" className={styles.desktopNav}><Blocks />{t('m2.models')}</Link>
-    <Link to="/devices" className={styles.desktopNav}><Laptop />{t('m2.device')}</Link>
-    <Link to="/settings/security" className={styles.settingsLink}><Settings2 />{t('m2.settings')}</Link>
+    <Link to="/settings/security" className={styles.settingsLink}
+      data-current={isSettingsPath(path) || undefined}><Settings2 />{t('m2.settings')}</Link>
   </nav>
 }
 
@@ -268,19 +269,19 @@ function Workbench({ children }: { children: ReactNode }) {
     chatDrafts.setState((current) => ({ [id]: update(current[id] ?? emptyDraft) }))
   }, [chatDrafts])
 
-  const label = selected ? 'conversations' : path === '/tasks' ? 'tasks' : path === '/usage' ? 'usage'
-    : path.includes('/providers') ? 'providers' : path.includes('/models') ? 'models'
-      : path.startsWith('/bots') ? 'bots' : 'overview'
+  const title = t(pageTitle(path))
+  const settings = isSettingsPath(path)
+  const sidebar = path === '/' || selected !== null
 
   return <TransferFeed.Provider value={transferFeed}><workspaceContext.Provider value={{ connection, presence, typing, panelEvents, noteDrafts, watchChat, watchBot, drafts, changeDraft, search: () => setSearching(true), openNew: (initialBot, project, prompt) => setNewChat({ initialBot, project, prompt }) }}>
-    {panels ? <div data-mantle-workspace>{children}</div> : <div className={styles.workspace} data-mobile={mobile || undefined} data-mantle-workspace data-home={path === '/' || undefined}>
+    {panels ? <div data-mantle-workspace>{children}</div> : <div className={styles.workspace} data-mobile={mobile || undefined} data-mantle-workspace data-home={path === '/' || undefined} data-sidebar={sidebar || undefined}>
       <WorkbenchNav />
-      {(!mobile || path === '/') && <WorkspaceSidebar />}
+      {sidebar && (!mobile || path === '/') && <WorkspaceSidebar />}
       <div className={styles.body}>
         <header className={styles.topbar}>
           <div className={styles.titleGroup}>
             {mobile && path === '/' ? <span className={styles.brand}>Mantle</span>
-              : <strong>{path.startsWith('/automations') ? t('auto.title') : path.startsWith('/templates') ? t('continuity.title') : path.startsWith('/actions') ? t('actions.title') : path.startsWith('/approvals') ? t('inbox.approvals') : path.startsWith('/inbox') ? t('inbox.title') : path.startsWith('/imports') ? t('imports.title') : /^\/memory\/?$/.test(path) ? t('memory.nav') : t(`m2.${label}`)}</strong>}
+              : <h1 className={styles.pageTitle}>{title}</h1>}
             <span className={styles.connection} data-state={connection} role="status">{t(`m2.connection.${connection}`)}</span>
           </div>
           {mobile ? <div className={styles.mobileTools}><SearchTrigger /><MobileMenu /></div>
@@ -289,13 +290,13 @@ function Workbench({ children }: { children: ReactNode }) {
                 <Plus size={16} />{t('m2.newConversation')}
               </button>
               <Link to="/settings/security" className={styles.profile}>{profile.username}</Link>
-              {profile.is_admin && <Link to="/admin" className={styles.profile}>{t('admin.title')}</Link>}
               <button type="button" className={styles.iconButton} aria-label={t('auth.logout')} disabled={logout.busy}
                 onClick={() => { void logout.action(signOut) }}><LogOut size={17} /></button>
             </div>}
         </header>
         <ActionError error={logout.error} />
-        {children}
+        {settings && <SettingsNavigation path={path} />}
+        <titledContext.Provider value={!(mobile && path === '/')}>{children}</titledContext.Provider>
       </div>
     </div>}
     {enabled && searching && <Palette close={() => setSearching(false)} newChat={() => setNewChat({})} memory={!!features.data?.memory} />}
@@ -305,5 +306,35 @@ function Workbench({ children }: { children: ReactNode }) {
 
 export function WorkbenchLayout() {
   const viewer = useOptionalViewer()
-  return viewer ? <Workbench key={viewer.profile.user_id}><Outlet /></Workbench> : <Outlet />
+  const features = useQuery({ ...workspaceFeatures, enabled: viewer !== null })
+  // Account pages render on their own until the instance has a workbench and the account
+  // has the second factor it needs.
+  const ready = viewer !== null && !viewer.mfa.setup_required && features.data?.workspace === true
+  return ready ? <Workbench key={viewer.profile.user_id}><Outlet /></Workbench> : <Outlet />
+}
+
+/** The top bar's title for a page: one place, so no page repeats or mislabels it. */
+function pageTitle(path: string): string {
+  const titles: [RegExp, string][] = [
+    [/^\/c\//, 'm2.conversations'],
+    [/^\/tasks/, 'm2.tasks'],
+    [/^\/experiments/, 'experiments.title'],
+    [/^\/memory/, 'memory.title'],
+    [/^\/imports/, 'imports.title'],
+    [/^\/automations/, 'auto.title'],
+    [/^\/templates/, 'continuity.title'],
+    [/^\/actions/, 'actions.title'],
+    [/^\/approvals/, 'inbox.approvals'],
+    [/^\/inbox\/channels/, 'channels.title'],
+    [/^\/inbox/, 'inbox.title'],
+    [/^\/bots/, 'm2.bots'],
+    [/^\/settings\/security/, 'security.title'],
+    [/^\/settings\/providers/, 'm2.providers'],
+    [/^\/settings\/models/, 'm2.models'],
+    [/^\/usage/, 'm2.usage'],
+    [/^\/network/, 'devices.network.title'],
+    [/^\/devices/, 'devices.title'],
+    [/^\/admin/, 'admin.title'],
+  ]
+  return titles.find(([pattern]) => pattern.test(path))?.[1] ?? 'm2.overview'
 }

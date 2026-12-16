@@ -13,7 +13,6 @@ import { useStepUp } from '../auth/step-up'
 import { useViewer } from '../auth/viewer'
 import { m2Key } from '../workbench/queries'
 import work from '../workbench/workbench.module.css'
-import { ProviderNavigation } from './navigation'
 import { adapters, providerNames, providerQuery } from './queries'
 import type { Adapter, Provider } from './queries'
 import styles from './providers.module.css'
@@ -142,8 +141,7 @@ export function ProvidersPage() {
   const accounts = useQuery(providerQuery(profile.user_id))
   const [add, setAdd] = useState(false)
   return <div className={work.page}>
-    <ProviderNavigation />
-    <Section title={t('m2.providers')}>
+    <Section>
       <div className={work.buttonRow}>
         <button type="button" className={shared.primary} aria-expanded={add} onClick={() => setAdd(!add)}>
           <Plus size={15} /> {t('m2.provider.add')}

@@ -17,3 +17,16 @@ export function isWorkbenchPath(path: string) {
     || path === '/' || path === '/tasks' || path === '/usage' || /^\/(?:memory(?:\/review)?|imports(?:\/[^/]+)?)\/?$/.test(path)
     || /^\/(?:c\/[^/]+|bots\/(?:new|[^/]+\/settings)|settings\/(?:providers|models))\/?$/.test(path)
 }
+
+/** Account pages (devices, network, security, admin). They join the workbench whenever the
+ * instance has one, and keep their own simple page otherwise (an M1-only instance, or an
+ * account that must set up a second factor first). */
+export function isAccountPath(path: string) {
+  return /^\/(?:devices(?:\/[^/]+)?|network|settings\/security|admin)\/?$/.test(path)
+    && !/^\/devices\/(?:enroll|share)\/?$/.test(path)
+}
+
+/** Every page under Settings, which share one row of tabs. */
+export function isSettingsPath(path: string) {
+  return isAccountPath(path) || /^\/(?:settings\/(?:providers|models)|usage)\/?$/.test(path)
+}

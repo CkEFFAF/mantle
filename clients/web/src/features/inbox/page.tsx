@@ -15,6 +15,7 @@ import { botsQuery, m2Key } from '../workbench/queries'
 import { Actions } from './actions'
 import { Settings } from './settings'
 import styles from './inbox.module.css'
+import { PageTitle } from '../workbench/page-title'
 
 type Schema = components['schemas']
 type Notice = Schema['Notice']
@@ -163,9 +164,9 @@ export function InboxPage() {
       await query.invalidateQueries({ queryKey: [...m2Key(user), 'inbox'] })
     }
   }
-  return <section className={styles.inbox} aria-labelledby="inbox-title">
+  return <section className={styles.inbox} aria-label={t('inbox.title')}>
     <div className={styles.heading}>
-      <div><h1 id="inbox-title">{t('inbox.title')}</h1>
+      <div><PageTitle>{t('inbox.title')}</PageTitle>
         {count !== undefined && <span role="status">{count ? t('inbox.unread', { count }) : t('inbox.allRead')}</span>}
       </div>
       <div>
