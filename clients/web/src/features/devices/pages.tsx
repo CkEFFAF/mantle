@@ -19,7 +19,7 @@ import { DeviceFiles, DeviceWork } from './work'
 import { PageTitle } from '../workbench/page-title'
 
 type Device = components['schemas']['DeviceReply'] | components['schemas']['SharedDeviceReply']
-const route = getRouteApi('/workspace/devices/$deviceId')
+const route = getRouteApi('/workspace/m2/devices/$deviceId')
 const live = { refetchInterval: 5_000, refetchIntervalInBackground: false }
 
 function DeviceStatus({ device }: { device: Device }) {
