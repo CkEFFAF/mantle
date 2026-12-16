@@ -35,6 +35,7 @@ export MANTLE_URL=${origin}
 export MANTLE_TOKEN=…
 
 import mantle_sdk as mantle
+import { PageTitle } from '../workbench/page-title'
 mantle.init(project="vision", name="resnet50", config={"lr": 0.1})
 for step in range(steps):
     mantle.log({"train/loss": loss, "val/acc": acc}, step=step)
@@ -64,7 +65,7 @@ export function ExperimentsPage({ initialProject = '' }: { initialProject?: stri
   return <div className={`${work.page} ${styles.root}`}>
     <section className={work.panel}>
       <header className={work.panelHeader}>
-        <h1>{t('experiments.title')}</h1>
+        <PageTitle>{t('experiments.title')}</PageTitle>
         {items.some((item) => item.status === 'running') && <span className={shared.meta}>{t('experiments.live')}</span>}
       </header>
       {empty ? <StartHint /> : <div className={work.panelBody}>

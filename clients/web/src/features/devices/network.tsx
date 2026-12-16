@@ -12,6 +12,7 @@ import { useStepUp } from '../auth/step-up'
 import { useViewer, viewerKey } from '../auth/viewer'
 import { workspaceFeatures } from '../auth/features'
 import { RelayEnrollment } from './relay-enrollment'
+import { PageTitle } from '../workbench/page-title'
 
 const route = getRouteApi('/workspace/network')
 
@@ -49,7 +50,7 @@ export function NetworkPage() {
   return <>
     <Link to="/devices">{t('devices.title')}</Link>
     <div className={styles.heading}>
-      <h1>{t('devices.network.title')}</h1>
+      <PageTitle>{t('devices.network.title')}</PageTitle>
       {features.data?.network && <button className={styles.button} disabled={graph.isFetching} onClick={() => { void graph.refetch() }}>{t('m2.refresh')}</button>}
     </div>
     <QueryStatus {...features} />

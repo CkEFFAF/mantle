@@ -4,6 +4,8 @@
   min-block-size: 100svh;
   background: var(--canvas);
 }
+/* The conversation sidebar only belongs to the overview and chats. */
+.workspace:not([data-sidebar]) { grid-template-columns: 60px minmax(0, 1fr); }
 .rail, .sidebar { background: var(--sidebar); border-inline-end: 1px solid var(--border); }
 .rail {
   display: flex;
@@ -32,7 +34,7 @@
   line-height: 1.2;
   border-radius: var(--radius-card);
 }
-.rail a:hover, .rail a[aria-current='page'] { background: var(--surface); color: var(--primary); }
+.rail a:hover, .rail a[aria-current='page'], .rail a[data-current] { background: var(--surface); color: var(--primary); }
 .rail a svg { inline-size: 19px; block-size: 19px; flex: none; }
 .rail .logo {
   inline-size: 30px;
@@ -112,7 +114,25 @@
   padding: var(--space-2) var(--space-3);
   flex-wrap: wrap;
 }
-.titleGroup strong { font-size: 17px; }
+.pageTitle { margin: 0; font-size: 17px; line-height: 1.3; font-weight: 650; }
+.settingsTabs {
+  display: flex;
+  gap: var(--space-1);
+  padding: 0 var(--space-3);
+  border-block-end: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.settingsTabs a {
+  flex: none;
+  padding: var(--space-2) var(--space-3);
+  color: var(--muted);
+  text-decoration: none;
+  white-space: nowrap;
+  box-shadow: inset 0 -2px transparent;
+}
+.settingsTabs a:hover { color: var(--ink); }
+.settingsTabs a[aria-current='page'] { color: var(--ink); font-weight: 600; box-shadow: inset 0 -2px var(--primary); }
 .topActions { flex-wrap: wrap; justify-content: flex-end; }
 .topActions button { display: inline-flex; align-items: center; gap: 5px; }
 .connection, .empty, .meta { color: var(--muted); font-size: 12px; }
@@ -165,23 +185,23 @@
 .panelHeader h1, .panelHeader h2 { margin: 0; font-size: 14px; font-weight: 650; }
 .panelBody { padding: var(--space-3); min-inline-size: 0; }
 .columns { display: grid; gap: 6px; align-content: start; min-inline-size: 0; min-block-size: 0; }
-.overviewHero { padding: var(--space-5); display: grid; justify-items: start; gap: var(--space-2); }
-.overviewHero h1 { margin: 0; font-size: clamp(22px, 3vw, 34px); }
-.overviewHero button { margin-block-start: var(--space-2); }
-.overviewLinks { margin: 0; padding: 0; list-style: none; }
-.overviewLinks a {
+.home { display: flex; flex-direction: column; min-block-size: 0; flex: 1; }
+.greeting {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
   gap: var(--space-2);
-  min-block-size: 40px;
-  border-block-end: 1px solid var(--border);
-  text-decoration: none;
+  padding: var(--space-4) var(--space-4) var(--space-1);
 }
-.overviewLinks li:last-child a { border-block-end: 0; }
+.greeting h2 { margin: 0; font-size: clamp(20px, 2.4vw, 26px); }
+.firstBot { display: inline-flex; align-items: center; gap: 5px; }
+.home .content { align-items: start; }
 .buttonRow { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
 
 @media (max-width: 1130px) {
   .workspace { grid-template-columns: 52px 178px minmax(0, 1fr); }
+  .workspace:not([data-sidebar]) { grid-template-columns: 52px minmax(0, 1fr); }
   .content { grid-template-columns: minmax(0, 1fr) minmax(225px, 36%); }
 }
 @media (max-width: 920px) {
@@ -206,6 +226,7 @@
   .rail:has(a[href='/automations']) a { min-inline-size: 51px; font-size: 10px; }
   .rail:has(a[href='/automations']) { overflow-x: auto; }
   .settingsLink { margin: 0; }
+  .settingsTabs { padding-inline: var(--space-2); }
   .sidebar { display: none; }
   .workspace[data-home] .sidebar {
     display: block;
@@ -223,7 +244,7 @@
     flex-wrap: nowrap;
   }
   .workspace[data-mobile] .titleGroup { min-width: 0; }
-  .workspace[data-mobile] .titleGroup strong {
+  .workspace[data-mobile] .pageTitle {
     font-size: 20px;
     white-space: nowrap;
     text-overflow: ellipsis;
@@ -255,7 +276,7 @@
   .topbar .profile { display: none; }
   .topActions button { padding-inline: var(--space-2); }
   .page { padding: var(--space-2); }
-  .overviewHero { padding: var(--space-4); }
+  .greeting { padding: var(--space-3) var(--space-2) 0; }
 }
 
 .searchTrigger {

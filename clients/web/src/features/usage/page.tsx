@@ -7,7 +7,6 @@ import type { components } from '../../api/schema'
 import { QueryStatus, Section, formatTime } from '../../ui/workspace'
 import shared from '../../ui/workspace.module.css'
 import { useViewer } from '../auth/viewer'
-import { ProviderNavigation } from '../providers/navigation'
 import { providerQuery } from '../providers/queries'
 import { botsQuery, m2Key } from '../workbench/queries'
 import work from '../workbench/workbench.module.css'
@@ -48,7 +47,6 @@ export function UsagePage() {
   const count = (value: number) => decimal(value, i18n.language)
 
   return <div className={work.page}>
-    <ProviderNavigation />
     <Section title={t('m2.meter.overview')}>
       <div className={work.buttonRow}>
         <label className={shared.field}>{t('m2.meter.period')}<select value={days}

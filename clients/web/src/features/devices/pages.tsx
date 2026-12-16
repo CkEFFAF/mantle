@@ -16,6 +16,7 @@ import { AgentInventory } from './agents'
 import { DeviceTransfers } from './transfers'
 import { workspaceFeatures } from '../auth/features'
 import { DeviceFiles, DeviceWork } from './work'
+import { PageTitle } from '../workbench/page-title'
 
 type Device = components['schemas']['DeviceReply'] | components['schemas']['SharedDeviceReply']
 const route = getRouteApi('/workspace/devices/$deviceId')
@@ -44,7 +45,7 @@ export function DeviceListPage() {
   return (
     <>
       <div className={styles.heading}>
-        <h1>{t('devices.title')}</h1>
+        <PageTitle>{t('devices.title')}</PageTitle>
         <div className={styles.actions}>{features.data?.network && <Link to="/network">{t('devices.network.title')}</Link>}<Link to="/devices/share">{t('devices.acceptInvite')}</Link><EnrollDialog /></div>
       </div>
       <QueryStatus {...devices} />

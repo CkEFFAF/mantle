@@ -11,6 +11,7 @@ import styles from '../../ui/workspace.module.css'
 import { authConfig } from '../auth/session'
 import { useStepUp } from '../auth/step-up'
 import { useViewer, viewerKey } from '../auth/viewer'
+import { PageTitle } from '../workbench/page-title'
 
 type Policy = components['schemas']['RegistrationPolicy']
 type Status = components['schemas']['UserStatus']
@@ -26,14 +27,14 @@ export function AdminPage() {
   const { profile } = useViewer()
   if (!profile.is_admin) return (
     <>
-      <h1>{t('admin.title')}</h1>
+      <PageTitle>{t('admin.title')}</PageTitle>
       <ActionError error={t('admin.denied')} />
       <Link to="/devices">{t('devices.title')}</Link>
     </>
   )
   return (
     <>
-      <h1>{t('admin.title')}</h1>
+      <PageTitle>{t('admin.title')}</PageTitle>
       <div className={styles.columns}><Settings /><Health /></div>
       <RegistrationInvites />
       <Users />

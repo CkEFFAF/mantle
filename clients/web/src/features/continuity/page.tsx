@@ -17,6 +17,7 @@ import { isTree, tabs } from '../layouts/tree'
 import { useWorkbench } from '../workbench/layout'
 import { m2Key } from '../workbench/queries'
 import styles from './continuity.module.css'
+import { PageTitle } from '../workbench/page-title'
 
 type Template = components['schemas']['Template']
 type CopyRow = components['schemas']['Instance']
@@ -194,9 +195,9 @@ export function TemplatesPage() {
     if (copy) choose(true)
     show(undefined)
   }
-  return <section className={styles.page} aria-labelledby="tpl">
+  return <section className={styles.page} aria-label={t('continuity.title')}>
     <div className={styles.head}>
-      <h1 id="tpl">{t('continuity.title')}</h1>
+      <PageTitle>{t('continuity.title')}</PageTitle>
       <button className={shared.primary + ' ' + styles.new} onClick={() => show({ action: 'create' })}>
         <Plus size={16} />{t('continuity.create')}
       </button>
