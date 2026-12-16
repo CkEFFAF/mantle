@@ -9,7 +9,7 @@ import { useStore } from 'zustand'
 import { api } from '../../api/client'
 import { responseData } from '../../api/result'
 import { useInboxActivity } from '../inbox/activity'
-import { isSettingsPath, workspaceFeatures } from '../auth/features'
+import { isAccountPath, isSettingsPath, workspaceFeatures } from '../auth/features'
 import { useAction } from '../../ui/use-action'
 import { ActionError, Input, QueryStatus } from '../../ui/workspace'
 import shared from '../../ui/workspace.module.css'
@@ -296,7 +296,10 @@ function Workbench({ children }: { children: ReactNode }) {
         </header>
         <ActionError error={logout.error} />
         {settings && <SettingsNavigation path={path} />}
-        <titledContext.Provider value={!(mobile && path === '/')}>{children}</titledContext.Provider>
+        <titledContext.Provider value={!(mobile && path === '/')}>
+          {/* Account pages were written for a page of their own; give them its spacing and wrapping. */}
+          {isAccountPath(path) ? <div className={`${shared.page} ${styles.page}`}>{children}</div> : children}
+        </titledContext.Provider>
       </div>
     </div>}
     {enabled && searching && <Palette close={() => setSearching(false)} newChat={() => setNewChat({})} memory={!!features.data?.memory} />}
