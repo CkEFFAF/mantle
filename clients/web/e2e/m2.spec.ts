@@ -4016,3 +4016,40 @@ test('M6 enrolls a new relay target without a secret in either terminal command'
   await page.keyboard.press('Escape')
   await expect(page.getByRole('button', { name: 'Connect', exact: true })).toBeEnabled()
 })
+
+test.describe('ui screenshots', () => {
+  for (const locale of ['zh-CN', 'en-US']) {
+    test.describe(locale, () => {
+      test.use({ locale })
+      test(`ui screenshots ${locale}`, async ({ page }) => {
+        test.setTimeout(900_000)
+        await installWorkspace(page)
+        const routes: [string, string][] = [
+          ['home', '/'], ['chat', `/c/${chatId}`], ['tasks', '/tasks'], ['experiments', '/experiments'],
+          ['usage', '/usage'], ['providers', '/settings/providers'], ['models', '/settings/models'],
+          ['bot-new', '/bots/new'], ['bot-settings', `/bots/${botId}/settings`], ['memory', '/memory'],
+          ['inbox', '/inbox'], ['approvals', '/approvals'], ['automations', '/automations'],
+          ['templates', '/templates'], ['actions', '/actions'], ['imports', '/imports'],
+          ['devices', '/devices'], ['network', '/network'], ['security', '/settings/security'],
+          ['workspace', '/workspace'], ['library', '/library'],
+        ]
+        const sets: [string, Record<string, boolean>][] = locale === 'zh-CN'
+          ? [['plain', { workspace: true, approvals: true, memory: true }],
+            ['layouts', { workspace: true, approvals: true, memory: true, layouts: true }]]
+          : [['plain', { workspace: true, approvals: true, memory: true }]]
+        for (const [tag, features] of sets) {
+          await page.route('**/v1/features', (route) => route.fulfill({ json: features }))
+          const sizes = locale === 'zh-CN' ? [[1440, 900, 'desktop'], [390, 844, 'mobile']] as const : [[1440, 900, 'desktop']] as const
+          for (const [width, height, size] of sizes) {
+            await page.setViewportSize({ width, height })
+            for (const [name, path] of routes) {
+              await page.goto(path)
+              await page.waitForTimeout(1500)
+              await page.screenshot({ path: `shots/${locale}-${tag}-${size}-${name}.png`, fullPage: true })
+            }
+          }
+        }
+      })
+    })
+  }
+})

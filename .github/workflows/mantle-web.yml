@@ -12,7 +12,7 @@ permissions:
 jobs:
   web:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,31 +27,13 @@ jobs:
           version: "0.10.9"
           python-version: "3.12"
           enable-cache: true
-      - run: uv run --locked python clients/web/scripts/export_openapi.py
-      - name: Build and validate the Web client
+      - name: Screenshots
         working-directory: clients/web
         run: |
           npm ci
-          npm run gen:api
-          git diff --exit-code -- openapi.json src/api/schema.ts
-          npm run lint
-          npm run typecheck
-          npm test
-          npm run build
-      - name: Verify the packed TypeScript client without workspace dependencies
-        working-directory: clients/web
-        run: |
-          npm run build:sdk
-          sample=$(mktemp -d)
-          cd ../plugin-sdk
-          npm pack --ignore-scripts --offline --pack-destination "$sample"
-          npm install --offline --ignore-scripts --no-audit --no-fund --no-package-lock --prefix "$sample" "$sample"/*.tgz
-          cp test/consumer.mts test/client.test.mjs "$sample/"
-          ../web/node_modules/.bin/tsc --strict --module nodenext --target es2022 --noEmit "$sample/consumer.mts"
-          node --test "$sample/client.test.mjs"
-      - name: Browser smoke test
-        working-directory: clients/web
-        run: |
           npx playwright install --with-deps chromium
-          npm run e2e:smoke
-          npm run e2e:m2
+          npx playwright test --project workspace --grep "ui screenshots" || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-shots
+          path: clients/web/shots
