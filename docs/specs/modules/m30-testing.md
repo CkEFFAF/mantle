@@ -87,7 +87,7 @@ M2 每个 PR 运行 `clients/web` 的 `npm run e2e:m2`，用 HTTP 和 WebSocket 
 | `codeql.yml` | PR、推送 main、每周 | CodeQL | < 20 分钟 |
 | `web-ci.yml`（C-01） | PR（`clients/web/**`） | ESLint、tsc、Vitest、构建体积、Playwright 冒烟 | < 10 分钟 |
 | `nightly.yml`（C-06） | 每晚 | 完整端到端、参考规模基准、设备模拟器规模测试 | 数小时 |
-| `weekly.yml`（M6） | 每周 | 浸泡、故障注入、恢复演练 | 一夜 |
+| `weekly.yml`（M6、M7-05） | 每周、手动、恢复相关 PR | [Compose 隔离恢复与设备重连](../../development/m7-backup-restore.md#每周隔离演练)已接入。长时间浸泡和故障注入待实现 | 恢复任务 15 分钟，全套目标一夜 |
 
 ## 8. 工作项
 

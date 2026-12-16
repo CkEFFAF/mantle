@@ -106,7 +106,7 @@ docker compose down
 
 ### 备份与恢复
 
-`mantle-admin backup create --storage <离线存储路径> --to <目录>` 以只读的 `mantle_backup` 角色转储数据库，按内容去重复制存储文件，并用备份口令加密秘密目录；`mantle-admin restore --storage <新存储路径> --from <目录>` 在新引导的空数据库上以单个事务恢复。需要 PostgreSQL 16 客户端工具。详见[实例备份与恢复](docs/development/m7-backup-restore.md)。
+`mantle-admin backup create --storage <离线存储路径> --to <目录>` 以只读的 `mantle_backup` 角色转储数据库，按内容去重复制存储文件，并用备份口令加密秘密目录；`mantle-admin restore --storage <新存储路径> --from <目录>` 在新引导的空数据库上以单个事务恢复。需要 PostgreSQL 16 客户端工具。详见[实例备份与恢复](docs/development/m7-backup-restore.md)。[每周隔离演练](docs/development/m7-backup-restore.md#每周隔离演练)使用一次性测试库和协议模拟端验证升级与原证书重连，线上备份需单独安排。
 
 ### 本地邮件
 

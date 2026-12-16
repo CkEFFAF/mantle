@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid5
 
 import pytest
 import uvicorn
@@ -101,7 +101,12 @@ def _server_certificate(directory: Path, clock: FakeClock) -> tuple[Path, Path]:
 
 
 async def _seed(
-    db: Database, secrets: Path, clock: FakeClock, *, certificate_age: timedelta = timedelta()
+    db: Database,
+    secrets: Path,
+    clock: FakeClock,
+    *,
+    certificate_age: timedelta = timedelta(),
+    device_id: UUID = DEVICE,
 ) -> tuple[PostgresDeviceRegistry, Ed25519PrivateKey, bytes]:
     init_secrets(secrets)
     signing_clock = FakeClock(clock.now() - certificate_age)
@@ -110,9 +115,12 @@ async def _seed(
     store = PostgresDeviceRegistry(db, PostgresEventLog(db, clock))
     now = clock.now()
     token = EnrollmentToken(
-        UUID(int=1450), OWNER.user_id, EnrollmentHints(), now + timedelta(minutes=15)
+        uuid5(device_id, "enrollment"),
+        OWNER.user_id,
+        EnrollmentHints(),
+        now + timedelta(minutes=15),
     )
-    digest = b"x" * 32
+    digest = device_id.bytes * 2
     await store.create_enrollment(OWNER, token, digest, now)
     key = Ed25519PrivateKey.generate()
     req = x509.CertificateSigningRequestBuilder().subject_name(x509.Name([])).sign(key, None)
@@ -120,7 +128,7 @@ async def _seed(
     def build(claim: EnrollmentToken) -> EnrollmentCandidate:
         return EnrollmentCandidate(
             authority.issue(
-                DEVICE,
+                device_id,
                 claim.owner_id,
                 key.public_key().public_bytes_raw(),
                 req.public_bytes(Encoding.PEM),
@@ -137,13 +145,18 @@ async def _seed(
     return store, key, enrollment.certificate_pem
 
 
-async def _hello(peer: ClientConnection, device_id: UUID = DEVICE) -> None:
+async def _hello(
+    peer: ClientConnection, device_id: UUID = DEVICE, *, features: list[str] | None = None
+) -> None:
     await peer.send(
         encode_frame(
             HelloFrame(
                 id=1,
                 p=HelloPayload(
-                    versions=[4], features=[], client_version="0.1.0", device_id=str(device_id)
+                    versions=[4],
+                    features=features or [],
+                    client_version="0.1.0",
+                    device_id=str(device_id),
                 ),
             )
         )
