@@ -17,6 +17,7 @@ from mantle.core.settings import Settings
 from mantle.substrate.backup_protocol import BackupDatabase
 
 type DatabaseCheck = Callable[[str], Awaitable[bool]]
+type RevisionReader = Callable[[str], Awaitable[str | None]]
 
 
 class OctopusExport(Protocol):
@@ -67,6 +68,7 @@ def run_admin(
     *,
     octopus_export: OctopusExport | None = None,
     backup_database: BackupDatabase | None = None,
+    read_revision: RevisionReader | None = None,
 ) -> int:
     parser = argparse.ArgumentParser(prog="mantle-admin")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -75,6 +77,23 @@ def run_admin(
         "init-device-ca", help="Initialize the instance device certificate authority"
     )
     commands.add_parser("doctor", help="Check the configured keys and database")
+    upgrade = commands.add_parser(
+        "upgrade",
+        help="Check the installed upgrade candidate without making changes",
+        allow_abbrev=False,
+    )
+    upgrade.add_argument("--dry-run", action="store_true", required=True, help="Read-only check")
+    upgrade.add_argument("--to", help="Expected installed candidate version")
+    upgrade.add_argument("--from", dest="source", type=Path, required=True, help="Local backups")
+    upgrade.add_argument("--run", help="Backup run ID (default: latest)")
+    upgrade.add_argument(
+        "--work-dir", type=Path, default=Path("."), help="Local staging filesystem"
+    )
+    upgrade.add_argument(
+        "--min-free-bytes",
+        type=int,
+        help="Local free space required (default: report available space)",
+    )
     imports = commands.add_parser("import", help="Build an offline import bundle")
     old = imports.add_subparsers(dest="recipe", required=True).add_parser(
         "octopus", help="Export one Octopus account"
@@ -175,6 +194,8 @@ def run_admin(
         return 1
     if args.command == "doctor":
         return asyncio.run(_doctor(settings, check_database))
+    if args.command == "upgrade":
+        return asyncio.run(_upgrade_command(args, settings, read_revision))
 
     try:
         if args.command == "init-device-ca":
@@ -186,6 +207,46 @@ def run_admin(
         print(str(error), file=sys.stderr)
         return 1
     print(f"Initialized {len(created)} missing key files.")
+    return 0
+
+
+async def _upgrade_command(
+    args: argparse.Namespace, settings: Settings, read_revision: RevisionReader | None
+) -> int:
+    import json
+    from dataclasses import asdict
+    from importlib.metadata import version
+
+    from .upgrade import PreflightError, check_upgrade
+
+    if read_revision is None or settings.database_url is None:
+        print("Configure MANTLE_DATABASE_URL for the application role.", file=sys.stderr)
+        return 2
+    if settings.s3_endpoint is not None:
+        print("This check requires a local storage backup.", file=sys.stderr)
+        return 2
+    try:
+        revision = await read_revision(settings.database_url.get_secret_value())
+        plan = check_upgrade(
+            revision=revision,
+            installed=version("mantle"),
+            requested=args.to,
+            destination=args.source,
+            run_id=args.run,
+            keys=settings.secrets_dir,
+            require_device_ca=settings.device_endpoint is not None,
+            passphrase=os.getenv("MANTLE_BACKUP_PASSPHRASE", ""),
+            work_dir=args.work_dir,
+            minimum_free_bytes=args.min_free_bytes,
+            clock=SystemClock(),
+        )
+    except PreflightError as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    except Exception:
+        print("Upgrade check failed. Verify the installation and configuration.", file=sys.stderr)
+        return 1
+    print(json.dumps(asdict(plan), sort_keys=True))
     return 0
 
 

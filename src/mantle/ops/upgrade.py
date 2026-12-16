@@ -1,0 +1,114 @@
+"""Read-only checks for the installed upgrade candidate (m15)."""
+
+import os
+import shutil
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from packaging.version import InvalidVersion, Version
+
+from mantle.core.protocol import Clock
+from mantle.core.roles import SCHEMA_HEAD
+from mantle.core.secrets import DEVICE_CA_FILE
+
+from .backup import verify_instance_backup
+
+# Only advertise paths exercised on populated databases. Never infer a
+# migration sequence by ordering revision strings or loading code from cwd.
+TESTED_TRANSITIONS = frozenset({("0050a", "0050b")})
+
+
+class PreflightError(Exception):
+    """Fixed messages suitable for the operator console."""
+
+
+@dataclass(frozen=True, slots=True)
+class UpgradePlan:
+    backup_run: str
+    backup_version: str
+    target_version: str
+    source_revision: str
+    target_revision: str
+    backup_age_seconds: int
+    free_bytes: int
+    minimum_free_bytes: int | None
+    dry_run: bool = True
+
+
+def check_upgrade(
+    *,
+    revision: str | None,
+    installed: str,
+    requested: str | None,
+    destination: Path,
+    run_id: str | None,
+    keys: Path,
+    require_device_ca: bool,
+    passphrase: str,
+    work_dir: Path,
+    minimum_free_bytes: int | None,
+    clock: Clock,
+) -> UpgradePlan:
+    """Validate an offline local backup and the planned database transition."""
+    if not revision:
+        raise PreflightError("Cannot read a single database revision as mantle_app.")
+    if revision != SCHEMA_HEAD and (revision, SCHEMA_HEAD) not in TESTED_TRANSITIONS:
+        raise PreflightError(
+            "No tested direct upgrade from this schema. Check intermediate releases."
+        )
+    try:
+        target = Version(installed)
+        if requested is not None and Version(requested) != target:
+            raise PreflightError("Run this check with the requested Mantle version installed.")
+    except InvalidVersion:
+        raise PreflightError("Invalid target or installed version.") from None
+
+    if minimum_free_bytes is not None and minimum_free_bytes < 1:
+        raise PreflightError("The free space threshold must be positive.")
+    if not work_dir.is_dir() or not os.access(work_dir, os.W_OK):
+        raise PreflightError("Select an existing writable work directory.")
+    try:
+        free = shutil.disk_usage(work_dir).free
+    except OSError:
+        raise PreflightError("Cannot read free space in the work directory.") from None
+    if free <= 0 or (minimum_free_bytes is not None and free < minimum_free_bytes):
+        raise PreflightError("Insufficient free space in the work directory.")
+
+    if not passphrase:
+        raise PreflightError("Set MANTLE_BACKUP_PASSPHRASE to verify the encrypted key archive.")
+    if require_device_ca and not (keys / DEVICE_CA_FILE).is_file():
+        raise PreflightError("The configured device CA is missing.")
+    try:
+        manifest = verify_instance_backup(destination, run_id, keys, passphrase)
+        created = datetime.fromisoformat(manifest["created_at"])
+        if created.tzinfo is None:
+            raise ValueError("Missing UTC offset")
+        created = created.astimezone(UTC)
+        backup_version = Version(manifest["mantle_version"])
+        backup_id = str(manifest["run_id"])
+        schema = manifest["schema_head"]
+    except Exception:
+        # Neither raw archive metadata nor database/crypto diagnostics are operator output.
+        raise PreflightError(
+            "Cannot verify the complete local backup, passphrase and instance keys."
+        ) from None
+    if schema != revision:
+        raise PreflightError("Backup revision does not match the database.")
+    if backup_version > target:
+        raise PreflightError("The backup is from a newer release.")
+    if not backup_id.startswith(created.strftime("%Y%m%dT%H%M%SZ-")):
+        raise PreflightError("Backup timestamp does not match its run ID.")
+    age = clock.now() - created
+    if not timedelta() <= age < timedelta(hours=24):
+        raise PreflightError("Select a backup from the last 24 hours or create a new one.")
+    return UpgradePlan(
+        backup_run=backup_id,
+        backup_version=str(backup_version),
+        target_version=str(target),
+        source_revision=revision,
+        target_revision=SCHEMA_HEAD,
+        backup_age_seconds=int(age.total_seconds()),
+        free_bytes=free,
+        minimum_free_bytes=minimum_free_bytes,
+    )
