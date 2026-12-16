@@ -108,6 +108,8 @@ docker compose down
 
 `mantle-admin backup create --storage <离线存储路径> --to <目录>` 以只读的 `mantle_backup` 角色转储数据库，按内容去重复制存储文件，并用备份口令加密秘密目录；`mantle-admin restore --storage <新存储路径> --from <目录>` 在新引导的空数据库上以单个事务恢复。需要 PostgreSQL 16 客户端工具。详见[实例备份与恢复](docs/development/m7-backup-restore.md)。[每周隔离演练](docs/development/m7-backup-restore.md#每周隔离演练)使用一次性测试库和协议模拟端验证升级与原证书重连，线上备份需单独安排。
 
+升级前可使用 `mantle-admin upgrade --dry-run --from <备份目录> --work-dir <工作目录>` 检查待升级库、备份、实例密钥和可用空间。该命令只读，参见[升级预检](docs/development/m7-upgrade-preflight.md)。
+
 ### 本地邮件
 
 在 `.env` 中启用示例的 `MANTLE_SMTP_HOST=mailpit`、`MANTLE_SMTP_FROM` 和 `MANTLE_SMTP_SECURITY=plain`，再运行 `docker compose --profile mailpit up --build --wait`。在 `http://127.0.0.1:8025` 查看捕获的邮件。SMTP 端口只在 Compose 网络内可用。

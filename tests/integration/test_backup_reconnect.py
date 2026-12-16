@@ -6,6 +6,9 @@ import json
 import os
 import secrets
 import ssl
+import subprocess
+import sys
+from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -64,7 +67,7 @@ from mantle.substrate.backup import PostgresBackupDatabase
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.bots_fakes import sample_template
 from mantle.substrate.bots_protocol import BotDraft
-from mantle.substrate.database import Database
+from mantle.substrate.database import Database, database_revision
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.library import PostgresLibraryStore
 from mantle.substrate.library_protocol import Missing
@@ -162,6 +165,23 @@ def library(db: Database, storage: Path, clock: FakeClock) -> Library:
 
 
 @pytest.mark.integration
+async def test_preflight_needs_one_schema_revision(database_urls: DatabaseUrls) -> None:
+    with isolated_database(database_urls) as target:
+        assert await database_revision(target.app) is None
+        with psycopg.connect(target.owner, autocommit=True) as conn:
+            conn.execute(
+                "CREATE TABLE public.alembic_version (version_num varchar(32) PRIMARY KEY)"
+            )
+            conn.execute("GRANT SELECT ON public.alembic_version TO mantle_app")
+            assert await database_revision(target.app) is None
+            insert = "INSERT INTO public.alembic_version (version_num) VALUES (%s)"
+            conn.execute(insert, (PREVIOUS,))
+            assert await database_revision(target.app) == PREVIOUS
+            conn.execute(insert, (SCHEMA_HEAD,))
+            assert await database_revision(target.app) is None
+
+
+@pytest.mark.integration
 async def test_backup_reconnect(
     database_urls: DatabaseUrls, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -209,7 +229,7 @@ async def test_backup_reconnect(
             destination=archive,
             passphrase=passphrase,
             schema_head=PREVIOUS,
-            version="synthetic",
+            version=version("mantle"),
             kdf=KdfParameters(time_cost=1, memory_cost=1024, parallelism=1),
         )
         assert result.blobs == 1
@@ -231,6 +251,41 @@ async def test_backup_reconnect(
             assert conn.execute("SELECT version_num FROM public.alembic_version").fetchall() == [
                 (PREVIOUS,)
             ]
+        # A separate process gets only the app DSN and cannot run migrations.
+        assert await database_revision(target.owner) is None
+        assert await database_revision(target.backup) is None
+        assert await database_revision(target.admin) is None
+        environment = {k: v for k, v in os.environ.items() if not k.startswith(("MANTLE_", "PG"))}
+        environment.update(
+            MANTLE_DATABASE_URL=target.app,
+            MANTLE_BACKUP_PASSPHRASE=passphrase,
+            MANTLE_SECRETS_DIR=str(keys),
+        )
+        check = await asyncio.to_thread(
+            subprocess.run,
+            [
+                sys.executable,
+                "-c",
+                "from mantle.gateway.admin import main; raise SystemExit(main())",
+                "upgrade",
+                "--dry-run",
+                "--from",
+                str(archive),
+                "--work-dir",
+                str(tmp_path),
+                "--to",
+                version("mantle"),
+            ],
+            env=environment,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        assert check.returncode == 0
+        plan = json.loads(check.stdout)
+        assert plan["dry_run"] and plan["backup_run"] == result.run_id
+        assert plan["source_revision"] == PREVIOUS and plan["target_revision"] == SCHEMA_HEAD
+        assert await database_revision(target.app) == PREVIOUS
         monkeypatch.setenv("MANTLE_MIGRATION_DATABASE_URL", target.owner)
         command.upgrade(config, "head")
         with psycopg.connect(target.admin) as conn:
@@ -328,6 +383,7 @@ async def test_backup_reconnect(
             "source_removed": True,
             "readiness": True,
             "bootstrap_privileges_checked": True,
+            "read_only_upgrade_preflight": True,
             "password_and_totp_sign_in": True,
             "file_sha256_matches": True,
             "other_tenant_denied": True,

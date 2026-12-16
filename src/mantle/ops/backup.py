@@ -38,7 +38,13 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from mantle.core.clock import SystemClock
 from mantle.core.device_pki import load_device_ca
-from mantle.core.secrets import DEVICE_CA_FILE, SecretError, load_secrets
+from mantle.core.secrets import (
+    DEVICE_CA_FILE,
+    SecretError,
+    is_secret_filename,
+    load_secrets,
+    read_secret_file,
+)
 from mantle.substrate.backup_protocol import BackupDatabase
 from mantle.substrate.backup_protocol import BackupError as BackupError
 
@@ -476,6 +482,11 @@ def load_manifest(destination: Path, run_id: str | None = None) -> tuple[Path, d
 def verify_backup(destination: Path, run_id: str | None = None) -> dict[str, Any]:
     """Check every part of a run against the manifest; returns the manifest."""
     run, manifest = load_manifest(destination, run_id)
+    _verify_files(destination, run, manifest)
+    return manifest
+
+
+def _verify_files(destination: Path, run: Path, manifest: Mapping[str, Any]) -> None:
     parts = [manifest["database"]] + ([manifest["secrets"]] if manifest["secrets"] else [])
     for part in parts:
         path = run / Path(part["file"]).name
@@ -503,10 +514,9 @@ def verify_backup(destination: Path, run_id: str | None = None) -> dict[str, Any
         target = _object(destination, sha)
         if not target.is_file() or target.stat().st_size != blob["size"] or _sha256(target) != sha:
             raise BackupError(f"A stored file is missing or damaged ({sha[:12]})")
-    return manifest
 
 
-def _restore_secrets(run: Path, manifest: Mapping[str, Any], passphrase: str, target: Path) -> int:
+def _decrypt_secrets(run: Path, manifest: Mapping[str, Any], passphrase: str) -> bytes:
     sealed_meta = manifest["secrets"]
     kdf = sealed_meta["kdf"]
     if kdf.get("name") != "argon2id" or sealed_meta.get("cipher") != "aes-256-gcm":
@@ -523,19 +533,18 @@ def _restore_secrets(run: Path, manifest: Mapping[str, Any], passphrase: str, ta
         KdfParameters(int(kdf["time_cost"]), int(kdf["memory_cost"]), int(kdf["parallelism"])),
     )
     try:
-        archive = AESGCM(key).decrypt(
+        return AESGCM(key).decrypt(
             base64.b64decode(sealed_meta["nonce"]),
             (run / Path(sealed_meta["file"]).name).read_bytes(),
             manifest["run_id"].encode(),
         )
     except Exception:
         raise BackupError("The passphrase is wrong or the secrets archive is damaged") from None
-    target.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if any(target.iterdir()):
-        raise BackupError("The secrets folder is not empty; restore into a new instance")
-    count = 0
+
+
+def _secret_files(archive: bytes) -> Iterator[tuple[str, bytes]]:
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as members:
-        for member in members.getmembers():
+        for member in members:
             name = member.name
             if (
                 not member.isfile()
@@ -548,11 +557,70 @@ def _restore_secrets(run: Path, manifest: Mapping[str, Any], passphrase: str, ta
                 raise BackupError("The secrets archive holds an unexpected entry")
             source = members.extractfile(member)
             assert source is not None
-            path = target / name
-            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(descriptor, "wb") as handle:
-                handle.write(source.read())
-            count += 1
+            with source:
+                yield name, source.read()
+
+
+def verify_instance_backup(
+    destination: Path, run_id: str | None, keys: Path, passphrase: str
+) -> dict[str, Any]:
+    """Check the backup against the live key ring without extracting keys to disk."""
+    if run_id is None:
+        # Publication atomically renames .pending-<id> to <id>. Select before
+        # runs() filters unreadable or incomplete entries. Never fall back.
+        run_id = max(
+            (p.name for p in (destination / "runs").iterdir() if _RUN.fullmatch(p.name)),
+            default=None,
+        )
+    if not run_id:
+        raise BackupError("No backup run was selected")
+    run, manifest = load_manifest(destination, run_id)
+    if not manifest.get("secrets") or not isinstance(manifest["blobs"], list):
+        raise BackupError("A complete backup is required")
+    for part, name in (("database", "database.dump"), ("secrets", "secrets.enc")):
+        path = run / name
+        metadata = manifest[part]
+        if (
+            metadata["file"] != name
+            or path.is_symlink()
+            or not path.is_file()
+            or type(metadata["size"]) is not int
+            or metadata["size"] <= 0
+            or path.stat().st_size != metadata["size"]
+        ):
+            raise BackupError("Invalid backup component")
+    _verify_files(destination, run, manifest)
+    _keys(keys)
+    expected = {entry.name for entry in keys.iterdir() if is_secret_filename(entry.name)}
+    seen: set[str] = set()
+    for name, data in _secret_files(_decrypt_secrets(run, manifest, passphrase)):
+        if name in seen:
+            raise BackupError("Duplicate secret entry")
+        seen.add(name)
+        if is_secret_filename(name):
+            if name not in expected:
+                raise BackupError("Instance keys differ")
+            current = read_secret_file(keys / name, max_bytes=1024 * 1024 + 1)
+            if not secrets.compare_digest(current.get_secret_value(), data):
+                raise BackupError("Instance keys differ")
+            expected.remove(name)
+    if expected:
+        raise BackupError("A current or historical key is missing")
+    return manifest
+
+
+def _restore_secrets(run: Path, manifest: Mapping[str, Any], passphrase: str, target: Path) -> int:
+    archive = _decrypt_secrets(run, manifest, passphrase)
+    target.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if any(target.iterdir()):
+        raise BackupError("The secrets folder is not empty; restore into a new instance")
+    count = 0
+    for name, data in _secret_files(archive):
+        path = target / name
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+        count += 1
     target.chmod(0o700)
     _keys(target)
     return count

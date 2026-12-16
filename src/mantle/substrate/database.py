@@ -79,28 +79,34 @@ async def _verify_app_role(connection: Connection) -> None:
         )
 
 
-async def _schema_is_current(connection: Connection) -> bool:
+async def _schema_revision(connection: Connection) -> str | None:
     if await connection.fetchval("SELECT to_regclass('public.alembic_version')") is None:
-        return False
+        return None
     versions = await connection.fetch("SELECT version_num FROM public.alembic_version")
-    return [row["version_num"] for row in versions] == [SCHEMA_HEAD]
+    return str(versions[0]["version_num"]) if len(versions) == 1 else None
+
+
+async def database_revision(dsn: str) -> str | None:
+    """Read one revision through a verified app connection, including before upgrade."""
+    try:
+        connection = await asyncpg.connect(asyncpg_dsn(dsn), timeout=5, command_timeout=5)
+    except (*CONNECTION_ERRORS, ValueError):
+        return None
+    try:
+        async with connection.transaction(readonly=True):
+            if not await connection.fetchval(_ROLE_CHECK, APP_ROLE):
+                return None
+            return await _schema_revision(connection)
+    except CONNECTION_ERRORS:
+        return None
+    finally:
+        with suppress(*CONNECTION_ERRORS):
+            await connection.close(timeout=5)
 
 
 async def check_database(dsn: str) -> bool:
     """Check with a one-off connection that the app role reaches the current schema."""
-    try:
-        connection = await asyncpg.connect(asyncpg_dsn(dsn), timeout=5, command_timeout=5)
-    except (*CONNECTION_ERRORS, ValueError):
-        return False
-    try:
-        return bool(await connection.fetchval(_ROLE_CHECK, APP_ROLE)) and await _schema_is_current(
-            connection
-        )
-    except CONNECTION_ERRORS:
-        return False
-    finally:
-        with suppress(*CONNECTION_ERRORS):
-            await connection.close(timeout=5)
+    return await database_revision(dsn) == SCHEMA_HEAD
 
 
 class Database:
@@ -156,7 +162,7 @@ class Database:
 
     async def schema_ready(self) -> bool:
         async with self._pool.acquire(timeout=2) as connection:
-            return await _schema_is_current(connection)
+            return await _schema_revision(connection) == SCHEMA_HEAD
 
     @asynccontextmanager
     async def tenant_transaction(self, context: TenantContext | None) -> AsyncIterator[Connection]:

@@ -20,7 +20,11 @@ on:
       - "tests/integration/device_sync_support.py"
       - "tests/integration/test_device_links.py"
       - "src/mantle/ops/backup.py"
+      - "src/mantle/ops/upgrade.py"
+      - "src/mantle/ops/admin.py"
+      - "src/mantle/gateway/admin.py"
       - "src/mantle/substrate/backup.py"
+      - "src/mantle/substrate/database.py"
 
 permissions:
   contents: read
