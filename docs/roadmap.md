@@ -227,8 +227,8 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | M7-02 | 🔶 PR #126 [Python SDK、脚手架、离线构建、内存宿主、打包与验签](development/m7-python-plugin-sdk.md)已实现（[评审与修复](reviews/2026-12-16-m7-M7-02-python-plugin-sdk.md)）。PR #128 的 [TypeScript 客户端](../clients/plugin-sdk/README.md)已提供 20 个令牌接口（[评审与修复](reviews/2026-12-16-m7-M7-02-typescript-client.md)）。面板桥、开发模式安装与真实宿主验收待完成 | [m17](specs/modules/m17-plugin-sdk.md) |
 | M7-03 | 首方插件 Experiments、Papers。🔶 #93 [实验比较与最佳运行工具](development/m7-experiment-tools.md)及 #95 [训练日志手动导入](development/m7-experiment-import.md)已实现。假设、自动摄取、编译器槽位、启动与 Papers 待完成 | m05、[插件规格](mantle/design/experiments-plugin-spec.md) |
 | M7-04 | 公开 API 收口、MCP 服务器、ACP 服务端。🔶 #114 [MCP 服务器](development/m7-mcp-server.md)已实现读取与记忆、记录写入；交互工具与 ACP 服务端待完成 | m06 |
-| M7-05 | 备份目的地、备份运行、恢复演练（预留迁移 0052）、导出与导入。🔶 #91、#121 [离线备份、校验与恢复](development/m7-backup-restore.md)已实现（迁移 0050a）。[每周隔离演练](development/m7-backup-restore.md#每周隔离演练)覆盖合成旧库升级、原证书重连、撤销状态与回执。独立主机和真实设备待验收，实例定时备份与恢复、告警、用户导入导出待完成 | [m16](specs/modules/m16-backup-export.md) |
-| M7-06 | 升级流程、设备客户端分阶段更新、签名 | [m15](specs/modules/m15-upgrades.md) |
+| M7-05 | 备份目的地、备份运行、恢复演练（预留迁移 0052）、导出与导入。🔶 #91、#121 [离线备份、校验与恢复](development/m7-backup-restore.md)已实现（迁移 0050a）。PR #132 [每周隔离演练](development/m7-backup-restore.md#每周隔离演练)覆盖合成旧库升级、原证书重连、撤销状态与回执。独立主机和真实设备待验收，实例定时备份与恢复、告警、用户导入导出待完成 | [m16](specs/modules/m16-backup-export.md) |
+| M7-06 | 升级流程、设备客户端分阶段更新、签名。🔶 [迁移失败回滚演练](development/m7-migration-rollback.md)覆盖 `0050a` 和 `0050b` 的升级、带数据降级和再升级。维护模式、升级程序回退、旧版快照、签名和设备分批更新待完成 | [m15](specs/modules/m15-upgrades.md) |
 | M7-07 | 每用户数据密钥（可选加密，预留迁移 0053）。Q4 待定，须确认搜索取舍 | m16 |
 | M7-08 | 全面安全评审与修复 | 系统设计 §5 |
 | M7-09 | 🔶 [验收结果](releases/1.0/acceptance.md)、[发布说明草案](releases/1.0/release-notes.md)与[发布检查清单](releases/1.0/checklist.md)已整理。[设备空闲采样](development/m7-device-idle.md)已覆盖两种配置，Windows 和 Ubuntu 同步配置内存仍超标，发布待签收 | m29、m30 |

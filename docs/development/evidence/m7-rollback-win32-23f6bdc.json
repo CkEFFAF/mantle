@@ -1,0 +1,15 @@
+{
+  "fixture": "synthetic-transfer-migration",
+  "initial_revision": "0050a",
+  "failed_targets": [
+    "0050b",
+    "0050a",
+    "0050b"
+  ],
+  "failure": "alembic_version_check_violation",
+  "verified_rollbacks": 3,
+  "schema_and_policies_preserved": true,
+  "tenant_and_backup_views_preserved": true,
+  "retries_succeeded": true,
+  "resumed_bytes": 3
+}
