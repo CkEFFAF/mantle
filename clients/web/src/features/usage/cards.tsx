@@ -191,7 +191,8 @@ export function ProviderCards({ compact = false }: { compact?: boolean }) {
     <div className={work.panelBody}>
       <QueryStatus {...cards} />
       <ActionError error={refresh.error} />
-      {entries?.length === 0 && <p className={work.meta}>{t('m2.meter.noCards')}</p>}
+      {entries?.length === 0 && <p className={work.meta}>{t('m2.meter.noCards')}
+        {compact && <> <Link to="/settings/providers">{t('m2.provider.add')}</Link></>}</p>}
       <div className={styles.grid}>{entries?.map((card) => card.kind === 'deepseek'
         ? <DeepSeekCard key={card.account_id} card={card} compact={compact} zone={zone} />
         : <GoCard key={card.account_id} card={card} compact={compact} />)}</div>

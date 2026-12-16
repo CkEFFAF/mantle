@@ -13,13 +13,14 @@ import { enrollPasskey, passkeyEnrollmentSupported } from '../auth/passkey'
 import { authConfig } from '../auth/session'
 import { useStepUp } from '../auth/step-up'
 import { useClearSession, useViewer, viewerKey } from '../auth/viewer'
+import { PageTitle } from '../workbench/page-title'
 
 export function SecurityPage() {
   const { t } = useTranslation()
   const { mfa } = useViewer()
   return (
     <>
-      <h1>{t('security.title')}</h1>
+      <PageTitle>{t('security.title')}</PageTitle>
       {mfa.setup_required && <p role="status">{t('security.setupRequired')}</p>}
       <Factors />
       {!mfa.setup_required && (

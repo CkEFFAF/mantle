@@ -11,6 +11,7 @@ import { compact } from './chart-math'
 import { duration, experimentListQuery, experimentsKey, numericSummary, projectsQuery, statuses } from './queries'
 import type { Experiment, ExperimentStatus } from './queries'
 import styles from './experiments.module.css'
+import { PageTitle, useTitled } from '../workbench/page-title'
 
 export function StatusBadge({ status }: { status: ExperimentStatus }) {
   const { t } = useTranslation()
@@ -61,12 +62,14 @@ export function ExperimentsPage({ initialProject = '' }: { initialProject?: stri
       : now.length >= MAX_SERIES ? now : [...now, id])
   }
 
+  const titled = useTitled()
+  const live = items.some((item) => item.status === 'running')
   return <div className={`${work.page} ${styles.root}`}>
     <section className={work.panel}>
-      <header className={work.panelHeader}>
-        <h1>{t('experiments.title')}</h1>
-        {items.some((item) => item.status === 'running') && <span className={shared.meta}>{t('experiments.live')}</span>}
-      </header>
+      {(!titled || live) && <header className={work.panelHeader}>
+        <PageTitle>{t('experiments.title')}</PageTitle>
+        {live && <span className={shared.meta}>{t('experiments.live')}</span>}
+      </header>}
       {empty ? <StartHint /> : <div className={work.panelBody}>
         <div className={styles.toolbar}>
           <label>{t('experiments.project')}<select value={project} onChange={(event) => setProject(event.target.value)}>

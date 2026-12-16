@@ -10,7 +10,7 @@ export async function sampleShortcut(page: Page, target: 'open' | '/tasks' | '/i
         return document.querySelector('[role=combobox]:focus')?.getClientRects().length
       }
       const tab = document.querySelector('[data-mobile-tabs] a[aria-current=page]')
-      const control = document.querySelector(path === '/tasks' ? 'select' : '#inbox-title')
+      const control = document.querySelector(path === '/tasks' ? 'select' : '#inbox')
       return location.pathname === path && tab?.getAttribute('href') === path && control?.getClientRects().length
     }
     function begin(event: KeyboardEvent) {

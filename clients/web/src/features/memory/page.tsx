@@ -15,6 +15,7 @@ import { MemoryDetail } from './detail'
 import { EvaluationPanel } from './evaluations'
 import { WeeklySetting } from './weekly'
 import styles from './memory.module.css'
+import { PageTitle } from '../workbench/page-title'
 
 function MemoryRow({ user, row, selected, onSelect, scopes, weekly }: {
   user: string; row: Memory; selected: boolean; onSelect: () => void; scopes: Scope[]; weekly: boolean
@@ -109,7 +110,7 @@ function MemoryPanel({ view, change, initialScope, focus }: { focus?: string; vi
     : { weekly: false, text, kind, tier, scope: scope || null, status }
   return <section className={styles.page}>
     <header className={styles.spread}>
-      <h1>{t('memory.title')}</h1>
+      <PageTitle>{t('memory.title')}</PageTitle>
       <div className={styles.actions}>
         <Link to="/imports" className={styles.control}><Upload />{t('imports.entry')}</Link>
         <button className={shared.primary} onClick={() => edit('new')}><Plus />{t('memory.add')}</button>

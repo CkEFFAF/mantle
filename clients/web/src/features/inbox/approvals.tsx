@@ -13,6 +13,7 @@ import { botsQuery } from '../workbench/queries'
 import { Approval } from './approval'
 import { ApprovalReply } from './reply'
 import styles from './inbox.module.css'
+import { PageTitle } from '../workbench/page-title'
 
 export function ApprovalsPage() {
   const { t } = useTranslation()
@@ -38,9 +39,9 @@ export function ApprovalsPage() {
     setStale(false)
     cache.setQueryData<typeof rows>(queryKey, (data) => data?.filter((item) => item.id !== id))
   }
-  return <section className={styles.inbox} aria-labelledby="approvals-title">
+  return <section className={styles.inbox} aria-label={t('inbox.approvals')}>
     <div className={styles.heading}>
-      <div><h1 id="approvals-title">{t('inbox.approvals')}</h1>
+      <div><PageTitle>{t('inbox.approvals')}</PageTitle>
         {list.isSuccess && <span role="status">{rows.length === 200 ? '200+' : rows.length}</span>}
       </div>
       {features.data?.layouts && <Link to="/inbox" className={shared.button}>{t('inbox.title')}</Link>}

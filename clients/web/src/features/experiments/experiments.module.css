@@ -117,7 +117,15 @@
   overflow-x: auto;
 }
 .diff td[data-differs] { font-weight: 650; }
-.toolbar select, .toolbar input[type='search'] { min-block-size: 32px; }
+.toolbar select, .toolbar input[type='search'] {
+  min-block-size: 40px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  color: var(--ink);
+  background: var(--canvas);
+  font: inherit;
+}
 .notes { display: grid; gap: var(--space-2); }
 .notes textarea { min-block-size: 72px; font: inherit; resize: vertical; }
 .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: var(--space-3); }

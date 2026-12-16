@@ -16,6 +16,7 @@ import { memoryKey } from '../memory/data'
 import { m2Key, projectOptions } from '../workbench/queries'
 import { OctopusReview } from './octopus'
 import styles from './imports.module.css'
+import { PageTitle } from '../workbench/page-title'
 
 type Schema = components['schemas']
 type Job = Schema['ImportJob']
@@ -62,7 +63,7 @@ export function ImportHome() {
   }
   return <main className={styles.page}>
     <Link to="/memory" className={styles.back}><ArrowLeft />{t('imports.memory')}</Link>
-    <div><h1>{t('imports.title')}</h1><p className={shared.meta}>{t('imports.intro')}</p></div>
+    <div><PageTitle>{t('imports.title')}</PageTitle><p className={shared.meta}>{t('imports.intro')}</p></div>
     <Section title={t('imports.upload')}>
       <label className={styles.picker}>
         <FileUp />
@@ -215,7 +216,7 @@ export function ImportDetail() {
     <QueryStatus {...result} />
     {result.isError && <button className={shared.button} onClick={() => void result.refetch()}>{t('retry')}</button>}
     {job && <>
-      <header className={shared.heading}><h1>{t('imports.title')}</h1><Badge job={job} /></header>
+      <header className={shared.heading}><PageTitle>{t('imports.title')}</PageTitle><Badge job={job} /></header>
       {job.status === 'failed' && <p role="alert">{t(`imports.reason.${job.error_code}`, { defaultValue: t('imports.failed') })}</p>}
       {preview && job.status === 'preview' && <Section title={t('imports.preview')}>
         <div className={shared.row}><strong>{preview.recipe}</strong>

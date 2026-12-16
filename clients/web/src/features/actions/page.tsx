@@ -16,6 +16,7 @@ import { useStepUp } from '../auth/step-up'
 import { useViewer, viewerKey } from '../auth/viewer'
 import { botsQuery, m2Key, projectOptions } from '../workbench/queries'
 import styles from './history.module.css'
+import { PageTitle } from '../workbench/page-title'
 
 type Entry = components['schemas']['Action']
 const actors = ['user', 'bot', 'writer'] as const
@@ -201,9 +202,9 @@ export function ActionHistoryPage() {
     const name = bots.data?.find((bot) => bot.id === row.actor_id)?.name
     return row.actor === 'bot' && name ? name : t(`actions.actors.${row.actor}`)
   }
-  return <section className={styles.page} aria-labelledby="actions-title">
+  return <section className={styles.page} aria-label={t('actions.title')}>
     <div className={styles.heading}>
-      <h1 id="actions-title">{t('actions.title')}</h1>
+      <PageTitle>{t('actions.title')}</PageTitle>
       <button className={styles.text} onClick={() => void feed.refetch()} disabled={feed.isFetching}>
         <RefreshCw size={15} />{t('actions.refresh')}
       </button>

@@ -12,11 +12,14 @@ import { useStepUp } from '../auth/step-up'
 import { useViewer, viewerKey } from '../auth/viewer'
 import { workspaceFeatures } from '../auth/features'
 import { RelayEnrollment } from './relay-enrollment'
+import { PageTitle, useTitled } from '../workbench/page-title'
 
-const route = getRouteApi('/workspace/network')
+const route = getRouteApi('/workspace/m2/network')
 
 export function NetworkPage() {
   const { t, i18n } = useTranslation()
+  // Inside the workbench the Settings tabs lead back to the device list.
+  const titled = useTitled()
   const { profile } = useViewer()
   const { via } = route.useSearch()
   const [selected, setSelected] = useState(via)
@@ -47,9 +50,9 @@ export function NetworkPage() {
     })
   }
   return <>
-    <Link to="/devices">{t('devices.title')}</Link>
+    {!titled && <Link to="/devices">{t('devices.title')}</Link>}
     <div className={styles.heading}>
-      <h1>{t('devices.network.title')}</h1>
+      <PageTitle>{t('devices.network.title')}</PageTitle>
       {features.data?.network && <button className={styles.button} disabled={graph.isFetching} onClick={() => { void graph.refetch() }}>{t('m2.refresh')}</button>}
     </div>
     <QueryStatus {...features} />

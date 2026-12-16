@@ -13,6 +13,7 @@ import { useStepUp } from '../auth/step-up'
 import { useViewer } from '../auth/viewer'
 import { m2Key } from '../workbench/queries'
 import styles from './inbox.module.css'
+import { PageTitle } from '../workbench/page-title'
 
 type Schema = components['schemas']
 type Kind = Schema['Transport']
@@ -181,7 +182,7 @@ export function ChannelsPage() {
   })
   const refresh = () => cache.invalidateQueries({ queryKey: [...m2Key(user), 'inbox'] })
   return <section className={styles.inbox}>
-    <div className={ui.heading}><h1>{t('channels.title')}</h1>
+    <div className={ui.heading}><PageTitle>{t('channels.title')}</PageTitle>
       <Link className={ui.button} to="/inbox"><ArrowLeft size={16} /> {t('inbox.title')}</Link></div>
     <p className={ui.meta}>{t('channels.intro')}</p>
     <QueryStatus {...list} />

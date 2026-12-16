@@ -54,6 +54,15 @@
 .primary { background: var(--primary); color: white; border-color: transparent; }
 .danger { color: var(--danger); }
 .primary:disabled, .button:disabled, .danger:disabled { opacity: 0.56; cursor: default; }
+/* Links dressed as buttons look and line up like the buttons beside them. */
+a.primary, a.button, a.danger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  text-decoration: none;
+  white-space: nowrap;
+}
 .status { color: var(--success); }
 .error { color: var(--danger); }
 .secret {
