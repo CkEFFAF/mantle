@@ -3625,6 +3625,77 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/transfers/from-library": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Library Transfer */
+        post: operations["create_library_transfer_v1_transfers_from_library_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/transfers/from-library/{transfer_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Library Transfer */
+        get: operations["get_library_transfer_v1_transfers_from_library__transfer_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/transfers/from-library/{transfer_id}/{action}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Control Library Transfer */
+        post: operations["control_library_transfer_v1_transfers_from_library__transfer_id___action__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/transfers/queue/recent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Recent Queue
+         * @description Opt into both origins without changing the device-only v1 contract.
+         */
+        get: operations["recent_queue_v1_transfers_queue_recent_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/transfers/{transfer_id}": {
         parameters: {
             query?: never;
@@ -5179,6 +5250,32 @@ export interface components {
             /** Url */
             url?: string | null;
         };
+        /** CreateLibraryTransfer */
+        CreateLibraryTransfer: {
+            /**
+             * Item Id
+             * Format: uuid
+             */
+            item_id: string;
+            /**
+             * On Conflict
+             * @default fail
+             * @enum {string}
+             */
+            on_conflict: "fail" | "rename";
+            /**
+             * To Device
+             * Format: uuid
+             */
+            to_device: string;
+            /** To Path */
+            to_path: string;
+            /**
+             * Version Id
+             * Format: uuid
+             */
+            version_id: string;
+        };
         /** CreateRef */
         CreateRef: {
             kind: components["schemas"]["RefKind"];
@@ -6249,6 +6346,8 @@ export interface components {
             approvals?: boolean | null;
             /** Layouts */
             layouts?: boolean | null;
+            /** Library Transfers */
+            library_transfers?: boolean | null;
             /** Memory */
             memory?: boolean | null;
             /** Network */
@@ -7027,6 +7126,70 @@ export interface components {
             library_item: string;
             /** Version */
             version?: string | null;
+        };
+        /** LibraryTransferView */
+        LibraryTransferView: {
+            /** Bytes Done */
+            bytes_done: number;
+            /** Chunk Size */
+            chunk_size: number;
+            /** Content Hash */
+            content_hash: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Dest Device
+             * Format: uuid
+             */
+            dest_device: string;
+            /** Dest Path */
+            dest_path: string;
+            /** Error Code */
+            error_code: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Manifest Sha256 */
+            manifest_sha256: string | null;
+            on_conflict: components["schemas"]["ConflictPolicy"];
+            /**
+             * Route
+             * @default via_server
+             * @constant
+             */
+            route: "via_server";
+            /** Size */
+            size: number | null;
+            /** Source Device */
+            source_device: null;
+            /**
+             * Source Item
+             * Format: uuid
+             */
+            source_item: string;
+            /** Source Path */
+            source_path: string;
+            /**
+             * Source Version
+             * Format: uuid
+             */
+            source_version: string;
+            /**
+             * Stale
+             * @default false
+             */
+            stale: boolean;
+            status: components["schemas"]["State"];
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
         };
         /** LibraryUploadReply */
         LibraryUploadReply: {
@@ -9492,6 +9655,11 @@ export interface components {
         TransferList: {
             /** Items */
             items: components["schemas"]["TransferView"][];
+        };
+        /** TransferQueue */
+        TransferQueue: {
+            /** Items */
+            items: (components["schemas"]["TransferView"] | components["schemas"]["LibraryTransferView"])[];
         };
         /** TransferReply */
         TransferReply: {
@@ -30399,6 +30567,232 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_library_transfer_v1_transfers_from_library_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Mantle-Confirm"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateLibraryTransfer"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryTransferView"];
+                };
+            };
+            /** @description Browser session required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF check or write confirmation failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Source, transfer or device unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Version, transfer state, size or device capability conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid path or request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Device transfer limit reached */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Device offline */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_library_transfer_v1_transfers_from_library__transfer_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                transfer_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryTransferView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    control_library_transfer_v1_transfers_from_library__transfer_id___action__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                transfer_id: string;
+                action: "pause" | "resume" | "cancel";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryTransferView"];
+                };
+            };
+            /** @description Browser session required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF check or write confirmation failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Source, transfer or device unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Version, transfer state, size or device capability conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid path or request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Device transfer limit reached */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Device offline */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    recent_queue_v1_transfers_queue_recent_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferQueue"];
                 };
             };
         };

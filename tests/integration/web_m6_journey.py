@@ -1,45 +1,76 @@
 """Nightly M6 file copy with the built Web client, real gateway and a protocol v4 peer."""
 
 import asyncio
+import base64
 import hashlib
 import os
-from collections.abc import AsyncIterator
 from pathlib import Path
 
 import psycopg
 import pytest
 import uvicorn
 from conftest import DatabaseUrls, psycopg_url
-from mantle_protocol import InvokePayload, ResultPayload
+from mantle_protocol import ErrorCode, ErrorPayload, InvokePayload, ResultPayload
 from pydantic import SecretStr
 from test_device_files import PASSWORD, PeerFiles
 from test_device_links import _loopback_socket, _seed
 from test_device_store import DEVICE, OTHER, OWNER
 from test_device_store import registry_db as registry_db
+from test_library_transfer import source_db as source_db
 from websockets.asyncio.client import connect
 
 from mantle.core.clock import SystemClock
 from mantle.core.fakes import FakeClock
 from mantle.core.settings import PasswordKdfSettings, Settings
 from mantle.gateway.app import create_app
+from mantle.runtime.transfer import CHUNK
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.database import Database
 from sim.device import SimulatedPeer
 
 WEB = Path(__file__).resolve().parents[2] / "clients" / "web"
 RANGE = 2 * 1024 * 1024
+COPY = "/work/notes (1).txt"
 
 
 class FileSource(PeerFiles):
     def __init__(self) -> None:
         super().__init__()
         self.content = b"".join(bytes([n]) * RANGE for n in (1, 2, 3, 4)) + b"tail"
+        self.received: bytes | None = None
+        self.version: str | None = None
 
     async def answer(self, call: InvokePayload) -> tuple[list[str], ResultPayload]:
         if call.op == "system.info":
             return [], ResultPayload(
                 ok=True, data={"allowed": ["/work"], "file_service": "files.v2"}
             )
+        args = call.args
+        if call.op == "files.stat" and args["path"] == COPY:
+            assert args["hash"] is False
+            return [], ResultPayload(
+                ok=False, error=ErrorPayload(code=ErrorCode.NOT_FOUND, message="Available")
+            )
+        if call.op == "files.write":
+            assert args["path"] == COPY and args["overwrite"] is False
+            assert args["offset"] == len(self.staged)
+            if args["mode"] == "status":
+                return [], ResultPayload(ok=True, data={"offset": 0})
+            if args["mode"] == "stage":
+                part = base64.b64decode(args["data"], validate=True)
+                assert len(part) <= CHUNK
+                digest = hashlib.sha256(part).hexdigest()
+                assert args["chunk_sha256"] == digest
+                assert self.version is None or self.version == args["source_version"]
+                self.version = args["source_version"]
+                self.staged.extend(part)
+                return [], ResultPayload(
+                    ok=True, data={"written": len(part), "chunk_sha256": digest}
+                )
+            assert args["mode"] == "commit" and self.received is None
+            assert args["sha256"] == self.hash() and self.staged == self.content
+            self.received = bytes(self.staged)
+            return [], ResultPayload(ok=True, data={"path": COPY, "content_hash": self.hash()})
         assert call.op in {"files.list", "files.stat", "files.read"}
         return await super().answer(call)
 
@@ -68,26 +99,6 @@ async def _exercise(origin: str, source: FileSource) -> None:
             await process.wait()
 
 
-@pytest.fixture
-async def source_db(
-    registry_db: Database, migrated_database: DatabaseUrls
-) -> AsyncIterator[Database]:
-    # The registry fixture owns the users and events. Release our library rows first.
-    try:
-        yield registry_db
-    finally:
-        with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
-            for sql in (
-                "DELETE FROM public.upload_sessions WHERE owner_id=%s",
-                "DELETE FROM public.library_items WHERE owner_id=%s",
-                "DELETE FROM public.blobs WHERE owner_id=%s",
-                "DELETE FROM public.idempotency_keys WHERE owner_id=%s",
-                "DELETE FROM admin.jobs WHERE owner_id=%s AND kind LIKE 'library.%%'",
-                "DELETE FROM public.scopes WHERE owner_id=%s AND kind='user'",
-            ):
-                conn.execute(sql, (OWNER.user_id,))
-
-
 def _check_published(database: DatabaseUrls, source: FileSource) -> None:
     owner = (OWNER.user_id,)
     with psycopg.connect(psycopg_url(database.admin)) as conn:
@@ -98,6 +109,33 @@ def _check_published(database: DatabaseUrls, source: FileSource) -> None:
         assert len(items) == 1
         item, revision, version = items[0]
         assert version == 1
+        assert str(revision) == source.version and source.received == source.content
+        chunks = [
+            hashlib.sha256(source.content[i : i + CHUNK]).hexdigest()
+            for i in range(0, len(source.content), CHUNK)
+        ]
+        assert conn.execute(
+            "SELECT sha256 FROM public.transfer_chunks WHERE owner_id=%s ORDER BY chunk_index",
+            owner,
+        ).fetchall() == [(digest,) for digest in chunks]
+        manifest = hashlib.sha256(bytes.fromhex("".join(chunks))).hexdigest()
+        assert conn.execute(
+            "SELECT source_device,source_item,source_version,dest_device,dest->>'path',"
+            "status,bytes_done,content_hash,manifest_sha256 FROM public.transfers WHERE owner_id=%s",
+            owner,
+        ).fetchall() == [
+            (
+                None,
+                item,
+                revision,
+                DEVICE,
+                COPY,
+                "done",
+                len(source.content),
+                source.hash(),
+                manifest,
+            )
+        ]
         assert conn.execute(
             "SELECT item_id, id, blob_sha256 FROM public.file_versions WHERE owner_id=%s", owner
         ).fetchall() == [(item, revision, source.hash())]
@@ -177,11 +215,11 @@ async def test_browser_m6_library_copy(
                 await auth.update_user(user.id, {"password_hash": password_hash})
             async with connect(f"ws://127.0.0.1:{port}/device/v4", proxy=None) as sock:
                 peer = SimulatedPeer(
-                    sock, features=("invoke.v1", "files.v2"), on_invoke=source.answer
+                    sock, features=("invoke.v1", "files.v2", "transfer.v1"), on_invoke=source.answer
                 )
                 await peer.start(DEVICE, key)
                 try:
-                    assert "files.v2" in peer.granted
+                    assert {"files.v2", "transfer.v1"}.issubset(peer.granted)
                     await _exercise(origin, source)
                     reads = [call for call in peer.invokes if call.op == "files.read"]
                     assert sum(call.args["offset"] == 0 for call in reads) == 1

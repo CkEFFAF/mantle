@@ -22,7 +22,7 @@
 | M6 设备网络 | 🔶 7 个工作项均有实现。支持经中继首次登记，代理跨机交接与远端 PR 仍在开发，旅程 1、3、4 均待设备实验室验收。见[交付与验收清单](development/m6-exit.md) |
 | M7 平台与发布 | 🔶 [分项进展和退出条件](development/m7-exit.md)已整理。见 [1.0 验收记录](releases/1.0/acceptance.md)，暂缓发布 |
 
-后续工作从 `main` 开分支，数据库迁移头为 `0050a`。M1 的退出门槛见 §2。
+后续工作从 `main` 开分支，数据库迁移头为 `0050b`。M1 的退出门槛见 §2。
 
 ---
 
@@ -215,7 +215,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | M6-02 | PR #112 [设备侧 MCP 服务器](development/m6-agent-mcp.md)，六项工具、审批与会话隔离，真机验收待完成 | m10、m06 |
 | M6-03 | 设备图与中继、SSH 链路 · 🔶 PR #110 [已登记目标与手动探测](development/m6-device-links.md)，PR #117 已实现定时往返测量及传输速率采样 · [复核](reviews/2026-12-15-m6-M6-03-device-links.md) · 0047，已支持[经跳板首次登记](development/m6-device-links.md#经跳板首次登记)，自动安装、路由调度与真实链路验收待完成 | [m11](specs/modules/m11-private-networks.md) |
 | M6-04 | 设备离线（0050）。🔶 PR #115 [作业回执、本地状态缓存、纪元围栏和迟到结果](development/m6-device-sync.md)已实现，1 万条回执本机基准通过。其他写入类型和断网真机验收待完成 | [m12](specs/modules/m12-offline-sync.md) |
-| M6-05 | 文件传输服务（0049）。🔶 PR #94 [校验、续传与文件夹复制](development/m6-verified-copies.md)（[复核](reviews/2026-12-15-m6-M6-05-verified-copies.md)）及 PR #113 [后台传输、分块回执与进度列表](development/m6-transfer-service.md)已实现。PR #122 增加后台单文件重名自动改名。PR #125 支持[实时进度订阅与重连刷新](development/m6-transfer-service.md#实时进度)。PR #127 支持将自有设备的单文件在前台[保存到个人资料库](development/m6-transfer-service.md#保存到个人资料库)，另有[夜间浏览器验收](development/m6-transfer-service.md#浏览器与网关联调)。后台资料库任务、反向传输、局域网直连、中继调度与真机吞吐待完成 | [m23](specs/modules/m23-file-transfer.md) |
+| M6-05 | 文件传输服务（0049、0050b）。🔶 PR #94 [校验、续传与文件夹复制](development/m6-verified-copies.md)（[复核](reviews/2026-12-15-m6-M6-05-verified-copies.md)）及 PR #113 [后台传输、分块回执与进度列表](development/m6-transfer-service.md)已实现。PR #122 增加后台单文件重名自动改名。PR #125 支持[实时进度订阅与重连刷新](development/m6-transfer-service.md#实时进度)。PR #127 支持将自有设备的单文件在前台[保存到个人资料库](development/m6-transfer-service.md#保存到个人资料库)，另有[夜间浏览器验收](development/m6-transfer-service.md#浏览器与网关联调)。已支持[从个人资料库后台发送到自有设备](development/m6-transfer-service.md#从个人资料库发送到设备)。后台传入资料库、局域网直连、中继调度与真机吞吐待完成 | [m23](specs/modules/m23-file-transfer.md) |
 | M6-06 | 共享设备访客沙箱。🔶 PR #116 [显式授权、隔离短作业、撤销收尾和双边审计](development/m6-guest-sandbox.md)已实现。跨机放置、持久检查点和真机验收待完成 | m26、m04 |
 | M6-07 | 代理视图（TensorBoard、Jupyter 经路径打开）。🔶 PR #96 [HTTP 与 WebSocket 代理视图](development/m6-proxy-views.md) · [复核](reviews/2026-12-15-m6-M6-07-proxy-views.md) · 多跳与来宾联调待验收 | m11 |
 
@@ -231,7 +231,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | M7-06 | 升级流程、设备客户端分阶段更新、签名 | [m15](specs/modules/m15-upgrades.md) |
 | M7-07 | 每用户数据密钥（可选加密，预留迁移 0053）。Q4 待定，须确认搜索取舍 | m16 |
 | M7-08 | 全面安全评审与修复 | 系统设计 §5 |
-| M7-09 | 🔶 [验收结果](releases/1.0/acceptance.md)、[发布说明草案](releases/1.0/release-notes.md)与[发布检查清单](releases/1.0/checklist.md)已整理。[设备空闲采样](development/m7-device-idle.md)已覆盖两种配置，Windows 同步配置内存仍超标，发布待签收 | m29、m30 |
+| M7-09 | 🔶 [验收结果](releases/1.0/acceptance.md)、[发布说明草案](releases/1.0/release-notes.md)与[发布检查清单](releases/1.0/checklist.md)已整理。[设备空闲采样](development/m7-device-idle.md)已覆盖两种配置，Windows 和 Ubuntu 同步配置内存仍超标，发布待签收 | m29、m30 |
 
 ---
 
@@ -353,6 +353,7 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | 0049 | 文件传输与已校验分块回执 | M6-05 |
 | 0050 | 设备作业派发与离线回执 | M6-04 |
 | 0050a | 只读备份角色补齐记录模式与作业序列读取权限 | M7-05 |
+| 0050b | 后台传输绑定自有资料库来源及文件版本 | M6-05 |
 
 ---
 

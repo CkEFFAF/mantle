@@ -39,12 +39,24 @@ def _item(row: asyncpg.Record) -> Transfer:
         row["manifest_sha256"],
         row["error_code"],
         row["dest"].get("resolved", False),
+        row["source_item"],
+        row["source_version"],
     )
 
 
 async def _capacity(conn: Connection, item: Transfer) -> None:
     # Reserve both endpoints in a consistent order. No locks are held while copying.
-    for device in sorted({item.source_device, item.dest_device}):
+    if item.source_item is not None and not await conn.fetchval(
+        """
+        SELECT id FROM public.library_items
+        WHERE id=$1 AND current_version_id=$2 AND deleted_at IS NULL
+          AND scope_id='user:' || owner_id::text FOR SHARE
+        """,
+        item.source_item,
+        item.source_version,
+    ):
+        raise TransferMissing
+    for device in sorted(item.devices()):
         if not await conn.fetchval(
             "SELECT id FROM public.devices WHERE id=$1 AND revoked_at IS NULL FOR SHARE", device
         ):
@@ -74,11 +86,20 @@ class PostgresTransferStore:
     async def create(self, ctx: TenantContext, item: Transfer) -> None:
         async with self._db.tenant_transaction(ctx) as conn:
             await _capacity(conn, item)
+            source = (
+                {"device": str(item.source_device), "path": item.source_path}
+                if item.source_device is not None
+                else {
+                    "item": str(item.source_item),
+                    "version": str(item.source_version),
+                    "path": item.source_path,
+                }
+            )
             if not await conn.fetchrow(
                 """
                 INSERT INTO public.transfers(owner_kind,owner_id,id,source_device,dest_device,source,dest,on_conflict,
-                    chunk_size,created_at,updated_at,status,revision,bytes_done,route)
-                VALUES('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$9,'running',0,0,'via_server')
+                    chunk_size,created_at,updated_at,status,revision,bytes_done,route,source_item,source_version)
+                VALUES('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$9,'running',0,0,'via_server',$10,$11)
                 ON CONFLICT(owner_id,id) DO NOTHING
                 RETURNING id, pg_catalog.pg_notify('mantle_transfers', owner_id::text)
             """,
@@ -86,7 +107,7 @@ class PostgresTransferStore:
                 item.id,
                 item.source_device,
                 item.dest_device,
-                {"device": str(item.source_device), "path": item.source_path},
+                source,
                 {
                     "device": str(item.dest_device),
                     "path": item.dest_path,
@@ -95,6 +116,8 @@ class PostgresTransferStore:
                 item.on_conflict,
                 item.chunk_size,
                 item.created_at,
+                item.source_item,
+                item.source_version,
             ):
                 raise TransferConflict
 
@@ -105,10 +128,12 @@ class PostgresTransferStore:
             return _item(row) if row else None
 
     @tenant_query
-    async def recent(self, ctx: TenantContext) -> list[Transfer]:
+    async def recent(self, ctx: TenantContext, *, devices_only: bool = False) -> list[Transfer]:
         async with self._db.tenant_transaction(ctx) as conn:
             rows = await conn.fetch(
-                "SELECT * FROM public.transfers ORDER BY created_at DESC,id DESC LIMIT 100"
+                "SELECT * FROM public.transfers WHERE NOT $1::boolean OR source_device IS NOT NULL "
+                "ORDER BY created_at DESC,id DESC LIMIT 100",
+                devices_only,
             )
             return [_item(row) for row in rows]
 

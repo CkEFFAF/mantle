@@ -18,6 +18,7 @@ import type { PanelProps } from './contract'
 import { isMobile, useMobile } from '../ui/mobile'
 import { uploadFile } from './library-upload'
 import type { LibraryItem } from './library-upload'
+import { LibrarySend } from './library-send'
 import { usePanel, usePanelEvents } from './sdk'
 import styles from './library.module.css'
 
@@ -100,6 +101,7 @@ function LocatedFile({ id, scope, refresh }: { id: string; scope: string; refres
         {(!officeFile(row.name) || row.name.toLowerCase().endsWith('.xlsx')) &&
           <PreviewButton target={{ item: id, name: row.name, revision: row.current_version_id, collaborative: collaborative(row), scope }} />}
         <a href={downloadUrl(id, row.current_version_id)} download><Download />{t('library.downloadVersion')}</a>
+        <LibrarySend row={row} />
       </div>
       <HistoryList row={row} refresh={refresh} />
     </>}
@@ -331,6 +333,7 @@ export default function Library({ panel, workspace }: PanelProps) {
                     <button disabled={locked} onClick={() => { setEdit(null); select(null); move(row) }}>{t('library.move')}</button>
                     <button className={styles.danger} disabled={locked} onClick={() => void action.action(() => remove(row))}>
                       <Trash2 />{t('library.remove')}</button>
+                    <LibrarySend row={row} disabled={locked} />
                   </>}
                 </>}
             </div>

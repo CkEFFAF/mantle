@@ -1,7 +1,8 @@
 """Device work: the bridge bots use, direct invocation, folder grants and approvals."""
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from copy import copy
 from datetime import datetime
 from typing import Annotated, Literal, NoReturn
 from uuid import UUID
@@ -72,6 +73,7 @@ class LinkBridge:
         dispatch_ids: IdSource | None = None,
     ) -> None:
         self._find_links = links
+        self._file_guard: Callable[[], Awaitable[None]] | None = None
         self._dispatch_ids = dispatch_ids
         self._pending: set[tuple[UUID, int]] = set()
         self._sync = PostgresDeviceSync(database, clock)
@@ -80,6 +82,11 @@ class LinkBridge:
         self._registry = PostgresDeviceRegistry(database, events)
         self._tasks = PostgresTaskStore(database, events)
         self._events = events
+
+    def with_file_guard(self, guard: Callable[[], Awaitable[None]]) -> "LinkBridge":
+        scoped = copy(self)
+        scoped._file_guard = guard
+        return scoped
 
     def receiving(self, run_id: UUID, epoch: int) -> bool:
         return (run_id, epoch) in self._pending
@@ -233,6 +240,9 @@ class LinkBridge:
                     timeout_s=timeout_s,
                     listener=listen,
                     lease_epoch=lease_epoch,
+                    before_send=self._file_guard
+                    if op == "files.write" and args.get("mode") != "abort"
+                    else None,
                 )
             except DeviceUnavailable:
                 if dispatch:
@@ -260,8 +270,9 @@ class LinkBridge:
 
 async def bridge(request: HTTPConnection) -> LinkBridge:
     database = await identity_database(request)
+    state = request.app.state
     return LinkBridge(
-        lambda: getattr(request.app.state, "device_links", None),
+        lambda: getattr(state, "device_links", None),
         database,
         request.app.state.work_clock,
     )
@@ -417,10 +428,10 @@ def _missing(what: str = "Device unavailable") -> NoReturn:
 
 
 async def _own_device(found: LinkBridge, ctx: TenantContext, device_id: UUID) -> DeviceView:
-    for device in await found.devices(ctx):
-        if device.id == device_id:
-            return device
-    _missing()
+    device = await found.owned(ctx, device_id)
+    if device is None:
+        _missing()
+    return device
 
 
 @router.post(

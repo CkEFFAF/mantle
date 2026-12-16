@@ -66,6 +66,9 @@ class FakeBridge:
     intents: list[tuple[UUID, UUID, str, int]] = field(default_factory=list)
     calls: list[tuple[str, dict[str, JsonValue]]] = field(default_factory=list)
 
+    async def owned(self, ctx: TenantContext, device_id: UUID) -> DeviceView | None:
+        return next((d for d in await self.devices(ctx) if d.id == device_id), None)
+
     async def devices(self, ctx: TenantContext) -> list[DeviceView]:
         if ctx != ALICE:
             return []

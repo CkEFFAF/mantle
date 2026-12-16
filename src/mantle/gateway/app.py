@@ -113,6 +113,7 @@ class FeaturesResponse(BaseModel):
     layouts: bool | None = None
     approvals: bool | None = None
     network: bool | None = None
+    library_transfers: bool | None = None
 
 
 class _SliderMailer:
@@ -272,6 +273,7 @@ def create_app(
                 layouts=True if {"m2", "m4"} <= config.features else None,
                 approvals=True if {"m2", "m5"} <= config.features else None,
                 network=True if {"m2", "m6"} <= config.features else None,
+                library_transfers=True if {"m2", "m4", "m6"} <= config.features else None,
             )
 
     @api.get(
@@ -361,6 +363,8 @@ def create_app(
                 layouts.install(app, clock=clock, ids=next_id)
                 continuity.install(app)
                 library.install(app, config, clock, next_id)
+                if "m6" in config.features:
+                    app.include_router(transfers.library_router)
                 app.include_router(documents.router)
                 app.include_router(comments.router)
                 office.install(app, config, clock)

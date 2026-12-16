@@ -10,6 +10,7 @@ import { useAction } from '../../ui/use-action'
 import { ActionError, QueryStatus, Section, formatTime } from '../../ui/workspace'
 import styles from '../../ui/workspace.module.css'
 import { recheckSession } from '../auth/session'
+import { workspaceFeatures } from '../auth/features'
 import { useViewer, viewerKey } from '../auth/viewer'
 import { TransferFeed } from './transfer-feed'
 import { size } from './file-size'
@@ -61,13 +62,16 @@ export function DeviceTransfers({ deviceId }: { deviceId: string }) {
   const { t, i18n } = useTranslation()
   const { action, busy, error } = useAction()
   const mobile = useMobile()
+  const features = useQuery(workspaceFeatures)
   const blocked = useTransferUpdates(profile.user_id)
   const query = useQueryClient()
   const transfers = useQuery({
     enabled: !blocked,
     queryKey: transfersKey(profile.user_id),
     queryFn: async ({ signal }) => {
-      const result = await api.GET('/v1/transfers', { signal })
+      const result = features.data?.library_transfers
+        ? await api.GET('/v1/transfers/queue/recent', { signal })
+        : await api.GET('/v1/transfers', { signal })
       signal.throwIfAborted()
       if (result.response.status === 401 || result.response.status === 403) {
         // React Query otherwise preserves the previous successful rows after a failed refresh.
@@ -86,12 +90,12 @@ export function DeviceTransfers({ deviceId }: { deviceId: string }) {
     </Section>
   }
   const items = transfers.data?.filter(row => row.source_device === deviceId || row.dest_device === deviceId)
-  const change = (transfer_id: string, operation: Control) => {
+  const change = (transfer_id: string, operation: Control, library: boolean) => {
     void action(async () => {
       try {
-        responseData(await api.POST('/v1/transfers/{transfer_id}/{action}', {
-          params: { path: { transfer_id, action: operation } },
-        }))
+        const params = { path: { transfer_id, action: operation } }
+        if (library) responseData(await api.POST('/v1/transfers/from-library/{transfer_id}/{action}', { params }))
+        else responseData(await api.POST('/v1/transfers/{transfer_id}/{action}', { params }))
       } finally {
         await transfers.refetch()
       }
@@ -112,7 +116,7 @@ export function DeviceTransfers({ deviceId }: { deviceId: string }) {
       const percent = row.size ? Math.floor(row.bytes_done * 100 / row.size) : row.status === 'done' ? 100 : 0
       return <li key={row.id} className={ui.item}>
         <div className={styles.row}>
-          <strong className={ui.path}>{row.source_path} → {row.dest_path}</strong>
+          <strong className={ui.path}>{row.source_device === null && t('library.personal') + ' / '}<bdi>{row.source_path}</bdi> → <bdi>{row.dest_path}</bdi></strong>
           <span className={active ? styles.status : styles.meta}>{t(`devices.transfers.${row.status}`)}</span>
         </div>
         <div className={ui.line}>
@@ -122,7 +126,7 @@ export function DeviceTransfers({ deviceId }: { deviceId: string }) {
         <div className={styles.row}>
           <span className={styles.meta}>{t('devices.transfers.via')} · {formatTime(row.updated_at, i18n.language)}</span>
           {!mobile && <div className={styles.actions}>{controls.map(op => <button key={op} type="button" className={styles.button}
-            disabled={busy} onClick={() => change(row.id, op)}>{t(`devices.transfers.${op}`)}</button>)}</div>}
+            disabled={busy} onClick={() => change(row.id, op, row.source_device === null)}>{t(`devices.transfers.${op}`)}</button>)}</div>}
         </div>
         {row.error_code && <span className={styles.meta}>{uncertain ? t('devices.transfers.uncertain') : row.error_code}</span>}
         {row.status === 'done' && <details className={styles.meta}><summary>{t('devices.transfers.verified')}</summary><code className={ui.path}>{row.content_hash}</code></details>}

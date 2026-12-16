@@ -3349,6 +3349,49 @@
         "title": "CreateLibraryItem",
         "type": "object"
       },
+      "CreateLibraryTransfer": {
+        "additionalProperties": false,
+        "properties": {
+          "item_id": {
+            "format": "uuid",
+            "title": "Item Id",
+            "type": "string"
+          },
+          "on_conflict": {
+            "default": "fail",
+            "enum": [
+              "fail",
+              "rename"
+            ],
+            "title": "On Conflict",
+            "type": "string"
+          },
+          "to_device": {
+            "format": "uuid",
+            "title": "To Device",
+            "type": "string"
+          },
+          "to_path": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "To Path",
+            "type": "string"
+          },
+          "version_id": {
+            "format": "uuid",
+            "title": "Version Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item_id",
+          "version_id",
+          "to_device",
+          "to_path"
+        ],
+        "title": "CreateLibraryTransfer",
+        "type": "object"
+      },
       "CreateRef": {
         "additionalProperties": false,
         "properties": {
@@ -6164,6 +6207,17 @@
             ],
             "title": "Layouts"
           },
+          "library_transfers": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Library Transfers"
+          },
           "memory": {
             "anyOf": [
               {
@@ -8170,6 +8224,142 @@
           "library_item"
         ],
         "title": "LibraryTarget",
+        "type": "object"
+      },
+      "LibraryTransferView": {
+        "properties": {
+          "bytes_done": {
+            "title": "Bytes Done",
+            "type": "integer"
+          },
+          "chunk_size": {
+            "title": "Chunk Size",
+            "type": "integer"
+          },
+          "content_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Hash"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "dest_device": {
+            "format": "uuid",
+            "title": "Dest Device",
+            "type": "string"
+          },
+          "dest_path": {
+            "title": "Dest Path",
+            "type": "string"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "manifest_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Sha256"
+          },
+          "on_conflict": {
+            "$ref": "#/components/schemas/ConflictPolicy"
+          },
+          "route": {
+            "const": "via_server",
+            "default": "via_server",
+            "title": "Route",
+            "type": "string"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size"
+          },
+          "source_device": {
+            "title": "Source Device",
+            "type": "null"
+          },
+          "source_item": {
+            "format": "uuid",
+            "title": "Source Item",
+            "type": "string"
+          },
+          "source_path": {
+            "title": "Source Path",
+            "type": "string"
+          },
+          "source_version": {
+            "format": "uuid",
+            "title": "Source Version",
+            "type": "string"
+          },
+          "stale": {
+            "default": false,
+            "title": "Stale",
+            "type": "boolean"
+          },
+          "status": {
+            "$ref": "#/components/schemas/State"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source_device",
+          "source_path",
+          "dest_device",
+          "dest_path",
+          "on_conflict",
+          "status",
+          "size",
+          "bytes_done",
+          "chunk_size",
+          "content_hash",
+          "manifest_sha256",
+          "created_at",
+          "updated_at",
+          "error_code",
+          "source_item",
+          "source_version"
+        ],
+        "title": "LibraryTransferView",
         "type": "object"
       },
       "LibraryUploadReply": {
@@ -15002,6 +15192,29 @@
           "items"
         ],
         "title": "TransferList",
+        "type": "object"
+      },
+      "TransferQueue": {
+        "properties": {
+          "items": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/TransferView"
+                },
+                {
+                  "$ref": "#/components/schemas/LibraryTransferView"
+                }
+              ]
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "TransferQueue",
         "type": "object"
       },
       "TransferReply": {
@@ -43935,6 +44148,310 @@
           "transfers"
         ],
         "x-mantle-idempotent": false
+      }
+    },
+    "/v1/transfers/from-library": {
+      "post": {
+        "operationId": "create_library_transfer_v1_transfers_from_library_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Mantle-Confirm",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Mantle-Confirm"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateLibraryTransfer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryTransferView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Browser session required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF check or write confirmation failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Source, transfer or device unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Version, transfer state, size or device capability conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid path or request"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device transfer limit reached"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device offline"
+          }
+        },
+        "summary": "Create Library Transfer",
+        "tags": [
+          "transfers"
+        ],
+        "x-mantle-confirm": "files.write",
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/transfers/from-library/{transfer_id}": {
+      "get": {
+        "operationId": "get_library_transfer_v1_transfers_from_library__transfer_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "transfer_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Transfer Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryTransferView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Library Transfer",
+        "tags": [
+          "transfers"
+        ]
+      }
+    },
+    "/v1/transfers/from-library/{transfer_id}/{action}": {
+      "post": {
+        "operationId": "control_library_transfer_v1_transfers_from_library__transfer_id___action__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "transfer_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Transfer Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "action",
+            "required": true,
+            "schema": {
+              "enum": [
+                "pause",
+                "resume",
+                "cancel"
+              ],
+              "title": "Action",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryTransferView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Browser session required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF check or write confirmation failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Source, transfer or device unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Version, transfer state, size or device capability conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid path or request"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device transfer limit reached"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Device offline"
+          }
+        },
+        "summary": "Control Library Transfer",
+        "tags": [
+          "transfers"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/transfers/queue/recent": {
+      "get": {
+        "description": "Opt into both origins without changing the device-only v1 contract.",
+        "operationId": "recent_queue_v1_transfers_queue_recent_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferQueue"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Recent Queue",
+        "tags": [
+          "transfers"
+        ]
       }
     },
     "/v1/transfers/{transfer_id}": {

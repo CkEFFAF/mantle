@@ -22,7 +22,7 @@ from mantle.runtime.devices import (
     build_device_tools,
 )
 from mantle.runtime.tools import ToolContext, ToolError
-from mantle.runtime.transfer import CHUNK, TransferFailed, copy_file, copy_path
+from mantle.runtime.transfer import CHUNK, LibrarySource, TransferFailed, copy_file, copy_path
 from mantle.substrate.device_access_fakes import InMemoryDeviceAccessStore
 
 ALICE = TenantContext(UUID(int=4901))
@@ -35,6 +35,7 @@ NOW = datetime(2026, 12, 10, 12, tzinfo=UTC)
 
 @dataclass(slots=True)
 class TwoDevices:
+    write_guard: Callable[[], Awaitable[None]] | None = None
     files: dict[UUID, dict[str, bytes]] = field(default_factory=lambda: {LAPTOP: {}, SERVER: {}})
     offline: set[UUID] = field(default_factory=set)
     calls: list[tuple[UUID, str]] = field(default_factory=list)
@@ -52,6 +53,13 @@ class TwoDevices:
     before_stat: Callable[[], None] | None = None
     without_v2: set[UUID] = field(default_factory=set)
     """Devices without files.v2, so without files.stat."""
+
+    def with_file_guard(self, guard: Callable[[], Awaitable[None]]) -> "TwoDevices":
+        self.write_guard = guard
+        return self
+
+    async def owned(self, ctx: TenantContext, device_id: UUID) -> DeviceView | None:
+        return next((d for d in await self.devices(ctx) if d.id == device_id), None)
 
     async def devices(self, ctx: TenantContext) -> list[DeviceView]:
         def features(device: UUID) -> frozenset[str]:
@@ -82,6 +90,8 @@ class TwoDevices:
     ) -> InvokeOutcome:
         if device_id in self.offline:
             raise DeviceOffline
+        if self.write_guard and op == "files.write" and args.get("mode") != "abort":
+            await self.write_guard()
         self.calls.append((device_id, op))
         disk = self.files[device_id]
         path = str(args["path"]).rstrip("/")
@@ -670,6 +680,212 @@ async def test_durable_copy_stores_only_chunk_digests_and_checks_delivery(payloa
     parts = b"".join(sha256(payload[i : i + CHUNK]).digest() for i in range(0, len(payload), CHUNK))
     assert final.manifest_sha256 == sha256(parts).hexdigest()
     assert final.content_hash == sha256(payload).hexdigest()
+
+
+@pytest.mark.parametrize("payload", [b"", b"x" * CHUNK + b"tail"], ids=["empty", "multi"])
+async def test_library_copy_reuses_receipts_after_restart(payload):
+    from mantle.runtime.transfer_jobs import CopyJob
+    from mantle.substrate.transfers_fakes import InMemoryTransferStore
+    from mantle.substrate.transfers_protocol import (
+        Change,
+        Transfer,
+        TransferConflict,
+        TransferMissing,
+    )
+
+    item, version = UUID(int=820), UUID(int=821)
+    live = True
+    reads = []
+    source_hash = sha256(payload).hexdigest()
+    devices = TwoDevices(offline={LAPTOP})
+    devices.files[SERVER]["/copy.txt"] = b"original"
+    store = InMemoryTransferStore(
+        lambda ctx, d: ctx == ALICE and d == SERVER,
+        lambda ctx, key, rev: live and (key, rev) == (item, version),
+    )
+    row = Transfer(
+        RUN,
+        None,
+        "copy.txt",
+        SERVER,
+        "/copy.txt",
+        "rename",
+        CHUNK,
+        NOW,
+        NOW,
+        source_item=item,
+        source_version=version,
+    )
+    with pytest.raises(TransferConflict):
+        Transfer(
+            RUN,
+            None,
+            "copy.txt",
+            SERVER,
+            "/copy.txt",
+            "overwrite",
+            CHUNK,
+            NOW,
+            NOW,
+            source_item=item,
+            source_version=version,
+        )
+
+    async def check():
+        assert live
+
+    async def read(start, count):
+        reads.append((start, count))
+        if start == CHUNK and len(reads) == 2:
+            current = await store.get(ALICE, RUN)
+            await store.change(ALICE, current, Change("paused"), NOW)
+        return payload[start : start + count]
+
+    source = LibrarySource(item, version, len(payload), source_hash, read, check)
+    await store.create(ALICE, row)
+    await CopyJob(ALICE, row, store, devices, FakeClock(NOW), source).run()
+    if payload:
+        paused = await store.get(ALICE, RUN)
+        assert paused.status == "paused" and paused.bytes_done == CHUNK
+        assert not devices.commits and devices.sources[SERVER, str(RUN)] == str(version)
+        live = False
+        with pytest.raises(TransferMissing):
+            await store.change(ALICE, paused, Change("running"), NOW)
+        live = True
+        restarted = await store.change(ALICE, paused, Change("running"), NOW)
+        await CopyJob(ALICE, restarted, store, devices, FakeClock(NOW), source).run()
+        assert reads == [(0, CHUNK), (CHUNK, 4), (CHUNK, 4)]
+    else:
+        assert reads == [(0, 0)]
+    result = await store.get(ALICE, RUN)
+    assert result.status == "done" and result.content_hash == source_hash
+    assert devices.files[SERVER] == {"/copy.txt": b"original", "/copy (1).txt": payload}
+    assert devices.commits == 1 and all(d == SERVER for d, _ in devices.calls)
+
+
+@pytest.mark.parametrize(
+    "failure", ["source_changed", "corrupt", "storage_unavailable", "before_commit"]
+)
+async def test_library_transfer_never_installs_invalid_or_withdrawn_content(failure):
+    from mantle.runtime.transfer_jobs import CopyJob
+    from mantle.substrate.transfers_fakes import InMemoryTransferStore
+    from mantle.substrate.transfers_protocol import Transfer
+
+    item, version = UUID(int=820), UUID(int=821)
+    store = InMemoryTransferStore(lambda ctx, d: d == SERVER, lambda *_: True)
+    row = Transfer(
+        RUN,
+        None,
+        "notes",
+        SERVER,
+        "/notes",
+        "fail",
+        CHUNK,
+        NOW,
+        NOW,
+        source_item=item,
+        source_version=version,
+    )
+    devices = TwoDevices()
+    payload = b"x" * CHUNK + b"end"
+    changed = False
+
+    async def check():
+        if changed or (
+            failure == "before_commit"
+            and len(devices.staged.get((SERVER, str(RUN)), b"")) == len(payload)
+        ):
+            raise TransferFailed("source_changed", "withdrawn")
+
+    async def read(start, count):
+        nonlocal changed
+        if start:
+            if failure == "storage_unavailable":
+                raise OSError("private diagnostic")
+            if failure == "corrupt":
+                return b""
+            changed = failure == "source_changed"
+        return payload[start : start + count]
+
+    source = LibrarySource(item, version, len(payload), sha256(payload).hexdigest(), read, check)
+    await store.create(ALICE, row)
+    await CopyJob(ALICE, row, store, devices, FakeClock(NOW), source).run()
+    result = await store.get(ALICE, RUN)
+    assert result.status == "failed"
+    assert result.error_code == ("source_changed" if failure == "before_commit" else failure)
+    assert not devices.commits and not devices.staged and not devices.files[SERVER]
+
+
+async def test_lost_library_commit_checks_target_even_after_source_withdrawal():
+    from mantle.runtime.transfer_jobs import CopyJob
+    from mantle.substrate.transfers_fakes import InMemoryTransferStore
+    from mantle.substrate.transfers_protocol import Transfer
+
+    item, version = UUID(int=820), UUID(int=821)
+    store = InMemoryTransferStore(lambda ctx, d: d == SERVER, lambda *_: True)
+    row = Transfer(
+        RUN,
+        None,
+        "notes",
+        SERVER,
+        "/notes",
+        "fail",
+        CHUNK,
+        NOW,
+        NOW,
+        source_item=item,
+        source_version=version,
+    )
+    devices = TwoDevices(lose_commit=True)
+
+    async def check():
+        if devices.commits:
+            raise TransferFailed("source_changed", "withdrawn")
+
+    async def read(start, count):
+        assert not devices.commits
+        return b"abc"
+
+    source = LibrarySource(item, version, 3, sha256(b"abc").hexdigest(), read, check)
+    await store.create(ALICE, row)
+    await CopyJob(ALICE, row, store, devices, FakeClock(NOW), source).run()
+    assert (await store.get(ALICE, RUN)).status == "done"
+    assert devices.commits == 1 and devices.calls[-1] == (SERVER, "files.stat")
+
+
+async def test_withdrawn_frame_is_not_sent_after_waiting_for_the_device_lock():
+    import asyncio
+    from unittest.mock import Mock
+
+    from mantle_protocol import PingFrame, TimestampPayload
+
+    from mantle.fabric.links import _Wire
+
+    first, release = asyncio.Event(), asyncio.Event()
+    sent = []
+    socket = Mock()
+
+    async def send(data):
+        sent.append(data)
+        first.set()
+        await release.wait()
+
+    async def check():
+        if release.is_set():
+            raise TransferFailed("source_changed", "withdrawn")
+
+    socket.send = send
+    wire = _Wire(socket)
+    frame = PingFrame(id=0, p=TimestampPayload(ts=1))
+    active = asyncio.create_task(wire.send(frame))
+    await first.wait()
+    queued = asyncio.create_task(wire.send(frame, before_send=check))
+    await asyncio.sleep(0)
+    release.set()
+    await active
+    with pytest.raises(TransferFailed, match="withdrawn"):
+        await queued
+    assert len(sent) == 1
 
 
 async def test_stale_worker_cannot_commit_paused_copy_and_resume_reuses_verified_bytes():

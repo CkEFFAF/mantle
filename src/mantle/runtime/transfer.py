@@ -1,4 +1,4 @@
-"""Copy files and folders between the owner's devices through the gateway (F-05, M6-05).
+"""Copy device files and folders or a pinned library file through the gateway (F-05, M6-05).
 
 The gateway relays a file in chunks: it reads one chunk from the source and appends it on
 the target, holding at most one chunk in memory. Nothing is stored on the server. Each
@@ -116,11 +116,23 @@ class Copied:
     folder: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class LibrarySource:
+    """A single immutable object, with the owner's live entry checked before delivery."""
+
+    item: UUID
+    version: UUID
+    size: int
+    sha256: str
+    read: Callable[[int, int], Awaitable[bytes]]
+    check: Callable[[], Awaitable[None]]
+
+
 async def copy_file(
     bridge: DeviceBridge,
     ctx: TenantContext,
     *,
-    source: UUID,
+    source: UUID | LibrarySource,
     source_path: str,
     target: UUID,
     target_path: str,
@@ -191,6 +203,8 @@ async def copy_file(
         return await invoke(target, "files.write", args, 10 if mode == "abort" else CHUNK_TIMEOUT_S)
 
     async def summary() -> tuple[int, JsonValue, str | None]:
+        if isinstance(source, LibrarySource):
+            return source.size, str(source.version), source.sha256
         if not hashed_source:
             first = await invoke(
                 source,
@@ -214,6 +228,42 @@ async def copy_file(
         if type(size) is not int or size < 0 or not isinstance(digest, str):
             raise TransferFailed("invalid_reply", "The source returned an invalid file summary")
         return size, info.get("version"), digest
+
+    async def read_chunk(offset: int, size: int, version: JsonValue) -> tuple[str, bytes, bool]:
+        if isinstance(source, LibrarySource):
+            count = min(CHUNK, size - offset)
+            try:
+                async with asyncio.timeout(CHUNK_TIMEOUT_S):
+                    raw = await source.read(offset, count)
+            except (TimeoutError, OSError):
+                raise TransferFailed("storage_unavailable", "Library content unavailable") from None
+            if len(raw) != count:
+                raise TransferFailed("corrupt", "The library returned a short range")
+            return base64.b64encode(raw).decode("ascii"), raw, offset + count == size
+        read = await invoke(
+            source,
+            "files.read",
+            {
+                "path": source_path,
+                "offset": offset,
+                "length": CHUNK,
+                "allowed_root": source_root,
+                "version": version,
+            },
+            CHUNK_TIMEOUT_S,
+        )
+        if read.get("offset") != offset:
+            raise TransferFailed("invalid_reply", "The source returned an invalid file range")
+        if read.get("size") != size or read.get("version", version) != version:
+            raise TransferFailed("source_changed", "The source changed during the copy")
+        chunk = read.get("data")
+        try:
+            if not isinstance(chunk, str):
+                raise ValueError("Missing data")
+            raw = base64.b64decode(chunk, validate=True)
+        except ValueError:
+            raise TransferFailed("invalid_reply", "The source returned invalid file data") from None
+        return chunk, raw, read.get("eof") is True
 
     async def attempt() -> Copied:
         nonlocal staged, committing, deadline, pause
@@ -277,34 +327,9 @@ async def copy_file(
         if receipts:
             offset = receipts.confirmed()
         while offset < size or size == 0:
-            read = await invoke(
-                source,
-                "files.read",
-                {
-                    "path": source_path,
-                    "offset": offset,
-                    "length": CHUNK,
-                    "allowed_root": source_root,
-                    "version": version,
-                },
-                CHUNK_TIMEOUT_S,
-            )
-            if read.get("offset") != offset:
-                raise TransferFailed("invalid_reply", "The source returned an invalid file range")
-            if read.get("size") != size or read.get("version", version) != version:
-                raise TransferFailed("source_changed", "The source changed during the copy")
-            chunk = read.get("data")
-            try:
-                if not isinstance(chunk, str):
-                    raise ValueError("Missing data")
-                raw = base64.b64decode(chunk, validate=True)
-                length = len(raw)
-            except ValueError:
-                raise TransferFailed(
-                    "invalid_reply", "The source returned invalid file data"
-                ) from None
+            chunk, raw, eof = await read_chunk(offset, size, version)
+            length = len(raw)
             end = offset + length
-            eof = read.get("eof") is True
             if (
                 (receipts and not eof and length != CHUNK)
                 or length > CHUNK
