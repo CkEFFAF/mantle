@@ -75,7 +75,14 @@ _LIST_LINEAGE = """
       (l.op='supersede' AND l.actor->>'kind'='maintenance' AND l.undone_by IS NULL
        AND l.after->>'superseded_by'=m.id::text) OR
       (l.op IN ('supersede', 'undo') AND l.after->'replacement'->>'id' = m.id::text))
-    ORDER BY l.created_at DESC, l.id DESC LIMIT $2
+    -- UUIDv7 order within a clock tick is local to one writer. Compare the
+    -- requested memory's numeric JSONB version before applying the page limit.
+    ORDER BY l.created_at DESC,
+        CASE WHEN l.memory_id = m.id THEN l.after->'version'
+             WHEN l.after->'replacement'->>'id' = m.id::text
+             THEN l.after->'replacement'->'version'
+        END DESC NULLS LAST,
+        l.id DESC LIMIT $2
 """
 _LOCK_LINEAGES: dict[UndoTarget, str] = {
     "change": """

@@ -15,6 +15,7 @@ from test_episode_store import episode_db as episode_db
 
 from mantle.core.clock import SystemClock
 from mantle.core.fakes import FakeClock
+from mantle.core.ids import UUID7Source
 from mantle.core.settings import Settings
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import origin
@@ -33,6 +34,7 @@ from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.inbox import PostgresInboxStore
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.memory import PostgresMemoryStore
+from mantle.substrate.memory_lineage import append_lineage, snapshot
 from mantle.substrate.memory_protocol import MemoryChanges, MemoryDraft
 from mantle.substrate.memory_writer import PostgresMemoryWriterStore
 from mantle.substrate.memory_writer_protocol import (
@@ -48,6 +50,85 @@ CONFIRMED, OBSERVED, EPISODE, FIRST, SECOND, THIRD = (UUID(int=95800 + i) for i 
 PREFERENCE = "I prefer the report in Chinese."
 PROCEDURE = "Send every report on Thursday."
 FACT = "The report is stored in the archive."
+
+
+@pytest.mark.integration
+async def test_lineage_tied_timestamps_follow_memory_versions(episode_db: Database) -> None:
+    clock = FakeClock(SystemClock().now())
+    events = PostgresEventLog(episode_db, clock)
+    # Independent writers can allocate UUIDv7s in reverse order within one clock tick.
+    edits = UUID7Source(clock, randbits=lambda _: 1)
+    undos = UUID7Source(clock, randbits=lambda _: 100)
+    memory = PostgresMemoryStore(episode_db, events, ids=edits)
+    writer = PostgresMemoryWriterStore(episode_db, events, undos)
+    scope = await PostgresScopeStore(episode_db, events).create(
+        ALICE, SCOPE, "project", "tie", "Tie fixture", clock.now()
+    )
+    await memory.remember(ALICE, MemoryDraft(CONFIRMED, scope.id, "fact", "first"), clock.now())
+    await memory.update(ALICE, CONFIRMED, MemoryChanges(content="second"), 1, clock.now())
+    (edit,) = await writer.lineage(ALICE, CONFIRMED, limit=1)
+    assert await writer.undo(ALICE, edit.id, clock.now()) == "accepted"
+    await memory.update(ALICE, CONFIRMED, MemoryChanges(content="third"), 3, clock.now())
+    (latest,) = await writer.lineage(ALICE, CONFIRMED, limit=1)
+    assert latest.operation == "edit" and latest.after["version"] == 4
+    assert await writer.undo(ALICE, latest.id, clock.now()) == "accepted"
+    item = await memory.get(ALICE, CONFIRMED)
+    assert item is not None and (item.content, item.version) == ("first", 5)
+    lines = await writer.lineage(ALICE, CONFIRMED)
+    assert [line.after["version"] for line in lines] == [5, 4, 3, 2, 1]
+    for version in range(5, 11):
+        await memory.update(
+            ALICE, CONFIRMED, MemoryChanges(content=f"edit {version}"), version, clock.now()
+        )
+    lines = await writer.lineage(ALICE, CONFIRMED, limit=3)
+    assert [line.after["version"] for line in lines] == [11, 10, 9]
+    assert await writer.undo(ALICE, lines[1].id, clock.now()) == "conflict"
+    assert await writer.lineage(BOB, CONFIRMED) == ()
+
+
+@pytest.mark.integration
+async def test_lineage_orders_the_requested_replacement_before_unversioned_links(
+    episode_db: Database,
+) -> None:
+    clock = FakeClock(SystemClock().now())
+    events = PostgresEventLog(episode_db, clock)
+    edits = UUID7Source(clock, randbits=lambda _: 1)
+    links = UUID7Source(clock, randbits=lambda _: 100)
+    memory = PostgresMemoryStore(episode_db, events, ids=edits)
+    writer = PostgresMemoryWriterStore(episode_db, events, edits)
+    scope = await PostgresScopeStore(episode_db, events).create(
+        ALICE, SCOPE, "project", "links", "Links fixture", clock.now()
+    )
+    replacement, prior, merged = [
+        await memory.remember(ALICE, MemoryDraft(key, scope.id, "fact", value), clock.now())
+        for key, value in [(FIRST, "new"), (SECOND, "old"), (THIRD, "related")]
+    ]
+    clock.advance(timedelta(seconds=1))
+    # The primary versions and the UUIDs both sort ahead of the actual edit.
+    # Only the nested replacement has a relevant version (1), the merge has none.
+    async with episode_db.tenant_transaction(ALICE) as conn:
+        for item, version, kind, nested in (
+            (prior, 8, "writer", replacement),
+            (merged, 9, "maintenance", None),
+        ):
+            after = replace(item, status="superseded", superseded_by=FIRST, version=version)
+            await append_lineage(
+                conn,
+                links(),
+                after,
+                "supersede",
+                snapshot(replace(item, version=version - 1)),
+                snapshot(after, nested),
+                {"kind": kind},
+                clock.now(),
+            )
+    await memory.update(ALICE, FIRST, MemoryChanges(content="newer"), 1, clock.now())
+    (latest,) = await writer.lineage(ALICE, FIRST, limit=1)
+    assert latest.operation == "edit" and latest.after["version"] == 2
+    lines = await writer.lineage(ALICE, FIRST)
+    assert [line.memory_id for line in lines] == [FIRST, SECOND, THIRD, FIRST]
+    assert lines[2].id > lines[1].id > latest.id
+    assert await writer.lineage(BOB, FIRST) == ()
 
 
 @pytest.mark.integration
@@ -286,6 +367,8 @@ async def test_writer_routes_a_leased_batch_and_resolves_a_question(
         confirmed.content,
     )
     assert await memories.get(ALICE, replacement.id) is None
+    replacement_lines = await writer.lineage(ALICE, replacement.id)
+    assert [line.operation for line in replacement_lines] == ["undo", "supersede"]
     (undo,) = (line for line in await writer.lineage(ALICE, CONFIRMED) if line.operation == "undo")
     assert undo.episode_id is None and undo.actor["episode_id"] == str(EPISODE)
 
