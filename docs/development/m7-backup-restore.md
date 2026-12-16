@@ -70,7 +70,7 @@ uv sync --locked
 MANTLE_REQUIRE_DATABASE_TESTS=1 uv run --locked pytest -q --tb=short tests/integration/test_backup_reconnect.py
 ```
 
-如需保存成功报告，将 `MANTLE_TEST_RECOVERY_REPORT` 指向受控位置中尚不存在的文件。CI 仅上传脱敏的 `recovery-report.json`，产物名包含提交号。任何断言或清理失败都会使检查失败。报告只包含测试性质、版本、完成的检查和计时。失败时通过 Actions 查阅对应步骤。
+如需保存成功报告，将 `MANTLE_TEST_RECOVERY_REPORT` 指向受控位置中尚不存在的文件。CI 将脱敏的 `recovery-report.json` 和[迁移故障演练](m7-migration-rollback.md)的 `rollback-report.json` 一同上传，产物名包含提交号。任何断言或清理失败都会使检查失败。报告只包含测试性质、版本、完成的检查和计时。失败时通过 Actions 查阅对应步骤。
 
 演练没有部署上一正式版程序或使用真实匿名快照。独立主机、真实客户端和外部入口切换仍需按[发布清单](../releases/1.0/checklist.md)复验。生产实例的每周恢复作业、最近成功时间和失败告警另行验收。
 

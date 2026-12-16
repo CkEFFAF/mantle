@@ -8,8 +8,8 @@
 | M7-02 SDK | [Python 插件 SDK](m7-python-plugin-sdk.md)已支持脚手架、离线构建、内存测试及签名包。可为外部脚本构建[TypeScript 客户端](../../clients/plugin-sdk/README.md)，已覆盖 20 个个人令牌接口。另有[实验 SDK](../../packages/mantle-sdk/)和[首方面板组件](m4-panel-sdk.md) | [插件 SDK](../specs/modules/m17-plugin-sdk.md)的面板桥、开发模式与 Compose 安装调用待完成 |
 | M7-03 首方插件 | [#95 日志导入](m7-experiment-import.md)和 [#93 比较、排名、曲线](m7-experiment-tools.md)已合入。拒收、轮转、项目隔离及批量查询有回归测试 | 自动摄取、假设、编译器上下文、实验启动、Papers，以及两者通过插件宿主安装与验证 |
 | M7-04 公开接口 | [#114 MCP](m7-mcp-server.md)已合入。PostgreSQL 集成测试验证令牌、作用域、重试和请求边界 | 公开 API 契约、其余写入及交互工具、第三方客户端互操作和 ACP 服务端 |
-| M7-05 备份和迁移 | [#91 离线工具](m7-backup-restore.md)与 [#121 并发归档修复](../reviews/2026-12-16-m7-M7-05-concurrent-objects.md)。新增[每周隔离演练](m7-backup-restore.md#每周隔离演练)，覆盖合成旧库升级、密码和动态验证码登录、原证书双向 TLS 心跳、已撤销设备拒绝、文件内容和设备协议回执去重 | 独立主机与真实设备、上一发行版匿名快照、实例定时演练和告警、目的地与保留策略、配置恢复、用户导出和导入。保留迁移 0052 |
-| M7-06 升级 | 有数据库迁移与 CI 测试 | [m15](../specs/modules/m15-upgrades.md) 的维护模式、签名、分阶段更新、新旧设备混跑、迁移失败回滚及分发演练 |
+| M7-05 备份和迁移 | [#91 离线工具](m7-backup-restore.md)与 [#121 并发归档修复](../reviews/2026-12-16-m7-M7-05-concurrent-objects.md)。[#132](https://github.com/CkEFFAF/mantle/pull/132) 的[每周隔离演练](m7-backup-restore.md#每周隔离演练)，覆盖合成旧库升级、密码和动态验证码登录、原证书双向 TLS 心跳、已撤销设备拒绝、文件内容和设备协议回执去重 | 独立主机与真实设备、上一发行版匿名快照、实例定时演练和告警、目的地与保留策略、配置恢复、用户导出和导入。保留迁移 0052 |
+| M7-06 升级 | [事务内迁移失败与重试](m7-migration-rollback.md)覆盖首次升级、带数据降级和再升级，核对表结构、权限、记录与回执 | [m15](../specs/modules/m15-upgrades.md) 的维护模式、签名、分阶段更新、新旧设备混跑、升级程序自动回退及分发演练 |
 | M7-07 可选加密 | 已有实例密钥和独立加密的秘密归档 | **待定**。路线图 Q4 尚未决定用户静态加密与服务端检索的取舍。保留 0053，不提前迁移用户数据 |
 | M7-08 安全评审 | 已有分项代码评审和拒绝路径测试 | Claude 全库 R-M7 与修复复验待完成，按路线图 §5 记录结论 |
 | M7-09 发布 | 已整理[验收记录](../releases/1.0/acceptance.md)、[发布说明草案](../releases/1.0/release-notes.md)和[发布检查清单](../releases/1.0/checklist.md)。[设备空闲基准](m7-device-idle.md)分别记录最小配置和同步配置 | Windows 和 Ubuntu 同步配置超过内存目标。等待门槛通过。版本号、默认开关与生产环境保持原状 |

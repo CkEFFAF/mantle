@@ -44,6 +44,8 @@ Compose 部署也可手动：`docker compose pull && docker compose up -d`，入
 - 维护模式行为；迁移失败回滚。
 - 协议兼容：旧版模拟器连接新服务器。
 
+目前的[迁移失败演练](../../development/m7-migration-rollback.md)在 PostgreSQL 上对 `0050a` 和 `0050b` 的三次转换分别注入版本写入失败，核对 DDL、隔离策略、记录和回执，再验证重试。只覆盖事务内失败。已提交版本的自动回退和正式版快照仍需单独验证。
+
 ## 7. 工作项
 
 M7-06；M1 起各 PR 遵守 §2。
