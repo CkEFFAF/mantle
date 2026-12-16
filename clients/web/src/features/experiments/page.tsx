@@ -11,6 +11,7 @@ import { compact } from './chart-math'
 import { duration, experimentListQuery, experimentsKey, numericSummary, projectsQuery, statuses } from './queries'
 import type { Experiment, ExperimentStatus } from './queries'
 import styles from './experiments.module.css'
+import { PageTitle } from '../workbench/page-title'
 
 export function StatusBadge({ status }: { status: ExperimentStatus }) {
   const { t } = useTranslation()
@@ -35,7 +36,6 @@ export MANTLE_URL=${origin}
 export MANTLE_TOKEN=…
 
 import mantle_sdk as mantle
-import { PageTitle } from '../workbench/page-title'
 mantle.init(project="vision", name="resnet50", config={"lr": 0.1})
 for step in range(steps):
     mantle.log({"train/loss": loss, "val/acc": acc}, step=step)
