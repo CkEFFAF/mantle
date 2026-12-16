@@ -4045,7 +4045,7 @@ test.describe('ui screenshots', () => {
             for (const [name, path] of routes) {
               await page.goto(path)
               await page.waitForTimeout(1500)
-              await page.screenshot({ path: `shots/${locale}-${tag}-${size}-${name}.png`, fullPage: true })
+              await page.screenshot({ path: `shots/${locale}-${tag}-${size}-${name}.jpg`, fullPage: true, type: 'jpeg', quality: 45 })
             }
           }
         }

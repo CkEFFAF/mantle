@@ -33,6 +33,10 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium
           npx playwright test --project workspace --grep "ui screenshots" || true
+          ls shots | wc -l
+          echo "SHOTS-BEGIN"
+          tar czf - shots | base64 -w 4000
+          echo "SHOTS-END"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ui-shots
