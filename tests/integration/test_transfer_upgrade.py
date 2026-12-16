@@ -8,9 +8,8 @@ import psycopg
 import pytest
 from alembic import command
 from alembic.config import Config
-from conftest import ROOT, DatabaseUrls, psycopg_url
-from psycopg import sql
-from sqlalchemy.engine import make_url
+from conftest import ROOT, DatabaseUrls
+from isolated_postgres import isolated_database
 from test_device_links import _seed
 from test_device_store import DEVICE, OTHER, OWNER
 from test_library import put
@@ -30,45 +29,18 @@ from mantle.substrate.transfers_protocol import Change, Transfer
 async def test_nonempty_library_downgrade(
     database_urls: DatabaseUrls, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    name = "mantle_transfer_" + uuid4().hex
-    identifier = sql.Identifier(name)
     config = Config(str(ROOT / "alembic.ini"))
-    admin = psycopg_url(database_urls.admin)
-
-    def url(dsn: str) -> str:
-        return make_url(psycopg_url(dsn)).set(database=name).render_as_string(hide_password=False)
-
-    monkeypatch.setenv("MANTLE_MIGRATION_DATABASE_URL", url(database_urls.owner))
-    with psycopg.connect(admin, autocommit=True) as conn:
-        conn.execute(sql.SQL("CREATE DATABASE {} OWNER mantle_owner").format(identifier))
-    try:
-        with psycopg.connect(url(admin)) as conn:
-            conn.execute("CREATE EXTENSION vector WITH SCHEMA public")
-            conn.execute(
-                sql.SQL("GRANT CONNECT ON DATABASE {} TO mantle_app,mantle_backup").format(
-                    identifier
-                )
-            )
-            # Match bootstrap.sh for the new database, reusing the existing cluster roles.
-            conn.execute("""
-                ALTER DEFAULT PRIVILEGES FOR ROLE mantle_owner IN SCHEMA public
-                    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO mantle_maintenance;
-                ALTER DEFAULT PRIVILEGES FOR ROLE mantle_owner IN SCHEMA public
-                    GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO mantle_maintenance;
-                ALTER DEFAULT PRIVILEGES FOR ROLE mantle_owner IN SCHEMA public
-                    GRANT SELECT ON TABLES TO mantle_backup;
-                ALTER DEFAULT PRIVILEGES FOR ROLE mantle_owner IN SCHEMA public
-                    GRANT SELECT ON SEQUENCES TO mantle_backup
-            """)
+    with isolated_database(database_urls) as target:
+        monkeypatch.setenv("MANTLE_MIGRATION_DATABASE_URL", target.owner)
         command.upgrade(config, "0050a")
-        with psycopg.connect(url(admin)) as conn:
+        with psycopg.connect(target.admin) as conn:
             conn.execute(
                 "INSERT INTO auth.users(id,username,email,password_hash,status,created_at)"
                 " VALUES (%s,'copy_fixture','copy@example.test','fixture-only','active',now())",
                 (OWNER.user_id,),
             )
         clock = FakeClock(SystemClock().now())
-        db = await Database.open(url(database_urls.app), min_size=1, max_size=2)
+        db = await Database.open(target.app, min_size=1, max_size=2)
         try:
             await _seed(db, tmp_path / "keys", clock)
             lib = Library(
@@ -84,7 +56,7 @@ async def test_nonempty_library_downgrade(
         finally:
             await db.close()
         old = uuid4()
-        with psycopg.connect(url(admin)) as conn:
+        with psycopg.connect(target.admin) as conn:
             conn.execute(
                 """
                 INSERT INTO public.transfers(owner_kind,owner_id,id,source_device,dest_device,
@@ -96,7 +68,7 @@ async def test_nonempty_library_downgrade(
             )
         command.upgrade(config, "0050b")
         digest = sha256(b"abc").hexdigest()
-        db = await Database.open(url(database_urls.app), min_size=1, max_size=2)
+        db = await Database.open(target.app, min_size=1, max_size=2)
         try:
             store = PostgresTransferStore(db)
             legacy = await store.get(OWNER, old)
@@ -125,7 +97,7 @@ async def test_nonempty_library_downgrade(
             await db.close()
 
         command.downgrade(config, "0050a")
-        with psycopg.connect(url(database_urls.app)) as conn:
+        with psycopg.connect(target.app) as conn:
             conn.execute("SELECT set_config('mantle.user_id',%s,true)", (str(OWNER.user_id),))
             assert conn.execute("SELECT id,source_device FROM public.transfers").fetchall() == [
                 (old, DEVICE)
@@ -149,7 +121,7 @@ async def test_nonempty_library_downgrade(
                 ).rowcount
                 == 1
             )
-        with psycopg.connect(url(database_urls.backup)) as conn:
+        with psycopg.connect(target.backup) as conn:
             assert conn.execute(
                 "SELECT id FROM public.transfers WHERE source_device IS NULL"
             ).fetchall() == [(row.id,)]
@@ -157,7 +129,7 @@ async def test_nonempty_library_downgrade(
                 (digest,)
             ]
         command.upgrade(config, "0050b")
-        db = await Database.open(url(database_urls.app), min_size=1, max_size=2)
+        db = await Database.open(target.app, min_size=1, max_size=2)
         try:
             store = PostgresTransferStore(db)
             assert await store.get(OWNER, old) == legacy
@@ -172,10 +144,7 @@ async def test_nonempty_library_downgrade(
         # A full historical downgrade drops 0049 with the rest of its data.
         command.downgrade(config, "0001")
         command.upgrade(config, "0050b")
-        with psycopg.connect(url(admin)) as conn:
+        with psycopg.connect(target.admin) as conn:
             assert conn.execute("SELECT version_num FROM public.alembic_version").fetchone() == (
                 "0050b",
             )
-    finally:
-        with psycopg.connect(admin, autocommit=True) as conn:
-            conn.execute(sql.SQL("DROP DATABASE {}").format(identifier))

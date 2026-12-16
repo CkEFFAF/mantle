@@ -4,20 +4,29 @@ from uuid import UUID, uuid4
 
 from test_device_access_store import ALICE, BOT, LAPTOP
 
+from mantle.core.tenancy import TenantContext
 from mantle.substrate.database import Database
 
 
-async def seed_dispatches(db: Database, runs: list[UUID], dispatches: list[UUID]) -> None:
+async def seed_dispatches(
+    db: Database,
+    runs: list[UUID],
+    dispatches: list[UUID],
+    *,
+    owner: TenantContext = ALICE,
+    bot: UUID = BOT,
+    device: UUID = LAPTOP,
+) -> None:
     tasks = [uuid4() for _ in runs]
-    async with db.tenant_transaction(ALICE) as conn:
+    async with db.tenant_transaction(owner) as conn:
         await conn.execute(
             """
             INSERT INTO public.tasks(id,owner_kind,owner_id,bot_id,title,status,created_by,created_at,updated_at)
             SELECT task,'user',$1,$2,'Benchmark','running','{}'::jsonb,now(),now()
             FROM unnest($3::uuid[]) AS t(task)
             """,
-            ALICE.user_id,
-            BOT,
+            owner.user_id,
+            bot,
             tasks,
         )
         await conn.execute(
@@ -28,9 +37,9 @@ async def seed_dispatches(db: Database, runs: list[UUID], dispatches: list[UUID]
                 '{"in_flight":true,"next_step":0}'::jsonb,now()
             FROM unnest($4::uuid[],$5::uuid[]) AS t(task,run)
             """,
-            ALICE.user_id,
-            BOT,
-            LAPTOP,
+            owner.user_id,
+            bot,
+            device,
             tasks,
             runs,
         )
@@ -40,8 +49,8 @@ async def seed_dispatches(db: Database, runs: list[UUID], dispatches: list[UUID]
             SELECT 'user',$1,'run:' || run::text || ':1:0',dispatch,run,1,0,$2,now()
             FROM unnest($3::uuid[],$4::uuid[]) AS t(run,dispatch)
             """,
-            ALICE.user_id,
-            LAPTOP,
+            owner.user_id,
+            device,
             runs,
             dispatches,
         )

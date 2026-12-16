@@ -1,0 +1,75 @@
+name: Mantle weekly verification
+
+on:
+  schedule:
+    - cron: "15 19 * * 6"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/weekly.yml"
+      - "compose.yaml"
+      - "migrations/bootstrap.sh"
+      - "migrations/versions/**"
+      - "tests/integration/isolated_postgres.py"
+      - "tests/integration/test_backup_reconnect.py"
+      - "tests/integration/device_sync_support.py"
+      - "tests/integration/test_device_links.py"
+      - "src/mantle/ops/backup.py"
+      - "src/mantle/substrate/backup.py"
+
+permissions:
+  contents: read
+
+jobs:
+  recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: mantle-drill-${{ github.run_id }}-${{ github.run_attempt }}
+      MANTLE_POSTGRES_PORT: "55432"
+      MANTLE_REQUIRE_DATABASE_TESTS: "1"
+      MANTLE_TEST_RECOVERY_REPORT: recovery-report.json
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.10.9"
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Install PostgreSQL 16 client tools
+        run: |
+          sudo apt-get update -q
+          if ! apt-cache show postgresql-client-16 >/dev/null 2>&1; then
+            sudo apt-get install -y -q postgresql-common
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          fi
+          sudo apt-get install -y -q postgresql-client-16
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+      - name: Create credentials for this disposable cluster
+        run: |
+          for name in POSTGRES_PASSWORD MANTLE_OWNER_PASSWORD MANTLE_APP_PASSWORD MANTLE_BACKUP_PASSWORD; do
+            value=$(openssl rand -hex 24)
+            echo "::add-mask::$value"
+            echo "$name=$value" >> "$GITHUB_ENV"
+          done
+      - name: Start the isolated PostgreSQL service
+        run: docker compose up --wait --wait-timeout 90 postgres
+      - name: Restore an older schema and verify device identity
+        run: |
+          address="127.0.0.1:$MANTLE_POSTGRES_PORT/mantle"
+          export MANTLE_TEST_ADMIN_DATABASE_URL="postgresql://mantle_admin:$POSTGRES_PASSWORD@$address"
+          export MANTLE_TEST_MIGRATION_DATABASE_URL="postgresql://mantle_owner:$MANTLE_OWNER_PASSWORD@$address"
+          export MANTLE_TEST_DATABASE_URL="postgresql://mantle_app:$MANTLE_APP_PASSWORD@$address"
+          export MANTLE_TEST_BACKUP_DATABASE_URL="postgresql://mantle_backup:$MANTLE_BACKUP_PASSWORD@$address"
+          uv run --locked pytest -q --tb=short tests/integration/test_backup_reconnect.py
+      - name: Remove only this run's Compose resources
+        if: always() && env.POSTGRES_PASSWORD != ''
+        run: docker compose down --volumes
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mantle-recovery-${{ github.sha }}
+          path: recovery-report.json
+          if-no-files-found: error
