@@ -14,7 +14,7 @@ import { workspaceFeatures } from '../auth/features'
 import { RelayEnrollment } from './relay-enrollment'
 import { PageTitle } from '../workbench/page-title'
 
-const route = getRouteApi('/workspace/network')
+const route = getRouteApi('/workspace/m2/network')
 
 export function NetworkPage() {
   const { t, i18n } = useTranslation()
