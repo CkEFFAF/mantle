@@ -32,6 +32,8 @@ class Embedder(Protocol):                            # 本地嵌入工作进程
 
 HTTP：`GET /v1/memory?scope=&kind=&tier=&q=`、`POST /v1/memory/browse`（浏览器个人面板）、`GET /v1/memory/{id}`（证据与谱系）、`PATCH /v1/memory/{id}`（编辑后为 `confirmed`）、`DELETE /v1/memory/{id}`、`POST /v1/memory/{id}/feedback`（沿用 M2 的 `useful|wrong|stale`）、`POST /v1/memory/lineage/{id}/undo`、`GET /v1/memory/questions`、`POST /v1/memory/questions/{id}`、`GET /v1/evals/cases`、`POST /v1/evals/cases`、`DELETE /v1/evals/cases/{id}`、`POST /v1/evals/runs`、`GET /v1/evals/runs`、`GET /v1/evals/signals`。
 
+查询某条记忆的谱系时，先按变更时间倒序，再按该记忆的变更后版本号从大到小排列，最后用记录编号倒序打破平局。替代项采用自身快照的版本。时间相同且缺少对应版本的关联记录排在有版本的记录后面。排序在截取条数前完成。撤销仍须校验当前版本。
+
 ## 4. 行为
 
 ### 4.1 层级
