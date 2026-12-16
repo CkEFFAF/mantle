@@ -16,7 +16,7 @@ import { AgentInventory } from './agents'
 import { DeviceTransfers } from './transfers'
 import { workspaceFeatures } from '../auth/features'
 import { DeviceFiles, DeviceWork } from './work'
-import { PageTitle } from '../workbench/page-title'
+import { PageTitle, useTitled } from '../workbench/page-title'
 
 type Device = components['schemas']['DeviceReply'] | components['schemas']['SharedDeviceReply']
 const route = getRouteApi('/workspace/m2/devices/$deviceId')
@@ -83,6 +83,8 @@ export function DeviceDetailPage() {
 
 function DeviceDetail({ deviceId }: { deviceId: string }) {
   const { t, i18n } = useTranslation()
+  // Inside the workbench the Settings tabs lead back to the device list.
+  const titled = useTitled()
   const { profile } = useViewer()
   const device = useQuery({
     queryKey: [...viewerKey(profile.user_id), 'devices', deviceId],
@@ -103,7 +105,7 @@ function DeviceDetail({ deviceId }: { deviceId: string }) {
   const manage = row !== undefined && ('permissions' in row ? row.permissions['device.manage'] === true : !revoked)
   return (
     <>
-      <Link to="/devices">{t('devices.title')}</Link>
+      {!titled && <Link to="/devices">{t('devices.title')}</Link>}
       <QueryStatus {...device} />
       {row !== undefined && (
         <>
