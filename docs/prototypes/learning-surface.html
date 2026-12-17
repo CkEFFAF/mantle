@@ -1,0 +1,1956 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>学习面原型</title>
+<meta name="claude:search" content="Mantle 学习面插件的交互原型：在知识网里把新知识点接到已懂的旧知识上。可以预习主干、从材料抽取概念并确认连线、用费曼法检查因果链、按角度复习，并播放板书讲解动画；图形库里有可逐步播放、可调参数的教学动画和图例规范，可以开启 AI 配音朗读字幕和章节。界面沿用 Mantle 工作台的左侧导航、浅蓝灰底色和蓝色主色，示例主题是 Transformer 和 MySQL 面试题。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600&family=Noto+Sans+SC:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/lxgw-wenkai-webfont@1.7.0/style.css">
+<style>
+:root{color-scheme:light dark;--canvas:light-dark(#f6f8fd,#0c1329);--sidebar:light-dark(#eef2fc,#121c3a);--surface:light-dark(#fff,#17234a);--subtle:light-dark(#f1f4fc,#1d2a55);--ink:light-dark(#1e2a4a,#e8ecfa);--muted:light-dark(#566283,#a9b4d6);--border:light-dark(#dce3f6,#2a3a6e);--primary:#3e5cc9;--primary-soft:light-dark(#e6ecfc,#24356f);--focus:#5b8cff;--danger:light-dark(#b42318,#ffa39a);--success:light-dark(#186753,#70dac0);--warning:light-dark(#bb6b16,#f2b46e);--t-pre:light-dark(#3e5cc9,#8ea8ff);--t-cause:light-dark(#c2410c,#ffa36e);--t-part:light-dark(#0f8a73,#5fd6bb);--t-ana:light-dark(#7c4ddb,#c3a8ff);--t-con:light-dark(#d1366d,#ff8db5);--t-ex:light-dark(#0b84a5,#6fd3f2);--board:#121c3a;--body:'Noto Sans SC','Microsoft YaHei',system-ui,sans-serif;--display:Fredoka,var(--body);--hand:"LXGW WenKai","Kaiti SC","STKaiti","KaiTi",serif}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--canvas);color:var(--ink);font:14px/1.55 var(--body);overflow-x:clip}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+svg.i{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:0 14px;border-radius:8px;border:1px solid var(--border);background:var(--surface);font-weight:500;white-space:nowrap}
+.btn:hover{border-color:color-mix(in srgb,var(--primary) 45%,var(--border))}
+.btn.pri{background:var(--primary);border-color:var(--primary);color:#fff}.btn.pri:hover{filter:brightness(1.08)}
+.btn.ghost{border-color:transparent;background:transparent}.btn.ghost:hover{background:var(--subtle)}
+.btn:disabled{opacity:.55;cursor:default}
+.chip{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border-radius:999px;font-size:12px;font-weight:500;white-space:nowrap;background:color-mix(in srgb,currentColor 12%,transparent)}
+input,select,textarea{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:16px;width:100%}
+textarea{resize:vertical;line-height:1.65}
+.muted{color:var(--muted)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.app{display:grid;grid-template-columns:60px 248px minmax(0,1fr);min-height:100vh}
+.rail{background:var(--sidebar);display:flex;flex-direction:column;align-items:center;gap:4px;padding:12px 0;position:sticky;top:0;height:100vh;border-inline-end:1px solid var(--border)}
+.logo{width:30px;height:30px;border-radius:9px;background:var(--primary);color:#fff;display:grid;place-items:center;font:600 18px/1 var(--display);margin-bottom:12px}
+.rail a{width:50px;padding:7px 0 5px;border-radius:12px;display:grid;justify-items:center;gap:2px;color:var(--muted);font-size:11px;text-decoration:none}
+.rail a:hover,.rail a[aria-current]{background:var(--surface);color:var(--primary)}
+.rail .sp{flex:1}
+.side{background:var(--sidebar);padding:14px 12px;display:flex;flex-direction:column;gap:18px;position:sticky;top:0;height:100vh;overflow:auto}
+.side h2{margin:0;font:600 18px/1.2 var(--display);display:flex;align-items:center;justify-content:space-between}
+.sec{display:grid;gap:6px}.sec>span{font-size:12px;color:var(--muted);padding:0 4px}
+.space{display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px;border-radius:12px;border:1px solid transparent;background:transparent;text-align:start;width:100%}
+.space:hover{background:var(--surface)}
+.space[aria-pressed=true]{background:var(--surface);border-color:var(--border);box-shadow:0 1px 2px #1e2a4a14}
+.space b{display:block;font-weight:600}.space small{color:var(--muted);font-size:12px}
+.ring{width:34px;height:34px}
+.today{display:grid;gap:2px}
+.today button{display:flex;align-items:center;gap:8px;border:0;background:transparent;padding:7px 8px;border-radius:8px;text-align:start}
+.today button:hover{background:var(--surface)}.today em{margin-inline-start:auto;font-style:normal;font-weight:600}
+.src{display:flex;align-items:center;gap:8px;padding:6px 8px;font-size:13px;border-radius:8px}
+.src span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.agent{border:1px solid var(--border);background:var(--surface);border-radius:12px;padding:10px;display:grid;gap:4px;font-size:13px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--success);display:inline-block}
+@media(max-width:1100px){.app{grid-template-columns:60px minmax(0,1fr)}.side{display:none}}
+@media(max-width:640px){.app{grid-template-columns:minmax(0,1fr)}.rail{display:none}}
+</style>
+<div class="app">
+<nav class="rail" aria-label="Mantle">
+  <div class="logo">M</div>
+  <a href="#" data-ic="grid">总览</a><a href="#" data-ic="activity">任务</a><a href="#" data-ic="workflow">自动化</a><a href="#" data-ic="flask">实验</a><a href="#" data-ic="book">记忆</a>
+  <a href="#" data-ic="cap" aria-current="page">学习</a>
+  <span class="sp"></span><a href="#" data-ic="sliders">设置</a>
+</nav>
+<aside class="side" aria-label="学习空间">
+  <h2>学习 <button class="btn ghost" title="新建学习空间" style="padding:0 8px" data-ic="plus" data-act="importNew"></button></h2>
+  <div class="sec"><span>学习空间</span><div id="spaces"></div></div>
+  <div class="sec"><span>今天</span><div class="today" id="today"></div></div>
+  <div class="sec"><span>材料</span><div id="srcs"></div></div>
+  <div class="sec"><span>本地代理</span>
+    <div class="agent"><b style="display:flex;align-items:center;gap:6px"><span class="dot"></span>工作站 · Codex</b><span class="muted">可生成板书分镜和讲解图，示例状态</span></div>
+  </div>
+</aside>
+
+<style>
+main{display:flex;flex-direction:column;min-height:100vh}
+.top{display:flex;align-items:center;gap:12px;padding:10px 24px;border-bottom:1px solid var(--border);background:var(--canvas);position:sticky;top:0;z-index:5;flex-wrap:wrap}
+.top h1{margin:0;font:600 22px/1.2 var(--display)}
+.top .live{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px}
+.top .acts{margin-inline-start:auto;display:flex;gap:8px;flex-wrap:wrap}
+.body{padding:18px 24px 28px;display:grid;gap:16px}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.kpi{background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:14px 16px;display:grid;gap:6px}
+.kpi span{font-size:12px;color:var(--muted)}.kpi b{font:600 28px/1 var(--display)}.kpi small{font-size:12px;color:var(--muted)}
+.bar{height:6px;border-radius:9px;background:var(--subtle);overflow:hidden;display:flex}.bar i{display:block;height:100%}
+@media(min-width:1500px){.tabs .hint{display:block}}
+@media(max-width:900px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--border);overflow-x:auto;scrollbar-width:none}
+.tabs button{flex:none;display:inline-flex;align-items:center;gap:6px;border:0;background:transparent;padding:10px 12px;color:var(--muted);font-weight:500;white-space:nowrap;box-shadow:inset 0 -2px transparent}
+.tabs button[aria-selected=true]{color:var(--primary);font-weight:700;box-shadow:inset 0 -2px var(--primary)}
+.tabs .hint{display:none;margin-inline-start:auto;align-self:center;font-size:12px;color:var(--muted);white-space:nowrap;padding-inline-start:12px}
+</style>
+<main>
+  <header class="top">
+    <h1 id="title">Transformer</h1><span class="live"><span class="dot"></span>学习空间 · 示例数据</span>
+    <select id="tsel" class="tsel" aria-label="学习空间"><option value="transformer">Transformer</option><option value="mysql">MySQL 八股</option></select>
+    <div class="vsw" role="group" aria-label="视图"><button data-v2="lib" aria-pressed="true" data-ic="book">知识库</button><button data-v2="vis" aria-pressed="false" data-ic="play">图形库</button><button data-v2="graph" aria-pressed="false" data-ic="link">知识网</button></div>
+    <div class="acts">
+      <button class="btn" data-vsettings data-ic="vol" title="配音设置"><span class="lbl">配音</span></button>
+      <button class="btn" data-act="import" data-ic="upload" title="导入材料"><span class="lbl">导入材料</span></button>
+      <button class="btn pri" data-act="goReview" data-ic="sparkles" title="开始今日复习"><span class="lbl">开始今日复习</span></button>
+    </div>
+  </header>
+  <div class="body">
+    <div id="lview" hidden></div>
+    <div id="vview" hidden></div>
+    <div id="gview" style="display:grid;gap:16px">
+    <section class="kpis" id="kpis" aria-label="概况"></section>
+    <nav class="tabs" role="tablist" aria-label="学习动作">
+      <button role="tab" data-mode="pre" data-ic="map">预习 · 立主干</button>
+      <button role="tab" data-mode="attach" data-ic="link">挂接 · 接进旧网</button>
+      <button role="tab" data-mode="feyn" data-ic="mic">费曼 · 查断链</button>
+      <button role="tab" data-mode="review" data-ic="repeat">复习 · 多一个角度</button>
+      <span class="hint">学习的本质是联系：联系越多记得越快，越强理解越深</span>
+    </nav>
+
+<style>
+.work{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:16px;align-items:start}
+@media(max-width:1250px){.work{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:16px}
+.gcard{position:relative;overflow:hidden}
+.gbar{display:flex;align-items:center;gap:6px;padding:10px 12px;border-bottom:1px solid var(--border);flex-wrap:wrap}
+.gbar>*{flex:none}.gbar .tf{border:1px solid var(--border);background:var(--surface);border-radius:999px;height:28px;padding:0 10px;font-size:12px;font-weight:500;display:inline-flex;align-items:center;gap:6px}
+.gbar .tf i{width:14px;height:0;border-top:2.5px solid currentColor}
+.gbar .tf[aria-pressed=false]{opacity:.4}
+.gbar .seg{margin-inline-start:auto;display:inline-flex;border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.seg button{border:0;background:var(--surface);padding:0 10px;height:30px;font-size:12px;color:var(--muted)}
+.seg button[aria-pressed=true]{background:var(--primary-soft);color:var(--primary);font-weight:700}
+#g{display:block;width:100%;height:clamp(460px,62vh,700px);background:radial-gradient(circle at 1px 1px,color-mix(in srgb,var(--muted) 22%,transparent) 1px,transparent 0) 0 0/22px 22px;touch-action:none;cursor:grab}
+#g.pan{cursor:grabbing}
+.zoom{position:absolute;right:12px;bottom:12px;display:grid;background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:hidden;box-shadow:0 4px 14px #1e2a4a14}
+.zoom button{border:0;background:transparent;width:36px;height:34px;display:grid;place-items:center;color:var(--muted)}.zoom button:hover{color:var(--primary);background:var(--subtle)}
+.legend{position:absolute;left:12px;bottom:12px;display:flex;gap:12px;font-size:12px;color:var(--muted);background:color-mix(in srgb,var(--surface) 88%,transparent);padding:6px 10px;border-radius:10px;border:1px solid var(--border);flex-wrap:wrap}
+.legend b{display:inline-block;width:18px;height:12px;border-radius:6px;vertical-align:-2px;margin-inline-end:4px}
+#tip{position:absolute;pointer-events:none;max-width:300px;background:var(--ink);color:var(--canvas);border-radius:10px;padding:8px 10px;font-size:13px;opacity:0;transition:opacity .12s;z-index:3}
+#insp{position:absolute;top:58px;right:12px;width:min(330px,calc(100% - 24px));max-height:calc(100% - 120px);overflow:auto;padding:16px;display:none;box-shadow:0 12px 32px #1e2a4a26;z-index:2}
+#insp h3{margin:0;font:600 20px/1.25 var(--display);display:flex;align-items:center;gap:8px}
+.meter{display:grid;grid-template-columns:repeat(6,1fr);gap:4px;margin-top:8px}.meter i{height:6px;border-radius:9px;background:var(--subtle)}
+.lk{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:10px}
+.lk li{display:grid;gap:2px;padding-inline-start:10px;border-inline-start:3px solid}
+.lk b{font-weight:600}.lk span{color:var(--muted);font-size:13px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+@media(max-width:640px){#g{height:340px}.zoom{display:none}#insp{position:static;width:auto;max-height:none;margin:12px;box-shadow:none}.legend{display:none}}
+.node{cursor:pointer}.node text{pointer-events:none;font-family:var(--body);font-weight:500}
+.pop{animation:pop .55s cubic-bezier(.3,1.5,.5,1) both}@keyframes pop{from{opacity:0;transform:scale(.3)}}
+.grow{transition:stroke-dashoffset .9s ease-out}
+.pulse{animation:pulse 1.4s ease-in-out infinite}@keyframes pulse{50%{opacity:.3}}
+</style>
+    <div class="work">
+      <section class="card gcard" aria-label="知识网">
+        <div class="gbar" id="gbar"></div>
+        <svg id="g" role="img" aria-label="知识网：节点是知识点，连线是它们之间的联系。可拖动、滚轮缩放。"></svg>
+        <div class="legend"><span><b style="background:var(--subtle);border:1px solid var(--border)"></b>旧知识</span><span><b style="background:var(--primary)"></b>主干</span><span><b style="background:var(--surface);border:1.5px solid var(--primary)"></b>已接入</span><span><b style="border:1.5px dashed var(--warning)"></b>孤立·只能死记</span></div>
+        <div class="zoom"><button data-z="in" title="放大" data-ic="zin"></button><button data-z="out" title="缩小" data-ic="zout"></button><button data-z="fit" title="适配" data-ic="fit"></button></div>
+        <div id="tip"></div>
+        <div id="insp" class="card"></div>
+      </section>
+
+<style>
+.panel{padding:18px;display:grid;gap:14px;align-content:start}
+.panel h2{margin:0;font:600 20px/1.25 var(--display)}
+.panel p{margin:0}
+.blk{border:1px solid var(--border);border-radius:12px;padding:12px;display:grid;gap:10px;background:var(--canvas)}
+.blk h4{margin:0;font-size:14px;font-weight:700;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.blk h4 .r{margin-inline-start:auto;font-weight:500;font-size:12px;color:var(--muted)}
+.route{list-style:none;margin:0;padding:0;display:grid}
+.route li{display:grid;grid-template-columns:28px minmax(0,1fr);gap:10px;position:relative;padding-bottom:14px}
+.route li::before{content:"";position:absolute;left:13px;top:28px;bottom:0;border-left:2px dashed var(--border)}
+.route li:last-child::before{display:none}
+.route .n{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:var(--primary-soft);color:var(--primary);font:600 14px/1 var(--display)}
+.route li.on .n{background:var(--primary);color:#fff}
+.route b{font-weight:600}.route span{display:block;color:var(--muted);font-size:13px}
+.mat{font-size:14px;line-height:1.85;max-height:190px;overflow:auto;padding:2px}
+.mat mark{background:var(--primary-soft);color:var(--primary);border-radius:4px;padding:0 2px;cursor:pointer;font-weight:500}
+.mat mark.old{background:var(--subtle);color:var(--muted)}
+.cand{display:grid;gap:8px;padding:10px;border-radius:10px;background:var(--surface);border:1px solid var(--border)}
+.cand .who{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-weight:600}
+.cand .who svg{color:var(--muted)}
+.cand p{color:var(--muted);font-size:13px}
+.cand .acts{display:flex;gap:6px}.cand .btn{min-height:30px;padding:0 10px;font-size:13px}
+.progress{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--muted)}.progress .bar{flex:1}
+.chain{list-style:none;margin:0;padding:0;display:grid}
+.chain li{display:grid;grid-template-columns:26px minmax(0,1fr);gap:10px;padding-bottom:14px;position:relative}
+.chain li::before{content:"";position:absolute;left:12px;top:26px;bottom:0;border-left:2px solid var(--success)}
+.chain li.bad::before,.chain li.next-bad::before{border-left:2px dashed var(--danger)}
+.chain li:last-child::before{display:none}
+.chain .n{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;background:color-mix(in srgb,var(--success) 16%,transparent);color:var(--success)}
+.chain li.bad .n{background:color-mix(in srgb,var(--danger) 14%,transparent);color:var(--danger)}
+.chain span{display:block;color:var(--muted);font-size:13px}
+.prev{font-size:14px;line-height:1.75;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:8px 10px}
+.prev mark{background:color-mix(in srgb,var(--success) 20%,transparent);color:inherit;border-radius:3px}
+.score{display:flex;align-items:center;gap:12px}.score b{font:600 30px/1 var(--display)}
+.qs{display:grid;gap:6px}.qs button{text-align:start;border:1px solid var(--border);background:var(--surface);border-radius:10px;padding:9px 12px}
+.qs button[aria-pressed=true]{border-color:var(--primary);background:var(--primary-soft);color:var(--primary);font-weight:600}
+.flash{display:grid;grid-template-columns:minmax(0,1fr) 120px;gap:12px;align-items:center}
+.flash .big{font:600 26px/1.2 var(--display)}
+.queue{display:grid;gap:4px}
+.queue button{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;border:0;background:transparent;padding:8px;border-radius:8px;text-align:start}
+.queue button:hover,.queue button[aria-current=true]{background:var(--surface)}
+.queue small{color:var(--muted)}
+.ok{color:var(--success)}.bad{color:var(--danger)}
+label.f{display:grid;gap:4px;font-size:12px;color:var(--muted)}
+</style>
+      <aside class="card panel" id="panel" aria-live="polite"></aside>
+    </div>
+    </div>
+    <p class="muted" style="font-size:12px;margin:0">示例内容：知识点、连线、材料、学习曲线都是手写的样例。真实版本由模型抽取和判断，原型里的「抽取」和「检查因果链」用固定规则模拟；进度只保存在这个浏览器里。</p>
+  </div>
+</main>
+</div>
+
+<style>
+.dlg{position:fixed;inset:0;background:color-mix(in srgb,#0c1329 55%,transparent);display:grid;place-items:center;padding:16px;z-index:20}
+.dlg[hidden]{display:none}
+.bwin{width:min(1240px,100%);max-height:100%;overflow:auto;display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:0;padding:0}
+.bmain{padding:16px;display:grid;gap:12px}
+.bhead{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.bhead h3{margin:0;font:600 20px/1.2 var(--display);margin-inline-end:auto}
+#chalk{width:100%;aspect-ratio:16/9;display:block;border-radius:14px;background:var(--board)}
+.cap{font:19px/1.5 var(--hand);min-height:3em;text-align:center}
+.ctrl{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.ctrl input{flex:1;min-width:160px;padding:0;accent-color:var(--primary);border:0}
+.bside{border-inline-start:1px solid var(--border);padding:16px;display:grid;gap:10px;align-content:start;background:var(--canvas);border-radius:0 16px 16px 0}
+.beats{list-style:none;margin:0;padding:0;display:grid;gap:4px;counter-reset:b}
+.beats button{width:100%;display:grid;grid-template-columns:24px minmax(0,1fr) auto;gap:8px;align-items:start;text-align:start;border:0;background:transparent;border-radius:8px;padding:7px 8px;font-size:13px;line-height:1.45}
+.beats button:hover{background:var(--surface)}.beats button.now{background:var(--primary-soft);color:var(--primary)}
+.beats i{font-style:normal;font:600 12px/20px var(--display);text-align:center;border-radius:50%;background:var(--subtle);height:20px}
+.beats small{color:var(--muted)}
+#agentBox:not([hidden]){display:grid;gap:8px}
+pre{margin:0;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px;font-size:12px;max-height:240px;overflow:auto;white-space:pre-wrap}
+@media(max-width:900px){.bwin{grid-template-columns:minmax(0,1fr)}.bside{border-inline-start:0;border-top:1px solid var(--border);border-radius:0 0 16px 16px}}
+</style>
+<style>
+#lview[hidden],#vview[hidden]{display:none}
+.tsel{display:none;width:auto;font-size:14px;padding:6px 10px;font-weight:600}
+@media(max-width:1100px){.tsel{display:block}.top h1{display:none}}
+@media(max-width:900px){.top .lbl{display:none}.top{padding:10px 14px;gap:8px}.body{padding:14px}.top h1{font-size:18px}.top .live{display:none}
+  .kpis{grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.kpi{padding:10px 12px}.kpi b{font-size:20px}.kpi small{display:none}}
+@media(max-width:640px){.vsw{order:5;width:100%}.vsw button{flex:1;justify-content:center}.top h1{display:none}.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.vstrip{display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;padding:2px 2px 8px}
+.vstrip>button{flex:none;width:250px;scroll-snap-align:start;text-align:start;display:grid;gap:8px;padding:8px;border:1px solid var(--border);border-radius:14px;background:var(--surface);cursor:pointer}
+.vstrip>button:hover{border-color:var(--primary)}.vstrip .vis{border:1px solid var(--border)}
+.vstrip b{font-size:14px;padding:0 4px}.vstrip small{color:var(--muted);font-size:12px;padding:0 4px}
+.lsec h3 .more{margin-inline-start:auto;font:500 13px/1 var(--body);color:var(--primary);background:none;border:0;cursor:pointer}
+.figs{display:flex;gap:4px;margin-top:6px}.figs .vis{width:64px;border:1px solid var(--border);border-radius:6px}
+.vsw{display:inline-flex;border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--surface)}
+.vsw button{border:0;background:transparent;height:34px;padding:0 14px;display:inline-flex;align-items:center;gap:6px;color:var(--muted);font-weight:500}
+.vsw button[aria-pressed=true]{background:var(--primary-soft);color:var(--primary);font-weight:700}
+#lview{display:grid;gap:16px}
+.lhero{display:grid;grid-template-columns:minmax(0,360px) minmax(0,1fr);gap:24px;padding:20px;align-items:center}
+.cover{border-radius:14px;background:linear-gradient(135deg,var(--primary-soft),var(--subtle));padding:8px;aspect-ratio:36/22}
+.mini{width:100%;height:auto;display:block}
+.lhead{display:grid;gap:10px;justify-items:start}
+.lhead h2{margin:0;font:600 clamp(26px,3vw,34px)/1.15 var(--display)}
+.lstats{display:flex;gap:18px;flex-wrap:wrap;color:var(--muted);font-size:13px}.lstats b{font:600 22px/1 var(--display);color:var(--ink);margin-inline-end:3px}
+.lcols{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:16px;align-items:start}
+.lside{display:grid;gap:16px}
+.lsec{padding:16px;display:grid;gap:10px}
+.lsec h3{margin:0;font:600 16px/1.3 var(--display);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.lsec h3 .muted{font:400 12px/1.4 var(--body)}
+.chs{list-style:none;margin:0;padding:0;display:grid;gap:4px}
+.chs button{width:100%;display:grid;grid-template-columns:36px minmax(0,1fr) auto;gap:12px;align-items:center;text-align:start;border:1px solid transparent;background:transparent;border-radius:12px;padding:12px}
+.chs button:hover{background:var(--canvas);border-color:var(--border)}
+.chs .no{width:36px;height:36px;border-radius:10px;background:var(--primary-soft);color:var(--primary);display:grid;place-items:center;font:600 16px/1 var(--display)}
+.chs b{display:block;font-size:15px}.chs small{display:block;color:var(--muted);font-size:12px;margin:2px 0 6px}
+.note{width:100%;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;text-align:start;border:0;background:transparent;border-radius:10px;padding:10px}
+.note:hover{background:var(--canvas)}.note small{grid-column:1;color:var(--muted);font-size:12px}.note .chip{grid-row:1/3;grid-column:2;align-self:center}
+.addr{margin:0;font-family:ui-monospace,Menlo,monospace;font-size:13px;background:var(--canvas);border:1px solid var(--border);border-radius:8px;padding:8px 10px}
+.rules{list-style:none;margin:0;padding:0;display:grid;gap:6px;font-size:13px}.rules li{display:flex;gap:6px;align-items:center}
+@media(max-width:1000px){.lcols{grid-template-columns:minmax(0,1fr)}.lhero{grid-template-columns:170px minmax(0,1fr);gap:16px;padding:16px}}
+@media(max-width:560px){.lhero{grid-template-columns:minmax(0,1fr)}.cover{display:none}}
+.reader{display:grid;grid-template-columns:220px minmax(0,1fr) 270px;gap:24px;align-items:start}
+.toc{position:sticky;top:76px;display:grid;gap:8px;font-size:13px;max-height:calc(100vh - 96px);overflow:auto}
+.toc b{font-size:12px;color:var(--muted);font-weight:500;padding:6px 8px 0}
+.toc ol{list-style:none;margin:0;padding:0;display:grid;gap:2px}.toc ol ol{padding-inline-start:14px;border-inline-start:2px solid var(--border);margin:2px 0 4px 10px}
+.toc a{display:block;padding:5px 8px;border-radius:8px;color:var(--ink);text-decoration:none}.toc a:hover{background:var(--surface)}.toc a.on{background:var(--primary-soft);color:var(--primary);font-weight:700}
+.toc ol ol a{color:var(--muted)}
+.art{background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:clamp(18px,4vw,44px);font-size:var(--fs);line-height:1.9;max-width:760px;width:100%;justify-self:center}
+.art.serif{font-family:"Noto Serif SC","Songti SC",serif}
+.crumb{font-size:12px;color:var(--muted)}
+.art h1{margin:6px 0 8px;font:600 clamp(26px,3vw,34px)/1.25 var(--display)}
+.meta{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px;color:var(--muted);padding-bottom:16px;border-bottom:1px solid var(--border)}
+.meta .tools{margin-inline-start:auto;display:flex;gap:4px;flex-wrap:wrap}.meta .tools .btn{min-height:30px;padding:0 9px;font-size:12px}
+.art h2{font:600 21px/1.4 var(--display);margin:30px 0 8px;scroll-margin-top:80px}
+.art p{margin:0 0 14px}.art ul{padding-inline-start:20px}
+.art section.flag{background:color-mix(in srgb,var(--danger) 6%,transparent);border-radius:12px;padding:2px 14px;margin:0 -14px}
+.term{color:var(--primary);text-decoration:none;border-bottom:1.5px solid color-mix(in srgb,var(--primary) 45%,transparent);font-weight:500}
+.term:hover{background:var(--primary-soft)}
+.term.old{color:inherit;border-bottom:1.5px dotted var(--muted)}
+.term.iso{color:var(--warning);border-bottom:1.5px dashed var(--warning)}
+.term.unseen{color:var(--muted);border-bottom:1.5px dashed var(--border)}
+.take{margin:4px 0 6px;border-radius:10px;background:var(--canvas);border:1px solid var(--border);padding:10px 14px;font-size:.93em;display:flex;gap:10px}.take b{color:var(--primary);flex:none}
+.prov{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:8px 0 0;font-size:12px}
+.src2{display:inline-flex;align-items:center;gap:4px;color:var(--muted);background:var(--canvas);border:1px solid var(--border);border-radius:999px;padding:1px 9px;line-height:20px}
+.ra{margin-inline-start:auto;display:flex;gap:6px}.ra .btn{min-height:28px;padding:0 9px;font-size:12px}
+.review{display:grid;gap:10px;margin:18px 0 4px;padding:14px;border-radius:12px;background:color-mix(in srgb,var(--warning) 9%,var(--surface));border:1px solid color-mix(in srgb,var(--warning) 35%,var(--border));font-size:14px;line-height:1.6}
+.review>div:first-child{display:flex;gap:10px;align-items:flex-start}.review svg{color:var(--warning);margin-top:2px}
+.bfig{margin:4px 0 16px}.bfig button{position:relative;display:block;width:100%;border:0;padding:0;border-radius:12px;overflow:hidden;background:var(--board)}
+.bfig svg{display:block;width:100%;height:auto}
+.bfig button>span{position:absolute;right:14px;top:14px;display:inline-flex;align-items:center;gap:6px;background:var(--primary);color:#fff;border-radius:999px;padding:6px 14px;font-size:13px;font-weight:600}
+.bfig figcaption{font-size:12px;color:var(--muted);margin-top:6px}
+.sum{margin-top:28px;border-radius:12px;background:var(--primary-soft);padding:14px 18px;font-size:.95em}.sum b{color:var(--primary)}.sum ol{margin:6px 0 0;padding-inline-start:20px}
+.afoot{margin-top:28px;border-top:1px solid var(--border);padding-top:18px;display:grid;gap:14px;font-size:14px;line-height:1.6}
+.afoot .done{display:flex;align-items:center;gap:12px;justify-content:space-between;background:var(--canvas);border:1px solid var(--border);border-radius:12px;padding:12px 14px;flex-wrap:wrap}
+.pn{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.rail2{position:sticky;top:76px;display:grid;gap:12px}
+.kp{list-style:none;margin:0;padding:0;display:grid;gap:6px;font-size:13px}.kp li{display:flex;justify-content:space-between;gap:8px}.kp small{color:var(--muted)}
+@media(max-width:1250px){.reader{grid-template-columns:200px minmax(0,1fr)}.rail2{display:none}}
+@media(max-width:820px){.reader{grid-template-columns:minmax(0,1fr)}.toc{display:none}}
+#tpop{position:fixed;z-index:30;width:280px;background:var(--surface);border:1px solid var(--border);border-radius:12px;box-shadow:0 12px 30px #1e2a4a26;padding:12px;font-size:13px;display:grid;gap:6px;pointer-events:none}
+#tpop[hidden]{display:none}#tpop b{font:600 16px/1.2 var(--display)}#tpop p{margin:0}.tl{display:flex;gap:4px;flex-wrap:wrap}
+.swin{width:min(1100px,100%);max-height:100%;overflow:auto;padding:0}
+.swin .bar2{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--border);font-size:13px;color:var(--muted)}
+.swin .bar2 .url{flex:1;background:var(--canvas);border:1px solid var(--border);border-radius:8px;padding:5px 10px;font-family:ui-monospace,Menlo,monospace}
+.site{padding:0 clamp(16px,4vw,48px) 36px;background:var(--surface)}
+.site header{display:flex;align-items:center;gap:20px;padding:16px 0;border-bottom:1px solid var(--border)}.site header b{font:600 18px/1 var(--display)}
+.site nav{display:flex;gap:16px;color:var(--muted);font-size:14px}.site .sk{margin-inline-start:auto;display:inline-flex;gap:6px;align-items:center;font-size:12px;color:var(--muted);border:1px solid var(--border);border-radius:8px;padding:5px 10px}
+.shero{padding:40px 0 18px}.shero h2{margin:0 0 8px;font:600 clamp(28px,4vw,42px)/1.15 var(--display)}.shero p{margin:0;color:var(--muted);font-size:16px}
+.site h3{font:600 18px/1.3 var(--display);margin:26px 0 12px}
+.scards{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px}
+.scards article{border:1px solid var(--border);border-radius:16px;padding:12px;display:grid;gap:6px}.scards p{margin:0;color:var(--muted);font-size:13px}.scards small{color:var(--muted);font-size:12px}
+.scov{border-radius:12px;background:linear-gradient(135deg,var(--primary-soft),var(--subtle));padding:6px}
+.tline{list-style:none;margin:0;padding:0;display:grid;gap:0}
+.tline li{display:grid;grid-template-columns:90px minmax(0,1fr);gap:12px;padding:10px 0;border-bottom:1px solid var(--border)}.tline time{color:var(--muted);font-size:13px}.tline small{display:block;color:var(--muted);font-size:12px}
+.wlk{margin-top:12px;display:grid;gap:4px}.wlk>span{font-size:12px;color:var(--muted)}
+.wlk button{display:flex;gap:6px;align-items:center;text-align:start;border:0;background:var(--canvas);border-radius:8px;padding:7px 9px;font-size:13px}
+.wlk button:hover{background:var(--primary-soft);color:var(--primary)}
+</style>
+<div id="tpop" hidden></div>
+<div class="dlg" id="site" hidden role="dialog" aria-modal="true" aria-label="公开站预览"><div class="card swin"><div class="bar2"><span>公开站预览</span><span class="url" id="surl">notes.example.com</span><button class="btn ghost" id="sclose" title="关闭" style="padding:0 8px">✕</button></div><div id="siteBody"></div></div></div>
+<style>
+.vis{--q:var(--t-pre);--k:var(--t-part);--v:var(--t-ana);--o:var(--success);--hi:var(--warning);--x:var(--danger);--ink2:var(--ink);--mut:var(--muted);--bg2:var(--surface);--line:var(--border);--sub:var(--subtle);background:var(--surface);border-radius:12px;font-family:var(--body)}
+.vis.chalk{--q:#8ea8ff;--k:#5fd6bb;--v:#c3a8ff;--o:#70dac0;--hi:#ffd66b;--x:#ff8db5;--ink2:#eef1fb;--mut:#a9b4d6;--bg2:#17234a;--line:#2a3a6e;--sub:#1d2a55;background:var(--board) radial-gradient(circle at 1px 1px,#2a3a6e 1px,transparent 0) 0 0/24px 24px;font-family:var(--hand)}
+.vis>svg{display:block;width:100%;height:auto}.vis svg text{font-family:inherit}
+.vcap{margin:10px 2px 8px;font-size:15px;line-height:1.6;min-height:3.2em}
+.vctl{display:flex;gap:6px;align-items:center}.vctl input{flex:1;padding:0;border:0;accent-color:var(--primary)}.vctl .btn{min-height:32px;padding:0 10px}
+.vpar{display:flex;gap:10px 18px;flex-wrap:wrap;margin-top:12px;padding:12px;border-radius:12px;background:var(--canvas);border:1px solid var(--border)}
+.vpar label{display:grid;gap:4px;font-size:12px;color:var(--muted);min-width:180px;flex:1}.vpar label b{color:var(--ink)}.vpar input[type=range]{padding:0;border:0;accent-color:var(--primary)}
+.vpar label.tg{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink);flex:none;min-width:0}.vpar .tg input{width:18px;height:18px;accent-color:var(--primary)}
+.vpar select{font-size:14px;padding:6px 8px}
+.vsteps{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:4px}
+.vsteps button{width:100%;display:grid;grid-template-columns:22px minmax(0,1fr);gap:8px;text-align:start;border:0;background:transparent;border-radius:8px;padding:6px 8px;font-size:13px;line-height:1.5}
+.vsteps button:hover{background:var(--canvas)}.vsteps button.now{background:var(--primary-soft);color:var(--primary)}
+.vsteps i{font-style:normal;font:600 11px/20px var(--display);text-align:center;border-radius:50%;background:var(--subtle);height:20px}
+.ghero{padding:20px;display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap}.ghero h2{margin:0 0 4px;font:600 24px/1.2 var(--display)}.ghero p{margin:0;max-width:640px}
+.ghero .seg{display:inline-flex;border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.gkinds{display:flex;gap:6px;flex-wrap:wrap}.gkinds button{border:1px solid var(--border);background:var(--surface);border-radius:999px;height:32px;padding:0 14px;display:inline-flex;gap:6px;align-items:center;font-weight:500}
+.gkinds button[aria-pressed=true]{background:var(--primary);border-color:var(--primary);color:#fff}.gkinds small{opacity:.7}
+.gal{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px}
+.gitem{padding:10px;text-align:start;display:grid;gap:10px;cursor:pointer;transition:transform .15s,box-shadow .15s}
+.gitem:hover{transform:translateY(-2px);box-shadow:0 10px 24px #1e2a4a1a}
+.gitem .vis{border:1px solid var(--border)}
+.gmeta{display:grid;gap:4px;padding:0 4px 4px}.gmeta b{font-size:15px}.gmeta small{color:var(--muted);font-size:12px;display:flex;gap:6px;align-items:center}
+.vwin{width:min(1320px,100%);max-height:100%;overflow:auto;padding:0}
+.vmain{padding:16px}.vside{border-inline-start:1px solid var(--border);padding:16px;display:grid;gap:12px;align-content:start;background:var(--canvas);border-radius:0 16px 16px 0;font-size:13px}
+.vside h3{margin:0;font:600 18px/1.3 var(--display)}
+@media(max-width:900px){.vwin{grid-template-columns:minmax(0,1fr)}.vside{border-inline-start:0;border-top:1px solid var(--border);border-radius:0 0 16px 16px}}
+.vfig{margin:6px 0 18px;padding:12px;border:1px solid var(--border);border-radius:14px;background:var(--canvas)}
+.vfig figcaption{font-size:12px;color:var(--muted);margin-top:6px;font-family:var(--body)}
+.vfig .vcap{font-size:14px;min-height:2.6em;margin:8px 0 6px}
+.vfull{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:20px;align-items:start}
+.vleft{position:sticky;top:0}
+@media(max-width:980px){.vfull{grid-template-columns:minmax(0,1fr)}.vleft{position:static}}
+.vexp{--q:var(--t-pre);--k:var(--t-part);--v:var(--t-ana);--o:var(--success);--hi:var(--warning);--x:var(--danger);--mut:var(--muted);display:grid;gap:14px;font-size:14px;line-height:1.75}
+.vexp section{display:grid;gap:6px}.vexp h4{margin:0;font-size:14px;font-weight:700;display:flex;gap:6px;align-items:center}.vexp h4 .muted{font-weight:400;font-size:12px}
+.vexp p{margin:0}
+.vleg{list-style:none;margin:0;padding:0;display:grid;gap:5px;--q:var(--t-pre);--k:var(--t-part);--v:var(--t-ana);--o:var(--success);--hi:var(--warning);--x:var(--danger);--mut:var(--muted)}
+.vleg li{display:flex;gap:8px;align-items:center}.vleg i{width:22px;height:12px;border-radius:6px;flex:none}
+.vleg.sm{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--muted)}.vleg.sm i{width:14px;height:8px}
+.vlegrow{display:flex;gap:8px;align-items:flex-start;justify-content:space-between;margin-top:8px;flex-wrap:wrap}.vlegrow .btn{min-height:28px;font-size:12px;padding:0 8px;flex:none}
+.xsteps button{grid-template-columns:22px minmax(0,1fr);align-items:start}.xsteps button>span{display:grid;gap:2px}
+.xsteps button>span>span{color:var(--muted);font-size:13px;line-height:1.7}.xsteps button.now>span>span{color:var(--ink)}
+.vpit{border-inline-start:3px solid var(--warning);padding-inline-start:12px}.vpit h4 svg{color:var(--warning)}.vpit p{color:var(--ink);font-size:13.5px}
+.vtake{background:var(--primary-soft);border-radius:12px;padding:10px 14px}.vtake h4{color:var(--primary)}
+.vquiz{border:1px solid var(--border);border-radius:12px;padding:10px 14px;background:var(--canvas)}.vquiz summary{cursor:pointer;line-height:1.6}.vquiz summary b{color:var(--primary);margin-inline-end:4px}.vquiz p{margin:8px 0 0;color:var(--ink)}
+.vparh{display:flex;gap:6px;align-items:center;font-size:13px;width:100%;color:var(--ink)}
+.gintro{display:-webkit-box!important;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.55}
+.legend2{padding:18px;display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:18px;font-size:14px;color:var(--ink2)}
+.legend2 h4{margin:0 0 10px;font-size:15px}.legend2 .lg{display:flex;gap:10px;align-items:center;margin-bottom:8px;line-height:1.5}.legend2 .lg svg{flex:none}
+</style>
+<div class="dlg" id="vdlg" hidden role="dialog" aria-modal="true" aria-labelledby="vtitle"><div class="card vwin">
+  <div class="vmain"><div class="bhead" style="margin-bottom:12px"><h3 id="vtitle" style="margin:0;font:600 20px/1.2 var(--display);margin-inline-end:auto"></h3><span class="chip" id="vkind" style="color:var(--primary)"></span><button class="btn" data-vsettings title="配音设置" style="padding:0 10px"><span data-ic="vol"></span></button><button class="btn ghost" id="vclose" title="关闭" style="padding:0 8px">✕</button></div><div id="vbody"></div></div>
+</div></div>
+<style>
+.twin{width:min(720px,100%);max-height:100%;overflow:auto;padding:20px;display:grid;gap:16px}
+.twin h3{margin:0;font:600 20px/1.2 var(--display);display:flex;align-items:center;gap:8px}
+#tbody{display:grid;gap:18px}
+.vsec{display:grid;gap:10px}.vsec h4{margin:0;font-size:14px;font-weight:700;color:var(--muted)}
+.sw{display:flex;gap:10px;align-items:flex-start;cursor:pointer}.sw input{width:18px;height:18px;margin-top:3px;accent-color:var(--primary);flex:none}
+.sw small{display:block;color:var(--muted);font-size:12px;margin-top:2px}
+.seg2{display:inline-flex;border:1px solid var(--border);border-radius:10px;overflow:hidden;justify-self:start}
+.seg2 button{border:0;background:var(--surface);padding:0 14px;height:34px;color:var(--muted)}.seg2 button[aria-checked=true]{background:var(--primary-soft);color:var(--primary);font-weight:700}
+.engs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.engs button{display:flex;gap:10px;align-items:flex-start;text-align:start;border:1.5px solid var(--border);background:var(--surface);border-radius:14px;padding:12px}
+.engs button svg{color:var(--primary);margin-top:2px}.engs small{display:block;color:var(--muted);font-size:12px;margin-top:3px;line-height:1.5}
+.engs button[aria-checked=true]{border-color:var(--primary);background:var(--primary-soft)}
+@media(max-width:620px){.engs{grid-template-columns:minmax(0,1fr)}}
+.vgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 14px;align-items:start}.vgrid .vnote,.vgrid .vstat,.vgrid .drop{grid-column:1/-1}
+@media(max-width:560px){.vgrid{grid-template-columns:minmax(0,1fr)}}
+.vgrid label.f input[type=range]{padding:0;border:0;accent-color:var(--primary)}
+.vnote{margin:0;font-size:12px}
+.vstat{display:flex;gap:10px;align-items:center;padding:10px 12px;border:1px solid var(--border);border-radius:12px;background:var(--canvas);flex-wrap:wrap}
+.vstat>span{flex:1;min-width:180px}.vstat small{display:block;color:var(--muted);font-size:12px}
+.drop.sm{padding:14px}
+.try{display:flex;gap:8px}.try input{flex:1}
+#vtoast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:40;background:var(--ink);color:var(--canvas);padding:10px 16px;border-radius:12px;font-size:13px;max-width:min(520px,90vw);box-shadow:0 10px 30px #0003}
+#vtoast[hidden]{display:none}
+[data-vtoggle][aria-pressed=true]{color:var(--primary);border-color:var(--primary);background:var(--primary-soft)}
+.art section.reading{background:color-mix(in srgb,var(--primary) 6%,transparent);border-radius:12px;padding:2px 14px;margin:0 -14px;box-shadow:inset 3px 0 var(--primary)}
+</style>
+<div class="dlg" id="tdlg" hidden role="dialog" aria-modal="true" aria-labelledby="ttitle"><div class="card twin">
+  <h3 id="ttitle"><span data-ic="vol"></span>配音设置<button class="btn ghost" data-tclose title="关闭" style="margin-inline-start:auto;padding:0 8px">✕</button></h3>
+  <div id="tbody"></div>
+</div></div>
+<div id="vtoast" hidden role="status"></div>
+<div class="dlg" id="dlg" hidden role="dialog" aria-modal="true" aria-labelledby="btitle">
+  <div class="card bwin">
+    <div class="bmain">
+      <div class="bhead">
+        <h3 id="btitle">板书讲解</h3>
+        <div class="seg" role="group" aria-label="生成方式" style="display:inline-flex;border:1px solid var(--border);border-radius:8px;overflow:hidden">
+          <button data-gen="tpl" aria-pressed="true">内置板书引擎</button><button data-gen="agent" aria-pressed="false">本地代理生成</button>
+        </div>
+        <button class="btn" data-vtoggle aria-pressed="false" title="配音"></button><button class="btn ghost" data-vsettings data-ic="sliders" title="配音设置"></button>
+        <button class="btn ghost" id="bclose" data-ic="x" title="关闭"></button>
+      </div>
+      <svg id="chalk" viewBox="0 0 960 540" role="img" aria-label="板书动画"></svg>
+      <div class="cap" id="cap"></div>
+      <div class="ctrl">
+        <button class="btn pri" id="play" data-ic="pause">暂停</button>
+        <input type="range" id="scrub" min="0" max="100" step="0.01" value="0" aria-label="进度">
+        <div class="seg" role="group" aria-label="速度" style="display:inline-flex;border:1px solid var(--border);border-radius:8px;overflow:hidden"><button data-sp="0.5" aria-pressed="false">0.5×</button><button data-sp="1" aria-pressed="true">1×</button><button data-sp="2" aria-pressed="false">2×</button></div>
+        <button class="btn" id="erase" data-ic="eraser">擦黑板重讲</button>
+      </div>
+    </div>
+    <div class="bside">
+      <b>分镜</b>
+      <ol class="beats" id="beats"></ol>
+      <div id="agentBox" hidden>
+        <b>发给工作站上的 Codex</b>
+        <p class="muted" style="margin:0;font-size:13px">代理不直接出图片，而是按同一套分镜格式返回每一拍画什么，再由这个引擎播放：风格统一，每一拍都能单独检查和修改。原型里不会真正发送。</p>
+        <pre id="agentReq"></pre>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+{
+const TYPES={
+  pre:{n:'前置',c:'#8fd3ff',dash:'',w:2.2,arrow:1},
+  cause:{n:'因果',c:'#ff9e7a',dash:'',w:2.8,arrow:1},
+  part:{n:'组成',c:'#b9f2a1',dash:'',w:1.8},
+  ana:{n:'类比',c:'#ffd66b',dash:'3 6',w:2.4},
+  con:{n:'对立',c:'#ff8fb8',dash:'10 6',w:2.4},
+  ex:{n:'举例',c:'#c9b6ff',dash:'1 6',w:2.6}
+};
+const ASK={
+  con:'它和什么正好相反，或者最容易混淆？',
+  ana:'它像你熟悉的什么东西？',
+  ex:'举一个具体例子或场景。',
+  cause:'它导致了什么，或者它为什么会存在？',
+  pre:'学它之前必须先懂什么？',
+  part:'它由什么组成，或者是什么的一部分？'
+};
+
+/* ---------- 主题数据（手写样例） ---------- */
+const TOPICS={
+transformer:{
+  name:'Transformer',
+  nodes:[
+    ['emb','词嵌入',.06,.10,'old','','把词变成向量'],
+    ['vec','向量',.05,.36,'old','','一组有方向的数'],
+    ['cos','余弦相似度',.20,.22,'old','','两个向量方向有多像'],
+    ['dot','点积',.21,.47,'old','','对应位置相乘再求和'],
+    ['soft','softmax',.07,.62,'old','','把一组数变成和为 1 的概率'],
+    ['wavg','加权平均',.24,.72,'old','','按权重混合多个值'],
+    ['mat','矩阵乘法',.06,.88,'old','','一批点积一起算'],
+    ['var','方差',.25,.95,'old','','数值的离散程度'],
+    ['rnn','RNN',.40,.06,'old','','逐个位置递推的序列模型'],
+    ['grad','梯度消失',.62,.05,'old','','层数或步数多时梯度越传越小'],
+    ['pos','位置编码',.38,.27,'new',1,'给每个位置一个可区分的向量，加到词嵌入上'],
+    ['qkv','Q·K·V 投影',.42,.47,'new','','每个词用三个矩阵投影出查询、键、值'],
+    ['score','注意力分数',.43,.66,'new','','Query 与每个 Key 的点积'],
+    ['scale','缩放 √dₖ',.45,.88,'new','','分数除以 √dₖ，防止 softmax 饱和'],
+    ['attn','自注意力',.60,.42,'new',1,'每个位置按相关度加权汇总所有位置的信息'],
+    ['mha','多头注意力',.74,.27,'new',1,'多组注意力并行，从不同子空间看关系'],
+    ['mask','因果掩码',.62,.67,'new','','解码时遮住未来的位置'],
+    ['ffn','前馈网络',.78,.50,'new',1,'对每个位置单独做两层变换'],
+    ['res','残差连接',.83,.10,'new','','输入直接加到输出上'],
+    ['ln','LayerNorm',.95,.24,'new','','把每个位置的向量归一化'],
+    ['enc','编码器',.93,.55,'new',1,'堆叠的注意力 + 前馈层，读懂输入'],
+    ['xattn','交叉注意力',.78,.84,'new','','解码器用 Query 去查编码器的输出'],
+    ['dec','解码器',.94,.88,'new',1,'在掩码和交叉注意力下逐个生成输出']
+  ],
+  edges:[
+    ['emb','vec','ex','词嵌入就是一种向量',1],
+    ['vec','dot','part','点积作用在两个向量上',1],
+    ['dot','cos','part','余弦相似度 = 归一化之后的点积',1],
+    ['dot','mat','part','矩阵乘法 = 一批点积',1],
+    ['soft','wavg','pre','softmax 给出和为 1 的权重，正好用来加权平均',1],
+    ['rnn','grad','cause','序列太长时反向传播导致梯度消失',1],
+    ['pos','attn','pre','注意力本身不分先后，先要有位置编码',0,1],
+    ['attn','mha','part','多头就是多份自注意力并行',0,1],
+    ['mha','enc','part','编码器层的第一块是多头注意力',0,1],
+    ['ffn','enc','part','编码器层的第二块是前馈网络',0,1],
+    ['enc','dec','pre','解码器要读编码器的输出',0,1],
+    ['emb','pos','part','位置编码直接加到词嵌入上'],
+    ['rnn','pos','con','RNN 靠递推天然有顺序，注意力没有'],
+    ['emb','qkv','pre','Q、K、V 都由词嵌入乘矩阵得到'],
+    ['mat','qkv','part','投影本身就是矩阵乘法'],
+    ['dot','score','part','分数就是 Q 和 K 的点积'],
+    ['cos','score','ana','像余弦相似度：越相似分数越高，但没有归一化'],
+    ['var','scale','cause','dₖ 维点积的方差约为 dₖ，太大就要缩放'],
+    ['soft','scale','cause','数值太大时 softmax 饱和，梯度变得很小'],
+    ['qkv','attn','part','自注意力的输入就是 Q、K、V'],
+    ['score','attn','part','分数决定每个位置拿多少信息'],
+    ['soft','attn','part','分数经过 softmax 变成权重'],
+    ['wavg','attn','ana','输出就是用权重对 V 加权平均'],
+    ['rnn','attn','con','RNN 一步步传，自注意力一步看到全部位置'],
+    ['attn','mask','part','掩码加在注意力分数上'],
+    ['mask','dec','part','解码器生成时不能偷看后面的词'],
+    ['grad','res','cause','网络很深时梯度会消失，残差给梯度一条直路'],
+    ['res','enc','part','每个子层外面都包着残差'],
+    ['ln','enc','part','每个子层后面接 LayerNorm'],
+    ['var','ln','ana','LayerNorm 也是在控制数值的尺度'],
+    ['attn','xattn','ex','交叉注意力是 Q 和 K、V 来源不同的注意力'],
+    ['xattn','dec','part','解码器靠交叉注意力读编码器'],
+    ['ffn','dec','part','解码器层同样有前馈网络']
+  ],
+  material:'Transformer 抛弃了 RNN 的循环结构，完全依靠注意力。输入词先变成词嵌入并加上位置编码。每个位置通过三个矩阵投影出 Query、Key、Value；Query 与所有 Key 的点积除以 √dₖ 后经过 softmax 得到权重，再对 Value 加权求和。多个头并行计算后拼接。每层还包含前馈网络、残差连接和 LayerNorm。编码器堆叠这些层；解码器额外使用因果掩码和交叉注意力。',
+  follow:{s:'score',t:'cos',type:'ana',q:'「注意力分数」和你已经懂的「余弦相似度」有什么异同？用你自己的话写一句。'},
+  feyn:[
+    {q:'为什么分数要除以 √dₖ？',sample:'Q 和 K 做点积得到分数，维度大的时候分数会很大，所以除以 √dₖ 让它变小，然后再做 softmax。',steps:[
+      {t:'点积是 dₖ 项乘积的和',k:['点积','求和','相加'],n:'dot'},
+      {t:'所以方差随 dₖ 线性增长',k:['方差','线性'],n:'var'},
+      {t:'数值大，softmax 饱和成接近 one-hot',k:['饱和','one-hot','一边倒','接近 1'],n:'soft'},
+      {t:'饱和时梯度很小，难训练',k:['梯度'],n:'grad'},
+      {t:'除以 √dₖ 把方差拉回到 1 左右',k:['√dₖ','根号','√d'],n:'scale'}]},
+    {q:'为什么需要位置编码？',sample:'因为自注意力把所有词同时看，打乱顺序结果一样，所以要把位置信息加到词嵌入上。',steps:[
+      {t:'自注意力对顺序不敏感（打乱输入，输出只是跟着打乱）',k:['顺序','打乱','排列'],n:'attn'},
+      {t:'对比：RNN 靠递推天然知道先后',k:['RNN','递推','循环'],n:'rnn'},
+      {t:'给每个位置一个可区分的向量',k:['位置信息','不同位置','区分'],n:'pos'},
+      {t:'把它加到词嵌入上一起输入',k:['加到','相加','嵌入'],n:'emb'}]}
+  ],
+  lesson:'attn',lessonNodes:['score','scale','attn','qkv']
+},
+mysql:{
+  name:'MySQL 八股',
+  nodes:[
+    ['sort','有序数组二分',.17,.06,'old','','有序时可以二分查找'],
+    ['bst','二叉搜索树',.06,.20,'old','','左小右大的树'],
+    ['hash','哈希表',.05,.42,'old','','按键直接定位，O(1) 等值查找'],
+    ['disk','磁盘 IO 与页',.20,.34,'old','','磁盘按页读，一次 IO 很贵'],
+    ['acid','事务 ACID',.20,.62,'old','','原子性、一致性、隔离性、持久性'],
+    ['log','日志先行',.06,.76,'old','','先写日志再改数据'],
+    ['lock','锁',.18,.92,'old','','控制并发访问'],
+    ['bpt','B+ 树索引',.38,.20,'new',1,'多叉、矮胖、叶子有序并串成链表'],
+    ['left','最左前缀',.40,.04,'new','','联合索引必须从最左列开始用'],
+    ['clu','聚簇索引',.56,.12,'new',1,'主键索引的叶子存整行'],
+    ['sec','二级索引',.68,.30,'new',1,'叶子只存索引列和主键'],
+    ['back','回表',.85,.16,'new','','拿主键再回聚簇索引取整行'],
+    ['cover','覆盖索引',.94,.38,'new','','要查的列都在索引里，不用回表'],
+    ['undo','undo log',.38,.50,'new','','记录旧版本，用于回滚和 MVCC'],
+    ['mvcc','MVCC',.56,.56,'new',1,'读旧版本，读写不互相阻塞'],
+    ['iso','隔离级别',.73,.70,'new',1,'读未提交、读已提交、可重复读、串行化'],
+    ['phantom','幻读',.90,.84,'new','','同一范围两次查询行数不同'],
+    ['gap','间隙锁',.62,.92,'new','','锁住索引记录之间的空隙'],
+    ['redo','redo log',.36,.76,'new',1,'物理日志，保证崩溃后不丢已提交的数据'],
+    ['binlog','binlog',.40,.96,'new','','逻辑日志，用于复制和恢复'],
+    ['2pc','两阶段提交',.52,.80,'new','','让 redo log 和 binlog 保持一致']
+  ],
+  edges:[
+    ['bst','sort','ana','都靠有序性来二分查找',1],
+    ['acid','lock','pre','隔离性需要用锁来保证',1],
+    ['acid','log','pre','持久性要靠日志',1],
+    ['bpt','clu','part','InnoDB 的主键索引就是一棵 B+ 树',0,1],
+    ['clu','sec','con','聚簇索引叶子存整行，二级索引只存主键',0,1],
+    ['mvcc','iso','pre','读已提交、可重复读靠 MVCC 实现',0,1],
+    ['redo','mvcc','con','redo 管持久，undo/MVCC 管旧版本，别混',0,1],
+    ['bst','bpt','ana','B+ 树是多叉、矮胖的搜索树'],
+    ['disk','bpt','cause','一个节点一页，树高 3～4 层，IO 次数少'],
+    ['hash','bpt','con','哈希只能等值查，B+ 树能范围查和排序'],
+    ['sort','left','ana','像按（姓，名）排好的电话簿，只知道名找不到'],
+    ['bpt','left','cause','联合索引按列依次排序，所以要从最左列开始用'],
+    ['sec','back','cause','二级索引只有主键，要回聚簇索引取整行'],
+    ['cover','back','con','查询列都在索引里就不用回表'],
+    ['sec','cover','ex','在 (name, age) 上查 age 就是覆盖索引'],
+    ['undo','mvcc','part','版本链存在 undo log 里'],
+    ['acid','undo','pre','原子性靠 undo 回滚'],
+    ['acid','iso','part','隔离性分成四个级别'],
+    ['iso','phantom','ex','可重复读下的当前读仍可能出现幻读'],
+    ['phantom','gap','cause','为防幻读，引入间隙锁锁住范围'],
+    ['lock','gap','ex','间隙锁是一种锁'],
+    ['log','redo','ex','redo log 就是先写日志（WAL）'],
+    ['disk','redo','cause','顺序写日志比随机写数据页快'],
+    ['redo','2pc','part','两阶段提交的一方'],
+    ['binlog','2pc','part','两阶段提交的另一方'],
+    ['log','binlog','ex','binlog 也是日志，但用于复制']
+  ],
+  material:'InnoDB 用 B+ 树组织索引：主键索引（聚簇索引）的叶子存整行，二级索引的叶子只存主键，查到后需要回表；若查询列都在索引中则为覆盖索引。联合索引遵循最左前缀原则。事务的隔离通过 MVCC 实现，旧版本保存在 undo log 中；持久性依靠 redo log（WAL），并通过与 binlog 的两阶段提交保持一致。可重复读级别下，当前读借助间隙锁防止幻读。',
+  follow:{s:'bpt',t:'bst',type:'con',q:'「B+ 树」和你已经懂的「二叉搜索树」最大的不同是什么？用你自己的话写一句。'},
+  feyn:[
+    {q:'为什么 InnoDB 用 B+ 树而不用哈希？',sample:'B+ 树是有序的，可以做范围查询，哈希不行。树高很低所以查得快。',steps:[
+      {t:'数据在磁盘上，按页读，一次 IO 很贵',k:['磁盘','IO','页'],n:'disk'},
+      {t:'B+ 树多叉、矮胖，一层一次 IO，层数少',k:['矮','层数','多叉','树高'],n:'bpt'},
+      {t:'叶子有序，并用链表串起来',k:['链表','有序','叶子'],n:'bpt'},
+      {t:'所以支持范围查询和排序',k:['范围','排序','BETWEEN'],n:'bpt'},
+      {t:'哈希只能等值查',k:['等值','只能'],n:'hash'}]},
+    {q:'什么是回表？',sample:'用普通索引查到主键之后，再去主键索引里把整行数据查出来。',steps:[
+      {t:'二级索引的叶子只存主键',k:['主键'],n:'sec'},
+      {t:'拿主键回聚簇索引取整行',k:['聚簇','主键索引','整行'],n:'clu'},
+      {t:'所以多查了一次',k:['再去','再查','两次','多一次'],n:'back'},
+      {t:'覆盖索引可以避免回表',k:['覆盖'],n:'cover'}]}
+  ],
+  lesson:'bpt',lessonNodes:['bpt','clu','disk']
+}};
+
+/* ---------- 板书分镜（与本地代理约定的同一格式） ---------- */
+const LESSONS={
+attn:{title:'缩放点积注意力',know:['点积','softmax','加权平均','方差'],beats:[
+  [0,1.4,'今天只讲一件事：注意力到底在算什么。',[['t',40,62,'缩放点积注意力',36,'y']]],
+  [1.6,1.8,'每个词有一个 Query：「我在找什么」。',[['t',120,138,'Q',26,'w','middle'],['g',60,150,4,3,30,'w'],['t',120,264,'n 个词 × dₖ 维',15,'w','middle']]],
+  [3.6,1.6,'每个词还有一个 Key：「我能提供什么」。',[['t',212,206,'·',40,'w','middle'],['t',300,138,'Kᵀ',26,'w','middle'],['g',240,150,4,3,30,'w']]],
+  [5.4,2,'Query 和每个 Key 做点积，就是你学过的点积：越相似，分数越高。',[['a',378,195,448,195,'w'],['g',460,150,3,3,30,'w'],['t',505,138,'分数 QKᵀ',20,'w','middle']]],
+  [7.6,2,'dₖ 越大，点积的方差越大。先除以 √dₖ，免得 softmax 一边倒。',[['t',622,206,'÷ √dₖ',30,'p','middle'],['r',622,197,60,30,'p']]],
+  [9.8,2.2,'softmax 把每一行变成和为 1 的权重。',[['a',505,250,505,302,'w'],['t',520,284,'softmax',18,'w'],['g',460,310,3,3,30,'w'],['f',460,310,30,[[.7,.2,.1],[.15,.7,.15],[.1,.3,.6]],'y']]],
+  [12.2,2.4,'用这些权重对 V 做加权平均，就得到每个词的新表示。',[['t',588,368,'×',30,'w','middle'],['t',680,298,'V',26,'w','middle'],['g',620,310,4,3,30,'w'],['a',752,355,800,355,'w'],['t',870,298,'输出',22,'w','middle'],['g',810,310,4,3,30,'g']]],
+  [14.8,2,'合起来就是这一行公式。',[['t',40,468,'Attention(Q, K, V) = softmax( QKᵀ / √dₖ ) · V',28,'w']]],
+  [17,2.6,'三步都是旧知识：点积、softmax、加权平均。新知识只是把它们连了起来。',[['r',505,195,64,60,'y'],['r',505,355,64,60,'y'],['r',870,355,74,60,'y'],['t',40,516,'点积 → softmax → 加权平均：都在你的旧知识网里',20,'y']]]
+]},
+bpt:{title:'B+ 树：一次查询只读 3 页',know:['二叉搜索树','磁盘 IO 与页','哈希表'],beats:[
+  [0,1.4,'B+ 树为什么查得快？',[['t',40,62,'B+ 树：一次查询只读 3 页',34,'y']]],
+  [1.6,1.8,'每个节点就是一页（16KB）。一页能放上千个键，所以树又矮又胖。',[['k',400,96,160,44,['10','20'],'w'],['t',580,124,'根 · 一页',16,'w']]],
+  [3.6,2,'上面几层只存键和指针，只负责指路。',[['l',440,140,180,196,'w'],['l',480,140,480,196,'w'],['l',520,140,780,196,'w'],['k',120,196,120,44,['6'],'w'],['k',420,196,120,44,['16'],'w'],['k',720,196,120,44,['26'],'w']]],
+  [5.8,2.4,'叶子按顺序存全部数据，聚簇索引的叶子里存的就是整行。',[['l',160,240,105,316,'w'],['l',200,240,255,316,'w'],['l',460,240,405,316,'w'],['l',500,240,555,316,'w'],['l',760,240,705,316,'w'],['l',800,240,855,316,'w'],
+    ['k',40,316,130,44,['1','3','5'],'w'],['k',190,316,130,44,['6','8','9'],'w'],['k',340,316,130,44,['10','13','15'],'w'],['k',490,316,130,44,['16','18','19'],'w'],['k',640,316,130,44,['20','23','25'],'w'],['k',790,316,130,44,['26','28','30'],'w']]],
+  [8.4,1.8,'叶子之间用指针串成一条有序链表。',[['a',170,338,190,338,'b'],['a',320,338,340,338,'b'],['a',470,338,490,338,'b'],['a',620,338,640,338,'b'],['a',770,338,790,338,'b']]],
+  [10.4,2.4,'查 id = 15：根 → 中间页 → 叶子，一层一次磁盘 IO，一共 3 次。',[['t',40,124,'WHERE id = 15',20,'p'],['r',480,118,92,30,'p'],['r',480,218,72,30,'p'],['r',405,338,76,30,'p']]],
+  [13,2.6,'范围查询：找到 15 后顺着链表往右走，不用回到根。',[['t',40,430,'WHERE id BETWEEN 15 AND 25',20,'y'],['a',440,392,700,392,'y']]],
+  [15.8,2,'这就是它和哈希索引的「对立」：哈希只能等值查，做不了范围和排序。',[['t',40,478,'哈希索引：只能等值  ⟷  B+ 树：等值 + 范围 + 排序',20,'p']]],
+  [18,2,'一页能存一千多个指针，3 层就能放下约两千万行（按每行 1KB 估算）。',[['t',40,520,'3 层 ≈ 1170 × 1170 × 16 ≈ 2 千万行',20,'g']]]
+]}};
+
+
+/* 配色改用 Mantle 的主题变量（浅色和深色各一套） */
+for(const k of Object.keys(TYPES))TYPES[k].c=`var(--t-${k})`;
+const ICONS={
+  grid:'<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  activity:'<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
+  workflow:'<rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/>',
+  flask:'<path d="M9 3h6M10 3v6l-5.5 9.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3"/><path d="M7 15h10"/>',
+  book:'<path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z"/>',
+  cap:'<path d="M22 10 12 5 2 10l10 5 10-5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/>',
+  sliders:'<path d="M4 6h10M18 6h2M4 18h4M12 18h8"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="18" r="2"/>',
+  plus:'<path d="M12 5v14M5 12h14"/>',
+  upload:'<path d="M12 15V3M7 8l5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>',
+  sparkles:'<path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9z"/><path d="M19 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/>',
+  map:'<path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/>',
+  link:'<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
+  mic:'<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4"/>',
+  repeat:'<path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/>',
+  zin:'<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M11 8v6M8 11h6"/>',
+  zout:'<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M8 11h6"/>',
+  fit:'<path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3"/>',
+  x:'<path d="M18 6 6 18M6 6l12 12"/>',
+  play:'<path d="M7 4v16l13-8z"/>',
+  pause:'<path d="M8 4v16M16 4v16"/>',
+  eraser:'<path d="M20 20H8l-5-5 10-10 8 8-6 6"/><path d="m7 9 8 8"/>',
+  file:'<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
+  globe:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+  chat:'<path d="M21 12a8 8 0 0 1-11.6 7.1L3 21l1.9-6.4A8 8 0 1 1 21 12z"/>',
+  board:'<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21l4-4 4 4M7 9h6M7 12h10"/>',
+  check:'<path d="M20 6 9 17l-5-5"/>',
+  alert:'<path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17v.5"/>',
+  arrow:'<path d="M5 12h14M13 6l6 6-6 6"/>',
+  vol:'<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
+  mute:'<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M22 9l-6 6M16 9l6 6"/>',
+  wand:'<path d="M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8 19 13M17.8 6.2 19 5M3 21l9-9M12.2 6.2 11 5"/>'
+};
+const ic=(n,s=18)=>`<svg class="i" viewBox="0 0 24 24" style="width:${s}px;height:${s}px" aria-hidden="true">${ICONS[n]||''}</svg>`;
+for(const el of document.querySelectorAll('[data-ic]'))el.insertAdjacentHTML('afterbegin',ic(el.dataset.ic,el.closest('.rail')?20:16));
+
+const SOURCES={
+  transformer:[['file','Attention Is All You Need.pdf'],['globe','The Illustrated Transformer'],['chat','和 Researcher 的会话：位置编码']],
+  mysql:[['file','MySQL 面试题整理.md'],['globe','InnoDB 索引结构'],['chat','和 Researcher 的会话：MVCC']]
+};
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ek=e=>e[0]+'>'+e[1]+'>'+e[2];
+
+/* ---------- 状态 ---------- */
+const STORE='learn-surface-v1';
+let saved={};try{saved=JSON.parse(localStorage.getItem(STORE)||'{}')}catch(e){saved={}}
+const S={topic:'transformer',mode:'pre',sel:null,hl:{},fresh:new Set(),freshNodes:new Set(),preview:null,feynIdx:0,feynText:{},feynResult:null,reviewId:null,filter:new Set(Object.keys(TYPES)),view:'all',v2:'lib',doc:null,reader:false,serif:false,fs:17,chalk:false,kind:'全部',mat:0};
+const blank=()=>({accepted:[],user:[],revealed:[],extracted:false,skeleton:false,ignored:[]});
+const P=()=>saved[S.topic]||(saved[S.topic]=blank());
+const persist=()=>{try{localStorage.setItem(STORE,JSON.stringify(saved))}catch(e){}};
+const D=()=>TOPICS[S.topic];
+const nodeOf=id=>D().nodes.find(n=>n[0]===id);
+const visibleNode=n=>n[4]==='old'||P().revealed.includes(n[0]);
+function activeEdges(){
+  const p=P(),d=D();
+  return d.edges.filter(e=>e[4]||p.accepted.includes(ek(e))).concat(p.user).filter(e=>visibleNode(nodeOf(e[0]))&&visibleNode(nodeOf(e[1])));
+}
+const linksOf=id=>activeEdges().filter(e=>e[0]===id||e[1]===id);
+function tierOf(id){
+  const ls=linksOf(id),types=new Set(ls.map(e=>e[2]));
+  if(!ls.length)return{k:0,t:'孤立：只能机械记忆',ls,types};
+  if(types.size===1)return{k:1,t:'只有一个角度',ls,types};
+  if(types.size>=3&&ls.length>=3)return{k:3,t:'多角度理解，记得牢',ls,types};
+  return{k:2,t:'正在建立联系',ls,types};
+}
+const news=()=>D().nodes.filter(n=>n[4]==='new');
+
+/* ---------- 布局：手排初始位置 + 去重叠 ---------- */
+const W=1000,H=620;
+const labelW=s=>{let w=0;for(const ch of s)w+=ch.charCodeAt(0)>255?14:7.6;return w+30};
+const layouts={},boxes={};
+function layout(){
+  const key=S.topic;if(layouts[key])return layouts[key];
+  const pos={};
+  for(const n of D().nodes)pos[n[0]]={x:60+n[2]*(W-120),y:50+n[3]*(H-100),w:labelW(n[1]),hx:60+n[2]*(W-120),hy:50+n[3]*(H-100)};
+  const ids=Object.keys(pos);
+  for(let it=0;it<160;it++){
+    for(let i=0;i<ids.length;i++)for(let j=i+1;j<ids.length;j++){
+      const a=pos[ids[i]],b=pos[ids[j]],dx=b.x-a.x,dy=b.y-a.y,ox=(a.w+b.w)/2+18-Math.abs(dx),oy=48-Math.abs(dy);
+      if(ox>0&&oy>0){if(ox/((a.w+b.w)/2)<oy/48){const s=(dx<0?-1:1)*ox/2;a.x-=s;b.x+=s}else{const s=(dy<0?-1:1)*oy/2;a.y-=s;b.y+=s}}
+    }
+    for(const id of ids){const p=pos[id];p.x+=(p.hx-p.x)*.02;p.y+=(p.hy-p.y)*.02}
+  }
+  return layouts[key]=pos;
+}
+let view={x:0,y:0,k:1};
+
+/* ---------- 知识网 ---------- */
+const g=$('#g');
+function hashN(s){let h=0;for(const c of s)h=(h*31+c.charCodeAt(0))|0;return h}
+function edgeShown(e){
+  if(!S.filter.has(e[2]))return false;
+  if(S.view==='trunk')return !!(nodeOf(e[0])[5]&&nodeOf(e[1])[5])||nodeOf(e[0])[4]==='old'&&nodeOf(e[1])[5]||nodeOf(e[1])[4]==='old'&&nodeOf(e[0])[5];
+  if(S.view==='mine')return !!e[6];
+  return true;
+}
+function drawGraph(){
+  const pos=layout(),rect=g.getBoundingClientRect(),asp=(rect.width||1000)/(rect.height||600);
+  const ps=Object.values(pos);if(!boxes[S.topic]){const a=Math.min(...ps.map(p=>p.x-p.w/2))-24,b=Math.max(...ps.map(p=>p.x+p.w/2))+24,c=Math.min(...ps.map(p=>p.y))-46,d=Math.max(...ps.map(p=>p.y))+40;boxes[S.topic]=[a,b,c,d]}
+  const [bx0,bx1,by0,by1]=boxes[S.topic];
+  const cw=bx1-bx0,ch=by1-by0;
+  let vw=cw/view.k,vh=vw/asp;if(vh<ch/view.k){vh=ch/view.k;vw=vh*asp}
+  g.setAttribute('viewBox',`${bx0+(cw-vw)/2+view.x} ${by0+(ch-vh)/2+view.y} ${vw} ${vh}`);
+  const path=(a,b,key)=>{
+    const A=pos[a],B=pos[b],dx=B.x-A.x,dy=B.y-A.y,len=Math.hypot(dx,dy)||1,bend=(hashN(key)%2?1:-1)*Math.min(40,len*.13);
+    const mx=(A.x+B.x)/2-dy/len*bend,my=(A.y+B.y)/2+dx/len*bend;
+    const vx=B.x-mx,vy=B.y-my,s=Math.min((B.w/2+5)/Math.abs(vx||1e-6),21/Math.abs(vy||1e-6),1);
+    return `M${A.x.toFixed(1)} ${A.y.toFixed(1)}Q${mx.toFixed(1)} ${my.toFixed(1)} ${(B.x-vx*s).toFixed(1)} ${(B.y-vy*s).toFixed(1)}`;
+  };
+  // 旧知识区域
+  const olds=D().nodes.filter(n=>n[4]==='old').map(n=>pos[n[0]]);
+  if(!olds.length)olds.push({x:-9999,y:-9999,w:0});
+  const x0=Math.min(...olds.map(p=>p.x-p.w/2))-18,x1=Math.max(...olds.map(p=>p.x+p.w/2))+18,y0=Math.min(...olds.map(p=>p.y))-40,y1=Math.max(...olds.map(p=>p.y))+34;
+  let out=`<defs>${Object.entries(TYPES).filter(([,t])=>t.arrow).map(([k])=>`<marker id="m-${k}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--t-${k})"/></marker>`).join('')}</defs>
+    <rect x="${x0}" y="${y0}" width="${x1-x0}" height="${y1-y0}" rx="26" style="fill:color-mix(in srgb,var(--muted) 7%,transparent);stroke:var(--border)" stroke-dasharray="6 6"/>
+    <text x="${x0+16}" y="${y0+22}" font-size="12" style="fill:var(--muted)">你已经懂的</text>`;
+  for(const e of activeEdges()){
+    if(!edgeShown(e))continue;
+    const t=TYPES[e[2]],key=ek(e),fr=S.fresh.has(key),d=path(e[0],e[1],key),lit=S.sel&&(e[0]===S.sel||e[1]===S.sel);
+    out+=`<g data-e="${esc(key)}" opacity="${S.sel&&!lit?.15:1}"><path d="${d}" fill="none" stroke="transparent" stroke-width="14"/><path class="${fr?'grow':''}" d="${d}" fill="none" style="stroke:${t.c}" stroke-width="${(t.w-.4)+(lit?.9:0)}" stroke-linecap="round" ${fr?'pathLength="1" stroke-dasharray="1 1" stroke-dashoffset="1"':t.dash?`stroke-dasharray="${t.dash}"`:''} ${t.arrow?`marker-end="url(#m-${e[2]})"`:''}/></g>`;
+  }
+  if(S.preview&&visibleNode(nodeOf(S.preview[0]))&&visibleNode(nodeOf(S.preview[1])))out+=`<path class="pulse" d="${path(S.preview[0],S.preview[1],ek(S.preview))}" fill="none" style="stroke:${TYPES[S.preview[2]].c}" stroke-width="3.2" stroke-dasharray="5 5"/>`;
+  for(const n of D().nodes){
+    if(!visibleNode(n))continue;
+    if(S.view==='trunk'&&n[4]==='new'&&!n[5])continue;
+    const p=pos[n[0]],w=p.w,old=n[4]==='old',tr=tierOf(n[0]),hl=S.hl[n[0]],sel=S.sel===n[0];
+    const near=!S.sel||sel||linksOf(S.sel).some(e=>e[0]===n[0]||e[1]===n[0]);
+    let fill='var(--surface)',stroke='var(--primary)',txt='var(--ink)',dash='';
+    if(old){fill='var(--subtle)';stroke='var(--border)';txt='var(--muted)'}
+    else if(n[5]){fill='var(--primary)';stroke='var(--primary)';txt='#fff'}
+    else if(tr.k===0){stroke='var(--warning)';dash='5 4'}
+    if(hl==='ok')stroke='var(--success)';if(hl==='bad')stroke='var(--danger)';
+    const ring=sel?`<rect x="${-w/2-5}" y="-21" width="${w+10}" height="42" rx="21" fill="none" style="stroke:var(--focus)" stroke-width="2"/>`:'';
+    const dots=old?'':Object.keys(TYPES).map((k,i)=>`<circle cx="${-22.5+i*9}" cy="24" r="3" style="fill:${tr.types.has(k)?TYPES[k].c:'var(--border)'}"/>`).join('');
+    out+=`<g class="node" data-n="${n[0]}" tabindex="0" role="button" aria-label="${esc(n[1])}：${esc(old?'已懂':tr.t)}" transform="translate(${p.x.toFixed(1)} ${p.y.toFixed(1)})" opacity="${near?1:.3}"><g class="${S.freshNodes.has(n[0])?'pop':''}">${ring}
+      <rect x="${-w/2}" y="-16" width="${w}" height="32" rx="16" style="fill:${fill};stroke:${stroke}" stroke-width="${hl?2.4:1.4}" ${dash?`stroke-dasharray="${dash}"`:''}/>
+      <text text-anchor="middle" y="5" font-size="13.5" style="fill:${txt}">${esc(n[1])}</text>${dots}</g></g>`;
+  }
+  g.innerHTML=out;
+  requestAnimationFrame(()=>{for(const p of g.querySelectorAll('path.grow'))p.setAttribute('stroke-dashoffset','0')});
+  if(S.fresh.size||S.freshNodes.size){clearTimeout(drawGraph.t);drawGraph.t=setTimeout(()=>{S.fresh.clear();S.freshNodes.clear();drawGraph()},1050)}
+}
+function drawBar(){
+  $('#gbar').innerHTML=Object.entries(TYPES).map(([k,t])=>`<button class="tf" data-tf="${k}" aria-pressed="${S.filter.has(k)}" style="color:${t.c}"><i style="${t.dash?`border-top-style:${t.dash.startsWith('1 ')?'dotted':'dashed'}`:''}"></i>${t.n}</button>`).join('')+
+    `<div class="seg" role="group" aria-label="视图">${[['all','全部'],['trunk','只看主干'],['mine','我写的']].map(([v,l])=>`<button data-view="${v}" aria-pressed="${S.view===v}">${l}</button>`).join('')}</div>`;
+}
+
+/* ---------- 概况、侧栏 ---------- */
+function ringSvg(f){const r=14,c=2*Math.PI*r;return `<svg class="ring" viewBox="0 0 34 34"><circle cx="17" cy="17" r="${r}" fill="none" style="stroke:var(--border)" stroke-width="4"/><circle cx="17" cy="17" r="${r}" fill="none" style="stroke:var(--primary)" stroke-width="4" stroke-linecap="round" stroke-dasharray="${(c*f).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 17 17)"/></svg>`}
+function statsFor(topic){
+  const cur=S.topic;S.topic=topic;
+  const ns=news(),vis=ns.filter(visibleNode),tiers=vis.map(n=>tierOf(n[0]));
+  const r={total:ns.length,linked:tiers.filter(t=>t.k>0).length,iso:tiers.filter(t=>t.k===0).length,edges:activeEdges().length,dims:tiers.length?tiers.reduce((a,t)=>a+t.types.size,0)/tiers.length:0,weak:tiers.filter(t=>t.types.size<2).length,
+    pending:D().edges.filter(e=>!e[4]&&!P().accepted.includes(ek(e))&&!P().ignored.includes(ek(e))).length,typeCount:Object.keys(TYPES).map(k=>activeEdges().filter(e=>e[2]===k).length)};
+  S.topic=cur;return r;
+}
+function drawSide(){
+  $('#spaces').innerHTML=Object.entries(TOPICS).map(([k,t])=>{const s=statsFor(k);return `<button class="space" data-topic="${k}" aria-pressed="${S.topic===k}">${ringSvg(s.linked/s.total)}<span><b>${esc(t.name)}</b><small>${s.linked}/${s.total} 已接入 · ${s.edges} 条联系</small></span></button>`}).join('');
+  const s=statsFor(S.topic);
+  $('#today').innerHTML=[['repeat','复习到期',s.weak,'review'],['link','待确认的联系',P().extracted?s.pending:'—','attach'],['alert','孤立的点',s.iso,'review']].map(([i,l,v,m])=>`<button data-go="${m}">${ic(i,16)}${l}<em>${v}</em></button>`).join('');
+  $('#srcs').innerHTML=SOURCES[S.topic].map(([i,l])=>{const mi=materials(S.topic).findIndex(m=>m.title===l);return `<div class="src" ${mi>=0?`data-mat="${mi}" title="在挂接里打开"`:''} role="button" tabindex="0">${ic(i,16)}<span>${esc(l)}</span></div>`}).join('')+`<button class="btn ghost" data-act="import" style="justify-content:flex-start;font-size:13px;color:var(--primary)">${ic('plus',14)}导入链接或文件</button>`;
+}
+function drawKpis(){
+  const s=statsFor(S.topic),tot=s.typeCount.reduce((a,b)=>a+b,0)||1;
+  $('#kpis').innerHTML=`
+   <div class="kpi"><span>新知识点已接入</span><b>${s.linked}<small style="font-size:16px"> / ${s.total}</small></b><div class="bar"><i style="width:${s.linked/s.total*100}%;background:var(--primary)"></i></div></div>
+   <div class="kpi"><span>联系</span><b>${s.edges}</b><div class="bar">${s.typeCount.map((c,i)=>`<i style="width:${c/tot*100}%;background:${Object.values(TYPES)[i].c}" title="${Object.values(TYPES)[i].n} ${c}"></i>`).join('')}</div></div>
+   <div class="kpi"><span>平均角度</span><b>${s.dims.toFixed(1)}<small style="font-size:16px"> / 6</small></b><small>每个点被几种不同的联系理解</small></div>
+   <div class="kpi"><span>孤立的点</span><b style="${s.iso?'color:var(--warning)':''}">${s.iso}</b><small>${s.iso?'只能死记，先给它们接上联系':'没有孤立点'}</small></div>`;
+}
+
+/* ---------- 节点检查器 ---------- */
+function drawInsp(){
+  const el=$('#insp');
+  if(!S.sel){el.style.display='none';return}
+  const n=nodeOf(S.sel),tr=tierOf(S.sel),other=e=>nodeOf(e[0]===S.sel?e[1]:e[0])[1];
+  el.style.display='block';
+  el.innerHTML=`<h3>${esc(n[1])}${n[5]?'<span class="chip" style="color:var(--primary)">主干</span>':n[4]==='old'?'<span class="chip" style="color:var(--muted)">已懂</span>':''}<button class="btn ghost" data-act="close" style="margin-inline-start:auto;padding:0 6px" title="收起">${ic('x',16)}</button></h3>
+    <p class="muted" style="margin:4px 0 0">${esc(n[6])}</p>
+    ${n[4]==='new'?`<div class="meter">${Object.entries(TYPES).map(([k,t])=>`<i style="${tr.types.has(k)?`background:${t.c}`:''}" title="${t.n}"></i>`).join('')}</div><p style="margin:6px 0 0;font-size:13px" class="${tr.k===0?'bad':''}">${esc(tr.t)} · ${tr.ls.length} 条联系 · ${tr.types.size}/6 个角度</p>`:''}
+    <ul class="lk">${tr.ls.map(e=>`<li style="border-color:${TYPES[e[2]].c}"><b><span class="chip" style="color:${TYPES[e[2]].c}">${TYPES[e[2]].n}</span> ${esc(other(e))}</b><span>${esc(e[3])}${e[6]?' · 你写的':''}</span></li>`).join('')||'<li style="border-color:var(--warning)"><span>还没有任何联系。</span></li>'}</ul>
+    ${(()=>{const ms=mentions(S.sel);return ms.length?`<div class="wlk"><span>出现在知识库</span>${ms.map(m=>`<button data-open="${m.kind}:${m.id}">${ic(m.kind==='note'?'chat':'book',14)}${esc(m.title)}</button>`).join('')}</div>`:''})()}
+    ${(()=>{const vs=VIS.filter(v=>v.node.includes(S.sel));return vs.length?`<div class="wlk"><span>图解</span>${vs.map(v=>`<button data-vopen="${v.id}">${ic('play',14)}${esc(v.title)}</button>`).join('')}</div>`:''})()}
+    <div class="row">${D().lessonNodes.includes(S.sel)?`<button class="btn pri" data-act="board">${ic('board',16)}板书讲解</button>`:''}${n[4]==='new'?`<button class="btn" data-act="toReview">${ic('plus',16)}补一个角度</button>`:''}</div>`;
+}
+
+/* ---------- 右侧工作流 ---------- */
+const owner=e=>nodeOf(e[1])[4]==='new'?e[1]:e[0];
+function panel(){
+  const p=P(),d=D(),el=$('#panel');
+  if(S.mode==='pre'){
+    const trunk=d.nodes.filter(n=>n[5]);
+    el.innerHTML=`<h2>先立主干</h2><p class="muted">预习不抠细节：先把这一章的骨架接到你已懂的东西上。之后读到的每个细节都有地方挂，一听就懂。</p>
+      <div class="blk"><h4>${ic('map',16)}学习路线<span class="r">${trunk.length} 个主干点</span></h4>
+      <ol class="route">${trunk.map(n=>`<li class="${p.revealed.includes(n[0])?'on':''}"><span class="n">${trunk.indexOf(n)+1}</span><span><b>${esc(n[1])}</b><span>${esc(n[6])}</span></span></li>`).join('')}</ol></div>
+      <div class="row" style="margin:0">${p.skeleton?`<button class="btn pri" data-act="goAttach">${ic('arrow',16)}下一步：挂接细节</button><button class="btn" data-act="trunkView">只看主干</button>`:`<button class="btn pri" data-act="grow">${ic('sparkles',16)}在知识网上立主干</button>`}</div>`;
+  }
+  if(S.mode==='attach'){
+    const pending=e=>!e[4]&&!p.accepted.includes(ek(e))&&!p.ignored.includes(ek(e));
+    const sugs=d.edges.filter(e=>!e[4]),open=sugs.filter(pending),doneN=sugs.length-open.length;
+    const f=d.follow,ans=f&&p.user.find(e=>e[0]===f.s&&e[1]===f.t);
+    const mats=materials(S.topic),mt=mats[Math.min(S.mat,mats.length-1)];
+    let matHtml=esc(mt.text);
+    if(p.extracted){const labels=d.nodes.map(n=>[n,n[1].replace(/ .*/,'')]).filter(([,l])=>l.length>1).sort((a,b)=>b[1].length-a[1].length);
+      for(const [n,l] of labels)matHtml=matHtml.split(esc(l)).join(`\u0000${n[0]}\u0001${esc(l)}\u0002`);
+      matHtml=matHtml.replace(/\u0000(\w+)\u0001([^\u0002]*)\u0002/g,(m,id,l)=>`<mark class="${nodeOf(id)[4]==='old'?'old':''}" data-focus="${id}">${l}</mark>`)}
+    el.innerHTML=`<h2>挂接：接进旧网</h2><p class="muted">从材料里抽出知识点，并给出它们和你已懂的东西之间的联系。你确认过的才进网；没有联系的点只能死记。</p>
+      <div class="blk"><h4>${ic(mt.ic,16)}${mats.length>1?`<span class="msel"><select data-msel aria-label="材料">${mats.map((m,i)=>`<option value="${i}" ${m===mt?'selected':''}>${esc(m.title)}</option>`).join('')}</select></span>`:esc(mt.title)}<span class="r">${p.extracted?'已抽取':'未抽取'}</span></h4>
+        <div class="mat">${matHtml}</div>
+        <div class="row" style="margin:0"><button class="btn ${p.extracted?'':'pri'}" data-act="extract">${ic('wand',16)}${p.extracted?'重新抽取':'抽取知识点和联系'}</button><button class="btn ghost" data-act="import">${ic('upload',16)}导入更多材料</button></div></div>
+      ${p.extracted?`
+      ${f?`<div class="blk"><h4>${ic('chat',16)}追问<span class="chip" style="color:${TYPES[f.type].c}">${TYPES[f.type].n}</span></h4><p>${esc(f.q)}</p>
+        ${ans?`<p class="ok" style="font-size:13px">已接入你的话：「${esc(ans[3])}」。自己说出来的联系比 AI 给的更牢。</p>`:`<textarea id="fans" rows="2" placeholder="写一句就好"></textarea><div class="row" style="margin:0"><button class="btn" data-act="answer">变成一条联系</button></div>`}</div>`:''}
+      <div class="progress"><span>已处理 ${doneN}/${sugs.length}</span><div class="bar"><i style="width:${sugs.length?doneN/sugs.length*100:0}%;background:var(--primary)"></i></div>${open.length?'<button class="btn" data-act="acceptAll">全部接受</button>':''}</div>
+      ${open.slice(0,6).map(e=>{const a=nodeOf(e[0]),b=nodeOf(e[1]);return `<div class="cand" data-k="${esc(ek(e))}"><div class="who">${esc(a[1])}${ic('arrow',14)}${esc(b[1])}<span class="chip" style="color:${TYPES[e[2]].c}">${TYPES[e[2]].n}</span></div><p>${esc(e[3])}</p><div class="acts"><select data-ctype aria-label="联系类型">${Object.entries(TYPES).map(([k,t])=>`<option value="${k}" ${k===e[2]?'selected':''}>${t.n}</option>`).join('')}</select><button class="btn pri" data-act="accept">${ic('check',14)}接受</button><button class="btn" data-act="ignore">忽略</button></div></div>`}).join('')}
+      ${open.length>6?`<p class="muted" style="font-size:13px">还有 ${open.length-6} 条，处理完上面的会自动补上。</p>`:''}
+      ${!open.length?`<p class="ok">${ic('check',16)} 全部处理完了，去「费曼」讲一遍试试。</p>`:''}`:''}`;
+  }
+  if(S.mode==='feyn'&&!d.feyn.length){el.innerHTML=`<h2>费曼：讲一遍</h2><p class="muted">这个学习空间还没有费曼题。真实版本会从你确认的因果类联系里自动出题：「为什么需要 X」「去掉 Y 会怎样」。</p>`;return}
+  if(S.mode==='feyn'){
+    const q=d.feyn[S.feynIdx],r=S.feynResult,text=S.feynText[S.topic+S.feynIdx]??q.sample;
+    let prev=esc(text);if(r)for(const s of r.steps)for(const k of s.k)prev=prev.split(esc(k)).join(`<mark>${esc(k)}</mark>`);
+    el.innerHTML=`<h2>费曼：讲一遍</h2><p class="muted">用自己的话把「为什么」讲清楚。检查会沿着因果链逐环比对，标出你跳过的那一环。</p>
+      <div class="qs">${d.feyn.map((x,i)=>`<button data-act="fq" data-i="${i}" aria-pressed="${i===S.feynIdx}">${esc(x.q)}</button>`).join('')}</div>
+      <label class="f">你的讲解（预填了一段漏了中间环节的示例）<textarea id="ftext" rows="4">${esc(text)}</textarea></label>
+      <div class="row" style="margin:0"><button class="btn pri" data-act="check">${ic('link',16)}检查因果链</button></div>
+      ${r?`<div class="blk"><div class="score"><b class="${r.ok<r.steps.length?'bad':'ok'}">${r.ok}/${r.steps.length}</b><span>${r.ok<r.steps.length?'因果链有断口，知识网上标红的点就是断开的地方。':'因果链完整，没有孤立的点。'}</span></div>
+        <ol class="chain">${r.steps.map((s,i)=>`<li class="${s.ok?'':'bad'} ${r.steps[i+1]&&!r.steps[i+1].ok?'next-bad':''}"><span class="n">${s.ok?ic('check',14):ic('x',14)}</span><span>${esc(s.t)}${s.ok?'':'<span>讲解里缺了这一环</span>'}</span></li>`).join('')}</ol>
+        <div class="prev">${prev}</div>
+        ${r.ok<r.steps.length?`<div class="row" style="margin:0"><button class="btn" data-act="fixReview">把断口加进复习</button></div>`:''}</div>`:''}`;
+  }
+  if(S.mode==='review'){
+    const vis=news().filter(visibleNode);
+    if(!vis.length){el.innerHTML=`<h2>复习</h2><p class="muted">先在「预习」或「挂接」里接入一些新知识点。</p>`;return}
+    const order=vis.map(n=>({n,t:tierOf(n[0])})).sort((a,b)=>a.t.types.size-b.t.types.size||a.t.ls.length-b.t.ls.length);
+    if(!S.reviewId||!vis.some(n=>n[0]===S.reviewId))S.reviewId=order[0].n[0];
+    const n=nodeOf(S.reviewId),tr=tierOf(n[0]),ask=Object.keys(TYPES).find(k=>!tr.types.has(k))||'ana';
+    const sug=d.edges.find(e=>!e[4]&&!p.accepted.includes(ek(e))&&(e[0]===n[0]||e[1]===n[0])&&visibleNode(nodeOf(e[0]))&&visibleNode(nodeOf(e[1])));
+    const due=t=>t.types.size<2?'今天':t.types.size<3?'明天':t.types.size<4?'3 天后':'1 周后';
+    const radar=(()=>{const ks=Object.keys(TYPES),pt=(i,r)=>{const a=-Math.PI/2+i*Math.PI/3;return [(60+r*Math.cos(a)).toFixed(1),(60+r*Math.sin(a)).toFixed(1)]};
+      const cnt=k=>tr.ls.filter(e=>e[2]===k).length,poly=ks.map((k,i)=>pt(i,cnt(k)?18+Math.min(cnt(k),3)*9:4).join(',')).join(' ');
+      return `<svg viewBox="0 0 120 120" width="120" height="120">${[45,30,15].map(r=>`<polygon points="${ks.map((k,i)=>pt(i,r).join(',')).join(' ')}" fill="none" style="stroke:var(--border)"/>`).join('')}
+        <polygon points="${poly}" style="fill:color-mix(in srgb,var(--primary) 22%,transparent);stroke:var(--primary)" stroke-width="1.5"/>
+        ${ks.map((k,i)=>{const [x,y]=pt(i,56);return `<text x="${x}" y="${+y+4}" font-size="10" text-anchor="middle" style="fill:${tr.types.has(k)?TYPES[k].c:'var(--muted)'};font-weight:${tr.types.has(k)?700:400}">${TYPES[k].n}</text>`}).join('')}</svg>`})();
+    el.innerHTML=`<h2>复习：多一个角度</h2><p class="muted">不是再背一遍，而是在同一个点上挖出新的联系。角度最少的点最先到期。</p>
+      <div class="blk"><div class="flash"><div><div class="big">${esc(n[1])}</div><p class="muted" style="font-size:13px">${esc(n[6])}</p><p style="font-size:13px;margin-top:6px">${esc(tr.t)}<br><span class="muted">${tr.ls.length} 条联系 · ${tr.types.size}/6 个角度</span></p></div>${radar}</div></div>
+      <div class="blk"><h4>这次补一个<span class="chip" style="color:${TYPES[ask].c}">${TYPES[ask].n}</span></h4><p>${esc(ASK[ask])}</p>
+        <label class="f">和哪个知识点<select id="rt">${D().nodes.filter(x=>x[0]!==n[0]&&visibleNode(x)).map(x=>`<option value="${x[0]}">${esc(x[1])}${x[4]==='old'?'（已懂）':''}</option>`).join('')}</select></label>
+        <label class="f">联系类型<select id="rtype">${Object.entries(TYPES).map(([k,t])=>`<option value="${k}" ${k===ask?'selected':''}>${t.n}</option>`).join('')}</select></label>
+        <label class="f">用一句话说明<input id="rn" placeholder="比如：它们都……，但是……"></label>
+        <div class="row" style="margin:0"><button class="btn pri" data-act="addLink">${ic('plus',16)}加上这条联系</button>${sug?`<button class="btn" data-act="takeSug" data-k="${esc(ek(sug))}">用材料里的建议</button>`:''}</div>
+        ${sug?`<p class="muted" style="font-size:13px">材料里还有一条没接受：<span class="chip" style="color:${TYPES[sug[2]].c}">${TYPES[sug[2]].n}</span> ${esc(sug[3])}</p>`:''}</div>
+      <div class="blk"><h4>${ic('repeat',16)}复习队列</h4><div class="queue">${order.slice(0,7).map(o=>`<button data-act="pick" data-id="${o.n[0]}" aria-current="${o.n[0]===S.reviewId}"><span>${esc(o.n[1])}<br><small>${o.t.ls.length} 条 · ${o.t.types.size} 个角度</small></span><span class="chip" style="color:${due(o.t)==='今天'?'var(--warning)':'var(--muted)'}">${due(o.t)}</span></button>`).join('')}</div></div>`;
+  }
+}
+
+/* ---------- 知识库：合集 → 章节 + 双链笔记（示例内容） ---------- */
+const BOOKS={
+transformer:{
+  title:'读懂 Transformer',sub:'从点积到编码器和解码器，每一章都接到你已经懂的东西上',
+  order:['attn','pos','mha','ffn','enc','dec'],
+  chapters:{
+    attn:{title:'自注意力：每个词都去问所有词',status:'review',minutes:9,updated:'12 月 15 日',sections:[
+      {h:'先从你懂的说起',p:['这一章没有新零件。你已经会三件事：用[[dot|点积]]衡量两个[[vec|向量]]有多像，用[[soft|softmax]]把一组分数变成和为 1 的权重，再用[[wavg|加权平均]]按权重把几样东西混在一起。','[[attn|自注意力]]做的，就是把这三步按顺序串起来，让句子里的每个词都去「看」一遍其他所有词。'],take:'自注意力 = 点积打分 → softmax 变权重 → 加权平均。',src:[['link','你确认的 3 条联系']]},
+      {h:'每个词都要问：谁和我有关',fig:'v:attn-lines',p:['读「小猫追着球跑，因为它饿了」，你立刻知道「它」是小猫。模型也要做同样的事：处理「它」的时候，从整句里找出最相关的词，把那个词的信息拿过来。','[[rnn|RNN]] 从左到右一步步传递信息，「小猫」和「它」隔得越远，信息衰减得越多。自注意力让每个词一步就看到所有位置，距离不再是问题。'],take:'和 RNN 正好对立：一步看全部，而不是一步步传。',src:[['pdf','论文 §4'],['link','你确认的联系：RNN ⟷ 自注意力']]},
+      {h:'Q、K、V 各管什么',p:['每个词先用[[emb|词嵌入]]表示成向量，再分别乘上三个矩阵（就是[[mat|矩阵乘法]]），得到三份东西，也就是 [[qkv|Q·K·V 投影]]。','Query 是「我在找什么」，Key 是「我能被怎样找到」，Value 是「被找到之后交出去的内容」。像在图书馆里：你手上的查询词是 Query，书脊上的标签是 Key，书里的内容是 Value。'],take:'Q 去匹配 K，匹配上了就取走 V。',src:[['pdf','论文 §3.2.1'],['web','The Illustrated Transformer']]},
+      {h:'一步步算出来',fig:['board','v:softmax-scale'],p:['用每个 Query 和所有 Key 做点积，得到一张[[score|注意力分数]]表：越相关，分数越高。','分数要先除以 [[scale|√dₖ]] 再做 softmax。dₖ 维向量的点积是 dₖ 项乘积之和，[[var|方差]]大约是 dₖ；数值一大，softmax 几乎把全部权重压到一个位置上，[[grad|梯度]]也随之变得很小。','softmax 之后，每一行都是一组和为 1 的权重。用它对所有 Value 做加权平均，就得到这个词的新表示。'],take:'softmax(QKᵀ/√dₖ)·V：每一步都是旧知识。',src:[['feyn','你的费曼讲解（补上了方差这一环）'],['board','板书：缩放点积注意力']]},
+      {h:'它不知道先后',fig:'v:causal-mask',p:['把句子里的词打乱，自注意力的输出只是跟着一起打乱，它分不出谁先谁后。所以输入时要加上[[pos|位置编码]]。','生成文字时还有一条限制：不能偷看后面还没生成的词。[[mask|因果掩码]]会在 softmax 之前把未来位置的分数设成负无穷。'],take:'顺序靠位置编码，「不偷看」靠因果掩码。',src:[['link','你确认的联系：位置编码 → 自注意力']]}
+    ],summary:['自注意力没有新零件，只是把点积、softmax、加权平均串了起来。','Q 负责找，K 负责被找，V 负责交出内容；除以 √dₖ 是为了让 softmax 不饱和。','它本身不懂顺序，要靠位置编码；生成时再加因果掩码。']},
+    pos:{title:'位置编码：让注意力知道先后',status:'final',minutes:4,updated:'12 月 13 日',sections:[
+      {h:'为什么需要位置',p:['[[attn|自注意力]]对顺序不敏感：打乱输入，输出只是跟着打乱。可「狗咬人」和「人咬狗」意思完全不同。','[[rnn|RNN]] 靠递推天然知道先后，注意力没有这个机制，只能另外告诉它。'],take:'注意力不分先后，所以要额外给出位置。',src:[['link','你确认的联系：RNN ⟷ 位置编码']]},
+      {h:'直接加到词嵌入上',fig:'v:pos-heat',p:['做法很直接：给每个位置一个可区分的向量，加到这个位置的[[emb|词嵌入]]上，再一起送进注意力。','原论文用不同频率的正弦和余弦函数生成这个向量，相对位置因此可以用线性变换表示出来。'],take:'位置向量 + 词嵌入，一起进入注意力。',src:[['pdf','论文 §3.5']]}
+    ],summary:['自注意力本身分不出先后。','把位置向量加到词嵌入上，就把顺序信息带了进去。']}
+  },
+  titles:{mha:'多头注意力',ffn:'前馈网络',enc:'编码器',dec:'解码器'},
+  notes:[
+    {id:'n1',title:'我为什么老记不住 √dₖ',date:'12 月 14 日',from:'费曼练习',pub:false,body:['第一次讲的时候我只说了「分数太大所以要缩小」，检查发现跳过了两环：[[var|方差]]随 dₖ 增长，以及 [[soft|softmax]] 饱和以后[[grad|梯度]]变小。','现在的记法：点积是 dₖ 项相加 → 方差约为 dₖ → 除以 √dₖ 把方差拉回 1。[[scale|缩放 √dₖ]]和 [[ln|LayerNorm]] 是一类东西，都在控制数值的尺度。']},
+    {id:'n2',title:'注意力和 RNN 的对立',date:'12 月 12 日',from:'阅读笔记',pub:true,body:['[[rnn|RNN]] 的信息要一步步传，长距离依赖会衰减，层数一多还会[[grad|梯度消失]]。[[attn|自注意力]]一步看到全部位置，代价是计算量随序列长度平方增长。','正因为两者对立，Transformer 必须补上 RNN 天然就有的东西：[[pos|位置编码]]。']}
+  ]
+},
+mysql:{
+  title:'把 MySQL 八股讲成一张网',sub:'索引、事务、日志：每道题都挂到磁盘、有序和日志这几块旧知识上',
+  order:['bpt','clu','sec','mvcc','iso','redo'],
+  chapters:{
+    bpt:{title:'B+ 树索引：一次查询只读 3 页',status:'final',minutes:8,updated:'12 月 15 日',sections:[
+      {h:'先从你懂的说起',p:['[[sort|有序数组]]能二分查找，[[bst|二叉搜索树]]把二分变成了树。它们都靠「有序」来快速缩小范围。','问题出在磁盘上：数据按页存放，读一页就是一次[[disk|磁盘 IO]]，树每往下一层就要读一页。二叉树一层只分两叉，一百万行要二十层左右，也就是二十次 IO。'],take:'慢的不是比较，是每层一次 IO。',src:[['link','你确认的联系：磁盘 IO → B+ 树']]},
+      {h:'把树压扁',fig:['board','v:bpt-search'],p:['[[bpt|B+ 树]]让一个节点就是一页（InnoDB 默认 16KB）。非叶子节点只放键和指针，一页能放一千多个，于是树只需要 3 到 4 层。','按每行 1KB 估算，3 层的 B+ 树大约能放两千万行，一次查询只读 3 页。'],take:'多叉、矮胖：一层一次 IO，层数少。',src:[['web','InnoDB 索引结构'],['board','板书：B+ 树查找']]},
+      {h:'叶子串成链表',p:['所有数据都在叶子上，叶子按键有序，并用指针连成链表。范围查询找到起点后顺着链表往右走就行，不用回到根。','这正是它和[[hash|哈希表]]的对立：哈希只能做等值查询，做不了范围和排序。'],take:'有序 + 链表 = 范围查询和排序。',src:[['link','你确认的联系：哈希 ⟷ B+ 树']]},
+      {h:'主键索引和二级索引',fig:'v:back-table',p:['InnoDB 的主键索引是[[clu|聚簇索引]]，叶子里存的就是整行。[[sec|二级索引]]的叶子只存索引列和主键，查到以后要拿主键再查一次聚簇索引，这叫[[back|回表]]。','如果要查的列全在二级索引里，就是[[cover|覆盖索引]]，不用回表。'],take:'二级索引 → 主键 → 整行。',src:[['file','MySQL 面试题整理.md']]},
+      {h:'联合索引为什么讲「最左」',fig:'v:leftmost',p:['联合索引 (a, b) 先按 a 排序，a 相同再按 b 排。就像按（姓，名）排好的电话簿：知道姓能很快翻到，只知道名就只能从头翻。这就是[[left|最左前缀]]原则。'],take:'先按第一列排，所以要从第一列用起。',src:[['link','你确认的联系：有序数组 ≈ 最左前缀']]}
+    ],summary:['B+ 树快，是因为它矮：一层一次 IO，3 层放得下千万级行。','叶子有序并串成链表，所以能做范围查询，哈希做不到。','二级索引只存主键，要回表；联合索引要从最左列用起。']}
+  },
+  titles:{clu:'聚簇索引',sec:'二级索引',mvcc:'MVCC',iso:'隔离级别',redo:'redo log'},
+  notes:[
+    {id:'n1',title:'回表到底多了什么',date:'12 月 15 日',from:'复习笔记',pub:true,body:['[[sec|二级索引]]的叶子只存主键。查到主键以后，还要回到[[clu|聚簇索引]]再走一遍树，才拿得到整行，这就是[[back|回表]]。','如果要查的列都在二级索引里，就是[[cover|覆盖索引]]，可以省掉这一步。']},
+    {id:'n2',title:'redo 和 binlog 别混',date:'12 月 13 日',from:'阅读笔记',pub:false,body:['[[redo|redo log]] 是 InnoDB 的物理日志，保证崩溃以后已提交的数据不丢；[[binlog|binlog]] 是 Server 层的逻辑日志，用于复制和恢复。','两份日志要保持一致，靠的是[[2pc|两阶段提交]]。']}
+  ]
+}};
+const SRC_IC={link:'link',pdf:'file',web:'globe',feyn:'mic',board:'board',file:'file',user:'chat'};
+const GROUP={pre:'先要懂什么',part:'它由什么组成',cause:'为什么会这样',ana:'它像什么',con:'它和什么不同',ex:'举个例子'};
+const B=()=>BOOKS[S.topic];
+const LS=()=>{const p=P();p.st=p.st||{};p.rev=p.rev||{};p.drafts=p.drafts||{};p.pub=p.pub||{};return p};
+const chTitle=id=>B().chapters[id]?.title||B().titles[id]||nodeOf(id)[1];
+const chStatus=id=>LS().st[id]||B().chapters[id]?.status||(LS().drafts[id]?'review':'none');
+const chSections=id=>B().chapters[id]?.sections||LS().drafts[id]||null;
+const notePub=n=>LS().pub[n.id]??n.pub;
+const docBody=d=>d.kind==='note'?B().notes.find(n=>n.id===d.id).body.join(' '):(chSections(d.id)||[]).map(s=>s.p.join(' ')).join(' ');
+function termsIn(text){const out=[];text.replace(/\[\[(\w+)\|/g,(m,id)=>{if(!out.includes(id))out.push(id)});return out}
+function mentions(id){
+  const res=[];
+  for(const c of B().order)if(chSections(c)&&termsIn(docBody({kind:'ch',id:c})).includes(id))res.push({kind:'ch',id:c,title:chTitle(c)});
+  for(const n of B().notes)if(termsIn(n.body.join(' ')).includes(id))res.push({kind:'note',id:n.id,title:n.title});
+  return res;
+}
+function rich(text){
+  return text.split(/(\[\[\w+\|[^\]]+\]\])/).map(part=>{
+    const m=part.match(/^\[\[(\w+)\|([^\]]+)\]\]$/);
+    if(!m)return esc(part);
+    const n=nodeOf(m[1]);if(!n)return esc(m[2]);
+    const cls=S.reader?'':!visibleNode(n)?'unseen':n[4]==='old'?'old':tierOf(n[0]).k===0?'iso':'';
+    return `<a href="#" class="term ${cls}" data-term="${n[0]}">${esc(m[2])}</a>`;
+  }).join('');
+}
+function miniGraph(topic,w,h,focus){
+  const t=TOPICS[topic],sv=saved[topic]||{},rv=sv.revealed||[],acc=sv.accepted||[];
+  const vis=n=>n[4]==='old'||rv.includes(n[0]);
+  const xy=n=>[(10+n[2]*(w-20)).toFixed(1),(10+n[3]*(h-20)).toFixed(1)];
+  const ed=t.edges.filter(e=>(e[4]||acc.includes(ek(e)))).filter(e=>vis(t.nodes.find(n=>n[0]===e[0]))&&vis(t.nodes.find(n=>n[0]===e[1])));
+  return `<svg viewBox="0 0 ${w} ${h}" class="mini" aria-hidden="true">${ed.map(e=>{const a=xy(t.nodes.find(n=>n[0]===e[0])),b=xy(t.nodes.find(n=>n[0]===e[1]));return `<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" style="stroke:${TYPES[e[2]].c}" stroke-width="1.4" opacity=".75"/>`}).join('')}
+    ${t.nodes.map(n=>{const [x,y]=xy(n);return `<circle cx="${x}" cy="${y}" r="${n[0]===focus?6:n[5]?4.5:3.2}" style="fill:${!vis(n)?'var(--border)':n[4]==='old'?'var(--muted)':'var(--primary)'};${n[0]===focus?'stroke:var(--focus);stroke-width:3':''}"/>`}).join('')}</svg>`;
+}
+const statusChip=s=>({final:'<span class="chip" style="color:var(--success)">定稿</span>',review:'<span class="chip" style="color:var(--warning)">AI 草稿 · 待审</span>',none:'<span class="chip" style="color:var(--muted)">只有大纲</span>'}[s]);
+
+/* 知识库首页 */
+function drawLibHome(){
+  const b=B(),st=b.order.map(chStatus),fin=st.filter(s=>s==='final').length,rev=st.filter(s=>s==='review').length;
+  const pubN=fin+b.notes.filter(notePub).length;
+  const first=b.order.find(c=>chSections(c));
+  const figsOf=c=>(chSections(c)||[]).flatMap(x=>[].concat(x.fig||[])).filter(f=>f.startsWith('v:')).map(f=>f.slice(2)).filter(visOf);
+  const vs=VIS.filter(v=>v.topic===S.topic);
+  $('#lview').innerHTML=`
+  <section class="card lhero">
+    <div class="cover">${miniGraph(S.topic,360,220)}</div>
+    <div class="lhead"><span class="chip" style="color:var(--primary)">${ic('book',14)}合集</span>
+      <h2>${esc(b.title)}</h2><p class="muted">${esc(b.sub)}</p>
+      <div class="lstats"><span><b>${b.order.length}</b>章</span><span><b>${vs.length}</b>个图解</span><span><b>${b.notes.length}</b>篇笔记</span><span><b>${fin}</b>定稿 · <b>${rev}</b>待审</span></div>
+      <div class="row" style="margin:0">${first?`<button class="btn pri" data-open="ch:${first}">${ic('book',16)}从第 ${b.order.indexOf(first)+1} 章开始学</button>`:`<button class="btn pri" data-act="goAttach">${ic('link',16)}先去挂接新知识点</button>`}<button class="btn" data-v2="vis">${ic('play',16)}看图解</button><button class="btn ghost" data-act="site">${ic('globe',16)}公开站预览</button></div></div>
+  </section>
+  <section class="card lsec"><h3>${ic('play',16)}本合集的图解<span class="muted">点开可以逐步播放、拖参数</span><button class="more" data-v2="vis">全部 ${vs.length} 个 →</button></h3>
+    <div class="vstrip">${vs.map(v=>`<button data-vopen="${v.id}">${thumb(v)}<b>${esc(v.title)}</b><small>${v.kind} · ${v.steps.length} 步</small></button>`).join('')}</div></section>
+  <div class="lcols">
+    <section class="card lsec"><h3>章节<span class="muted">按主干顺序排列，每章围绕一个主干知识点</span></h3>
+      <ol class="chs">${b.order.map((c,i)=>{const s=chStatus(c),secs=chSections(c),terms=secs?termsIn(secs.map(x=>x.p.join(' ')).join(' ')):linksOf(c).map(e=>e[0]===c?e[1]:e[0]);
+        const linked=terms.filter(id=>{const n=nodeOf(id);return n&&(n[4]==='old'||visibleNode(n)&&tierOf(id).k>0)}).length;
+        return `<li><button data-open="ch:${c}"><span class="no">${i+1}</span><span><b>${esc(chTitle(c))}</b><small>${secs?`约 ${b.chapters[c]?.minutes||Math.max(2,secs.length*2)} 分钟 · `:''}${figsOf(c).length?`${figsOf(c).length} 个图解 · `:''}${terms.length?`${terms.length} 个知识点，${linked} 个已接入`:'还没写：在知识网接入相关知识点后，可以让 AI 起草'}</small>${figsOf(c).length?`<span class="figs">${figsOf(c).map(id=>thumb(visOf(id))).join('')}</span>`:''}<span class="bar"><i style="width:${terms.length?linked/terms.length*100:0}%;background:var(--primary)"></i></span></span>${statusChip(s)}</button></li>`}).join('')}</ol></section>
+    <div class="lside">
+      <section class="card lsec"><h3>双链笔记<button class="btn ghost" title="新建笔记" style="margin-inline-start:auto;padding:0 8px">${ic('plus',16)}</button></h3>
+        ${b.notes.map(n=>`<button class="note" data-open="note:${n.id}"><b>${esc(n.title)}</b><small>${esc(n.date)} · ${esc(n.from)} · 提到 ${termsIn(n.body.join(' ')).length} 个知识点</small><span class="chip" style="color:${notePub(n)?'var(--success)':'var(--muted)'}">${notePub(n)?'公开':'仅自己'}</span></button>`).join('')}</section>
+      <section class="card lsec"><h3>${ic('globe',16)}公开站</h3>
+        <p class="addr">notes.example.com/${esc(S.topic)}</p>
+        <ul class="rules"><li class="ok">${ic('check',14)}定稿章节和标为公开的笔记</li><li class="ok">${ic('check',14)}文中知识点的悬停卡片和章节之间的链接</li><li class="bad">${ic('x',14)}复习记录、待审草稿、私人笔记</li><li class="bad">${ic('x',14)}孤立点提醒等只给你看的标记</li></ul>
+        <div class="row" style="margin:0"><button class="btn" data-act="site">${ic('globe',16)}预览</button><button class="btn pri" data-act="publish">${ic('upload',16)}发布 ${pubN} 篇</button></div>
+        <p class="muted" id="pubmsg" style="font-size:12px"></p></section>
+    </div>
+  </div>`;
+}
+
+/* 阅读器 */
+function drawReader(){
+  const b=B(),d=S.doc,isNote=d.kind==='note';
+  const note=isNote?b.notes.find(n=>n.id===d.id):null;
+  const st=isNote?null:chStatus(d.id),secs=isNote?null:chSections(d.id),rev=isNote?{}:(LS().rev[d.id]||{});
+  const review=!isNote&&st==='review'&&!S.reader;
+  const terms=termsIn(isNote?note.body.join(' '):(secs||[]).map(s=>s.p.join(' ')).join(' '));
+  const outline=!isNote&&!secs?Object.entries(GROUP).map(([k,g])=>({g,ls:linksOf(d.id).filter(e=>e[2]===k)})).filter(x=>x.ls.length):null;
+  const okN=secs?secs.filter((s,i)=>rev[i]==='ok').length:0;
+  const idx=isNote?-1:b.order.indexOf(d.id),prev=b.order[idx-1],next=b.order[idx+1];
+  const backs=isNote?[]:mentions(d.id).filter(m=>!(m.kind==='ch'&&m.id===d.id));
+  $('#lview').innerHTML=`<div class="reader" style="--fs:${S.fs}px">
+  <nav class="toc">
+    <button class="btn ghost" data-open="home" style="justify-content:flex-start;padding:0 8px">${ic('arrow',14).replace('<svg','<svg style="transform:scaleX(-1)"')}知识库</button>
+    <b>${esc(b.title)}</b>
+    <ol>${b.order.map((c,i)=>`<li><a href="#" data-open="ch:${c}" class="${!isNote&&c===d.id?'on':''}">${i+1}. ${esc(chTitle(c))}</a>${!isNote&&c===d.id&&secs?`<ol>${secs.map((s,j)=>`<li><a href="#" data-sec="${j}">${esc(s.h)}</a></li>`).join('')}</ol>`:''}</li>`).join('')}</ol>
+    <b>笔记</b><ol>${b.notes.map(n=>`<li><a href="#" data-open="note:${n.id}" class="${isNote&&n.id===d.id?'on':''}">${esc(n.title)}</a></li>`).join('')}</ol>
+  </nav>
+  <article class="art ${S.serif?'serif':''}">
+    <div class="crumb">${esc(b.title)} / ${isNote?'笔记':`第 ${idx+1} 章`}</div>
+    <h1>${esc(isNote?note.title:chTitle(d.id))}</h1>
+    <div class="meta">${isNote?`${esc(note.date)} · ${esc(note.from)}`:secs?`约 ${b.chapters[d.id]?.minutes||secs.length*2} 分钟 · 更新于 ${esc(b.chapters[d.id]?.updated||'今天')}`:'还没写'}
+      ${!S.reader?(isNote?`<span class="chip" style="color:${notePub(note)?'var(--success)':'var(--muted)'}">${notePub(note)?'公开':'仅自己'}</span>`:statusChip(st)):''}
+      <span class="tools"><button class="btn ${READING?'pri':''}" data-act="readCh" title="朗读本章">${ic(READING?'pause':'vol',14)}${READING?'停止朗读':'朗读'}</button><button class="btn ghost" data-fs="-1" title="字号变小">A−</button><button class="btn ghost" data-fs="1" title="字号变大">A+</button><button class="btn ghost" data-act="serif">${S.serif?'无衬线':'衬线'}</button><button class="btn ${S.reader?'pri':''}" data-act="readerMode" title="只显示公开读者能看到的内容">${ic('globe',14)}读者视图</button></span></div>
+    ${review?`<div class="review"><div>${ic('sparkles',18)}<span><b>AI 根据你的材料、你确认的联系和费曼讲解起草了这一章。</b><br>每一节都标了出处。逐节采纳或标为有误，全部看完再定稿，定稿后才会公开。</span></div>
+      <div class="progress"><span>已采纳 ${okN}/${secs.length}</span><div class="bar"><i style="width:${okN/secs.length*100}%;background:var(--success)"></i></div><button class="btn pri" data-act="finalize">${ic('check',14)}定稿</button></div></div>`:''}
+    ${isNote?note.body.map(p=>`<p>${rich(p)}</p>`).join('')+(!S.reader?`<div class="row"><button class="btn" data-act="togglePub">${notePub(note)?'改为仅自己可见':'设为公开'}</button></div>`:''):''}
+    ${secs?secs.map((s,i)=>`<section id="sec-${i}" class="${review&&rev[i]==='bad'?'flag':''}">
+      <h2>${esc(s.h)}</h2>${[].concat(s.fig||[]).map(fg=>fg==='board'&&LESSONS[TOPICS[S.topic].lesson]?`<figure class="bfig"><button data-act="board">${boardThumb()}<span>${ic('play',16)}播放板书讲解</span></button><figcaption>${esc(LESSONS[TOPICS[S.topic].lesson].title)} · ${LESSONS[TOPICS[S.topic].lesson].beats.length} 拍</figcaption></figure>`:fg.startsWith('v:')&&visOf(fg.slice(2))?`<figure class="vfig"><div class="vemb" data-v="${fg.slice(2)}"></div><figcaption>图解 · ${esc(visOf(fg.slice(2)).title)} · ${visOf(fg.slice(2)).kind}</figcaption></figure>`:'').join('')}
+      ${s.p.map(p=>`<p>${rich(p)}</p>`).join('')}
+      <aside class="take"><b>小结</b>${esc(s.take)}</aside>
+      ${!S.reader?`<div class="prov">${(s.src||[]).map(([k,l])=>`<span class="src2">${ic(SRC_IC[k]||'file',13)}${esc(l)}</span>`).join('')}
+        ${review?`<span class="ra"><button class="btn ${rev[i]==='ok'?'pri':''}" data-rv="${i}:ok">${ic('check',14)}采纳</button><button class="btn" data-rv="${i}:bad" style="${rev[i]==='bad'?'color:var(--danger);border-color:var(--danger)':''}">有误</button></span>`:''}</div>`:''}
+    </section>`).join(''):''}
+    ${outline?`<div class="review"><div>${ic('map',18)}<span><b>这一章还没写。</b><br>下面是从你在知识网上确认的联系自动排出的大纲。让 AI 起草后，草稿会标出每一段的出处，等你审核。</span></div></div>
+      ${outline.map(o=>`<h2>${esc(o.g)}</h2><ul>${o.ls.map(e=>{const other=nodeOf(e[0]===d.id?e[1]:e[0]);return `<li>${rich(`[[${other[0]}|${other[1]}]]`)}：${esc(e[3])}</li>`}).join('')}</ul>`).join('')||'<p class="muted">知识网上还没有和它相连的联系，先去「挂接」。</p>'}
+      ${outline.length?`<div class="row"><button class="btn pri" data-act="draft">${ic('wand',16)}让 AI 起草这一章</button></div>`:''}`:''}
+    ${secs&&s0(b,d)?`<aside class="sum"><b>三句话总结</b><ol>${s0(b,d).map(x=>`<li>${esc(x)}</li>`).join('')}</ol></aside>`:''}
+    <footer class="afoot">
+      ${!isNote&&!S.reader?`<div class="done"><span><b>读完了？</b><br><span class="muted">本章 ${terms.length} 个知识点里有 ${terms.filter(id=>nodeOf(id)[4]==='new'&&visibleNode(nodeOf(id))&&tierOf(id).types.size<2).length} 个角度还不够。</span></span><button class="btn pri" data-act="readReview">${ic('repeat',16)}进入复习</button></div>`:''}
+      <div class="pn">${prev&&!isNote?`<button class="btn" data-open="ch:${prev}">← ${esc(chTitle(prev))}</button>`:'<span></span>'}${next&&!isNote?`<button class="btn" data-open="ch:${next}">${esc(chTitle(next))} →</button>`:''}</div>
+    </footer>
+  </article>
+  <aside class="rail2">
+    <div class="card lsec"><h3>本${isNote?'篇':'章'}的知识点</h3>${miniGraph(S.topic,240,150,isNote?null:d.id)}
+      <ul class="kp">${terms.map(id=>{const n=nodeOf(id),t=visibleNode(n)?tierOf(id):null;return `<li><a href="#" class="term ${S.reader?'':!visibleNode(n)?'unseen':n[4]==='old'?'old':t.k===0?'iso':''}" data-term="${id}">${esc(n[1])}</a>${S.reader?'':`<small>${n[4]==='old'?'已懂':!t?'未接入':`${t.ls.length} 条 · ${t.types.size} 角度`}</small>`}</li>`}).join('')}</ul></div>
+    ${backs.length?`<div class="card lsec"><h3>提到这一章的</h3>${backs.map(m=>`<button class="note" data-open="${m.kind}:${m.id}"><b>${esc(m.title)}</b><small>${m.kind==='note'?'笔记':'章节'}</small></button>`).join('')}</div>`:''}
+  </aside></div>`;
+}
+const s0=(b,d)=>b.chapters[d.id]?.summary||(LS().drafts[d.id]?null:null);
+function boardThumb(){const l=LESSONS[TOPICS[S.topic].lesson];return `<svg viewBox="0 0 960 540">${frame(l,l.beats.at(-1)[0]+l.beats.at(-1)[1]).out}</svg>`}
+
+/* 术语悬停卡 */
+function termPop(el){
+  const pop=$('#tpop'),n=nodeOf(el.dataset.term);if(!n)return;
+  const t=visibleNode(n)?tierOf(n[0]):null,ms=mentions(n[0]);
+  pop.innerHTML=`<b>${esc(n[1])}</b><p>${esc(n[6])}</p>${S.reader?'':`<p class="muted">${n[4]==='old'?'你已经懂的':!t?'还没接入知识网':`${esc(t.t)} · ${t.ls.length} 条联系`}</p>`}
+    ${t&&t.ls.length?`<div class="tl">${t.ls.slice(0,4).map(e=>`<span class="chip" style="color:${TYPES[e[2]].c}">${TYPES[e[2]].n} ${esc(nodeOf(e[0]===n[0]?e[1]:e[0])[1])}</span>`).join('')}</div>`:''}
+    <small class="muted">出现在 ${ms.length} 处${S.reader?'':' · 点击在知识网中查看'}</small>`;
+  const r=el.getBoundingClientRect();pop.style.left=Math.min(r.left,innerWidth-300)+'px';pop.style.top=(r.bottom+8)+'px';pop.hidden=false;
+}
+
+/* 公开站预览 */
+function drawSite(){
+  const items=[];
+  for(const [k,bk] of Object.entries(BOOKS)){const cur=S.topic;S.topic=k;
+    for(const c of bk.order)if(chStatus(c)==='final')items.push([bk.chapters[c]?.updated||'今天',bk.title,chTitle(c),'章节']);
+    for(const n of bk.notes)if(notePub(n))items.push([n.date,bk.title,n.title,'笔记']);
+    S.topic=cur}
+  $('#siteBody').innerHTML=`<div class="site">
+    <header><b>我的学习笔记</b><nav><a>合集</a><a>笔记</a><a>知识网</a><a>关于</a></nav><span class="sk">${ic('zin',14)}搜索 ⌘K</span></header>
+    <section class="shero"><h2>把学过的东西，连成一张网</h2><p>每篇文章里的知识点都能点开，看它和其他知识点是怎么连起来的。</p></section>
+    <h3>合集</h3>
+    <div class="scards">${Object.entries(BOOKS).map(([k,bk])=>{const cur=S.topic;S.topic=k;const fin=bk.order.filter(c=>chStatus(c)==='final').length;S.topic=cur;
+      return `<article><div class="scov">${miniGraph(k,320,170)}</div><b>${esc(bk.title)}</b><p>${esc(bk.sub)}</p><small>${fin} 章已发布 · 共 ${bk.order.length} 章</small></article>`}).join('')}</div>
+    <h3>最近更新</h3>
+    <ol class="tline">${items.map(i=>`<li><time>${esc(i[0])}</time><span><b>${esc(i[2])}</b><small>${esc(i[1])} · ${i[3]}</small></span></li>`).join('')}</ol>
+  </div>`;
+}
+
+/* ---------- 图形库：教学动画 / 交互图 / 图例 ----------
+   每个图都是 render(t, 参数) → SVG：同一时刻画出同一帧，可以拖进度、逐步看，
+   也能换「白板 / 黑板」两种皮肤（只换颜色变量，不换画法）。 */
+const cl01=x=>Math.max(0,Math.min(1,x)),seg=(t,a,b)=>cl01((t-a)/(b-a)),ez=x=>x<.5?2*x*x:1-(-2*x+2)**2/2,lerp=(a,b,p)=>a+(b-a)*p;
+const f1=n=>(+n).toFixed(1);
+const R=(x,y,w,h,st,rx=6,ex='')=>`<rect x="${f1(x)}" y="${f1(y)}" width="${f1(Math.max(0,w))}" height="${f1(Math.max(0,h))}" rx="${rx}" style="${st}" ${ex}/>`;
+const TX=(x,y,s,st='fill:var(--ink2)',size=13,anchor='middle',ex='')=>`<text x="${f1(x)}" y="${f1(y)}" font-size="${size}" text-anchor="${anchor}" style="${st}" ${ex}>${esc(s)}</text>`;
+const LN=(x1,y1,x2,y2,st,w=1.5,dash='')=>`<line x1="${f1(x1)}" y1="${f1(y1)}" x2="${f1(x2)}" y2="${f1(y2)}" style="${st}" stroke-width="${w}" ${dash?`stroke-dasharray="${dash}"`:''} stroke-linecap="round"/>`;
+const DR=(d,p,st,w=2,ex='')=>p<=0?'':`<path d="${d}" pathLength="1" stroke-dasharray="1 1" stroke-dashoffset="${(1-p).toFixed(3)}" fill="none" style="${st}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" ${ex}/>`;
+function AR(x1,y1,x2,y2,p,col,w=2){if(p<=0)return'';const x=lerp(x1,x2,p),y=lerp(y1,y2,p),a=Math.atan2(y2-y1,x2-x1),h=8;
+  return LN(x1,y1,x,y,`stroke:${col}`,w)+`<path d="M${f1(x-h*Math.cos(a-.45))} ${f1(y-h*Math.sin(a-.45))}L${f1(x)} ${f1(y)}L${f1(x-h*Math.cos(a+.45))} ${f1(y-h*Math.sin(a+.45))}" fill="none" style="stroke:${col}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`}
+const TOK=(x,y,s,st={})=>{const w=Math.max(44,[...s].reduce((a,c)=>a+(c.charCodeAt(0)>255?14:8),0)+20);
+  return R(x-w/2,y-15,w,30,`fill:${st.fill||'var(--bg2)'};stroke:${st.stroke||'var(--line)'};stroke-width:${st.sw||1.3}`,15)+TX(x,y+5,s,`fill:${st.ink||'var(--ink2)'};font-weight:${st.bold?700:500}`,13)};
+const VEC=(x,y,n,col,p=1,cs=12)=>Array.from({length:n},(_,i)=>R(x+i*(cs+2),y,cs,cs,`fill:${col};opacity:${(cl01(p*n-i)*.85).toFixed(2)}`,3)).join('');
+const HEAT=(x,y,m,cs,col,p=1,gap=2)=>m.map((r,j)=>r.map((v,i)=>R(x+i*cs,y+j*cs,cs-gap,cs-gap,`fill:${col};opacity:${(Math.max(.06,v)*cl01(p*m.length-j)).toFixed(2)}`,3)).join('')).join('');
+const softmax=a=>{const m=Math.max(...a),e=a.map(x=>Math.exp(x-m)),s=e.reduce((p,c)=>p+c,0);return e.map(x=>x/s)};
+const rowNorm=m=>m.map(r=>{const s=r.reduce((a,b)=>a+b,0);return r.map(v=>v/s)});
+const capAt=(v,t)=>{let c=v.steps[0][1];for(const [at,s] of v.steps)if(t>=at)c=s;return c};
+
+const ATT_TOK=['小猫','追着','球','跑','因为','它','饿','了'];
+const ATT_W={5:[.46,.04,.12,.05,.03,.18,.08,.04],6:[.38,.02,.03,.04,.05,.30,.14,.04],3:[.30,.22,.18,.12,.03,.05,.04,.06],2:[.10,.30,.35,.15,.02,.03,.02,.03]};
+const attW=q=>ATT_W[q]||rowNorm([ATT_TOK.map((_,j)=>Math.exp(-Math.abs(q-j)*1.2))])[0];
+
+const VIS=[
+/* ---------------- Transformer ---------------- */
+{id:'attn-lines',topic:'transformer',node:['attn','score','soft','wavg'],title:'「它」指谁？注意力连线',kind:'流程动画',dur:11,
+ params:[{id:'q',label:'发问的词',type:'choice',val:5,options:ATT_TOK.map((s,i)=>[i,s])}],
+ steps:[[0,'同一句话出现两次：上面一行是发问的词，下面一行是被看的词。'],[1.6,'选中「它」：它的 Query 要去问句子里的每一个词。'],[3,'和每个词的 Key 做点积，得到一个分数。'],[5.4,'softmax 把分数变成权重：「小猫」拿到了将近一半。'],[7.8,'按权重把各词的 Value 加起来，「它」的新表示就带上了「小猫」的信息。']],
+ render(t,P){const q=+P.q,w=attW(q),xs=ATT_TOK.map((_,i)=>62+i*74),top=74,bot=262;let o='';
+  const p0=seg(t,0,1.4),p1=seg(t,1.6,2.6),p2=seg(t,3,5),p3=ez(seg(t,5.4,7.2)),p4=seg(t,7.8,10.5);
+  ATT_TOK.forEach((s,j)=>{const d=lerp(-1,1,j/7);o+=`<g opacity="${cl01(p0*3-j/4)}">`+TOK(xs[j],top,s,j===q&&p1>0?{fill:'var(--q)',stroke:'var(--q)',ink:'#fff',bold:1}:{})+'</g>'});
+  ATT_TOK.forEach((s,j)=>{o+=`<g opacity="${cl01(p0*3-1-j/8)}">`+TOK(xs[j],bot,s,p3>0?{stroke:`color-mix(in srgb,var(--q) ${Math.round(w[j]*200)}%,var(--line))`,sw:1+w[j]*4}:{})+'</g>'});
+  if(p1>0)o+=`<circle cx="${xs[q]}" cy="${top}" r="${24+6*Math.sin(t*4)}" fill="none" style="stroke:var(--hi)" stroke-width="2" opacity="${p1*(t<3?1:.5)}"/>`;
+  ATT_TOK.forEach((_,j)=>{const d=`M${xs[q]} ${top+16}C${xs[q]} ${top+90} ${xs[j]} ${bot-90} ${xs[j]} ${bot-16}`;
+    const wd=lerp(1.2,1+16*w[j],p3),col=p3>0?'var(--q)':'var(--mut)';
+    o+=DR(d,cl01(p2*1.4-j*.05),`stroke:${col};opacity:${lerp(.55,.25+w[j]*1.4,p3).toFixed(2)}`,wd);
+    if(p2>.4){const sc=(Math.log(w[j])+3).toFixed(1);o+=TX(xs[j],bot+36,p3>.5?`${Math.round(w[j]*100)}%`:`分数 ${sc}`,`fill:${p3>.5?'var(--q)':'var(--mut)'};font-weight:${p3>.5?700:400}`,12)}
+    if(p3>0)o+=R(xs[j]-14,bot+46,28*1,6,'fill:var(--sub)',3)+R(xs[j]-14,bot+46,28*cl01(w[j]/.5)*p3,6,'fill:var(--q)',3);
+    if(p4>0){const k=cl01(p4*1.6-j*.06),bx=lerp(xs[j],xs[q],ez(k)),by=lerp(bot-18,top+20,ez(k));if(k>0&&k<1)o+=`<circle cx="${f1(bx)}" cy="${f1(by)}" r="${f1(2+w[j]*14)}" style="fill:var(--v)" opacity=".8"/>`}});
+  if(p4>0){o+=TX(xs[q]+46,top-26,'新的「'+ATT_TOK[q]+'」','fill:var(--o);font-weight:700',12,'start')+VEC(xs[q]+46,top-20,5,'var(--o)',cl01(p4*1.4-.3))}
+  o+=TX(25,top-24,'Query：发问的词','fill:var(--q);font-weight:700',11,'start')+TX(25,bot-24,'Key / Value：被看的词','fill:var(--k);font-weight:700',11,'start');
+  return o}},
+{id:'softmax-scale',topic:'transformer',node:['scale','soft','var'],title:'为什么要除以 √dₖ',kind:'交互实验',dur:12,
+ params:[{id:'dk',label:'维度 dₖ',type:'range',min:0,max:7,step:1,val:6,fmt:v=>Math.round(4*2**v)},{id:'scale',label:'除以 √dₖ',type:'toggle',val:false}],
+ steps:[[0,'6 个分数来自随机向量的点积。dₖ 越大，点积是越多项相加，方差约等于 dₖ。'],[6,'不缩放：分数之间差距被拉得很大，softmax 几乎把全部权重押在一个位置上，梯度接近 0。'],[8,'除以 √dₖ：方差回到 1，权重重新分散开，梯度也回来了。']],
+ auto(t){return t<8?{dk:Math.min(7,t/6*7),scale:false}:{dk:7,scale:true}},
+ render(t,P){const dk=Math.round(4*2**P.dk),z=[1.2,-.4,.6,-1.1,.2,-.6],s=z.map(v=>v*(P.scale?1:Math.sqrt(dk))),p=softmax(s),mx=Math.max(...p);
+  const rng=Math.max(2,Math.ceil(Math.max(...s.map(Math.abs)))),x0=40,w0=260,mid=170;let o='';
+  o+=TX(x0,34,'分数 Q·K'+(P.scale?' ÷ √dₖ':''),'fill:var(--ink2);font-weight:700',14,'start')+TX(x0+w0,34,`范围 ±${rng}`,'fill:var(--mut)',11,'end');
+  o+=LN(x0,mid,x0+w0,mid,'stroke:var(--line)');
+  s.forEach((v,i)=>{const h=v/rng*110,x=x0+10+i*42;o+=R(x,h>0?mid-h:mid,30,Math.abs(h),`fill:${v>0?'var(--q)':'var(--k)'}`,4)+TX(x+15,h>0?mid-h-6:mid-h+14,v.toFixed(1),'fill:var(--mut)',10)});
+  const x1=360,w1=250;o+=TX(x1,34,'softmax 权重','fill:var(--ink2);font-weight:700',14,'start');
+  o+=LN(x1,280,x1+w1,280,'stroke:var(--line)');
+  p.forEach((v,i)=>{const h=v*220,x=x1+10+i*40;o+=R(x,280-h,28,h,`fill:${v===mx&&mx>.8?'var(--x)':'var(--o)'}`,4)+TX(x+14,272-h,`${Math.round(v*100)}%`,'fill:var(--ink2)',10)});
+  const g=(1-mx)*1.2;o+=TX(40,316,`dₖ = ${dk}`,'fill:var(--ink2);font-weight:700',16,'start')+TX(40,340,`分数方差 ≈ ${P.scale?1:dk}`,'fill:var(--mut)',12,'start');
+  o+=TX(360,316,'梯度强度','fill:var(--mut)',12,'start')+R(430,306,180,12,'fill:var(--sub)',6)+R(430,306,180*cl01(g),12,`fill:${g<.15?'var(--x)':'var(--o)'}`,6)+TX(430,340,g<.15?'几乎为 0：softmax 饱和，学不动':'正常',`fill:${g<.15?'var(--x)':'var(--o)'}`,12,'start');
+  return o}},
+{id:'pos-heat',topic:'transformer',node:['pos','emb'],title:'位置编码长什么样',kind:'交互实验',dur:11,
+ params:[{id:'pos',label:'位置',type:'range',min:0,max:39,step:1,val:12},{id:'k',label:'对照间隔 k',type:'range',min:1,max:12,step:1,val:5}],
+ steps:[[0,'每一列是一个位置，每一行是一个维度。蓝色是正值，橙色是负值。'],[4,'同一个维度沿着位置看，是一条正弦波：低维变化快，高维变化慢。'],[7.5,'频率各不相同的波叠在一起，每个位置都得到一组独一无二的数；相差 k 的两个位置之间，关系是固定的。']],
+ auto(t){return {pos:t<4?39:Math.round(lerp(0,39,seg(t,4,7.5)))}},
+ render(t,P){const d=24,N=40,cs=11.5,ch=7,x0=58,y0=26;let o='';const pe=(p,i)=>{const k=Math.floor(i/2),f=1/10000**(2*k/d);return i%2?Math.cos(p*f):Math.sin(p*f)};
+  const rv=seg(t,0,3.6);
+  for(let p=0;p<N;p++){if(p/N>rv)break;for(let i=0;i<d;i++){const v=pe(p,i);o+=R(x0+p*cs,y0+i*ch,cs-1,ch-1,`fill:${v>0?'var(--q)':'var(--t-cause,#c2410c)'};opacity:${(Math.abs(v)*.9).toFixed(2)}`,1)}}
+  o+=TX(x0-8,y0+8,'维度 0','fill:var(--mut)',10,'end')+TX(x0-8,y0+d*ch,'维度 23','fill:var(--mut)',10,'end')+TX(x0+N*cs/2,y0+d*ch+16,'位置 →','fill:var(--mut)',11);
+  if(t>=4||P.manual){const p=+P.pos,q=Math.min(N-1,p+ +P.k);o+=R(x0+p*cs-2,y0-4,cs+3,d*ch+6,'fill:none;stroke:var(--hi);stroke-width:2.5',3);
+    if(t>=7.5||P.manual)o+=R(x0+q*cs-2,y0-4,cs+3,d*ch+6,'fill:none;stroke:var(--v);stroke-width:2.5',3)+TX(x0+(p+q)/2*cs+cs/2,y0-8,`相差 ${P.k}`,'fill:var(--v);font-weight:700',11);
+    const yb=y0+d*ch+40,hh=70;[0,6,14].forEach((dim,j)=>{const cy=yb+j*0+hh/2;let path='';for(let x=0;x<N;x+=.25)path+=(x?'L':'M')+f1(x0+x*cs+cs/2)+' '+f1(yb+hh/2-pe(x,dim)*hh/2.4);
+      o+=`<path d="${path}" fill="none" style="stroke:${['var(--q)','var(--k)','var(--v)'][j]}" stroke-width="1.8" opacity=".85"/>`+`<circle cx="${f1(x0+p*cs+cs/2)}" cy="${f1(yb+hh/2-pe(p,dim)*hh/2.4)}" r="4.5" style="fill:${['var(--q)','var(--k)','var(--v)'][j]}"/>`+TX(x0+N*cs+8,yb+12+j*16,`维度 ${dim}`,`fill:${['var(--q)','var(--k)','var(--v)'][j]}`,10,'start')})}
+  return o}},
+{id:'causal-mask',topic:'transformer',node:['mask','dec'],title:'因果掩码：不许偷看后面',kind:'流程动画',dur:11,
+ params:[{id:'mask',label:'加掩码',type:'toggle',val:true}],
+ steps:[[0,'解码时的分数表：每一行是正在生成的位置，每一列是它可以看的位置。'],[2.2,'第 i 行不能看 i 之后的词：把右上角的分数设成负无穷。'],[5.2,'softmax 之后，被遮住的位置权重恰好是 0。'],[8,'所以生成第 i 个词时，只用到它左边已经生成的内容。']],
+ render(t,P){const T=['<s>','我','喜欢','读','论文'],n=5,cs=46,x0=230,y0=70;let o='';
+  const base=[[3,1,2,0,1],[1,3,1,2,0],[2,2,3,1,1],[1,2,3,2,1],[1,1,2,3,3]];
+  const pm=P.mask?seg(t,2.2,4.8):0,ps=seg(t,5.2,7.2),pg=seg(t,8,10.8);
+  T.forEach((s,i)=>{o+=TX(x0+i*cs+cs/2-2,y0-12,s,'fill:var(--k);font-weight:600',12)+TX(x0-12,y0+i*cs+cs/2+3,s,'fill:var(--q);font-weight:600',12,'end')});
+  o+=TX(x0+n*cs/2,y0-34,'可以看的位置（Key）','fill:var(--mut)',11)+`<text x="${x0-62}" y="${y0+n*cs/2}" font-size="11" text-anchor="middle" style="fill:var(--mut)" transform="rotate(-90 ${x0-62} ${y0+n*cs/2})">正在生成（Query）</text>`;
+  const W=base.map((r,i)=>softmax(r.map((v,j)=>P.mask&&j>i?-1e9:v)));
+  for(let i=0;i<n;i++)for(let j=0;j<n;j++){const x=x0+j*cs,y=y0+i*cs,masked=P.mask&&j>i,cover=masked&&cl01(pm*(n+1)-(n-1-i+j-i)*.35)>0;
+    const v=ps>0?W[i][j]:base[i][j]/4;
+    o+=R(x,y,cs-4,cs-4,`fill:${ps>0?'var(--q)':'var(--mut)'};opacity:${cover&&ps===0?.05:(Math.max(.06,v)*(ps>0?lerp(.25,1,ps):.6)).toFixed(2)}`,6);
+    if(cover)o+=R(x,y,cs-4,cs-4,'fill:var(--x);opacity:.14',6)+TX(x+cs/2-2,y+cs/2+3,'−∞','fill:var(--x);font-weight:700',12);
+    else o+=TX(x+cs/2-2,y+cs/2+3,ps>.5?`${Math.round(W[i][j]*100)}`:String(base[i][j]),`fill:${ps>.5&&W[i][j]>.35?'#fff':'var(--ink2)'}`,11)}
+  if(pg>0){const i=Math.min(n-1,Math.floor(pg*n));o+=R(x0-4,y0+i*cs-4,n*cs+4,cs+4,'fill:none;stroke:var(--hi);stroke-width:2.5',8)+AR(x0+n*cs+10,y0+i*cs+cs/2-2,x0+n*cs+70,y0+i*cs+cs/2-2,1,'var(--hi)')+TX(x0+n*cs+78,y0+i*cs+cs/2+2,i<n-1?`生成「${T[i+1]}」`:'生成「。」','fill:var(--hi);font-weight:700',12,'start')}
+  if(!P.mask)o+=TX(320,345,'没有掩码：训练时每个位置都能看到答案，模型学会了作弊。','fill:var(--x);font-weight:600',12);
+  return o}},
+{id:'multi-head',topic:'transformer',node:['mha','attn'],title:'多头注意力：每个头看一种关系',kind:'流程动画',dur:10,
+ params:[{id:'focus',label:'看哪个头',type:'choice',val:-1,options:[[-1,'全部'],[0,'头 1'],[1,'头 2'],[2,'头 3']]}],
+ steps:[[0,'同一句话交给几个头，每个头有自己的 Q、K、V 矩阵。'],[3.2,'每个头学到不同的关系：相邻的词、指代、动作和它的对象。'],[6.4,'把各头的结果拼接起来，再乘一个矩阵，混合成最终输出。']],
+ render(t,P){const T=['小猫','追着','球','跑','因为','它'],n=6,cs=24;let o='';
+  const mk=f=>rowNorm(Array.from({length:n},(_,i)=>Array.from({length:n},(_,j)=>.04+f(i,j))));
+  const H=[[mk((i,j)=>j===i?.5:j===i-1?.8:0),'相邻的词','var(--q)'],[mk((i,j)=>i===5&&j===0?2.2:j===i?.6:0),'「它」→「小猫」','var(--v)'],[mk((i,j)=>(i===1&&j===2)||(i===3&&j===0)?1.8:j===i?.6:0),'动作 → 对象','var(--k)']];
+  H.forEach(([m,lab,col],h)=>{const x=24+h*196,y=56,p=seg(t,h*.9,h*.9+1.6),dim=P.focus>=0&&+P.focus!==h;
+    o+=`<g opacity="${dim?.18:1}">`+TX(x+n*cs/2+18,y-22,`头 ${h+1}`,`fill:${col};font-weight:700`,13)+(t>=3.2?TX(x+n*cs/2+18,y-6,lab,'fill:var(--mut)',11):'');
+    T.forEach((s,i)=>{o+=TX(x+34+i*cs+cs/2,y+n*cs+14,s[0],'fill:var(--mut)',10)+TX(x+28,y+i*cs+cs/2+4,s,'fill:var(--mut)',10,'end')});
+    o+=HEAT(x+34,y,m,cs,col,p);
+    if(t>=3.2){m.forEach((r,i)=>r.forEach((v,j)=>{if(v>.45)o+=R(x+34+j*cs-2,y+i*cs-2,cs+2,cs+2,`fill:none;stroke:var(--hi);stroke-width:2`,5,`opacity="${seg(t,3.2,4)}"`)}))}
+    const pc=seg(t,6.4+h*.3,8);if(pc>0){const vx=lerp(x+60,250+h*48,ez(pc)),vy=lerp(y+n*cs+28,262,ez(pc));o+=VEC(vx,vy,3,col,1,12)}
+    o+='</g>'});
+  if(t>=6.4){o+=R(240,254,150,30,'fill:none;stroke:var(--line);stroke-dasharray:4 4',8)+TX(315,300,'拼接','fill:var(--mut)',11);
+    const pw=seg(t,8,9.6);o+=AR(395,269,450,269,pw,'var(--ink2)')+(pw>0?TX(422,260,'× Wᴼ','fill:var(--ink2);font-weight:700',12):'')+(pw>.6?VEC(458,263,5,'var(--o)',seg(t,8.8,9.8))+TX(492,300,'输出','fill:var(--o);font-weight:700',11):'')}
+  return o}},
+{id:'arch-flow',topic:'transformer',node:['enc','dec','res','ln','ffn','xattn'],title:'编码器和解码器：数据怎么流',kind:'结构图',dur:13,
+ params:[{id:'res',label:'显示残差',type:'toggle',val:true}],
+ steps:[[0,'左边是编码器，右边是解码器。数据从下往上流。'],[1.5,'输入先变成词嵌入，再加上位置编码。'],[3.4,'编码器层：多头自注意力和前馈网络，各包着一层残差和归一化，重复 N 次。'],[6.6,'编码器的输出交给解码器的交叉注意力：解码器用自己的 Query 去查它。'],[9.4,'解码器最后经过线性层和 softmax，得到下一个词的概率。']],
+ render(t,P){let o='';const E=[['输入',318,'var(--mut)'],['词嵌入 + 位置编码',282,'var(--k)'],['多头自注意力',232,'var(--q)'],['相加 & 归一化',200,'var(--mut)'],['前馈网络',166,'var(--o)'],['相加 & 归一化',134,'var(--mut)']];
+  const Dd=[['已生成的词（右移）',318,'var(--mut)'],['词嵌入 + 位置编码',282,'var(--k)'],['掩码自注意力',238,'var(--q)'],['相加 & 归一化',208,'var(--mut)'],['交叉注意力',176,'var(--v)'],['相加 & 归一化',146,'var(--mut)'],['前馈网络',114,'var(--o)'],['相加 & 归一化',84,'var(--mut)'],['线性 + softmax',44,'var(--hi)']];
+  const box=([s,y,c],x,w,p)=>p<=0?'':`<g opacity="${p}">`+R(x,y-12,w,26,`fill:color-mix(in srgb,${c} 14%,var(--bg2));stroke:${c};stroke-width:1.3`,8)+TX(x+w/2,y+5,s,'fill:var(--ink2);font-weight:500',12)+'</g>';
+  const ex=50,ew=200,dx=370,dw=220;
+  E.forEach((b,i)=>o+=box(b,ex,ew,seg(t,i*.45,i*.45+.6)));Dd.forEach((b,i)=>o+=box(b,dx,dw,seg(t,1+i*.4,1.6+i*.4)));
+  o+=R(ex-12,120,ew+24,128,'fill:none;stroke:var(--line);stroke-dasharray:5 5',12)+TX(ex+ew+20,126,'× N','fill:var(--mut);font-weight:700',12,'start');
+  o+=R(dx-12,72,dw+24,184,'fill:none;stroke:var(--line);stroke-dasharray:5 5',12)+TX(dx+dw+20,78,'× N','fill:var(--mut);font-weight:700',12,'start');
+  if(P.res){[[ex,232,200],[ex,166,134]].forEach(([x,a,b])=>o+=`<path d="M${x} ${a+14}C${x-30} ${a+14} ${x-30} ${b} ${x} ${b}" fill="none" style="stroke:var(--mut)" stroke-dasharray="3 4" stroke-width="1.4" opacity="${seg(t,3.4,4.4)}"/>`);
+    [[dx,238,208],[dx,176,146],[dx,114,84]].forEach(([x,a,b])=>o+=`<path d="M${x} ${a+14}C${x-30} ${a+14} ${x-30} ${b} ${x} ${b}" fill="none" style="stroke:var(--mut)" stroke-dasharray="3 4" stroke-width="1.4" opacity="${seg(t,4,5)}"/>`);
+    if(t>3.4)o+=TX(ex-44,186,'残差','fill:var(--mut)',10,'start')}
+  const flow=(pts,p,col)=>{if(p<=0||p>=1)return'';const k=p*(pts.length-1),i=Math.floor(k),f=k-i,a=pts[i],b=pts[Math.min(i+1,pts.length-1)];return [0,.33,.66].map(d=>{const kk=Math.max(0,k-d*1.2),ii=Math.floor(kk),ff=kk-ii,A=pts[ii],Bp=pts[Math.min(ii+1,pts.length-1)];return `<circle cx="${f1(lerp(A[0],Bp[0],ff))}" cy="${f1(lerp(A[1],Bp[1],ff))}" r="${5-d*4}" style="fill:${col}"/>`}).join('')};
+  o+=flow([[150,318],[150,282],[150,232],[150,200],[150,166],[150,134],[150,104]],seg(t,1.5,6.4),'var(--q)');
+  const pe=seg(t,6.6,8.2);if(pe>0)o+=DR(`M150 120C150 60 300 40 ${dx} 176`,pe,'stroke:var(--v)',2.5)+(pe>.9?TX(260,58,'编码器输出','fill:var(--v);font-weight:700',11):'');
+  o+=flow([[480,318],[480,282],[480,238],[480,208],[480,176],[480,146],[480,114],[480,84],[480,44],[480,14]],seg(t,7.2,12),'var(--v)');
+  if(t>11.6)o+=TX(480,20,'下一个词：「论文」','fill:var(--hi);font-weight:700',13);
+  return o}},
+/* ---------------- MySQL ---------------- */
+{id:'bpt-search',topic:'mysql',node:['bpt','disk','hash'],title:'B+ 树：等值查找和范围扫描',kind:'交互实验',dur:10,
+ params:[{id:'key',label:'查找 id',type:'range',min:1,max:30,step:1,val:15},{id:'range',label:'范围查询（往后 10）',type:'toggle',val:true}],
+ steps:[[0,'每个方框是一页。上面两层只存键和指针，叶子存全部数据。'],[1.2,'等值查找：从根开始比较，每往下一层读一页。'],[4.6,'到了叶子就找到了：一共只读 3 页。'],[5.8,'范围查询：找到起点后，顺着叶子之间的链表往右走，不用回到根。']],
+ render(t,P){const k=+P.key,hi=k+10,L=[[1,3,5],[6,8,9],[10,13,15],[16,18,19],[20,23,25],[26,28,30]],I=[[6],[16],[26]];let o='';
+  const ii=k<10?0:k<20?1:2,li=ii*2+(k>=I[ii][0]?1:0),lx=i=>16+i*104,ix=i=>72+i*208;
+  const page=(x,y,w,keys,hl,found)=>R(x,y,w,32,`fill:${hl?'color-mix(in srgb,var(--hi) 16%,var(--bg2))':'var(--bg2)'};stroke:${hl?'var(--hi)':'var(--line)'};stroke-width:${hl?2.2:1.3}`,8)+keys.map((v,j)=>TX(x+(j+.5)*w/keys.length,y+21,String(v),`fill:${found&&found(v)?'var(--o)':'var(--ink2)'};font-weight:${found&&found(v)?800:500}`,13)).join('')+keys.slice(1).map((_,j)=>LN(x+(j+1)*w/keys.length,y+6,x+(j+1)*w/keys.length,y+26,'stroke:var(--line)',1)).join('');
+  const s1=seg(t,1.2,2.4),s2=seg(t,2.4,3.6),s3=seg(t,3.6,4.6),io=(s1>0)+(s2>0)+(s3>0);
+  [[0,ii],[1,ii],[2,li]].forEach(()=>{});
+  o+=I.map((_,i)=>LN(320,72,ix(i)+48,110,`stroke:${s2>0&&i===ii?'var(--hi)':'var(--line)'}`,s2>0&&i===ii?2.5:1.3)).join('');
+  L.forEach((_,i)=>{const pi=Math.floor(i/2);o+=LN(ix(pi)+48,142,lx(i)+48,190,`stroke:${s3>0&&i===li?'var(--hi)':'var(--line)'}`,s3>0&&i===li?2.5:1.3)});
+  o+=page(260,40,120,[10,20],s1>0&&s2===0);
+  I.forEach((ks,i)=>o+=page(ix(i),110,96,ks,s2>0&&s3===0&&i===ii));
+  const sc=P.range?seg(t,5.8,9.6):0,scanTo=lerp(li,5.99,sc);
+  L.forEach((ks,i)=>{const inR=v=>P.range?(v>=k&&v<=hi&&(i<=scanTo||t>=9.6)):v===k&&s3>0;o+=page(lx(i),190,96,ks,(s3>0&&i===li)||(sc>0&&i>li&&i<=scanTo&&ks.some(v=>v<=hi)),inR);if(i<5)o+=AR(lx(i)+96,206,lx(i)+104,206,1,'var(--k)',1.5)});
+  if(sc>0)o+=DR(`M${lx(li)+48} 236 L${f1(lx(Math.min(5,Math.floor(scanTo)))+48)} 236`,1,'stroke:var(--hi)',2.5)+TX(lx(li)+48,254,'顺着链表往右','fill:var(--hi);font-weight:600',11,'start');
+  o+=TX(16,290,P.range?`WHERE id BETWEEN ${k} AND ${hi}`:`WHERE id = ${k}`,'fill:var(--ink2);font-weight:700;font-family:ui-monospace,Menlo,monospace',14,'start');
+  o+=TX(16,318,`读了 ${io} 页`,'fill:var(--q);font-weight:700',14,'start')+TX(110,318,'· 每页一次磁盘 IO','fill:var(--mut)',12,'start');
+  if(!L.flat().includes(k)&&t>4.6)o+=TX(16,342,`叶子里没有 ${k}：等值查询返回空，但范围查询照样从这里开始往右走。`,'fill:var(--mut)',12,'start');
+  o+=TX(624,318,'哈希索引只能等值查，做不了这种往右走','fill:var(--x)',11,'end');
+  return o}},
+{id:'back-table',topic:'mysql',node:['back','sec','clu','cover'],title:'回表：二级索引只给你主键',kind:'流程动画',dur:9,
+ params:[{id:'cover',label:'只查 id 和 name（覆盖索引）',type:'toggle',val:false}],
+ steps:[[0,'左边是 name 上的二级索引，叶子按 name 排序，只存主键。右边是主键索引，叶子存整行。'],[1.4,'先在 name 索引里找到 Bob，拿到主键 7。'],[3.6,'拿着 7 回到主键索引再查一次：这一步就是回表。'],[6.2,'整行数据取回来，查询结束。']],
+ render(t,P){let o='';const S2=[['Amy',12],['Bob',7],['Cat',3],['Dan',9]],C=[[3,'Cat',22,'上海'],[7,'Bob',31,'北京'],[9,'Dan',27,'深圳'],[12,'Amy',25,'杭州']];
+  const p1=seg(t,1.4,3),p2=P.cover?0:seg(t,3.6,5.6),p3=seg(t,P.cover?3.6:6.2,P.cover?5:7.6);
+  o+=TX(30,40,P.cover?"SELECT id, name FROM user WHERE name='Bob'":"SELECT * FROM user WHERE name='Bob'",'fill:var(--ink2);font-weight:700;font-family:ui-monospace,Menlo,monospace',13,'start');
+  const tri=(x,lab,c)=>`<path d="M${x+90} 64L${x+20} 104H${x+160}Z" style="fill:color-mix(in srgb,${c} 14%,transparent);stroke:${c}" stroke-width="1.3"/>`+TX(x+90,96,lab,`fill:${c};font-weight:700`,12);
+  o+=tri(30,'name 索引','var(--k)')+`<g opacity="${P.cover?.3:1}">`+tri(360,'主键索引','var(--q)')+'</g>';
+  S2.forEach(([n,id],i)=>{const y=118+i*34,h=p1>0&&n==='Bob';o+=R(30,y,180,28,`fill:${h?'color-mix(in srgb,var(--hi) 18%,var(--bg2))':'var(--bg2)'};stroke:${h?'var(--hi)':'var(--line)'}`,6)+TX(70,y+19,n,'fill:var(--ink2)',12)+TX(160,y+19,`→ 主键 ${id}`,`fill:${h?'var(--hi)':'var(--mut)'};font-weight:${h?700:400}`,12)});
+  C.forEach(([id,n,a,c],i)=>{const y=118+i*34,h=p2>.5&&id===7;o+=`<g opacity="${P.cover?.3:1}">`+R(360,y,250,28,`fill:${h?'color-mix(in srgb,var(--hi) 18%,var(--bg2))':'var(--bg2)'};stroke:${h?'var(--hi)':'var(--line)'}`,6)+[String(id),n,String(a),c].map((s,j)=>TX(385+j*62,y+19,s,`fill:${j===0?'var(--q)':'var(--ink2)'};font-weight:${j===0?700:400}`,12)).join('')+'</g>'});
+  if(p2>0)o+=DR('M210 166C290 166 290 166 360 166',p2,'stroke:var(--hi)',2.5)+TX(285,156,'回表','fill:var(--hi);font-weight:800',13);
+  if(P.cover&&t>3.6)o+=TX(485,300,'不需要：要的列都在 name 索引里','fill:var(--o);font-weight:700',12);
+  if(p3>0){o+=R(30,270,P.cover?180:580,40,'fill:color-mix(in srgb,var(--o) 12%,var(--bg2));stroke:var(--o)',8,`opacity="${p3}"`)+TX(46,295,P.cover?'结果：7, Bob':'结果：7, Bob, 31, 北京','fill:var(--o);font-weight:700',13,'start')}
+  o+=TX(30,340,`共查了 ${1+(p2>0?1:0)} 棵树`,'fill:var(--q);font-weight:700',13,'start');
+  return o}},
+{id:'mvcc-chain',topic:'mysql',node:['mvcc','undo','iso'],title:'MVCC：顺着版本链找能看的那一版',kind:'交互实验',dur:11,
+ params:[{id:'iso',label:'隔离级别',type:'choice',val:'RR',options:[['RR','可重复读'],['RC','读已提交']]}],
+ steps:[[0,'一行数据被改过三次：最新版本在上面，旧版本通过 undo log 串成一条链。'],[2,'这是第二次读（事务 200 和 300 此时都已提交）。读之前先拿一个 ReadView。'],[4,'从最新版本开始，逐个判断「这一版对我可见吗」。'],[8.4,'找到第一个可见的版本，就读它。']],
+ render(t,P){let o='';const RR=P.iso==='RR',V=[['C',300],['B',200],['A',100]],rv=RR?{act:[200],min:200,next:260}:{act:[],min:310,next:310};
+  const vis=tr=>tr<rv.min||(tr<rv.next&&!rv.act.includes(tr));
+  V.forEach(([n,tr],i)=>{const y=40+i*92,p=seg(t,i*.5,i*.5+.6),ci=seg(t,4+i*1.5,5.2+i*1.5),stop=V.findIndex(v=>vis(v[1])),checked=i<=stop&&ci>0,ok=vis(tr);
+    o+=`<g opacity="${p}">`+R(40,y,240,56,`fill:${checked?(ok?'color-mix(in srgb,var(--o) 14%,var(--bg2))':'color-mix(in srgb,var(--x) 10%,var(--bg2))'):'var(--bg2)'};stroke:${checked?(ok?'var(--o)':'var(--x)'):'var(--line)'};stroke-width:${checked?2:1.3}`,10)+TX(60,y+24,`name = '${n}'`,'fill:var(--ink2);font-weight:700;font-family:ui-monospace,Menlo,monospace',13,'start')+TX(60,y+44,`由事务 ${tr} 写入`,'fill:var(--mut)',12,'start')+(i?'':TX(270,y+20,'最新','fill:var(--mut)',10,'end'))+'</g>';
+    if(i<2)o+=AR(160,y+58,160,y+90,p,'var(--mut)',1.5)+(p>0?TX(170,y+78,'undo log','fill:var(--mut)',10,'start'):'');
+    if(checked){const why=tr>=rv.next?`${tr} ≥ ${rv.next}：之后才开始`:rv.act.includes(tr)?`${tr} 在活跃列表：未提交`:tr<rv.min?`${tr} < ${rv.min}：早已提交`:`${tr} 已提交`;
+      o+=TX(296,y+24,ok?'✓ 可见':'✗ 不可见',`fill:${ok?'var(--o)':'var(--x)'};font-weight:800`,13,'start')+TX(296,y+44,why,'fill:var(--mut)',12,'start')}});
+  const pr=seg(t,2,3);o+=`<g opacity="${pr}">`+R(470,40,150,110,'fill:color-mix(in srgb,var(--q) 10%,var(--bg2));stroke:var(--q)',10)+TX(545,62,'ReadView','fill:var(--q);font-weight:800',13)+TX(484,86,`活跃事务 [${rv.act.join(', ')}]`,'fill:var(--ink2)',11,'start')+TX(484,106,`最小活跃 ${rv.min}`,'fill:var(--ink2)',11,'start')+TX(484,126,`下一个事务号 ${rv.next}`,'fill:var(--ink2)',11,'start')+TX(545,170,RR?'可重复读：沿用第一次读时的':'读已提交：每次读都新拿一个',`fill:var(--q)`,10)+'</g>';
+  if(t>=8.4){const r=V.find(v=>vis(v[1]));o+=R(470,250,150,60,'fill:color-mix(in srgb,var(--o) 14%,var(--bg2));stroke:var(--o)',10)+TX(545,276,'读到','fill:var(--mut)',11)+TX(545,298,`name = '${r[0]}'`,'fill:var(--o);font-weight:800;font-family:ui-monospace,Menlo,monospace',14)}
+  return o}},
+{id:'two-phase',topic:'mysql',node:['2pc','redo','binlog'],title:'两阶段提交：崩在哪一步会怎样',kind:'时序图',dur:10,
+ params:[{id:'crash',label:'在哪里崩溃',type:'choice',val:1,options:[[0,'不崩溃'],[1,'写完 redo prepare 后'],[2,'写完 binlog 后'],[3,'commit 之后']]}],
+ steps:[[0,'一次更新要写两份日志：InnoDB 的 redo log 和 Server 层的 binlog。'],[1.2,'第一阶段：redo log 写入并标记为 prepare。'],[3.6,'然后写 binlog。'],[5.6,'第二阶段：把 redo log 标记为 commit。'],[7.6,'重启恢复时，看 redo 的状态和 binlog 是否完整来决定提交还是回滚。']],
+ render(t,P){let o='';const lanes=[['执行器',90],['redo log（InnoDB）',320],['binlog（Server）',540]],cr=+P.crash;
+  lanes.forEach(([s,x])=>o+=R(x-70,20,140,30,'fill:var(--sub);stroke:var(--line)',8)+TX(x,40,s,'fill:var(--ink2);font-weight:700',12)+LN(x,52,x,300,'stroke:var(--line)',1.5,'4 4'));
+  const ev=[[1.2,90,320,'写 redo','prepare','var(--hi)',100],[3.6,90,540,'写 binlog','完整','var(--k)',160],[5.6,90,320,'提交','commit','var(--o)',220]];
+  ev.forEach(([at,a,b,lab,st,c,y],i)=>{if(cr&&i>=cr)return;const p=seg(t,at,at+1.2);o+=AR(a,y,b-6,y,p,'var(--ink2)',1.6)+(p>0?TX((a+b)/2,y-8,lab,'fill:var(--ink2)',12):'')+(p>=1?R(b-40,y-14,80,28,`fill:color-mix(in srgb,${c} 16%,var(--bg2));stroke:${c}`,8)+TX(b,y+5,st,`fill:${c};font-weight:800`,12):'')});
+  if(cr){const y=[0,130,190,250][cr],pc=seg(t,[0,2.6,5,7][cr],[0,3.2,5.6,7.6][cr]);if(pc>0)o+=`<g opacity="${pc}">`+LN(30,y,610,y,'stroke:var(--x)',2,'6 5')+TX(610,y-6,'✕ 崩溃','fill:var(--x);font-weight:800',12,'end')+'</g>'}
+  if(t>=7.6){const verdict=cr===1?['回滚','redo 只有 prepare，binlog 里没有这条：主从都当它没发生']:cr===2?['提交','redo 是 prepare，但 binlog 完整：从库会执行它，所以主库也补提交']:cr===3?['已提交','两份日志都完整']:['正常提交','两阶段都走完了'];
+    o+=R(30,300,580,48,`fill:color-mix(in srgb,${cr===1?'var(--x)':'var(--o)'} 12%,var(--bg2));stroke:${cr===1?'var(--x)':'var(--o)'}`,10)+TX(48,329,'恢复结果：'+verdict[0],`fill:${cr===1?'var(--x)':'var(--o)'};font-weight:800`,14,'start')+TX(190,329,verdict[1],'fill:var(--ink2)',12,'start')}
+  return o}},
+{id:'phantom-gap',topic:'mysql',node:['phantom','gap','iso'],title:'幻读和间隙锁',kind:'时序图',dur:10,
+ params:[{id:'gap',label:'加间隙锁（当前读）',type:'toggle',val:false}],
+ steps:[[0,'表里已有 id 为 10、20、30 的三行。两个事务同时在跑。'],[1.2,'事务 A 读 10 到 30 之间的行：3 行。'],[3.4,'事务 B 想插入 id = 25。'],[6,'事务 A 再读同一个范围。']],
+ render(t,P){let o='';const G=P.gap,xs=v=>60+v*17;
+  o+=LN(40,80,600,80,'stroke:var(--line)',2);[0,10,20,30].forEach(v=>o+=TX(xs(v),100,String(v),'fill:var(--mut)',11));
+  const rows=[10,20,30],p1=seg(t,1.2,2.4),p2=seg(t,3.4,4.6),p3=seg(t,6,7.4),ins=!G&&p2>=1;
+  if(G&&p1>0)o+=R(xs(10),58,xs(30)-xs(10)+8,40,'fill:var(--x);opacity:.1',8)+TX(xs(20),52,'A 锁住了记录和它们之间的间隙','fill:var(--x);font-weight:700',11);
+  rows.forEach(v=>o+=`<circle cx="${xs(v)}" cy="80" r="9" style="fill:var(--q)"/>`);
+  if(p2>0)o+=`<circle cx="${xs(25)}" cy="${f1(lerp(30,80,ins?1:ez(p2)*.5))}" r="9" style="fill:${G?'var(--x)':'var(--o)'}" opacity="${G?.6:1}"/>`+(G&&p2>=1?TX(xs(25),24,'B 被挡住，要等 A 提交','fill:var(--x);font-weight:700',11):'');
+  const lane=(y,lab,c)=>TX(30,y,lab,`fill:${c};font-weight:800`,13,'start')+LN(110,y-4,610,y-4,'stroke:var(--line)',1.5,'3 4');
+  o+=lane(160,'事务 A','var(--q)')+lane(230,'事务 B','var(--k)');
+  const ev=(x,y,s,p,c)=>p>0?`<g opacity="${p}">`+R(x,y-20,170,30,`fill:color-mix(in srgb,${c} 12%,var(--bg2));stroke:${c}`,8)+TX(x+85,y,s,'fill:var(--ink2)',11)+'</g>':'';
+  o+=ev(120,160,'SELECT 10~30 → 3 行',p1,'var(--q)')+ev(300,230,G?'INSERT 25 → 等待…':'INSERT 25 并提交',p2,G?'var(--x)':'var(--k)')+ev(440,160,`再 SELECT → ${ins?4:3} 行`,p3,ins?'var(--x)':'var(--o)');
+  if(t>=8)o+=R(40,270,570,56,`fill:color-mix(in srgb,${ins?'var(--x)':'var(--o)'} 12%,var(--bg2));stroke:${ins?'var(--x)':'var(--o)'}`,10)+TX(60,294,ins?'幻读：同一个范围两次读到的行数不一样':'没有幻读：间隙被锁住，新行插不进来',`fill:${ins?'var(--x)':'var(--o)'};font-weight:800`,14,'start')+TX(60,315,ins?'打开上面的「加间隙锁」再看一遍。':'代价是事务 B 要等 A 提交以后才能插入。','fill:var(--mut)',12,'start');
+  return o}},
+{id:'leftmost',topic:'mysql',node:['left','bpt','sort'],title:'最左前缀：电话簿只按姓排',kind:'交互实验',dur:8,
+ params:[{id:'qq',label:'查询条件',type:'choice',val:'last',options:[['last',"姓 = '王'"],['both',"姓 = '王' 且 名 = '伟'"],['first',"只有 名 = '伟'"]]}],
+ steps:[[0,'联合索引 (姓, 名)：先按姓排，姓相同再按名排。'],[1.2,'按条件在索引里找。'],[5,'能用上索引时命中的是连续的一段；用不上时只能一行行扫。']],
+ render(t,P){let o='';const rows=[['李','明'],['李','娜'],['王','芳'],['王','伟'],['王','磊'],['张','伟'],['张','静'],['赵','伟'],['赵','敏'],['周','杰']];
+  const m=r=>P.qq==='last'?r[0]==='王':P.qq==='both'?r[0]==='王'&&r[1]==='伟':r[1]==='伟';
+  const scan=P.qq==='first',p=seg(t,1.2,5),cur=scan?Math.floor(p*rows.length):-1;
+  rows.forEach((r,i)=>{const y=34+i*29,hit=m(r)&&(scan?i<=cur:p>.6),look=scan?i===cur&&p<1:false;
+    o+=R(60,y,200,25,`fill:${hit?'color-mix(in srgb,var(--o) 18%,var(--bg2))':look?'color-mix(in srgb,var(--hi) 18%,var(--bg2))':'var(--bg2)'};stroke:${hit?'var(--o)':look?'var(--hi)':'var(--line)'}`,6)+TX(110,y+17,r[0],'fill:var(--ink2);font-weight:700',13)+TX(200,y+17,r[1],'fill:var(--ink2)',13)});
+  o+=TX(110,24,'姓（先排）','fill:var(--q);font-weight:700',11)+TX(200,24,'名（姓相同时再排）','fill:var(--k);font-weight:700',11);
+  if(!scan&&p>0){const idx=rows.map((r,i)=>m(r)?i:-1).filter(i=>i>=0),a=idx[0],b=idx.at(-1),lo=Math.round(lerp(0,a,ez(cl01(p*1.6)))),hi=Math.round(lerp(rows.length-1,b,ez(cl01(p*1.6))));
+    o+=R(52,34+lo*29-4,216,(hi-lo+1)*29+4,'fill:none;stroke:var(--q);stroke-width:2.5',8)+AR(290,34+(lo+hi+1)/2*29,270,34+(lo+hi+1)/2*29,1,'var(--q)')+TX(300,38+(lo+hi+1)/2*29,'二分缩小到连续的一段','fill:var(--q);font-weight:700',12,'start')}
+  if(scan&&p>0)o+=AR(290,34+cur*29+12,270,34+cur*29+12,1,'var(--hi)')+TX(300,38+cur*29+12,`逐行扫描：第 ${Math.min(cur+1,10)} 行`,'fill:var(--hi);font-weight:700',12,'start');
+  if(t>=5)o+=R(300,280,320,56,`fill:color-mix(in srgb,${scan?'var(--x)':'var(--o)'} 12%,var(--bg2));stroke:${scan?'var(--x)':'var(--o)'}`,10)+TX(316,303,scan?'用不上索引：名只在姓相同时才有序':'用上了索引',`fill:${scan?'var(--x)':'var(--o)'};font-weight:800`,13,'start')+TX(316,324,scan?'就像只知道名，翻电话簿只能从头翻':'命中的行在索引里是挨在一起的','fill:var(--mut)',12,'start');
+  return o}}
+];
+/* ---------- 每个图的文字讲解：讲什么、图例、逐步讲解、误区、一句话、自测 ---------- */
+const EXP={
+'attn-lines':{intro:'自注意力在做一件很具体的事：处理一个词的时候，决定从句子里每个词那里各拿多少信息。这张图用「它」指代「小猫」的例子，把打分、归一化、加权求和三步拆开给你看。',
+ legend:[['--q','Query：正在发问的词（上排）'],['--k','Key / Value：被比较、被取信息的词（下排）'],['--v','流动的圆点：Value 按权重流回去'],['--o','绿色向量：加权求和后的新表示'],['--hi','琥珀圈：当前选中的发问词']],
+ exp:['上下两排是同一句话。注意力不是在两句话之间算，而是同一句话里每个词去看所有词，包括它自己，所以叫「自」注意力。',
+  '每个词都有三份向量：Query、Key、Value。现在选中「它」，只用到它的 Query；下排每个词只用到 Key 和 Value。',
+  '「它」的 Query 和每个词的 Key 做点积，得到一个分数。分数只表示「有多相关」，可以是负数，加起来也不等于 1，所以还不能直接当权重用。',
+  'softmax 把这一行分数变成权重：全为正，加起来等于 1。分数高的拿到大头，图里「小猫」约 46%，连线最粗。',
+  '最后用这些权重对所有词的 Value 加权求和，得到「它」的新向量。新向量里将近一半的信息来自「小猫」，模型就这样「知道」了指代关系。'],
+ pit:['误区：注意力权重就是词和词的字面相似度。分数来自 Query 和 Key 的点积，而 Q、K 是学出来的投影，衡量的是「对当前任务有多有用」。','误区：每个词只看别的词。它也会看自己，图里「它」给自己分了 18%。'],
+ take:'打分（Q·K）→ 归一化（softmax）→ 取信息（按权重加 V）。',
+ quiz:['如果把发问的词换成「饿」，权重会主要落在哪里？为什么？','主要落在「小猫」（约 38%）和「它」上：「饿」描述的是谁饿，指向的仍是小猫。在下面的参数里把发问的词换成「饿」就能验证。']},
+'softmax-scale':{intro:'论文里那个不起眼的 √dₖ 是有原因的：不缩放的话，维度一大，softmax 几乎只剩一个位置有权重，梯度也跟着消失。拖动 dₖ 自己看。',
+ legend:[['--q','正的分数'],['--k','负的分数'],['--o','softmax 权重（正常）'],['--x','红色：一个位置独占几乎全部权重（饱和）']],
+ exp:['假设 Q 和 K 的每一维都是均值 0、方差 1 的随机数。点积是 dₖ 项乘积相加，每项方差为 1，所以总方差约等于 dₖ，标准差约为 √dₖ。dₖ = 512 时，分数随便就能差出二三十。',
+  'softmax 对差距非常敏感：e²⁰ 比 e⁰ 大约五亿倍。分数差几十时，最大的那个几乎拿走全部权重，其余接近 0。这时 softmax 的导数几乎为 0，梯度传不回去，模型学不动。',
+  '除以 √dₖ 正好把标准差拉回 1，分数回到 softmax 的「敏感区」：权重分散开，梯度也正常了。这就是缩放点积注意力里「缩放」二字的来历。'],
+ pit:['误区：除以 √dₖ 是为了防止数值溢出。真正的原因是防止 softmax 饱和导致梯度消失，数值稳定只是附带的好处。','误区：除以 dₖ 会更好。那会把方差压到 1/dₖ，分数挤在 0 附近，权重几乎平均，注意力就失去了挑重点的能力。'],
+ take:'点积方差 ≈ dₖ → 除以 √dₖ 让方差回到 1 → softmax 不饱和，梯度不消失。',
+ quiz:['dₖ = 64 时，不缩放的分数标准差大约是多少？缩放后呢？','不缩放约为 √64 = 8；缩放后约为 1。']},
+'pos-heat':{intro:'自注意力分不清先后，所以要给每个位置一个独一无二的「坐标」。原论文用一组不同频率的正弦、余弦波生成这个坐标，这张热力图就是它的样子。',
+ legend:[['--q','蓝：正值'],['--t-cause','橙：负值（颜色越深，绝对值越大）'],['--hi','琥珀框：当前位置'],['--v','紫框：相差 k 的另一个位置']],
+ exp:['横轴是位置（第几个词），纵轴是维度。每一格是 PE(位置, 维度) 的值，在 −1 到 1 之间。偶数维用 sin，奇数维用 cos。',
+  '固定一个维度、沿着位置看，是一条正弦波。低维频率高，几个位置就转一圈；高维频率低，要很多位置才变化一点，就像钟表的秒针、分针和时针。',
+  '把一列竖着读，就是这个位置的编码向量。不同频率叠在一起，每个位置的向量都不一样。而且对任意固定的间隔 k，PE(p+k) 都能由 PE(p) 经过一个只和 k 有关的线性变换得到，模型因此容易学到相对位置。'],
+ pit:['误区：位置编码是拼接在词向量后面的。原论文是直接相加，维度和词嵌入相同。','误区：现在的大模型都用这种正弦编码。很多模型改用可学习的位置编码或旋转位置编码（RoPE），做法不同，目的一样：让模型知道顺序。'],
+ take:'每个位置一组多频率的波形值，直接加到词嵌入上；相对位置可以用线性变换表示。',
+ quiz:['为什么不直接用 1、2、3… 作为位置编码？','数值会随序列长度无限增大，和词嵌入的尺度不匹配，也不利于处理更长的序列；多频率正弦值始终在 −1 到 1 之间，而且能表示相对位置。']},
+'causal-mask':{intro:'解码器生成时是一个词一个词来的，训练时却整句一起算。为了不让模型在训练时偷看答案，要把每个位置之后的分数遮住。',
+ legend:[['--q','蓝色深浅：softmax 后的权重'],['--x','红色 −∞：被遮住的位置'],['--hi','琥珀框：当前正在生成的这一行']],
+ exp:['这是解码器里自注意力的分数表。行是正在处理的位置（Query），列是它能看的位置（Key）。训练时整句一次性送进来，所以表是满的。',
+  '第 i 行只允许看第 1 到第 i 列。右上角的三角全部设成负无穷，这就是因果掩码，也叫上三角掩码。',
+  'e 的负无穷次方等于 0，所以 softmax 之后这些位置的权重恰好为 0，每一行的权重只分给左边和自己。',
+  '这样训练和生成的条件就一致了：生成第 i+1 个词时，模型只依赖前 i 个词。图里最后一行用前面所有词来预测下一个词「。」。'],
+ pit:['误区：掩码就是把权重设成 0。如果在 softmax 之后才置 0，剩下的权重加起来就不等于 1，所以要在 softmax 之前把分数设成负无穷。','误区：编码器也需要因果掩码。编码器读的是完整输入，可以双向看；只有生成时才要遮住未来。'],
+ take:'softmax 之前把右上角设为 −∞，未来位置的权重就恰好为 0。',
+ quiz:['关掉掩码再看：训练时不加掩码会发生什么？','每个位置都能看到后面的词，模型只要「抄」下一个词就能把训练损失降得很低，但生成时没有后面的词可抄，效果会很差。']},
+'multi-head':{intro:'一个注意力头只能给出一种「看」法。多头注意力让几个头并行工作，各自关注一种关系，最后再合起来。',
+ legend:[['--q','头 1'],['--v','头 2'],['--k','头 3'],['--hi','琥珀框：每个头权重最大的格子'],['--o','绿：合并后的输出']],
+ exp:['每个头有自己的一组 Wq、Wk、Wv，把输入投影到更小的子空间（比如 512 维分给 8 个头，每头 64 维），然后各自做一遍缩放点积注意力。',
+  '因为投影矩阵不同，每个头学到的关注方式也不同。图里是三种典型模式：看前一个词、把代词连回名词、把动作连到它的对象。真实模型里的头不一定这么好解释，这里是示意。',
+  '各头的输出拼接起来，长度回到原来的维度，再乘一个输出矩阵 Wᴼ，把不同头的信息混合成最终结果。'],
+ pit:['误区：头越多越好。头数增加时每个头的维度变小，总计算量基本不变，但单个头的表达能力下降；实践中常用 8 到 16 个头。','误区：拼接之后就结束了。没有 Wᴼ，各头的信息只是并排放着，彼此没有交流。'],
+ take:'多组 Q、K、V 并行看不同关系 → 拼接 → 乘 Wᴼ 混合。',
+ quiz:['模型维度 512、8 个头，每个头的 Q 是多少维？','512 ÷ 8 = 64 维。']},
+'arch-flow':{intro:'把前面几块拼起来，就是完整的 Transformer。这张图按数据流动的顺序，从输入一直走到「下一个词」。',
+ legend:[['--k','青：词嵌入和位置编码'],['--q','蓝：自注意力'],['--v','紫：交叉注意力，连接编码器和解码器'],['--o','绿：前馈网络'],['--mut','灰虚线：残差连接'],['--hi','琥珀：输出层']],
+ exp:['左边编码器负责读懂输入，右边解码器负责一个个生成输出。两边的数据都从下往上流。',
+  '两边第一步一样：把词变成词嵌入，再加上位置编码。',
+  '编码器每层有两个子层：多头自注意力和前馈网络。每个子层外面都包着「残差连接 + LayerNorm」，即 输出 = LayerNorm(x + 子层(x))。这样的层堆叠 N 次，原论文 N = 6。',
+  '解码器每层有三个子层：带掩码的自注意力、交叉注意力、前馈网络。交叉注意力的 Query 来自解码器，Key 和 Value 来自编码器的输出，解码器就是这样「查」输入的。',
+  '解码器最后经过线性层映射到词表大小，再做 softmax 得到每个词的概率，选出下一个词，接到已生成的序列后面继续。'],
+ pit:['误区：GPT 也是这个结构。GPT 只用了解码器那一半，而且没有交叉注意力；BERT 只用了编码器。','误区：残差只是工程技巧。它让梯度可以绕过子层直接回传，是深层网络能训练起来的关键。'],
+ take:'嵌入 + 位置 → N 层（注意力 + 前馈，各带残差和归一化）→ 交叉注意力连接两侧 → 线性 + softmax。',
+ quiz:['交叉注意力里，Query、Key、Value 分别来自哪里？','Query 来自解码器上一个子层的输出，Key 和 Value 来自编码器的最终输出。']},
+'bpt-search':{intro:'为什么一张上千万行的表，按主键查一行只要几毫秒？关键不在比较有多快，而在读了几次磁盘。拖动要查的 id，看路径怎么走。',
+ legend:[['--hi','琥珀：这一步读的页'],['--o','绿字：命中的键'],['--k','青色箭头：叶子之间的链表指针'],['--x','红字：哈希索引做不到的部分']],
+ exp:['InnoDB 以页为单位读写磁盘，默认一页 16KB。B+ 树的每个节点就是一页。非叶子节点只存键和指向子页的指针，叶子节点存全部数据，并按键有序排列。',
+  '查找从根页开始：在页内二分找到该去哪个子页，再读那个子页。每往下一层就是一次磁盘 IO（根页通常常驻内存，实际 IO 更少）。',
+  '一页能放一千多个指针，所以树非常「矮胖」：3 层大约能装下两千万行（按每行 1KB 估算），一次等值查询只要读 3 页。',
+  '范围查询先像等值查询一样找到起点，然后沿着叶子之间的链表往右扫，直到超出范围，不用回到根重新查。哈希索引把键打散存放，相邻的键不在一起，所以只能做等值查询。'],
+ pit:['误区：B+ 树快是因为二分查找快。内存里的比较很便宜，真正贵的是磁盘 IO，B+ 树的设计目标是让 IO 次数少。','误区：B 树和 B+ 树一样。B 树的非叶子节点也存数据，一页放下的指针更少、树更高，而且叶子之间没有链表，范围查询要来回跳。'],
+ take:'一页一节点、多叉矮胖 → 3 次 IO；叶子有序加链表 → 范围查询顺着走。',
+ quiz:['把查找 id 拖到 7，关掉范围查询，会读哪几页？','根页（7 < 10，走左边）→ 中间页「6」（7 ≥ 6，走右边）→ 叶子「6 8 9」。叶子里没有 7，等值查询返回空，一共读 3 页。']},
+'back-table':{intro:'用普通索引查询时，经常要「多查一次」。这多出来的一次叫回表，也是很多慢查询的来源。',
+ legend:[['--k','青：name 上的二级索引'],['--q','蓝：主键索引（聚簇索引）'],['--hi','琥珀：当前命中的行和回表路径'],['--o','绿：最终结果']],
+ exp:['InnoDB 里，主键索引就是数据本身：叶子存整行，叫聚簇索引。其他索引都是二级索引，叶子只存索引列的值和对应的主键。',
+  '按 name 查，先在 name 索引里找到 Bob。但这里只有 name 和主键 7，没有 age 和 city。',
+  '要拿到整行，必须带着主键 7 回到主键索引再查一次，这就是回表。命中很多行时就要回表很多次，而且主键分布往往不连续，会产生大量随机 IO。',
+  '整行取回后查询结束。勾选「覆盖索引」再播一遍：如果只要 id 和 name，二级索引里就全有，不用回表。'],
+ pit:['误区：用了索引就不会慢。命中的行很多时，每行一次回表，可能比全表扫描还慢，优化器有时会因此放弃索引。','误区：覆盖索引是一种特殊的索引。它不是索引类型，而是「查询要的列都在某个索引里」这种情况，通常靠建联合索引来实现。'],
+ take:'二级索引只给主键 → 回主键索引取整行；要的列都在索引里就是覆盖索引，省掉回表。',
+ quiz:['在 name 索引上执行 SELECT id, name … WHERE name = \'Bob\'，需要回表吗？','不需要。二级索引叶子里有 name 和主键 id，查询要的列都在里面，这就是覆盖索引。']},
+'mvcc-chain':{intro:'MVCC 让读和写互不阻塞：写的人改新版本，读的人顺着版本链找一个「对自己可见」的旧版本。看懂这张图，就能讲清可重复读和读已提交的区别。',
+ legend:[['--q','蓝：ReadView（读之前拍的快照）'],['--x','红：这一版对我不可见'],['--o','绿：可见，读的就是它'],['--mut','灰箭头：undo log 串起的版本链']],
+ exp:['每次修改一行，InnoDB 都在行上记下修改它的事务 ID，并把旧值写进 undo log，用回滚指针串起来，形成从新到旧的版本链。',
+  'ReadView 记下拍快照那一刻的情况：还没提交的事务 ID 列表、其中最小的 ID，以及下一个要分配的事务 ID。',
+  '判断规则：版本的事务 ID 小于最小活跃 ID，说明早已提交，可见；大于等于下一个事务 ID，说明快照之后才开始，不可见；在活跃列表里，说明没提交，不可见；其余已提交，可见。从最新版本开始，不可见就顺着链往前找。',
+  '可重复读在事务里第一次读时拍快照，之后一直用它，所以第二次读还是 \'A\'。读已提交每次读都重新拍快照，事务 200、300 都已提交，所以读到最新的 \'C\'。切换隔离级别看区别。'],
+ pit:['误区：MVCC 能完全防止幻读。它只管快照读；SELECT … FOR UPDATE 这类当前读读的是最新数据，要靠间隙锁防幻读。','误区：undo log 只用于回滚。它同时存着 MVCC 的版本链，只要还有快照需要旧版本，undo 就不能清理。'],
+ take:'版本链 + ReadView：从新到旧找第一个可见版本；可重复读复用快照，读已提交每次新拍。',
+ quiz:['读已提交下，如果事务 300 还没提交，第二次读会读到什么？','ReadView 的活跃列表里有 300，最新版本不可见；200 已提交且小于下一个事务 ID，可见，所以读到 \'B\'。']},
+'two-phase':{intro:'一次更新要写两份日志：InnoDB 的 redo log 管崩溃恢复，Server 层的 binlog 管复制和备份。两份必须一致，否则主库和从库会对不上。两阶段提交就是为此设计的。',
+ legend:[['--hi','琥珀：redo 处于 prepare'],['--k','青：binlog 已完整写入'],['--o','绿：redo 已 commit'],['--x','红虚线：崩溃发生的位置']],
+ exp:['redo log 是物理日志，记的是「哪一页改了什么」；binlog 是逻辑日志，记的是语句或行的变化，从库靠它同步。',
+  '第一阶段：先写 redo log，并把这条记录标为 prepare，意思是「准备好了，但还没最终提交」。',
+  '然后写 binlog。binlog 写完并落盘，就意味着从库迟早会执行这条修改。',
+  '第二阶段：把 redo log 里这条记录改为 commit，事务完成。',
+  '崩溃重启时：redo 是 commit 的，直接提交；redo 是 prepare 的，就去 binlog 里找对应记录，找到且完整就提交（从库会执行它），找不到就回滚。选不同的崩溃点看结果。'],
+ pit:['误区：只要 redo log 就够了。没有 binlog 就没法做主从复制和按时间点恢复。','误区：先写 binlog 再写 redo 也行。如果 binlog 写完、redo 没写就崩溃，从库有这条修改而主库没有，主从就不一致了。'],
+ take:'redo prepare → 写 binlog → redo commit；恢复时以 binlog 是否完整为准。',
+ quiz:['redo 处于 prepare、binlog 也写完整了，这时崩溃，重启后提交还是回滚？','提交。binlog 完整意味着从库会执行它，主库必须也提交才能保持一致。']},
+'phantom-gap':{intro:'幻读是指同一个范围查询，前后两次读到的行数不一样，好像多出了「幻影」行。InnoDB 在可重复读下用间隙锁来防止它。',
+ legend:[['--q','蓝点：已有的行'],['--o','绿点：新插入的行'],['--x','红色区域：被锁住的记录和间隙'],['--k','青：事务 B']],
+ exp:['索引上已有 10、20、30 三条记录，事务 A 和事务 B 同时在执行。',
+  '事务 A 读 id 在 10 到 30 之间的行，得到 3 行。如果这是当前读（比如 FOR UPDATE），InnoDB 会锁住这些记录以及它们之间的间隙。',
+  '事务 B 想插入 id = 25。没有间隙锁时，插入成功并提交；有间隙锁时，25 落在被锁的间隙里，B 只能等 A 结束。',
+  '事务 A 再读一次。没有间隙锁就多出一行 25，这就是幻读；有间隙锁时还是 3 行。'],
+ pit:['误区：幻读就是不可重复读。不可重复读是同一行的值变了；幻读是范围里多了或少了行。','误区：间隙锁只锁不存在的记录。它锁的是区间，记录锁加间隙锁合起来叫临键锁（Next-Key Lock）。'],
+ take:'幻读 = 范围里冒出新行；当前读用临键锁把记录和间隙一起锁住。',
+ quiz:['普通 SELECT（快照读）在可重复读下会出现幻读吗？','一般不会。快照读一直用同一个 ReadView，看不到之后插入并提交的行；幻读问题主要出现在当前读。']},
+'leftmost':{intro:'联合索引 (a, b) 不是两个索引，而是一个按 (a, b) 排好序的索引。理解了它怎么排序，就能理解为什么要满足最左前缀。',
+ legend:[['--q','蓝框：能用二分缩小的连续范围'],['--o','绿：命中的行'],['--hi','琥珀：逐行扫描的位置'],['--x','红：用不上索引']],
+ exp:['联合索引先按姓排序，姓相同的再按名排序。所以从全局看，姓是有序的；名只在同一个姓内部有序。',
+  '选择不同的查询条件，看索引怎么找。',
+  '只给姓，或者姓和名都给，都能用二分快速缩到连续的一段。只给名时，名在全局是乱序的（明、娜、芳、伟……），只能从头扫到尾。这就是「最左前缀」：要从联合索引的第一列开始用，中间也不能跳过。'],
+ pit:['误区：WHERE 里条件的顺序要和索引一致。WHERE 名 = … AND 姓 = … 一样能用上索引，优化器会调整顺序；关键是条件里有没有最左边的列。','误区：范围条件后面的列也能用来缩小范围。(a, b) 上的 a > 1 AND b = 2，b 只能在扫描时过滤（MySQL 8 的索引跳跃扫描是特例）。'],
+ take:'联合索引按列依次排序，所以必须从最左列开始用。',
+ quiz:['索引 (姓, 名, 年龄)，条件是 姓 = \'王\' AND 年龄 = 30，哪些列能用来缩小范围？','只有姓。名被跳过了，年龄在同一个姓内部并不是有序的，只能在扫描时过滤。']}
+};
+
+const visOf=id=>VIS.find(v=>v.id===id);
+const legHtml=(id,small)=>(EXP[id]?.legend||[]).map(([c,l])=>`<li><i style="background:var(${c})"></i>${esc(l)}</li>`).join('');
+
+/* ---------- 播放器：同一套给图形库、章节插图和全屏弹窗用 ---------- */
+const PLAYERS=new Set();
+function mountPlayer(el,v,opts={}){
+  const st={v,t:opts.t??0,playing:!!opts.autoplay&&!matchMedia('(prefers-reduced-motion: reduce)').matches,speed:1,P:Object.fromEntries(v.params.map(p=>[p.id,p.val])),el,last:performance.now(),compact:!!opts.compact};
+  st.P.manual=false;
+  const X=EXP[v.id]||{},full=!st.compact;
+  const playerHtml=`<div class="vis ${S.chalk?'chalk':''}"><svg viewBox="0 0 640 360" role="img" aria-label="${esc(v.title)}"></svg></div>
+    <p class="vcap" aria-live="polite"></p>
+    <div class="vctl"><button class="btn pri" data-vp="play"></button><button class="btn" data-vp="prev" title="上一步">‹</button><button class="btn" data-vp="next" title="下一步">›</button>
+      <input type="range" min="0" max="${v.dur}" step="0.01" aria-label="进度" data-vp="scrub">
+      <button class="btn" data-vtoggle aria-pressed="${VOICE.on}" title="配音">${ic(VOICE.on?'vol':'mute',16)}</button>${st.compact?'':`<button class="btn ghost" data-vsettings title="配音设置">${ic('sliders',16)}</button>`}
+      ${st.compact?`<button class="btn" data-vopen="${v.id}" title="全屏打开">${ic('fit',16)}</button>`:''}</div>
+    ${st.compact&&X.legend?`<div class="vlegrow"><ul class="vleg sm">${legHtml(v.id)}</ul><button class="btn ghost" data-vopen="${v.id}">${ic('book',14)}看文字讲解</button></div>`:''}
+    ${full&&v.params.length?`<div class="vpar"><b class="vparh">${ic('sliders',15)}动手试试</b>${v.params.map(p=>p.type==='range'?`<label>${esc(p.label)} <b data-pv="${p.id}"></b><input type="range" min="${p.min}" max="${p.max}" step="${p.step}" value="${p.val}" data-vparam="${p.id}"></label>`
+      :p.type==='toggle'?`<label class="tg"><input type="checkbox" ${p.val?'checked':''} data-vparam="${p.id}">${esc(p.label)}</label>`
+      :`<label>${esc(p.label)}<select data-vparam="${p.id}">${p.options.map(([a,b])=>`<option value="${a}" ${a==p.val?'selected':''}>${esc(b)}</option>`).join('')}</select></label>`).join('')}</div>`:''}`;
+  const used=[];for(const bk of Object.values(BOOKS))for(const c of Object.values(bk.chapters))(c.sections||[]).forEach(x=>{if([].concat(x.fig||[]).includes('v:'+v.id))used.push(c.title)});
+  el.innerHTML=full?`<div class="vfull"><div class="vleft">${playerHtml}</div>
+    <div class="vright vexp">
+      ${X.intro?`<section><h4>这张图讲什么</h4><p>${esc(X.intro)}</p></section>`:''}
+      ${X.legend?`<section><h4>图例</h4><ul class="vleg">${legHtml(v.id)}</ul></section>`:''}
+      <section><h4>逐步讲解 <span class="muted">点一步跳过去</span></h4><ol class="vsteps xsteps">${v.steps.map(([at,cap],i)=>`<li><button data-vstep="${i}"><i>${i+1}</i><span><b>${esc(cap)}</b>${X.exp?.[i]?`<span>${esc(X.exp[i])}</span>`:''}</span></button></li>`).join('')}</ol></section>
+      ${X.pit?`<section class="vpit"><h4>${ic('alert',15)}常见误区</h4>${X.pit.map(p=>`<p>${esc(p)}</p>`).join('')}</section>`:''}
+      ${X.take?`<section class="vtake"><h4>一句话记住</h4><p>${esc(X.take)}</p></section>`:''}
+      ${X.quiz?`<details class="vquiz"><summary><b>自测</b> ${esc(X.quiz[0])}</summary><p>${esc(X.quiz[1])}</p></details>`:''}
+      <section><h4>相关知识点</h4><div class="row" style="margin:0">${v.node.map(n=>`<button class="chip" style="color:var(--primary);border:0;cursor:pointer" data-term="${n}">${esc(nodeOf(n)?.[1]||n)}</button>`).join('')}</div>
+        <p class="muted" style="margin:8px 0 0;font-size:13px">${used.length?'已用在：'+used.map(esc).join('、'):'还没有插进任何章节'}</p>
+        <div class="row" style="margin:8px 0 0"><button class="btn" data-act="insertVis">${ic('plus',14)}插入到当前章节</button></div><p class="muted" id="vmsg" style="margin:4px 0 0;font-size:12px"></p></section>
+    </div></div>`:playerHtml;
+  el._vp=st;PLAYERS.add(st);drawPlayer(st);
+  el.addEventListener('click',ev=>{const b=ev.target.closest('[data-vp],[data-vstep]');if(!b)return;
+    st.spoke=-1;st.speaking=false;if(SPEAKER===st)hush();
+    if(b.dataset.vp==='play'){if(st.t>=v.dur)st.t=0;st.playing=!st.playing;st.last=performance.now();if(st.playing)st.P.manual=false}
+    else if(b.dataset.vp==='prev'||b.dataset.vp==='next'){const ts=v.steps.map(s=>s[0]),cur=ts.filter(x=>x<=st.t+.01).length-1;st.t=b.dataset.vp==='next'?(ts[cur+1]??v.dur):(ts[Math.max(0,cur-(st.t-ts[cur]<.3?1:0))]);st.playing=false}
+    else if(b.dataset.vstep){st.t=v.steps[+b.dataset.vstep][0];st.playing=true;st.last=performance.now()}
+    drawPlayer(st)});
+  el.addEventListener('input',ev=>{const x=ev.target;if(x.dataset.vp==='scrub'){st.t=+x.value;st.playing=false;st.spoke=-1;st.speaking=false;if(SPEAKER===st)hush()}
+    else if(x.dataset.vparam){const p=v.params.find(q=>q.id===x.dataset.vparam);st.P[p.id]=p.type==='toggle'?x.checked:p.type==='range'?+x.value:x.value;st.P.manual=true;if(!st.playing&&st.t<1)st.t=v.dur}
+    drawPlayer(st)});
+  return st;
+}
+function drawPlayer(st){
+  const v=st.v,el=st.el,P=Object.assign({},st.P);
+  if(v.auto&&!P.manual)Object.assign(P,v.auto(st.t));
+  el.querySelector('svg').innerHTML=v.render(st.t,P);
+  el.querySelector('.vcap').textContent=capAt(v,st.t);
+  const b=el.querySelector('[data-vp=play]');b.innerHTML=ic(st.playing?'pause':'play',15)+(st.playing?'暂停':st.t>=v.dur?'重播':'播放');
+  el.querySelector('[data-vp=scrub]').value=st.t;
+  for(const x of el.querySelectorAll('[data-pv]')){const p=v.params.find(q=>q.id===x.dataset.pv);x.textContent=p.fmt?p.fmt(+P[p.id]):Math.round(P[p.id])}
+  if(v.auto&&!st.P.manual)for(const x of el.querySelectorAll('input[type=range][data-vparam]'))x.value=P[x.dataset.vparam];
+  const ci=v.steps.filter(s=>s[0]<=st.t+.001).length-1;el.querySelectorAll('[data-vstep]').forEach((x,i)=>x.classList.toggle('now',i===ci));
+  if(VOICE.on&&st.playing&&ci!==st.spoke){st.spoke=ci;st.speaking=true;SPEAKER=st;const X=EXP[v.id];
+    speak(v.steps[ci][1]+(VOICE.mode==='full'&&X?.exp?.[ci]?'。'+X.exp[ci]:''),()=>{st.speaking=false})}
+}
+let SPEAKER=null,READING=false;
+function vloop(ts){
+  for(const st of PLAYERS){if(!st.el.isConnected){PLAYERS.delete(st);if(SPEAKER===st){hush();SPEAKER=null}continue}
+    const dt=Math.min(.1,(ts-st.last)/1000);st.last=ts;if(!st.playing)continue;
+    const hold=VOICE.on&&VOICE.sync&&st.speaking,nb=st.v.steps.map(x=>x[0]).find(x=>x>st.t+.001);
+    st.t+=dt*st.speed;if(hold&&nb!=null&&st.t>=nb)st.t=nb-.0005;
+    if(st.t>=st.v.dur){st.t=st.v.dur;if(!hold)st.playing=false}drawPlayer(st)}
+  requestAnimationFrame(vloop);
+}
+requestAnimationFrame(vloop);
+function thumb(v){const P=Object.fromEntries(v.params.map(p=>[p.id,p.val]));if(v.auto)Object.assign(P,v.auto(v.dur));return `<div class="vis ${S.chalk?'chalk':''}"><svg viewBox="0 0 640 360" aria-hidden="true">${v.render(v.dur,P)}</svg></div>`}
+function mountAll(root=document){for(const el of root.querySelectorAll('.vemb:not([data-m])')){el.dataset.m=1;mountPlayer(el,visOf(el.dataset.v),{compact:true,t:visOf(el.dataset.v).dur})}}
+
+/* ---------- 图形库页面 ---------- */
+const KINDS=['全部','流程动画','交互实验','结构图','时序图'];
+function drawGallery(){
+  const list=VIS.filter(v=>v.topic===S.topic&&(S.kind==='全部'||v.kind===S.kind));
+  $('#vview').innerHTML=`
+  <section class="card ghero"><div><h2>图形库</h2><p class="muted">讲过程用动画，讲结构用图，讲「为什么」用可以拖参数的实验。每个图都能逐步播放、拖进度、改参数，也能插进章节。</p></div>
+    <div class="row" style="margin:0"><div class="seg" role="group" aria-label="皮肤"><button data-skin="0" aria-pressed="${!S.chalk}">白板</button><button data-skin="1" aria-pressed="${!!S.chalk}">黑板</button></div><button class="btn" data-act="legend">${ic('map',16)}图例规范</button><button class="btn pri" data-act="agentVis">${ic('wand',16)}让代理做一个新图</button></div></section>
+  <div class="gkinds" role="group" aria-label="类型">${KINDS.filter(k=>k==='全部'||VIS.some(v=>v.topic===S.topic&&v.kind===k)).map(k=>`<button data-kind="${k}" aria-pressed="${S.kind===k}">${k}<small>${k==='全部'?VIS.filter(v=>v.topic===S.topic).length:VIS.filter(v=>v.topic===S.topic&&v.kind===k).length}</small></button>`).join('')}</div>
+  <div class="gal">${list.map(v=>`<button class="card gitem" data-vopen="${v.id}">${thumb(v)}<span class="gmeta"><b>${esc(v.title)}</b><small><span class="chip" style="color:var(--primary)">${v.kind}</span> ${v.steps.length} 步${v.params.length?` · ${v.params.length} 个可调参数`:''}</small><small class="gintro">${esc(EXP[v.id]?.intro||'')}</small><small class="nodes">${v.node.map(id=>esc(nodeOf(id)?.[1]||id)).join(' · ')}</small></span></button>`).join('')}</div>`;
+}
+function openVis(id){
+  const v=visOf(id);$('#vtitle').textContent=v.title;$('#vkind').textContent=v.kind;
+  $('#vdlg').hidden=false;mountPlayer($('#vbody'),v,{autoplay:true});$('#vclose').focus();
+}
+const LEGEND=[['Query / 发问的一方','var(--q)','蓝'],['Key / 被比较的一方','var(--k)','青'],['Value / 被取走的内容','var(--v)','紫'],['结果、命中、可见','var(--o)','绿'],['当前焦点、正在看的一步','var(--hi)','琥珀'],['错误、阻塞、不可见、被遮住','var(--x)','红'],['旧知识、背景、未选中','var(--mut)','灰']];
+function drawLegend(){
+  $('#vtitle').textContent='图例规范';$('#vkind').textContent='所有图共用';
+  const sw=(c)=>`<svg viewBox="0 0 60 24" width="60" height="24"><rect x="2" y="2" width="56" height="20" rx="10" style="fill:color-mix(in srgb,${c} 16%,var(--bg2));stroke:${c}" stroke-width="1.5"/></svg>`;
+  $('#vbody').innerHTML=`<div class="vis ${S.chalk?'chalk':''} legend2">
+    <section><h4>颜色只表示角色</h4>${LEGEND.map(([l,c,n])=>`<div class="lg">${sw(c)}<span><b>${n}</b> ${l}</span></div>`).join('')}</section>
+    <section><h4>形状</h4><div class="lg"><svg viewBox="0 0 80 30" width="80" height="30">${TOK(40,15,'词元')}</svg><span>圆角胶囊：一个词元、一个知识点</span></div>
+      <div class="lg"><svg viewBox="0 0 80 30" width="80" height="30">${VEC(4,9,5,'var(--q)')}</svg><span>一排小方块：一个向量</span></div>
+      <div class="lg"><svg viewBox="0 0 80 40" width="80" height="40">${HEAT(10,2,[[.9,.2,.1],[.2,.8,.2],[.1,.3,.7]],12,'var(--q)')}</svg><span>方格深浅：矩阵和权重</span></div>
+      <div class="lg"><svg viewBox="0 0 80 30" width="80" height="30">${R(4,4,72,22,'fill:var(--bg2);stroke:var(--line)',6)}${TX(22,19,'10','fill:var(--ink2)',11)}${TX(58,19,'20','fill:var(--ink2)',11)}${LN(40,8,40,22,'stroke:var(--line)',1)}</svg><span>分格方框：一页、一个节点</span></div></section>
+    <section><h4>动作</h4><div class="lg"><span><b>画出</b>：线和框从起点画到终点，表示「建立」</span></div><div class="lg"><span><b>流动</b>：小圆点沿路径移动，大小表示分量</span></div><div class="lg"><span><b>琥珀框</b>：当前这一步在看哪里，同一时刻只有一个</span></div><div class="lg"><span><b>并排</b>：对比永远左右并排，用同一个刻度</span></div></section>
+    <section><h4>节奏</h4><div class="lg"><span>一步只引入一个新东西；字幕说「为什么」，画面说「是什么」</span></div><div class="lg"><span>最后一帧单独截出来也能看懂</span></div><div class="lg"><span>能拖的参数只给真正影响结论的那一两个</span></div><div class="lg"><span>白板和黑板只换颜色变量，不换画法</span></div></section></div>`;
+  $('#vdlg').hidden=false;$('#vclose').focus();
+}
+
+/* ---------- 导入材料：链接 / 文件 / 粘贴 / Mantle 里的 ---------- */
+const SPACE_KEY='learn-spaces-v1';
+let SPACES={spaces:{},extra:{}};
+try{SPACES=Object.assign(SPACES,JSON.parse(localStorage.getItem(SPACE_KEY)||'{}'))}catch(e){}
+const saveSpaces=()=>{try{localStorage.setItem(SPACE_KEY,JSON.stringify(SPACES))}catch(e){}};
+const BUILTIN=new Set(Object.keys(TOPICS));
+function mountSpace(id,sp){
+  TOPICS[id]={name:sp.name,nodes:sp.nodes,edges:sp.edges,material:sp.material,follow:null,feyn:[],lesson:null,lessonNodes:[]};
+  BOOKS[id]={title:sp.title,sub:sp.sub,order:sp.order,chapters:{},titles:{},notes:[]};
+  SOURCES[id]=sp.sources.map(s=>[s[0],s[1]]);
+}
+function mountExtra(t,x){
+  for(const n of x.nodes)if(!TOPICS[t].nodes.some(m=>m[0]===n[0]))TOPICS[t].nodes.push(n);
+  for(const e of x.edges)if(!TOPICS[t].edges.some(m=>ek(m)===ek(e)))TOPICS[t].edges.push(e);
+  for(const r of x.refs)if(!SOURCES[t].some(s=>s[1]===r.title))SOURCES[t].push([r.ic,r.title]);
+}
+for(const [id,sp] of Object.entries(SPACES.spaces))mountSpace(id,sp);
+for(const [t,x] of Object.entries(SPACES.extra))if(TOPICS[t])mountExtra(t,x);
+function materials(t){
+  const out=[{title:SOURCES[t][0][1],ic:SOURCES[t][0][0],text:TOPICS[t].material}];
+  for(const r of (SPACES.extra[t]?.refs||[]))out.push(r);
+  if(SPACES.spaces[t])for(const r of SPACES.spaces[t].refs||[])out.push(r);
+  return out;
+}
+
+/* 原型内置的示例材料（文字是原型自己写的摘要，不是原文） */
+const SAMPLES={
+  'https://book.oiloil.org/articles/llm-attention-and-kv-cache':{ic:'globe',title:'大模型底层原理：注意力机制与 KV Cache',text:'大模型是一个 token 一个 token 地生成回答的。每生成一个新的 token，都要用它的 Query 去和前面所有 token 的 Key、Value 做一次注意力。前面那些 token 的 Key 和 Value 不会再变，所以可以存起来反复用，这就是 KV Cache。有了 KV Cache，每一步只需要计算新 token 的 Key 和 Value，省掉了大量重复计算，代价是显存占用会随上下文长度增长。Prompt 缓存更进一步：如果很多请求的开头完全相同，也就是前缀匹配，服务端就能直接复用这段前缀的 KV Cache。所以固定不变的内容应该放在提示词的开头。长对话里，早期的指令离当前位置越来越远，注意力被分散，模型就容易忘记这些指令。'},
+  'https://arxiv.org/abs/1706.03762':{ic:'file',title:'Attention Is All You Need',text:'这篇论文提出了 Transformer：完全基于注意力机制，去掉了 RNN 的循环结构。编码器和解码器都由多头注意力和前馈网络堆叠而成，每个子层外面有残差连接和 LayerNorm。缩放点积注意力用 Query 和 Key 的点积除以 √dₖ 再做 softmax，得到对 Value 的权重。因为没有循环，模型需要位置编码来表示顺序。解码器使用因果掩码，保证生成时只能看到已经生成的部分。'},
+  'https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/':{ic:'globe',title:'Redis 持久化：RDB 和 AOF',text:'Redis 的数据在内存里，重启后要靠持久化恢复。RDB 是快照：按时间间隔把整个数据集写成一个文件，恢复快，但两次快照之间的数据可能丢失。AOF 是追加日志：每个写命令都追加到文件末尾，和日志先行的思路一样。AOF 的 fsync 策略决定多久把日志刷到磁盘：每次写都刷最安全但最慢，每秒刷一次是常用的折中。AOF 文件会越来越大，所以需要 AOF 重写，用当前数据生成一个更短的日志。混合持久化把 RDB 快照和之后的 AOF 增量放在同一个文件里，兼顾恢复速度和数据安全。刷盘时顺序写比随机写快，这也是磁盘 IO 的老规律。'}
+};
+const MANTLE_ITEMS=[
+  {ic:'chat',title:'和 Researcher 的会话：位置编码',text:'我问 Researcher 为什么 Transformer 需要位置编码。它解释说自注意力对输入顺序不敏感，打乱顺序后输出只是跟着打乱，所以要把位置编码加到词嵌入上。原论文用正弦和余弦函数生成位置编码，不同维度的频率不同。后来的模型常用可学习的位置编码，或者旋转位置编码 RoPE，它把位置信息作用在 Query 和 Key 上，让点积只和相对位置有关。'},
+  {ic:'file',title:'资料库：实验室组会笔记 · 场景图.md',text:'组会讨论了 3D 场景图生成。场景图把场景表示成节点和边：节点是物体，边是物体之间的关系。常见做法是先用点云网络提取物体特征，再用图神经网络在节点之间传递消息，最后分类关系。图神经网络的消息传递和注意力很像：每个节点按权重汇总邻居的信息。多视角图像可以补充点云缺少的语义，视觉语言模型能提供开放词表的关系标签。'}
+];
+
+/* 粗略抽词：已有知识点直接匹配；新词用引号、英文术语和高频中文片段。原型规则，真实版本由模型来做。 */
+const STOPC=new Set('的了是在和与及或也都就把被这那个们你我他她它为以将而并从对于等中上下不有会可能要用时后前其此该一种每所让给到更很最还再又只已被着过之'.split(''));
+const STOPE=new Set('the a an and or of to in is are for with on by as at it this that be from we our you its can not'.split(' '));
+const ALIAS={attn:['注意力','Attention','attention'],qkv:['Query','Key','Value','QKV'],soft:['softmax','Softmax'],emb:['embedding','Embedding','词向量'],mask:['掩码'],pos:['位置编码','RoPE'],scale:['√dₖ'],rnn:['循环神经网络'],
+  disk:['磁盘','IO'],log:['日志先行','WAL','先写日志'],redo:['redo'],binlog:['binlog'],bpt:['B+树','B+ 树'],hash:['哈希'],lock:['加锁'],acid:['事务'],mvcc:['MVCC'],iso:['隔离级别'],sort:['二分查找','有序数组']};
+const GENERIC=new Set('数据 文件 恢复 问题 方法 内容 时候 部分 状态 之一 结果 过程 方式 情况 需要 可以 进行 通过 因为 所以 如果 但是 这样 什么 怎么 一个 两次 三种 每个 之间 越来 越远 当前 这些 那些 模型 用来 保证 负责 由于 之后 之前 直接 就是 只有 已经 不会 一样 更进'.split(' '));
+function analyze(text,current){
+  const sents=text.split(/[。！？!?\n；;]+/).map(s=>s.trim()).filter(s=>s.length>3);
+  const known=[];
+  const order=[current,...Object.keys(TOPICS).filter(k=>k!==current)];
+  for(const tid of order)for(const n of TOPICS[tid].nodes){const l=n[1].replace(/ .*/,''),al=[l,...(ALIAS[n[0]]||[])].filter(x=>x.length>=2);if(al.some(a=>text.includes(a))&&!known.some(k=>k.label===n[1]))known.push({id:n[0],label:n[1],topic:tid,gist:n[6],here:tid===current,al});}
+  const knownWords=known.flatMap(k=>k.al);
+  const cnt={},add=(w,v)=>{w=w.trim();if(w.length<2)return;cnt[w]=(cnt[w]||0)+v};
+  text.replace(/[「“《]([^」”》]{2,14})[」”》]/g,(m,x)=>add(x,3));
+  text.replace(/[A-Za-z][A-Za-z0-9+#\-]*(?:\s+[A-Z][A-Za-z0-9+\-]*)*/g,m=>{if(!STOPE.has(m.toLowerCase())&&m.length>=2)add(m,1.4)});
+  for(const run of text.match(/[\u4e00-\u9fff]+/g)||[])for(let n=2;n<=4;n++)for(let i=0;i+n<=run.length;i++){const w=run.slice(i,i+n);if([...w].some(c=>STOPC.has(c))||GENERIC.has(w))continue;add(w,n===2?.85:n===3?1.2:1.35)}
+  let cands=Object.entries(cnt).filter(([w,c])=>c>=2.4&&!GENERIC.has(w)&&!known.some(k=>k.label.includes(w)||w.includes(k.label.replace(/ .*/,'')))&&!knownWords.some(a=>a===w||a.includes(w)||w.includes(a)));
+  cands.sort((a,b)=>b[1]-a[1]||b[0].length-a[0].length);
+  const pick=[];for(const [w,c] of cands){if(pick.some(p=>(p.w.includes(w))||(w.includes(p.w)&&c<=p.c*1.05)))continue;pick.push({w,c});if(pick.length>=10)break}
+  const gist=w=>{const s=sents.find(x=>x.includes(w))||'';return s.length>42?s.slice(0,42)+'…':s};
+  return {sents,known,terms:pick.map(p=>({label:p.w,gist:gist(p.w),on:true})),vis:VIS.filter(v=>v.node.some(id=>known.some(k=>k.id===id)))};
+}
+let IMP={tab:'link',url:'',text:'',title:'',ic:'globe',purpose:'new',name:'',stage:'input',res:null,fileNote:''};
+function openImport(purpose){IMP={tab:'link',url:'',text:'',title:'',ic:'globe',purpose:purpose||'new',name:'',stage:'input',res:null,fileNote:''};drawImport();$('#idlg').hidden=false;setTimeout(()=>$('#idlg input,#idlg textarea')?.focus(),30)}
+function drawImport(){
+  const el=$('#ibody'),cur=D().name;
+  if(IMP.stage==='input'){
+    const tabs=[['link','链接','globe'],['file','文件','file'],['paste','粘贴文本','chat'],['mantle','Mantle 里的','book']];
+    el.innerHTML=`<div class="itabs" role="tablist">${tabs.map(([k,l,i])=>`<button role="tab" data-itab="${k}" aria-selected="${IMP.tab===k}">${ic(i,15)}${l}</button>`).join('')}</div>
+    ${IMP.tab==='link'?`<label class="f">网页、论文或文档的链接<input id="iurl" type="url" placeholder="https://…" value="${esc(IMP.url)}"></label>
+      <div class="isamples"><span class="muted">试试：</span>${Object.entries(SAMPLES).map(([u,s])=>`<button data-isample="${esc(u)}">${ic(s.ic,14)}${esc(s.title)}</button>`).join('')}</div>
+      <p class="muted inote">原型不能联网抓取网页，只认上面三个示例链接（内容是原型自己写的摘要）。真实版本由 Mantle 网关抓取正文，PDF 交给设备上的代理解析。</p>`:''}
+    ${IMP.tab==='file'?`<label class="drop" id="idrop"><input type="file" id="ifile" accept=".md,.txt,.html,.htm,.csv,.json,.pdf,.docx" hidden>${ic('upload',22)}<b>把文件拖到这里，或点击选择</b><span class="muted">原型能直接读 .md .txt .html；PDF、Word 在真实版本里由设备上的代理解析</span></label>${IMP.fileNote?`<p class="inote ${IMP.text?'ok':'bad'}">${esc(IMP.fileNote)}</p>`:''}`:''}
+    ${IMP.tab==='paste'?`<label class="f">标题<input id="ititle" value="${esc(IMP.title)}" placeholder="比如：Redis 持久化笔记"></label><label class="f">内容<textarea id="itext" rows="7" placeholder="把文章、笔记或讲义粘贴进来">${esc(IMP.text)}</textarea></label>`:''}
+    ${IMP.tab==='mantle'?`<div class="ilist">${MANTLE_ITEMS.map((m,i)=>`<button data-imantle="${i}" aria-pressed="${IMP.title===m.title}">${ic(m.ic,16)}<span><b>${esc(m.title)}</b><small>${esc(m.text.slice(0,48))}…</small></span></button>`).join('')}</div>`:''}
+    ${IMP.text&&IMP.tab!=='paste'?`<div class="ipicked">${ic(IMP.ic,16)}<b>${esc(IMP.title)}</b><span class="muted">${IMP.text.length} 字</span></div>`:''}
+    <div class="ipurpose" role="radiogroup" aria-label="用途">
+      <button role="radio" data-ipurpose="new" aria-checked="${IMP.purpose==='new'}">${ic('sparkles',18)}<span><b>开始一个新的学习</b><small>按这份材料建一个学习空间：抽出知识点、接到你已有的知识网上、排出章节</small></span></button>
+      <button role="radio" data-ipurpose="ref" aria-checked="${IMP.purpose==='ref'}">${ic('link',18)}<span><b>作为参考，加入「${esc(cur)}」</b><small>新出现的概念放进挂接待确认，已有的知识点标出出处</small></span></button></div>
+    <div class="row" style="margin:0;justify-content:flex-end"><button class="btn" data-iact="cancel">取消</button><button class="btn pri" data-iact="analyze" ${IMP.text?'':'disabled'}>${ic('wand',16)}分析材料</button></div>`;
+  }
+  if(IMP.stage==='run'){
+    const steps=['读取正文','抽出知识点和术语','对照你的知识网（所有学习空间）','找出它们之间的联系','排出主干和章节、挑选图解'];
+    el.innerHTML=`<div class="ipicked">${ic(IMP.ic,16)}<b>${esc(IMP.title)}</b></div><ol class="irun">${steps.map((s,i)=>`<li data-i="${i}"><span class="n"></span>${s}</li>`).join('')}</ol>`;
+    steps.forEach((_,i)=>setTimeout(()=>{const li=el.querySelector(`[data-i="${i}"]`);if(!li)return;li.classList.add('done');li.querySelector('.n').innerHTML=ic('check',13);if(i===steps.length-1)setTimeout(()=>{IMP.stage='result';drawImport()},350)},380*(i+1)));
+  }
+  if(IMP.stage==='result'){
+    const r=IMP.res,newT=r.terms.filter(t=>t.on),kn=r.known;
+    el.innerHTML=`<div class="ipicked">${ic(IMP.ic,16)}<b>${esc(IMP.title)}</b><span class="muted">${IMP.text.length} 字 · ${r.sents.length} 句</span></div>
+    <div class="ires"><section><h4>${ic('link',15)}你已经懂的 <span class="muted">${kn.length} 个</span></h4><p class="muted">材料里提到的、已经在你知识网上的点。新知识会先接到它们上面。</p>
+      <div class="chips">${kn.map(k=>`<span class="chip" style="color:var(--muted)">${esc(k.label)}<small>${esc(TOPICS[k.topic].name)}</small></span>`).join('')||'<span class="muted">没有找到。这份材料和你现有的知识离得比较远，建议先补前置知识。</span>'}</div></section>
+    <section><h4>${ic('sparkles',15)}新知识点 <span class="muted">${newT.length}/${r.terms.length} 个，点一下取消</span></h4><p class="muted">原型用简单规则抽词，难免有不准的，真实版本由模型抽取。</p>
+      <div class="chips">${r.terms.map((t,i)=>`<button class="chip tterm" data-iterm="${i}" aria-pressed="${t.on}" title="${esc(t.gist)}">${esc(t.label)}</button>`).join('')}</div></section>
+    ${IMP.purpose==='new'?`<section><h4>${ic('map',15)}建议的主干</h4><ol class="iorder">${newT.slice(0,4).map(t=>`<li><b>${esc(t.label)}</b><small>${esc(t.gist)}</small></li>`).join('')}</ol>
+      <label class="f">学习空间名称<input id="iname" value="${esc(IMP.name)}"></label></section>`:''}
+    ${r.vis.length?`<section><h4>${ic('play',15)}可以直接用的图解</h4><div class="chips">${r.vis.map(v=>`<button class="chip" style="color:var(--primary)" data-vopen="${v.id}">${ic('play',12)}${esc(v.title)}</button>`).join('')}</div></section>`:''}</div>
+    <div class="row" style="margin:0;justify-content:flex-end"><button class="btn" data-iact="back">返回修改</button><button class="btn pri" data-iact="commit" ${newT.length||IMP.purpose==='ref'?'':'disabled'}>${ic('check',16)}${IMP.purpose==='new'?'创建学习空间':`加入「${esc(cur)}」`}</button></div>`;
+  }
+}
+function pickText(title,text,ic2){IMP.title=title;IMP.text=text;IMP.ic=ic2;IMP.name=title.replace(/[：:].*$/,'').slice(0,16);drawImport()}
+function commitImport(){
+  const r=IMP.res,newT=r.terms.filter(t=>t.on),hid=s=>'u'+Math.abs([...s].reduce((h,c)=>(h*31+c.charCodeAt(0))|0,7)).toString(36);
+  const ref={ic:IMP.ic,title:IMP.title,text:IMP.text};
+  const cooc=(nodes)=>{const edges=[],per={};
+    for(const s of r.sents){const hit=nodes.filter(n=>[n.l,...(n.al||[])].some(a=>a&&s.includes(a)));
+      for(const a of hit)for(const b of hit){if(a===b||a.old&&b.old||!b.isNew)continue;if((per[b.id]||0)>=3)continue;if(edges.some(e=>e[0]===a.id&&e[1]===b.id||e[0]===b.id&&e[1]===a.id))continue;
+        edges.push([a.id,b.id,'part',`材料里同一句提到：「${s.length>36?s.slice(0,36)+'…':s}」`]);per[b.id]=(per[b.id]||0)+1}}
+    return edges};
+  if(IMP.purpose==='new'){
+    const id='s'+Date.now().toString(36),name=($('#iname')?.value||IMP.name||IMP.title).trim()||'新的学习';
+    const olds=r.known.slice(0,8),nodes=[];
+    olds.forEach((k,i)=>nodes.push(['k'+i,k.label,.07+(i%2)*.15,.1+Math.floor(i/2)*.8/Math.max(1,Math.ceil(olds.length/2)-1||1),'old','',k.gist]));
+    const cols=3;newT.forEach((t,i)=>nodes.push([hid(t.label),t.label,.42+(i%cols)*.26,.08+Math.floor(i/cols)*(.84/Math.max(1,Math.ceil(newT.length/cols)-1||1)),'new',i<4?1:'',t.gist||'来自材料']));
+    const meta=nodes.map((n,i)=>({id:n[0],l:n[1].replace(/ .*/,''),al:n[4]==='old'?olds[i]?.al:[],old:n[4]==='old',isNew:n[4]==='new'}));
+    const edges=cooc(meta);
+    const sp={name,title:'学习：'+name,sub:`从「${IMP.title}」开始，接到你已经懂的 ${olds.length} 个知识点上`,nodes,edges,material:IMP.text,sources:[[IMP.ic,IMP.title]],order:nodes.filter(n=>n[5]).map(n=>n[0]),refs:[]};
+    SPACES.spaces[id]=sp;saveSpaces();mountSpace(id,sp);
+    saved[id]={accepted:[],user:[],revealed:nodes.filter(n=>n[4]==='new').map(n=>n[0]),extracted:true,skeleton:true,ignored:[]};persist();
+    S.topic=id;S.v2='graph';S.mode='attach';S.doc=null;S.sel=null;S.mat=0;view={x:0,y:0,k:1};
+  }else{
+    const t=S.topic,x=SPACES.extra[t]||(SPACES.extra[t]={nodes:[],edges:[],refs:[]});
+    const added=newT.filter(n=>!TOPICS[t].nodes.some(m=>m[1]===n.label)).map((n,i,arr)=>[hid(t+n.label),n.label,1.04+(i%2)*.14,.08+Math.floor(i/2)*(.84/Math.max(1,Math.ceil(arr.length/2)-1)),'new','',n.gist||'来自参考材料']);
+    x.nodes.push(...added);x.refs.push(ref);
+    const meta=[...TOPICS[t].nodes.map(n=>({id:n[0],l:n[1].replace(/ .*/,''),al:ALIAS[n[0]]||[],old:n[4]==='old',isNew:false})),...added.map(n=>({id:n[0],l:n[1],old:false,isNew:true}))];
+    x.edges.push(...cooc(meta).filter(e=>added.some(a=>a[0]===e[1])));
+    saveSpaces();mountExtra(t,x);delete layouts[t];delete boxes[t];
+    const p=P();p.extracted=true;for(const id of [...added.map(a=>a[0]),...r.known.filter(k=>k.here).map(k=>k.id)])if(!p.revealed.includes(id))p.revealed.push(id);persist();
+    S.v2='graph';S.mode='attach';S.mat=materials(t).length-1;
+  }
+  $('#idlg').hidden=true;render();
+}
+
+/* ---------- AI 配音：浏览器语音 / 本地模型 / 在线 API ---------- */
+const VKEY='learn-voice-v1';
+let VOICE={on:false,engine:'browser',mode:'cap',sync:true,rate:1,pitch:1,voiceURI:'',cache:true,mux:true,
+  local:{device:'workstation',model:'cosyvoice2',voice:'zh-female',endpoint:'mantle://workstation/tts'},
+  api:{provider:'openai',model:'gpt-4o-mini-tts',voice:'alloy'}};
+try{const v=JSON.parse(localStorage.getItem(VKEY)||'null');if(v)VOICE=Object.assign(VOICE,v,{local:Object.assign(VOICE.local,v.local||{}),api:Object.assign(VOICE.api,v.api||{})})}catch(e){}
+const saveVoice=()=>{try{localStorage.setItem(VKEY,JSON.stringify(VOICE))}catch(e){}};
+const LOCAL_DEV=[['workstation','工作站','在线 · GPU'],['gpu2','GPU2 服务器','在线 · 经工作站中继'],['laptop','这台电脑','在线 · 仅 CPU']];
+const LOCAL_MODELS=[['cosyvoice2','CosyVoice 2','中文自然，支持用几秒录音克隆音色','GPU'],['f5tts','F5-TTS','零样本克隆，语气自然','GPU'],['gptsovits','GPT-SoVITS','少量录音微调出专属音色','GPU'],['kokoro','Kokoro','体积小、速度快，音色固定','CPU 也可'],['piper','Piper','最轻量，适合没有显卡的设备','CPU']];
+const LOCAL_VOICES=[['zh-female','中文女声 · 讲解'],['zh-male','中文男声 · 讲解'],['clone','我的声音（需要一段录音）']];
+const API_PROV=[['openai','OpenAI','gpt-4o-mini-tts',['alloy','nova','shimmer','onyx']],['azure','Azure 语音','neural',['晓晓','云希','晓辰']],['volc','火山引擎（豆包语音）','tts',['通用女声','通用男声']],['minimax','MiniMax','speech',['讲解女声','讲解男声']],['aliyun','阿里云百炼','cosyvoice',['龙小淳','龙婉']],['eleven','ElevenLabs','multilingual',['Rachel','Adam']]];
+const synthOK='speechSynthesis' in window&&typeof SpeechSynthesisUtterance!=='undefined';
+const zhVoices=()=>synthOK?speechSynthesis.getVoices().filter(v=>/^zh|cmn|yue/i.test(v.lang)):[];
+if(synthOK)speechSynthesis.onvoiceschanged=()=>{if(!$('#tdlg').hidden)drawVoice()};
+function spoken(t){return String(t).replace(/\[\[\w+\|([^\]]+)\]\]/g,'$1').replace(/√dₖ/g,'根号 d k').replace(/dₖ/g,'d k').replace(/QKᵀ/g,'Q K 转置').replace(/Kᵀ/g,'K 转置').replace(/Wᴼ/g,'W O').replace(/−∞/g,'负无穷').replace(/≥/g,'大于等于').replace(/≈/g,'约等于').replace(/→/g,'，然后').replace(/·/g,' ').replace(/[「」]/g,'')}
+let speakTok=0;
+function toast(msg){const t=$('#vtoast');t.textContent=msg;t.hidden=false;clearTimeout(toast.h);toast.h=setTimeout(()=>t.hidden=true,3600)}
+function speak(text,onend){
+  const tok=++speakTok;
+  if(!synthOK){toast('这个浏览器环境不能朗读。真实版本由本地模型或 API 生成音频。');onend&&onend();return}
+  speechSynthesis.cancel();
+  if(VOICE.engine!=='browser'&&!speak.warned){speak.warned=1;toast(`原型里先用浏览器语音代替${VOICE.engine==='local'?'本地模型':'在线 API'}，真实版本由 Mantle ${VOICE.engine==='local'?'交给设备生成':'经网关调用'}。`)}
+  const u=new SpeechSynthesisUtterance(spoken(text));u.lang='zh-CN';u.rate=VOICE.rate;u.pitch=VOICE.pitch;
+  const vs=speechSynthesis.getVoices(),pick=vs.find(v=>v.voiceURI===VOICE.voiceURI)||zhVoices()[0];if(pick)u.voice=pick;
+  let done=false;const fin=()=>{if(done||tok!==speakTok)return;done=true;onend&&onend()};
+  u.onend=fin;u.onerror=fin;
+  // 估一个最长时长，防止某些环境不触发 onend 卡住画面
+  setTimeout(fin,Math.max(2500,spoken(text).length*260/VOICE.rate));
+  speechSynthesis.speak(u);
+}
+function hush(){speakTok++;if(synthOK)speechSynthesis.cancel()}
+
+function drawVoice(){
+  const V=VOICE,el=$('#tbody'),zv=zhVoices();
+  const eng=[['browser','globe','浏览器自带','免费、离线、马上能用；音色比较机械'],['local','board','本地模型','在你的设备上生成，不出内网；需要设备在线，最好有显卡'],['api','sparkles','在线 API','音色最自然，支持情感和多音色；按字符计费，走 Mantle 网关']];
+  el.innerHTML=`
+  <section class="vsec"><h4>朗读</h4>
+    <label class="sw"><input type="checkbox" data-v="on" ${V.on?'checked':''}><span><b>播放图解和板书时自动配音</b><small>播放器上的喇叭按钮也能随时开关</small></span></label>
+    <div class="seg2" role="radiogroup" aria-label="读什么">${[['cap','只读字幕'],['full','字幕 + 逐步讲解']].map(([k,l])=>`<button role="radio" data-vmode="${k}" aria-checked="${V.mode===k}">${l}</button>`).join('')}</div>
+    <label class="sw"><input type="checkbox" data-v="sync" ${V.sync?'checked':''}><span><b>画面等配音读完再进入下一步</b><small>关掉的话，动画按原来的速度走，配音可能被下一步打断</small></span></label></section>
+  <section class="vsec"><h4>引擎</h4>
+    <div class="engs" role="radiogroup" aria-label="配音引擎">${eng.map(([k,i,t,d])=>`<button role="radio" data-veng="${k}" aria-checked="${V.engine===k}">${ic(i,18)}<span><b>${t}</b><small>${d}</small></span></button>`).join('')}</div>
+    ${V.engine==='browser'?`<div class="vgrid">
+      <label class="f">音色<select data-v="voiceURI">${zv.length?zv.map(v=>`<option value="${esc(v.voiceURI)}" ${v.voiceURI===V.voiceURI?'selected':''}>${esc(v.name)}（${esc(v.lang)}）</option>`).join(''):'<option>这个环境没有中文语音</option>'}</select></label>
+      <p class="muted vnote">${synthOK?(zv.length?`找到 ${zv.length} 个中文音色。不同系统自带的音色不一样。`:'没找到中文音色，会用系统默认语音。'):'这个浏览器环境不支持朗读。'}</p></div>`:''}
+    ${V.engine==='local'?`<div class="vgrid">
+      <label class="f">在哪台设备上跑<select data-vl="device">${LOCAL_DEV.map(([k,n,s])=>`<option value="${k}" ${V.local.device===k?'selected':''}>${n}（${s}）</option>`).join('')}</select></label>
+      <label class="f">模型<select data-vl="model">${LOCAL_MODELS.map(([k,n,d,h])=>`<option value="${k}" ${V.local.model===k?'selected':''}>${n} · ${h}</option>`).join('')}</select></label>
+      <p class="muted vnote">${esc(LOCAL_MODELS.find(m=>m[0]===V.local.model)[2])}</p>
+      <label class="f">音色<select data-vl="voice">${LOCAL_VOICES.map(([k,n])=>`<option value="${k}" ${V.local.voice===k?'selected':''}>${n}</option>`).join('')}</select></label>
+      ${V.local.voice==='clone'?`<label class="drop sm"><input type="file" accept="audio/*" hidden data-vclone>${ic('upload',18)}<b>上传一段 10～30 秒的录音</b><span class="muted">安静环境下正常说话即可，只保存在你选的设备上</span></label>`:''}
+      <div class="vstat">${ic('board',16)}<span><b>${esc(LOCAL_DEV.find(d=>d[0]===V.local.device)[1])}</b> · ${esc(LOCAL_MODELS.find(m=>m[0]===V.local.model)[1])}<small>示例状态：设备在线，模型还没装</small></span><button class="btn" data-vact="install">${ic('upload',14)}在设备上安装</button></div>
+      <p class="muted vnote" id="vinst"></p></div>`:''}
+    ${V.engine==='api'?`<div class="vgrid">
+      <label class="f">供应商<select data-va="provider">${API_PROV.map(([k,n])=>`<option value="${k}" ${V.api.provider===k?'selected':''}>${n}</option>`).join('')}</select></label>
+      <label class="f">音色<select data-va="voice">${API_PROV.find(p=>p[0]===V.api.provider)[3].map(v=>`<option ${V.api.voice===v?'selected':''}>${esc(v)}</option>`).join('')}</select></label>
+      <div class="vstat">${ic('sliders',16)}<span><b>密钥</b><small>用 Mantle「设置 → 供应商」里保存的密钥，经网关调用；密钥不会出现在页面里</small></span><button class="btn" data-vact="provider">打开供应商设置</button></div>
+      <p class="muted vnote">按字符计费，花费计入 Mantle 的「设置 → 用量」，可以给配音单独设月度上限。</p></div>`:''}
+  </section>
+  <section class="vsec"><h4>语速和音调</h4><div class="vgrid">
+    <label class="f">语速 <b>${V.rate.toFixed(1)}×</b><input type="range" min="0.6" max="1.6" step="0.1" value="${V.rate}" data-vn="rate"></label>
+    <label class="f">音调 <b>${V.pitch.toFixed(1)}</b><input type="range" min="0.6" max="1.4" step="0.1" value="${V.pitch}" data-vn="pitch"></label></div></section>
+  <section class="vsec"><h4>试听</h4><div class="try"><input id="vtry" value="softmax 把分数变成权重，「小猫」拿到了将近一半。"><button class="btn pri" data-vact="try">${ic('vol',16)}试听</button></div>
+    <p class="muted vnote">读到 √dₖ、−∞ 这类符号时，会先换成「根号 d k」「负无穷」再读。</p></section>
+  <section class="vsec"><h4>生成和缓存</h4>
+    <label class="sw"><input type="checkbox" data-v="cache" ${V.cache?'checked':''}><span><b>章节定稿时，预先生成整章音频</b><small>本地模型或 API 的音频会存进资料库，下次播放不再重新生成</small></span></label>
+    <label class="sw"><input type="checkbox" data-v="mux" ${V.mux?'checked':''}><span><b>导出动画视频时，把配音一起合成进去</b><small>每一步的画面时长按配音长度对齐</small></span></label></section>`;
+}
+function openVoice(){drawVoice();$('#tdlg').hidden=false;setTimeout(()=>$('#tdlg input')?.focus(),30)}
+document.addEventListener('change',ev=>{const x=ev.target;if(!x.closest||!x.closest('#tdlg'))return;
+  if(x.dataset.v){VOICE[x.dataset.v]=x.type==='checkbox'?x.checked:x.value}
+  else if(x.dataset.vl){VOICE.local[x.dataset.vl]=x.value}
+  else if(x.dataset.va){VOICE.api[x.dataset.va]=x.value;if(x.dataset.va==='provider'){const p=API_PROV.find(q=>q[0]===x.value);VOICE.api.model=p[2];VOICE.api.voice=p[3][0]}}
+  else if(x.dataset.vclone!==undefined&&x.files[0]){toast(`已选择 ${x.files[0].name}。原型不会上传，真实版本会发到所选设备上提取音色。`);return}
+  saveVoice();if(!x.dataset.vn)drawVoice();syncVoiceBtns()});
+document.addEventListener('input',ev=>{const x=ev.target;if(x.dataset&&x.dataset.vn){VOICE[x.dataset.vn]=+x.value;x.previousElementSibling&&(x.parentElement.querySelector('b').textContent=x.dataset.vn==='rate'?(+x.value).toFixed(1)+'×':(+x.value).toFixed(1));saveVoice()}});
+document.addEventListener('click',ev=>{
+  const a=ev.target.closest('[data-veng],[data-vmode],[data-vact],[data-vtoggle],[data-vsettings]');if(!a)return;
+  if(a.dataset.veng){VOICE.engine=a.dataset.veng;speak.warned=0;saveVoice();drawVoice();return}
+  if(a.dataset.vmode){VOICE.mode=a.dataset.vmode;saveVoice();drawVoice();return}
+  if(a.dataset.vsettings!==undefined){openVoice();return}
+  if(a.dataset.vtoggle!==undefined){VOICE.on=!VOICE.on;saveVoice();syncVoiceBtns();if(!VOICE.on)hush();else toast('配音已打开：播放时会朗读字幕'+(VOICE.mode==='full'?'和讲解':''));return}
+  const k=a.dataset.vact;
+  if(k==='try')speak($('#vtry').value||'你好');
+  if(k==='install'){$('#vinst').textContent='示例：真实版本会让 Mantle 在设备上下载模型并启动服务，进度显示在「任务」里。'}
+  if(k==='provider'){toast('示例：会打开 Mantle 的「设置 → 供应商」。')}
+});
+function syncVoiceBtns(){for(const b of document.querySelectorAll('[data-vtoggle]')){b.setAttribute('aria-pressed',VOICE.on);b.title=VOICE.on?'关闭配音':'打开配音';b.innerHTML=ic(VOICE.on?'vol':'mute',16)+(b.dataset.vtoggle==='label'?(VOICE.on?'配音开':'配音关'):'')}}
+
+function render(){
+  setTimeout(syncVoiceBtns,0);
+  $('#title').textContent=D().name;$('#tsel').innerHTML=Object.entries(TOPICS).map(([k,t])=>`<option value="${k}">${esc(t.name)}</option>`).join('');$('#tsel').value=S.topic;
+  const lib=S.v2==='lib',vv=S.v2==='vis';$('#lview').hidden=!lib;$('#vview').hidden=!vv;$('#gview').style.display=lib||vv?'none':'grid';
+  if(vv){for(const b of document.querySelectorAll('[data-v2]'))b.setAttribute('aria-pressed',b.dataset.v2===S.v2);drawSide();drawGallery();return}
+  for(const b of document.querySelectorAll('[data-v2]'))b.setAttribute('aria-pressed',b.dataset.v2===S.v2);
+  if(lib){drawSide();S.doc?(drawReader(),mountAll($('#lview'))):drawLibHome();return}
+  for(const b of document.querySelectorAll('[data-mode]'))b.setAttribute('aria-selected',b.dataset.mode===S.mode);
+  drawSide();drawKpis();drawBar();drawGraph();drawInsp();panel();
+}
+
+/* ---------- 动作 ---------- */
+function reveal(ids,stagger){
+  const p=P(),todo=ids.filter(id=>!p.revealed.includes(id));
+  todo.forEach((id,i)=>setTimeout(()=>{p.revealed.push(id);S.freshNodes.add(id);persist();render()},stagger*i));
+  return todo.length*stagger;
+}
+function accept(keys){const p=P();for(const k of keys)if(!p.accepted.includes(k)){p.accepted.push(k);S.fresh.add(k)}persist();render()}
+const actions={
+  readCh(){if(READING){READING=false;hush();render();return}
+    const secs=S.doc.kind==='note'?[{h:'',p:B().notes.find(n=>n.id===S.doc.id).body}]:chSections(S.doc.id);if(!secs)return;
+    READING=true;render();let i=0;const next=()=>{if(!READING)return;document.querySelectorAll('.art section.reading').forEach(x=>x.classList.remove('reading'));
+      if(i>=secs.length){READING=false;render();return}const s0=secs[i],el=document.getElementById('sec-'+i);if(el){el.classList.add('reading');el.scrollIntoView({behavior:'smooth',block:'start'})}
+      const txt=(s0.h?s0.h+'。':'')+s0.p.join('')+(s0.take?'小结：'+s0.take:'');i++;speak(txt,next)};next()},
+  legend(){drawLegend()},
+  agentVis(){$('#vtitle').textContent='让本地代理做一个新图';$('#vkind').textContent='工作站 · Codex';
+    $('#vbody').innerHTML=`<p class="muted" style="margin:0 0 10px">下面是会发给代理的请求，原型里不会真正发送。代理要同时返回图（render 函数）和文字讲解（讲什么、图例、逐步讲解、误区、一句话、自测），函数先在沙箱里渲染首尾两帧，你确认后才进图形库。</p><pre>${esc(JSON.stringify({skill:'mantle-teaching-visual',device:'工作站',agent:'codex',concept:'多头注意力为什么要拼接再乘 Wᴼ',learner_knows:['自注意力','矩阵乘法','向量'],kind:'流程动画',
+      contract:{signature:'render(t, params) → SVG 字符串，viewBox 0 0 640 360',dur:'秒',steps:'[[开始秒, 字幕]]，每一步只引入一个新东西',params:'最多两个，只放影响结论的'},
+      grammar:{colors:'Query 蓝、Key 青、Value 紫、结果绿、焦点琥珀、错误红、背景灰，只用 CSS 变量 --q --k --v --o --hi --x --mut',shapes:'胶囊=词元，一排方块=向量，方格=矩阵，分格方框=页',motion:'画出=建立，圆点流动=传递，琥珀框=当前一步'},
+      explanation:{intro:'这张图回答什么问题',legend:'每种颜色和形状代表什么',steps:'每一步一段话：先说为什么，再说看哪里',pitfalls:'两条常见误区',takeaway:'一句话记住',quiz:'一道自测题和答案'},
+      checks:['最后一帧单独截出来也能看懂','文字讲解不看图也能读懂','白板和黑板两种皮肤都清楚','不出现图例以外的颜色']},null,1))}</pre>`;
+    $('#vdlg').hidden=false;$('#vclose').focus()},
+  insertVis(){$('#vmsg').textContent='示例：真实版本会把这个图插到你正在看的章节里，作为草稿等你审核。'},
+  site(){drawSite();$('#surl').textContent='notes.example.com';$('#site').hidden=false;$('#sclose').focus()},
+  publish(){const m=$('#pubmsg');if(m)m.textContent='示例：真实版本会把这些页面发布到你的公开站，原型里不会真正发布。'},
+  finalize(){LS().st[S.doc.id]='final';persist();render()},
+  draft(){const id=S.doc.id,groups=Object.entries(GROUP).map(([k,g])=>({k,g,ls:linksOf(id).filter(e=>e[2]===k)})).filter(x=>x.ls.length);
+    LS().drafts[id]=groups.map(x=>({h:x.g,p:[x.ls.map(e=>{const o=nodeOf(e[0]===id?e[1]:e[0]);return `和[[${o[0]}|${o[1]}]]的关系：${e[3]}。`}).join('')],take:x.ls[0][3],src:[['link',`你确认的 ${x.ls.length} 条联系`]]}));
+    LS().st[id]='review';persist();render()},
+  readerMode(){S.reader=!S.reader;render()},
+  serif(){S.serif=!S.serif;render()},
+  togglePub(){const n=B().notes.find(x=>x.id===S.doc.id);LS().pub[n.id]=!notePub(n);persist();render()},
+  readReview(){const ids=termsIn(docBody(S.doc)).filter(id=>nodeOf(id)[4]==='new'&&visibleNode(nodeOf(id)));S.v2='graph';S.mode='review';S.reviewId=ids.sort((a,b)=>tierOf(a).types.size-tierOf(b).types.size)[0]||null;render()},
+  grow(){const d=D(),p=P(),w=reveal(d.nodes.filter(n=>n[5]).map(n=>n[0]),220);setTimeout(()=>{p.skeleton=true;accept(d.edges.filter(e=>e[5]).map(ek))},w+150)},
+  trunkView(){S.view='trunk';render()},
+  goAttach(){S.v2='graph';S.mode='attach';render()},
+  goReview(){S.v2='graph';S.mode='review';S.reviewId=null;render()},
+  extract(el){
+    const d=D(),p=P();el.disabled=true;el.lastChild.textContent='抽取中…';
+    setTimeout(()=>{p.extracted=true;persist();const w=reveal(news().map(n=>n[0]),130);
+      setTimeout(()=>{if(!p.skeleton){p.skeleton=true;accept(d.edges.filter(e=>e[5]).map(ek))}else render()},w+60)},800);
+  },
+  accept(el){S.preview=null;const c=el.closest('.cand'),k=c.dataset.k,ty=c.querySelector('[data-ctype]')?.value,e=D().edges.find(x=>ek(x)===k);
+    if(e&&ty&&ty!==e[2]){const u=[e[0],e[1],ty,e[3],0,0,1];P().user.push(u);P().ignored.push(k);S.fresh.add(ek(u));persist();render()}else accept([k])},
+  import(){openImport('ref')},importNew(){openImport('new')},
+  ignore(el){S.preview=null;P().ignored.push(el.closest('.cand').dataset.k);persist();render()},
+  acceptAll(){const p=P();accept(D().edges.filter(e=>!e[4]&&!p.ignored.includes(ek(e))).map(ek))},
+  answer(){const v=$('#fans').value.trim();if(!v){$('#fans').focus();return}const f=D().follow,e=[f.s,f.t,f.type,v,0,0,1];P().user.push(e);S.fresh.add(ek(e));persist();render()},
+  fq(el){S.feynIdx=+el.dataset.i;S.feynResult=null;S.hl={};render()},
+  check(){
+    const q=D().feyn[S.feynIdx],text=$('#ftext').value;S.feynText[S.topic+S.feynIdx]=text;
+    const steps=q.steps.map(s=>({...s,ok:s.k.some(k=>text.includes(k))}));
+    reveal(steps.map(s=>s.n).filter(id=>nodeOf(id)[4]==='new'),0);
+    S.hl={};for(const s of steps)S.hl[s.n]=S.hl[s.n]==='bad'?'bad':(s.ok?'ok':'bad');
+    S.feynResult={steps,ok:steps.filter(s=>s.ok).length};S.sel=null;render();
+  },
+  fixReview(){const bad=S.feynResult.steps.find(s=>!s.ok);S.reviewId=nodeOf(bad.n)[4]==='new'?bad.n:null;S.mode='review';S.hl={};render()},
+  pick(el){S.reviewId=el.dataset.id;S.sel=el.dataset.id;render()},
+  addLink(){const t=$('#rt').value,type=$('#rtype').value,note=$('#rn').value.trim();if(!note){$('#rn').focus();return}const e=[S.reviewId,t,type,note,0,0,1];P().user.push(e);S.fresh.add(ek(e));persist();render()},
+  takeSug(el){accept([el.dataset.k])},
+  board(){openBoard(LESSONS[D().lesson])},
+  toReview(){S.reviewId=S.sel;S.mode='review';render()},
+  close(){S.sel=null;render()}
+};
+document.addEventListener('click',ev=>{
+  const a=ev.target.closest('[data-act]');if(a&&actions[a.dataset.act]){actions[a.dataset.act](a);return}
+  const vo=ev.target.closest('[data-vopen]');if(vo){ev.preventDefault();openVis(vo.dataset.vopen);return}
+  if(ev.target.id==='vdlg'||ev.target.closest('#vclose')){$('#vdlg').hidden=true;$('#vbody').innerHTML='';return}
+  const kd=ev.target.closest('[data-kind]');if(kd){S.kind=kd.dataset.kind;drawGallery();return}
+  const sk=ev.target.closest('[data-skin]');if(sk){S.chalk=sk.dataset.skin==='1';for(const x of document.querySelectorAll('.vis'))x.classList.toggle('chalk',S.chalk);drawGallery();return}
+  if(ev.target.id==='tdlg'||ev.target.closest('[data-tclose]')){$('#tdlg').hidden=true;return}
+  const it=ev.target.closest('[data-itab]');if(it){IMP.tab=it.dataset.itab;drawImport();return}
+  const is=ev.target.closest('[data-isample]');if(is){const x=SAMPLES[is.dataset.isample];IMP.url=is.dataset.isample;pickText(x.title,x.text,x.ic);return}
+  const im=ev.target.closest('[data-imantle]');if(im){const x=MANTLE_ITEMS[+im.dataset.imantle];pickText(x.title,x.text,x.ic);return}
+  const ip=ev.target.closest('[data-ipurpose]');if(ip){IMP.purpose=ip.dataset.ipurpose;drawImport();return}
+  const itm=ev.target.closest('[data-iterm]');if(itm){const t=IMP.res.terms[+itm.dataset.iterm];t.on=!t.on;drawImport();return}
+  const ia=ev.target.closest('[data-iact]');if(ia){const a=ia.dataset.iact;if(a==='cancel'){$('#idlg').hidden=true}else if(a==='analyze'){if(IMP.tab==='paste'){IMP.title=$('#ititle').value.trim()||'粘贴的材料';IMP.text=$('#itext').value.trim();IMP.ic='chat';IMP.name=IMP.title.slice(0,16)}if(!IMP.text)return;IMP.res=analyze(IMP.text,S.topic);IMP.stage='run';drawImport()}else if(a==='back'){IMP.stage='input';drawImport()}else if(a==='commit'){commitImport()}return}
+  if(ev.target.id==='idlg'){$('#idlg').hidden=true;return}
+  const mt=ev.target.closest('[data-mat]');if(mt){S.mat=+mt.dataset.mat;S.v2='graph';S.mode='attach';render();return}
+  const v2=ev.target.closest('[data-v2]');if(v2){S.v2=v2.dataset.v2;$('#tpop').hidden=true;render();return}
+  const op=ev.target.closest('[data-open]');if(op){if(READING){READING=false;hush()}ev.preventDefault();const [k,id]=op.dataset.open.split(':');S.v2='lib';S.doc=k==='home'?null:{kind:k,id};$('#tpop').hidden=true;render();scrollTo(0,0);return}
+  const tm=ev.target.closest('[data-term]');if(tm){ev.preventDefault();$('#vdlg').hidden=true;if(S.reader)return;const id=tm.dataset.term;const n=nodeOf(id);if(!visibleNode(n)){S.mode='attach'}S.v2='graph';S.sel=visibleNode(n)?id:null;$('#tpop').hidden=true;render();return}
+  const rv=ev.target.closest('[data-rv]');if(rv){const [i,v]=rv.dataset.rv.split(':');const r=LS().rev[S.doc.id]||(LS().rev[S.doc.id]={});r[i]=r[i]===v?undefined:v;persist();render();return}
+  const fs=ev.target.closest('[data-fs]');if(fs){S.fs=Math.max(15,Math.min(21,S.fs+ +fs.dataset.fs));render();return}
+  const sc=ev.target.closest('[data-sec]');if(sc){ev.preventDefault();document.getElementById('sec-'+sc.dataset.sec)?.scrollIntoView({behavior:'smooth'});return}
+  if(ev.target.id==='site'||ev.target.closest('#sclose')){$('#site').hidden=true;return}
+  const t=ev.target.closest('[data-topic]');if(t){S.mat=0;S.topic=t.dataset.topic;S.kind='全部';S.doc=null;S.sel=null;S.hl={};S.feynIdx=0;S.feynResult=null;S.reviewId=null;view={x:0,y:0,k:1};render();return}
+  const m=ev.target.closest('[data-mode],[data-go]');if(m){S.mode=m.dataset.mode||m.dataset.go;S.hl={};S.feynResult=null;render();return}
+  const f=ev.target.closest('[data-tf]');if(f){const k=f.dataset.tf;S.filter.has(k)?S.filter.delete(k):S.filter.add(k);drawBar();drawGraph();return}
+  const v=ev.target.closest('[data-view]');if(v){S.view=v.dataset.view;drawBar();drawGraph();return}
+  const fo=ev.target.closest('[data-focus]');if(fo){S.sel=fo.dataset.focus;drawGraph();drawInsp();return}
+  const z=ev.target.closest('[data-z]');if(z){const k=z.dataset.z;if(k==='fit')view={x:0,y:0,k:1};else view.k=Math.max(.5,Math.min(3,view.k*(k==='in'?1.25:.8)));drawGraph();return}
+  if(ev.target.closest('.rail a'))ev.preventDefault();
+});
+/* 拖动平移、拖动节点、滚轮缩放 */
+let drag=null;
+const toWorld=(cx,cy)=>{const pt=g.createSVGPoint();pt.x=cx;pt.y=cy;return pt.matrixTransform(g.getScreenCTM().inverse())};
+g.addEventListener('pointerdown',ev=>{const n=ev.target.closest('.node');const w=toWorld(ev.clientX,ev.clientY);drag={n:n?.dataset.n,sx:ev.clientX,sy:ev.clientY,w,moved:false,vx:view.x,vy:view.y};g.setPointerCapture(ev.pointerId)});
+g.addEventListener('pointermove',ev=>{
+  if(drag){const dx=ev.clientX-drag.sx,dy=ev.clientY-drag.sy;if(Math.hypot(dx,dy)>4)drag.moved=true;
+    if(drag.moved){if(drag.n){const w=toWorld(ev.clientX,ev.clientY),p=layout()[drag.n];p.x=w.x;p.y=w.y}else{g.classList.add('pan');const s=(g.viewBox.baseVal.width)/g.clientWidth;view.x=drag.vx-dx*s;view.y=drag.vy-dy*s}drawGraph()}return}
+  const e=ev.target.closest('[data-e]');const tip=$('#tip');
+  if(!e){tip.style.opacity=0;return}
+  const x=activeEdges().find(k=>ek(k)===e.dataset.e);if(!x)return;
+  const r=g.parentElement.getBoundingClientRect();
+  tip.innerHTML=`<b>${esc(nodeOf(x[0])[1])} → ${esc(nodeOf(x[1])[1])}</b> · ${TYPES[x[2]].n}<br>${esc(x[3])}${x[6]?'<br>你写的':''}`;
+  tip.style.left=Math.min(ev.clientX-r.left+14,r.width-310)+'px';tip.style.top=(ev.clientY-r.top+14)+'px';tip.style.opacity=1;
+});
+g.addEventListener('pointerup',ev=>{
+  if(drag&&!drag.moved){if(drag.n){S.sel=S.sel===drag.n?null:drag.n}else S.sel=null;drawGraph();drawInsp()}
+  drag=null;g.classList.remove('pan');
+});
+g.addEventListener('pointerleave',()=>$('#tip').style.opacity=0);
+g.addEventListener('wheel',ev=>{ev.preventDefault();view.k=Math.max(.5,Math.min(3,view.k*(ev.deltaY<0?1.1:.9)));drawGraph()},{passive:false});
+g.addEventListener('keydown',ev=>{const n=ev.target.closest('.node');if(n&&(ev.key==='Enter'||ev.key===' ')){ev.preventDefault();S.sel=n.dataset.n;drawGraph();drawInsp()}});
+document.addEventListener('mouseover',ev=>{const tt=ev.target.closest('[data-term]');if(tt)termPop(tt);else $('#tpop').hidden=true;});
+document.addEventListener('mouseover',ev=>{const c=ev.target.closest('.cand[data-k]'),k=c?.dataset.k||null,cur=S.preview?ek(S.preview):null;if(k!==cur){S.preview=k?D().edges.find(e=>ek(e)===k):null;drawGraph()}});
+document.addEventListener('change',ev=>{const x=ev.target;
+  if(x.matches('[data-msel]')){S.mat=+x.value;panel();return}
+  if(x.id==='ifile'&&x.files[0])readFile(x.files[0]);
+});
+document.addEventListener('input',ev=>{const x=ev.target;
+  if(x.id==='iurl'){IMP.url=x.value.trim();const sm=SAMPLES[IMP.url]||Object.entries(SAMPLES).find(([u])=>IMP.url&&u.startsWith(IMP.url.replace(/\/$/,'')))?.[1];
+    const b=$('[data-iact=analyze]');if(sm&&IMP.title!==sm.title){pickText(sm.title,sm.text,sm.ic);setTimeout(()=>{const i=$('#iurl');if(i){i.focus();i.setSelectionRange(i.value.length,i.value.length)}},0)}
+    else if(!sm&&IMP.text&&IMP.tab==='link'){IMP.text='';IMP.title='';drawImport();setTimeout(()=>{const i=$('#iurl');if(i){i.focus();i.setSelectionRange(i.value.length,i.value.length)}},0)}}
+  if(x.id==='itext'||x.id==='ititle'){const b=$('[data-iact=analyze]');if(b)b.disabled=!$('#itext').value.trim()}
+});
+function readFile(f){
+  if(/\.(md|txt|html?|csv|json)$/i.test(f.name)){const r=new FileReader();r.onload=()=>{let t=String(r.result);if(/\.html?$/i.test(f.name)){const d=new DOMParser().parseFromString(t,'text/html');t=d.body.textContent||''}
+    t=t.replace(/\s+\n/g,'\n').trim().slice(0,20000);IMP.fileNote=`已读取 ${f.name}`;pickText(f.name.replace(/\.[^.]+$/,''),t,'file')};r.readAsText(f)}
+  else{IMP.fileNote=`${f.name}：原型读不了这种格式。真实版本会交给设备上的代理解析 PDF 和 Word。`;IMP.text='';drawImport()}
+}
+document.addEventListener('dragover',ev=>{const d=ev.target.closest&&ev.target.closest('#idrop');if(d){ev.preventDefault();d.classList.add('over')}});
+document.addEventListener('dragleave',ev=>{const d=ev.target.closest&&ev.target.closest('#idrop');if(d)d.classList.remove('over')});
+document.addEventListener('drop',ev=>{const d=ev.target.closest&&ev.target.closest('#idrop');if(d){ev.preventDefault();d.classList.remove('over');if(ev.dataTransfer.files[0])readFile(ev.dataTransfer.files[0])}});
+$('#tsel').addEventListener('change',ev=>{S.mat=0;S.topic=ev.target.value;S.kind='全部';S.doc=null;S.sel=null;S.hl={};S.feynIdx=0;S.feynResult=null;S.reviewId=null;view={x:0,y:0,k:1};render()});
+const ro=new ResizeObserver(()=>drawGraph());ro.observe(g);
+
+/* ---------- 板书引擎：paint(t) 从头画出任意时刻 ---------- */
+const CC={w:'#eef1fb',y:'#ffd66b',p:'#ff8db5',b:'#8ea8ff',g:'#70dac0',o:'#ffa36e'};
+const chalk=$('#chalk');
+let L=null,T=0,playing=false,speed=1,last=0,erasing=-1;
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const cl=x=>Math.max(0,Math.min(1,x));
+const wob=(x1,y1,x2,y2)=>{const j=((x1*7+y2*13)%9-4)*.6;return `M${x1} ${y1}Q${(x1+x2)/2+j} ${(y1+y2)/2-j} ${x2} ${y2}`};
+const stroke=(d,p,c,w=3)=>p<=0?'':`<path d="${d}" pathLength="1" stroke-dasharray="1 1" stroke-dashoffset="${(1-p).toFixed(3)}" stroke="${CC[c]||c}" stroke-width="${w}" fill="none" stroke-linecap="round" stroke-linejoin="round" filter="url(#ch)" opacity=".93"/>`;
+const boxPath=(x,y,w,h)=>`M${x} ${y+1}L${x+w-1} ${y}L${x+w} ${y+h-1}L${x+1} ${y+h}Z`;
+const OPS={
+  t:(p,x,y,s,size,c,anchor='start')=>{const a=[...s],n=Math.ceil(p*a.length);return n?`<text x="${x}" y="${y}" font-size="${size}" fill="${CC[c]}" text-anchor="${anchor}" font-family="var(--hand)" filter="url(#ch)">${esc(a.slice(0,n).join(''))}</text>`:''},
+  l:(p,x1,y1,x2,y2,c)=>stroke(wob(x1,y1,x2,y2),p,c,2.4),
+  a:(p,x1,y1,x2,y2,c)=>{const ang=Math.atan2(y2-y1,x2-x1),h=11,hx=a=>x2-h*Math.cos(ang+a),hy=a=>y2-h*Math.sin(ang+a);return stroke(wob(x1,y1,x2,y2),cl(p/.8),c,2.6)+stroke(`M${hx(.45)} ${hy(.45)}L${x2} ${y2}L${hx(-.45)} ${hy(-.45)}`,cl((p-.8)/.2),c,2.6)},
+  b:(p,x,y,w,h,c)=>stroke(boxPath(x,y,w,h),p,c),
+  g:(p,x,y,cols,rows,cs,c)=>{let o=stroke(boxPath(x,y,cols*cs,rows*cs),cl(p/.55),c,2.8);const inner=[];for(let i=1;i<cols;i++)inner.push(wob(x+i*cs,y,x+i*cs,y+rows*cs));for(let j=1;j<rows;j++)inner.push(wob(x,y+j*cs,x+cols*cs,y+j*cs));inner.forEach((d,i)=>o+=stroke(d,cl((p-.55)/.45*inner.length-i),c,1.4));return o},
+  f:(p,x,y,cs,m,c)=>m.flatMap((r,j)=>r.map((v,i)=>`<rect x="${x+i*cs+3}" y="${y+j*cs+3}" width="${cs-6}" height="${cs-6}" rx="3" fill="${CC[c]}" opacity="${(v*cl(p*3-j)).toFixed(2)}"/>`)).join(''),
+  r:(p,cx,cy,rx,ry,c)=>stroke(`M${cx-rx} ${cy+4}A${rx} ${ry} -4 1 1 ${cx-rx+6} ${cy+ry*.4}`,p,c,2.4),
+  k:(p,x,y,w,h,keys,c)=>{let o=stroke(boxPath(x,y,w,h),cl(p/.5),c,2.6);const cw=w/keys.length;keys.forEach((s,i)=>{if(i)o+=stroke(wob(x+i*cw,y,x+i*cw,y+h),cl((p-.5)/.25),c,1.6);o+=OPS.t(cl((p-.6)/.4),x+cw*i+cw/2,y+h/2+7,s,19,c,'middle')});return o}
+};
+const total=()=>{const b=L.beats.at(-1);return b[0]+b[1]+1.2};
+function frame(lsn,t){
+  let out=`<defs><filter id="ch" filterUnits="userSpaceOnUse" x="0" y="0" width="960" height="540"><feTurbulence type="fractalNoise" baseFrequency=".85" numOctaves="2" seed="3" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.2"/></filter>
+    <filter id="dust" filterUnits="userSpaceOnUse" x="0" y="0" width="960" height="540"><feTurbulence type="fractalNoise" baseFrequency=".011" numOctaves="3" seed="8"/><feColorMatrix values="0 0 0 0 .8  0 0 0 0 .85  0 0 0 0 1  0 0 0 .07 0"/></filter>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" fill="none" stroke="#2a3a6e" stroke-width=".6"/></pattern></defs>
+    <rect width="960" height="540" fill="#121c3a"/><rect width="960" height="540" fill="url(#grid)" opacity=".45"/><rect width="960" height="540" filter="url(#dust)"/>`;
+  let now=0;
+  for(const [at,dur,,items] of lsn.beats){if(t<at)break;now++;const p=cl((t-at)/dur),n=items.length;items.forEach((it,i)=>{out+=OPS[it[0]](cl(p*n-i),...it.slice(1))})}
+  return {out,now};
+}
+function paint(t){
+  let {out,now}=frame(L,t);
+  if(erasing>=0){const w=960*erasing;out+=`<rect width="${w}" height="540" fill="#121c3a"/><rect x="${w-12}" y="200" width="40" height="120" rx="8" fill="#3e5cc9"/><rect x="${w-12}" y="290" width="40" height="30" rx="6" fill="#e8ecfa"/>`}
+  chalk.innerHTML=out;
+  const idx=Math.max(0,now-1);$('#cap').textContent=L.beats[idx][2];$('#scrub').value=(t/total()*100).toFixed(2);
+  for(const [i,b] of [...document.querySelectorAll('#beats button')].entries())b.classList.toggle('now',i===idx);
+}
+function setPlay(){const b=$('#play');b.innerHTML=ic(playing?'pause':'play',16)+(playing?'暂停':T>=total()?'重播':'播放')}
+let bSpoke=-1,bSpeaking=false;
+function loop(ts){
+  if(!L||$('#dlg').hidden)return;
+  const dt=Math.min(.1,(ts-last)/1000);last=ts;
+  if(erasing>=0){erasing+=dt*1.8;if(erasing>=1){erasing=-1;T=0;playing=true}paint(erasing>=0?total():T)}
+  else if(playing){const idx=L.beats.filter(b=>b[0]<=T+.001).length-1;
+    if(VOICE.on&&idx!==bSpoke){bSpoke=idx;bSpeaking=true;speak(L.beats[idx][2],()=>bSpeaking=false)}
+    const nb=L.beats[idx+1]?.[0],hold=VOICE.on&&VOICE.sync&&bSpeaking;
+    T+=dt*speed;if(hold&&nb!=null&&T>=nb)T=nb-.0005;if(T>=total()){T=total();if(!hold)playing=false}paint(T)}
+  setPlay();requestAnimationFrame(loop);
+}
+function openBoard(lesson){
+  L=lesson;$('#btitle').textContent='板书讲解 · '+lesson.title;
+  $('#beats').innerHTML=lesson.beats.map((b,i)=>`<li><button data-beat="${i}"><i>${i+1}</i><span>${esc(b[2])}</span><small>${b[0].toFixed(0)}s</small></button></li>`).join('');
+  $('#agentReq').textContent=JSON.stringify({skill:'chalkboard-lesson',device:'工作站',agent:'codex',concept:lesson.title,learner_knows:lesson.know,
+    rules:['先画主干，再画细节','每一拍只引入一个新元素','最后一帧单独看也能讲清全部内容','用黄色把新元素和学习者的旧知识连起来'],
+    format:{beats:'[开始秒, 时长, 字幕, [[图元, ...参数]]]',ops:{t:'文字',l:'线',a:'箭头',b:'框',g:'矩阵格',f:'格子填色',r:'圈出',k:'带键的页'}},example:lesson.beats.slice(0,2)},null,1);
+  $('#dlg').hidden=false;$('#bclose').focus();
+  T=reduce?total():0;playing=!reduce;erasing=-1;last=performance.now();paint(T);setPlay();requestAnimationFrame(loop);
+}
+const closeBoard=()=>{$('#dlg').hidden=true;playing=false;bSpoke=-1;hush()};
+$('#bclose').addEventListener('click',closeBoard);
+$('#dlg').addEventListener('keydown',ev=>{if(ev.key==='Escape')closeBoard()});
+document.addEventListener('keydown',ev=>{if(ev.key!=='Escape')return;if(!$('#tdlg').hidden){$('#tdlg').hidden=true;return}if(!$('#idlg').hidden)$('#idlg').hidden=true;if(!$('#site').hidden)$('#site').hidden=true;if(!$('#vdlg').hidden){$('#vdlg').hidden=true;$('#vbody').innerHTML=''}});
+$('#dlg').addEventListener('click',ev=>{if(ev.target.id==='dlg')closeBoard()});
+$('#play').addEventListener('click',()=>{bSpoke=-1;bSpeaking=false;hush();if(T>=total())T=0;playing=!playing;last=performance.now();setPlay();if(playing)requestAnimationFrame(loop)});
+$('#scrub').addEventListener('input',ev=>{bSpoke=-1;bSpeaking=false;hush();playing=false;erasing=-1;T=ev.target.value/100*total();paint(T);setPlay()});
+$('#erase').addEventListener('click',()=>{playing=false;erasing=0;T=total();last=performance.now();requestAnimationFrame(loop)});
+$('#beats').addEventListener('click',ev=>{const b=ev.target.closest('[data-beat]');if(!b)return;T=L.beats[+b.dataset.beat][0];playing=true;erasing=-1;last=performance.now();requestAnimationFrame(loop)});
+for(const b of document.querySelectorAll('[data-sp]'))b.addEventListener('click',()=>{speed=+b.dataset.sp;for(const x of document.querySelectorAll('[data-sp]'))x.setAttribute('aria-pressed',x===b)});
+for(const b of document.querySelectorAll('[data-gen]'))b.addEventListener('click',()=>{for(const x of document.querySelectorAll('[data-gen]'))x.setAttribute('aria-pressed',x===b);$('#agentBox').hidden=b.dataset.gen!=='agent'});
+
+render();syncVoiceBtns();
+}
+</script>
+</body>
+</html>
