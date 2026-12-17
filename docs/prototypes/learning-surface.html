@@ -113,6 +113,7 @@ main{display:flex;flex-direction:column;min-height:100vh}
       <button role="tab" data-mode="attach" data-ic="link">挂接 · 接进旧网</button>
       <button role="tab" data-mode="feyn" data-ic="mic">费曼 · 查断链</button>
       <button role="tab" data-mode="review" data-ic="repeat">复习 · 多一个角度</button>
+      <button role="tab" data-mode="interview" data-ic="chat">面试 · 追问链</button>
       <span class="hint">学习的本质是联系：联系越多记得越快，越强理解越深</span>
     </nav>
 
@@ -179,6 +180,18 @@ main{display:flex;flex-direction:column;min-height:100vh}
 .cand .who{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-weight:600}
 .cand .who svg{color:var(--muted)}
 .cand p{color:var(--muted);font-size:13px}
+.sug2{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;font-size:13px;padding:6px 0;border-top:1px dashed var(--border)}.sug2 .acts{display:flex;gap:4px}.sug2 .btn{min-height:28px;padding:0 8px}
+.conf{margin-inline-start:auto;font-size:11px;color:var(--muted);font-weight:500}
+.linkbtn{border:0;background:none;color:var(--primary);padding:0 2px;cursor:pointer;font:inherit;text-decoration:underline}
+.knowchip{border:1px solid var(--border);cursor:pointer;color:var(--muted);background:var(--surface)}.knowchip[aria-pressed=true]{color:var(--success);border-color:color-mix(in srgb,var(--success) 40%,transparent)}
+.kst{border:0;cursor:pointer}.kst b{font-size:10px;margin-inline-start:6px;font-weight:700}.kst-know{color:var(--success)}.kst-no{color:var(--warning)}.kst-diff{color:var(--t-con)}
+.gsearch{width:150px;height:30px;font-size:13px;padding:0 10px;border-radius:999px}
+.ivlog{display:grid;gap:8px}.ivq{display:flex;gap:8px;align-items:flex-start;background:var(--primary-soft);color:var(--primary);border-radius:12px 12px 12px 4px;padding:10px 12px;font-weight:500}.ivq svg{margin-top:3px;flex:none}
+.iva{justify-self:end;max-width:90%;background:var(--surface);border:1px solid var(--border);border-radius:12px 12px 4px 12px;padding:10px 12px;white-space:pre-wrap}
+.ivh{font-size:13px;color:var(--warning);padding:0 4px}
+.xpl{margin-top:12px;padding:12px;border-radius:12px;background:var(--primary-soft);display:grid;gap:6px;font-size:13px;line-height:1.7}.xpl b{color:var(--primary)}.xpl ul{margin:0;padding-inline-start:18px}
+.fbk{font-size:13px;color:var(--danger);display:flex;gap:6px;align-items:flex-start}.fbk2{display:flex;gap:6px;margin-top:6px}.fbk2 input{font-size:14px;padding:6px 10px}
+#spaces{position:relative}.spdel{position:absolute;right:6px;margin-top:8px;z-index:1;display:block;border:0;background:none;color:var(--muted);font-size:12px;cursor:pointer;padding:2px 4px;border-radius:6px}.spdel:hover{color:var(--danger);background:var(--surface)}
 .cand .acts{display:flex;gap:6px}.cand .btn{min-height:30px;padding:0 10px;font-size:13px}
 .progress{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--muted)}.progress .bar{flex:1}
 .chain{list-style:none;margin:0;padding:0;display:grid}
@@ -408,6 +421,45 @@ pre{margin:0;background:var(--surface);border:1px solid var(--border);border-rad
 [data-vtoggle][aria-pressed=true]{color:var(--primary);border-color:var(--primary);background:var(--primary-soft)}
 .art section.reading{background:color-mix(in srgb,var(--primary) 6%,transparent);border-radius:12px;padding:2px 14px;margin:0 -14px;box-shadow:inset 3px 0 var(--primary)}
 </style>
+<style>
+.iwin{width:min(760px,100%);max-height:100%;overflow:auto;padding:20px;display:grid;gap:14px}
+.iwin h3{margin:0;font:600 20px/1.2 var(--display);display:flex;align-items:center;gap:8px}
+#ibody{display:grid;gap:14px}
+.itabs{display:flex;gap:4px;border-bottom:1px solid var(--border);overflow-x:auto}
+.itabs button{flex:none;display:inline-flex;gap:6px;align-items:center;border:0;background:none;padding:9px 12px;color:var(--muted);font-weight:500;box-shadow:inset 0 -2px transparent}
+.itabs button[aria-selected=true]{color:var(--primary);font-weight:700;box-shadow:inset 0 -2px var(--primary)}
+.isamples{display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:13px}
+.isamples button{display:inline-flex;gap:6px;align-items:center;border:1px solid var(--border);background:var(--canvas);border-radius:999px;padding:5px 12px;font-size:13px}
+.isamples button:hover{border-color:var(--primary);color:var(--primary)}
+.inote{margin:0;font-size:12px}
+.drop{display:grid;justify-items:center;gap:6px;text-align:center;padding:28px 16px;border:2px dashed var(--border);border-radius:14px;background:var(--canvas);cursor:pointer;color:var(--muted)}
+.drop b{color:var(--ink)}.drop.over,.drop:hover{border-color:var(--primary);background:var(--primary-soft)}
+.ilist{display:grid;gap:6px}.ilist button{display:flex;gap:10px;align-items:flex-start;text-align:start;border:1px solid var(--border);background:var(--surface);border-radius:12px;padding:10px 12px}
+.ilist button[aria-pressed=true]{border-color:var(--primary);background:var(--primary-soft)}.ilist small{display:block;color:var(--muted);font-size:12px;margin-top:2px}
+.ipicked{display:flex;gap:8px;align-items:center;padding:10px 12px;border-radius:10px;background:var(--primary-soft);color:var(--primary);flex-wrap:wrap}.ipicked .muted{margin-inline-start:auto}
+.ipurpose{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.ipurpose button{display:flex;gap:10px;align-items:flex-start;text-align:start;border:1.5px solid var(--border);background:var(--surface);border-radius:14px;padding:12px;color:var(--ink)}
+.ipurpose button svg{color:var(--primary);margin-top:2px}.ipurpose small{display:block;color:var(--muted);font-size:12px;margin-top:3px;line-height:1.5}
+.ipurpose button[aria-checked=true]{border-color:var(--primary);background:var(--primary-soft)}
+@media(max-width:600px){.ipurpose{grid-template-columns:minmax(0,1fr)}}
+.irun{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+.irun li{display:flex;gap:10px;align-items:center;color:var(--muted)}.irun li.done{color:var(--ink)}
+.irun .n{width:22px;height:22px;border-radius:50%;border:2px solid var(--border);display:grid;place-items:center;flex:none}
+.irun li:not(.done) .n{border-top-color:var(--primary);animation:spin 1s linear infinite}.irun li.done .n{background:var(--success);border-color:var(--success);color:#fff}
+@keyframes spin{to{transform:rotate(360deg)}}
+.ires{display:grid;gap:14px}.ires section{display:grid;gap:6px;border:1px solid var(--border);border-radius:12px;padding:12px;background:var(--canvas)}
+.ires h4{margin:0;font-size:14px;display:flex;gap:6px;align-items:center}.ires p{margin:0;font-size:12px}
+.chips{display:flex;gap:6px;flex-wrap:wrap}.chips .chip{height:26px;font-size:13px}.chips .chip small{font-size:10px;opacity:.7;margin-inline-start:4px}
+.tterm{border:0;cursor:pointer;color:var(--primary)}.tterm[aria-pressed=false]{color:var(--muted);text-decoration:line-through;opacity:.6}
+.iorder{margin:0;padding-inline-start:20px;display:grid;gap:4px;font-size:13px}.iorder small{display:block;color:var(--muted)}
+.cand select{width:auto;font-size:12px;padding:2px 6px;height:28px}
+.msel{display:flex;gap:6px;align-items:center}.msel select{font-size:13px;padding:4px 8px;width:auto;max-width:100%}
+.src{cursor:pointer}.src:hover{background:var(--surface)}
+</style>
+<div class="dlg" id="idlg" hidden role="dialog" aria-modal="true" aria-labelledby="ititle0"><div class="card iwin">
+  <h3 id="ititle0"><span data-ic="upload"></span>导入材料<button class="btn ghost" data-iact="cancel" title="关闭" style="margin-inline-start:auto;padding:0 8px">✕</button></h3>
+  <div id="ibody"></div>
+</div></div>
 <div class="dlg" id="tdlg" hidden role="dialog" aria-modal="true" aria-labelledby="ttitle"><div class="card twin">
   <h3 id="ttitle"><span data-ic="vol"></span>配音设置<button class="btn ghost" data-tclose title="关闭" style="margin-inline-start:auto;padding:0 8px">✕</button></h3>
   <div id="tbody"></div>
@@ -703,6 +755,9 @@ function activeEdges(){
   const p=P(),d=D();
   return d.edges.filter(e=>e[4]||p.accepted.includes(ek(e))).concat(p.user).filter(e=>visibleNode(nodeOf(e[0]))&&visibleNode(nodeOf(e[1])));
 }
+const confOf=e=>e[7]!=null?e[7]:(['part','ex','pre'].includes(e[2])?.9:.6);
+const undecided=e=>e[8]==='?';
+const unverified=e=>(P().auto||[]).includes(ek(e));
 const linksOf=id=>activeEdges().filter(e=>e[0]===id||e[1]===id);
 function tierOf(id){
   const ls=linksOf(id),types=new Set(ls.map(e=>e[2]));
@@ -743,12 +798,16 @@ function edgeShown(e){
   return true;
 }
 function drawGraph(){
-  const pos=layout(),rect=g.getBoundingClientRect(),asp=(rect.width||1000)/(rect.height||600);
-  const ps=Object.values(pos);if(!boxes[S.topic]){const a=Math.min(...ps.map(p=>p.x-p.w/2))-24,b=Math.max(...ps.map(p=>p.x+p.w/2))+24,c=Math.min(...ps.map(p=>p.y))-46,d=Math.max(...ps.map(p=>p.y))+40;boxes[S.topic]=[a,b,c,d]}
+  const pos0=layout(),rect=g.getBoundingClientRect(),asp=(rect.width||1000)/(rect.height||600);
+  const ps=Object.values(pos0);if(!boxes[S.topic]){const a=Math.min(...ps.map(p=>p.x-p.w/2))-24,b=Math.max(...ps.map(p=>p.x+p.w/2))+24,c=Math.min(...ps.map(p=>p.y))-46,d=Math.max(...ps.map(p=>p.y))+40;boxes[S.topic]=[a,b,c,d]}
   const [bx0,bx1,by0,by1]=boxes[S.topic];
   const cw=bx1-bx0,ch=by1-by0;
   let vw=cw/view.k,vh=vw/asp;if(vh<ch/view.k){vh=ch/view.k;vw=vh*asp}
   g.setAttribute('viewBox',`${bx0+(cw-vw)/2+view.x} ${by0+(ch-vh)/2+view.y} ${vw} ${vh}`);
+  let pos=pos0,only=null;
+  if(S.view==='focus'&&S.sel&&pos0[S.sel]){const nb=[...new Set(linksOf(S.sel).map(e=>e[0]===S.sel?e[1]:e[0]))].filter(id=>visibleNode(nodeOf(id)));
+    only=new Set([S.sel,...nb]);pos=Object.assign({},pos0);const cx=(bx0+bx1)/2,cy=(by0+by1)/2,R=Math.min(cw,ch)*.36;
+    pos[S.sel]=Object.assign({},pos0[S.sel],{x:cx,y:cy});nb.forEach((id,i)=>{const a=-Math.PI/2+i/Math.max(1,nb.length)*Math.PI*2;pos[id]=Object.assign({},pos0[id],{x:cx+Math.cos(a)*R*1.35,y:cy+Math.sin(a)*R})})}
   const path=(a,b,key)=>{
     const A=pos[a],B=pos[b],dx=B.x-A.x,dy=B.y-A.y,len=Math.hypot(dx,dy)||1,bend=(hashN(key)%2?1:-1)*Math.min(40,len*.13);
     const mx=(A.x+B.x)/2-dy/len*bend,my=(A.y+B.y)/2+dx/len*bend;
@@ -756,7 +815,7 @@ function drawGraph(){
     return `M${A.x.toFixed(1)} ${A.y.toFixed(1)}Q${mx.toFixed(1)} ${my.toFixed(1)} ${(B.x-vx*s).toFixed(1)} ${(B.y-vy*s).toFixed(1)}`;
   };
   // 旧知识区域
-  const olds=D().nodes.filter(n=>n[4]==='old').map(n=>pos[n[0]]);
+  const olds=only?[]:D().nodes.filter(n=>n[4]==='old').map(n=>pos[n[0]]);
   if(!olds.length)olds.push({x:-9999,y:-9999,w:0});
   const x0=Math.min(...olds.map(p=>p.x-p.w/2))-18,x1=Math.max(...olds.map(p=>p.x+p.w/2))+18,y0=Math.min(...olds.map(p=>p.y))-40,y1=Math.max(...olds.map(p=>p.y))+34;
   let out=`<defs>${Object.entries(TYPES).filter(([,t])=>t.arrow).map(([k])=>`<marker id="m-${k}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--t-${k})"/></marker>`).join('')}</defs>
@@ -764,13 +823,15 @@ function drawGraph(){
     <text x="${x0+16}" y="${y0+22}" font-size="12" style="fill:var(--muted)">你已经懂的</text>`;
   for(const e of activeEdges()){
     if(!edgeShown(e))continue;
+    if(only&&!(only.has(e[0])&&only.has(e[1])))continue;
     const t=TYPES[e[2]],key=ek(e),fr=S.fresh.has(key),d=path(e[0],e[1],key),lit=S.sel&&(e[0]===S.sel||e[1]===S.sel);
-    out+=`<g data-e="${esc(key)}" opacity="${S.sel&&!lit?.15:1}"><path d="${d}" fill="none" stroke="transparent" stroke-width="14"/><path class="${fr?'grow':''}" d="${d}" fill="none" style="stroke:${t.c}" stroke-width="${(t.w-.4)+(lit?.9:0)}" stroke-linecap="round" ${fr?'pathLength="1" stroke-dasharray="1 1" stroke-dashoffset="1"':t.dash?`stroke-dasharray="${t.dash}"`:''} ${t.arrow?`marker-end="url(#m-${e[2]})"`:''}/></g>`;
+    out+=`<g data-e="${esc(key)}" opacity="${S.sel&&!lit?.15:1}"><path d="${d}" fill="none" stroke="transparent" stroke-width="14"/><path class="${fr?'grow':''}" d="${d}" fill="none" style="stroke:${t.c}" stroke-width="${(t.w-.4)+(lit?.9:0)}" stroke-linecap="round" ${fr?'pathLength="1" stroke-dasharray="1 1" stroke-dashoffset="1"':unverified(e)?'stroke-dasharray="2 5" opacity=".6"':t.dash?`stroke-dasharray="${t.dash}"`:''} ${t.arrow?`marker-end="url(#m-${e[2]})"`:''}/></g>`;
   }
   if(S.preview&&visibleNode(nodeOf(S.preview[0]))&&visibleNode(nodeOf(S.preview[1])))out+=`<path class="pulse" d="${path(S.preview[0],S.preview[1],ek(S.preview))}" fill="none" style="stroke:${TYPES[S.preview[2]].c}" stroke-width="3.2" stroke-dasharray="5 5"/>`;
   for(const n of D().nodes){
     if(!visibleNode(n))continue;
     if(S.view==='trunk'&&n[4]==='new'&&!n[5])continue;
+    if(only&&!only.has(n[0]))continue;
     const p=pos[n[0]],w=p.w,old=n[4]==='old',tr=tierOf(n[0]),hl=S.hl[n[0]],sel=S.sel===n[0];
     const near=!S.sel||sel||linksOf(S.sel).some(e=>e[0]===n[0]||e[1]===n[0]);
     let fill='var(--surface)',stroke='var(--primary)',txt='var(--ink)',dash='';
@@ -784,13 +845,15 @@ function drawGraph(){
       <rect x="${-w/2}" y="-16" width="${w}" height="32" rx="16" style="fill:${fill};stroke:${stroke}" stroke-width="${hl?2.4:1.4}" ${dash?`stroke-dasharray="${dash}"`:''}/>
       <text text-anchor="middle" y="5" font-size="13.5" style="fill:${txt}">${esc(n[1])}</text>${dots}</g></g>`;
   }
+  if(S.view==='focus'&&!only)out+=`<text x="${(bx0+bx1)/2}" y="${(by0+by1)/2}" text-anchor="middle" font-size="16" style="fill:var(--muted)">先点一个知识点，或者在上面搜索</text>`;
+  if(only)out+=`<text x="${bx0+16}" y="${by0+20}" font-size="13" style="fill:var(--muted)">以「${esc(nodeOf(S.sel)[1])}」为中心 · ${only.size-1} 个相连的点</text>`;
   g.innerHTML=out;
   requestAnimationFrame(()=>{for(const p of g.querySelectorAll('path.grow'))p.setAttribute('stroke-dashoffset','0')});
   if(S.fresh.size||S.freshNodes.size){clearTimeout(drawGraph.t);drawGraph.t=setTimeout(()=>{S.fresh.clear();S.freshNodes.clear();drawGraph()},1050)}
 }
 function drawBar(){
-  $('#gbar').innerHTML=Object.entries(TYPES).map(([k,t])=>`<button class="tf" data-tf="${k}" aria-pressed="${S.filter.has(k)}" style="color:${t.c}"><i style="${t.dash?`border-top-style:${t.dash.startsWith('1 ')?'dotted':'dashed'}`:''}"></i>${t.n}</button>`).join('')+
-    `<div class="seg" role="group" aria-label="视图">${[['all','全部'],['trunk','只看主干'],['mine','我写的']].map(([v,l])=>`<button data-view="${v}" aria-pressed="${S.view===v}">${l}</button>`).join('')}</div>`;
+  $('#gbar').innerHTML=`<input class="gsearch" list="gnodes" placeholder="找知识点…" aria-label="搜索知识点"><datalist id="gnodes">${D().nodes.filter(visibleNode).map(n=>`<option value="${esc(n[1])}">`).join('')}</datalist>`+Object.entries(TYPES).map(([k,t])=>`<button class="tf" data-tf="${k}" aria-pressed="${S.filter.has(k)}" style="color:${t.c}"><i style="${t.dash?`border-top-style:${t.dash.startsWith('1 ')?'dotted':'dashed'}`:''}"></i>${t.n}</button>`).join('')+
+    `<div class="seg" role="group" aria-label="视图">${[['all','全部'],['focus','以选中点为中心'],['trunk','只看主干'],['mine','我写的']].map(([v,l])=>`<button data-view="${v}" aria-pressed="${S.view===v}">${l}</button>`).join('')}</div>`;
 }
 
 /* ---------- 概况、侧栏 ---------- */
@@ -803,7 +866,7 @@ function statsFor(topic){
   S.topic=cur;return r;
 }
 function drawSide(){
-  $('#spaces').innerHTML=Object.entries(TOPICS).map(([k,t])=>{const s=statsFor(k);return `<button class="space" data-topic="${k}" aria-pressed="${S.topic===k}">${ringSvg(s.linked/s.total)}<span><b>${esc(t.name)}</b><small>${s.linked}/${s.total} 已接入 · ${s.edges} 条联系</small></span></button>`}).join('');
+  $('#spaces').innerHTML=Object.entries(TOPICS).map(([k,t])=>{const s=statsFor(k);return `${SPACES.spaces[k]?`<button class="spdel" data-delspace="${k}" title="删除这个学习空间">${S.armDel===k?'再点一次删除':ic('x',14)}</button>`:''}<button class="space" data-topic="${k}" aria-pressed="${S.topic===k}">${ringSvg(s.linked/s.total)}<span><b>${esc(t.name)}</b><small>${s.linked}/${s.total} 已接入 · ${s.edges} 条联系</small></span></button>`}).join('');
   const s=statsFor(S.topic);
   $('#today').innerHTML=[['repeat','复习到期',s.weak,'review'],['link','待确认的联系',P().extracted?s.pending:'—','attach'],['alert','孤立的点',s.iso,'review']].map(([i,l,v,m])=>`<button data-go="${m}">${ic(i,16)}${l}<em>${v}</em></button>`).join('');
   $('#srcs').innerHTML=SOURCES[S.topic].map(([i,l])=>{const mi=materials(S.topic).findIndex(m=>m.title===l);return `<div class="src" ${mi>=0?`data-mat="${mi}" title="在挂接里打开"`:''} role="button" tabindex="0">${ic(i,16)}<span>${esc(l)}</span></div>`}).join('')+`<button class="btn ghost" data-act="import" style="justify-content:flex-start;font-size:13px;color:var(--primary)">${ic('plus',14)}导入链接或文件</button>`;
@@ -826,10 +889,13 @@ function drawInsp(){
   el.innerHTML=`<h3>${esc(n[1])}${n[5]?'<span class="chip" style="color:var(--primary)">主干</span>':n[4]==='old'?'<span class="chip" style="color:var(--muted)">已懂</span>':''}<button class="btn ghost" data-act="close" style="margin-inline-start:auto;padding:0 6px" title="收起">${ic('x',16)}</button></h3>
     <p class="muted" style="margin:4px 0 0">${esc(n[6])}</p>
     ${n[4]==='new'?`<div class="meter">${Object.entries(TYPES).map(([k,t])=>`<i style="${tr.types.has(k)?`background:${t.c}`:''}" title="${t.n}"></i>`).join('')}</div><p style="margin:6px 0 0;font-size:13px" class="${tr.k===0?'bad':''}">${esc(tr.t)} · ${tr.ls.length} 条联系 · ${tr.types.size}/6 个角度</p>`:''}
-    <ul class="lk">${tr.ls.map(e=>`<li style="border-color:${TYPES[e[2]].c}"><b><span class="chip" style="color:${TYPES[e[2]].c}">${TYPES[e[2]].n}</span> ${esc(other(e))}</b><span>${esc(e[3])}${e[6]?' · 你写的':''}</span></li>`).join('')||'<li style="border-color:var(--warning)"><span>还没有任何联系。</span></li>'}</ul>
+    <ul class="lk">${tr.ls.map(e=>`<li style="border-color:${TYPES[e[2]].c}"><b><span class="chip" style="color:${TYPES[e[2]].c}">${TYPES[e[2]].n}</span> ${esc(other(e))}</b><span>${esc(e[3])}${e[6]?' · 你写的':''}${unverified(e)?` · 待验证 <button class="linkbtn" data-verify="${esc(ek(e))}|ok">确认</button> <button class="linkbtn" data-verify="${esc(ek(e))}|no">撤回</button>`:''}</span></li>`).join('')||'<li style="border-color:var(--warning)"><span>还没有任何联系。</span></li>'}</ul>
     ${(()=>{const ms=mentions(S.sel);return ms.length?`<div class="wlk"><span>出现在知识库</span>${ms.map(m=>`<button data-open="${m.kind}:${m.id}">${ic(m.kind==='note'?'chat':'book',14)}${esc(m.title)}</button>`).join('')}</div>`:''})()}
     ${(()=>{const vs=VIS.filter(v=>v.node.includes(S.sel));return vs.length?`<div class="wlk"><span>图解</span>${vs.map(v=>`<button data-vopen="${v.id}">${ic('play',14)}${esc(v.title)}</button>`).join('')}</div>`:''})()}
-    <div class="row">${D().lessonNodes.includes(S.sel)?`<button class="btn pri" data-act="board">${ic('board',16)}板书讲解</button>`:''}${n[4]==='new'?`<button class="btn" data-act="toReview">${ic('plus',16)}补一个角度</button>`:''}</div>`;
+    <div class="row">${n.orig==='old'?`<button class="btn" data-knowset="${n[0]}|${n[4]==='old'?'new':'old'}">${n[4]==='old'?'其实不懂':'其实我懂'}</button>`:n[4]==='new'&&tr.k>=2?`<button class="btn" data-knowset="${n[0]}|old">我已经懂了</button>`:n[4]==='old'?`<button class="btn" data-knowset="${n[0]}|new">其实不懂</button>`:''}${D().lessonNodes.includes(S.sel)?`<button class="btn pri" data-act="board">${ic('board',16)}板书讲解</button>`:''}${n[4]==='new'?`<button class="btn" data-act="toReview">${ic('plus',16)}补一个角度</button><button class="btn" data-act="explain">${ic('sparkles',16)}用我懂的讲一遍</button>`:''}</div>
+    ${S.explain===S.sel&&n[4]==='new'?(()=>{const fromOld=tr.ls.filter(e=>nodeOf(e[0]===S.sel?e[1]:e[0])[4]==='old'),viaNew=tr.ls.filter(e=>{const o=nodeOf(e[0]===S.sel?e[1]:e[0]);return o[4]==='new'&&tierOf(o[0]).k>=2});
+      return `<div class="xpl"><b>用你懂的东西讲「${esc(n[1])}」</b>${fromOld.length?`<ul>${fromOld.map(e=>`<li>从你懂的「${esc(other(e))}」出发：${esc(e[3])}</li>`).join('')}${viaNew.slice(0,3).map(e=>`<li>再接上你学过的「${esc(other(e))}」：${esc(e[3])}</li>`).join('')}</ul>`:'<span>它还没接到你懂的东西上，先去挂接。</span>'}
+        <span class="muted">真实版本由机器人把这些联系组织成一段讲解；在聊天里讲新概念时，机器人也会这样从你懂的东西讲起。</span></div>`})():''}`;
 }
 
 /* ---------- 右侧工作流 ---------- */
@@ -838,7 +904,11 @@ function panel(){
   const p=P(),d=D(),el=$('#panel');
   if(S.mode==='pre'){
     const trunk=d.nodes.filter(n=>n[5]);
+    const base=d.nodes.filter(n=>n.orig==='old');
     el.innerHTML=`<h2>先立主干</h2><p class="muted">预习不抠细节：先把这一章的骨架接到你已懂的东西上。之后读到的每个细节都有地方挂，一听就懂。</p>
+      <div class="blk"><h4>${ic('check',16)}开始前，确认你已经懂的<span class="r">${base.filter(n=>n[4]==='old').length}/${base.length} 个</span></h4>
+        <p class="muted" style="font-size:13px">新知识要先有锚点。「见过」不等于「懂」：点一下不太懂的，它就变成要学的点，不再当作锚点。</p>
+        <div class="chips">${base.map(n=>`<button class="chip knowchip" data-knowset="${n[0]}|${n[4]==='old'?'new':'old'}" aria-pressed="${n[4]==='old'}">${n[4]==='old'?ic('check',12):''}${esc(n[1])}${n[4]==='old'?'':' · 不太懂'}</button>`).join('')}</div></div>
       <div class="blk"><h4>${ic('map',16)}学习路线<span class="r">${trunk.length} 个主干点</span></h4>
       <ol class="route">${trunk.map(n=>`<li class="${p.revealed.includes(n[0])?'on':''}"><span class="n">${trunk.indexOf(n)+1}</span><span><b>${esc(n[1])}</b><span>${esc(n[6])}</span></span></li>`).join('')}</ol></div>
       <div class="row" style="margin:0">${p.skeleton?`<button class="btn pri" data-act="goAttach">${ic('arrow',16)}下一步：挂接细节</button><button class="btn" data-act="trunkView">只看主干</button>`:`<button class="btn pri" data-act="grow">${ic('sparkles',16)}在知识网上立主干</button>`}</div>`;
@@ -855,15 +925,36 @@ function panel(){
     el.innerHTML=`<h2>挂接：接进旧网</h2><p class="muted">从材料里抽出知识点，并给出它们和你已懂的东西之间的联系。你确认过的才进网；没有联系的点只能死记。</p>
       <div class="blk"><h4>${ic(mt.ic,16)}${mats.length>1?`<span class="msel"><select data-msel aria-label="材料">${mats.map((m,i)=>`<option value="${i}" ${m===mt?'selected':''}>${esc(m.title)}</option>`).join('')}</select></span>`:esc(mt.title)}<span class="r">${p.extracted?'已抽取':'未抽取'}</span></h4>
         <div class="mat">${matHtml}</div>
-        <div class="row" style="margin:0"><button class="btn ${p.extracted?'':'pri'}" data-act="extract">${ic('wand',16)}${p.extracted?'重新抽取':'抽取知识点和联系'}</button><button class="btn ghost" data-act="import">${ic('upload',16)}导入更多材料</button></div></div>
+        <div class="row" style="margin:0"><button class="btn ${p.extracted?'':'pri'}" data-act="extract">${ic('wand',16)}${p.extracted?'重新抽取':'抽取知识点和联系'}</button><button class="btn ghost" data-act="import">${ic('upload',16)}导入更多材料</button>${(SPACES.extra[S.topic]?.refs||[]).some(r=>r.title===mt.title)?`<button class="btn ghost" data-act="removeRef" style="color:var(--danger)">${ic('x',16)}移除这份参考</button>`:''}</div></div>
       ${p.extracted?`
       ${f?`<div class="blk"><h4>${ic('chat',16)}追问<span class="chip" style="color:${TYPES[f.type].c}">${TYPES[f.type].n}</span></h4><p>${esc(f.q)}</p>
         ${ans?`<p class="ok" style="font-size:13px">已接入你的话：「${esc(ans[3])}」。自己说出来的联系比 AI 给的更牢。</p>`:`<textarea id="fans" rows="2" placeholder="写一句就好"></textarea><div class="row" style="margin:0"><button class="btn" data-act="answer">变成一条联系</button></div>`}</div>`:''}
-      <div class="progress"><span>已处理 ${doneN}/${sugs.length}</span><div class="bar"><i style="width:${sugs.length?doneN/sugs.length*100:0}%;background:var(--primary)"></i></div>${open.length?'<button class="btn" data-act="acceptAll">全部接受</button>':''}</div>
-      ${open.slice(0,6).map(e=>{const a=nodeOf(e[0]),b=nodeOf(e[1]);return `<div class="cand" data-k="${esc(ek(e))}"><div class="who">${esc(a[1])}${ic('arrow',14)}${esc(b[1])}<span class="chip" style="color:${TYPES[e[2]].c}">${TYPES[e[2]].n}</span></div><p>${esc(e[3])}</p><div class="acts"><select data-ctype aria-label="联系类型">${Object.entries(TYPES).map(([k,t])=>`<option value="${k}" ${k===e[2]?'selected':''}>${t.n}</option>`).join('')}</select><button class="btn pri" data-act="accept">${ic('check',14)}接受</button><button class="btn" data-act="ignore">忽略</button></div></div>`}).join('')}
-      ${open.length>6?`<p class="muted" style="font-size:13px">还有 ${open.length-6} 条，处理完上面的会自动补上。</p>`:''}
+      ${(()=>{const au=(p.auto||[]).map(k=>d.edges.find(e=>ek(e)===k)).filter(Boolean);return au.length?`<div class="blk"><h4>${ic('check',16)}已自动接入 ${au.length} 条高把握的联系<span class="r"><button class="btn ghost" data-act="toggleAuto" style="min-height:26px;padding:0 8px;font-size:12px">${S.showAuto?'收起':'逐条看'}</button></span></h4>
+        <p class="muted" style="font-size:13px">结构类的联系（组成、举例、前置）AI 把握比较大，先接进网里，用虚线表示「待验证」。复习到这些点时会顺带请你确认，觉得不对随时撤回。</p>
+        ${S.showAuto?au.map(e=>`<div class="sug2"><span>${esc(nodeOf(e[0])[1])} → ${esc(nodeOf(e[1])[1])} <span class="chip" style="color:${TYPES[e[2]].c}">${TYPES[e[2]].n}</span><br><small class="muted">${esc(e[3])}</small></span><span class="acts"><button class="btn" data-verify="${esc(ek(e))}|ok" title="确认">${ic('check',14)}</button><button class="btn" data-verify="${esc(ek(e))}|no" title="撤回">${ic('x',14)}</button></span></div>`).join(''):''}</div>`:''})()}
+      ${(()=>{const val=e=>{const a=nodeOf(e[0]),b=nodeOf(e[1]),nw=a[4]==='new'?a:b;return (a[4]==='old'||b[4]==='old'?2:0)+(tierOf(nw[0]).k===0?2:0)+(['cause','ana','con'].includes(e[2])?1:0)+(1-confOf(e))};
+        const ask=open.filter(e=>!unverified(e)).sort((x,y)=>val(y)-val(x)),top=ask.slice(0,5);
+        return `<div class="progress"><span>需要你判断 ${ask.length} 条 · 这次先看 ${top.length} 条</span><div class="bar"><i style="width:${sugs.length?doneN/sugs.length*100:0}%;background:var(--primary)"></i></div></div>
+        <p class="muted" style="font-size:12px;margin:-6px 0 0">优先：连到你已懂的点、能救活孤立的点、需要动脑的类型（因果、类比、对立）。</p>
+        ${top.map(e=>{const a=nodeOf(e[0]),b=nodeOf(e[1]),u=undecided(e),c=confOf(e);return `<div class="cand" data-k="${esc(ek(e))}"><div class="who">${esc(a[1])}${ic('arrow',14)}${esc(b[1])}${u?'<span class="chip" style="color:var(--warning)">类型未定</span>':`<span class="chip" style="color:${TYPES[e[2]].c}">${TYPES[e[2]].n}</span>`}<span class="conf">把握${c>=.85?'高':c>=.55?'中':'低'}</span></div><p>${esc(e[3])}${u?'<br>只是在材料里同一句出现，还看不出是什么关系。选一个类型再接受，或者点「无关」。':''}</p><div class="acts"><select data-ctype aria-label="联系类型">${u?'<option value="">选择类型…</option>':''}${Object.entries(TYPES).map(([k,t])=>`<option value="${k}" ${!u&&k===e[2]?'selected':''}>${t.n}</option>`).join('')}</select><button class="btn pri" data-act="accept" ${u?'disabled':''}>${ic('check',14)}接受</button><button class="btn" data-act="ignore">${u?'无关':'忽略'}</button></div></div>`}).join('')}
+        ${ask.length>5?`<p class="muted" style="font-size:13px">剩下 ${ask.length-5} 条价值较低，处理完上面的再补上；也可以<button class="linkbtn" data-act="acceptAll">全部接受</button>（不推荐）。</p>`:''}`})()}
       ${!open.length?`<p class="ok">${ic('check',16)} 全部处理完了，去「费曼」讲一遍试试。</p>`:''}`:''}`;
   }
+  if(S.mode==='interview'){
+    if(!d.feyn.length){el.innerHTML=`<h2>面试：追问链</h2><p class="muted">这个学习空间还没有题目。真实版本会从你确认的因果类联系里出题。</p>`;return}
+    const iv=S.iv&&S.iv.topic===S.topic?S.iv:(S.iv={topic:S.topic,q:0,turns:[],done:false});
+    const q=d.feyn[iv.q];if(!iv.turns.length)iv.turns.push({who:'q',text:q.q});
+    const all=iv.turns.filter(t=>t.who==='a').map(t=>t.text).join('\n'),cov=q.steps.map(st=>st.k.some(k=>all.includes(k))),miss=q.steps.findIndex((st,i)=>!cov[i]);
+    el.innerHTML=`<h2>面试：追问链</h2><p class="muted">先答，再沿着因果链追问你没讲到的那一环，最后给出 30 秒答法。适合八股和组会答辩。</p>
+      <div class="qs">${d.feyn.map((x,i)=>`<button data-ivq="${i}" aria-pressed="${i===iv.q}">${esc(x.q)}</button>`).join('')}</div>
+      <div class="ivlog">${iv.turns.map(t=>t.who==='q'?`<div class="ivq">${ic('chat',15)}<span>${esc(t.text)}</span></div>`:t.who==='a'?`<div class="iva">${esc(t.text)}</div>`:`<div class="ivh">${esc(t.text)}</div>`).join('')}</div>
+      ${iv.done?`<div class="blk"><h4>${ic('check',16)}${cov.every(Boolean)?'讲完整了':'先到这里'}<span class="r">${cov.filter(Boolean).length}/${q.steps.length} 环</span></h4>
+        <p><b>30 秒答法：</b>${esc(q.steps.map(x=>x.t).join('；'))}。</p>
+        <div class="row" style="margin:0">${miss>=0?`<button class="btn" data-act="ivReview">把断口加进复习</button>`:''}<button class="btn" data-act="ivReset">再来一遍</button></div></div>`
+      :`<textarea id="ivans" rows="3" placeholder="用说的口气写下你的回答"></textarea>
+        <div class="row" style="margin:0"><button class="btn pri" data-act="ivAnswer">${ic('arrow',16)}回答</button><button class="btn" data-act="ivSpeak">${ic('vol',16)}朗读问题</button>${miss>=0&&iv.turns.length>1?`<button class="btn ghost" data-act="ivHint">提示</button>`:''}</div>`}
+      <p class="muted" style="font-size:12px">原型用关键词判断讲没讲到；真实版本由模型逐环判断，并能用语音来答（桌面和手机客户端）。</p>`;
+    return}
   if(S.mode==='feyn'&&!d.feyn.length){el.innerHTML=`<h2>费曼：讲一遍</h2><p class="muted">这个学习空间还没有费曼题。真实版本会从你确认的因果类联系里自动出题：「为什么需要 X」「去掉 Y 会怎样」。</p>`;return}
   if(S.mode==='feyn'){
     const q=d.feyn[S.feynIdx],r=S.feynResult,text=S.feynText[S.topic+S.feynIdx]??q.sample;
@@ -1006,7 +1097,7 @@ function drawLibHome(){
         ${b.notes.map(n=>`<button class="note" data-open="note:${n.id}"><b>${esc(n.title)}</b><small>${esc(n.date)} · ${esc(n.from)} · 提到 ${termsIn(n.body.join(' ')).length} 个知识点</small><span class="chip" style="color:${notePub(n)?'var(--success)':'var(--muted)'}">${notePub(n)?'公开':'仅自己'}</span></button>`).join('')}</section>
       <section class="card lsec"><h3>${ic('globe',16)}公开站</h3>
         <p class="addr">notes.example.com/${esc(S.topic)}</p>
-        <ul class="rules"><li class="ok">${ic('check',14)}定稿章节和标为公开的笔记</li><li class="ok">${ic('check',14)}文中知识点的悬停卡片和章节之间的链接</li><li class="bad">${ic('x',14)}复习记录、待审草稿、私人笔记</li><li class="bad">${ic('x',14)}孤立点提醒等只给你看的标记</li></ul>
+        <ul class="rules"><li class="ok">${ic('check',14)}定稿章节和标为公开的笔记</li><li class="ok">${ic('check',14)}文中知识点的悬停卡片和章节之间的链接</li><li class="bad">${ic('x',14)}复习记录、待审草稿、私人笔记</li><li class="bad">${ic('x',14)}孤立点提醒等只给你看的标记</li><li class="bad">${ic('x',14)}导入材料的原文：只保留短引文并附原文链接，发布前会提醒你检查版权</li></ul>
         <div class="row" style="margin:0"><button class="btn" data-act="site">${ic('globe',16)}预览</button><button class="btn pri" data-act="publish">${ic('upload',16)}发布 ${pubN} 篇</button></div>
         <p class="muted" id="pubmsg" style="font-size:12px"></p></section>
     </div>
@@ -1046,6 +1137,7 @@ function drawReader(){
       <aside class="take"><b>小结</b>${esc(s.take)}</aside>
       ${!S.reader?`<div class="prov">${(s.src||[]).map(([k,l])=>`<span class="src2">${ic(SRC_IC[k]||'file',13)}${esc(l)}</span>`).join('')}
         ${review?`<span class="ra"><button class="btn ${rev[i]==='ok'?'pri':''}" data-rv="${i}:ok">${ic('check',14)}采纳</button><button class="btn" data-rv="${i}:bad" style="${rev[i]==='bad'?'color:var(--danger);border-color:var(--danger)':''}">有误</button></span>`:''}</div>`:''}
+      ${review&&rev[i]==='bad'?(()=>{const fb=(LS().fb||{})[d.id]?.[i];return fb?`<p class="fbk">${ic('alert',14)}你的反馈：${esc(fb)} <span class="muted">重新起草时会按这条修改。</span></p>`:`<div class="fbk2"><input data-fbin="${i}" placeholder="哪里不对？比如：方差应该约等于 dₖ，不是 √dₖ"><button class="btn" data-fbsave="${i}">记下</button></div>`})():''}
     </section>`).join(''):''}
     ${outline?`<div class="review"><div>${ic('map',18)}<span><b>这一章还没写。</b><br>下面是从你在知识网上确认的联系自动排出的大纲。让 AI 起草后，草稿会标出每一段的出处，等你审核。</span></div></div>
       ${outline.map(o=>`<h2>${esc(o.g)}</h2><ul>${o.ls.map(e=>{const other=nodeOf(e[0]===d.id?e[1]:e[0]);return `<li>${rich(`[[${other[0]}|${other[1]}]]`)}：${esc(e[3])}</li>`}).join('')}</ul>`).join('')||'<p class="muted">知识网上还没有和它相连的联系，先去「挂接」。</p>'}
@@ -1533,6 +1625,19 @@ function mountExtra(t,x){
 }
 for(const [id,sp] of Object.entries(SPACES.spaces))mountSpace(id,sp);
 for(const [t,x] of Object.entries(SPACES.extra))if(TOPICS[t])mountExtra(t,x);
+function applyKinds(t){for(const n of TOPICS[t].nodes){if(n.orig==null)n.orig=n[4]}const k=(saved[t]||{}).kind||{};for(const [id,v] of Object.entries(k)){const n=TOPICS[t].nodes.find(m=>m[0]===id);if(n)n[4]=v}}
+for(const t of Object.keys(TOPICS))applyKinds(t);
+function setKind(id,k){applyKinds(S.topic);const p=P();p.kind=p.kind||{};const n=nodeOf(id);if(!n)return;if(k===n.orig)delete p.kind[id];else p.kind[id]=k;n[4]=k;if(k==='new'&&!p.revealed.includes(id))p.revealed.push(id);persist();render()}
+function removeRef(t,title){
+  const x=SPACES.extra[t];if(!x)return;const r=x.refs.find(q=>q.title===title);if(!r)return;
+  const ids=new Set(r.nodeIds||[]),keys=new Set(r.edgeKeys||[]);
+  x.refs=x.refs.filter(q=>q!==r);x.nodes=x.nodes.filter(n=>!ids.has(n[0]));x.edges=x.edges.filter(e=>!keys.has(ek(e))&&!ids.has(e[0])&&!ids.has(e[1]));
+  TOPICS[t].nodes=TOPICS[t].nodes.filter(n=>!ids.has(n[0]));TOPICS[t].edges=TOPICS[t].edges.filter(e=>!keys.has(ek(e))&&!ids.has(e[0])&&!ids.has(e[1]));
+  SOURCES[t]=SOURCES[t].filter(s=>s[1]!==title);
+  const p=saved[t];if(p){p.revealed=p.revealed.filter(id=>!ids.has(id));p.accepted=p.accepted.filter(k=>!keys.has(k));p.user=p.user.filter(e=>!ids.has(e[0])&&!ids.has(e[1]))}
+  saveSpaces();persist();delete layouts[t];delete boxes[t];
+}
+function deleteSpace(id){delete SPACES.spaces[id];delete TOPICS[id];delete BOOKS[id];delete SOURCES[id];delete saved[id];delete layouts[id];delete boxes[id];saveSpaces();persist()}
 function materials(t){
   const out=[{title:SOURCES[t][0][1],ic:SOURCES[t][0][0],text:TOPICS[t].material}];
   for(const r of (SPACES.extra[t]?.refs||[]))out.push(r);
@@ -1561,7 +1666,7 @@ function analyze(text,current){
   const sents=text.split(/[。！？!?\n；;]+/).map(s=>s.trim()).filter(s=>s.length>3);
   const known=[];
   const order=[current,...Object.keys(TOPICS).filter(k=>k!==current)];
-  for(const tid of order)for(const n of TOPICS[tid].nodes){const l=n[1].replace(/ .*/,''),al=[l,...(ALIAS[n[0]]||[])].filter(x=>x.length>=2);if(al.some(a=>text.includes(a))&&!known.some(k=>k.label===n[1]))known.push({id:n[0],label:n[1],topic:tid,gist:n[6],here:tid===current,al});}
+  for(const tid of order)for(const n of TOPICS[tid].nodes){const l=n[1].replace(/ .*/,''),al=[l,...(ALIAS[n[0]]||[])].filter(x=>x.length>=2);if(al.some(a=>text.includes(a))&&!known.some(k=>k.label===n[1]))known.push({id:n[0],label:n[1],topic:tid,gist:n[6],here:tid===current,al,st:n[4]==='old'?'know':'no'});}
   const knownWords=known.flatMap(k=>k.al);
   const cnt={},add=(w,v)=>{w=w.trim();if(w.length<2)return;cnt[w]=(cnt[w]||0)+v};
   text.replace(/[「“《]([^」”》]{2,14})[」”》]/g,(m,x)=>add(x,3));
@@ -1601,7 +1706,8 @@ function drawImport(){
     const r=IMP.res,newT=r.terms.filter(t=>t.on),kn=r.known;
     el.innerHTML=`<div class="ipicked">${ic(IMP.ic,16)}<b>${esc(IMP.title)}</b><span class="muted">${IMP.text.length} 字 · ${r.sents.length} 句</span></div>
     <div class="ires"><section><h4>${ic('link',15)}你已经懂的 <span class="muted">${kn.length} 个</span></h4><p class="muted">材料里提到的、已经在你知识网上的点。新知识会先接到它们上面。</p>
-      <div class="chips">${kn.map(k=>`<span class="chip" style="color:var(--muted)">${esc(k.label)}<small>${esc(TOPICS[k.topic].name)}</small></span>`).join('')||'<span class="muted">没有找到。这份材料和你现有的知识离得比较远，建议先补前置知识。</span>'}</div></section>
+      <p class="muted">点一下切换：已懂 → 不太懂（变成要学的点）→ 同名但不是一回事（另建一个新点）。</p>
+      <div class="chips">${kn.map((k,i)=>`<button class="chip kst kst-${k.st}" data-kst="${i}">${esc(k.label)}<small>${esc(TOPICS[k.topic].name)}</small><b>${{know:'已懂',no:'不太懂',diff:'不是一回事'}[k.st]}</b></button>`).join('')||'<span class="muted">没有找到。这份材料和你现有的知识离得比较远，建议先补前置知识。</span>'}</div></section>
     <section><h4>${ic('sparkles',15)}新知识点 <span class="muted">${newT.length}/${r.terms.length} 个，点一下取消</span></h4><p class="muted">原型用简单规则抽词，难免有不准的，真实版本由模型抽取。</p>
       <div class="chips">${r.terms.map((t,i)=>`<button class="chip tterm" data-iterm="${i}" aria-pressed="${t.on}" title="${esc(t.gist)}">${esc(t.label)}</button>`).join('')}</div></section>
     ${IMP.purpose==='new'?`<section><h4>${ic('map',15)}建议的主干</h4><ol class="iorder">${newT.slice(0,4).map(t=>`<li><b>${esc(t.label)}</b><small>${esc(t.gist)}</small></li>`).join('')}</ol>
@@ -1612,16 +1718,16 @@ function drawImport(){
 }
 function pickText(title,text,ic2){IMP.title=title;IMP.text=text;IMP.ic=ic2;IMP.name=title.replace(/[：:].*$/,'').slice(0,16);drawImport()}
 function commitImport(){
-  const r=IMP.res,newT=r.terms.filter(t=>t.on),hid=s=>'u'+Math.abs([...s].reduce((h,c)=>(h*31+c.charCodeAt(0))|0,7)).toString(36);
+  const r=IMP.res,newT=[...r.terms.filter(t=>t.on),...r.known.filter(k=>k.st!=='know'&&!(IMP.purpose==='ref'&&k.here&&k.st==='no')).map(k=>({label:k.st==='diff'?`${k.label}（${IMP.title.slice(0,8)}）`:k.label,gist:k.gist}))],hid=s=>'u'+Math.abs([...s].reduce((h,c)=>(h*31+c.charCodeAt(0))|0,7)).toString(36);
   const ref={ic:IMP.ic,title:IMP.title,text:IMP.text};
   const cooc=(nodes)=>{const edges=[],per={};
     for(const s of r.sents){const hit=nodes.filter(n=>[n.l,...(n.al||[])].some(a=>a&&s.includes(a)));
       for(const a of hit)for(const b of hit){if(a===b||a.old&&b.old||!b.isNew)continue;if((per[b.id]||0)>=3)continue;if(edges.some(e=>e[0]===a.id&&e[1]===b.id||e[0]===b.id&&e[1]===a.id))continue;
-        edges.push([a.id,b.id,'part',`材料里同一句提到：「${s.length>36?s.slice(0,36)+'…':s}」`]);per[b.id]=(per[b.id]||0)+1}}
+        edges.push([a.id,b.id,'part',`材料里同一句提到：「${s.length>36?s.slice(0,36)+'…':s}」`,0,0,0,.4,'?']);per[b.id]=(per[b.id]||0)+1}}
     return edges};
   if(IMP.purpose==='new'){
     const id='s'+Date.now().toString(36),name=($('#iname')?.value||IMP.name||IMP.title).trim()||'新的学习';
-    const olds=r.known.slice(0,8),nodes=[];
+    const olds=r.known.filter(k=>k.st==='know').slice(0,8),nodes=[];
     olds.forEach((k,i)=>nodes.push(['k'+i,k.label,.07+(i%2)*.15,.1+Math.floor(i/2)*.8/Math.max(1,Math.ceil(olds.length/2)-1||1),'old','',k.gist]));
     const cols=3;newT.forEach((t,i)=>nodes.push([hid(t.label),t.label,.42+(i%cols)*.26,.08+Math.floor(i/cols)*(.84/Math.max(1,Math.ceil(newT.length/cols)-1||1)),'new',i<4?1:'',t.gist||'来自材料']));
     const meta=nodes.map((n,i)=>({id:n[0],l:n[1].replace(/ .*/,''),al:n[4]==='old'?olds[i]?.al:[],old:n[4]==='old',isNew:n[4]==='new'}));
@@ -1632,10 +1738,11 @@ function commitImport(){
     S.topic=id;S.v2='graph';S.mode='attach';S.doc=null;S.sel=null;S.mat=0;view={x:0,y:0,k:1};
   }else{
     const t=S.topic,x=SPACES.extra[t]||(SPACES.extra[t]={nodes:[],edges:[],refs:[]});
+    for(const k of r.known)if(k.here&&k.st==='no'){const p0=P();p0.kind=p0.kind||{};const n=nodeOf(k.id);if(n&&n.orig==='old'){p0.kind[k.id]='new';n[4]='new'}}
     const added=newT.filter(n=>!TOPICS[t].nodes.some(m=>m[1]===n.label)).map((n,i,arr)=>[hid(t+n.label),n.label,1.04+(i%2)*.14,.08+Math.floor(i/2)*(.84/Math.max(1,Math.ceil(arr.length/2)-1)),'new','',n.gist||'来自参考材料']);
-    x.nodes.push(...added);x.refs.push(ref);
+    ref.nodeIds=added.map(a=>a[0]);x.nodes.push(...added);x.refs.push(ref);
     const meta=[...TOPICS[t].nodes.map(n=>({id:n[0],l:n[1].replace(/ .*/,''),al:ALIAS[n[0]]||[],old:n[4]==='old',isNew:false})),...added.map(n=>({id:n[0],l:n[1],old:false,isNew:true}))];
-    x.edges.push(...cooc(meta).filter(e=>added.some(a=>a[0]===e[1])));
+    const newE=cooc(meta).filter(e=>added.some(a=>a[0]===e[1]));ref.edgeKeys=newE.map(ek);x.edges.push(...newE);
     saveSpaces();mountExtra(t,x);delete layouts[t];delete boxes[t];
     const p=P();p.extracted=true;for(const id of [...added.map(a=>a[0]),...r.known.filter(k=>k.here).map(k=>k.id)])if(!p.revealed.includes(id))p.revealed.push(id);persist();
     S.v2='graph';S.mode='attach';S.mat=materials(t).length-1;
@@ -1749,8 +1856,23 @@ function reveal(ids,stagger){
   todo.forEach((id,i)=>setTimeout(()=>{p.revealed.push(id);S.freshNodes.add(id);persist();render()},stagger*i));
   return todo.length*stagger;
 }
+function autoAccept(){const p=P();p.auto=p.auto||[];
+  for(const e of D().edges)if(!e[4]&&!e[5]&&!undecided(e)&&confOf(e)>=.85&&!p.accepted.includes(ek(e))&&!p.ignored.includes(ek(e))){p.accepted.push(ek(e));p.auto.push(ek(e));S.fresh.add(ek(e))}
+  persist()}
 function accept(keys){const p=P();for(const k of keys)if(!p.accepted.includes(k)){p.accepted.push(k);S.fresh.add(k)}persist();render()}
 const actions={
+  removeRef(){const mats=materials(S.topic),mt=mats[Math.min(S.mat,mats.length-1)];if(S.armRef!==mt.title){S.armRef=mt.title;toast('再点一次「移除这份参考」确认：它带来的知识点和联系会一起移除');return}
+    S.armRef=null;removeRef(S.topic,mt.title);S.mat=0;S.sel=null;render();toast('已移除')},
+  ivAnswer(){const v=$('#ivans').value.trim();if(!v)return;const iv=S.iv,q=D().feyn[iv.q];iv.turns.push({who:'a',text:v});
+    const all=iv.turns.filter(t=>t.who==='a').map(t=>t.text).join('\n'),miss=q.steps.find(st=>!st.k.some(k=>all.includes(k)));
+    const asked=iv.turns.filter(t=>t.who==='q').length;
+    if(!miss||asked>4)iv.done=true;else{const t=`追问：你还没讲到「${miss.t}」。这一步为什么成立？`;iv.turns.push({who:'q',text:t});if(VOICE.on)speak(t)}
+    panel()},
+  ivSpeak(){const q=[...S.iv.turns].reverse().find(t=>t.who==='q');if(q)speak(q.text)},
+  ivHint(){const iv=S.iv,q=D().feyn[iv.q],all=iv.turns.filter(t=>t.who==='a').map(t=>t.text).join('\n'),miss=q.steps.find(st=>!st.k.some(k=>all.includes(k)));if(miss){const n=nodeOf(miss.n);iv.turns.push({who:'h',text:`提示：想想「${n[1]}」——${n[6]}`})}panel()},
+  ivReset(){S.iv=null;panel()},
+  ivReview(){const iv=S.iv,q=D().feyn[iv.q],all=iv.turns.filter(t=>t.who==='a').map(t=>t.text).join('\n'),miss=q.steps.find(st=>!st.k.some(k=>all.includes(k)));S.reviewId=miss&&nodeOf(miss.n)[4]==='new'?miss.n:null;S.mode='review';render()},
+  explain(){S.explain=S.explain===S.sel?null:S.sel;drawInsp()},
   readCh(){if(READING){READING=false;hush();render();return}
     const secs=S.doc.kind==='note'?[{h:'',p:B().notes.find(n=>n.id===S.doc.id).body}]:chSections(S.doc.id);if(!secs)return;
     READING=true;render();let i=0;const next=()=>{if(!READING)return;document.querySelectorAll('.art section.reading').forEach(x=>x.classList.remove('reading'));
@@ -1782,13 +1904,15 @@ const actions={
   extract(el){
     const d=D(),p=P();el.disabled=true;el.lastChild.textContent='抽取中…';
     setTimeout(()=>{p.extracted=true;persist();const w=reveal(news().map(n=>n[0]),130);
-      setTimeout(()=>{if(!p.skeleton){p.skeleton=true;accept(d.edges.filter(e=>e[5]).map(ek))}else render()},w+60)},800);
+      setTimeout(()=>{if(!p.skeleton){p.skeleton=true;p.accepted.push(...d.edges.filter(e=>e[5]).map(ek))}autoAccept();render()},w+60)},800);
   },
   accept(el){S.preview=null;const c=el.closest('.cand'),k=c.dataset.k,ty=c.querySelector('[data-ctype]')?.value,e=D().edges.find(x=>ek(x)===k);
-    if(e&&ty&&ty!==e[2]){const u=[e[0],e[1],ty,e[3],0,0,1];P().user.push(u);P().ignored.push(k);S.fresh.add(ek(u));persist();render()}else accept([k])},
+    if(!ty&&e&&undecided(e))return;
+    if(e&&ty&&(ty!==e[2]||undecided(e))){const u=[e[0],e[1],ty,e[3],0,0,1];P().user.push(u);P().ignored.push(k);S.fresh.add(ek(u));persist();render()}else accept([k])},
   import(){openImport('ref')},importNew(){openImport('new')},
   ignore(el){S.preview=null;P().ignored.push(el.closest('.cand').dataset.k);persist();render()},
-  acceptAll(){const p=P();accept(D().edges.filter(e=>!e[4]&&!p.ignored.includes(ek(e))).map(ek))},
+  acceptAll(){const p=P();accept(D().edges.filter(e=>!e[4]&&!undecided(e)&&!p.ignored.includes(ek(e))).map(ek))},
+  toggleAuto(){S.showAuto=!S.showAuto;panel()},
   answer(){const v=$('#fans').value.trim();if(!v){$('#fans').focus();return}const f=D().follow,e=[f.s,f.t,f.type,v,0,0,1];P().user.push(e);S.fresh.add(ek(e));persist();render()},
   fq(el){S.feynIdx=+el.dataset.i;S.feynResult=null;S.hl={};render()},
   check(){
@@ -1813,10 +1937,15 @@ document.addEventListener('click',ev=>{
   const kd=ev.target.closest('[data-kind]');if(kd){S.kind=kd.dataset.kind;drawGallery();return}
   const sk=ev.target.closest('[data-skin]');if(sk){S.chalk=sk.dataset.skin==='1';for(const x of document.querySelectorAll('.vis'))x.classList.toggle('chalk',S.chalk);drawGallery();return}
   if(ev.target.id==='tdlg'||ev.target.closest('[data-tclose]')){$('#tdlg').hidden=true;return}
+  const ivq=ev.target.closest('[data-ivq]');if(ivq){S.iv={topic:S.topic,q:+ivq.dataset.ivq,turns:[],done:false};panel();return}
+  const ds=ev.target.closest('[data-delspace]');if(ds){const id=ds.dataset.delspace;if(S.armDel!==id){S.armDel=id;drawSide();return}S.armDel=null;deleteSpace(id);if(S.topic===id){S.topic='transformer';S.doc=null;S.sel=null}render();toast('学习空间已删除');return}
+  const ks=ev.target.closest('[data-knowset]');if(ks){const [id,k]=ks.dataset.knowset.split('|');setKind(id,k);return}
+  const vf=ev.target.closest('[data-verify]');if(vf){const [k,v]=vf.dataset.verify.split('|');const p=P();p.auto=(p.auto||[]).filter(x=>x!==k);if(v==='no'){p.accepted=p.accepted.filter(x=>x!==k);p.ignored.push(k)}persist();render();return}
   const it=ev.target.closest('[data-itab]');if(it){IMP.tab=it.dataset.itab;drawImport();return}
   const is=ev.target.closest('[data-isample]');if(is){const x=SAMPLES[is.dataset.isample];IMP.url=is.dataset.isample;pickText(x.title,x.text,x.ic);return}
   const im=ev.target.closest('[data-imantle]');if(im){const x=MANTLE_ITEMS[+im.dataset.imantle];pickText(x.title,x.text,x.ic);return}
   const ip=ev.target.closest('[data-ipurpose]');if(ip){IMP.purpose=ip.dataset.ipurpose;drawImport();return}
+  const kst=ev.target.closest('[data-kst]');if(kst){const k=IMP.res.known[+kst.dataset.kst];k.st={know:'no',no:'diff',diff:'know'}[k.st];drawImport();return}
   const itm=ev.target.closest('[data-iterm]');if(itm){const t=IMP.res.terms[+itm.dataset.iterm];t.on=!t.on;drawImport();return}
   const ia=ev.target.closest('[data-iact]');if(ia){const a=ia.dataset.iact;if(a==='cancel'){$('#idlg').hidden=true}else if(a==='analyze'){if(IMP.tab==='paste'){IMP.title=$('#ititle').value.trim()||'粘贴的材料';IMP.text=$('#itext').value.trim();IMP.ic='chat';IMP.name=IMP.title.slice(0,16)}if(!IMP.text)return;IMP.res=analyze(IMP.text,S.topic);IMP.stage='run';drawImport()}else if(a==='back'){IMP.stage='input';drawImport()}else if(a==='commit'){commitImport()}return}
   if(ev.target.id==='idlg'){$('#idlg').hidden=true;return}
@@ -1824,6 +1953,7 @@ document.addEventListener('click',ev=>{
   const v2=ev.target.closest('[data-v2]');if(v2){S.v2=v2.dataset.v2;$('#tpop').hidden=true;render();return}
   const op=ev.target.closest('[data-open]');if(op){if(READING){READING=false;hush()}ev.preventDefault();const [k,id]=op.dataset.open.split(':');S.v2='lib';S.doc=k==='home'?null:{kind:k,id};$('#tpop').hidden=true;render();scrollTo(0,0);return}
   const tm=ev.target.closest('[data-term]');if(tm){ev.preventDefault();$('#vdlg').hidden=true;if(S.reader)return;const id=tm.dataset.term;const n=nodeOf(id);if(!visibleNode(n)){S.mode='attach'}S.v2='graph';S.sel=visibleNode(n)?id:null;$('#tpop').hidden=true;render();return}
+  const fbs=ev.target.closest('[data-fbsave]');if(fbs){const i=fbs.dataset.fbsave,v=document.querySelector(`[data-fbin="${i}"]`).value.trim();if(!v)return;const f=LS();f.fb=f.fb||{};(f.fb[S.doc.id]=f.fb[S.doc.id]||{})[i]=v;persist();render();return}
   const rv=ev.target.closest('[data-rv]');if(rv){const [i,v]=rv.dataset.rv.split(':');const r=LS().rev[S.doc.id]||(LS().rev[S.doc.id]={});r[i]=r[i]===v?undefined:v;persist();render();return}
   const fs=ev.target.closest('[data-fs]');if(fs){S.fs=Math.max(15,Math.min(21,S.fs+ +fs.dataset.fs));render();return}
   const sc=ev.target.closest('[data-sec]');if(sc){ev.preventDefault();document.getElementById('sec-'+sc.dataset.sec)?.scrollIntoView({behavior:'smooth'});return}
@@ -1831,7 +1961,7 @@ document.addEventListener('click',ev=>{
   const t=ev.target.closest('[data-topic]');if(t){S.mat=0;S.topic=t.dataset.topic;S.kind='全部';S.doc=null;S.sel=null;S.hl={};S.feynIdx=0;S.feynResult=null;S.reviewId=null;view={x:0,y:0,k:1};render();return}
   const m=ev.target.closest('[data-mode],[data-go]');if(m){S.mode=m.dataset.mode||m.dataset.go;S.hl={};S.feynResult=null;render();return}
   const f=ev.target.closest('[data-tf]');if(f){const k=f.dataset.tf;S.filter.has(k)?S.filter.delete(k):S.filter.add(k);drawBar();drawGraph();return}
-  const v=ev.target.closest('[data-view]');if(v){S.view=v.dataset.view;drawBar();drawGraph();return}
+  const v=ev.target.closest('[data-view]');if(v){S.view=v.dataset.view;if(S.view==='focus')view={x:0,y:0,k:1};drawBar();drawGraph();return}
   const fo=ev.target.closest('[data-focus]');if(fo){S.sel=fo.dataset.focus;drawGraph();drawInsp();return}
   const z=ev.target.closest('[data-z]');if(z){const k=z.dataset.z;if(k==='fit')view={x:0,y:0,k:1};else view.k=Math.max(.5,Math.min(3,view.k*(k==='in'?1.25:.8)));drawGraph();return}
   if(ev.target.closest('.rail a'))ev.preventDefault();
@@ -1860,7 +1990,10 @@ g.addEventListener('keydown',ev=>{const n=ev.target.closest('.node');if(n&&(ev.k
 document.addEventListener('mouseover',ev=>{const tt=ev.target.closest('[data-term]');if(tt)termPop(tt);else $('#tpop').hidden=true;});
 document.addEventListener('mouseover',ev=>{const c=ev.target.closest('.cand[data-k]'),k=c?.dataset.k||null,cur=S.preview?ek(S.preview):null;if(k!==cur){S.preview=k?D().edges.find(e=>ek(e)===k):null;drawGraph()}});
 document.addEventListener('change',ev=>{const x=ev.target;
+  if(x.classList.contains('gsearch')){const n=D().nodes.find(m=>visibleNode(m)&&m[1]===x.value.trim())||D().nodes.find(m=>visibleNode(m)&&m[1].includes(x.value.trim()));if(!n){toast('没找到这个知识点');return}
+    S.sel=n[0];const p=layout()[n[0]],b=boxes[S.topic];view=S.view==='focus'?{x:0,y:0,k:1}:{x:p.x-(b[0]+b[1])/2,y:p.y-(b[2]+b[3])/2,k:Math.max(view.k,1.6)};drawGraph();drawInsp();return}
   if(x.matches('[data-msel]')){S.mat=+x.value;panel();return}
+  if(x.matches('[data-ctype]')){const b=x.closest('.cand').querySelector('[data-act=accept]');if(b)b.disabled=!x.value;return}
   if(x.id==='ifile'&&x.files[0])readFile(x.files[0]);
 });
 document.addEventListener('input',ev=>{const x=ev.target;
