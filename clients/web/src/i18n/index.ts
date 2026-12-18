@@ -1,6 +1,7 @@
 import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
 import { adminEn, adminZh } from './admin'
+import { assistantEn, assistantZh } from './assistant'
 import { authEn, authZh } from './auth'
 import { devicesEn, devicesZh } from './devices'
 import { experimentsEn, experimentsZh } from './experiments'
@@ -42,6 +43,7 @@ const en = {
   documents: documentsEn,
   viewer: viewerEn,
   experiments: experimentsEn,
+  assistant: assistantEn,
   retry: 'Retry',
   errors: {
     generic: 'The request could not be completed.',
@@ -83,6 +85,7 @@ const zh = {
   documents: documentsZh,
   viewer: viewerZh,
   experiments: experimentsZh,
+  assistant: assistantZh,
   retry: '重试',
   errors: {
     generic: '操作未完成，请重试。',

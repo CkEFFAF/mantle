@@ -96,3 +96,38 @@ describe('resume', () => {
     expect(store.getState().tree).toEqual(original)
   })
 })
+
+describe('tab pins, bulk close and full screen', () => {
+  it('pins tabs, skips them when closing others and remembers them on this browser', () => {
+    const store = workspaceStore(key, original, [])
+    store.getState().pin('usage')
+    expect(store.getState().pinned).toEqual(['usage'])
+    store.getState().removeMany(['overview', 'tasks'])
+    expect(tabs(store.getState().tree)).toEqual(['usage', chat])
+    expect(store.getState().pinned).toEqual(['usage'])
+    expect(workspaceStore(key, original, []).getState().pinned).toEqual(['usage'])
+    store.getState().remove('usage')
+    expect(store.getState().pinned).toEqual([])
+    store.getState().pin('missing')
+    expect(store.getState().pinned).toEqual([])
+  })
+
+  it('opens one tab full screen and clears it when that tab closes', () => {
+    const store = workspaceStore(key, original, [], true)
+    store.getState().fullscreen('tasks')
+    expect(store.getState()).toMatchObject({ full: 'tasks', focus: 'tasks' })
+    store.getState().fullscreen()
+    expect(store.getState().full).toBeUndefined()
+    store.getState().fullscreen('usage')
+    expect(containing(store.getState().tree, 'usage')?.active).toBe('usage')
+    store.getState().remove('usage')
+    expect(store.getState().full).toBeUndefined()
+    store.getState().fullscreen('missing')
+    expect(store.getState().full).toBeUndefined()
+  })
+
+  it('drops pins that no longer exist in a resumed tree', () => {
+    localStorage.setItem(key, JSON.stringify({ tree: original, custom: true, pinned: ['usage', 'gone', 3] }))
+    expect(workspaceStore(key, group('overview'), []).getState().pinned).toEqual(['usage'])
+  })
+})

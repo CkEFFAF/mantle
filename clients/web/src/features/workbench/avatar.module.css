@@ -1,0 +1,41 @@
+.avatar {
+  --bot: var(--primary);
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  inline-size: 26px;
+  block-size: 26px;
+  flex: none;
+  border-radius: 8px;
+  color: light-dark(var(--bot), color-mix(in srgb, var(--bot) 45%, white));
+  background: color-mix(in srgb, var(--bot) 16%, var(--surface));
+  font: 600 13px/1 var(--body-font);
+}
+.avatar[data-large] { inline-size: 42px; block-size: 42px; border-radius: 12px; font-size: 19px; }
+/* A running bot breathes: a soft ring that pulses while it works. */
+.avatar[data-busy]::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 10px;
+  border: 2px solid color-mix(in srgb, var(--bot) 70%, transparent);
+  animation: breathe 1.8s ease-in-out infinite;
+}
+.avatar[data-large][data-busy]::after { border-radius: 14px; }
+@keyframes breathe { 0%, 100% { opacity: .25; transform: scale(.94); } 50% { opacity: .9; transform: scale(1); } }
+@media (prefers-reduced-motion: reduce) { .avatar[data-busy]::after { animation: none; opacity: .7; } }
+.badge { display: inline-flex; gap: 3px; flex: none; }
+.badge i {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 5px 0 4px;
+  height: 17px;
+  border-radius: 9px;
+  font: 600 10.5px/1 var(--body-font);
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+}
+.badge i[data-kind=schedule] { color: light-dark(#2f4fbf, #b3c1ff); background: light-dark(#e4eafc, #24346a); }
+.badge i[data-kind=remind] { color: light-dark(#9a5a0f, #f2c48e); background: light-dark(#fbefdc, #4a3416); }
+.badge i[data-kind=event] { color: light-dark(#14705c, #8fe0cb); background: light-dark(#dcf3ec, #173f37); }

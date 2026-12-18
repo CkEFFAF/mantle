@@ -21,6 +21,7 @@ import type { Context } from './panels'
 import { containing } from './tree'
 import { quickPanels } from '../../panels/registry'
 import type { Tree } from './tree'
+import { PinnedResources } from '../assistant/resources'
 import styles from './layouts.module.css'
 
 type Props = { ctx: Context; store: Workspace }
@@ -186,6 +187,7 @@ export function Toolbar({ ctx, store, layouts, fallback, mobile, palette, showPa
     <h1 title={ctx.name}>{ctx.name}</h1>
     <span className={work.connection} data-state={connection} role="status">{t('m2.connection.' + connection)}</span>
     <div className={styles.controls}>
+      {!mobile && <PinnedResources />}
       <select aria-label={t('layouts.switch')} title={t('layouts.switch')} value={dirty ? 'custom' : saved?.id ?? ''}
         onChange={(event) => change(event.target.value)}>
         {dirty && <option disabled value="custom">{saved?.name ?? t('layouts.custom')} ·</option>}

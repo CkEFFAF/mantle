@@ -15,7 +15,8 @@ import { ActionError, QueryStatus } from '../../ui/workspace'
 import { workspaceFeatures } from '../auth/features'
 import { useSignOut, useViewer } from '../auth/viewer'
 import { BotAvatar, SearchTrigger, WorkbenchNav } from '../workbench/layout'
-import { botsQuery, conversationList, projectOptions } from '../workbench/queries'
+import { AutomationBadge, useAutomationCounts } from '../workbench/avatar'
+import { botsQuery, conversationList, projectOptions, tasksQuery } from '../workbench/queries'
 import type { Bot } from '../workbench/queries'
 import { Strip, Toolbar } from './controls'
 import { layoutsQuery, workspaceStore } from './data'
@@ -47,6 +48,11 @@ function Account() {
 
 function Sidebar({ ctx, bots, projects }: Directory) {
   const { t } = useTranslation()
+  const { profile } = useViewer()
+  const features = useQuery(workspaceFeatures)
+  const counts = useAutomationCounts(profile.user_id, !!features.data?.approvals)
+  const running = useQuery({ ...tasksQuery(profile.user_id, { status: 'running', limit: 100 }), refetchInterval: 30_000 })
+  const busy = new Set(running.data?.map((task) => task.bot_id))
   return <aside className={styles.sidebar} aria-label={t('layouts.context')}>
     <div className={styles.directory}>
       <Link className={styles.context} data-current={!ctx.scope} to="/workspace" search={{}}>
@@ -59,14 +65,15 @@ function Sidebar({ ctx, bots, projects }: Directory) {
           to="/workspace" search={{ scope: project.id }}>
           <Folder size={16} /><strong>{projectName(project)}</strong>
           {members.length > 0 && <div className={styles.members}>{members.map((bot) =>
-            <span key={bot.id}><BotAvatar bot={bot} />{bot.name}</span>)}</div>}
+            <span key={bot.id}><BotAvatar bot={bot} busy={busy.has(bot.id)} />{bot.name}</span>)}</div>}
         </Link>
       })}
       {!projects.length && <p>{t('layouts.noProjects')}</p>}
       <h2>{t('m2.bots')} <Link to="/bots/new" aria-label={t('m2.newBot')}><Plus size={15} /></Link></h2>
       {bots.map((bot) => <Link className={styles.context} key={bot.id} data-current={ctx.scope === bot.scope_id}
         to="/workspace" search={{ scope: bot.scope_id }}>
-        <BotAvatar bot={bot} /><strong>{bot.name}</strong><small>{t('m2.botSettings.' + bot.status)}</small>
+        <BotAvatar bot={bot} busy={busy.has(bot.id)} /><strong>{bot.name}</strong>
+        <AutomationBadge counts={counts.get(bot.id)} />{bot.status !== 'active' && <small>{t('m2.botSettings.' + bot.status)}</small>}
       </Link>)}
       {!bots.length && <p>{t('m2.noBots')}</p>}
     </div>

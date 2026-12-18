@@ -24,7 +24,7 @@ export function useUsageZone() {
 }
 
 export const cardsKey = (user: string, zone: string) => [...m2Key(user), 'usage-cards', zone] as const
-const cardsQuery = (user: string, zone: string) => queryOptions({
+export const cardsQuery = (user: string, zone: string) => queryOptions({
   queryKey: cardsKey(user, zone),
   queryFn: async ({ signal }) => responseData(await api.GET('/v1/usage/cards', {
     params: { query: { tz: zone } }, signal,

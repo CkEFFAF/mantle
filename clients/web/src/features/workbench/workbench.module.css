@@ -277,3 +277,5 @@
   .searchTrigger:not(.rail *) span { display: none; }
   .rail .searchTrigger { min-block-size: 47px; min-inline-size: 0; overflow-wrap: anywhere; }
 }
+:global(html[data-mantle-focus]) .workspace { grid-template-columns: minmax(0, 1fr); }
+:global(html[data-mantle-focus]) .workspace > :is(.rail, .sidebar) { display: none; }

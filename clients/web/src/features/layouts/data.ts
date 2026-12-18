@@ -60,10 +60,17 @@ export type Snapshot = {
   saved?: Saved
   focus: string
   maximized?: string
+  // Tab-level full screen covers the whole window, not only the panel area. Esc restores.
+  full?: string
+  // Pinned tabs stay first in their group and are skipped by "close others" and "close right".
+  pinned: string[]
 }
 type Actions = {
   open: (id: string, anchor?: string) => void
   remove: (id: string) => void
+  removeMany: (ids: string[]) => void
+  pin: (id: string) => void
+  fullscreen: (id?: string) => void
   drop: (id: string, target: string, edge: Edge) => void
   toggle: (id: string) => void
   resize: (target: Split, percent: number) => void
@@ -79,8 +86,13 @@ function read(key: string): Record<string, unknown> {
   return {}
 }
 
-function snapshot(tree: Tree, saved?: Saved): Snapshot {
-  return { tree, saved, focus: firstGroup(tree).active, maximized: undefined }
+function snapshot(tree: Tree, saved?: Saved, pinned: string[] = []): Snapshot {
+  const open = new Set(tabs(tree))
+  return { tree, saved, focus: firstGroup(tree).active, maximized: undefined, full: undefined, pinned: pinned.filter((id) => open.has(id)) }
+}
+
+function pins(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string').slice(0, 24) : []
 }
 
 // Keep layout-only metadata on this browser. Names, titles, chat text and credentials
@@ -97,7 +109,7 @@ export function workspaceStore(key: string, fallback: Tree, saved: Saved[], temp
   let start = snapshot(initial?.tree ?? fallback, initial)
   if (options.resume && isTree(raw.tree)
     && (raw.id ? current && current.version === raw.version : !initial || raw.custom === true)) {
-    start = snapshot(raw.tree, current)
+    start = snapshot(raw.tree, current, pins(raw.pinned))
     if (typeof raw.focus === 'string' && containing(raw.tree, raw.focus)) start.focus = raw.focus
   }
 
@@ -108,27 +120,40 @@ export function workspaceStore(key: string, fallback: Tree, saved: Saved[], temp
       if (!containing(changed, id)) return {}
       return { tree: changed, focus: id, maximized: maximized ? id : undefined }
     }),
-    remove: (id) => set(({ tree, focus, maximized }) => {
+    remove: (id) => set(({ tree, focus, maximized, full, pinned }) => {
       if (!tree) return {}
       const rest = close(tree, id)
       return { tree: rest, focus: containing(rest, focus)?.active ?? groups(rest)[0]?.active ?? '',
-        maximized: maximized === id ? undefined : maximized }
+        maximized: maximized === id ? undefined : maximized, full: full === id ? undefined : full,
+        pinned: pinned.filter((item) => item !== id) }
     }),
+    removeMany: (ids) => set(({ tree, focus, maximized, full, pinned }) => {
+      let rest = tree
+      for (const id of ids) rest = rest && close(rest, id)
+      const gone = (id?: string) => !!id && ids.includes(id)
+      return { tree: rest, focus: containing(rest, focus)?.active ?? groups(rest)[0]?.active ?? '',
+        maximized: gone(maximized) ? undefined : maximized, full: gone(full) ? undefined : full,
+        pinned: pinned.filter((item) => !ids.includes(item)) }
+    }),
+    pin: (id) => set(({ tree, pinned }) => !containing(tree, id) ? {}
+      : { pinned: pinned.includes(id) ? pinned.filter((item) => item !== id) : [...pinned, id] }),
+    fullscreen: (id) => set(({ tree }) => !id ? { full: undefined }
+      : containing(tree, id) ? { tree: activate(tree, id), focus: id, full: id } : {}),
     drop: (id, anchor, edge) => set(({ tree }) =>
       tree ? { tree: move(tree, id, anchor, edge), focus: id, maximized: undefined } : {}),
     toggle: (id) => set(({ tree, maximized }) => ({
       tree: activate(tree, id), focus: id, maximized: maximized ? undefined : id,
     })),
     resize: (target, percent) => set(({ tree }) => tree ? { tree: resize(tree, target, percent) } : {}),
-    load: (item) => set(snapshot(item?.tree ?? fallback, item)),
+    load: (item) => set(({ pinned }) => snapshot(item?.tree ?? fallback, item, pinned)),
     configure: (value) => set(value),
   }))
   if (temporary) return store
-  store.subscribe(({ tree, focus, saved, resume, placement }) => {
+  store.subscribe(({ tree, focus, saved, resume, placement, pinned }) => {
     const custom = JSON.stringify(tree) !== JSON.stringify(fallback)
     const meta = resume && tree ? { tree, focus, id: saved?.id, version: saved?.version, custom } : {}
     try {
-      localStorage.setItem(key, JSON.stringify({ resume, placement, ...meta }))
+      localStorage.setItem(key, JSON.stringify({ resume, placement, ...meta, ...(pinned.length ? { pinned } : {}) }))
     } catch { /* Explicit saves still work without browser storage. */ }
   })
   return store

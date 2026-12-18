@@ -1,8 +1,8 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
-import { Activity, Blocks, BookOpen, Bot as BotIcon, Cable, ChartNoAxesColumn, FlaskConical, History, PanelsTopLeft, LayoutGrid, Laptop, LogOut, Plus, Search, Settings2, ShieldCheck, Workflow } from 'lucide-react'
-import { createContext, use, useCallback, useEffect, useState } from 'react'
+import { Activity, Blocks, BookOpen, Cable, ChartNoAxesColumn, FlaskConical, History, PanelsTopLeft, LayoutGrid, Laptop, LogOut, Plus, Search, Settings2, ShieldCheck, Workflow } from 'lucide-react'
+import { createContext, lazy, Suspense, use, useCallback, useEffect, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useStore } from 'zustand'
@@ -27,9 +27,15 @@ import type { ChatDraft } from '../auth/viewer'
 import { InboxLink } from './mobile-tabs'
 import { MobileMenu } from './mobile-menu'
 import Palette from './palette'
+import { AutomationBadge, BotAvatar, useAutomationCounts } from './avatar'
+import { PinnedResources } from '../assistant/resources'
+import type { AutomationCounts } from './avatar'
 import styles from './workbench.module.css'
 
+const Xiaomo = lazy(() => import('../assistant/xiaomo'))
+
 export type { ChatDraft } from '../auth/viewer'
+export { BotAvatar } from './avatar'
 type WorkspaceState = {
   connection: Connection
   presence: ReturnType<typeof useWorkbenchEvents>['presence']
@@ -50,14 +56,6 @@ export function useWorkbench() {
   const state = use(workspaceContext)
   if (!state) throw new Error('Missing Mantle workspace')
   return state
-}
-
-export function BotAvatar({ bot, large = false }: { bot?: Bot; large?: boolean }) {
-  const color = bot?.avatar_color
-  return <span className={styles.avatar} data-large={large || undefined} aria-hidden="true"
-    style={color && /^#[0-9a-f]{6}$/i.test(color) ? { backgroundColor: color } : undefined}>
-    <BotIcon size={large ? 23 : 15} strokeWidth={2.2} />
-  </span>
 }
 
 export function SearchTrigger() {
@@ -96,7 +94,7 @@ export function WorkbenchNav() {
   </nav>
 }
 
-function SidebarBot({ bot, chats }: { bot: Bot; chats: Conversation[] }) {
+function SidebarBot({ bot, chats, counts }: { bot: Bot; chats: Conversation[]; counts?: AutomationCounts }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const { openNew } = useWorkbench()
@@ -113,6 +111,7 @@ function SidebarBot({ bot, chats }: { bot: Bot; chats: Conversation[] }) {
       <button type="button" className={styles.botOpen} onClick={open}>
         <BotAvatar bot={bot} />
         <span><strong>{bot.name}</strong><small>{t(`m2.botSettings.${bot.status}`)}</small></span>
+        <AutomationBadge counts={counts} />
       </button>
       <Link to="/bots/$botId/settings" params={{ botId: bot.id }} className={styles.iconButton}
         aria-label={`${t('m2.botSettings.edit')} · ${bot.name}`}><Settings2 size={16} /></Link>
@@ -126,6 +125,8 @@ function WorkspaceSidebar() {
   const { openNew } = useWorkbench()
   const bots = useQuery(botsQuery(profile.user_id))
   const conversations = useQuery(conversationList(profile.user_id))
+  const features = useQuery(workspaceFeatures)
+  const counts = useAutomationCounts(profile.user_id, !!features.data?.approvals)
   return <aside className={styles.sidebar} aria-label={t('m2.conversations')}>
     <div className={styles.sideTitle}>
       <h2>{t('m2.conversations')}</h2>
@@ -149,7 +150,7 @@ function WorkspaceSidebar() {
     </div>
     <QueryStatus {...bots} />
     {bots.data && <ul className={styles.sideList}>
-      {bots.data.map((bot) => <SidebarBot key={bot.id} bot={bot} chats={conversations.data ?? []} />)}
+      {bots.data.map((bot) => <SidebarBot key={bot.id} bot={bot} chats={conversations.data ?? []} counts={counts.get(bot.id)} />)}
       {bots.data.length === 0 && <li className={styles.empty}>{t('m2.noBots')}</li>}
     </ul>}
   </aside>
@@ -285,6 +286,7 @@ function Workbench({ children }: { children: ReactNode }) {
           </div>
           {mobile ? <div className={styles.mobileTools}><SearchTrigger /><MobileMenu /></div>
             : <div className={styles.topActions}>
+              <PinnedResources />
               <button type="button" className={shared.primary} onClick={() => setNewChat({})}>
                 <Plus size={16} />{t('m2.newConversation')}
               </button>
@@ -300,6 +302,7 @@ function Workbench({ children }: { children: ReactNode }) {
     </div>}
     {enabled && searching && <Palette close={() => setSearching(false)} newChat={() => setNewChat({})} memory={!!features.data?.memory} />}
     {newChat && <NewConversationDialog {...newChat} onClose={() => setNewChat(null)} />}
+    {enabled && !mobile && <Suspense fallback={null}><Xiaomo /></Suspense>}
   </workspaceContext.Provider></TransferFeed.Provider>
 }
 

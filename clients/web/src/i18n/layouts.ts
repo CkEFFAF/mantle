@@ -14,6 +14,8 @@ export const layoutsZh = {
   conflict: '布局已更新或被删除。请重新载入，或用新名称另存。', settings: '布局偏好',
   resume: '再次打开时恢复上次的面板与分屏', chat: '最大化时的对话位置',
   side: '右侧', floating: '浮窗', hidden: '隐藏', local: '这些偏好只在当前浏览器生效。',
+  menu: '「{{name}}」的标签操作', fullscreen: '全屏打开', exitFullscreen: '退出全屏（Esc）', maximizeGroup: '最大化分组',
+  pin: '固定标签', unpin: '取消固定', pinned: '已固定', copyLink: '复制面板链接', copied: '链接已复制', closeOthers: '关闭其他', closeRight: '关闭右侧',
 }
 
 export const layoutsEn: Record<keyof typeof layoutsZh, string> = {
@@ -32,4 +34,6 @@ export const layoutsEn: Record<keyof typeof layoutsZh, string> = {
   conflict: 'The layout changed or was deleted. Reload or save a copy under a new name.', settings: 'Layout preferences',
   resume: 'Restore the last panels and splits when reopening', chat: 'Chat position when maximized',
   side: 'Right', floating: 'Floating', hidden: 'Hidden', local: 'These preferences apply to this browser only.',
+  menu: 'Tab actions for {{name}}', fullscreen: 'Open full screen', exitFullscreen: 'Exit full screen (Esc)', maximizeGroup: 'Maximize group',
+  pin: 'Pin tab', unpin: 'Unpin tab', pinned: 'Pinned', copyLink: 'Copy panel link', copied: 'Link copied', closeOthers: 'Close others', closeRight: 'Close tabs to the right',
 }
