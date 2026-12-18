@@ -56,5 +56,7 @@
 | [m31a-learning-contracts](m31a-learning-contracts.md) | 31 附录：块、出处、锚点、图解组件、板书、生成任务、题目的 JSON 契约 | ML |
 | [m32-research-workspace](m32-research-workspace.md) | 32 研究工作台（实验档案、研究库、队列、基线、写作） | M8 |
 | [m33-paper-reader](m33-paper-reader.md) | 33 论文阅读（结构化阅读、重点标注、批注、就地问答） | M8 |
+| [m34-daily-workspace](m34-daily-workspace.md) | 34 个人日常（收件箱、集合、日历与目标、例程、设备代办、日报与简报） | MD |
+| [m35-workspaces-settings-memory](m35-workspaces-settings-memory.md) | 35 工作面、按工作面的设置、MCP 连接器、记忆敏感度、共享空间与审计 | MW |
 
 `docs/specs/0001`–`0005` 是 M1 阶段 A 的细化规格，与 m26 一起使用；二者冲突时以 m26 为准。
