@@ -52,5 +52,9 @@
 | [m28-knowledge-import](m28-knowledge-import.md) | 28 知识导入技能 | M3 |
 | [m29-performance-platform](m29-performance-platform.md) | 29 性能与平台机制（队列、事件分发、缓存） | 全部 |
 | [m30-testing](m30-testing.md) | 30 测试策略与端到端旅程 | 全部 |
+| [m31-learning-surface](m31-learning-surface.md) | 31 学习面（学习收纳、多 Agent 生成、阅读器与标注、图解与配音、知识网、练习与考核、公开站） | ML |
+| [m31a-learning-contracts](m31a-learning-contracts.md) | 31 附录：块、出处、锚点、图解组件、板书、生成任务、题目的 JSON 契约 | ML |
+| [m32-research-workspace](m32-research-workspace.md) | 32 研究工作台（实验档案、研究库、队列、基线、写作） | M8 |
+| [m33-paper-reader](m33-paper-reader.md) | 33 论文阅读（结构化阅读、重点标注、批注、就地问答） | M8 |
 
 `docs/specs/0001`–`0005` 是 M1 阶段 A 的细化规格，与 m26 一起使用；二者冲突时以 m26 为准。
