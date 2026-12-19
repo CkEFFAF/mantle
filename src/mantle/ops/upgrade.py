@@ -16,7 +16,7 @@ from .backup import verify_instance_backup
 
 # Only advertise paths exercised on populated databases. Never infer a
 # migration sequence by ordering revision strings or loading code from cwd.
-TESTED_TRANSITIONS = frozenset({("0050a", "0050b"), ("0052", "0053")})
+TESTED_TRANSITIONS = frozenset({("0050a", "0050b"), ("0052", "0053"), ("0053", "0054")})
 
 
 class PreflightError(Exception):

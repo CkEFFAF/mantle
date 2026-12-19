@@ -24,6 +24,7 @@ from mantle.runtime.agent import AgentRuntime, RunHandle, RunPrompt, RunPromptUn
 from mantle.runtime.agent_questions import AgentQuestions
 from mantle.runtime.agent_tools import AgentToolCalls
 from mantle.runtime.core_tools import build_core_tools
+from mantle.runtime.daily_tools import build_daily_tools
 from mantle.runtime.device_jobs import DeviceJobs
 from mantle.runtime.devices import build_device_tools
 from mantle.runtime.experiment_tools import build_experiment_tools
@@ -39,6 +40,7 @@ from mantle.substrate.actions_protocol import ActionUnavailable
 from mantle.substrate.agents import PostgresAgentStore
 from mantle.substrate.bots import PostgresBotStore, PostgresTemplateStore
 from mantle.substrate.bots_protocol import Bot, TemplateNotFound
+from mantle.substrate.captures_protocol import Capture
 from mantle.substrate.context_protocol import ContextPiece, ContextTrace, ContextTraceItem
 from mantle.substrate.context_source import PostgresContextSource
 from mantle.substrate.context_traces import PostgresContextTraceStore
@@ -77,6 +79,7 @@ from .device_work import LinkBridge
 from .model_router import RouterCaller, process_router, query_embedding
 from .quarantine import allowed_preload, isolate_selected, isolated_reader
 from .readiness import DatabaseProvider
+from .routes.daily import build_inbox
 from .wake import PrepareWake
 
 HISTORY = 20
@@ -161,6 +164,12 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         except (*CONNECTION_ERRORS, ActionUnavailable):
             raise ToolError("Action history unavailable. Device operation was not sent.") from None
 
+    daily_inbox = build_inbox(database, clock, ids, memory)
+
+    async def submit_capture(ctx: TenantContext, draft: Capture) -> tuple[str, UUID | None]:
+        done = await daily_inbox.submit(ctx, draft)
+        return done.outcome, done.capture.id if done.capture else None
+
     registry = ToolRegistry(
         [
             *build_core_tools(
@@ -184,6 +193,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 else None,
                 permissions=permissions,
             ),
+            *build_daily_tools(submit=submit_capture, ids=ids),
             *build_experiment_tools(
                 PostgresExperimentStore(database),
                 analysis=getattr(app.state, "experiment_analysis", False),

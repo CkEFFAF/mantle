@@ -181,7 +181,7 @@ liveShell();
 /* ---------- 真实数据层 · 第 2 期：个人日常（日历、待办、目标、日标记、一句话添加） ----------
  * 后端：/v1/daily/*（0053）。没有任何个人数据时保留原型示例作为体验教程；有了第一条真实数据就整体切换。
  */
-const DAILY = { on: false, real: false, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai', todos: new Map(), events: new Map(), goals: new Map(), range: null };
+const DAILY = { on: false, real: false, caps: null, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai', todos: new Map(), events: new Map(), goals: new Map(), range: null };
 const SAMPLE = { evts: EVTS.slice(), todos: TODOS.slice(), goals: GOALS.slice(), marks: Object.assign({}, MARKS) };
 const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const hm = d => d.toTimeString().slice(0, 5);
@@ -209,13 +209,13 @@ function monthRange() {
 async function liveDaily() {
   const [from, to] = monthRange();
   const q = 'from=' + from + '&to=' + to + '&tz=' + encodeURIComponent(DAILY.tz);
-  const [cal, todos, goals] = await Promise.all([
+  const [cal, todos, goals, caps] = await Promise.all([
     API.get('/v1/daily/calendar?' + q).catch(() => null), API.get('/v1/daily/todos?state=all&limit=300').catch(() => null),
-    API.get('/v1/daily/goals').catch(() => null),
+    API.get('/v1/daily/goals').catch(() => null), API.get('/v1/daily/captures?limit=200').catch(() => null),
   ]);
   if (!cal || !todos || !goals) return;   // 后端未就绪：保留示例
   DAILY.on = true; DAILY.range = [from, to];
-  DAILY.real = DAILY.real || cal.events.length + todos.length + goals.length + cal.marks.length > 0;
+  DAILY.real = DAILY.real || cal.events.length + todos.length + goals.length + cal.marks.length + (caps?.length || 0) > 0;
   if (!DAILY.real) { render(); return }
   DAILY.events = new Map(cal.events.map(e => [e.id, e])); DAILY.todos = new Map(todos.map(t => [t.id, t])); DAILY.goals = new Map(goals.map(g => [g.id, g]));
   EVTS.length = 0;
@@ -236,8 +236,59 @@ async function liveDaily() {
   if (GOALS.length && !GOALS.some(g => g.id === S.life.goal)) S.life.goal = GOALS[0].id;
   for (const k of Object.keys(MARKS)) delete MARKS[k];
   for (const m of cal.marks) MARKS[m.day] = [m.labels[0], MARK_COLOR[m.labels[0]] || '--accent'];
+  if (caps) mapCaptures(caps);
   render();
 }
+/* 收件箱（0054）：Bot 捕获的东西等你确认；放进去 = accept，不要 = dismiss */
+const CAP_KIND = { todo: 'todo', event: 'event', goal_progress: 'goal', memory: 'memory' };
+const CAP_TO = { todo: 'todo', event: 'cal', goal_progress: 'goal', memory: 'memory' };
+function capWho(botId) {
+  if (botId && LIVE.keyOf[botId]) return LIVE.keyOf[botId];
+  const archivist = LIVE.bots.find(b => b.slug === 'archivist');
+  return archivist && LIVE.keyOf[archivist.id] ? LIVE.keyOf[archivist.id] : 'sc';
+}
+function mapCaptures(caps) {
+  DAILY.caps = new Map(caps.map(c => [c.id, c]));
+  INBOX.length = 0;
+  for (const c of caps) {
+    const at = c.created_at ? new Date(c.created_at) : null;
+    const when = at ? (at.getMonth() + 1) + '/' + at.getDate() + ' ' + hm(at) : '';
+    INBOX.push({ id: c.id, kind: CAP_KIND[c.kind], to: CAP_TO[c.kind], text: c.text, quote: c.quote || '',
+      src: [c.source?.label || '对话', when].filter(Boolean).join(' · ') + (c.trust === 'untrusted' ? ' · 外部来源' : ''),
+      by: capWho(c.bot_id), _cap: true });
+  }
+}
+const _inOptsProto = inOpts;
+inOpts = function (it) {
+  if (!it._cap) return _inOptsProto(it);
+  const c = DAILY.caps.get(it.id);
+  if (c?.kind === 'goal_progress') {
+    const g = DAILY.goals.get(c.proposal.goal_id);
+    return [['goal', '目标：' + (g ? g.title.slice(0, 12) : '进展')]];
+  }
+  return [[CAP_TO[c?.kind] || 'todo', { todo: '待办', event: '日程', memory: '记忆' }[c?.kind] || '待办']];
+};
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-act="inOk"],[data-act="inNo"]'); if (!b || !DAILY.caps) return;
+  const c = DAILY.caps.get(b.dataset.id); if (!c) return;
+  e.stopImmediatePropagation();
+  if (b.dataset.act === 'inNo') {
+    dailyThen(API.post('/v1/daily/captures/' + c.id + '/dismiss', { version: c.version }), '已丢弃');
+    return;
+  }
+  const where = { todo: '待办', event: '日历', goal_progress: '目标进展', memory: '记忆' }[c.kind];
+  dailyThen(API.post('/v1/daily/captures/' + c.id + '/accept', { version: c.version, tz: DAILY.tz }).then(r => {
+    toast('已放进' + where);
+    if (r.suggest_rule && c.bot_id) {
+      const name = BOT[capWho(c.bot_id)]?.n || 'Bot';
+      setTimeout(() => {
+        if (confirm(`${name} 记的${where}你已经连续收下 3 次。以后自动收下？（随时可以在捕获规则里关掉）`))
+          API.post('/v1/daily/route-rules', { match: { kind: c.kind, bot_id: c.bot_id }, action: 'auto_accept' })
+            .then(() => toast('好的，以后自动收下'), () => toast('没成功，下次再问'));
+      }, 300);
+    }
+  }));
+}, true);
 async function dailyThen(work, okText) {
   try { await work; if (okText) toast(okText); DAILY.real = true; await liveDaily() }
   catch (err) { toast(err.status === 409 ? '这条刚被改过，已刷新' : '没成功：' + (err.code || err.message)); liveDaily() }

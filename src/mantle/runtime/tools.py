@@ -60,6 +60,10 @@ ALWAYS_AVAILABLE = frozenset(
         "experiments.get",
     }
 )
+WORKSPACE_TOOLS = frozenset({"daily.capture"})
+"""Offered to the dedicated bots of the research, learning and daily workspaces (0007 §3), whose
+projects live under a ``/domain:`` scope. Other bots keep a read-only default, which matters for
+how untrusted context is isolated from runs that can write."""
 EXPERIMENT_ANALYSIS = frozenset({"experiments.compare", "experiments.best", "experiments.curve"})
 """Offered to bots with the experiments panel (or that list them), so other bots' prompts
 do not pay for their schemas."""
@@ -228,6 +232,8 @@ class ToolRegistry:
         wanted = set(bot.tools) | ALWAYS_AVAILABLE
         if "experiments" in bot.sidebar:
             wanted |= EXPERIMENT_ANALYSIS
+        if any("/domain:" in project for project in bot.projects):
+            wanted |= WORKSPACE_TOOLS
         return [
             tool
             for name, tool in sorted(self._tools.items())

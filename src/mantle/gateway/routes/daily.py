@@ -1,4 +1,5 @@
-"""Personal daily planner over HTTP: calendar, events, to-dos, goals, day marks, quick add (m34 §3.2)."""
+"""Personal daily planner over HTTP: calendar, events, to-dos, goals, day marks, quick add, and
+the inbox of bot captures with its routing rules (m34 §3.2)."""
 
 from dataclasses import replace
 from datetime import date, datetime, timedelta
@@ -11,8 +12,24 @@ from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
-from mantle.core.protocol import Clock, IdSource
+from mantle.core.protocol import Clock, IdSource, JsonObject
+from mantle.core.tenancy import TenantContext
+from mantle.daily.inbox import Inbox
 from mantle.daily.service import Planner, day_bounds, goal_progress
+from mantle.substrate.auth import PostgresAccountStore
+from mantle.substrate.captures import PostgresCaptureStore
+from mantle.substrate.captures_protocol import (
+    Capture,
+    CaptureConflict,
+    CaptureKind,
+    CaptureNotFound,
+    CaptureState,
+    InvalidCapture,
+    RouteRule,
+    RuleAction,
+    RuleMatch,
+    SourceKind,
+)
 from mantle.substrate.daily import PostgresPlannerStore
 from mantle.substrate.daily_protocol import (
     DayMark,
@@ -32,6 +49,10 @@ from mantle.substrate.daily_protocol import (
     Todo,
     TodoState,
 )
+from mantle.substrate.database import Database
+from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.memory import PostgresMemoryStore
+from mantle.substrate.memory_protocol import MemoryStore
 
 from ..authentication import BrowserPrincipal, identity_database
 
@@ -137,6 +158,7 @@ class OverviewReply(_Body):
     overdue: int
     open_todos: int
     next_event: EventReply | None
+    inbox_pending: int = 0
 
 
 class EventBody(_Body):
@@ -370,10 +392,17 @@ Tz = Annotated[str, Query(max_length=64)]
 
 @router.get("/overview", openapi_extra=_READ, responses=_ERRORS)
 async def overview(
-    response: Response, principal: BrowserPrincipal, service: Service, tz: Tz = "UTC"
+    request: Request,
+    response: Response,
+    principal: BrowserPrincipal,
+    service: Service,
+    tz: Tz = "UTC",
 ) -> OverviewReply:
     response.headers["Cache-Control"] = "no-store"
     view = await service.overview(principal.tenant(), _zone(tz))
+    pending = await PostgresCaptureStore(await identity_database(request)).pending_count(
+        principal.tenant(), service.now()
+    )
     return OverviewReply(
         day=view.day,
         events_today=view.events_today,
@@ -381,6 +410,7 @@ async def overview(
         overdue=view.overdue,
         open_todos=view.open_todos,
         next_event=_event(view.next_event) if view.next_event else None,
+        inbox_pending=pending,
     )
 
 
@@ -709,6 +739,353 @@ async def quick_add(
     if isinstance(made, Event):
         return QuickAddReply(kind="event", event=_event(made))
     return QuickAddReply(kind="todo", todo=_todo(made))
+
+
+# ---------- Inbox: bot captures and routing rules (0054, D-02) ----------
+
+
+class CaptureSourceReply(_Body):
+    kind: SourceKind
+    ref: str | None
+    label: str | None
+
+
+class CaptureReply(_Body):
+    id: UUID
+    kind: CaptureKind
+    text: str
+    proposal: JsonObject
+    quote: str | None
+    source: CaptureSourceReply
+    bot_id: UUID | None
+    trust: Literal["internal", "untrusted"]
+    explicit: bool
+    state: CaptureState
+    result: JsonObject | None
+    decided_by: Literal["user", "rule"] | None
+    expires_at: datetime | None
+    decided_at: datetime | None
+    created_at: datetime | None
+    version: int
+
+
+class AcceptReply(_Body):
+    capture: CaptureReply
+    suggest_rule: bool
+
+
+class AcceptBody(_Body):
+    version: int = Field(ge=1)
+    proposal: JsonObject | None = None
+    tz: str = Field(default="UTC", max_length=64)
+
+
+class BatchItem(_Body):
+    id: UUID
+    version: int = Field(ge=1)
+
+
+class AcceptBatchBody(_Body):
+    items: list[BatchItem] = Field(min_length=1, max_length=50)
+    tz: str = Field(default="UTC", max_length=64)
+
+
+class BatchResult(_Body):
+    id: UUID
+    ok: bool
+    capture: CaptureReply | None = None
+    error: str | None = None
+
+
+class DismissBody(_Body):
+    version: int = Field(ge=1)
+    ignore_similar: bool = False
+
+
+class VersionBody(_Body):
+    version: int = Field(ge=1)
+
+
+class RuleMatchBody(_Body):
+    kind: CaptureKind | None = None
+    bot_id: UUID | None = None
+    source_kind: SourceKind | None = None
+
+
+class RuleReply(_Body):
+    id: UUID
+    match: RuleMatchBody
+    action: RuleAction
+    target: JsonObject | None
+    builtin: str | None
+    enabled: bool
+    hits: int
+    last_hit_at: datetime | None
+    version: int
+
+
+class RuleBody(_Body):
+    match: RuleMatchBody
+    action: RuleAction
+    target: JsonObject | None = None
+    enabled: bool = True
+
+
+class RulePatch(_Body):
+    version: int = Field(ge=1)
+    match: RuleMatchBody | None = None
+    action: RuleAction | None = None
+    target: JsonObject | None = None
+    enabled: bool | None = None
+
+
+def _capture(c: Capture) -> CaptureReply:
+    return CaptureReply(
+        id=c.id,
+        kind=c.kind,
+        text=c.text,
+        proposal=c.proposal,
+        quote=c.quote,
+        source=CaptureSourceReply(kind=c.source.kind, ref=c.source.ref, label=c.source.label),
+        bot_id=c.bot_id,
+        trust=c.trust,
+        explicit=c.explicit,
+        state=c.state,
+        result=c.result,
+        decided_by=c.decided_by,
+        expires_at=c.expires_at,
+        decided_at=c.decided_at,
+        created_at=c.created_at,
+        version=c.version,
+    )
+
+
+def _rule(r: RouteRule) -> RuleReply:
+    return RuleReply(
+        id=r.id,
+        match=RuleMatchBody(
+            kind=r.match.kind, bot_id=r.match.bot_id, source_kind=r.match.source_kind
+        ),
+        action=r.action,
+        target=r.target,
+        builtin=r.builtin,
+        enabled=r.enabled,
+        hits=r.hits,
+        last_hit_at=r.last_hit_at,
+        version=r.version,
+    )
+
+
+def _inbox_fail(error: Exception) -> NoReturn:
+    if isinstance(error, CaptureConflict):
+        raise MantleError(
+            ErrorCode.VERSION_CONFLICT,
+            "The capture changed since it was read",
+            status_code=409,
+            details={"current_version": error.current, "state": error.state},
+        ) from None
+    if isinstance(error, InvalidCapture):
+        raise MantleError(
+            ErrorCode.VALIDATION_FAILED, f"Invalid {error}", status_code=422
+        ) from None
+    if isinstance(error, (PlannerConflict, InvalidPlannerValue)):
+        _fail(error)
+    raise MantleError(ErrorCode.NOT_FOUND, "Item unavailable", status_code=404) from None
+
+
+_INBOX_ERRORS = (
+    CaptureNotFound,
+    CaptureConflict,
+    InvalidCapture,
+    PlannerNotFound,
+    PlannerConflict,
+    InvalidPlannerValue,
+    LookupError,
+)
+
+
+def build_inbox(
+    database: Database, clock: Clock, ids: IdSource, memory: MemoryStore | None
+) -> Inbox:
+    """Compose the inbox service; the gateway's bot tools use the same composition."""
+    accounts = PostgresAccountStore(database, PostgresEventLog(database, clock))
+
+    async def zone_of(ctx: TenantContext) -> str:
+        profile = await accounts.profile(ctx.user_id)
+        zone = (profile.time_zone if profile is not None else None) or "UTC"
+        try:
+            ZoneInfo(zone)
+        except (ZoneInfoNotFoundError, ValueError):
+            return "UTC"
+        return zone
+
+    return Inbox(
+        PostgresCaptureStore(database),
+        PostgresPlannerStore(database),
+        memory,
+        ids,
+        clock.now,
+        zone_of,
+    )
+
+
+async def inbox(request: Request) -> Inbox:
+    database = await identity_database(request)
+    clock: Clock = request.app.state.daily_clock
+    memory = PostgresMemoryStore(
+        database,
+        PostgresEventLog(database, clock),
+        embedding_model=getattr(request.app.state, "embedding_model", None),
+    )
+    return build_inbox(database, clock, request.app.state.daily_ids, memory)
+
+
+InboxService = Annotated[Inbox, Depends(inbox)]
+
+
+@router.get("/captures", openapi_extra=_READ, responses=_ERRORS)
+async def list_captures(
+    response: Response,
+    principal: BrowserPrincipal,
+    service: InboxService,
+    state: Annotated[list[CaptureState] | None, Query()] = None,
+    kind: Annotated[list[CaptureKind] | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+) -> list[CaptureReply]:
+    response.headers["Cache-Control"] = "no-store"
+    found = await service.captures.captures(
+        principal.tenant(),
+        service.now(),
+        states=tuple(state or ("pending",)),
+        kinds=tuple(kind or ()),
+        limit=limit,
+    )
+    return [_capture(c) for c in found]
+
+
+@router.post("/captures/{capture_id}/accept", openapi_extra=_WRITE, responses=_ERRORS)
+async def accept_capture(
+    capture_id: UUID, body: AcceptBody, principal: BrowserPrincipal, service: InboxService
+) -> AcceptReply:
+    try:
+        done = await service.accept(
+            principal.tenant(),
+            capture_id,
+            body.version,
+            proposal=body.proposal,
+            zone=_zone(body.tz),
+        )
+    except _INBOX_ERRORS as error:
+        _inbox_fail(error)
+    return AcceptReply(capture=_capture(done.capture), suggest_rule=done.suggest_rule)
+
+
+@router.post("/captures/accept-batch", openapi_extra=_WRITE, responses=_ERRORS)
+async def accept_batch(
+    body: AcceptBatchBody, principal: BrowserPrincipal, service: InboxService
+) -> list[BatchResult]:
+    zone = _zone(body.tz)
+    results: list[BatchResult] = []
+    for item in body.items:
+        try:
+            done = await service.accept(principal.tenant(), item.id, item.version, zone=zone)
+        except CaptureConflict:
+            results.append(BatchResult(id=item.id, ok=False, error="version_conflict"))
+        except InvalidCapture:
+            results.append(BatchResult(id=item.id, ok=False, error="validation_failed"))
+        except (PlannerConflict, InvalidPlannerValue):
+            results.append(BatchResult(id=item.id, ok=False, error="target_rejected"))
+        except LookupError:
+            results.append(BatchResult(id=item.id, ok=False, error="not_found"))
+        else:
+            results.append(BatchResult(id=item.id, ok=True, capture=_capture(done.capture)))
+    return results
+
+
+@router.post("/captures/{capture_id}/dismiss", openapi_extra=_WRITE, responses=_ERRORS)
+async def dismiss_capture(
+    capture_id: UUID, body: DismissBody, principal: BrowserPrincipal, service: InboxService
+) -> CaptureReply:
+    try:
+        done = await service.dismiss(
+            principal.tenant(), capture_id, body.version, ignore_similar=body.ignore_similar
+        )
+    except _INBOX_ERRORS as error:
+        _inbox_fail(error)
+    return _capture(done)
+
+
+@router.post("/captures/{capture_id}/undo", openapi_extra=_WRITE, responses=_ERRORS)
+async def undo_capture(
+    capture_id: UUID, body: VersionBody, principal: BrowserPrincipal, service: InboxService
+) -> CaptureReply:
+    try:
+        done = await service.undo(principal.tenant(), capture_id, body.version)
+    except _INBOX_ERRORS as error:
+        _inbox_fail(error)
+    return _capture(done)
+
+
+@router.get("/route-rules", openapi_extra=_READ, responses=_ERRORS)
+async def list_rules(
+    response: Response, principal: BrowserPrincipal, service: InboxService
+) -> list[RuleReply]:
+    response.headers["Cache-Control"] = "no-store"
+    return [_rule(r) for r in await service.rules(principal.tenant())]
+
+
+def _match(body: RuleMatchBody) -> RuleMatch:
+    return RuleMatch(body.kind, body.bot_id, body.source_kind)
+
+
+@router.post("/route-rules", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
+async def create_rule(
+    body: RuleBody, principal: BrowserPrincipal, service: InboxService
+) -> RuleReply:
+    rule = RouteRule(
+        service.new_id(), _match(body.match), body.action, body.target, enabled=body.enabled
+    )
+    try:
+        made = await service.captures.save_rule(principal.tenant(), rule, service.now())
+    except _INBOX_ERRORS as error:
+        _inbox_fail(error)
+    return _rule(made)
+
+
+@router.patch("/route-rules/{rule_id}", openapi_extra=_WRITE, responses=_ERRORS)
+async def update_rule(
+    rule_id: UUID, body: RulePatch, principal: BrowserPrincipal, service: InboxService
+) -> RuleReply:
+    ctx = principal.tenant()
+    current = next((r for r in await service.rules(ctx) if r.id == rule_id), None)
+    if current is None:
+        _inbox_fail(CaptureNotFound())
+    if current.builtin is not None and (body.match is not None or body.action is not None):
+        # Built-in rules can only be switched on or off (0010 DS-4-4).
+        _inbox_fail(InvalidCapture("builtin"))
+    changed = replace(
+        current,
+        match=_match(body.match) if body.match is not None else current.match,
+        action=body.action or current.action,
+        target=body.target if "target" in body.model_fields_set else current.target,
+        enabled=current.enabled if body.enabled is None else body.enabled,
+    )
+    try:
+        saved = await service.captures.save_rule(ctx, changed, service.now(), expected=body.version)
+    except _INBOX_ERRORS as error:
+        _inbox_fail(error)
+    return _rule(saved)
+
+
+@router.delete("/route-rules/{rule_id}", status_code=204, openapi_extra=_WRITE, responses=_ERRORS)
+async def delete_rule(
+    rule_id: UUID, principal: BrowserPrincipal, service: InboxService
+) -> Response:
+    try:
+        await service.captures.delete_rule(principal.tenant(), rule_id)
+    except _INBOX_ERRORS as error:
+        _inbox_fail(error)
+    return Response(status_code=204)
 
 
 def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:

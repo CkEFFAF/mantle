@@ -157,7 +157,9 @@ def test_analysis_tools_are_offered_to_experiment_bots_only() -> None:
     registry = ToolRegistry(build_experiment_tools(InMemoryExperimentStore(), analysis=True))
 
     def names(**bot: object) -> set[str]:
-        return {tool.name for tool in registry.for_bot(cast(Bot, SimpleNamespace(**bot)))}
+        return {
+            tool.name for tool in registry.for_bot(cast(Bot, SimpleNamespace(projects=[], **bot)))
+        }
 
     analysis = {"experiments.compare", "experiments.best", "experiments.curve"}
     basic = {"experiments.list", "experiments.get"}

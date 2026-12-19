@@ -27,6 +27,7 @@ from mantle.substrate.actions import PostgresActionStore
 from mantle.substrate.agents import PostgresAgentStore
 from mantle.substrate.auth import PostgresTokenStore
 from mantle.substrate.bots import PostgresBotStore
+from mantle.substrate.captures import PostgresCaptureStore
 from mantle.substrate.channels import PostgresChannelStore
 from mantle.substrate.context_source import PostgresContextSource
 from mantle.substrate.context_traces import PostgresContextTraceStore
@@ -499,6 +500,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresEvaluationStore,
             PostgresLayoutStore,
             PostgresPlannerStore,
+            PostgresCaptureStore,
             PostgresContinuityStore,
             PostgresLibraryStore,
             PostgresDirectory,
@@ -589,6 +591,20 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "delete_key_result",
                 "marks_between",
                 "set_marks",
+            )
+        }
+        | {  # test_capture_store.py
+            f"PostgresCaptureStore.{op}"
+            for op in (
+                "captures",
+                "get_capture",
+                "add_capture",
+                "decide",
+                "pending_count",
+                "rules",
+                "save_rule",
+                "delete_rule",
+                "hit_rule",
             )
         }
         | {

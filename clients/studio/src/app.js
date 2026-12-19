@@ -3186,6 +3186,7 @@ const INBOX=[{id:'i1',kind:'coll',to:'profile',text:'获得校级一等奖学金
  {id:'i5',kind:'goal',to:'g1',text:'里程碑「八股」进展：MySQL 第 1 章考核 90%',src:'学习 · 考核结果',by:'co'},
  {id:'i6',kind:'coll',to:'contacts',text:'妈妈 · 上次联系 12/16 电话',src:'和生活助理的对话 · 12/16',by:'lf'},
  {id:'i7',kind:'memory',to:'memory',text:'讨厌早上 9 点前开会',src:'和日程助手的对话 · 12/12',by:'sc'}];
+function inOpts(it){return [['todo','待办'],['cal','日程'],['g1','目标：秋招'],['memory','记忆'],...COLLS.map(c=>[c.id,'集合：'+c.n])]}
 const IK={todo:['待办','check2'],event:['日程','cal'],coll:['集合','table'],goal:['目标进展','flagS'],memory:['记忆','brain']};
 /* 例程：触发 + 步骤 + 执行者 + 监督 + 输出。AI 热点、台账、日报都是例程 */
 const STEPK={collect:['收集','download','--accent'],filter:['筛选','filter','--violet'],device:['设备操作','monitor','--teal'],generate:['生成','wand','--accent'],write:['写入','table','--ok'],confirm:['等你确认','hand','--amber'],send:['发送','send','--rose']};
@@ -3211,7 +3212,7 @@ PANEL_EXTRA.inbox=()=>{const by=k=>INBOX.filter(i=>i.kind===k).length;
   return `<div class="pad inbx"><div class="pfh"><div><h2 style="margin:0">收件箱</h2><p class="small muted" style="margin:2px 0 0">Bot 从聊天、邮件、文件、各工作面里捕获的东西都先到这里。你确认放到哪里，Bot 会学你的习惯，以后少问。</p></div><button class="btn sm2" data-act="toast" data-msg="原型：捕获规则：每种东西从哪里来、怎么识别、默认放哪、哪些直接入库不用问">${ic('sliders',14)}捕获规则</button></div>
    <div class="tchips">${Object.entries(IK).map(([k,[n,i]])=>`<span class="tchip nob" aria-pressed="true">${ic(i,12)} ${n} ${by(k)}</span>`).join('')}</div>
    <ul class="inl">${INBOX.map(it=>{const [kn,ki]=IK[it.kind];return `<li><span class="ink">${ic(ki,15)}</span><span class="inm"><b>${esc(it.text)}</b>${it.quote?`<q>${esc(it.quote)}</q>`:''}<small class="muted">${av(it.by,1)} ${BOT[it.by].n} · ${esc(it.src)}</small></span>
-     <label class="sr-only" for="to-${it.id}">放到</label><select id="to-${it.id}" class="field inTo">${[['todo','待办'],['cal','日程'],['g1','目标：秋招'],['memory','记忆'],...COLLS.map(c=>[c.id,'集合：'+c.n])].map(([v,n])=>`<option value="${v}" ${v===it.to?'selected':''}>${n}</option>`).join('')}</select>
+     <label class="sr-only" for="to-${it.id}">放到</label><select id="to-${it.id}" class="field inTo">${inOpts(it).map(([v,n])=>`<option value="${v}" ${v===it.to?'selected':''}>${n}</option>`).join('')}</select>
      <span class="inb"><button class="btn primary sm2" data-act="inOk" data-id="${it.id}">放进去</button><button class="iconbtn sm" data-act="inNo" data-id="${it.id}" aria-label="不要">${ic('x',13)}</button></span></li>`}).join('')||'<li class="muted">都处理完了</li>'}</ul>
    <p class="small muted">直接入库、不用问的：日历邀请、你自己说「记一下」的东西、学习考核结果。其余都先到这里。</p></div>`};
 /* 集合面板 */
