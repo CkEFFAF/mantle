@@ -392,7 +392,10 @@ async function liveVault() {
   COLLS.length = 0;
   VAULT.list.forEach((c, i) => {
     VAULT.rows.set(c.id, rows[i]);
-    const shown = c.fields.filter(f => f.type !== 'longtext').slice(0, 4);
+    // 表格放 4 列（原型版式）：必填、私密优先，其余按字段顺序；长文本只在改行时显示
+    const cand = c.fields.filter(f => f.type !== 'longtext');
+    const pick = new Set([...cand.filter(f => f.required), ...cand.filter(f => f.private), ...cand].slice(0, 4).map(f => f.key));
+    const shown = cand.filter(f => pick.has(f.key));
     COLLS.push({ id: c.id, n: c.name, ic: c.icon, desc: c.description || '', read: readerLabel(c), fields: shown.map(f => f.label), _shown: shown, _real: true,
       rows: rows[i].map(r => { const cells = shown.map(f => cellOf(f, r)); while (cells.length < 4) cells.push(''); cells[4] = r.confirmed ? 0 : 1; cells[5] = rowSource(r); return cells }),
       tpl: c.docs || [] });
