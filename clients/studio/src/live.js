@@ -426,9 +426,10 @@ document.addEventListener('change', e => {
   const readers = v.startsWith('bot:') ? { mode: 'bots', bot_ids: [v.slice(4)] } : { mode: v };
   dailyThen(API.patch('/v1/daily/collections/' + c.id, { version: c.version, readers }), v === 'none' ? '只有你能看到这个集合' : '已更新谁能读');
 }, true);
-function vModal(title, body, submitText, onSubmit) {
-  document.getElementById('vmodal')?.remove();
-  const d = document.createElement('div'); d.id = 'vmodal'; d.className = 'lmodal';
+function vModal(title, body, submitText, onSubmit, id = 'vmodal') {
+  document.getElementById(id)?.remove();
+  const d = document.createElement('div'); d.id = id; d.className = 'lmodal';
+  if (id !== 'vmodal') d.style.zIndex = '95';   // 叠在原窗口上面，不替换它
   d.innerHTML = `<form class="lmbox" style="max-width:560px"><div class="lmh"><h3>${esc(title)}</h3><button type="button" class="iconbtn sm" data-vclose aria-label="关闭">${ic('x', 16)}</button></div>${body}
     <p class="small" data-verr style="color:var(--rose);margin:0" hidden></p><div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" class="btn sm2" data-vclose>取消</button><button class="btn primary sm2" type="submit">${esc(submitText)}</button></div></form>`;
   document.body.appendChild(d);
@@ -497,8 +498,8 @@ async function stepUp() {
       const r = await fetch('/v1/auth/step-up', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': await API.session() }, body: JSON.stringify({ password: form.elements.pw.value }) });
       if (r.status !== 204) throw new Error('密码不对');
       LIVE.csrf = r.headers.get('X-CSRF-Token') || null; resolve(true);
-    });
-    document.querySelector('#vmodal [data-vclose]')?.addEventListener('click', () => resolve(false));
+    }, 'vstep');
+    document.querySelectorAll('#vstep [data-vclose]').forEach(b => b.addEventListener('click', () => resolve(false)));
   });
 }
 async function reveal(c, row) {
