@@ -3,8 +3,11 @@ import { useTranslation } from 'react-i18next'
 import { describeError } from '../api/errors'
 import styles from './workspace.module.css'
 
-export function Section({ title, children }: { title: string; children: ReactNode }) {
-  return <section className={styles.section}><h2>{title}</h2>{children}</section>
+export function Section({ title, children, actions }: { title: string; children: ReactNode; actions?: ReactNode }) {
+  return <section className={styles.section}>
+    {actions ? <div className={styles.heading}><h2>{title}</h2>{actions}</div> : <h2>{title}</h2>}
+    {children}
+  </section>
 }
 
 export function Input({ label, ...input }: ComponentProps<'input'> & { label: string }) {

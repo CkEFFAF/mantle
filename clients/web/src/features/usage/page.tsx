@@ -1,11 +1,11 @@
 import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query'
+import { CalendarRange, Layers, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
 import { responseData } from '../../api/result'
 import type { components } from '../../api/schema'
 import { QueryStatus, Section, formatTime } from '../../ui/workspace'
-import shared from '../../ui/workspace.module.css'
 import { useViewer } from '../auth/viewer'
 import { ProviderNavigation } from '../providers/navigation'
 import { providerQuery } from '../providers/queries'
@@ -19,7 +19,7 @@ type Group = components['schemas']['GroupBy']
 const groupings = ['provider', 'model', 'bot', 'project'] as const satisfies Group[]
 const ranges = [1, 7, 30] as const
 
-const totalsQuery = (user: string, group: Group | '', days: number) => queryOptions({
+export const totalsQuery = (user: string, group: Group | '', days: number) => queryOptions({
   queryKey: [...m2Key(user), 'usage-totals', group, days],
   queryFn: async ({ signal }) => {
     const now = Date.now()
@@ -31,7 +31,7 @@ const totalsQuery = (user: string, group: Group | '', days: number) => queryOpti
   },
 })
 
-export function UsagePage() {
+export function UsagePage({ embedded = false }: { embedded?: boolean } = {}) {
   const { t, i18n } = useTranslation()
   const { profile } = useViewer()
   const query = useQueryClient()
@@ -47,24 +47,27 @@ export function UsagePage() {
   const entries = totals.data?.items
   const count = (value: number) => decimal(value, i18n.language)
 
-  return <div className={work.page}>
-    <ProviderNavigation />
-    <Section title={t('m2.meter.overview')}>
-      <div className={work.buttonRow}>
-        <label className={shared.field}>{t('m2.meter.period')}<select value={days}
+  return <div className={work.page + ' ' + styles.summary}>
+    {!embedded && <ProviderNavigation />}
+    <div className={styles.dashboard} data-empty={entries?.length === 0 || undefined}>
+    <div className={styles.totals}><Section title={t('m2.meter.overview')} actions={
+      <div className={styles.filters} role="group" aria-label={t('m2.meter.overview')}>
+        <label title={t('m2.meter.period')}><CalendarRange size={14} aria-hidden />
+          <select aria-label={t('m2.meter.period')} value={days}
           onChange={(event) => setDays(Number(event.target.value))}>
           {ranges.map((value) => <option key={value} value={value}>{t(`m2.meter.${rangeLabels[value]}`)}</option>)}
         </select></label>
-        <label className={shared.field}>{t('m2.meter.groupBy')}<select value={group}
+        <label title={t('m2.meter.groupBy')}><Layers size={14} aria-hidden />
+          <select aria-label={t('m2.meter.groupBy')} value={group}
           onChange={(event) => setGroup(event.target.value as Group | '')}>
           <option value="">{t('m2.meter.total')}</option>
           {groupings.map((value) => <option key={value} value={value}>{t(`m2.meter.${value}`)}</option>)}
         </select></label>
-        <button type="button" className={shared.button} disabled={totals.isFetching}
+        <button type="button" aria-label={t('m2.refresh')} title={t('m2.refresh')} disabled={totals.isFetching}
           onClick={() => { void query.invalidateQueries({ queryKey: totalsQuery(profile.user_id, group, days).queryKey }) }}>
-          {t('m2.refresh')}
+          <RefreshCw size={14} aria-hidden />
         </button>
-      </div>
+      </div>}>
       <QueryStatus {...totals} />
       {entries?.length === 0 && <p className={work.meta}>{t('m2.meter.none')}</p>}
       {totals.data && Boolean(entries?.length) && <>
@@ -89,7 +92,8 @@ export function UsagePage() {
         </table></div>
       </>}
     </Section>
+    <UsageLimits accounts={accounts.data ?? []} bots={bots.data ?? []} /></div>
     <ProviderCards />
-    <UsageLimits accounts={accounts.data ?? []} bots={bots.data ?? []} />
+    </div>
   </div>
 }

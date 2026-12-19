@@ -15,8 +15,17 @@ from .events_protocol import EventActor, EventDraft
 from .jobs import PostgresJobQueue
 from .memory import _item
 from .memory_lineage import snapshot
+from .memory_policy import policy_for_work
 from .memory_writer import _EXPIRE_QUESTIONS
-from .nightly_protocol import PAGE, Decide, Night, Signals, archive_episode, transition
+from .nightly_protocol import (
+    PAGE,
+    Decide,
+    Night,
+    Signals,
+    archive_episode,
+    observation_decay,
+    transition,
+)
 from .protocol import Owner
 from .registry import tenant_query
 
@@ -111,7 +120,8 @@ _NEIGHBOURS = """
 _APPLY = """
     WITH edited AS (
         UPDATE public.memory_items SET status=$3,tier=$4,importance=$5,superseded_by=$6,
-          nightly_demoted=nightly_demoted OR $7::text='demote',version=version+1,updated_at=$8
+          nightly_demoted=nightly_demoted OR ($7::text='demote' AND tier=$4),
+          version=version+1,updated_at=$8
         WHERE owner_id=$1 AND owner_kind='user' AND id=$2
         RETURNING owner_kind,owner_id,id,episode_id
     )
@@ -133,6 +143,17 @@ _PURGE = """
     WHERE owner_id=$1 AND owner_kind='user' AND id=ANY($2::uuid[]) AND status='deleted'
       AND updated_at <= $3 AND updated_at <= statement_timestamp()-interval '30 days'
     RETURNING id
+"""
+_PURGE_ONLY = """
+    WITH due AS (
+      SELECT id FROM public.memory_items
+      WHERE owner_id=$1 AND owner_kind='user' AND status='deleted' AND content='[deleted]'
+        AND updated_at <= $2 AND updated_at <= statement_timestamp()-interval '30 days'
+      ORDER BY id LIMIT $3 FOR UPDATE
+    )
+    DELETE FROM public.memory_items m USING due
+    WHERE m.owner_id=$1 AND m.owner_kind='user' AND m.id=due.id
+    RETURNING m.id
 """
 _EPISODES = """
     SELECT e.id,e.status,e.created_at,e.last_used_at,EXISTS(
@@ -170,6 +191,13 @@ class PostgresNightStore:
         night.check(ctx)
         async with self.db.unit_of_work(ctx) as unit:
             conn = unit.connection_for(self.db, ctx)
+            policy = await policy_for_work(conn, ctx.user_id)
+            if night.hour != policy.maintenance_hour:
+                return True
+            if night.hour is None:
+                # Turning off automatic editing leaves the existing forget-retention rule active.
+                purged = await conn.fetch(_PURGE_ONLY, ctx.user_id, now - timedelta(days=30), PAGE)
+                return len(purged) < PAGE
             await conn.execute(_BEGIN, ctx.user_id, night.day, now)
             row = await conn.fetchrow(_LOCK, ctx.user_id)
             assert row
@@ -184,7 +212,16 @@ class PostgresNightStore:
             totals: Counter[str] = Counter(row["totals"] if same else {})
             if phase == "items":
                 after = await self._items(
-                    ctx, unit, night, after, cutoff, now, decide, model, totals
+                    ctx,
+                    unit,
+                    night,
+                    after,
+                    cutoff,
+                    now,
+                    decide,
+                    model,
+                    totals,
+                    policy.decay_observations,
                 )
                 if after is None:
                     phase = "episodes"
@@ -216,6 +253,7 @@ class PostgresNightStore:
         decide: Decide,
         model: str | None,
         totals: Counter[str],
+        decay_observations: bool,
     ) -> UUID | None:
         conn = unit.connection_for(self.db, ctx)
         rows = await conn.fetch(
@@ -241,7 +279,9 @@ class PostgresNightStore:
                 episodes=evidence.get(item.id, 0),
                 pending_question=row["pending"],
                 reverted=row["reverted"],
+                decay_observation=decay_observations,
             )
+            signals = replace(signals, decay_observation=observation_decay(item, signals, cutoff))
             action = decide(item, signals, cutoff)
             proposed.append((item, signals, action, row["embedded"]))
             if (

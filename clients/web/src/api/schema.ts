@@ -2464,6 +2464,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/memory/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Memory Audit */
+        get: operations["list_memory_audit_v1_memory_audit_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/memory/browse": {
         parameters: {
             query?: never;
@@ -2492,6 +2509,58 @@ export interface paths {
         put?: never;
         /** Undo Memory Change */
         post: operations["undo_memory_change_v1_memory_lineage__lineage_id__undo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/memory/protected": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Protected */
+        get: operations["list_protected_v1_memory_protected_get"];
+        put?: never;
+        /** Create Protected */
+        post: operations["create_protected_v1_memory_protected_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/memory/protected/{memory_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Forget Protected */
+        delete: operations["forget_protected_v1_memory_protected__memory_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/memory/protected/{memory_id}/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Decide Access */
+        post: operations["decide_access_v1_memory_protected__memory_id__access_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2543,6 +2612,24 @@ export interface paths {
         put?: never;
         /** Recall */
         post: operations["recall_v1_memory_recall_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/memory/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Memory Settings */
+        get: operations["get_memory_settings_v1_memory_settings_get"];
+        /** Set Memory Settings */
+        put: operations["set_memory_settings_v1_memory_settings_put"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4250,7 +4337,7 @@ export interface components {
         Action: {
             /** Action */
             action: string;
-            actor: components["schemas"]["ActorKind"];
+            actor: components["schemas"]["mantle__substrate__actions_protocol__ActorKind"];
             /** Actor Id */
             actor_id?: string | null;
             /** After Version */
@@ -4301,7 +4388,9 @@ export interface components {
             next_cursor?: string | null;
         };
         /** @enum {string} */
-        ActorKind: "user" | "bot" | "writer";
+        "ActorKind-Input": "user" | "bot" | "writer";
+        /** @enum {string} */
+        ActorVia: "session" | "pat" | "device" | "agent" | "internal";
         /** @enum {string} */
         Adapter: "openai_compat" | "openai" | "deepseek" | "opencode_go" | "anthropic";
         /** AddCase */
@@ -4440,6 +4529,14 @@ export interface components {
             remember: boolean;
         };
         Argv: components["schemas"]["Text"][];
+        /** @enum {string} */
+        AuditAction: "created" | "updated" | "written" | "retracted" | "feedback" | "read" | "recalled" | "used" | "access" | "protected_created" | "protected_forgotten";
+        /** @enum {string} */
+        AuditFilter: "all" | "write" | "sens" | "shared" | "denied";
+        /** @enum {string} */
+        AuditOutcome: "recorded" | "allowed" | "denied" | "approval_required" | "approved" | "rejected";
+        /** @enum {string} */
+        AuditSource: "event" | "run_trace";
         /** AutopilotLimits */
         AutopilotLimits: {
             /** Allowed Devices */
@@ -5008,6 +5105,7 @@ export interface components {
         };
         /** @enum {string} */
         ConflictPolicy: "fail" | "overwrite" | "rename";
+        Content: string;
         /** @enum {string} */
         ContextBlock: "stable" | "recalled" | "conversation";
         ContextKind: components["schemas"]["MemoryKind"] | ("episode" | "pin" | "plugin" | "message");
@@ -7465,6 +7563,7 @@ export interface components {
             metric?: components["schemas"]["Metric"] | null;
             until?: components["schemas"]["Predicate-Output"] | null;
         };
+        MaintenanceHour: (3 | 5) | null;
         /** ManagedUser */
         ManagedUser: {
             /** Approved At */
@@ -7549,6 +7648,91 @@ export interface components {
         };
         /** @enum {string} */
         MemoryAnswer: "use_new" | "keep_old" | "keep_both";
+        /** MemoryAuditEntry */
+        MemoryAuditEntry: {
+            action: components["schemas"]["AuditAction"];
+            /** Actor Id */
+            actor_id: string | null;
+            actor_kind: components["schemas"]["mantle__substrate__events_protocol__ActorKind"];
+            actor_via: components["schemas"]["ActorVia"] | null;
+            /** Approval Id */
+            approval_id: string | null;
+            category: components["schemas"]["SensitiveCategory"] | null;
+            /** Count */
+            count: number | null;
+            /** Id */
+            id: string;
+            /** Memory Id */
+            memory_id: string | null;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            outcome: components["schemas"]["AuditOutcome"];
+            /**
+             * Protected
+             * @default false
+             */
+            protected: boolean;
+            /** Reason */
+            reason: string | null;
+            /** Run Id */
+            run_id: string | null;
+            /** Scope Id */
+            scope_id: string | null;
+            source: components["schemas"]["AuditSource"];
+        };
+        /** MemoryAuditPage */
+        MemoryAuditPage: {
+            /** Items */
+            items: components["schemas"]["MemoryAuditEntry"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+            /**
+             * Retention Days
+             * @enum {integer}
+             */
+            retention_days: 180 | 365;
+            summary: components["schemas"]["MemoryAuditSummary"] | null;
+            /**
+             * Trace Retention Days
+             * @default 30
+             * @constant
+             */
+            trace_retention_days: 30;
+        };
+        /** MemoryAuditSummary */
+        MemoryAuditSummary: {
+            /** Attention */
+            attention: number;
+            /** Direct Reads */
+            direct_reads: number;
+            /**
+             * From At
+             * Format: date-time
+             */
+            from_at: string;
+            /** Recalled */
+            recalled: number;
+            /** Sensitive Approved */
+            sensitive_approved: number;
+            /** Sensitive Denied */
+            sensitive_denied: number;
+            /** Sensitive Reads */
+            sensitive_reads: number;
+            /** Shared Recalled */
+            shared_recalled: number;
+            /**
+             * To At
+             * Format: date-time
+             */
+            to_at: string;
+            /** Updated */
+            updated: number;
+            /** Written */
+            written: number;
+        };
         /** MemoryDetail */
         MemoryDetail: {
             /** Confidence */
@@ -7625,6 +7809,22 @@ export interface components {
             items: components["schemas"]["MemoryReply"][];
             /** Next Cursor */
             next_cursor?: string | null;
+        };
+        /** MemoryPolicy */
+        MemoryPolicy: {
+            /**
+             * Audit Retention Days
+             * @default 180
+             * @enum {integer}
+             */
+            audit_retention_days: 180 | 365;
+            /** Automatic Extraction */
+            automatic_extraction: boolean;
+            /** Decay Observations */
+            decay_observations: boolean;
+            maintenance_hour: components["schemas"]["MaintenanceHour"];
+            /** Version */
+            version: number;
         };
         /** MemoryQuestion */
         MemoryQuestion: {
@@ -8517,6 +8717,55 @@ export interface components {
              */
             code: string;
         };
+        /** ProtectedContents */
+        ProtectedContents: {
+            category: components["schemas"]["SensitiveCategory"];
+            content: components["schemas"]["Content"];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+        };
+        /** ProtectedCreate */
+        ProtectedCreate: {
+            category: components["schemas"]["SensitiveCategory"];
+            content: components["schemas"]["Content"];
+        };
+        /** ProtectedDecision */
+        ProtectedDecision: {
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "approve" | "reject";
+        };
+        /** ProtectedMemory */
+        ProtectedMemory: {
+            category: components["schemas"]["SensitiveCategory"];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+        };
+        /** ProtectedMemoryPage */
+        ProtectedMemoryPage: {
+            /** Items */
+            items: components["schemas"]["ProtectedMemory"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
         /** ProxySessionBody */
         ProxySessionBody: {
             /** Port */
@@ -9148,6 +9397,8 @@ export interface components {
         };
         Seconds: number;
         Selection: components["schemas"]["TextSelection"] | components["schemas"]["YSelection"] | components["schemas"]["PdfSelection"] | components["schemas"]["CellSelection"];
+        /** @enum {string} */
+        SensitiveCategory: "health" | "financial" | "identity" | "location" | "third_party" | "other";
         /** SeriesReply */
         SeriesReply: {
             /** Key */
@@ -10468,6 +10719,10 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** @enum {string} */
+        mantle__substrate__actions_protocol__ActorKind: "user" | "bot" | "writer";
+        /** @enum {string} */
+        mantle__substrate__events_protocol__ActorKind: "user" | "bot" | "device" | "system" | "plugin" | "app";
         /** Preview */
         mantle__substrate__imports_protocol__Preview: {
             /** Estimated Seconds */
@@ -12053,7 +12308,7 @@ export interface operations {
         parameters: {
             query?: {
                 scope?: string | null;
-                actor?: components["schemas"]["ActorKind"] | null;
+                actor?: components["schemas"]["ActorKind-Input"] | null;
                 cursor?: string | null;
                 limit?: number;
             };
@@ -23917,6 +24172,67 @@ export interface operations {
             };
         };
     };
+    list_memory_audit_v1_memory_audit_get: {
+        parameters: {
+            query?: {
+                cursor?: string | null;
+                limit?: number;
+                filter?: components["schemas"]["AuditFilter"];
+                scope?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryAuditPage"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Browser session required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid filter or cursor */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Audit storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     browse_memory_v1_memory_browse_post: {
         parameters: {
             query?: never;
@@ -24061,6 +24377,286 @@ export interface operations {
                 };
             };
             /** @description Memory storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_protected_v1_memory_protected_get: {
+        parameters: {
+            query?: {
+                cursor?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProtectedMemoryPage"];
+                };
+            };
+            /** @description Browser session or recent step-up required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Browser origin and CSRF required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Protected memory unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid protected memory request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Protected memory storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_protected_v1_memory_protected_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProtectedCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProtectedMemory"];
+                };
+            };
+            /** @description Browser session or recent step-up required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Browser origin and CSRF required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Protected memory unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid protected memory request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Protected memory storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    forget_protected_v1_memory_protected__memory_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                memory_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser session or recent step-up required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Browser origin and CSRF required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Protected memory unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid protected memory request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Protected memory storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    decide_access_v1_memory_protected__memory_id__access_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                memory_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProtectedDecision"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProtectedContents"];
+                };
+            };
+            /** @description Read declined */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser session or recent step-up required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Browser origin and CSRF required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Protected memory unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid protected memory request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Protected memory storage unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -24294,6 +24890,140 @@ export interface operations {
             };
             /** @description Memory storage unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_memory_settings_v1_memory_settings_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryPolicy"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Browser session or CSRF verification required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Memory settings unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Settings changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid memory settings */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    set_memory_settings_v1_memory_settings_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryPolicy"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryPolicy"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Browser session or CSRF verification required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Memory settings unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Settings changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid memory settings */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -1,0 +1,100 @@
+import { useQuery } from '@tanstack/react-query'
+import { CalendarDays, CheckSquare, Clock3, Inbox, Medal, Repeat, WandSparkles, Share2, Plus } from 'lucide-react'
+import { use } from 'react'
+import { useTranslation } from 'react-i18next'
+import { api } from '../../api/client'
+import { responseData } from '../../api/result'
+import { useViewer } from '../auth/viewer'
+import { workspaceFeatures } from '../auth/features'
+import { Study } from '../learning/panels'
+import { readLesson } from '../learning/lesson'
+import type { Workspace } from '../layouts/data'
+import { useWorkbench } from '../workbench/layout'
+import { useUnread } from '../workbench/mobile-tabs'
+import { m2Key } from '../workbench/queries'
+import { useDesk } from './desk'
+import { useItems } from './items'
+import { useCalendar } from './planner'
+import s from './studio.module.css'
+
+export function LearnAction() {
+  const study = use(Study)
+  const zh = useTranslation().i18n.language.startsWith('zh')
+  return <button className={s.mainAction} onClick={() => study?.browse('tasks','new')}><Plus size={15}/>{zh ? '学一个新东西' : 'New course'}</button>
+}
+
+export function LearnNav() {
+  const zh = useTranslation().i18n.language.startsWith('zh')
+  const study = use(Study)
+  const { rows } = useItems('org.mantle.learning.course')
+  const courses = rows.map(r => readLesson(r.body.lesson))
+  const { switchSection, expand } = useDesk()
+  const due = study?.catalog?.due ?? 0
+  return <section className={s.shortcuts}>
+    <LearnAction/>
+    <h4>{zh ? '今天' : 'Today'}<button onClick={() => study?.browse('library')}>{zh ? '学习总览' : 'Overview'}</button></h4>
+    <button onClick={() => study?.send('review',undefined,'graph')}><Repeat/>{zh ? '复习到期' : 'Review'}<b>{due}</b></button>
+    <button onClick={() => { expand(true); switchSection('pending') }}><CheckSquare/>{zh ? '等你批准' : 'Pending'}</button>
+    <button onClick={() => study?.browse('tasks')}><WandSparkles/>{zh ? '生成中' : 'Generating'}<b>{courses.filter(c => !c).length}</b></button>
+    <button onClick={() => study?.browse('documents')}><Medal/>{zh ? '章节小测' : 'Quizzes'}<b>{courses.reduce((n,c) => n + (c?.quiz.length ?? 0),0)}</b></button>
+    <button onClick={() => study?.browse('records')}><Share2/>{zh ? '未挂接的点' : 'Unlinked'}<b>{study?.catalog?.items.reduce((n,c) => n+c.total-c.linked,0)}</b></button>
+    {rows.slice(0,4).map(r => <button key={r.id} onClick={() => study?.browse(r.body.lesson ? 'documents' : 'tasks', r.id)}>{String(r.body.title)}</button>)}
+  </section>
+}
+
+export function useRoutines() {
+  const user = useViewer().profile.user_id
+  const enabled = !!useQuery(workspaceFeatures).data?.approvals
+  return useQuery({ queryKey: [...m2Key(user), 'triggers','studio'], enabled,
+    queryFn: async ({ signal }) => responseData(await api.GET('/v1/triggers',{ signal, params:{ query:{ limit: 100 } } })),
+    staleTime: 25000, refetchInterval: 60000 })
+}
+function useToday() {
+  const { key, user } = useCalendar()
+  const query = useQuery({ queryKey:[...key,'today-shortcuts'], queryFn:async ({signal}) =>
+    responseData(await api.POST('/v1/records/query', { signal, body:{ types:['todo'],scope:'user:'+user, descendants:false, limit:200 } })),
+    staleTime:20000, refetchInterval:60000 })
+  const now = new Date()
+  const todos = (query.data?.items ?? []).filter(r => r.owner_id === user && !r.body.done)
+  const today = todos.flatMap(r => typeof r.body.due === 'string' && new Date(r.body.due).toDateString() === now.toDateString()
+    ? [{ time:new Date(r.body.due), text:String(r.body.text) }] : []).sort((a,b) => +a.time- +b.time)
+  return { today, todos, next:today.find(r => r.time > now) }
+}
+
+export function DayNav({ store }: { store: Workspace }) {
+  const zh = useTranslation().i18n.language.startsWith('zh')
+  const { setInbox, setDate, switchSection, expand } = useDesk()
+  const { settings } = useWorkbench()
+  const count = useUnread(useViewer().profile.user_id).data ?? 0
+  const routines = useRoutines().data ?? []
+  const { today, todos } = useToday()
+  const open = store.getState().open
+  return <section className={s.shortcuts}>
+    <h4>{zh ? '今天 · ' : 'Today · '}{new Date().toLocaleDateString(zh?'zh-CN':'en',{month:'short',day:'numeric'})}
+      <button onClick={() => settings.open({view:'automation',space:'daily'})}>{zh ? '全部自动化' : 'Automations'}</button></h4>
+    <button onClick={() => { setDate(new Date()); open('records') }}><CalendarDays/>{zh ? '日程' : 'Agenda'}<b>{today.length}</b></button>
+    <button onClick={() => open('files')}><CheckSquare/>{zh ? '待办' : 'To-do'}<b>{todos.filter(r => !(Array.isArray(r.body.tags) && r.body.tags.includes('goal'))).length}</b></button>
+    <button onClick={() => { setInbox(true); open('tasks') }}><Inbox/>{zh ? '收件箱' : 'Inbox'}<b>{count}</b></button>
+    <button onClick={() => { expand(true); switchSection('pending') }}><Repeat/>{zh ? '例程等你' : 'Pending'}</button>
+    <h4>{zh ? '例程' : 'Routines'}<button onClick={() => open('overview')}>{zh ? '全部' : 'All'} {routines.length}</button></h4>
+    {routines.slice(0,6).map(row => <button key={row.id} onClick={() => open('overview')}><Clock3/>
+      <span>{row.name}<small>{row.next_fire_at && new Date(row.next_fire_at).toLocaleString()} · {row.enabled ? zh ? '正常' : 'On' : zh ? '暂停' : 'Paused'}</small></span></button>)}
+  </section>
+}
+
+export function SurfaceHeading({ caption, space }: { caption: string; space?: string }) {
+  const { i18n } = useTranslation()
+  const zh = i18n.language.startsWith('zh')
+  const { date } = useDesk()
+  const { next } = useToday()
+  const study = use(Study)
+  const topic = study?.catalog?.items.find(item => item.id === study?.catalog?.topic)
+  const title = space === 'daily' ? date.toLocaleDateString(i18n.language,{month:'long',day:'numeric',weekday:'short'})
+    : space === 'learning' ? topic?.name ?? caption : caption
+  return <>
+    <h1 title={title}>{title}</h1>
+    <small>{space === 'daily' ? zh ? '个人日常' : 'Daily' : space === 'learning' ? zh ? '学习' : 'Learning' : zh ? '科研' : 'Research'}</small>
+    {space === 'learning' && <LearnAction/>}
+    {next && <span className={s.next}><Clock3 size={14}/>{next.time.toTimeString().slice(0,5)} {next.text}</span>}
+  </>
+}

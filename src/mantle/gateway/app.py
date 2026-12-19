@@ -63,11 +63,14 @@ from .routes import (
     login,
     mcp,
     memory,
+    memory_audit,
+    memory_policy,
     mfa,
     network,
     office,
     panels,
     passkeys,
+    protected_memory,
     providers,
     records,
     recovery,
@@ -330,6 +333,10 @@ def create_app(
             groups.install(app, clock=clock, ids=next_id)
             scopes.install(app, clock=clock, ids=next_id)
             records.install(app, clock=clock, ids=next_id)
+            if "m3" in config.features:
+                memory_audit.configure(app, clock)
+                memory_policy.install(app)
+                protected_memory.configure(app, clock, next_id)
             memory.install(app, clock=clock, ids=next_id)
             refs.install(app, clock=clock, ids=next_id)
             search.install(app, clock=clock, expanded="m4" in config.features)

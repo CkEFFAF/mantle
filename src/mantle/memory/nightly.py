@@ -17,6 +17,7 @@ from mantle.substrate.nightly_protocol import (
     NightSchedule,
     NightStore,
     Signals,
+    observation_decay,
 )
 
 
@@ -47,6 +48,8 @@ def _propose(item: MemoryItem, signals: Signals, now: datetime) -> Action | None
         return None
     if signals.successor is not None:
         return "supersede"
+    if observation_decay(item, signals, now):
+        return "demote"
     # Evidence never makes an external statement trusted or user-confirmed.
     if (
         item.tier == "tentative"
@@ -82,7 +85,16 @@ async def maintain(
 ) -> None:
     if job.owner_id != ctx.user_id or job.kind not in (NIGHTLY, EXPIRE_QUESTIONS):
         raise ValueError("Invalid memory maintenance job")
-    night = Night(ctx.user_id, date.fromisoformat(job.payload["day"]))
+    day = date.fromisoformat(job.payload["day"])
+    match job.payload.get("maintenance_hour"):
+        case None:
+            night = Night(ctx.user_id, day)
+        case "off":
+            night = Night(ctx.user_id, day, None)
+        case "5":
+            night = Night(ctx.user_id, day, 5)
+        case _:
+            raise ValueError("Invalid memory maintenance hour")
     if job.kind == EXPIRE_QUESTIONS:
         await store.expire_questions(ctx, night, clock.now())
         return

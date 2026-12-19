@@ -1,3 +1,4 @@
+import { ArchiveButton } from '../conversations/archive'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from '@tanstack/react-router'
 import { ArrowLeft, Archive, ChevronRight, FileUp, LockKeyhole } from 'lucide-react'
@@ -60,7 +61,7 @@ export function ImportHome() {
       }
     })
   }
-  return <main className={styles.page}>
+  return <div className={styles.page}>
     <Link to="/memory" className={styles.back}><ArrowLeft />{t('imports.memory')}</Link>
     <div><h1>{t('imports.title')}</h1><p className={shared.meta}>{t('imports.intro')}</p></div>
     <Section title={t('imports.upload')}>
@@ -93,7 +94,7 @@ export function ImportHome() {
           <Badge job={job} /><ChevronRight />
         </Link></li>)}</ul>}
     </Section>
-  </main>
+  </div>
 }
 
 function Skipped({ stats }: { stats: Stats }) {
@@ -210,7 +211,7 @@ export function ImportDetail() {
       throw error
     }
   }
-  return <main className={styles.page}>
+  return <div className={styles.page}>
     <Link to="/imports" className={styles.back}><ArrowLeft />{t('imports.back')}</Link>
     <QueryStatus {...result} />
     {result.isError && <button className={shared.button} onClick={() => void result.refetch()}>{t('retry')}</button>}
@@ -235,6 +236,7 @@ export function ImportDetail() {
         <OctopusReview key={user + job.id} job={job} user={user} />}
       {job.status === 'preview' && <Setup key={job.version} job={job} user={user} changed={changed} />}
       <div className={shared.actions}>
+        {job.status === 'done' && !!job.stats?.conversations && <ArchiveButton labelled />}
         <Link className={styles.back} to="/memory">{t('imports.memory')}</Link>
         {['uploaded', 'parsing', 'preview', 'sampling', 'importing'].includes(job.status) &&
           <Confirm user={user} label={t('imports.stop')} description={t('imports.stopHint')} work={() => control(false)} />}
@@ -242,5 +244,5 @@ export function ImportDetail() {
           <Confirm user={user} label={t(retryRemoval ? 'imports.retryRemoval' : 'imports.remove')} description={t('imports.removeHint')} work={() => control(true)} danger />}
       </div>
     </>}
-  </main>
+  </div>
 }

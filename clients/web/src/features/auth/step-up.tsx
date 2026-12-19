@@ -75,8 +75,8 @@ export function StepUpProvider({ children }: { children: ReactNode }) {
         request?.reject(new ConfirmationCancelled())
       }}>
         <Dialog.Portal>
-          <Dialog.Overlay className={styles.overlay} />
-          <Dialog.Content className={styles.section + ' ' + styles.dialog}
+          <Dialog.Overlay data-step-up="" className={styles.overlay} />
+          <Dialog.Content data-step-up="" className={styles.section + ' ' + styles.dialog}
             onCloseAutoFocus={(event) => { event.preventDefault(); opener.current?.focus() }}>
             <Dialog.Title>{t('auth.verifyIdentity')}</Dialog.Title>
             <Dialog.Description className={styles.meta}>{t('workspace.stepUp')}</Dialog.Description>

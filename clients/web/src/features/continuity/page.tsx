@@ -1,7 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { Bot, Copy, FileText, LayoutGrid, ListChecks, Plus, Table2 } from 'lucide-react'
+import { Bot, Copy, FileText, LayoutGrid, ListChecks, Plus, Search, Table2 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { v7 as uuidv7 } from 'uuid'
@@ -134,13 +134,15 @@ function Card({ item, show }: { item: Template | CopyRow; show: (mode: Mode) => 
   const [copied, mark] = useState(false)
   const { tree } = item.body
   const preview = isTree(tree) ? t('continuity.panelCount', { count: tabs(tree).length }) : text(item)
-  return <article className={styles.card}>
-    <div className={styles.kind}><Icon size={18} />{t('continuity.kinds.' + item.kind)}
-      <small>{'source' in item ? t('continuity.sources.' + item.source) : t('continuity.version')} · v{item.version}</small>
+  return <article className={styles.card} data-kind={item.kind}>
+    <span className={styles.symbol}><Icon size={20} /></span>
+    <div className={styles.info}>
+      <div className={styles.kind}><h2 dir="auto">{item.name}</h2><span>{t('continuity.kinds.' + item.kind)}</span>
+        <small>{'source' in item ? t('continuity.sources.' + item.source) : t('continuity.version')} · v{item.version}</small>
+      </div>
+      <p className={styles.preview} dir="auto">{preview.split('\n').filter(Boolean).join('  /  ')}</p>
     </div>
-    <h2>{item.name}</h2>
-    <p className={styles.preview}>{preview}</p>
-    {(item.kind === 'workflow' || item.kind === 'record_schema') && <small className={shared.meta}>{t('continuity.draft')}</small>}
+    {(item.kind === 'workflow' || item.kind === 'record_schema') && <small className={styles.draft}>{t('continuity.draft')}</small>}
     {'latest' in item && !item.latest && <small>{t('continuity.gone')}</small>}
     {'latest' in item && item.latest && item.latest > item.version && <>
       <strong>{t('continuity.latest', { version: item.latest })}</strong>
@@ -151,7 +153,7 @@ function Card({ item, show }: { item: Template | CopyRow; show: (mode: Mode) => 
     </>}
     <div className={styles.actions}>
       {'source' in item ? <>
-        <button className={shared.primary} onClick={() => show({ action: 'use', source: item })}>{t('continuity.use')}</button>
+        <button className={styles.use} onClick={() => show({ action: 'use', source: item })}>{t('continuity.use')}</button>
         {item.source === 'user' && <>
           <button className={shared.button} onClick={() => show({ action: 'edit', source: item })}>{t('continuity.edit')}</button>
           <button className={shared.button} onClick={() => show({ action: 'erase', source: item })}>{t('continuity.erase')}</button>
@@ -172,7 +174,9 @@ function Card({ item, show }: { item: Template | CopyRow; show: (mode: Mode) => 
 }
 
 export function TemplatesPage() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const zh = i18n.language.startsWith('zh')
+  const [query, filter] = useState('')
   const user = useViewer().profile.user_id
   const client = useQueryClient()
   const [mode, show] = useState<Mode>()
@@ -188,9 +192,13 @@ export function TemplatesPage() {
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   })
   const rows = feed.data?.pages.flatMap<Template | CopyRow>((page) => page.items) ?? []
+  const needle = query.trim().toLowerCase()
+  const visible = needle ? rows.filter(item => [item.name, t('continuity.kinds.' + item.kind), text(item)]
+    .join(' ').toLowerCase().includes(needle)) : rows
   async function finish(copy: boolean) {
     const keys = ['template-library', 'bots', 'layouts']
     await Promise.all(keys.map((key) => client.invalidateQueries({ queryKey: [...m2Key(user), key] })))
+    filter('')
     if (copy) choose(true)
     show(undefined)
   }
@@ -201,14 +209,22 @@ export function TemplatesPage() {
         <Plus size={16} />{t('continuity.create')}
       </button>
     </div>
-    <p className={shared.meta}>{t('continuity.intro')}</p>
+    <p className={styles.intro}>{t('continuity.intro')}</p>
     <div className={styles.tabs}>
-      <button aria-pressed={!copies} onClick={() => choose(false)}>{t('continuity.templates')}</button>
-      <button aria-pressed={copies} onClick={() => choose(true)}>{t('continuity.copies')}</button>
+      <button aria-pressed={!copies} onClick={() => { choose(false); filter('') }}>{t('continuity.templates')}</button>
+      <button aria-pressed={copies} onClick={() => { choose(true); filter('') }}>{t('continuity.copies')}</button>
+      <label className={styles.find}><Search size={15} />
+        <input type="search" aria-label={zh ? '筛选模板' : 'Filter templates'}
+          placeholder={zh ? '按名称或类型筛选' : 'Filter by name or type'} value={query}
+          onChange={event => filter(event.target.value)} />
+      </label>
     </div>
     <QueryStatus {...feed} />
     {feed.isSuccess && copies && !rows.length && <p>{t('continuity.empty')}</p>}
-    {!feed.isError && <div className={styles.cards}>{rows.map((item) => <Card key={item.id} item={item} show={show} />)}</div>}
+    {!feed.isError && <div className={styles.cards}>{visible.map((item) => <Card key={item.id} item={item} show={show} />)}</div>}
+    {feed.isSuccess && needle && !visible.length && <p className={styles.intro} role="status">
+      {zh ? '当前列表里没有匹配的模板' : 'No matches in this list'}
+    </p>}
     {feed.hasNextPage && <button className={shared.button} disabled={feed.isFetchingNextPage}
       onClick={() => void feed.fetchNextPage()}>{t('continuity.more')}</button>}
     {mode && <Editor mode={mode} close={() => show(undefined)} finish={finish} />}

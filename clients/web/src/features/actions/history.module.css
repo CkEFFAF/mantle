@@ -2,7 +2,7 @@
   inline-size: min(100%, 910px);
   align-self: center;
   min-inline-size: 0;
-  padding: clamp(18px, 4vw, 48px);
+  padding: 14px;
   overflow-wrap: anywhere;
 }
 .page :is(h1, h2, p) { margin: 0; }

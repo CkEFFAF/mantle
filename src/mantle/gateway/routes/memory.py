@@ -9,6 +9,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
+from mantle.core import context
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.grants import GrantOperation
 from mantle.core.principal import Principal, PrincipalKind
@@ -17,6 +18,7 @@ from mantle.core.trust import content_trust, recorded_origin
 from mantle.substrate.context_protocol import MemoryUse
 from mantle.substrate.context_traces import PostgresContextTraceStore
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.events_protocol import ActorVia, EventActor, EventDraft
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_protocol import (
     InvalidMemory,
@@ -39,7 +41,7 @@ from mantle.substrate.memory_writer_protocol import (
     MemoryQuestion,
     UndoTarget,
 )
-from mantle.substrate.protocol import UnitOfWork
+from mantle.substrate.protocol import Owner, UnitOfWork
 
 from ..authentication import BrowserPrincipal, CurrentPrincipal, authorize_scope, identity_database
 from ..idempotency import IdempotentRequest, WriteResponse
@@ -58,6 +60,12 @@ _ERRORS: dict[int | str, dict[str, object]] = {
 _READ = {"x-mantle-idempotent": False}
 _PAT_READ = {**_READ, "x-mantle-grant": GrantOperation.MEMORY_RECALL.value}
 _WRITE = {"x-mantle-idempotent": False}
+_AUDIT_CHANNEL: dict[PrincipalKind, ActorVia] = {
+    PrincipalKind.SESSION: "session",
+    PrincipalKind.PAT: "pat",
+    PrincipalKind.DEVICE: "device",
+    PrincipalKind.AGENT: "agent",
+}
 ScopeId = Annotated[str, StringConstraints(min_length=3, max_length=1024)]
 Content = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
 Summary = Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)]
@@ -244,6 +252,64 @@ def _now(request: Request) -> datetime:
     return clock.now()
 
 
+async def _audit_read(
+    request: Request,
+    principal: Principal,
+    *,
+    memory_id: UUID | None = None,
+    scope_id: str | None = None,
+    count: int | None = None,
+    denied: ErrorCode | None = None,
+) -> None:
+    """Capture only authorized scope IDs and fixed access metadata."""
+    if denied is not None:
+        memory_id = scope_id = count = None
+    owner = Owner.user(principal.user_id)
+    personal = f"user:{principal.user_id}"
+    clock: Clock = request.app.state.memory_clock
+    events = PostgresEventLog(await identity_database(request), clock)
+    request_id = context.request_id.get()
+    await events.append(
+        principal.tenant(),
+        EventDraft(
+            owner,
+            EventActor("user", principal.user_id, _AUDIT_CHANNEL[principal.kind]),
+            "memory.read",
+            {
+                "outcome": "allowed" if denied is None else "denied",
+                "memory_id": None if memory_id is None else str(memory_id),
+                "count": count,
+                "reason": None if denied is None else denied.value,
+                "shared_scope_id": scope_id if scope_id and scope_id.startswith("group:") else None,
+            },
+            scope_id if scope_id and scope_id.partition("/")[0] == personal else None,
+            UUID(request_id) if request_id else None,
+        ),
+    )
+
+
+async def _authorize_read(
+    request: Request, principal: Principal, scope: str, *, descendants: bool = False
+) -> None:
+    try:
+        await authorize_scope(
+            request,
+            principal,
+            GrantOperation.MEMORY_RECALL,
+            scope,
+            include_descendants=descendants,
+        )
+    except MantleError as error:
+        # The token service already records grant rejections with its own rate limit.
+        if principal.kind is PrincipalKind.SESSION and error.code in (
+            ErrorCode.NOT_FOUND,
+            ErrorCode.SCOPE_FORBIDDEN,
+            ErrorCode.FORBIDDEN,
+        ):
+            await _audit_read(request, principal, denied=error.code)
+        raise
+
+
 async def _changeable(
     request: Request, principal: Principal, store: PostgresMemoryStore, memory_id: UUID
 ) -> MemoryItem:
@@ -309,13 +375,7 @@ async def recall(
 ) -> list[RecallHit]:
     response.headers["Cache-Control"] = "no-store"
     for scope in body.scopes:
-        await authorize_scope(
-            request,
-            principal,
-            GrantOperation.MEMORY_RECALL,
-            scope,
-            include_descendants=body.descendants,
-        )
+        await _authorize_read(request, principal, scope, descendants=body.descendants)
     query = RecallQuery(
         tuple(body.scopes),
         body.query,
@@ -328,6 +388,13 @@ async def recall(
         vector = await query_embedding(await model_router(request), tenant, query.text)
         query = replace(query, embedding=vector)
     hits = await store.recall(tenant, query, _now(request))
+    hit_scopes = {hit.item.scope_id for hit in hits}
+    await _audit_read(
+        request,
+        principal,
+        scope_id=next(iter(hit_scopes)) if len(hit_scopes) == 1 else None,
+        count=len(hits),
+    )
     return [
         RecallHit(memory=_reply(h.item, principal.user_id), score=h.score, parts=h.parts)
         for h in hits
@@ -477,8 +544,9 @@ async def get_memory(
         principal.tenant(), memory_id, include_deleted=include_deleted and show_lineage
     )
     if item is None:
+        await _audit_read(request, principal, denied=ErrorCode.NOT_FOUND)
         _fail(MemoryNotFound())
-    await authorize_scope(request, principal, GrantOperation.MEMORY_RECALL, item.scope_id)
+    await _authorize_read(request, principal, item.scope_id)
     trail: tuple[LineageEntry, ...] = ()
     latest_use = None
     if show_lineage:
@@ -495,6 +563,7 @@ async def get_memory(
         and item.valid_until <= _now(request)
     ):
         item = replace(item, status="expired")
+    await _audit_read(request, principal, memory_id=item.id, scope_id=item.scope_id, count=1)
     return MemoryDetail(
         **_reply(item, principal.user_id).model_dump(), lineage=trail, latest_use=latest_use
     )

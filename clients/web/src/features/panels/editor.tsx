@@ -33,13 +33,13 @@ function configuration(form: FormData, kind: Kind) {
   return spec as Schema['TriggerSpec']
 }
 
-export function Editor({ bot, initial, close }: { bot: string; initial?: Schema['TriggerReply']; close: () => void }) {
+export function Editor({ bot, initial, preset, close }: { bot: string; preset?: Kind; initial?: Schema['TriggerReply']; close: () => void }) {
   const { t } = useTranslation()
   const state = useAction()
   const verify = useStepUp()
   const refresh = useRefresh()
   const [original] = useState(initial)
-  const [kind, choose] = useState<Kind>(original?.kind ?? 'schedule')
+  const [kind, choose] = useState<Kind>(original?.kind ?? preset ?? 'schedule')
   const [hook, reveal] = useState<string>()
   const key = useRef<string | undefined>(undefined)
   const spec = original?.spec ?? {}

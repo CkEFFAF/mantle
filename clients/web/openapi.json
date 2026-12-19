@@ -310,7 +310,7 @@
             "type": "string"
           },
           "actor": {
-            "$ref": "#/components/schemas/ActorKind"
+            "$ref": "#/components/schemas/mantle__substrate__actions_protocol__ActorKind"
           },
           "actor_id": {
             "anyOf": [
@@ -451,11 +451,21 @@
         "title": "ActionPage",
         "type": "object"
       },
-      "ActorKind": {
+      "ActorKind-Input": {
         "enum": [
           "user",
           "bot",
           "writer"
+        ],
+        "type": "string"
+      },
+      "ActorVia": {
+        "enum": [
+          "session",
+          "pat",
+          "device",
+          "agent",
+          "internal"
         ],
         "type": "string"
       },
@@ -883,6 +893,50 @@
         "maxItems": 64,
         "minItems": 1,
         "type": "array"
+      },
+      "AuditAction": {
+        "enum": [
+          "created",
+          "updated",
+          "written",
+          "retracted",
+          "feedback",
+          "read",
+          "recalled",
+          "used",
+          "access",
+          "protected_created",
+          "protected_forgotten"
+        ],
+        "type": "string"
+      },
+      "AuditFilter": {
+        "enum": [
+          "all",
+          "write",
+          "sens",
+          "shared",
+          "denied"
+        ],
+        "type": "string"
+      },
+      "AuditOutcome": {
+        "enum": [
+          "recorded",
+          "allowed",
+          "denied",
+          "approval_required",
+          "approved",
+          "rejected"
+        ],
+        "type": "string"
+      },
+      "AuditSource": {
+        "enum": [
+          "event",
+          "run_trace"
+        ],
+        "type": "string"
       },
       "AutopilotLimits": {
         "additionalProperties": false,
@@ -2584,6 +2638,11 @@
           "overwrite",
           "rename"
         ],
+        "type": "string"
+      },
+      "Content": {
+        "maxLength": 3000,
+        "minLength": 1,
         "type": "string"
       },
       "ContextBlock": {
@@ -9252,6 +9311,20 @@
         "title": "LoopNode",
         "type": "object"
       },
+      "MaintenanceHour": {
+        "anyOf": [
+          {
+            "enum": [
+              3,
+              5
+            ],
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "ManagedUser": {
         "properties": {
           "approved_at": {
@@ -9466,6 +9539,275 @@
         ],
         "type": "string"
       },
+      "MemoryAuditEntry": {
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/AuditAction"
+          },
+          "actor_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Id"
+          },
+          "actor_kind": {
+            "$ref": "#/components/schemas/mantle__substrate__events_protocol__ActorKind"
+          },
+          "actor_via": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ActorVia"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "approval_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Id"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SensitiveCategory"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Count"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "memory_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Memory Id"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/AuditOutcome"
+          },
+          "protected": {
+            "default": false,
+            "title": "Protected",
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "scope_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Id"
+          },
+          "source": {
+            "$ref": "#/components/schemas/AuditSource"
+          }
+        },
+        "required": [
+          "id",
+          "occurred_at",
+          "actor_kind",
+          "actor_id",
+          "actor_via",
+          "action",
+          "outcome",
+          "memory_id",
+          "scope_id",
+          "run_id",
+          "category",
+          "approval_id",
+          "count",
+          "reason",
+          "source"
+        ],
+        "title": "MemoryAuditEntry",
+        "type": "object"
+      },
+      "MemoryAuditPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MemoryAuditEntry"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "retention_days": {
+            "enum": [
+              180,
+              365
+            ],
+            "title": "Retention Days",
+            "type": "integer"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemoryAuditSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trace_retention_days": {
+            "const": 30,
+            "default": 30,
+            "title": "Trace Retention Days",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor",
+          "summary",
+          "retention_days"
+        ],
+        "title": "MemoryAuditPage",
+        "type": "object"
+      },
+      "MemoryAuditSummary": {
+        "properties": {
+          "attention": {
+            "title": "Attention",
+            "type": "integer"
+          },
+          "direct_reads": {
+            "title": "Direct Reads",
+            "type": "integer"
+          },
+          "from_at": {
+            "format": "date-time",
+            "title": "From At",
+            "type": "string"
+          },
+          "recalled": {
+            "title": "Recalled",
+            "type": "integer"
+          },
+          "sensitive_approved": {
+            "title": "Sensitive Approved",
+            "type": "integer"
+          },
+          "sensitive_denied": {
+            "title": "Sensitive Denied",
+            "type": "integer"
+          },
+          "sensitive_reads": {
+            "title": "Sensitive Reads",
+            "type": "integer"
+          },
+          "shared_recalled": {
+            "title": "Shared Recalled",
+            "type": "integer"
+          },
+          "to_at": {
+            "format": "date-time",
+            "title": "To At",
+            "type": "string"
+          },
+          "updated": {
+            "title": "Updated",
+            "type": "integer"
+          },
+          "written": {
+            "title": "Written",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "from_at",
+          "to_at",
+          "recalled",
+          "direct_reads",
+          "written",
+          "updated",
+          "sensitive_reads",
+          "sensitive_approved",
+          "sensitive_denied",
+          "shared_recalled",
+          "attention"
+        ],
+        "title": "MemoryAuditSummary",
+        "type": "object"
+      },
       "MemoryDetail": {
         "properties": {
           "confidence": {
@@ -9679,6 +10021,45 @@
           "items"
         ],
         "title": "MemoryPage",
+        "type": "object"
+      },
+      "MemoryPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "audit_retention_days": {
+            "default": 180,
+            "enum": [
+              180,
+              365
+            ],
+            "title": "Audit Retention Days",
+            "type": "integer"
+          },
+          "automatic_extraction": {
+            "title": "Automatic Extraction",
+            "type": "boolean"
+          },
+          "decay_observations": {
+            "title": "Decay Observations",
+            "type": "boolean"
+          },
+          "maintenance_hour": {
+            "$ref": "#/components/schemas/MaintenanceHour"
+          },
+          "version": {
+            "exclusiveMaximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "automatic_extraction",
+          "maintenance_hour",
+          "decay_observations",
+          "version"
+        ],
+        "title": "MemoryPolicy",
         "type": "object"
       },
       "MemoryQuestion": {
@@ -12243,6 +12624,121 @@
         "title": "Proof",
         "type": "object"
       },
+      "ProtectedContents": {
+        "properties": {
+          "category": {
+            "$ref": "#/components/schemas/SensitiveCategory"
+          },
+          "content": {
+            "$ref": "#/components/schemas/Content"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "category",
+          "created_at",
+          "content"
+        ],
+        "title": "ProtectedContents",
+        "type": "object"
+      },
+      "ProtectedCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "$ref": "#/components/schemas/SensitiveCategory"
+          },
+          "content": {
+            "$ref": "#/components/schemas/Content"
+          }
+        },
+        "required": [
+          "category",
+          "content"
+        ],
+        "title": "ProtectedCreate",
+        "type": "object"
+      },
+      "ProtectedDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "enum": [
+              "approve",
+              "reject"
+            ],
+            "title": "Decision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "decision"
+        ],
+        "title": "ProtectedDecision",
+        "type": "object"
+      },
+      "ProtectedMemory": {
+        "properties": {
+          "category": {
+            "$ref": "#/components/schemas/SensitiveCategory"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "category",
+          "created_at"
+        ],
+        "title": "ProtectedMemory",
+        "type": "object"
+      },
+      "ProtectedMemoryPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ProtectedMemory"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "ProtectedMemoryPage",
+        "type": "object"
+      },
       "ProxySessionBody": {
         "properties": {
           "port": {
@@ -13902,6 +14398,17 @@
             "$ref": "#/components/schemas/CellSelection"
           }
         ]
+      },
+      "SensitiveCategory": {
+        "enum": [
+          "health",
+          "financial",
+          "identity",
+          "location",
+          "third_party",
+          "other"
+        ],
+        "type": "string"
       },
       "SeriesReply": {
         "properties": {
@@ -17849,6 +18356,25 @@
         "title": "UpdateBody",
         "type": "object"
       },
+      "mantle__substrate__actions_protocol__ActorKind": {
+        "enum": [
+          "user",
+          "bot",
+          "writer"
+        ],
+        "type": "string"
+      },
+      "mantle__substrate__events_protocol__ActorKind": {
+        "enum": [
+          "user",
+          "bot",
+          "device",
+          "system",
+          "plugin",
+          "app"
+        ],
+        "type": "string"
+      },
       "mantle__substrate__imports_protocol__Preview": {
         "additionalProperties": false,
         "properties": {
@@ -19916,7 +20442,7 @@
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/ActorKind"
+                  "$ref": "#/components/schemas/ActorKind-Input"
                 },
                 {
                   "type": "null"
@@ -35660,6 +36186,125 @@
         "x-mantle-idempotent": true
       }
     },
+    "/v1/memory/audit": {
+      "get": {
+        "operationId": "list_memory_audit_v1_memory_audit_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 140,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 40,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "filter",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AuditFilter",
+              "default": "all"
+            }
+          },
+          {
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 1024,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Scope"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryAuditPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Browser session required"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid filter or cursor"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Audit storage unavailable"
+          }
+        },
+        "summary": "List Memory Audit",
+        "tags": [
+          "memory"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
     "/v1/memory/browse": {
       "post": {
         "operationId": "browse_memory_v1_memory_browse_post",
@@ -35852,6 +36497,366 @@
           "memory"
         ],
         "x-mantle-idempotent": false
+      }
+    },
+    "/v1/memory/protected": {
+      "get": {
+        "operationId": "list_protected_v1_memory_protected_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 92,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 40,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProtectedMemoryPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Browser session or recent step-up required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Browser origin and CSRF required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Protected memory unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid protected memory request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Protected memory storage unavailable"
+          }
+        },
+        "summary": "List Protected",
+        "tags": [
+          "memory"
+        ],
+        "x-mantle-idempotent": false
+      },
+      "post": {
+        "operationId": "create_protected_v1_memory_protected_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProtectedCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProtectedMemory"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Browser session or recent step-up required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Browser origin and CSRF required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Protected memory unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid protected memory request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Protected memory storage unavailable"
+          }
+        },
+        "summary": "Create Protected",
+        "tags": [
+          "memory"
+        ],
+        "x-mantle-idempotent": true,
+        "x-mantle-step-up": true
+      }
+    },
+    "/v1/memory/protected/{memory_id}": {
+      "delete": {
+        "operationId": "forget_protected_v1_memory_protected__memory_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "memory_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Memory Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Browser session or recent step-up required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Browser origin and CSRF required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Protected memory unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid protected memory request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Protected memory storage unavailable"
+          }
+        },
+        "summary": "Forget Protected",
+        "tags": [
+          "memory"
+        ],
+        "x-mantle-idempotent": false,
+        "x-mantle-step-up": true
+      }
+    },
+    "/v1/memory/protected/{memory_id}/access": {
+      "post": {
+        "operationId": "decide_access_v1_memory_protected__memory_id__access_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "memory_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Memory Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProtectedDecision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProtectedContents"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "204": {
+            "description": "Read declined"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Browser session or recent step-up required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Browser origin and CSRF required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Protected memory unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid protected memory request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Protected memory storage unavailable"
+          }
+        },
+        "summary": "Decide Access",
+        "tags": [
+          "memory"
+        ],
+        "x-mantle-idempotent": false,
+        "x-mantle-step-up": "sensitive"
       }
     },
     "/v1/memory/questions": {
@@ -36146,6 +37151,158 @@
         ],
         "x-mantle-grant": "memory.recall",
         "x-mantle-idempotent": false
+      }
+    },
+    "/v1/memory/settings": {
+      "get": {
+        "operationId": "get_memory_settings_v1_memory_settings_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryPolicy"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Browser session or CSRF verification required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Memory settings unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Settings changed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid memory settings"
+          }
+        },
+        "summary": "Get Memory Settings",
+        "tags": [
+          "memory"
+        ],
+        "x-mantle-idempotent": false
+      },
+      "put": {
+        "operationId": "set_memory_settings_v1_memory_settings_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryPolicy"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryPolicy"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Browser session or CSRF verification required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Memory settings unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Settings changed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid memory settings"
+          }
+        },
+        "summary": "Set Memory Settings",
+        "tags": [
+          "memory"
+        ],
+        "x-mantle-idempotent": true
       }
     },
     "/v1/memory/{memory_id}": {

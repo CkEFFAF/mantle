@@ -1,0 +1,17 @@
+.trigger, .history button { display:inline-flex; align-items:center; gap:6px; font:inherit; color:inherit; background:none; border:0; padding:7px; border-radius:7px; }
+.mask { position:fixed; inset:0; background:#15192455; z-index:95; }
+.history {
+  position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); z-index:96;
+  display:flex; flex-direction:column; gap:12px; width:min(540px,94vw); max-height:85dvh;
+  padding:20px; border-radius:16px; background:var(--surface); color:var(--ink); font-size:14px;
+}
+.history header { display:flex; align-items:center; justify-content:space-between; }
+.history h2, .history h3, .history p { margin:0; }
+.history h2 { font-size:17px; }
+.history p, .history time, .history h3 { font-size:12px; color:var(--muted); }
+.history h3 { padding:10px 6px; }
+.history input { border:1px solid var(--border); border-radius:8px; padding:10px; background:var(--canvas); color:inherit; font:inherit; }
+.results { overflow:auto; overscroll-behavior:contain; }
+.results a { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:9px 6px; border-bottom:1px solid var(--border); color:inherit; overflow-wrap:anywhere; text-decoration:none; }
+.results time { flex:none; }
+.trigger:hover, .results a:hover, .history button:hover { background:var(--canvas); color:var(--primary); }

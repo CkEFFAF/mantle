@@ -16,7 +16,7 @@ from pydantic import (
     ValidationError,
 )
 
-from mantle.core.grants import GrantOperation
+from mantle.core.grants import GrantOperation, grant_scope
 from mantle.core.permissions import ActionClass
 from mantle.core.redaction import is_sensitive_field
 
@@ -30,6 +30,12 @@ def _network_prefix(value: str) -> str:
     if (network.version, network.prefixlen) not in {(4, 24), (6, 48)}:
         raise ValueError("Expected an IPv4 /24 or IPv6 /48 network")
     return str(network)
+
+
+def _shared_scope(value: str) -> str:
+    if not value.startswith("group:") or grant_scope(value) != value:
+        raise ValueError("Expected a shared scope")
+    return value
 
 
 type _NetworkPrefix = Annotated[
@@ -198,6 +204,30 @@ class _MemoryPayload(_UserPayload):
     memory_id: UUID
     kind: Literal["fact", "preference", "decision", "procedure", "result", "todo", "profile"]
     signal: Literal["useful", "wrong", "stale"] | None = None
+
+
+class _MemoryReadPayload(_UserPayload):
+    memory_id: UUID | None = None
+    count: int | None = Field(default=None, ge=0, le=50)
+    outcome: Literal["allowed", "denied"]
+    reason: Literal["not_found", "forbidden", "scope_forbidden"] | None = None
+    shared_scope_id: (
+        Annotated[str, StringConstraints(max_length=1024), AfterValidator(_shared_scope)] | None
+    ) = None
+
+
+class _MemoryAccessCheckedPayload(_UserPayload):
+    memory_id: UUID | None = None
+    run_id: UUID | None = None
+    approval_id: UUID | None = None
+    category: Literal["health", "financial", "identity", "location", "third_party", "other"]
+    outcome: Literal["allowed", "denied", "approval_required", "approved", "rejected"]
+    protected: Literal[True] | None = None
+
+
+class _ProtectedMemoryPayload(_UserPayload):
+    memory_id: UUID
+    category: Literal["health", "financial", "identity", "location", "third_party", "other"]
 
 
 class _ImportPayload(_UserPayload):
@@ -379,6 +409,10 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "import.status_changed": _ImportPayload,
         "memory.updated": _MemoryPayload,
         "memory.written": _MemoryWrittenPayload,
+        "memory.read": _MemoryReadPayload,
+        "memory.access_checked": _MemoryAccessCheckedPayload,
+        "memory.protected_created": _ProtectedMemoryPayload,
+        "memory.protected_forgotten": _ProtectedMemoryPayload,
         "memory.retracted": _MemoryPayload,
         "memory.feedback": _MemoryPayload,
         "ref.created": _RefPayload,

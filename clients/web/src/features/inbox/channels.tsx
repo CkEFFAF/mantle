@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { ArrowLeft, BellRing, Clock3 } from 'lucide-react'
+import { ArrowLeft, BellRing, Clock3, Mail, MessageCircle, Monitor, Send, Webhook } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
@@ -12,6 +12,12 @@ import ui from '../../ui/workspace.module.css'
 import { useStepUp } from '../auth/step-up'
 import { useViewer } from '../auth/viewer'
 import { m2Key } from '../workbench/queries'
+import { Settings as QuietHours } from './settings'
+import Rules from '../manage/rules'
+import { Pick } from '../manage/connectors'
+import { useWorkbench } from '../workbench/layout'
+import type { Selection } from '../manage/connectors'
+import s from '../manage/manage.module.css'
 import styles from './inbox.module.css'
 
 type Schema = components['schemas']
@@ -38,9 +44,8 @@ function Minimum({ value }: { value: Schema['Minimum'] }) {
   </label>
 }
 
-function Add({ config, refresh }: { config: Schema['ChannelList']; refresh: () => Promise<void> }) {
+function Add({ config, refresh, kind }: { kind: Kind; config: Schema['ChannelList']; refresh: () => Promise<void> }) {
   const { t } = useTranslation()
-  const [kind, choose] = useState<Kind>(config.smtp ? 'email' : 'telegram')
   const state = useAction()
   const verify = useStepUp()
   const available = kind === 'email' ? config.smtp : kind === 'web_push' ?
@@ -62,14 +67,9 @@ function Add({ config, refresh }: { config: Schema['ChannelList']; refresh: () =
     await refresh()
   }
   return <section className={ui.section}>
-    <h2><BellRing size={17} /> {t('channels.add')}</h2>
-    <label className={ui.field}>{t('channels.kind')}
-      <select disabled={state.busy} value={kind} onChange={e => { choose(e.target.value as Kind); state.setError(null) }}>
-        {kinds.map(k => <option key={k} value={k}>{t(`channels.${k}`)}</option>)}
-      </select>
-    </label>
+    <h2><BellRing size={16} />{t('channels.add')} · {t('channels.' + kind)}</h2>
     {!available ? <p className={ui.meta}>{t('channels.unavailable')}</p> :
-      <form autoComplete="off" key={kind} className={ui.form} onSubmit={e => {
+      <form autoComplete="off" key={kind} className={ui.form + ' ' + styles.bind} onSubmit={e => {
         e.preventDefault()
         const form = e.currentTarget
         void state.action(() => create(form))
@@ -83,8 +83,10 @@ function Add({ config, refresh }: { config: Schema['ChannelList']; refresh: () =
         {!['web_push', 'email'].includes(kind) && <Input label={t(kind === 'webhook' ? 'channels.secret' : 'channels.token')}
           type="password" name="token" minLength={16} autoComplete="new-password" required />}
         <Minimum value="normal" />
-        <p className={ui.meta}>{t('channels.private')}</p>
-        <button className={ui.primary} disabled={state.busy}>{t('channels.send')}</button>
+        <div className={styles.send}>
+          <small>{t('channels.private')}</small>
+          <button className={ui.primary} disabled={state.busy}>{t('channels.send')}</button>
+        </div>
       </form>}
     <ActionError error={state.error} />
   </section>
@@ -151,7 +153,7 @@ function Schedule({ current, refresh }: { current: Schema['Schedule'] | null; re
   return <section className={ui.section}>
     <h2><Clock3 size={17} /> {t('channels.morning')}</h2>
     <p className={ui.meta}>{t('channels.hint')}</p>
-    <form className={ui.form} onChange={() => mark(false)} onSubmit={e => {
+    <form className={ui.form + ' ' + styles.schedule} onChange={() => mark(false)} onSubmit={e => {
       e.preventDefault()
       const fields = new FormData(e.currentTarget)
       const body = { zone: String(fields.get('zone')).trim(), hour: Number(fields.get('hour')), away_hours: Number(fields.get('away')) }
@@ -171,8 +173,20 @@ function Schedule({ current, refresh }: { current: Schema['Schedule'] | null; re
   </section>
 }
 
-export function ChannelsPage() {
-  const { t } = useTranslation()
+const icons = { email: Mail, web_push: Monitor, telegram: Send, qq: MessageCircle, webhook: Webhook }
+
+export default function ChannelsPage(props: Selection) {
+  const { t, i18n } = useTranslation()
+  const zh = i18n.language.startsWith('zh')
+  const { settings, openTool } = useWorkbench()
+  const [selected, choose] = useState<Kind>()
+  const [editing, edit] = useState(false)
+  const [section, select] = useState<'bindings' | 'digest' | 'rules'>(props.bot ? 'rules' : 'bindings')
+  const modes = {
+    bindings: zh ? '通道绑定' : 'Destinations',
+    rules: zh ? 'Bot 规则' : 'Bot rules',
+    digest: t('channels.morning'),
+  }
   const user = useViewer().profile.user_id
   const cache = useQueryClient()
   const key = [...m2Key(user), 'inbox', 'channels']
@@ -180,18 +194,47 @@ export function ChannelsPage() {
     queryFn: async ({ signal }) => responseData(await api.GET('/v1/notification-channels', { signal })),
   })
   const refresh = () => cache.invalidateQueries({ queryKey: [...m2Key(user), 'inbox'] })
-  return <section className={styles.inbox}>
-    <div className={ui.heading}><h1>{t('channels.title')}</h1>
-      <Link className={ui.button} to="/inbox"><ArrowLeft size={16} /> {t('inbox.title')}</Link></div>
-    <p className={ui.meta}>{t('channels.intro')}</p>
-    <QueryStatus {...list} />
-    {list.data && <div className={ui.columns}>
-      <div className={ui.form}>
-        {!list.data.items.length && <p className={ui.meta}>{t('channels.empty')}</p>}
-        {list.data.items.map(row => <Destination key={row.id + row.version} row={row} refresh={refresh} />)}
-        <Schedule current={list.data.schedule} refresh={refresh} />
+  const kind = selected ?? (list.data?.smtp ? 'email' : 'telegram')
+  return <section className={styles.inbox + ' ' + s.routes + ' ' + styles.channels}>
+    <div className={styles.modeBar}>
+      <div role="group" aria-label={t('channels.title')}>
+        {(Object.keys(modes) as (keyof typeof modes)[]).map(key =>
+          <button key={key} aria-pressed={section === key} onClick={() => select(key)}>{modes[key]}</button>)}
       </div>
-      <Add config={list.data} refresh={refresh} />
-    </div>}
+      {section === 'rules' && props.bot
+        ? <select aria-label={zh ? '配置通知的 Bot' : 'Bot for notifications'} value={props.bot.scope_id} onChange={e => props.select(e.target.value)}>
+          {props.members.map(bot => <option key={bot.scope_id} value={bot.scope_id}>{bot.name}</option>)}
+        </select>
+        : settings.active ? <button onClick={() => openTool({ view: 'inbox' })}><ArrowLeft size={14} />{t('inbox.title')}</button>
+          : <Link to="/inbox"><ArrowLeft size={14} />{t('inbox.title')}</Link>}
+    </div>
+    {editing && <QuietHours user={user} close={() => edit(false)} />}
+    <QueryStatus {...list} />
+    {list.data && <>
+      {section === 'rules' && (props.bot
+        ? <Rules key={props.bot.id} bot={props.bot} items={list.data.items} />
+        : <Pick {...props} />)}
+      {section === 'rules' && <div className={ui.actions}>
+        <button className={ui.button} onClick={() => edit(true)}>{zh ? '免打扰与通知偏好' : 'Quiet hours & preferences'}</button>
+      </div>}
+      {section === 'digest' && <Schedule current={list.data.schedule} refresh={refresh} />}
+      {section === 'bindings' && <>
+        <div className={s.tiles} role="group" aria-label={t('channels.kind')}>{kinds.map(key => {
+          const Icon = icons[key]
+          const items = list.data.items.filter(row => row.kind === key)
+          const active = items.filter(row => row.verified_at && row.enabled).length
+          return <button key={key} aria-pressed={kind === key} onClick={() => choose(key)}>
+            <Icon size={19} /><span>{t('channels.' + key)}
+              <small data-active={active > 0}>{active ? active + (zh ? ' 个已启用' : ' enabled')
+                : items.length ? zh ? '待验证或暂停' : 'Pending or paused' : zh ? '未绑定' : 'Not bound'}</small>
+            </span>
+          </button>
+        })}</div>
+        {list.data.items.filter(row => row.kind === kind).map(row =>
+          <Destination key={row.id + row.version} row={row} refresh={refresh} />)}
+        <Add key={kind} kind={kind} config={list.data} refresh={refresh} />
+        <small className={ui.meta}>{!list.data.items.length && t('channels.empty')} {t('channels.intro')}</small>
+      </>}
+    </>}
   </section>
 }

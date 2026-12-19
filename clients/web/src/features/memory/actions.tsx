@@ -42,12 +42,16 @@ export function Confirm({ user, label, description, work, danger, children }: {
   </Dialog.Root>
 }
 
-export function Editor({ user, item, scopes, scope, close }: {
+export function Editor({ user, item, scopes, scope, close, copy }: {
+  copy?: Memory
   user: string; item?: Memory; scopes: Scope[]; scope?: string | null; close: () => void
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const zh = i18n.language.startsWith('zh')
+  const [target, select] = useState(item?.scope_id ?? (scope || (copy ? '' : 'user:' + user)))
+  const entry = scopes.find(row => row.id === target)
   const state = useMemoryAction(user)
-  const [content, setContent] = useState(item?.content ?? '')
+  const [content, setContent] = useState(item?.content ?? copy?.content ?? '')
   const lastRequest = useRef<{ request: string; key: string } | null>(null)
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -60,7 +64,8 @@ export function Editor({ user, item, scopes, scope, close }: {
           params: { path: { memory_id: item.id } }, body: { ...body, version: item.version },
         }))
       } else {
-        const draft = { ...body, scope: String(form.get('scope')), importance: 0.5 }
+        if (!entry || (copy && !entry.members)) throw Error('Invalid project')
+        const draft = { ...body, scope: entry.id, importance: 0.5 }
         const request = JSON.stringify(draft)
         if (lastRequest.current?.request !== request) lastRequest.current = { request, key: uuidv7() }
         requireOk(await api.POST('/v1/memory', {
@@ -73,26 +78,28 @@ export function Editor({ user, item, scopes, scope, close }: {
     <Dialog.Portal>
       <Dialog.Overlay className={shared.overlay} />
       <Dialog.Content className={`${shared.dialog} ${shared.section}`}>
-        <Dialog.Title>{t(item ? 'memory.edit' : 'memory.add')}</Dialog.Title>
-        <Dialog.Description className={shared.meta}>{t('memory.confirmedHint')}</Dialog.Description>
+        <Dialog.Title>{copy ? zh ? '复制到项目' : 'Copy to project' : t(item ? 'memory.edit' : 'memory.add')}</Dialog.Title>
+        <Dialog.Description className={shared.meta}>{copy ? zh ? '请先核对正文。只复制内容和分类，保留原记忆和私有证据。' : 'Review the text. Only content and type are copied. Sources stay private.' : t('memory.confirmedHint')}</Dialog.Description>
         <form className={shared.form} onSubmit={submit}>
           <label>{t('memory.content')}
             <textarea value={content} onChange={(event) => setContent(event.target.value)}
               rows={5} maxLength={4000} required disabled={state.busy} />
           </label>
           <label>{t('memory.category')}
-            <select name="kind" defaultValue={item?.kind ?? 'fact'} disabled={state.busy}>
+            <select name="kind" defaultValue={item?.kind ?? copy?.kind ?? 'fact'} disabled={state.busy}>
               {kinds.map((kind) => <option key={kind} value={kind}>{t(`memory.kind.${kind}`)}</option>)}
             </select>
           </label>
           {!item && <label>{t('memory.scope')}
-            <select name="scope" defaultValue={scope || `user:${user}`} disabled={state.busy}>
+            <select name="scope" value={target} onChange={event => select(event.target.value)} required disabled={state.busy}>
+              {copy && <option value="">{zh ? '选择目标项目' : 'Choose a project'}</option>}
               {scopes.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
             </select>
           </label>}
+          {entry?.members && <p className={styles.audience}>{zh ? '可引用的项目 Bot' : 'Project bots'} · {entry.members.map(bot => bot.name).join(' · ') || '—'}</p>}
           <ActionError error={state.error} />
           <div className={shared.actions}>
-            <button className={shared.primary} disabled={state.busy || !content.trim()}>{t('memory.save')}</button>
+            <button className={shared.primary} disabled={state.busy || !content.trim() || (!item && !entry)}>{copy ? zh ? '确认复制' : 'Confirm copy' : t('memory.save')}</button>
             <Dialog.Close type="button" className={shared.button} disabled={state.busy}>{t('m2.cancel')}</Dialog.Close>
           </div>
         </form>

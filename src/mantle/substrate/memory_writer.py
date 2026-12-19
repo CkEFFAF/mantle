@@ -26,6 +26,7 @@ from .jobs_protocol import Job
 from .memory import _DROP_EMBEDDINGS, PostgresMemoryStore, _item
 from .memory import _GET as _GET_MEMORY
 from .memory_lineage import append_lineage, load_snapshot, snapshot
+from .memory_policy import policy_for_work
 from .memory_protocol import (
     MemoryDraft,
     MemoryForbidden,
@@ -224,9 +225,10 @@ class PostgresMemoryWriterStore:
             return False
         async with self._database.unit_of_work(ctx) as unit:
             conn = unit.connection_for(self._database, ctx)
+            policy = await policy_for_work(conn, ctx.user_id)
             if not await conn.fetchval(_SETTLE, job.id, job.attempts, episode.id, now, None):
                 return False
-            if not batch.decisions or not episode.message_ids:
+            if not policy.automatic_extraction or not batch.decisions or not episode.message_ids:
                 return True
             live = await self._live_evidence(conn, ctx, episode)
             if live is None or live[1] != batch.evidence:

@@ -31,6 +31,7 @@ from .events import PostgresEventLog
 from .events_protocol import EventActor, EventDraft
 from .jobs import PostgresJobQueue
 from .jobs_protocol import JobDraft
+from .memory_policy import policy_for_work
 from .memory_protocol import EMBED_MEMORY, Embedding
 from .memory_writer_protocol import eligible_for_writing, memory_write_job
 from .protocol import Owner
@@ -395,6 +396,8 @@ class PostgresEpisodeStore:
                         batch.evidence[-1].at,
                     )
                 )
+            if writes_eligible and any(episode.message_ids for episode in built):
+                writes_eligible = (await policy_for_work(conn, ctx.user_id)).automatic_extraction
             for episode in built:
                 await conn.execute(
                     _INSERT,

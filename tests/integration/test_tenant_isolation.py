@@ -49,10 +49,13 @@ from mantle.substrate.inbox import PostgresInboxStore
 from mantle.substrate.layouts import PostgresLayoutStore
 from mantle.substrate.library import PostgresLibraryStore, PostgresLibraryUnit
 from mantle.substrate.memory import PostgresMemoryStore
+from mantle.substrate.memory_audit import PostgresMemoryAudit
+from mantle.substrate.memory_policy import PostgresMemoryPolicyStore
 from mantle.substrate.memory_writer import PostgresMemoryWriterStore
 from mantle.substrate.nightly import PostgresNightStore
 from mantle.substrate.panels import PostgresPanelStore
 from mantle.substrate.paths import PostgresPathStore
+from mantle.substrate.protected_memory import PostgresProtectedMemory
 from mantle.substrate.protocol import MissingTenantContext, Owner, ScopeRepository
 from mantle.substrate.providers import PostgresProviderStore
 from mantle.substrate.records import PostgresRecordStore
@@ -172,7 +175,7 @@ TENANT_RECORD_QUERIES = {
     )
 }
 # The fake/PostgreSQL cases for these methods live in test_memory_store.py.
-TENANT_MEMORY_QUERIES = {
+TENANT_MEMORY_QUERIES = {"PostgresMemoryPolicyStore.get", "PostgresMemoryPolicyStore.save"} | {
     f"PostgresMemoryStore.{name}"
     for name in (
         "remember",
@@ -486,6 +489,8 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresScopeStore,
             PostgresRecordStore,
             PostgresMemoryStore,
+            PostgresMemoryAudit,
+            PostgresProtectedMemory,
             PostgresEpisodeStore,
             PostgresMemoryWriterStore,
             PostgresContextSource,
@@ -500,6 +505,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresChannelStore,
             PostgresLibraryUnit,
             PostgresImportStore,
+            PostgresMemoryPolicyStore,
             PostgresNightStore,
             PostgresRefStore,
             PostgresProviderStore,
@@ -552,6 +558,13 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_SCOPE_QUERIES
         | TENANT_RECORD_QUERIES
         | TENANT_MEMORY_QUERIES
+        | {"PostgresMemoryAudit.page"}  # test_memory_audit_store.py
+        | {  # test_protected_memory_store.py
+            "PostgresProtectedMemory.list",
+            "PostgresProtectedMemory.create",
+            "PostgresProtectedMemory.access",
+            "PostgresProtectedMemory.forget",
+        }
         | TENANT_EVALUATION_QUERIES
         | TENANT_LAYOUT_QUERIES
         | {

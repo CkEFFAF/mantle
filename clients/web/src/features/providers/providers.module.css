@@ -11,9 +11,104 @@
 .state[data-status='ok'] { color: var(--success); }
 .state[data-status='invalid'], .state[data-status='unreachable'] { color: var(--danger); }
 .modelResult { padding-inline-start: var(--space-4); margin-block: var(--space-1); overflow-wrap: anywhere; }
-.table { border-collapse: collapse; inline-size: 100%; text-align: start; }
+.table { border-collapse: collapse; inline-size: 100%; text-align: start; table-layout: fixed; font-size: 13px; }
+.table th { font-size: 12px; color: var(--muted); font-weight: 550; }
+.table th:first-child { inline-size: 38%; }
+.table :is(th,td):last-child { inline-size: 76px; text-align: center; }
+.table tbody tr:last-child td { border-block-end: none; }
+.table input, .route input[type=checkbox], .binding input[type=checkbox] { cursor: pointer; accent-color: var(--primary); }
 .table :is(th, td) { text-align: start; padding: var(--space-2); border-block-end: 1px solid var(--border); min-inline-size: 0; overflow-wrap: anywhere; }
-.tableWrap { overflow-x: auto; }
+.tableWrap { overflow: auto; max-block-size: min(34dvh, 320px); min-inline-size: 0; }
+.table thead { position: sticky; top: 0; background: var(--surface); }
 .modelName { font-weight: 650; }
 .binding { border: 1px solid var(--border); border-radius: var(--radius-control); padding: var(--space-2); display: grid; gap: var(--space-2); }
 .binding legend { padding-inline: var(--space-1); font-weight: 600; }
+.services { width: min(100%,1100px); margin-inline: auto; align-content: start; container: providers / inline-size; font-size: 14px; }
+.services > section { border-radius: 12px; gap: 10px; }
+.services > section h2 { font-size: 15px; }
+.services .profile select { height: 34px; min-height: 34px; font-size: 13px; padding: 0 9px; width: 150px; }
+.services .route {
+  display: grid; gap: 10px; padding: 10px 12px 12px; margin: 0; min-width: 0; font-size: 13px;
+}
+.routeHead, .order, .flags, .routeFooter { display: flex; align-items: center; gap: 8px; }
+.routeHead { justify-content: space-between; }
+.routeHead strong { min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
+.routeHead strong span { color: var(--muted); font-weight: 400; font-size: 13px; }
+.routeHead strong span::before { content: '· '; }
+.order { flex: none; gap: 2px; }
+.order button {
+  display: grid; place-items: center; color: var(--muted); background: none; width: 30px; height: 30px;
+  padding: 0; border: 0; border-radius: 6px;
+}
+.order button:disabled { opacity: .42; }
+.order button:enabled:hover { color: var(--ink); background: var(--subtle); }
+.order button:last-child:enabled:hover { color: var(--danger); }
+.route .conditions { grid-template-columns: repeat(2,minmax(0,1fr)) auto; gap: 8px 14px; }
+.flags > span { color: var(--muted); font-size: 12px; }
+.conditions > label:last-child { min-height: 34px; }
+.services .route label:has(input[type=checkbox]) { gap: 6px; cursor: pointer; }
+.route input[type=checkbox] { margin: 0; width: 15px; height: 15px; }
+.flags { flex-wrap: wrap; gap: 6px 16px; }
+.routeFooter { min-width: 0; gap: 10px 18px; flex-wrap: wrap; }
+.routeFooter > div:first-child:not(:only-child) { flex: 1 1 310px; }
+.routeFooter > div:last-child { margin-inline-start: auto; justify-content: flex-end; }
+@container providers (max-width: 540px) {
+  .services > section { padding: 10px; }
+  .services .profile select { width: 120px; }
+  .services .route { padding: 8px; }
+  .routeHead { align-items: start; }
+  .routeHead strong span { display: block; }
+  .routeHead strong span::before { content: none; }
+  .route .conditions { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+  .conditions > label:last-child { grid-column: 1 / -1; min-height: 24px; }
+  .flags { gap: 6px 12px; }
+  .flags > span { flex-basis: 100%; }
+  .table, .table thead, .table tbody { display: block; }
+  .table tr { display: grid; grid-template-columns: minmax(0,1fr) 52px; align-items: center; padding: 6px 2px; }
+  .table thead tr, .table tbody tr:not(:last-child) { border-block-end: 1px solid var(--border); }
+  .table :is(th,td) { padding: 0; border: 0; }
+  .table :is(th,td):last-child { grid-area: 1 / 2 / 4; inline-size: 52px; }
+  .table td:is(:nth-child(2),:nth-child(3)) { font-size: 12px; color: var(--muted); }
+  .table th:is(:nth-child(2),:nth-child(3)) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .table th:first-child { inline-size: auto; }
+  .table input { width: 17px; height: 17px; }
+}
+@container providers (max-width: 355px) {
+  .flags { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .flags > span { grid-column: 1 / -1; }
+}
+.services .grid { grid-template-columns: minmax(0,1fr); gap: 8px; }
+.providerHead { align-items: center; justify-content: start; gap: 16px; }
+.providerHead p { font-size: 12px; }
+.state { border-radius: 12px; padding: 3px 8px; background: var(--subtle); }
+@container providers (min-width: 700px) {
+  .provider { grid-template-columns: minmax(0,1fr) auto; align-items: center; padding: 12px 14px; }
+  .operations { grid-column: 2; grid-row: 1 / span 2; }
+  .provider > :is(form,ul,div:not(.operations,.providerHead)) { grid-column: 1 / -1; }
+}
+
+.accounts { overflow-x: auto; border: 1px solid var(--border); border-radius: 9px; }
+.accounts table { border-collapse: collapse; width: 100%; text-align: start; font-size: 13px; }
+.accounts th { white-space: nowrap; color: var(--muted); text-align: start; font-weight: 500; font-size: 12px; background: var(--canvas); }
+.accounts :is(th, td) { padding: 10px 12px; }
+.accounts td { border-top: 1px solid var(--border); }
+.accounts tr > td:first-child { min-width: 124px; max-width: 320px; }
+.accounts small { display: block; color: var(--muted); margin-top: 2px; }
+.accounts td:last-child { white-space: nowrap; }
+.accounts td[colspan] { white-space: normal; }
+.accounts td:last-child button { min-height: 28px; }
+.preferred { margin: 12px 0 2px; font-size: 14px; }
+.defaults { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+@container providers (max-width: 620px) { .defaults { grid-template-columns: 1fr; } }
+.defaults > div { display: flex; justify-content: space-between; padding: 11px; border: 1px solid var(--border); border-radius: 8px; gap: 10px; }
+.defaults strong { font-weight: 500; color: var(--muted); text-align: end; max-width: 68%; }
+@container (max-width: 490px) {
+  .accounts table, .accounts tbody { display: block; }
+  .accounts thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .accounts tr { display: grid; grid-template-columns: 1fr auto; padding: 6px; border-top: 1px solid var(--border); }
+  .accounts td { border: none; padding: 5px; }
+  .accounts td[data-label] { grid-column: 1 / -1; display: flex; justify-content: space-between; gap: 4px; }
+  .accounts td[data-label]::before { content: attr(data-label); font-size: 12px; color: var(--muted); }
+  .accounts td:last-child { grid-column: 1 / -1; }
+  .accounts tr > td:only-child { max-width: none; }
+}

@@ -1,18 +1,18 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, Navigate, Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
-import { api } from '../api/client'
-import { workspaceFeatures } from '../features/auth/features'
+import { useMobile } from '../ui/mobile'
+import { Brand } from '../ui/brand'
+import { loginDestination, workspaceFeatures } from '../features/auth/features'
 import { authConfig, browserSession } from '../features/auth/session'
 import { invitationAfterLogin } from '../features/devices/invite-navigation'
-import { useMobile } from '../ui/mobile'
 import styles from './shell.module.css'
 
 function Shell() {
   return (
     <div className={styles.root}>
       <header className={styles.bar}>
-        <Link className={styles.brand} to="/">Mantle</Link>
+        <Link className={styles.brand} to="/"><Brand /></Link>
       </header>
       <main className={styles.main}><Outlet /></main>
     </div>
@@ -25,15 +25,10 @@ function Home() {
   const config = useQuery(authConfig)
   const current = useQuery(browserSession)
   const features = useQuery({ ...workspaceFeatures, enabled: current.data != null && !current.data.pending })
-  const health = useQuery({
-    queryKey: ['health'],
-    queryFn: async () => {
-      const response = await api.GET('/v1/health')
-      if (!response.data) throw new Error('Gateway is unavailable')
-      return response.data
-    },
-    retry: false,
-  })
+  if (config.isError || current.isError) return <div className={styles.status}>
+    <p role="alert">{t('errors.service_unavailable')}</p>
+    <button onClick={() => { void config.refetch(); void current.refetch() }}>{t('retry')}</button>
+  </div>
   if (config.data?.bootstrap_required) return <Navigate to="/setup" replace />
   if (current.data?.pending) return <Navigate to="/login" replace />
   if (current.data) {
@@ -47,15 +42,8 @@ function Home() {
     </div>
   }
 
-  return (
-    <div>
-      <p className={styles.status} role="status">
-        {health.isPending ? t('loading') : health.isError ? t('errors.service_unavailable') : t('ready')}
-      </p>
-      {health.isError && <button onClick={() => { void health.refetch() }}>{t('retry')}</button>}
-      <Link to="/login">{t('auth.login')}</Link>
-    </div>
-  )
+  if (current.isPending || config.isPending) return <p className={styles.status} role="status">{t('loading')}</p>
+  return <Navigate to="/login" replace />
 }
 
 function focusSearch(search: Record<string, unknown>): { focus?: string } {
@@ -63,10 +51,12 @@ function focusSearch(search: Record<string, unknown>): { focus?: string } {
     ? { focus: search.focus.toLowerCase() } : {}
 }
 
-function workspaceSearch(search: Record<string, unknown>): { scope?: string; open?: string; layout?: string; handoff?: string } {
+function workspaceSearch(search: Record<string, unknown>): { space?: 'research' | 'daily' | 'learning' | 'home'; tool?: 'git' | 'import' | 'review'; view?: 'example' | 'live' | 'create' | 'welcome'; scope?: string; open?: string; layout?: string; handoff?: string } {
   const text = (key: string) => search[key] === undefined ? undefined
     : typeof search[key] === 'string' && search[key].length <= 1024 && search[key].length ? search[key] : 'invalid'
-  return { scope: text('scope'), open: text('open'), layout: text('layout'), handoff: text('handoff') }
+  return { view: search.view === 'example' || search.view === 'live' || search.view === 'create' || search.view === 'welcome' ? search.view : undefined,
+    space: search.space === 'research' || search.space === 'daily' || search.space === 'learning' || search.space === 'home' ? search.space : undefined,
+    tool: search.tool === 'git' || search.tool === 'import' || search.tool === 'review' ? search.tool : undefined, scope: text('scope'), open: text('open'), layout: text('layout'), handoff: text('handoff') }
 }
 
 const root = createRootRoute({ component: Shell })
@@ -87,7 +77,8 @@ const routeTree = root.addChildren([
     workbench.addChildren([
       createRoute({ getParentRoute: () => workbench, path: '/', component: Home }),
       createRoute({
-        getParentRoute: () => workbench, path: '/workspace', validateSearch: workspaceSearch,
+        getParentRoute: () => workbench, path: '/workspace',
+        validateSearch: workspaceSearch,
         component: lazyRouteComponent(() => import('../features/layouts/page'), 'WorkspacePage'),
       }),
       createRoute({
@@ -123,12 +114,10 @@ const routeTree = root.addChildren([
         component: lazyRouteComponent(() => import('../features/inbox/approvals'), 'ApprovalsPage'),
       }),
       createRoute({
-        getParentRoute: () => workbench, path: '/inbox/channels',
-        component: lazyRouteComponent(() => import('../features/inbox/channels'), 'ChannelsPage'),
-      }),
-      createRoute({
         getParentRoute: () => workbench, path: '/inbox',
-        component: lazyRouteComponent(() => import('../features/inbox/page'), 'InboxPage'),
+        validateSearch: (query: Record<string, unknown>): { tab?: 'channels' | 'connectors' } =>
+          query.tab === 'channels' || query.tab === 'connectors' ? { tab: query.tab } : {},
+        component: lazyRouteComponent(() => import('../features/inbox/page'), 'InboxRoute'),
       }),
       createRoute({
         getParentRoute: () => workbench, path: '/automations',
@@ -194,9 +183,11 @@ const routeTree = root.addChildren([
       }),
       createRoute({
         getParentRoute: () => workbench, path: '/memory',
-        validateSearch: (search): { view?: 'weekly' | 'review' | 'evaluation'; focus?: string } =>
-          search.view === 'weekly' || search.view === 'review' || search.view === 'evaluation' ? { view: search.view } : focusSearch(search),
-        component: lazyRouteComponent(() => import('../features/memory/page'), 'MemoryPage'),
+        validateSearch: (search): { view?: 'weekly' | 'review' | 'evaluation' | 'shared' | 'maintenance' | 'audit' | 'settings'; focus?: string } =>
+          search.view === 'weekly' || search.view === 'review' || search.view === 'evaluation' ||
+            search.view === 'shared' || search.view === 'maintenance' || search.view === 'audit' ||
+            search.view === 'settings' ? { view: search.view } : focusSearch(search),
+        component: lazyRouteComponent(() => import('../features/manage/hub'), 'MemoryPage'),
       }),
       createRoute({
         getParentRoute: () => workbench, path: '/usage',
@@ -217,7 +208,10 @@ const routeTree = root.addChildren([
   ]),
   createRoute({ getParentRoute: () => root, path: '/setup', component: lazyRouteComponent(authPages, 'SetupPage') }),
   createRoute({ getParentRoute: () => root, path: '/signup', component: lazyRouteComponent(authPages, 'SignupPage') }),
-  createRoute({ getParentRoute: () => root, path: '/login', component: lazyRouteComponent(authPages, 'LoginPage') }),
+  createRoute({
+    getParentRoute: () => root, path: '/login', component: lazyRouteComponent(authPages, 'LoginPage'),
+    validateSearch: (query): { next?: ReturnType<typeof loginDestination> } => ({ next: loginDestination(query.next) }),
+  }),
   createRoute({ getParentRoute: () => root, path: '/verify-email', component: lazyRouteComponent(authPages, 'VerifyPage') }),
   createRoute({ getParentRoute: () => root, path: '/verify', component: lazyRouteComponent(authPages, 'VerifyPage') }),
   createRoute({ getParentRoute: () => root, path: '/password-reset', component: lazyRouteComponent(authPages, 'ResetPage') }),

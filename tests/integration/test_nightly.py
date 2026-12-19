@@ -39,6 +39,7 @@ from mantle.substrate.jobs_protocol import JobDraft, JobQueue
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_fakes import InMemoryMemoryStore
 from mantle.substrate.memory_lineage import append_lineage, snapshot
+from mantle.substrate.memory_policy import PostgresMemoryPolicyStore, StaleMemoryPolicy
 from mantle.substrate.memory_protocol import EMBED_MEMORY, Embedding, MemoryDraft, MemoryStore
 from mantle.substrate.memory_writer import PostgresMemoryWriterStore
 from mantle.substrate.nightly import PostgresNightStore
@@ -81,6 +82,7 @@ async def nightly_db(
                 "DELETE FROM admin.jobs WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.action_log WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.memory_nights WHERE owner_id=ANY(%s::uuid[])",
+                "DELETE FROM public.memory_policies WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.runs WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.tasks WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.bots WHERE owner_id=ANY(%s::uuid[])",
@@ -350,6 +352,67 @@ async def test_uses_count_once_per_run_and_plain_recall_cannot_promote(
     await repo.step(ME, Night(OWNER, clock.now().date()), clock.now(), decide, None)
     assert (await mem.get(ME, key(1))).tier == "observed"
     assert (await mem.get(ME, key(2))).importance == 0.25
+
+
+@pytest.mark.integration
+async def test_policy_store_is_private_and_rechecks_stale_schedule(
+    nightly_db: Database, migrated_database: DatabaseUrls
+) -> None:
+    db = nightly_db
+    directory = PostgresNightSchedule(db)
+    policies = PostgresMemoryPolicyStore(db)
+    initial = await policies.get(ME)
+    with psycopg.connect(psycopg_url(migrated_database.admin)) as admin:
+        admin.execute("UPDATE auth.users SET time_zone='UTC' WHERE id=%s", (OWNER,))
+    now = datetime(2026, 3, 8, 3, tzinfo=UTC)
+    target = Night(OWNER, now.date(), 5)
+
+    changed = await policies.save(
+        ME,
+        initial.model_copy(
+            update={
+                "automatic_extraction": False,
+                "maintenance_hour": 5,
+                "decay_observations": True,
+            }
+        ),
+    )
+    assert changed.version == initial.version + 1
+    assert await policies.get(ME) == changed
+    assert await policies.get(OTHER) == initial
+    with pytest.raises(StaleMemoryPolicy):
+        await policies.save(ME, initial)
+    assert not any(night.owner == OWNER for night, _ in await directory.due(now, None, False))
+    due = now + timedelta(hours=2)
+    assert (target, due) in await directory.due(due, None, False)
+
+    clock = SystemClock()
+    events = PostgresEventLog(db, clock)
+    repo = PostgresNightStore(db, events, UUID7Source(clock))
+    memory = PostgresMemoryStore(db, events)
+    await PostgresScopeStore(db, events).roots(ME, clock.now())
+    item = await memory.remember(
+        ME,
+        MemoryDraft(
+            key(201),
+            ROOT,
+            "fact",
+            "Observation",
+            tier="observed",
+            provenance=origin("bot", "bot:night"),
+            trust="internal",
+        ),
+        now - 31 * DAY,
+    )
+    assert await repo.step(ME, Night(OWNER, now.date()), now, decide, None)
+    before = await memory.get(ME, item.id)
+    assert before and before.tier == "observed"
+    await repo.step(ME, target, due, decide, None)
+    after = await memory.get(ME, item.id)
+    assert after and after.tier == "tentative"
+    await policies.save(ME, changed.model_copy(update={"maintenance_hour": None}))
+    assert (Night(OWNER, now.date(), None), now) in await directory.due(now, None, False)
+    assert not any(night.owner == OWNER for night, _ in await directory.due(due, None, False))
 
 
 @pytest.mark.integration

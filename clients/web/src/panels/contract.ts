@@ -57,6 +57,8 @@ export interface PanelModule {
 }
 
 export type WorkspaceData = {
+  studio?: boolean
+  space?: 'research' | 'daily' | 'learning' | 'home'
   scope?: string
   name: string
   bot?: Bot

@@ -26,8 +26,8 @@
   margin: 0;
   color: var(--muted);
 }
-.root:has([data-mantle-workspace]) .bar { display: none; }
-.main:has([data-mantle-workspace]) {
+.root:has([data-auth-screen], [data-mantle-workspace]) .bar { display: none; }
+.main:has([data-auth-screen], [data-mantle-workspace]) {
   inline-size: 100%;
   padding: 0;
 }
@@ -40,4 +40,6 @@
   }
   .main:has([data-mobile-tabs]):not(:has([data-mantle-workspace])) { padding: 12px; }
   :global(html):has([data-mobile-tabs]) { scroll-padding-bottom: calc(68px + env(safe-area-inset-bottom)); }
+  .root:has([data-example-workspace], [data-welcome]) [data-mobile-tabs] { display: none; }
+  .root:has([data-example-workspace], [data-welcome]) { --mobile-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom); }
 }

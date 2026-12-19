@@ -30,3 +30,62 @@
 .table :is(th, td) { text-align: start; vertical-align: top; padding: var(--space-2); border-block-end: 1px solid var(--border); overflow-wrap: anywhere; }
 .table :is(small, span) { display: block; }
 .table small { color: var(--muted); }
+
+.tools { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; }
+.tools a { text-decoration: none; }
+.tools a:hover { text-decoration: underline; }
+.tools button { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; min-height: 32px; padding: 6px 9px; }
+.meter progress { appearance: none; border: none; border-radius: 6px; background: var(--sidebar); overflow: hidden; }
+.meter progress::-webkit-progress-bar { background: var(--sidebar); }
+.meter progress::-webkit-progress-value { background: var(--primary); border-radius: 6px; }
+.meter[data-status='near'] progress::-webkit-progress-value { background: var(--warning); }
+.meter[data-status='limited'] progress::-webkit-progress-value { background: var(--danger); }
+.summary { width: min(100%,1280px); margin-inline: auto; align-content: start; font-size: 14px; container: usage / inline-size; }
+.dashboard, .totals { display: grid; min-width: 0; gap: 12px; align-content: start; align-items: start; }
+.dashboard { grid-template-columns: minmax(0,1fr); }
+.dashboard .card { font-size: 13px; }
+.dashboard .grid { grid-template-columns: minmax(0,1fr); }
+@container usage (min-width: 740px) {
+  .dashboard { grid-template-columns: minmax(0,1.05fr) minmax(0,1fr); }
+}
+.totals > section { padding: 12px 14px; gap: 10px; border-radius: 12px; }
+.totals > section > div:first-child { gap: 6px; }
+.totals > section h2 { font-size: 14px; }
+.totals > section :is(input,select,button) { min-width: 0; min-height: 32px; font-size: 13px; padding: 5px 8px; }
+.totals > section p { font-size: 12px; }
+.totals .limits:empty { display: none; }
+.summary .filters { display: flex; align-items: center; gap: 5px; max-width: 100%; }
+.summary .filters :is(label,button) {
+  position: relative; display: flex; align-items: center; justify-content: center; min-width: 0; height: 31px;
+  background: var(--canvas); color: var(--muted); border: 1px solid var(--border); border-radius: 7px;
+}
+.summary .filters label svg { position: absolute; inset-inline-start: 7px; pointer-events: none; }
+.summary .filters label select {
+  padding: 0 3px 0 24px; width: 100%; min-height: 0; height: 100%; max-width: 122px;
+  border: none; color: var(--ink); background: transparent; font-size: 12px; cursor: pointer;
+}
+.summary .filters option { background: var(--surface); }
+.summary .filters button { min-height: 0; width: 31px; flex: none; padding: 0; }
+.summary .filters :is(label,button):hover { color: var(--accent); border-color: var(--focus); }
+.dashboard .card header small { margin-left: auto; font-size: 11px; }
+.dashboard .card:only-child { padding: 2px; border: 0; gap: 10px; }
+.dashboard .card .meter { gap: 10px; }
+.dashboard .card .meter progress { height: 6px; }
+@container usage (max-width: 375px) {
+  .summary .filters { width: 100%; }
+  .summary .filters label { flex: auto; }
+  .summary .filters label select { max-width: none; }
+}
+/* When there are no requests yet, the quotas get the full row. */
+@container usage (min-width: 740px) {
+  .dashboard[data-empty]:has(.limits:empty):not(:has(.totals form)) {
+    grid-template-columns: minmax(0,1fr);
+    .totals { grid-template-columns: minmax(0,1.2fr) minmax(0,1fr); align-items: stretch; gap: 10px; }
+    .card[data-adapter=go] {
+      grid-template-columns: repeat(3,minmax(0,1fr)); gap: 14px 20px; align-items: start;
+      header, details { grid-column: 1 / -1; }
+      > .entry, > .line { gap: 6px; }
+      > small { align-self: center; text-align: end; }
+    }
+  }
+}

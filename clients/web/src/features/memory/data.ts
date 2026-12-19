@@ -6,6 +6,7 @@ import { errorCode } from '../../api/errors'
 import { requireOk, responseData } from '../../api/result'
 import type { components } from '../../api/schema'
 import { useAction } from '../../ui/use-action'
+import type { Bot } from '../workbench/queries'
 import { m2Key } from '../workbench/queries'
 
 type Schema = components['schemas']
@@ -15,7 +16,8 @@ export type Line = Schema['LineageEntry']
 export type Question = Schema['MemoryQuestion']
 export type Filters = Omit<Schema['BrowseBody'], 'cursor' | 'limit'>
 export type Undo = { target: 'change' | 'episode' | 'import'; id: string }
-export type Scope = { id: string; name: string }
+export type Scope = { id: string; name: string; members?: Bot[]; bot?: Bot }
+export type Group = Schema['GroupReply']
 export const kinds: Memory['kind'][] = ['fact', 'preference', 'decision', 'procedure', 'result', 'todo', 'profile']
 export const tiers: Memory['tier'][] = ['confirmed', 'observed', 'tentative']
 export const statuses: Memory['status'][] = ['active', 'archived', 'superseded', 'expired', 'deleted']
@@ -25,13 +27,34 @@ export function memoryList(user: string, filters: Filters) {
   return infiniteQueryOptions({
     queryKey: [...memoryKey(user), 'browse', filters],
     initialPageParam: null as string | null,
-    queryFn: async ({ pageParam, signal }) => responseData(await api.POST('/v1/memory/browse', {
-      body: { ...filters, cursor: pageParam, limit: 40 }, signal,
-    })),
+    queryFn: async ({ pageParam, signal }) => {
+      const group = filters.scope?.startsWith('group:') ? filters.scope : undefined
+      if (group) return responseData(await api.GET('/v1/memory', {
+        params: { query: { scope: group, limit: 40, cursor: pageParam, status: 'active' } }, signal,
+      }))
+      return responseData(await api.POST('/v1/memory/browse', {
+        body: { ...filters, cursor: pageParam, limit: 40 }, signal,
+      }))
+    },
     getNextPageParam: (last) => last.next_cursor,
     gcTime: 0,
   })
 }
+
+export const memoryGroups = (user: string) => queryOptions({
+  queryKey: [...memoryKey(user), 'groups'],
+  queryFn: async ({ signal }) => responseData(await api.GET('/v1/groups', { signal })),
+  retry: false,
+})
+
+export const groupMembers = (user: string, group?: Group) => queryOptions({
+  queryKey: [...memoryKey(user), 'group-members', group?.id],
+  enabled: !!group,
+  queryFn: async ({ signal }) => responseData(await api.GET('/v1/groups/{group_id}/members', {
+    params: { path: { group_id: group?.id ?? '' } }, signal,
+  })),
+  retry: false,
+})
 
 export const questionsQuery = (user: string) => queryOptions({
   queryKey: [...memoryKey(user), 'questions'],

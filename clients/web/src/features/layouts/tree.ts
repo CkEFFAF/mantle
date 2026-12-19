@@ -98,17 +98,61 @@ export function move(tree: Tree, id: string, anchor: string, edge: Edge): Tree {
   return isTree(result) ? result : tree
 }
 
-export function fit(tree: Tree, width: number, focus: string, mobile = false): Tree {
+export function dropZone(x: number, y: number): Edge {
+  const side = Math.min(x, 1 - x)
+  const end = Math.min(y, 1 - y)
+  if (end <= 0.2 && end < side) return y < 0.5 ? 'top' : 'bottom'
+  if (side <= 0.4) return x < 0.5 ? 'left' : 'right'
+  return 'center'
+}
+
+export function minimumWidth(tree: Tree): number {
+  if (tree.type === 'group') return 360
+  const a = minimumWidth(tree.children[0])
+  const b = minimumWidth(tree.children[1])
+  return tree.dir === 'row' ? a + 6 + b : Math.max(a, b)
+}
+
+const paneHeight = 190
+const dividerSize = 6
+
+function minimumHeight(tree: Tree): number {
+  if (tree.type === 'group') return paneHeight
+  const a = minimumHeight(tree.children[0])
+  const b = minimumHeight(tree.children[1])
+  return tree.dir === 'column' ? a + dividerSize + b : Math.max(a, b)
+}
+
+// Use the same limits for drag, keyboard and automatic fitting. A nested split
+// can fold independently when the entire saved layout no longer fits.
+export function splitRange(tree: Split, length: number): [number, number] {
+  const row = tree.dir === 'row'
+  const min = row ? minimumWidth : minimumHeight
+  const room = length - dividerSize
+  const base = row ? 360 : paneHeight
+  if (room < base * 2) return [50, 50]
+  const [a, b] = tree.children
+  const fits = length >= min(tree)
+  return [Math.max(10, (fits ? min(a) : base) * 100 / room), Math.min(90, 100 - (fits ? min(b) : base) * 100 / room)]
+}
+
+export function fit(tree: Tree, width: number, focus: string, mobile = false, height = Infinity): Tree {
   if (tree.type === 'group') return tree
   const [a, b] = tree.children
-  const aw = tree.dir === 'row' ? (width - 6) * tree.sizes[0] / 100 : width
-  const bw = tree.dir === 'row' ? (width - 6) * tree.sizes[1] / 100 : width
-  if (mobile || Math.min(aw, bw) < 360) {
+  const row = tree.dir === 'row'
+  const length = row ? width : height
+  if (mobile || length < (row ? 720 : 2 * paneHeight) + dividerSize) {
     const items = tabs(tree)
     return { type: 'group', tabs: items, active: items.includes(focus) ? focus : firstGroup(tree).active }
   }
-  const first = fit(a, aw, focus)
-  const second = fit(b, bw, focus)
+  const [lo, hi] = splitRange(tree, length)
+  const size = Math.min(hi, Math.max(lo, tree.sizes[0]))
+  const room = length - dividerSize
+  const leading = room * size / 100
+  const trailing = room * (100 - size) / 100
+  const first = fit(a, row ? leading : width, focus, false, row ? height : leading)
+  const second = fit(b, row ? trailing : width, focus, false, row ? height : trailing)
+  if (size !== tree.sizes[0]) return { ...tree, sizes: [size, 100 - size], children: [first, second] }
   return first === a && second === b ? tree : { ...tree, children: [first, second] }
 }
 
@@ -116,6 +160,9 @@ export function preset(roles: string[], chat: string | undefined, memory: boolea
   const lab = roles.some((role) => /^(lab|experiment[ _-]?runner)$/i.test(role))
   const reading = memory && roles.some((role) => /^(research|writing)$/i.test(role))
   const main = lab ? group('experiments') : reading ? group('memory', 'overview') : group('overview')
+  if (!chat && !lab && !reading) {
+    return split('row', main, split('column', group('tasks', 'devices'), group('usage', 'library'), 52), 57)
+  }
   const extra = lab ? group('devices', 'tasks') : group('tasks', 'usage')
   return split('row', main, chat ? split('column', extra, group(chat), 44) : extra, 58)
 }

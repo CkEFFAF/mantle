@@ -1,0 +1,67 @@
+.scrim { position: fixed; z-index: 17; inset: 0; background: rgb(15 26 62 / 21%); backdrop-filter: blur(2px); }
+.window {
+  --accent: light-dark(var(--primary), #bed0ff);
+  position: fixed; z-index: 18; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: min(880px, calc(100% - 30px)); max-height: min(86dvh, 850px);
+  border-radius: 16px; border: 1px solid var(--border); box-shadow: 0 18px 70px rgb(14 31 89 / 20%);
+  background: var(--canvas); color: var(--ink); display: flex; flex-direction: column; overflow: hidden;
+}
+.window > header { flex: none; }
+.window[data-view=inbox] { width: min(630px, calc(100% - 24px)); }
+.window:is([data-view=create], [data-view=experiment]) { width: min(510px, calc(100% - 24px)); }
+.window:is([data-view=create], [data-view=experiment]) .contents { padding: 15px; }
+.window > header, .tiles button {
+  display: flex; align-items: center; gap: 7px;
+}
+.window > header {
+  padding: 6px 12px 6px 16px; flex-wrap: wrap;
+  border-bottom: 1px solid var(--border); background: var(--surface);
+}
+.window > header h2 { font-size: 15px; margin: 0; }
+.window > header > button, .reset {
+  background: none; border: none; padding: 7px; color: var(--muted); cursor: pointer; font-size: 13px;
+}
+.window > header > button { margin-left: auto; display: grid; border-radius: 8px; }
+.window > header > button:hover { background: var(--subtle); color: var(--accent); }
+.contents { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.hub { --accent: light-dark(var(--primary), #bed0ff); container: hub / inline-size; min-width: 0; flex: 1; }
+.connect, .hub .routes { width: 100%; font-size: 13px; }
+.connect { display: grid; gap: 14px; }
+.connect code, .connect select { max-width: 100%; overflow-wrap: anywhere; }
+.connect select { padding: 6px 9px; border-radius: 6px; background: var(--canvas); color: var(--ink); border: 1px solid var(--border); }
+.connect :is(p,span) { margin: 0; line-height: 1.6; }
+.connect a { color: var(--accent); }
+.routes h1 { font-size: 18px; margin: 0; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(138px,100%),1fr)); gap: 8px; }
+.tiles button { padding: 10px 8px; text-align: left; background: var(--surface); color: var(--ink); border: 1px solid var(--border); border-radius: 10px; font-weight: 600; }
+.tiles button[aria-pressed=true], .tiles button:hover { border-color: var(--accent); }
+.tiles button[aria-pressed=true] { color: var(--accent); background: color-mix(in srgb, var(--surface) 93%, var(--accent)); }
+@container inbox (min-width: 600px) {
+  .routes .tiles { grid-template-columns: repeat(5,minmax(0,1fr)); gap: 6px; }
+  .routes .tiles button { min-width: 0; padding: 8px; gap: 6px; font-size: 12px; }
+  .routes .tiles svg { width: 16px; flex: none; }
+}
+@container inbox (max-width: 599px) {
+  .routes .tiles { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 4px; }
+  .routes .tiles button { padding: 6px 5px; gap: 4px; font-size: 12px; justify-content: center; }
+  .routes .tiles svg { display: none; }
+}
+.tiles svg { color: var(--accent); }
+.tiles small, .table small { display: block; font-size: 11px; font-weight: 400; color: var(--muted); }
+.tiles small[data-active=true] { color: var(--success); }
+.table { overflow: auto; }
+.table table { min-width: 100%; border-collapse: collapse; font-size: 13px; }
+.table th, .table td { min-width: 70px; text-align: center; padding: 7px; border-bottom: 1px solid var(--border); }
+.table th:first-child { min-width: 125px; text-align: left; }
+.table thead { color: var(--muted); background: var(--canvas); }
+.toggle { width: 31px; height: 17px; padding: 2px; border: 0; border-radius: 16px; background: var(--muted); }
+.toggle:before { content: ''; display: block; width: 13px; height: 13px; border-radius: 50%; background: white; }
+.toggle[aria-checked=true] { background: var(--primary); }
+.toggle[aria-checked=true]:before { transform: translateX(14px); }
+.reset:enabled { color: var(--accent); }
+@media(prefers-reduced-motion:no-preference) {
+  .toggle:before { transition: transform .18s ease; }
+  .window { animation: lift .18s ease-out; }
+  @keyframes lift { from { opacity: 0; transform: translate(-50%, calc(-50% + 6px)); } }
+}
+

@@ -24,7 +24,7 @@ export function useUsageZone() {
 }
 
 export const cardsKey = (user: string, zone: string) => [...m2Key(user), 'usage-cards', zone] as const
-const cardsQuery = (user: string, zone: string) => queryOptions({
+export const cardsQuery = (user: string, zone: string) => queryOptions({
   queryKey: cardsKey(user, zone),
   queryFn: async ({ signal }) => responseData(await api.GET('/v1/usage/cards', {
     params: { query: { tz: zone } }, signal,
@@ -70,7 +70,7 @@ function relativeTime(seconds: number, locale: string) {
   return format.format(Math.ceil(seconds / 60), 'minute')
 }
 
-function ProviderWindow({ window }: { window: WindowCard }) {
+function ProviderWindow({ window, grouped }: { window: WindowCard; grouped: boolean }) {
   const { t, i18n } = useTranslation()
   const name = t(`m2.meter.${window.kind}`)
   const expired = window.resets_at !== null && new Date(window.resets_at).getTime() <= Date.now()
@@ -83,7 +83,7 @@ function ProviderWindow({ window }: { window: WindowCard }) {
       </small>}
     </div>
     <Meter label={name} value={window.percent_used} state={window.status} />
-    <small>{t('m2.meter.providerSource')} · {t('m2.meter.updates', { time: formatTime(window.observed_at, i18n.language) })}</small>
+    {!grouped && <small>{t('m2.meter.providerSource')} · {t('m2.meter.updates', { time: formatTime(window.observed_at, i18n.language) })}</small>}
   </div>
 }
 
@@ -91,11 +91,15 @@ const goWindows = ['rolling_5h', 'weekly', 'monthly'] as const
 
 function GoCard({ card, compact }: { card: OpenCodeGo; compact: boolean }) {
   const { t, i18n } = useTranslation()
-  return <article className={styles.card}>
-    <header><h3>{card.label}</h3><span>OpenCode Go</span></header>
+  const observed = card.windows[0]?.observed_at
+  const grouped = !!observed && card.windows.every(window => window.observed_at === observed)
+  return <article className={styles.card} data-adapter="go">
+    <header><h3>{card.label}</h3>{card.label !== 'OpenCode Go' && <span>OpenCode Go</span>}
+      {grouped && <small>{t('m2.meter.providerSource')} · {t('m2.meter.updates', { time: formatTime(observed, i18n.language) })}</small>}
+    </header>
     {goWindows.map((kind) => {
       const entry = card.windows.find((window) => window.kind === kind)
-      return entry ? <ProviderWindow key={kind} window={entry} /> : <div key={kind} className={styles.line}>
+      return entry ? <ProviderWindow key={kind} window={entry} grouped={grouped} /> : <div key={kind} className={styles.line}>
         <strong>{t(`m2.meter.${kind}`)}</strong><small>{t('m2.noData')}</small>
       </div>
     })}
@@ -173,7 +177,7 @@ export function ProviderCards({ compact = false }: { compact?: boolean }) {
   const zone = useUsageZone()
   const cards = useQuery(cardsQuery(profile.user_id, zone))
   const refresh = useAction()
-  const entries = compact ? cards.data?.slice(0, 1) : cards.data
+  const entries = cards.data
   function refreshWindows() {
     void refresh.action(async () => {
       responseData(await api.POST('/v1/usage/windows/refresh'))
@@ -183,15 +187,17 @@ export function ProviderCards({ compact = false }: { compact?: boolean }) {
   return <section className={work.panel}>
     <header className={work.panelHeader}>
       <h2>{t('m2.meter.providerCards')}</h2>
-      {compact ? <Link to="/usage">{t('m2.readMore')}</Link>
-        : <button type="button" className={shared.button} onClick={refreshWindows} disabled={refresh.busy || !entries?.length}>
+      <div className={styles.tools}>
+        {compact && <Link to="/usage">{t('m2.readMore')}</Link>}
+        <button type="button" className={shared.button} onClick={refreshWindows} disabled={refresh.busy || !entries?.length}>
           <RefreshCw size={14} aria-hidden="true" /> {t('m2.meter.refresh')}
-        </button>}
+        </button>
+      </div>
     </header>
     <div className={work.panelBody}>
       <QueryStatus {...cards} />
       <ActionError error={refresh.error} />
-      {entries?.length === 0 && <p className={work.meta}>{t('m2.meter.noCards')}</p>}
+      {entries?.length === 0 && <p className={work.meta}>{t('m2.meter.noCards')} <Link to="/settings/providers">{t('m2.provider.add')}</Link></p>}
       <div className={styles.grid}>{entries?.map((card) => card.kind === 'deepseek'
         ? <DeepSeekCard key={card.account_id} card={card} compact={compact} zone={zone} />
         : <GoCard key={card.account_id} card={card} compact={compact} />)}</div>

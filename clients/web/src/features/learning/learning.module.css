@@ -1,0 +1,57 @@
+.slot { position: relative; min-height: 0; min-width: 0; flex: 1; }
+.frame { display: block; position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: var(--surface); }
+.opening {
+  position: absolute; inset: 0; display: flex; align-items: center; gap: 8px; padding: 14px;
+  background: var(--surface); color: var(--muted); font-size: 13px; height: fit-content;
+}
+.opening svg { color: var(--accent); }
+.opening button { border: 1px solid var(--border); background: var(--canvas); color: var(--ink); padding: 5px 9px; border-radius: 6px; }
+.waiting { padding: 16px; }
+.courses, .tools, .reader { color: var(--muted); font-size: 13px; }
+.courses { margin-top: 12px; border-top: 1px solid var(--border); padding: 6px 0 12px; }
+.courses > div, .tools, .reader > div, .reader header { display: flex; align-items: center; gap: 5px; }
+.courses > div { padding: 4px; border-radius: 8px; justify-content: space-between; font-size: 12px; }
+.courses :is(button, b, small, span), .tools :is(button, select), .reader :is(button, select) { min-width: 0; max-width: 100%; }
+.courses button, .tools :is(button, select), .reader :is(button, select) {
+  display: flex; align-items: center; gap: 5px; border-radius: 6px; background: transparent;
+  color: var(--ink); padding: 6px; font-size: inherit; border: none; text-align: left;
+}
+.courses > button { width: 100%; color: var(--muted); }
+.courses svg, .tools svg { flex: none; }
+.courses .course { flex: 1; gap: 9px; }
+.courses :is(b, small, span) { display: block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.courses b { font-size: 13px; }
+.courses small { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.courses > div:has(.course):hover, .courses > button:hover, .courses > div[data-current=true] { background: var(--surface); }
+.courses button:hover, .courses button[aria-pressed=true] b { color: var(--accent); }
+.tools { min-width: 0; flex-wrap: wrap; gap: 3px; }
+.tools select { max-width: min(30vw, 150px); text-overflow: ellipsis; font-weight: 600; }
+.tools :is(button, select):hover, .reader button:hover, .reader button[aria-expanded=true] { background: var(--subtle); color: var(--accent); }
+.tools small { max-width: 100px; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.tools small[data-failed=true], .reader [role=alert] { white-space: normal; max-width: 220px; color: var(--danger); }
+.reader { padding: 14px 16px; width: min(94vw, 455px); }
+.reader > div, .reader header { flex-wrap: wrap; gap: 6px; }
+.reader h2 { margin: 0 auto 0 0; color: var(--ink); font-size: 16px; }
+.reader > div + div { display: grid; grid-template-columns: 1fr 1fr; margin-top: 12px; }
+.reader > div + div button, .reader select { padding: 10px; border: 1px solid var(--border); gap: 8px; }
+.reader header { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+.reader header button { color: var(--accent); }
+.reader button:disabled { opacity: .55; }
+@media(max-width:1150px) { .tools small:empty { display: none; } .tools select { max-width: 115px; } }
+@media(max-width:680px) {
+  .tools { gap: 1px; }
+  .tools select { max-width: clamp(78px, 28vw, 140px); font-size: 12px; padding-inline: 3px; }
+  .tools button { min-height: 34px; min-width: 30px; justify-content: center; font-size: 0; gap: 0; }
+  .tools small:not(:empty) { font-size: 11px; }
+  .tools small:empty { display: none; }
+  .tools small[data-failed=true] + button { font-size: 12px; }
+}
+
+@media(min-width:681px) {
+  .tools { flex-wrap:nowrap; }
+  .tools button { white-space:nowrap; }
+}
+@media(min-width:681px) and (max-width:1150px) {
+  .tools button:has(svg) { font-size:0; gap:0; padding-inline:6px; }
+  .tools select { max-width:95px; }
+}

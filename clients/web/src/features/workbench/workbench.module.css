@@ -33,17 +33,14 @@
   border-radius: var(--radius-card);
 }
 .rail a:hover, .rail a[aria-current='page'] { background: var(--surface); color: var(--primary); }
-.rail a svg { inline-size: 19px; block-size: 19px; flex: none; }
+.rail a > svg { inline-size: 19px; block-size: 19px; flex: none; }
 .rail .logo {
-  inline-size: 30px;
-  min-block-size: 30px;
-  border-radius: 12px 12px 12px 4px;
-  margin-block: var(--space-2) var(--space-3);
-  background: var(--primary);
-  color: white;
-  font: 600 18px/1 var(--display-font);
+  min-block-size: 40px;
+  margin-block-end: 4px;
 }
-.rail .logo:is(:hover, [aria-current='page']) { background: var(--primary); color: white; }
+.rail .logo[aria-current='page'] { background: transparent; }
+.rail a { overflow-wrap: anywhere; transition: background-color .14s, color .14s; }
+.rail a:is(:hover, [aria-current='page']), .rail .searchTrigger:hover { color: light-dark(var(--primary), #aec0ff); }
 .settingsLink { margin-block-start: auto; }
 .sidebar {
   position: sticky;
@@ -82,12 +79,9 @@
 .avatar {
   display: inline-grid;
   place-items: center;
-  inline-size: 26px;
-  block-size: 26px;
+  inline-size: 30px;
+  block-size: 30px;
   flex: none;
-  color: white;
-  background: var(--primary);
-  border-radius: 50%;
 }
 .avatar[data-large] { inline-size: 40px; block-size: 40px; }
 .iconButton {
@@ -229,7 +223,6 @@
     text-overflow: ellipsis;
     overflow: hidden;
   }
-  .brand { font: 600 24px/1 var(--display-font); }
   .mobileTools { display: flex; flex: none; }
   .mobileTools button { width: 44px; height: 44px; }
   .workspace[data-mobile][data-home] .body { flex: none; }
@@ -277,3 +270,44 @@
   .searchTrigger:not(.rail *) span { display: none; }
   .rail .searchTrigger { min-block-size: 47px; min-inline-size: 0; overflow-wrap: anywhere; }
 }
+
+.searchTrigger kbd { display: none; }
+.rail { scrollbar-width: thin; }
+@media (min-width: 681px) {
+  .rail { padding: 7px 4px; gap: 3px; }
+  .rail a, .rail .searchTrigger { border-radius: 11px; font-size: 11px; min-height: 46px; }
+  .rail a[aria-current='page']:not(.logo) { box-shadow: inset 3px 0 var(--primary); font-weight: 600; }
+  .rail :is(a[href='/usage'], a[href='/tasks']) { margin-top: 4px; }
+  .rail:lang(en) a, .rail:lang(en) .searchTrigger { font-size: 10px; }
+  .rail:lang(en) { padding-inline: 2px; }
+  .rail:lang(en) a:not(.logo) { letter-spacing: -.28px; white-space: nowrap; }
+  .rail:lang(en) a[href='/experiments'], .rail:lang(en) a[href='/automations'] { font-size: 9px; }
+}
+@media (min-width: 681px) and (max-height: 760px) {
+  .rail { gap: 1px; }
+  .rail a, .rail .searchTrigger { min-block-size: 41px; }
+  .rail :is(a[href='/usage'], a[href='/tasks']) { margin-top: 0; }
+}
+@media (max-width: 680px) {
+  .workspace[data-mobile][data-home] .sidebar:has(.empty) ul:has(> .empty:only-child) { border: 0; background: transparent; padding: 0; }
+}
+@media (min-width: 681px) {
+  .workspace[data-secondary] { grid-template-columns: 60px minmax(0, 1fr); }
+  .workspace:lang(en)[data-secondary] { grid-template-columns: 70px minmax(0, 1fr); }
+  .workspace[data-secondary] .topbar { padding-inline: 18px; background: var(--surface); min-height: 52px; }
+}
+.topActions > a:has(> svg) { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; color: var(--muted); font-size: 13px; padding: 8px; }
+.topActions > a svg { width: 16px; height: 16px; }
+.back { display: inline-flex; align-items: center; gap: 7px; color: var(--ink); padding: 6px; border-radius: 7px; text-decoration: none; font-size: 14px; font-weight: 550; }
+.back:hover { background: var(--subtle); }
+@media(max-width: 500px) { .workspace[data-secondary] .connection { display: none; } }
+
+.host { display: contents; }
+/* Preserve the dock's measured size, editor state and scroll offsets behind Settings. */
+.parked { position: fixed; inset: 0; visibility: hidden; overflow: clip; pointer-events: none; }
+.parked * { visibility: hidden !important; }
+
+.searchTrigger kbd::before { content: attr(data-shortcut); }
+
+.behindSettings { position:fixed; inset:0; overflow:clip; pointer-events:none; isolation:isolate; }
+.behindSettings::after { content:''; position:absolute; inset:0; background:rgb(17 21 30 / 35%); z-index:30; }

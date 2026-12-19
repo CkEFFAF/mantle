@@ -1,0 +1,15 @@
+.theme {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  color: var(--muted);
+  background: transparent;
+  border-radius: 9px;
+}
+.theme:hover { background: var(--subtle); color: var(--ink); }
+.theme:focus-within { outline: 2px solid var(--focus); }
+.theme select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+@media (max-width: 680px) { .theme { width: 44px; height: 44px; } }

@@ -18,6 +18,7 @@ from mantle.substrate.episodes_protocol import Episode
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.jobs_protocol import Job
 from mantle.substrate.memory import PostgresMemoryStore
+from mantle.substrate.memory_policy import PostgresMemoryPolicyStore
 from mantle.substrate.memory_protocol import Embedding
 from mantle.substrate.memory_writer import PostgresMemoryWriterStore
 from mantle.substrate.memory_writer_protocol import WRITE_MEMORY
@@ -39,6 +40,7 @@ def memory_writer_store(app: FastAPI, database: Database) -> PostgresMemoryWrite
 def register_memory_writer(app: FastAPI, database: Database, worker: Worker, clock: Clock) -> None:
     events = PostgresEventLog(database, clock)
     store = memory_writer_store(app, database)
+    policies = PostgresMemoryPolicyStore(database)
     router = process_router(app, database)
     caller = RouterCaller(router)
 
@@ -77,6 +79,8 @@ def register_memory_writer(app: FastAPI, database: Database, worker: Worker, clo
         if job.owner_id is None:
             raise ValueError("Memory writer jobs require an owner")
         ctx = background_principal(job.owner_id).tenant()
+        if not (await policies.get(ctx)).automatic_extraction:
+            return
         episode_id = UUID(job.payload["episode_id"])
         try:
             handled = await writer.run(ctx, job, episode_id)

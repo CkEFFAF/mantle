@@ -12,7 +12,7 @@ export type Work = {
   tree?: Tree | null
 }
 
-export function HandoffButton({ className, ...work }: Work & { className?: string }) {
+export function HandoffButton({ className, labelled, ...work }: Work & { className?: string; labelled?: boolean }) {
   const { t } = useTranslation()
   const features = useQuery(workspaceFeatures)
   const [selected, show] = useState<string>()
@@ -22,7 +22,7 @@ export function HandoffButton({ className, ...work }: Work & { className?: strin
     <button type="button" className={className} aria-label={t('continuity.handoff')} title={t('continuity.handoff')}
       onPointerDown={() => { selection.current = window.getSelection()?.toString().trim().slice(0, 4000) ?? '' }}
       onClick={() => { show(selection.current); selection.current = '' }}>
-      <Send size={16} />
+      <Send size={16} />{labelled && t('continuity.handoff')}
     </button>
     {selected !== undefined && <Suspense fallback={null}>
       <Form {...work} selection={selected} close={() => show(undefined)} />

@@ -2039,23 +2039,15 @@ class PostgresNightSchedule:
         async with self._database.unscoped_transaction() as conn:
             rows = await conn.fetch(
                 """
-                WITH slots AS (
-                    SELECT id,coalesce(time_zone,'UTC') AS zone,
-                      ($1::timestamptz AT TIME ZONE coalesce(time_zone,'UTC'))::date AS day
-                    FROM auth.users WHERE status='active' AND ($2::uuid IS NULL OR id>$2)
-                ), due AS (
-                    SELECT id,day,(day + TIME '03:00') AT TIME ZONE zone AS at FROM slots
-                )
-                SELECT id,day,at FROM due
-                  WHERE at < $1::timestamptz+interval '1 hour' AND ($3 OR at >= $1)
-                  ORDER BY id LIMIT $4
+                SELECT id,day,at,maintenance_hour
+                FROM admin.due_memory_maintenance($1,$2,$3,$4) ORDER BY id
             """,
                 hour,
                 after,
                 catch_up,
                 PAGE,
             )
-        return [(Night(row["id"], row["day"]), row["at"]) for row in rows]
+        return [(Night(row["id"], row["day"], row["maintenance_hour"]), row["at"]) for row in rows]
 
     async def active(self, user: UUID) -> bool:
         async with self._database.unscoped_transaction() as conn:

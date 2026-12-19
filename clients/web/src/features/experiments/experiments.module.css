@@ -18,7 +18,7 @@
 [data-slot='8'] { --slot: var(--series-8); }
 
 .toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-2) var(--space-3); }
-.toolbar label { display: grid; gap: 2px; font-size: 12px; color: var(--muted); }
+.toolbar label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); min-inline-size: 0; max-inline-size: 100%; }
 .toolbar .inline { display: flex; align-items: center; gap: 6px; color: var(--ink); }
 
 .tableWrap { overflow-x: auto; max-inline-size: 100%; }
@@ -108,6 +108,27 @@
 .facts dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .tags { display: flex; flex-wrap: wrap; gap: 4px; }
 .tag { font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); }
+.onboard {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  padding: 24px 16px 12px;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.onboard > svg { color: light-dark(#3458c9, #acbeff); }
+.onboard h2, .onboard p { margin: 0; }
+.onboard h2 { font-size: 15px; color: var(--ink); }
+.onboard p { max-width: 32em; text-align: center; line-height: 1.65; }
+.onboard :is(a, summary) { display: flex; gap: 7px; align-items: center; justify-content: center; cursor: pointer; }
+.onboard a { background: var(--subtle); padding: 8px 13px; border-radius: 8px; text-decoration: none; color: light-dark(#3458c9, #acbeff); }
+.onboard details { width: 100%; }
+.onboard summary { padding: 7px; list-style: none; }
+.onboard summary::-webkit-details-marker { display: none; }
+.onboard summary svg:last-child { transition: transform 150ms ease-out; }
+.onboard details[open] summary svg:last-child { transform: rotate(180deg); }
+.onboard :is(a,summary):hover { color: var(--ink); }
 .snippet {
   margin: 0;
   padding: var(--space-2) var(--space-3);
@@ -117,7 +138,13 @@
   overflow-x: auto;
 }
 .diff td[data-differs] { font-weight: 650; }
-.toolbar select, .toolbar input[type='search'] { min-block-size: 32px; }
+.toolbar select, .toolbar input[type='search'] {
+  min-inline-size: 0; max-inline-size: 100%; block-size: 34px;
+  border: 1px solid var(--border); border-radius: var(--radius-control); padding-inline: 9px;
+  background: var(--canvas); color: var(--ink); font-size: 13px;
+}
+.toolbar input[type=range] { margin: 0; block-size: 34px; }
+.toolbar .inline { min-block-size: 34px; }
 .notes { display: grid; gap: var(--space-2); }
 .notes textarea { min-block-size: 72px; font: inherit; resize: vertical; }
 .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: var(--space-3); }

@@ -1,11 +1,11 @@
 import { useQuery } from '@tanstack/react-query'
-import { ArrowLeft, Clock3, Fingerprint, History, Pencil, RotateCcw, ThumbsUp, Trash2 } from 'lucide-react'
+import { ArrowLeft, Clock3, Copy, Fingerprint, History, Pencil, RotateCcw, ThumbsUp, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
 import { requireOk, responseData } from '../../api/result'
 import { ActionError, QueryStatus } from '../../ui/workspace'
-import { Confirm } from './actions'
+import { Confirm, Editor } from './actions'
 import { CaseEditor } from './evaluations'
 import { feedback, formatDate, memoryKey, readDetail, scopeName, undo, undoOptions, useMemoryAction } from './data'
 import type { Detail, Line, Scope } from './data'
@@ -83,7 +83,7 @@ function Why({ user, item }: { user: string; item: Detail }) {
   </section>
 }
 
-function Timeline({ user, item }: { user: string; item: Detail }) {
+function Timeline({ user, item, canChange }: { user: string; item: Detail; canChange: boolean }) {
   const { t, i18n } = useTranslation()
   return <section>
     <h3><History />{t('memory.history')}</h3>
@@ -102,11 +102,11 @@ function Timeline({ user, item }: { user: string; item: Detail }) {
           {typeof before === 'string' && before !== after && <p className={styles.previous}>{before}</p>}
           {typeof after === 'string' && after && after !== item.content && <p>{after}</p>}
           {line.episode_id && <Evidence user={user} episode={line.episode_id} line={line} />}
-          <div className={styles.actions}>
+          {canChange && <div className={styles.actions}>
             {undoOptions(line, item).map((target) => <Confirm key={target.target} user={user}
               label={t(`memory.undo.${target.target}`)} description={t(`memory.undoHint.${target.target}`)}
               work={() => undo(target)}><RotateCcw /></Confirm>)}
-          </div>
+          </div>}
         </li>
       })}
     </ol>
@@ -138,8 +138,8 @@ function ItemActions({ user, item, edit }: { user: string; item: Detail; edit: (
   </>
 }
 
-export function MemoryDetail({ user, id, scopes, back, edit }: {
-  user: string; id: string; scopes: Scope[]; back: () => void; edit: (item: Detail) => void
+export function MemoryDetail({ user, id, scopes, back, edit, readOnly }: {
+  user: string; id: string; scopes: Scope[]; back: () => void; edit: (item: Detail) => void; readOnly?: boolean
 }) {
   const { t, i18n } = useTranslation()
   const detail = useQuery({
@@ -148,6 +148,13 @@ export function MemoryDetail({ user, id, scopes, back, edit }: {
     gcTime: 0, retry: false,
   })
   const item = detail.data
+  const [copying, copy] = useState<string>()
+  const canChange = !readOnly && item?.owner_kind === 'user' && item.owner_id === user
+  const eligible = canChange && item?.status === 'active' && item.trust !== 'untrusted'
+  const revision = item?.id + ':' + item?.version
+  const zh = i18n.language.startsWith('zh')
+  const entry = scopes.find(row => row.id === item?.scope_id)
+  const projects = scopes.filter(row => row.members && (entry?.bot?.projects.includes(row.id) || item?.scope_id === 'user:' + user))
   return <article className={styles.detail} aria-label={t('memory.details')}>
     <button className={styles.back} onClick={back}><ArrowLeft />{t('memory.back')}</button>
     <QueryStatus {...detail} />
@@ -155,17 +162,25 @@ export function MemoryDetail({ user, id, scopes, back, edit }: {
       <section>
         <div className={styles.spread}>
           <span className={styles.tier} data-tier={item.tier}>{t(`memory.tier.${item.tier}`)}</span>
-          <small>{t(`memory.kind.${item.kind}`)} · {scopeName(item.scope_id, scopes)}</small>
+          <small>{t(`memory.kind.${item.kind}`)} · {scopeName(item.scope_id, scopes)} · {t('memory.states.' + item.status)}</small>
         </div>
         <h2>{item.status === 'deleted' ? t('memory.removed') : item.content}</h2>
         <p className={styles.muted}>{t('memory.uses', { count: item.use_count })} · {t(`memory.trust.${item.trust}`)} · v{item.version}</p>
         {item.valid_until && <p className={styles.muted}>{t('memory.validUntil')} {formatDate(item.valid_until, i18n.language)}</p>}
-        <ItemActions key={item.version} user={user} item={item} edit={() => edit(item)} />
+        {entry?.members && <div className={styles.audience}>
+          <strong>{zh ? '项目共享' : 'Shared with project bots'}</strong>
+          <span>{entry.members.map(bot => bot.name).join(' · ') || (zh ? '项目尚无成员' : 'No bots in this project')}</span>
+        </div>}
+        {eligible && projects.length > 0 &&
+          <button className={styles.control} onClick={() => copy(revision)}><Copy />{zh ? '复制到项目' : 'Copy to project'}</button>}
+        {eligible && projects.length > 0 && copying === revision && <Editor key={revision} user={user}
+          copy={item} scopes={projects} close={() => copy(undefined)} />}
+        {canChange && <ItemActions key={item.version} user={user} item={item} edit={() => edit(item)} />}
         {item.episode_id && !item.lineage.some((line) => line.episode_id === item.episode_id) &&
           <Evidence user={user} episode={item.episode_id} />}
       </section>
       <Why user={user} item={item} />
-      <Timeline user={user} item={item} />
+      <Timeline user={user} item={item} canChange={canChange} />
     </>}
   </article>
 }

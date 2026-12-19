@@ -1,5 +1,5 @@
 .page, .detail, .main, .stack, .list, .panel, .answer { display: grid; min-inline-size: 0; gap: var(--space-3); align-content: start; overflow-wrap: anywhere; }
-.page, .detail { padding: var(--space-4); font-size: 14px; }
+.page, .detail { padding: 12px; font-size: 14px; max-width: 1150px; width: 100%; margin: 0 auto; container: rules / inline-size; }
 .detail { max-inline-size: 840px; margin-inline: auto; }
 .columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(270px, 30%); gap: var(--space-4); }
 .list, .panel {
@@ -52,7 +52,7 @@
 .times { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); padding-inline-start: 44px; }
 .trigger[data-compact] .times { display: grid; padding: 0; }
 .list [data-failed='true'], .panel [data-failed='true'] { color: var(--danger); }
-.empty { display: grid; padding: var(--space-6) var(--space-3); justify-items: center; gap: var(--space-3); text-align: center; font-size: 14px; }
+.empty { display: grid; padding: 12px; justify-items: center; gap: var(--space-3); text-align: center; font-size: 14px; }
 .options { list-style: none; padding: 0; margin: 0; font-size: 14px; }
 .options li { padding-block: 5px; border-bottom: 1px solid var(--border); }
 .options select { max-inline-size: 36%; }
@@ -71,10 +71,10 @@
 .items { font-size: 13px; table-layout: fixed; inline-size: 100%; }
 .items td { padding-block: var(--space-1); }
 .items td:last-child { text-align: end; inline-size: 36%; }
-@media (max-width: 1020px) {
+@container rules (max-width: 740px) {
   .columns { grid-template-columns: minmax(0, 1fr); }
 }
-@media (max-width: 580px) {
+@container rules (max-width: 540px) {
   .page, .detail { padding: var(--space-2); }
   .list { padding: var(--space-3); }
   .line { gap: var(--space-1); }
@@ -83,3 +83,7 @@
   .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .icon { min-inline-size: 38px; min-block-size: 38px; }
 }
+.presets { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(130px,100%),1fr)); gap: 8px; }
+.presets button { background: var(--canvas); color: var(--ink); font-size: 13px; padding: 12px; display: flex; gap: 8px; align-items: center; border: 1px solid var(--border); border-radius: 8px; }
+.presets button:is(:hover,[aria-pressed=true]) { border-color: var(--primary); color: light-dark(var(--primary),#b4c5ff); }
+.list > button { justify-self: start; }

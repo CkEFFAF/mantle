@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { workspaceStore } from './data'
 import type { Saved } from './data'
-import { activate, close, containing, fit, group, groups, isTree, move, preset, resize, split, tabs } from './tree'
+import { activate, close, containing, dropZone, minimumWidth, fit, group, groups, isTree, move, preset, resize, split, tabs } from './tree'
 
 const chat = 'chat:01937fc9-2900-7000-8000-000000000004'
 const original = split('row', group('overview', 'usage'), split('column', group('tasks'), group(chat)), 52)
@@ -9,6 +9,41 @@ const key = 'layout-test'
 afterEach(() => localStorage.removeItem(key))
 
 describe('layout tree', () => {
+  it('fits short panes without saving temporary ratios or discarding inactive tabs', () => {
+    const stacked = split('column', group('overview'), group('tasks'), 85)
+    const short = fit(stacked, 800, 'tasks', false, 385)
+    expect(short).toMatchObject({ type: 'group', active: 'tasks', tabs: ['overview', 'tasks'] })
+    const even = fit(stacked, 800, 'tasks', false, 386)
+    expect(even).toMatchObject({ sizes: [50, 50] })
+    expect(fit(stacked, 800, 'tasks', false, 1500)).toBe(stacked)
+    expect(stacked.sizes).toEqual([85, 15])
+  })
+
+  it('selects one drop direction and fits the third column without mutating saved sizes', () => {
+    expect([dropZone(.1,.5), dropZone(.5,.15), dropZone(.5,.5), dropZone(.7,.5), dropZone(.6,.93)])
+      .toEqual(['left', 'top', 'center', 'right', 'bottom'])
+    const columns = split('row', split('row', group('overview'), group('tasks')), group('usage'), 45)
+    expect(minimumWidth(columns)).toBe(1092)
+    expect(groups(fit(columns, 1092, 'tasks'))).toHaveLength(3)
+    expect(groups(fit(columns, 1090, 'tasks'))).toHaveLength(2)
+    expect(columns.sizes).toEqual([45,55])
+    expect(fit(columns, 700, 'tasks')).toMatchObject({ type: 'group', active: 'tasks' })
+  })
+
+  it('preserves pinned tabs and only closes peers in the target group', () => {
+    const workspace = workspaceStore(key, original, [])
+    workspace.getState().pin('usage')
+    workspace.getState().pin('unknown')
+    workspace.getState().open('memory', 'overview')
+    workspace.getState().remove('usage')
+    workspace.getState().closeOthers('overview')
+    expect(tabs(workspace.getState().tree)).toEqual(tabs(original))
+    expect(workspaceStore(key, original, []).getState().pinned).toEqual(['usage'])
+    workspace.getState().pin('usage')
+    workspace.getState().closeOthers('overview')
+    expect(tabs(workspace.getState().tree)).toEqual(['overview','tasks',chat])
+  })
+
   it('preserves selection across moves and prunes empty parents', () => {
     const joined = move(original, 'tasks', 'overview', 'center')
     expect(groups(joined)).toHaveLength(2)

@@ -11,13 +11,13 @@ const Experiments = lazy(() => import('../features/experiments/page').then((mod)
 const Usage = lazy(() => import('../features/usage/page').then((mod) => ({ default: mod.UsagePage })))
 const UsageCard = lazy(() => import('../features/usage/cards').then((mod) => ({ default: mod.ProviderCards })))
 const Devices = lazy(() => import('../features/devices/pages').then((mod) => ({ default: mod.DeviceListPage })))
-const Memory = lazy(() => import('../features/memory/page').then((mod) => ({ default: mod.DockedMemory })))
+const Memory = lazy(() => import('../features/manage/hub'))
 const standard = ['docked', 'full'] as const
 const all = ['glance', ...standard] as const
 
-function TaskView({ panel: { scope, size } }: PanelProps) {
+function TaskView({ panel: { scope, size }, workspace }: PanelProps) {
   const project = scope.kind === 'project' ? scope.id : undefined
-  return size === 'glance' ? <TaskCard compact filter={{ bot: scope.agent, scope: project }} />
+  return size === 'glance' || (!workspace.scope && !workspace.chats.length) ? <TaskCard compact filter={{ bot: scope.agent, scope: project }} />
     : <Tasks initialBot={scope.agent} scope={project} />
 }
 
@@ -63,7 +63,7 @@ const definitions: PanelDefinition[] = [
   },
   {
     id: 'usage', title: 'layouts.usage', icon: ChartNoAxesColumn, params: 'none', sizes: all,
-    capabilities: [], quick: true, component: ({ panel }) => panel.size === 'glance' ? <UsageCard compact /> : <Usage />,
+    capabilities: [], quick: true, component: ({ panel, workspace }) => panel.size !== 'full' || (!workspace.scope && !workspace.chats.length) ? <UsageCard compact /> : <Usage />,
   },
   {
     id: 'chat', title: 'm2.conversations', icon: MessageCircle, params: 'uuid', sizes: standard,

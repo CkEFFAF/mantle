@@ -8,7 +8,7 @@ import { MAX_PDF, PreviewError, readRange } from './source'
 import type { Snapshot } from './source'
 import ui from './viewer.module.css'
 
-export default function Pdf({ file, reload }: { file: Snapshot; reload: () => void }) {
+export default function Pdf({ file, reload, onPage, start = 1 }: { file: Snapshot | File; reload: () => void; onPage?: (page: number) => void; start?: number }) {
   const { t } = useTranslation()
   const [count, ready] = useState(1)
   const [error, fail] = useState<unknown>()
@@ -26,6 +26,7 @@ export default function Pdf({ file, reload }: { file: Snapshot; reload: () => vo
     current.current = page
     pending(true)
     select(page)
+    onPage?.(page + 1)
     port.current?.postMessage({ type: 'show', index: page })
   }
   const opened = useSelectionPort({
@@ -89,7 +90,9 @@ export default function Pdf({ file, reload }: { file: Snapshot; reload: () => vo
           reject(new PreviewError('invalid'))
           return
         }
-        void readRange(file, begin, end, request.signal).then((bytes) => {
+        const range = file instanceof File ? file.slice(begin, end).arrayBuffer().then(buffer => new Uint8Array(buffer))
+          : readRange(file, begin, end, request.signal)
+        void range.then((bytes) => {
           inflight--
           if (!request.signal.aborted) port1.postMessage({ type: 'bytes', begin, bytes }, [bytes.buffer])
         }).catch(reject)
@@ -113,6 +116,12 @@ export default function Pdf({ file, reload }: { file: Snapshot; reload: () => vo
         }
         ctx.drawImage(image, 0, 0)
         node.parentElement?.parentElement?.scrollTo(0, 0)
+        if (!current.current && !node.dataset.initial && start > 1 && start <= data.count) {
+          node.dataset.initial = 'true'
+          jump(start - 1)
+          image.close()
+          return
+        }
         ready(data.count)
         pending(false)
       }
@@ -134,7 +143,7 @@ export default function Pdf({ file, reload }: { file: Snapshot; reload: () => vo
       }} />
       <Zoom scale={scale} change={zoom} />
     </div>
-    <div className={ui.media} role="region" aria-label={file.target.name} tabIndex={0}>
+    <div className={ui.media} role="region" aria-label={file instanceof File ? file.name : file.target.name} tabIndex={0}>
       {busy && <p role="status" className={ui.status}>{t('viewer.loading')}</p>}
       <div className={ui.pageCanvas} style={{ width: scale + '%' }}>
         <canvas hidden={busy} ref={canvas} role="img" aria-label={t('viewer.pdfPage', { page: index + 1 })}

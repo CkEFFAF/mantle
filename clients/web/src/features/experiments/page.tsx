@@ -1,5 +1,6 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
+import { ChartNoAxesCombined, ChevronDown, Code2, KeyRound } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { QueryStatus, formatTime } from '../../ui/workspace'
@@ -24,21 +25,26 @@ function summaryColumns(items: Experiment[], count = 4): string[] {
   return [...seen.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, count).map(([key]) => key)
 }
 
-export function StartHint() {
+export function StartHint({ project = 'vision' }: { project?: string }) {
   const { t } = useTranslation()
   const origin = typeof window === 'undefined' ? 'https://mantle.example.com' : window.location.origin
-  return <div className={work.panelBody}>
-    <h2 className={styles.chartTitle}>{t('experiments.start')}</h2>
-    <p className={shared.meta}>{t('experiments.startHint')} <Link to="/settings/security">{t('experiments.tokenLink')}</Link></p>
-    <pre className={styles.snippet}><code>{`pip install mantle-sdk   # or: pip install ./packages/mantle-sdk
+  return <div className={styles.onboard}>
+    <ChartNoAxesCombined size={28} />
+    <h2>{t('experiments.none')}</h2>
+    <p>{t('experiments.startHint')}</p>
+    <Link to="/settings/security"><KeyRound size={15} />{t('experiments.tokenLink')}</Link>
+    <details>
+      <summary><Code2 size={16} />{t('experiments.start')}<ChevronDown size={15} /></summary>
+      <pre className={styles.snippet}><code>{`pip install ./packages/mantle-sdk
 export MANTLE_URL=${origin}
 export MANTLE_TOKEN=…
 
 import mantle_sdk as mantle
-mantle.init(project="vision", name="resnet50", config={"lr": 0.1})
+mantle.init(project=${JSON.stringify(project)}, name="resnet50", config={"lr": 0.1})
 for step in range(steps):
     mantle.log({"train/loss": loss, "val/acc": acc}, step=step)
 mantle.finish()`}</code></pre>
+    </details>
   </div>
 }
 
@@ -67,7 +73,7 @@ export function ExperimentsPage({ initialProject = '' }: { initialProject?: stri
         <h1>{t('experiments.title')}</h1>
         {items.some((item) => item.status === 'running') && <span className={shared.meta}>{t('experiments.live')}</span>}
       </header>
-      {empty ? <StartHint /> : <div className={work.panelBody}>
+      {empty ? <StartHint project={initialProject || undefined} /> : <div className={work.panelBody}>
         <div className={styles.toolbar}>
           <label>{t('experiments.project')}<select value={project} onChange={(event) => setProject(event.target.value)}>
             <option value="">{t('experiments.allProjects')}</option>

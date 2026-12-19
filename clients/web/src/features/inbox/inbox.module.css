@@ -1,9 +1,9 @@
 .inbox {
   inline-size: min(100%, 960px);
   align-self: center;
-  padding: clamp(18px, 4vw, 48px);
+  padding: 12px; container: inbox / inline-size; margin-inline: auto; align-content: start;
   display: grid;
-  gap: 20px;
+  gap: 10px;
   min-inline-size: 0;
   overflow-wrap: anywhere;
 }
@@ -17,8 +17,8 @@
   gap: 8px;
 }
 .heading, .toolbar, .summary { justify-content: space-between; }
-.heading > div { gap: 14px; }
-.heading h1 { font-size: clamp(24px, 3vw, 32px); letter-spacing: -.03em; }
+.heading > div { gap: 6px; }
+.heading h1 { font-size: 18px; letter-spacing: -.03em; }
 .heading span, .group h2 span, .count {
   border-radius: 20px;
   padding: 3px 9px;
@@ -28,7 +28,7 @@
   background: var(--subtle);
 }
 .heading button, .toolbar, .tabs { font-size: 14px; }
-.tabs { border-block-end: 1px solid var(--border); gap: clamp(6px, 2vw, 24px); }
+.tabs { border-block-end: 1px solid var(--border); gap: 6px; }
 .tabs button, .textButton, .actions :is(a, button) {
   color: var(--muted);
   background: none;
@@ -36,7 +36,7 @@
   min-block-size: 36px;
   padding: 0;
 }
-.tabs button { border-block-end: 2px solid transparent; min-block-size: 44px; padding-inline: 6px; }
+.tabs button { border-block-end: 2px solid transparent; min-block-size: 34px; padding-inline: 6px; }
 .tabs [aria-pressed='true'] { color: var(--ink); font-weight: 650; border-block-end-color: var(--primary); }
 .toolbar select {
   color: var(--ink);
@@ -97,10 +97,10 @@
 .details { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 15px; margin-block: 0 16px; }
 .details dd { margin: 0; font-size: 13px; white-space: pre-wrap; }
 .details code { unicode-bidi: isolate; }
-.empty { padding-block: 12vh; display: grid; justify-items: center; gap: 15px; font-size: 16px; }
+.empty { padding: 16px; display: flex; align-items: center; justify-content: center; gap: 10px; font-size: 13px; background: var(--surface); border-radius: 10px; }
 .times { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .times input { min-inline-size: 0; inline-size: 100%; }
-@media (max-width: 680px) {
+@container inbox (max-width: 560px) {
   .inbox { gap: 14px; padding: 18px 14px 32px; }
   .heading > div { display: grid; gap: 2px; }
   .heading span { padding: 0; background: none; }
@@ -132,4 +132,49 @@
   background: var(--canvas);
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
+}
+.heading > div :is(button,a) { min-height: 30px; padding: 5px 7px; border: 0; background: var(--subtle); }
+.toolbar { margin-left: auto; gap: 4px; font-size: 12px; padding-bottom: 3px; }
+.toolbar select { min-height: 28px; padding: 2px 5px; }
+.empty svg { width: 21px; height: 21px; }
+@container inbox (max-width: 410px) {
+  .tabs { gap: 3px; font-size: 12px; }
+  .tabs button { padding-inline: 1px; }
+  .heading > div { display: flex; }
+}
+.channels { font-size: 13px; gap: 12px; }
+.channels > section { padding: 14px 16px; gap: 12px; border-radius: 11px; }
+.channels > section h2 { display: flex; gap: 7px; align-items: center; font-size: 14px; }
+.channels > section h2 svg { color: var(--accent); }
+.modeBar, .modeBar > div, .modeBar a, .send { display: flex; align-items: center; gap: 6px; }
+.modeBar, .send { justify-content: space-between; flex-wrap: wrap; }
+.modeBar > div { padding: 3px; background: var(--sidebar); border: 1px solid var(--border); border-radius: 9px; flex-wrap: wrap; gap: 2px; }
+.modeBar > button { display: flex; align-items: center; gap: 4px; padding-inline: 2px; }
+.modeBar select { min-width: 0; max-width: 100%; border: 1px solid var(--border); border-radius: 7px; padding: 6px 8px; background: var(--surface); color: var(--ink); }
+.modeBar a { text-decoration: none; font-size: 12px; color: var(--muted); }
+.modeBar a:hover { color: var(--accent); }
+.modeBar button { font-size: 12px; padding: 6px 10px; border-radius: 6px; border: 0; color: var(--muted); background: none; }
+.modeBar button[aria-pressed=true] { background: var(--surface); color: var(--accent); box-shadow: 0 1px 4px #172f6114; font-weight: 600; }
+.modeBar button:hover { color: var(--ink); }
+.channels :is(form, section) :is(button:not([role=switch]),input,select) { font-size: 13px; min-height: 32px; padding: 6px 9px; border-radius: 7px; }
+.channels form :is(input, select) { width: 100%; height: 34px; }
+.channels form label { font-size: 12px; color: var(--muted); gap: 5px; }
+.channels :is(p, small) { font-size: 12px; }
+.channels .send { grid-column: 1 / -1; }
+.channels .send small { color: var(--muted); }
+.channels > section :is(.bind,.schedule) { gap: 10px; }
+.channels .schedule > button { justify-self: start; align-self: end; }
+@container inbox (min-width: 465px) {
+  .bind, .schedule { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .bind p, .schedule > :is(span, p) { grid-column: 1 / -1; }
+}
+@container inbox (min-width: 630px) {
+  .schedule { grid-template-columns: minmax(140px,1.25fr) repeat(2,minmax(0,1fr)) auto; }
+  .bind:has(> label:nth-of-type(3):last-of-type) { grid-template-columns: 1fr 1.4fr .8fr; }
+}
+@container inbox (max-width: 410px) {
+  .channels > section { padding: 12px; }
+  .modeBar button { padding-inline: 6px; }
+  .modeBar a, .modeBar > button { font-size: 0; gap: 0; padding: 5px; }
+  .send button { margin-left: auto; }
 }

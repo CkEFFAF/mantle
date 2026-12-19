@@ -1,5 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
 import { responseData } from '../../api/result'
@@ -12,7 +13,8 @@ import { useViewer, viewerKey } from '../auth/viewer'
 import { m2Key } from '../workbench/queries'
 import styles from './inbox.module.css'
 
-export function Approval({ user, approval, disabled, done, refresh }: {
+export function Approval({ user, approval, disabled, done, refresh, extra, botName }: {
+  extra?: ReactNode; botName?: string
   user: string; approval: components['schemas']['ApprovalReply']; disabled: boolean; done: () => void; refresh: () => void
 }) {
   const { t, i18n } = useTranslation()
@@ -51,7 +53,7 @@ export function Approval({ user, approval, disabled, done, refresh }: {
     {approval.summary && <p className={styles.description} dir="auto">{approval.summary}</p>}
     <dl className={styles.details}>
       {approval.device_id && <><dt>{t('inbox.device')}</dt><dd>{approval.device_id}</dd></>}
-      <dt>{t('inbox.bot')}</dt><dd>{approval.bot_id}</dd>
+      <dt>{t('inbox.bot')}</dt><dd>{botName ? <details><summary>{botName}</summary>{approval.bot_id}</details> : approval.bot_id}</dd>
       <dt>{t('inbox.operation')}</dt><dd><code dir="ltr">{typeof action?.operation === 'string' ? action.operation : approval.op}</code></dd>
       {scope && <><dt>{t('inbox.scope')}</dt><dd><code dir="ltr">{action?.multiple_scopes ? t('inbox.allScopes') : scope}</code></dd></>}
       {approval.device_id && <><dt>{t('inbox.path')}</dt><dd><code dir="ltr">{approval.path}</code></dd></>}
@@ -78,6 +80,7 @@ export function Approval({ user, approval, disabled, done, refresh }: {
         <button className={shared.button} disabled={state.busy} onClick={() => { confirm(false); setRemember(false) }}>{t('inbox.cancel')}</button>
       </> : <>
         <button className={shared.button} disabled={disabled || state.busy} onClick={() => confirm(true)}>{t(action ? 'inbox.allow' : 'devices.work.decide.once')}</button>
+        {extra}
         <button className={shared.danger} disabled={disabled || state.busy} onClick={() => decide('deny')}>{t('devices.work.decide.deny')}</button>
       </>}
     </div>

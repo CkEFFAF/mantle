@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { Fragment, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { v7 as uuidv7 } from 'uuid'
@@ -14,7 +14,9 @@ import { useViewer } from '../auth/viewer'
 import { m2Key } from '../workbench/queries'
 import work from '../workbench/workbench.module.css'
 import { ProviderNavigation } from './navigation'
-import { adapters, providerNames, providerQuery } from './queries'
+import { totalsQuery } from '../usage/page'
+import { money } from '../usage/cards'
+import { adapters, modelsQuery, providerNames, providerQuery, routingQuery } from './queries'
 import type { Adapter, Provider } from './queries'
 import styles from './providers.module.css'
 
@@ -106,7 +108,7 @@ function ProviderRow({ account }: { account: Provider }) {
     </div>
     {account.base_url && <p className={shared.meta}>{account.base_url}</p>}
     {account.last_checked_at && <p className={work.meta}>{t('m2.meter.updates', { time: formatTime(account.last_checked_at, i18n.language) })}</p>}
-    {account.kind === 'user' && <div className={work.buttonRow}>
+    {account.kind === 'user' && <div className={work.buttonRow + ' ' + styles.operations}>
       <button type="button" className={shared.button} disabled={action.busy} onClick={() => {
         void action.action(async () => { setResult(await testAccount()); refresh() })
       }}>{t('m2.provider.test')}</button>
@@ -136,23 +138,70 @@ function ProviderRow({ account }: { account: Provider }) {
   </article>
 }
 
-export function ProvidersPage() {
-  const { t } = useTranslation()
+function Accounts({ accounts }: { accounts: Provider[] }) {
+  const { t, i18n } = useTranslation()
+  const zh = i18n.language.startsWith('zh')
+  const user = useViewer().profile.user_id
+  const models = useQuery(modelsQuery(user))
+  const totals = useQuery(totalsQuery(user, 'provider', 30))
+  const routes = useQuery(routingQuery(user))
+  const [open, show] = useState<string>()
+  return <>
+    <div className={styles.accounts}>
+      <table>
+        <thead><tr>{(zh ? ['供应商', '状态', '已启用模型', '近 30 天费用', '操作']
+          : ['Provider', 'Status', 'Enabled models', '30-day cost', 'Actions']).map(name => <th key={name}>{name}</th>)}</tr></thead>
+        <tbody>{accounts.map(account => {
+          const usage = totals.data?.items.find(row => row.key === account.id)
+          const cost = Object.entries(usage?.cost ?? {}).map(([currency, amount]) => money(amount, currency, i18n.language))
+          const expanded = open === account.id
+          return <Fragment key={account.id}>
+            <tr>
+              <td><strong>{account.label}</strong>
+                {account.label !== providerNames[account.adapter] && <small>{providerNames[account.adapter]}</small>}</td>
+              <td><span className={styles.state} data-status={account.status}>{t('m2.provider.' + account.status)}</span></td>
+              <td data-label={zh ? '已启用模型' : 'Enabled models'}>{models.data?.filter(row => row.enabled && row.account_id === account.id).length ?? '—'}</td>
+              <td data-label={zh ? '近 30 天费用' : '30-day cost'}>{cost.join(' · ') || '—'}</td>
+              <td><button className={shared.button} aria-expanded={expanded} onClick={() => show(expanded ? undefined : account.id)}>
+                {expanded ? zh ? '收起' : 'Collapse' : zh ? '管理' : 'Manage'}</button></td>
+            </tr>
+            {expanded && <tr><td colSpan={5}><ProviderRow account={account} /></td></tr>}
+          </Fragment>
+        })}</tbody>
+      </table>
+    </div>
+    <QueryStatus {...models} /><QueryStatus {...totals} />
+    <h3 className={styles.preferred}>{zh ? '首选模型' : 'First choice by profile'}</h3>
+    <QueryStatus {...routes} />
+    {routes.data && <div className={styles.defaults}>
+      {Object.entries(zh ? { chat: '聊天与 Bot', reasoning: '推理', fast: '快速响应', summarize: '摘要' }
+        : { chat: 'Chat & bots', reasoning: 'Reasoning', fast: 'Fast', summarize: 'Summary' }).map(([name, label]) => {
+        const route = routes.data.find(row => row.profile === name)?.bindings[0]
+        const account = accounts.find(row => row.id === route?.account_id)
+        return <div key={name}>{label}<strong>{route ? [route.model, account?.label].filter(Boolean).join(' · ')
+          : zh ? '自动路由' : 'Automatic'}</strong></div>
+      })}
+    </div>}
+  </>
+}
+
+export function ProvidersPage({ embedded = false }: { embedded?: boolean } = {}) {
+  const { t, i18n } = useTranslation()
   const { profile } = useViewer()
   const accounts = useQuery(providerQuery(profile.user_id))
   const [add, setAdd] = useState(false)
-  return <div className={work.page}>
-    <ProviderNavigation />
-    <Section title={t('m2.providers')}>
-      <div className={work.buttonRow}>
+  return <div className={work.page + ' ' + styles.services}>
+    {!embedded && <ProviderNavigation />}
+    <Section title={embedded ? (i18n.language.startsWith('zh') ? '已接入服务' : 'Connected services') : t('m2.providers')} actions={
         <button type="button" className={shared.primary} aria-expanded={add} onClick={() => setAdd(!add)}>
           <Plus size={15} /> {t('m2.provider.add')}
         </button>
-      </div>
+    }>
       {add && <ProviderForm close={() => setAdd(false)} />}
       <QueryStatus {...accounts} />
       {accounts.data?.length === 0 && <p className={work.meta}>{t('m2.provider.empty')}</p>}
-      <div className={styles.grid}>{accounts.data?.map((account) => <ProviderRow key={account.id} account={account} />)}</div>
+      {embedded && accounts.data?.length ? <Accounts accounts={accounts.data} />
+        : <div className={styles.grid}>{accounts.data?.map((account) => <ProviderRow key={account.id} account={account} />)}</div>}
     </Section>
   </div>
 }
