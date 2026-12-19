@@ -17,7 +17,7 @@ from mantle.core.secrets import KeyRing, MantleSecrets
 from mantle.core.tenancy import TenantContext
 from mantle.daily.collections import Vault
 from mantle.daily.inbox import Inbox
-from mantle.daily.service import Planner, day_bounds, goal_progress
+from mantle.daily.service import Planner, day_bounds, goal_progress, goal_risk
 from mantle.substrate.auth import PostgresAccountStore
 from mantle.substrate.captures import PostgresCaptureStore
 from mantle.substrate.captures_protocol import (
@@ -58,6 +58,7 @@ from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_protocol import MemoryStore
 
 from ..authentication import BrowserPrincipal, identity_database
+from .daily_tasks import hand_to_bot
 
 router = APIRouter(prefix="/v1/daily", tags=["daily"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -141,6 +142,11 @@ class GoalReply(_Body):
     progress: float
     milestones: list[MilestoneReply]
     key_results: list[KeyResultReply]
+    days_left: int | None = None
+    expected_progress: float | None = None
+    """Where the goal should be by now if work were spread evenly (only with ``tz``)."""
+    late_days: int | None = None
+    """Days past the deadline at the current pace (negative: early)."""
 
 
 class DayMarkReply(_Body):
@@ -334,7 +340,8 @@ def _result(r: KeyResult) -> KeyResultReply:
     )
 
 
-def _goal(g: Goal) -> GoalReply:
+def _goal(g: Goal, today: date | None = None) -> GoalReply:
+    risk = goal_risk(g, today) if today is not None else None
     return GoalReply(
         id=g.id,
         title=g.title,
@@ -347,6 +354,9 @@ def _goal(g: Goal) -> GoalReply:
         progress=goal_progress(g),
         milestones=[_milestone(m) for m in g.milestones],
         key_results=[_result(r) for r in g.key_results],
+        days_left=risk.days_left if risk else None,
+        expected_progress=risk.expected if risk else None,
+        late_days=risk.late_days if risk else None,
     )
 
 
@@ -563,10 +573,11 @@ async def delete_todo(todo_id: UUID, principal: BrowserPrincipal, service: Servi
 
 @router.get("/goals", openapi_extra=_READ, responses=_ERRORS)
 async def list_goals(
-    response: Response, principal: BrowserPrincipal, service: Service
+    response: Response, principal: BrowserPrincipal, service: Service, tz: Tz = "UTC"
 ) -> list[GoalReply]:
     response.headers["Cache-Control"] = "no-store"
-    return [_goal(g) for g in await service.store.goals(principal.tenant())]
+    today = service.now().astimezone(ZoneInfo(_zone(tz))).date()
+    return [_goal(g, today) for g in await service.store.goals(principal.tenant())]
 
 
 @router.post("/goals", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
@@ -1107,9 +1118,139 @@ async def delete_rule(
     return Response(status_code=204)
 
 
-def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
+class CheckinReply(_Body):
+    week: date
+    text: str
+    updated_at: datetime | None
+
+
+class CheckinBody(_Body):
+    text: str = Field(min_length=1, max_length=1000)
+
+
+@router.get("/checkins", openapi_extra=_READ, responses=_ERRORS)
+async def list_checkins(
+    response: Response,
+    principal: BrowserPrincipal,
+    service: Service,
+    limit: Annotated[int, Query(ge=1, le=52)] = 12,
+) -> list[CheckinReply]:
+    response.headers["Cache-Control"] = "no-store"
+    found = await service.store.checkins(principal.tenant(), limit=limit)
+    return [CheckinReply(week=c.week, text=c.text, updated_at=c.updated_at) for c in found]
+
+
+@router.put("/checkins/{week}", openapi_extra=_WRITE, responses=_ERRORS)
+async def save_checkin(
+    week: date, body: CheckinBody, principal: BrowserPrincipal, service: Service
+) -> CheckinReply:
+    try:
+        saved = await service.store.save_checkin(principal.tenant(), week, body.text, service.now())
+    except _ERRORS_HANDLED as error:
+        _fail(error)
+    return CheckinReply(week=saved.week, text=saved.text, updated_at=saved.updated_at)
+
+
+class GoalAskBody(_Body):
+    kind: Literal["split", "plan", "weekly"]
+    milestone_id: UUID | None = None
+    bot_id: UUID
+    conversation_id: UUID
+    tz: str = Field(default="UTC", max_length=64)
+
+
+class GoalAskReply(_Body):
+    task_id: UUID
+    message_id: UUID
+
+
+def _goal_brief(
+    goal: Goal, today: date, kind: str, milestone: Milestone | None
+) -> tuple[str, str, str]:
+    risk = goal_risk(goal, today)
+    stones = "\n".join(
+        f"- {m.title}（截止 {m.due or '—'}，进度 {round(m.progress * 100)}%，{m.state}）"
+        for m in goal.milestones
+    )
+    results = "\n".join(f"- {r.label}：{r.current}/{r.target} {r.unit}" for r in goal.key_results)
+    facts = (
+        f"目标：{goal.title}（截止 {goal.due or '未定'}）\n为什么：{goal.why or '—'}\n"
+        f"整体进度 {round(goal_progress(goal) * 100)}%"
+        + (f"，还剩 {risk.days_left} 天" if risk.days_left is not None else "")
+        + (
+            f"，按现在的速度会晚 {risk.late_days} 天"
+            if risk.late_days and risk.late_days > 0
+            else ""
+        )
+        + f"\n里程碑：\n{stones or '（还没有）'}\n关键结果：\n{results or '（还没有）'}"
+    )
+    rules = (
+        "\n\n规则：用 daily.calendar.list / daily.todos.list 看我已有的安排；你的建议一律用"
+        " daily.capture 放进收件箱等我确认（待办用 kind=todo，时间块用 kind=event），不要直接替我决定。"
+        "回复简短，说明理由。"
+    )
+    if kind == "split" and milestone is not None:
+        return (
+            f"把里程碑「{milestone.title}」拆成待办",
+            f"拆分里程碑：{milestone.title}",
+            f"{facts}\n\n请把里程碑「{milestone.title}」拆成 3–6 条具体待办，每条给截止日期（不晚于"
+            f" {milestone.due or goal.due or '目标截止日'}），关联目标 goal_id={goal.id}。{rules}",
+        )
+    if kind == "plan":
+        return (
+            f"帮「{goal.title}」排时间",
+            f"排时间：{goal.title}",
+            f"{facts}\n\n请根据进度和我日历上的空档，提出接下来一周的 2–4 个时间块（日程），"
+            f"优先落后的里程碑。{rules}",
+        )
+    return (
+        f"起草本周「{goal.title}」的检查",
+        f"每周检查：{goal.title}",
+        f"{facts}\n\n请根据本周完成的待办和日程，起草一段每周检查（这周推进了什么、卡在哪、下周重点），"
+        f"控制在 150 字内，直接回复给我看。{rules}",
+    )
+
+
+@router.post("/goals/{goal_id}/ask", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
+async def ask_about_goal(
+    goal_id: UUID,
+    body: GoalAskBody,
+    request: Request,
+    principal: BrowserPrincipal,
+    service: Service,
+) -> GoalAskReply:
+    """Ask a bot to split a milestone, plan time or draft the weekly check-in (0010 DS-2-4/6/7).
+
+    Its proposals come back as inbox captures, never as direct writes.
+    """
+    try:
+        goal = await _find_goal(service, principal, goal_id)
+    except _ERRORS_HANDLED as error:
+        _fail(error)
+    milestone = None
+    if body.kind == "split":
+        milestone = next((m for m in goal.milestones if m.id == body.milestone_id), None)
+        if milestone is None:
+            raise MantleError(ErrorCode.NOT_FOUND, "Item unavailable", status_code=404)
+    today = service.now().astimezone(ZoneInfo(_zone(body.tz))).date()
+    text, title, brief = _goal_brief(goal, today, body.kind, milestone)
+    message_id, task_id = await hand_to_bot(
+        request,
+        principal.tenant(),
+        bot_id=body.bot_id,
+        conversation_id=body.conversation_id,
+        text=text,
+        title=title,
+        brief=brief,
+        source="daily.goal",
+    )
+    return GoalAskReply(task_id=task_id, message_id=message_id)
+
+
+def install(app: FastAPI, *, clock: Clock, ids: IdSource, public_url: str | None = None) -> None:
     app.state.daily_clock = clock
     app.state.daily_ids = ids
+    app.state.daily_public_url = public_url.rstrip("/") if public_url else None
     app.include_router(router)
     from .daily_collections import router as collections_router
 
@@ -1117,3 +1258,8 @@ def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
     from .daily_routines import router as routines_router
 
     app.include_router(routines_router)
+    from .daily_feeds import HideFeedSecret
+    from .daily_feeds import router as feeds_router
+
+    app.add_middleware(HideFeedSecret)
+    app.include_router(feeds_router)

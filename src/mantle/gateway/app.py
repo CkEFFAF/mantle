@@ -358,7 +358,7 @@ def create_app(
                 app.include_router(workflows.router)
             conversations.install(app, clock=clock, ids=next_id)
             workspaces.install(app, clock=clock, ids=next_id)
-            daily.install(app, clock=clock, ids=next_id)
+            daily.install(app, clock=clock, ids=next_id, public_url=config.public_url)
             if "m3" in config.features:
                 episodes.install(app)
                 evaluations.install(app)

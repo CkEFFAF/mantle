@@ -186,10 +186,64 @@ async def test_daily_inbox_http(
             assert (
                 await owner.delete(f"/v1/daily/events/{event['id']}", headers=headers)
             ).status_code == 204
+            # Goals: risk read-out, weekly check-ins, asking the scheduler (DS-2).
+            goal = await owner.post(
+                "/v1/daily/goals",
+                json={"title": "完成论文并投稿", "due": "2027-01-30"},
+                headers=headers,
+            )
+            assert goal.status_code == 201, goal.text
+            gid = goal.json()["id"]
+            stone = await owner.post(
+                f"/v1/daily/goals/{gid}/milestones",
+                json={"title": "消融实验", "due": "2027-01-10", "progress": 0.2},
+                headers=headers,
+            )
+            assert stone.status_code == 201, stone.text
+            listed = (await owner.get("/v1/daily/goals?tz=Asia/Shanghai")).json()
+            assert listed[0]["days_left"] is not None and listed[0]["expected_progress"] is not None
+            week = await owner.put(
+                "/v1/daily/checkins/2026-12-14", json={"text": "推进了消融实验"}, headers=headers
+            )
+            assert week.status_code == 200
+            assert (
+                await owner.put(
+                    "/v1/daily/checkins/2026-12-15", json={"text": "x"}, headers=headers
+                )
+            ).status_code == 422
+            assert (await stranger.get("/v1/daily/checkins")).json() == []
+            spaces = (await owner.post("/v1/workspaces/bootstrap", headers=headers)).json()
+            daily = next(w for w in spaces if w["key"] == "daily")
+            ask = {
+                "kind": "split",
+                "milestone_id": stone.json()["id"],
+                "bot_id": daily["bot_ids"][0],
+                "conversation_id": daily["group_id"],
+            }
+            assert (
+                await stranger.post(f"/v1/daily/goals/{gid}/ask", json=ask, headers=theirs)
+            ).status_code == 404
+            wrong = {**ask, "milestone_id": str(UUID(int=5))}
+            assert (
+                await owner.post(f"/v1/daily/goals/{gid}/ask", json=wrong, headers=headers)
+            ).status_code == 404
+            asked = await owner.post(f"/v1/daily/goals/{gid}/ask", json=ask, headers=headers)
+            assert asked.status_code == 201, asked.text
+            task = (await owner.get(f"/v1/tasks/{asked.json()['task_id']}")).json()
+            assert "消融实验" in task["description"] and "daily.capture" in task["description"]
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             owners = ([OWNER, STRANGER],)
             for sql in (
+                "DELETE FROM public.messages WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.runs WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.tasks WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.conversations WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.bots WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.scopes WHERE owner_id = ANY(%s::uuid[])"
+                " AND kind IN ('agent', 'project', 'domain')",
+                "DELETE FROM public.daily_goal_checkins WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.daily_goals WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.daily_captures WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.daily_route_rules WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.daily_todos WHERE owner_id = ANY(%s::uuid[])",

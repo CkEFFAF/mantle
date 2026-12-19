@@ -90,3 +90,29 @@ class Planner:
         now = self._now()
         changed = replace(todo, state="done" if done else "open", done_at=now if done else None)
         return await self.store.save_todo(ctx, changed, now, expected=expected)
+
+
+@dataclass(frozen=True, slots=True)
+class Risk:
+    """Where a goal stands against its deadline (0010 DS-2-6), computed, not guessed."""
+
+    days_left: int | None
+    expected: float | None
+    """The share that should be done by now if work were spread evenly since the goal began."""
+    late_days: int | None
+    """Days past the deadline at the current pace; ``None`` without a pace or a deadline."""
+
+
+def goal_risk(goal: Goal, today: date) -> Risk:
+    if goal.due is None or goal.created_at is None or goal.state != "active":
+        return Risk(None, None, None)
+    start = goal.created_at.date()
+    total = max((goal.due - start).days, 1)
+    elapsed = min(max((today - start).days, 0), total)
+    progress = goal_progress(goal)
+    expected = round(elapsed / total, 4)
+    late = None
+    if progress > 0 and elapsed > 0:
+        projected = start + timedelta(days=round(elapsed / progress))
+        late = (projected - goal.due).days
+    return Risk((goal.due - today).days, expected, late)

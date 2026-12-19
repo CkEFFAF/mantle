@@ -215,7 +215,7 @@ async function liveDaily() {
   const q = 'from=' + from + '&to=' + to + '&tz=' + encodeURIComponent(DAILY.tz);
   const [cal, todos, goals, caps] = await Promise.all([
     API.get('/v1/daily/calendar?' + q).catch(() => null), API.get('/v1/daily/todos?state=all&limit=300').catch(() => null),
-    API.get('/v1/daily/goals').catch(() => null), API.get('/v1/daily/captures?limit=200').catch(() => null),
+    API.get('/v1/daily/goals?tz=' + encodeURIComponent(DAILY.tz)).catch(() => null), API.get('/v1/daily/captures?limit=200').catch(() => null),
   ]);
   if (!cal || !todos || !goals) return;   // 后端未就绪：保留示例
   DAILY.on = true; DAILY.range = [from, to];
@@ -237,7 +237,7 @@ async function liveDaily() {
   for (const t of todos) TODOS.push({ id: t.id, t: t.title, due: dueLabel(t), pri: t.priority, goal: t.goal_id || undefined, src: sourceLabel(t.source), done: t.state === 'done', pending: false });
   GOALS.length = 0;
   for (const g of goals) GOALS.push({ id: g.id, title: g.title, why: g.why || '', due: g.due || '—', color: g.color,
-    ms: g.milestones.length ? g.milestones.map(m => ({ t: m.title, due: m.due || '—', p: m.state === 'done' ? 1 : m.progress, st: m.state, links: [] })) : [{ t: '还没有里程碑', due: '—', p: g.progress, st: 'todo', links: [] }],
+    ms: g.milestones.length ? g.milestones.map(m => ({ t: m.title, due: m.due || '—', p: m.state === 'done' ? 1 : m.progress, st: m.state, links: [], _id: m.id, _ver: m.version })) : [{ t: '还没有里程碑', due: '—', p: g.progress, st: 'todo', links: [] }],
     kr: g.key_results.map(r => [r.label, `${+r.current}/${+r.target}${r.unit ? ' ' + r.unit : ''}`]) });
   if (GOALS.length && !GOALS.some(g => g.id === S.life.goal)) S.life.goal = GOALS[0].id;
   for (const k of Object.keys(MARKS)) delete MARKS[k];
@@ -779,3 +779,96 @@ document.addEventListener('click', e => {
   if (DAILY.on && LIVE.spaces) { liveRoutines().then(render, () => {}); return }
   if (tries < 60) setTimeout(() => kickRoutines(tries + 1), 500);
 })(0);
+/* 日历同步（D-06）：订阅链接让手机日历自己提醒；导入 .ics 文件 */
+async function syncModal() {
+  const st = await API.get('/v1/daily/calendar-feed').catch(() => ({ active: false }));
+  const d = vModal('日历同步', `<div class="exset">
+    <b class="small">订阅到手机日历</b>
+    <p class="small muted" style="margin:0">生成一个只读订阅链接，加到 iPhone / 安卓 / Outlook / Google 日历后，日程和有截止时间的待办会自动同步，提醒由手机日历按时弹出。链接只显示一次；泄露了就「换一个」，旧链接立刻失效。集合里的内容不会出现在订阅里。</p>
+    <p class="small" data-feedst>${st.active ? `已开启 · ${st.last_used_at ? '上次被日历读取 ' + shortTime(st.last_used_at) : '还没有日历来读取'}` : '还没有订阅链接'}</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn sm2" data-feedmk>${st.active ? '换一个链接' : '生成订阅链接'}</button>${st.active ? '<button type="button" class="btn sm2" data-feedrm style="color:var(--rose)">关闭订阅</button>' : ''}</div>
+    <div data-feedurl hidden><input class="field" readonly style="width:100%;font-size:12px"><p class="small muted" style="margin:4px 0 0">复制后在手机日历里选「添加订阅日历」。webcal 链接可直接点开：<a data-webcal href="#">用日历打开</a></p></div>
+    <hr style="border:0;border-top:1px solid var(--line);margin:6px 0">
+    <b class="small">导入 .ics 文件</b>
+    <p class="small muted" style="margin:0">从其他日历导出的 .ics；同一事件重复导入会跳过。重复日程只导入第一次。</p>
+    <input type="file" accept=".ics,text/calendar" data-icsfile></div>`, '完成', async () => {});
+  const show = url => { const box = d.querySelector('[data-feedurl]'); box.hidden = false; box.querySelector('input').value = url; box.querySelector('[data-webcal]').href = url.replace(/^https?:/, 'webcal:'); box.querySelector('input').select() };
+  d.querySelector('[data-feedmk]').addEventListener('click', async () => {
+    try { const r = await stepped(() => API.post('/v1/daily/calendar-feed')); show(r.url); d.querySelector('[data-feedst]').textContent = '已开启 · 新链接（旧链接已失效）'; navigator.clipboard?.writeText(r.url).then(() => toast('链接已复制'), () => {}) }
+    catch (x) { if (x.code !== 'cancelled') toast('没生成：' + (x.code || x.message)) }
+  });
+  d.querySelector('[data-feedrm]')?.addEventListener('click', async () => {
+    if (!confirm('关闭订阅？已经加到手机里的日历会停止更新。')) return;
+    try { await stepped(() => API.req('DELETE', '/v1/daily/calendar-feed')); toast('已关闭订阅'); d.remove() } catch (x) { if (x.code !== 'cancelled') toast('没关掉：' + (x.code || x.message)) }
+  });
+  d.querySelector('[data-icsfile]').addEventListener('change', async e => {
+    const file = e.target.files?.[0]; if (!file) return;
+    if (file.size > 2_000_000) { toast('文件超过 2 MB'); return }
+    try {
+      const r = await API.post('/v1/daily/calendar/import', { ics: await file.text(), tz: DAILY.tz });
+      toast(`导入 ${r.imported} 个日程` + (r.skipped ? `，跳过 ${r.skipped} 个重复` : '') + (r.recurring ? `；${r.recurring} 个重复日程只导入了第一次` : ''));
+      DAILY.real = true; await liveDaily();
+    } catch (x) { toast(x.status === 422 ? '这不是能读的 .ics 文件' : '没导入：' + (x.code || x.message)) }
+  });
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-act="dSync"]'); if (!b || !DAILY.on) return;
+  e.stopImmediatePropagation(); syncModal();
+}, true);
+
+/* 目标（DS-2）：风险是算出来的；拆待办 / 排时间 / 起草检查交给日程助手，建议回到收件箱 */
+DAILY.checkins = [];
+const _liveDailyGoals = liveDaily;
+liveDaily = async function () {
+  await _liveDailyGoals();
+  if (DAILY.on && DAILY.real) { DAILY.checkins = await API.get('/v1/daily/checkins?limit=4').catch(() => []) || []; render() }
+};
+function mondayOf(day) { const d = pd(day); const back = (d.getDay() + 6) % 7; return ymd(new Date(d.getTime() - back * 864e5)) }
+const _goalAdviceProto = goalAdvice;
+goalAdvice = function (g) {
+  const real = DAILY.goals.get(g.id); if (!real) return _goalAdviceProto(g);
+  const pct = Math.round(real.progress * 100);
+  if (real.days_left == null) return `「${esc(real.title)}」进度 ${pct}%。给它定个截止日期，日程助手就能算出是否落后。`;
+  if (!real.milestones.length) return `「${esc(real.title)}」还剩 ${real.days_left} 天。先加几个里程碑，进度才算得出来。`;
+  const late = real.late_days;
+  const pace = late == null ? '还没有进度，算不出速度' : late > 0 ? `按现在的速度会晚 ${late} 天` : late < 0 ? `按现在的速度会提前 ${-late} 天` : '正好赶上';
+  return `日程助手：「${esc(real.title)}」还剩 ${real.days_left} 天、进度 ${pct}%（按时间应到 ${Math.round((real.expected_progress || 0) * 100)}%），${pace}。点「排进日历」让它按你的空档排几个时间块。`;
+};
+const _weekTextProto = weekText;
+weekText = function () {
+  if (!DAILY.real) return _weekTextProto();
+  const now = DAILY.checkins.find(c => c.week === mondayOf(DTODAY));
+  return now ? now.text : '';
+};
+function askScheduler(goalId, kind, extra) {
+  const daily = LIVE.spaces?.daily;
+  const bot = botBySlug('scheduler');
+  if (!daily?.group_id || !bot) { toast('日常群聊还没准备好'); return }
+  API.post(`/v1/daily/goals/${goalId}/ask`, { kind, bot_id: bot.id, conversation_id: daily.group_id, tz: DAILY.tz, ...extra })
+    .then(() => toast({ split: '已交给日程助手拆分，拆好的待办会进收件箱等你确认', plan: '已交给日程助手排时间，时间块会进收件箱等你确认', weekly: '日程助手在日常群聊里起草本周检查' }[kind]),
+      x => toast('没交出去：' + (x.code || x.message)));
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-act]'); if (!b || !DAILY.on || !DAILY.real) return;
+  const act = b.dataset.act;
+  if (!['gSplit', 'gMs', 'gPlan', 'gWeek', 'gMsEdit'].includes(act)) return;
+  const g = GOALS.find(x => x.id === S.life.goal) || GOALS[0]; const real = g && DAILY.goals.get(g.id);
+  if (!real) return;
+  e.stopImmediatePropagation();
+  const stone = b.dataset.i !== undefined ? g.ms[+b.dataset.i] : null;
+  if (act === 'gSplit' && stone?._id) askScheduler(real.id, 'split', { milestone_id: stone._id });
+  else if (act === 'gPlan') askScheduler(real.id, 'plan');
+  else if (act === 'gMs') {
+    const title = (prompt('里程碑：一句话（例如：完成消融实验）') || '').trim(); if (!title) return;
+    const due = (prompt('截止日期（YYYY-MM-DD，可空）') || '').trim();
+    dailyThen(API.post(`/v1/daily/goals/${real.id}/milestones`, { title: title.slice(0, 120), ...(/^\d{4}-\d{2}-\d{2}$/.test(due) ? { due } : {}) }), '已加里程碑');
+  } else if (act === 'gMsEdit' && stone?._id) {
+    const v = prompt(`「${stone.t}」进度（0–100）`, String(Math.round(stone.p * 100))); if (v === null) return;
+    const n = Math.max(0, Math.min(100, Number(v))); if (Number.isNaN(n)) return;
+    dailyThen(API.patch('/v1/daily/milestones/' + stone._id, { version: stone._ver, progress: n / 100, ...(n >= 100 ? { state: 'done' } : n > 0 ? { state: 'run' } : {}) }), '已更新进度');
+  } else if (act === 'gWeek') {
+    const text = document.getElementById('wkIn')?.value.trim();
+    if (!text) { askScheduler(real.id, 'weekly'); return }
+    dailyThen(API.req('PUT', '/v1/daily/checkins/' + mondayOf(DTODAY), { text: text.slice(0, 1000) }), '已记录本周检查');
+  }
+}, true);

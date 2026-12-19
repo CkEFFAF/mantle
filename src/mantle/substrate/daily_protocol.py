@@ -42,7 +42,9 @@ class InvalidPlannerValue(ValueError):
 class Source:
     """Where a row came from: the user, a bot (capture / routine), or the quick-add parser."""
 
-    kind: Literal["user", "bot", "quick_add", "capture", "routine", "learning", "research"] = "user"
+    kind: Literal[
+        "user", "bot", "quick_add", "capture", "routine", "learning", "research", "import"
+    ] = "user"
     bot_id: UUID | None = None
     note: str | None = None
 
@@ -119,6 +121,15 @@ class Goal:
 
 
 @dataclass(frozen=True, slots=True)
+class Checkin:
+    """One weekly goal check-in; ``week`` is that week's Monday."""
+
+    week: date
+    text: str
+    updated_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class DayMark:
     day: date
     labels: tuple[str, ...]
@@ -169,6 +180,12 @@ def check_key_result(result: KeyResult) -> None:
     check_text("unit", result.unit, 16, required=False)
     if result.target <= 0 or result.current < 0:
         raise InvalidPlannerValue("target")
+
+
+def check_checkin(week: date, text: str) -> str:
+    if week.isoweekday() != 1:
+        raise InvalidPlannerValue("week")
+    return check_text("text", text, 1000)
 
 
 def check_marks(labels: tuple[str, ...]) -> tuple[str, ...]:
@@ -237,3 +254,13 @@ class PlannerStore(Protocol):
     async def set_marks(
         self, ctx: TenantContext, day: date, labels: tuple[str, ...]
     ) -> DayMark: ...
+
+    async def checkins(self, ctx: TenantContext, *, limit: int = 12) -> list[Checkin]:
+        """Newest week first."""
+        ...
+
+    async def save_checkin(
+        self, ctx: TenantContext, week: date, text: str, now: datetime
+    ) -> Checkin:
+        """Write (or rewrite) the check-in of the week starting ``week`` (a Monday)."""
+        ...

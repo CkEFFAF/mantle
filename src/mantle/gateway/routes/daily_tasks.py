@@ -1,0 +1,88 @@
+"""Hand daily work to a dedicated bot: a visible request in the chat plus a task (0007 §3)."""
+
+from uuid import UUID
+
+from fastapi import Request
+
+from mantle.core.errors import ErrorCode, MantleError
+from mantle.core.protocol import Clock, IdSource
+from mantle.core.tenancy import TenantContext
+from mantle.substrate.conversations import PostgresConversationStore
+from mantle.substrate.conversations_protocol import MessageDraft
+from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.tasks import PostgresTaskStore
+from mantle.substrate.tasks_protocol import TaskDraft, TaskNotFound
+
+from ..authentication import identity_database
+
+
+async def hand_to_bot(
+    request: Request,
+    ctx: TenantContext,
+    *,
+    bot_id: UUID,
+    conversation_id: UUID,
+    text: str,
+    title: str,
+    brief: str,
+    source: str,
+) -> tuple[UUID, UUID]:
+    """Post ``text`` as the user's message and give the bot a task carrying ``brief``.
+
+    The chat must be the user's and the bot one of its members (404 otherwise, as for any
+    other account's chat). Returns the message and task ids.
+    """
+    database = await identity_database(request)
+    clock: Clock = request.app.state.daily_clock
+    events = PostgresEventLog(database, clock)
+    conversations = PostgresConversationStore(database, events)
+    conversation = await conversations.get(ctx, conversation_id)
+    if (
+        conversation is None
+        or conversation.archived_at is not None
+        or bot_id not in conversation.bot_ids
+    ):
+        raise MantleError(ErrorCode.NOT_FOUND, "Item unavailable", status_code=404)
+    tasks = PostgresTaskStore(database, events)
+    ids: IdSource = request.app.state.daily_ids
+    message_id, task_id = ids(), ids()
+    now = clock.now()
+    try:
+        async with database.unit_of_work(ctx) as work:
+            await conversations.post(
+                ctx,
+                MessageDraft(
+                    message_id, conversation.id, "user", ctx.user_id, "user", [], text[:4000]
+                ),
+                now,
+                work=work,
+            )
+            await tasks.create(
+                ctx,
+                TaskDraft(
+                    task_id,
+                    bot_id,
+                    title[:200],
+                    {
+                        "kind": "user",
+                        "id": str(ctx.user_id),
+                        "message_id": str(message_id),
+                        "source": source,
+                        "trust": "internal",
+                    },
+                    brief[:20000],
+                    scope_id=conversation.scope_id if conversation.kind == "project" else None,
+                    conversation_id=conversation.id,
+                ),
+                now,
+                work=work,
+            )
+            await conversations.assign_task(ctx, message_id, task_id, work=work)
+    except TaskNotFound:
+        raise MantleError(
+            ErrorCode.VALIDATION_FAILED, "The bot is not available", status_code=422
+        ) from None
+    wake = getattr(request.app.state, "supervision_run_wake", None)
+    if wake is not None:
+        wake.set()
+    return message_id, task_id

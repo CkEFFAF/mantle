@@ -49,6 +49,7 @@ async def planner_db(
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             for sql in (
                 "DELETE FROM public.daily_day_marks WHERE owner_id=ANY(%s::uuid[])",
+                "DELETE FROM public.daily_goal_checkins WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.daily_key_results WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.daily_milestones WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.daily_todos WHERE owner_id=ANY(%s::uuid[])",
@@ -182,3 +183,20 @@ async def test_concurrent_updates_have_one_winner(planner: PlannerStore) -> None
     )
     assert sum(1 for o in outcomes if isinstance(o, Todo)) == 1
     assert all(isinstance(o, (Todo, PlannerConflict)) for o in outcomes)
+
+
+async def test_weekly_checkins(planner: PlannerStore) -> None:
+    monday = date(2026, 12, 14)
+    await planner.save_checkin(ME, monday, "第一版", NOW)
+    again = await planner.save_checkin(ME, monday, "改过的", NOW + timedelta(hours=1))
+    await planner.save_checkin(ME, date(2026, 12, 7), "上周", NOW)
+    assert again.text == "改过的"
+    assert [(c.week, c.text) for c in await planner.checkins(ME)] == [
+        (monday, "改过的"),
+        (date(2026, 12, 7), "上周"),
+    ]
+    assert await planner.checkins(THEM) == []
+    with pytest.raises(InvalidPlannerValue):
+        await planner.save_checkin(ME, date(2026, 12, 15), "周二不是一周的开始", NOW)
+    with pytest.raises(InvalidPlannerValue):
+        await planner.save_checkin(ME, monday, " ", NOW)

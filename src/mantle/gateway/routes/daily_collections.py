@@ -27,14 +27,10 @@ from mantle.substrate.collections_protocol import (
     SecretsUnavailable,
 )
 from mantle.substrate.collections_protocol import Field as Column
-from mantle.substrate.conversations import PostgresConversationStore
-from mantle.substrate.conversations_protocol import MessageDraft
-from mantle.substrate.events import PostgresEventLog
-from mantle.substrate.tasks import PostgresTaskStore
-from mantle.substrate.tasks_protocol import TaskDraft, TaskNotFound
 
 from ..authentication import BrowserPrincipal, identity_database, require_step_up
 from .daily import _keys, collection_store
+from .daily_tasks import hand_to_bot
 
 router = APIRouter(prefix="/v1/daily", tags=["daily"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -529,59 +525,20 @@ async def create_doc_job(
         raise MantleError(
             ErrorCode.VALIDATION_FAILED, "No confirmed rows to write from", status_code=422
         )
-    database = await identity_database(request)
-    clock: Clock = request.app.state.daily_clock
-    events = PostgresEventLog(database, clock)
-    conversations = PostgresConversationStore(database, events)
-    conversation = await conversations.get(ctx, body.conversation_id)
-    if conversation is None or body.bot_id not in conversation.bot_ids:
-        raise MantleError(ErrorCode.NOT_FOUND, "Item unavailable", status_code=404)
-    tasks = PostgresTaskStore(database, events)
-    ids = request.app.state.daily_ids
-    message_id, task_id = ids(), ids()
     names = "、".join(c.name for c, _ in data)
     text = f"用「{names}」里的 {brief.used_rows} 条数据生成「{body.template}」" + (
         f"。要求：{body.instructions.strip()}" if body.instructions.strip() else ""
     )
-    now = clock.now()
-    try:
-        async with database.unit_of_work(ctx) as work:
-            await conversations.post(
-                ctx,
-                MessageDraft(
-                    message_id, conversation.id, "user", ctx.user_id, "user", [], text[:4000]
-                ),
-                now,
-                work=work,
-            )
-            await tasks.create(
-                ctx,
-                TaskDraft(
-                    task_id,
-                    body.bot_id,
-                    brief.title,
-                    {
-                        "kind": "user",
-                        "id": str(ctx.user_id),
-                        "message_id": str(message_id),
-                        "source": "daily.doc",
-                        "trust": "internal",
-                    },
-                    brief.description,
-                    scope_id=conversation.scope_id if conversation.kind == "project" else None,
-                    conversation_id=conversation.id,
-                ),
-                now,
-                work=work,
-            )
-            await conversations.assign_task(ctx, message_id, task_id, work=work)
-    except TaskNotFound:
-        raise MantleError(
-            ErrorCode.VALIDATION_FAILED, "The bot is not available", status_code=422
-        ) from None
-    wake = getattr(request.app.state, "supervision_run_wake", None)
-    if wake is not None:
-        wake.set()
+    message_id, task_id = await hand_to_bot(
+        request,
+        ctx,
+        bot_id=body.bot_id,
+        conversation_id=body.conversation_id,
+        text=text,
+        title=brief.title,
+        brief=brief.description,
+        source="daily.doc",
+    )
     return DocJobReply(
         task_id=task_id, message_id=message_id, used_rows=brief.used_rows, truncated=brief.truncated
     )

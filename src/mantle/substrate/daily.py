@@ -10,6 +10,7 @@ import asyncpg
 from mantle.core.tenancy import TenantContext
 
 from .daily_protocol import (
+    Checkin,
     DayMark,
     Event,
     Goal,
@@ -20,6 +21,7 @@ from .daily_protocol import (
     Source,
     Todo,
     TodoState,
+    check_checkin,
     check_event,
     check_goal,
     check_key_result,
@@ -122,6 +124,15 @@ _MARK_SET = (
     " ON CONFLICT (owner_id,owner_kind,day) DO UPDATE SET labels=EXCLUDED.labels"
 )
 _MARK_DEL = "DELETE FROM public.daily_day_marks WHERE owner_id=$1 AND day=$2"
+_CHECKINS = (
+    "SELECT week,text,updated_at FROM public.daily_goal_checkins WHERE owner_id=$1"
+    " ORDER BY week DESC LIMIT $2"
+)
+_CHECKIN_SET = (
+    "INSERT INTO public.daily_goal_checkins(owner_kind,owner_id,week,text,created_at,updated_at)"
+    " VALUES ('user',$1,$2,$3,$4,$4) ON CONFLICT (owner_id,owner_kind,week)"
+    " DO UPDATE SET text=EXCLUDED.text,updated_at=EXCLUDED.updated_at RETURNING week,text,updated_at"
+)
 
 
 def _source(value: Any) -> Source:
@@ -394,3 +405,19 @@ class PostgresPlannerStore:
             else:
                 await conn.execute(_MARK_DEL, ctx.user_id, day)
         return DayMark(day, clean)
+
+    @tenant_query
+    async def checkins(self, ctx: TenantContext, *, limit: int = 12) -> list[Checkin]:
+        async with self._db.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(_CHECKINS, ctx.user_id, max(1, min(limit, 52)))
+        return [Checkin(r["week"], r["text"], r["updated_at"]) for r in rows]
+
+    @tenant_query
+    async def save_checkin(
+        self, ctx: TenantContext, week: date, text: str, now: datetime
+    ) -> Checkin:
+        clean = check_checkin(week, text)
+        async with self._db.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(_CHECKIN_SET, ctx.user_id, week, clean, now)
+        assert row is not None
+        return Checkin(row["week"], row["text"], row["updated_at"])

@@ -7,6 +7,7 @@ from uuid import UUID
 from mantle.core.tenancy import TenantContext
 
 from .daily_protocol import (
+    Checkin,
     DayMark,
     Event,
     Goal,
@@ -16,6 +17,7 @@ from .daily_protocol import (
     PlannerNotFound,
     Todo,
     TodoState,
+    check_checkin,
     check_event,
     check_goal,
     check_key_result,
@@ -62,6 +64,7 @@ class InMemoryPlannerStore:
         self._goals: _Rows[Goal] = {}
         self._milestones: _Rows[Milestone] = {}
         self._results: _Rows[KeyResult] = {}
+        self._checkins: dict[tuple[UUID, date], Checkin] = {}
         self._marks: dict[tuple[UUID, date], tuple[str, ...]] = {}
 
     async def events_between(
@@ -220,3 +223,15 @@ class InMemoryPlannerStore:
         else:
             self._marks.pop((ctx.user_id, day), None)
         return DayMark(day, clean)
+
+    async def checkins(self, ctx: TenantContext, *, limit: int = 12) -> list[Checkin]:
+        found = [c for (owner, _), c in self._checkins.items() if owner == ctx.user_id]
+        found.sort(key=lambda c: c.week, reverse=True)
+        return found[: max(1, min(limit, 52))]
+
+    async def save_checkin(
+        self, ctx: TenantContext, week: date, text: str, now: datetime
+    ) -> Checkin:
+        saved = Checkin(week, check_checkin(week, text), now)
+        self._checkins[(ctx.user_id, week)] = saved
+        return saved
