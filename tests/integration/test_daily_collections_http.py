@@ -166,11 +166,62 @@ async def test_daily_collections_http(
             )
             assert gone.status_code == 204
             assert (await owner.get("/v1/daily/collections")).json() == []
+            # Documents: a task for the archivist in the daily group chat, built from confirmed,
+            # non-private rows only.
+            spaces = (await owner.post("/v1/workspaces/bootstrap", headers=stepped)).json()
+            daily = next(w for w in spaces if w["key"] == "daily")
+            bots = (await owner.get("/v1/bots")).json()
+            archivist = next(
+                b for b in bots if b["id"] in daily["bot_ids"] and b["name"] == "档案员"
+            )
+            profile = (
+                await owner.post(
+                    "/v1/daily/collections/from-template",
+                    json={"template_key": "contacts"},
+                    headers=stepped,
+                )
+            ).json()
+            job = {
+                "template": "节日问候清单",
+                "collection_ids": [profile["id"]],
+                "bot_id": archivist["id"],
+                "conversation_id": daily["group_id"],
+            }
+            empty = await owner.post("/v1/daily/doc-jobs", json=job, headers=stepped)
+            assert empty.status_code == 422
+            await owner.post(
+                f"/v1/daily/collections/{profile['id']}/rows",
+                json={"values": {"name": "王老师", "relation": "导师", "phone": "13912345678"}},
+                headers=stepped,
+            )
+            assert (
+                await stranger.post("/v1/daily/doc-jobs", json=job, headers=theirs)
+            ).status_code == 404
+            wrong_bot = {**job, "bot_id": str(UUID(int=7))}
+            assert (
+                await owner.post("/v1/daily/doc-jobs", json=wrong_bot, headers=stepped)
+            ).status_code == 404
+            made_job = await owner.post("/v1/daily/doc-jobs", json=job, headers=stepped)
+            assert made_job.status_code == 201, made_job.text
+            assert made_job.json()["used_rows"] == 1
+            task = (await owner.get(f"/v1/tasks/{made_job.json()['task_id']}")).json()
+            assert task["title"] == "生成文档：节日问候清单"
+            assert "王老师" in task["description"] and "13912345678" not in task["description"]
+            assert (
+                await stranger.get(f"/v1/tasks/{made_job.json()['task_id']}")
+            ).status_code == 404
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             owners = ([OWNER, STRANGER],)
             for sql in (
                 "DELETE FROM public.daily_collections WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.messages WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.runs WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.tasks WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.conversations WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.bots WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.scopes WHERE owner_id = ANY(%s::uuid[])"
+                " AND kind IN ('agent', 'project', 'domain')",
                 "DELETE FROM public.events WHERE owner_id = ANY(%s::uuid[])",
             ):
                 conn.execute(sql, owners)

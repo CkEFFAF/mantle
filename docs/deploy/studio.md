@@ -39,6 +39,7 @@ handle {
 
 | 版本 | 内容 |
 | --- | --- |
+| studio-0057 | 无迁移。`/v1/daily/doc-templates`、`POST /v1/daily/doc-jobs`（把选中的已确认、非私密行交给日常群聊里的 Bot 写文档）；「用数据生成文档」接真数据 |
 | studio-0056 | 迁移 0055（集合：`daily_collections`、`daily_fields`、`daily_rows`、`daily_row_versions`；捕获可提 `row`）；`/v1/daily/collection-templates`、`/v1/daily/collections*`、`/v1/daily/rows*`（查看私密需二次验证）；Bot 工具 `daily.collection.query`；集合面板接真数据 |
 | studio-0055 | 迁移 0054（收件箱：`daily_captures`、`daily_route_rules`）；`/v1/daily/captures*`、`/v1/daily/route-rules*`、总览 `inbox_pending`；Bot 工具 `daily.capture`（只给项目在 `/domain:` 下的工作面 Bot）；收件箱面板接真数据 |
 | studio-0054 | 迁移 0053（日常计划：日程、待办、目标、里程碑、关键结果、日标记）；`/v1/daily/*`；原型「个人日常」日历 / 待办 / 目标 / 日标记 / 一句话添加接真数据（无数据时保留示例教程）。迁移在快照副本上演练过升级 → 降级 → 升级 |

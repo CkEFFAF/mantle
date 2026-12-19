@@ -396,7 +396,7 @@ async function liveVault() {
     const cand = c.fields.filter(f => f.type !== 'longtext');
     const pick = new Set([...cand.filter(f => f.required), ...cand.filter(f => f.private), ...cand].slice(0, 4).map(f => f.key));
     const shown = cand.filter(f => pick.has(f.key));
-    COLLS.push({ id: c.id, n: c.name, ic: c.icon, desc: c.description || '', read: readerLabel(c), fields: shown.map(f => f.label), _shown: shown, _real: true,
+    COLLS.push({ id: c.id, n: c.name, ic: c.icon, desc: c.description || '', read: readerLabel(c), fields: shown.map(f => f.label), _shown: shown, _real: true, _ids: rows[i].map(r => r.id),
       rows: rows[i].map(r => { const cells = shown.map(f => cellOf(f, r)); while (cells.length < 4) cells.push(''); cells[4] = r.confirmed ? 0 : 1; cells[5] = rowSource(r); return cells }),
       tpl: c.docs || [] });
   });
@@ -575,4 +575,35 @@ document.addEventListener('click', e => {
   else if (act === 'vReveal' && row) reveal(c, row);
   else if (act === 'vOk' && row) dailyThen(API.post('/v1/daily/rows/' + row.id + '/confirm', { version: row.version }), '已确认');
   else if (act === 'vNo' && row) dailyThen(API.req('DELETE', '/v1/daily/rows/' + row.id), '已丢弃');
+}, true);
+
+/* 用数据生成文档（D-04）：交给档案员，作为日常群聊里的一个任务；只发已确认行的非私密字段 */
+const _pfGenProto = pfGenModal;
+pfGenModal = function () {
+  if (VAULT.list.length) {
+    const ids = new Set(VAULT.list.map(c => c.id));
+    const picked = (S.life.gColls || []).filter(id => ids.has(id));
+    S.life.gColls = picked.length ? picked : [S.life.coll && ids.has(S.life.coll) ? S.life.coll : VAULT.list[0].id];
+  }
+  return _pfGenProto();
+};
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-act="pfgSave"]'); if (!b || !VAULT.list.length) return;
+  e.stopImmediatePropagation();
+  const picked = S.life.gColls || [];
+  const used = COLLS.filter(c => picked.includes(c.id)).flatMap(c => c.rows.map((r, i) => [r, c._ids?.[i]]).filter(([r]) => !r[4]));
+  const boxes = [...document.querySelectorAll('#pfgen .pfuse input[type=checkbox]')];
+  const rowIds = used.map(([, id], i) => boxes[i]?.checked === false ? null : id).filter(Boolean);
+  if (!rowIds.length) { toast('至少勾一条数据'); return }
+  const daily = LIVE.spaces?.daily;
+  const bot = LIVE.bots.find(x => x.slug === 'archivist' && daily?.bot_ids.includes(x.id)) || LIVE.bots.find(x => daily?.bot_ids.includes(x.id));
+  if (!daily?.group_id || !bot) { toast('日常群聊还没准备好，稍后再试'); return }
+  const extra = (prompt('还有什么要求？（可空，例如：突出科研经历、控制在一页）') ?? null);
+  if (extra === null) return;
+  API.post('/v1/daily/doc-jobs', { template: S.life.pfT || '简历', instructions: extra.slice(0, 1000), collection_ids: picked, row_ids: rowIds, bot_id: bot.id, conversation_id: daily.group_id })
+    .then(r => {
+      document.getElementById('pfgen')?.remove();
+      toast(`已交给${bot.name}：用 ${r.used_rows} 条数据写「${S.life.pfT || '简历'}」，写好会出现在日常群聊`);
+      if (typeof refreshChat === 'function') refreshChat();
+    }, x => toast(x.status === 422 ? '选中的数据里没有已确认的条目' : '没交出去：' + (x.code || x.message)));
 }, true);

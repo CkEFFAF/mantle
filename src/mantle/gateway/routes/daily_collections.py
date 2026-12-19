@@ -12,6 +12,7 @@ from mantle.core import context
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock, JsonObject
 from mantle.daily.collections import Vault
+from mantle.daily.docs import DOC_TEMPLATES, build_brief
 from mantle.daily.templates import TEMPLATES
 from mantle.substrate.collections_protocol import (
     Collection,
@@ -26,6 +27,11 @@ from mantle.substrate.collections_protocol import (
     SecretsUnavailable,
 )
 from mantle.substrate.collections_protocol import Field as Column
+from mantle.substrate.conversations import PostgresConversationStore
+from mantle.substrate.conversations_protocol import MessageDraft
+from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.tasks import PostgresTaskStore
+from mantle.substrate.tasks_protocol import TaskDraft, TaskNotFound
 
 from ..authentication import BrowserPrincipal, identity_database, require_step_up
 from .daily import _keys, collection_store
@@ -470,3 +476,112 @@ async def row_history(
     except _HANDLED as error:
         _fail(error)
     return [_version(v) for v in found]
+
+
+class DocJobBody(_Body):
+    template: str = Field(min_length=1, max_length=40)
+    instructions: str = Field(default="", max_length=1000)
+    collection_ids: list[UUID] = Field(min_length=1, max_length=8)
+    row_ids: list[UUID] | None = Field(default=None, max_length=500)
+    """Only these rows (the rest of the chosen collections is left out)."""
+    bot_id: UUID
+    conversation_id: UUID
+
+
+class DocJobReply(_Body):
+    task_id: UUID
+    message_id: UUID
+    used_rows: int
+    truncated: bool
+
+
+class DocTemplateReply(_Body):
+    name: str
+    outline: str
+
+
+@router.get("/doc-templates", openapi_extra=_READ, responses=_ERRORS)
+async def doc_templates(principal: BrowserPrincipal) -> list[DocTemplateReply]:
+    return [DocTemplateReply(name=n, outline=o) for n, o in DOC_TEMPLATES.items()]
+
+
+@router.post("/doc-jobs", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
+async def create_doc_job(
+    body: DocJobBody, request: Request, principal: BrowserPrincipal, service: Service
+) -> DocJobReply:
+    """Hand the chosen rows to a dedicated bot as a task in its chat (m34 §4.2.4).
+
+    Only confirmed rows and non-private fields leave the store; the user's request appears in
+    the chat and the bot's document streams back there.
+    """
+    ctx = principal.tenant()
+    wanted = set(body.row_ids) if body.row_ids is not None else None
+    data = []
+    try:
+        for collection_id in dict.fromkeys(body.collection_ids):
+            collection = await service.store.get_collection(ctx, collection_id)
+            rows = await service.store.rows_for_bots(ctx, collection_id, limit=200)
+            data.append((collection, [r for r in rows if wanted is None or r.id in wanted]))
+    except _HANDLED as error:
+        _fail(error)
+    brief = build_brief(body.template, body.instructions, data)
+    if brief.used_rows == 0:
+        raise MantleError(
+            ErrorCode.VALIDATION_FAILED, "No confirmed rows to write from", status_code=422
+        )
+    database = await identity_database(request)
+    clock: Clock = request.app.state.daily_clock
+    events = PostgresEventLog(database, clock)
+    conversations = PostgresConversationStore(database, events)
+    conversation = await conversations.get(ctx, body.conversation_id)
+    if conversation is None or body.bot_id not in conversation.bot_ids:
+        raise MantleError(ErrorCode.NOT_FOUND, "Item unavailable", status_code=404)
+    tasks = PostgresTaskStore(database, events)
+    ids = request.app.state.daily_ids
+    message_id, task_id = ids(), ids()
+    names = "、".join(c.name for c, _ in data)
+    text = f"用「{names}」里的 {brief.used_rows} 条数据生成「{body.template}」" + (
+        f"。要求：{body.instructions.strip()}" if body.instructions.strip() else ""
+    )
+    now = clock.now()
+    try:
+        async with database.unit_of_work(ctx) as work:
+            await conversations.post(
+                ctx,
+                MessageDraft(
+                    message_id, conversation.id, "user", ctx.user_id, "user", [], text[:4000]
+                ),
+                now,
+                work=work,
+            )
+            await tasks.create(
+                ctx,
+                TaskDraft(
+                    task_id,
+                    body.bot_id,
+                    brief.title,
+                    {
+                        "kind": "user",
+                        "id": str(ctx.user_id),
+                        "message_id": str(message_id),
+                        "source": "daily.doc",
+                        "trust": "internal",
+                    },
+                    brief.description,
+                    scope_id=conversation.scope_id if conversation.kind == "project" else None,
+                    conversation_id=conversation.id,
+                ),
+                now,
+                work=work,
+            )
+            await conversations.assign_task(ctx, message_id, task_id, work=work)
+    except TaskNotFound:
+        raise MantleError(
+            ErrorCode.VALIDATION_FAILED, "The bot is not available", status_code=422
+        ) from None
+    wake = getattr(request.app.state, "supervision_run_wake", None)
+    if wake is not None:
+        wake.set()
+    return DocJobReply(
+        task_id=task_id, message_id=message_id, used_rows=brief.used_rows, truncated=brief.truncated
+    )
