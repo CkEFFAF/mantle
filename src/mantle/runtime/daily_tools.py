@@ -8,8 +8,10 @@ untrusted captures always wait for the user.
 
 import hashlib
 from collections.abc import Awaitable, Callable, Mapping
+from datetime import date, datetime, time, timedelta
 from typing import cast
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from pydantic import JsonValue
 
@@ -21,9 +23,11 @@ from mantle.substrate.captures_protocol import (
     CaptureKind,
     CaptureNotFound,
     CaptureSource,
+    CaptureStore,
     InvalidCapture,
 )
 from mantle.substrate.collections_protocol import CollectionStore
+from mantle.substrate.daily_protocol import PlannerStore, Todo
 
 from .tools import Tool, ToolContext, ToolError, ToolResult
 
@@ -50,8 +54,132 @@ def _cell(value: JsonValue) -> str:
     return str(value)
 
 
+type ZoneOf = Callable[[TenantContext], Awaitable[str]]
+type Now = Callable[[], datetime]
+
+
+def _due(todo: Todo, zone: ZoneInfo) -> str:
+    if todo.due_at is None:
+        return "无日期"
+    local = todo.due_at.astimezone(zone)
+    return local.strftime("%m-%d %H:%M") if todo.due_kind == "datetime" else local.strftime("%m-%d")
+
+
+def _read_tools(
+    planner: PlannerStore, captures: CaptureStore | None, zone_of: ZoneOf, now: Now
+) -> list[Tool]:
+    async def calendar(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        zone = ZoneInfo(await zone_of(call.tenant))
+        today = now().astimezone(zone).date()
+        try:
+            first = date.fromisoformat(str(args["from"])) if args.get("from") else today
+        except ValueError:
+            raise ToolError("from must be an ISO date") from None
+        days = int(cast(int, args.get("days", 1)))
+        start = datetime.combine(first, time(0), zone)
+        end = start + timedelta(days=days)
+        events = await planner.events_between(call.tenant, start, end)
+        todos = [
+            t
+            for t in await planner.todos(
+                call.tenant, states=("open", "done"), due_before=end, limit=300
+            )
+            if t.due_at is not None and t.due_at >= start
+        ]
+        lines = [
+            f"- {e.starts_at.astimezone(zone):%m-%d %H:%M}"
+            + (f"–{e.ends_at.astimezone(zone):%H:%M}" if e.ends_at else "")
+            + f" {e.title}"
+            + (f" @{e.location}" if e.location else "")
+            for e in events
+        ]
+        lines += [
+            f"- 待办截止 {_due(t, zone)} {t.title}{' （已完成）' if t.state == 'done' else ''}"
+            for t in todos
+        ]
+        head = f"{first.isoformat()} 起 {days} 天（{zone.key}）："
+        return ToolResult(head + ("\n" + "\n".join(lines) if lines else " 没有安排。"))
+
+    async def todos(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        zone = ZoneInfo(await zone_of(call.tenant))
+        state = str(args.get("state", "open"))
+        limit = int(cast(int, args.get("limit", 30)))
+        found = await planner.todos(call.tenant, states=(state,), limit=limit)  # type: ignore[arg-type]
+        start = datetime.combine(now().astimezone(zone).date(), time(0), zone)
+        lines = [
+            f"- [{'逾期' if t.state == 'open' and t.due_at is not None and t.due_at < start else t.state}]"
+            f" {t.title}（{_due(t, zone)}，优先级 {t.priority}）"
+            for t in found
+        ]
+        return ToolResult("\n".join(lines) or "没有待办。")
+
+    async def inbox(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        assert captures is not None
+        limit = int(cast(int, args.get("limit", 20)))
+        found = await captures.captures(call.tenant, now(), limit=limit)
+        lines = [f"- [{c.kind}] {c.text}" for c in found]
+        return ToolResult(
+            f"收件箱里有 {len(found)} 条等确认：\n" + "\n".join(lines)
+            if lines
+            else "收件箱是空的。"
+        )
+
+    tools = [
+        Tool(
+            "daily.calendar.list",
+            "The user's calendar: events and to-do deadlines for a few days, in their time zone.",
+            {
+                "type": "object",
+                "properties": {
+                    "from": {"type": "string", "minLength": 10, "maxLength": 10},
+                    "days": {"type": "integer", "minimum": 1, "maximum": 14},
+                },
+                "additionalProperties": False,
+            },
+            "read",
+            calendar,
+        ),
+        Tool(
+            "daily.todos.list",
+            "The user's to-dos (open by default, or done).",
+            {
+                "type": "object",
+                "properties": {
+                    "state": {"type": "string", "enum": ["open", "done"]},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                },
+                "additionalProperties": False,
+            },
+            "read",
+            todos,
+        ),
+    ]
+    if captures is not None:
+        tools.append(
+            Tool(
+                "daily.inbox.list",
+                "What waits in the user's daily inbox for confirmation.",
+                {
+                    "type": "object",
+                    "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 50}},
+                    "additionalProperties": False,
+                },
+                "read",
+                inbox,
+            )
+        )
+    return tools
+
+
 def build_daily_tools(
-    *, submit: Submit, ids: IdSource, collections: CollectionStore | None = None
+    *,
+    submit: Submit,
+    ids: IdSource,
+    collections: CollectionStore | None = None,
+    planner: PlannerStore | None = None,
+    captures: CaptureStore | None = None,
+    zone_of: ZoneOf | None = None,
+    now: Now | None = None,
 ) -> list[Tool]:
     async def query(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         """Rows of collections the user lets this bot read; private fields never appear."""
@@ -167,6 +295,11 @@ def build_daily_tools(
                 )
             ]
             if collections is not None
+            else []
+        ),
+        *(
+            _read_tools(planner, captures, zone_of, now)
+            if planner is not None and zone_of is not None and now is not None
             else []
         ),
     ]

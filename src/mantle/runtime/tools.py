@@ -60,7 +60,15 @@ ALWAYS_AVAILABLE = frozenset(
         "experiments.get",
     }
 )
-WORKSPACE_TOOLS = frozenset({"daily.capture", "daily.collection.query"})
+WORKSPACE_TOOLS = frozenset(
+    {
+        "daily.capture",
+        "daily.collection.query",
+        "daily.calendar.list",
+        "daily.todos.list",
+        "daily.inbox.list",
+    }
+)
 """Offered to the dedicated bots of the research, learning and daily workspaces (0007 §3), whose
 projects live under a ``/domain:`` scope. Other bots keep a read-only default, which matters for
 how untrusted context is isolated from runs that can write."""

@@ -237,6 +237,7 @@ class TriggerEngine:
                     description=template.description,
                     priority=template.priority,
                     scope_id=bot.scope_id,
+                    conversation_id=template.conversation_id,
                     trigger_id=item.id,
                 )
                 try:

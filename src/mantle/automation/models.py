@@ -23,6 +23,9 @@ class TriggerTemplate(Model):
     title: Title
     description: str = Field(default="", max_length=8000)
     priority: int = Field(default=0, strict=True, ge=-100, le=100)
+    conversation_id: UUID | None = None
+    """Post the task's answer in this chat (the bot must be a member); otherwise it stays in
+    the task list."""
 
     @model_validator(mode="after")
     def printable(self) -> Self:

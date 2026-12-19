@@ -198,6 +198,10 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 submit=submit_capture,
                 ids=ids,
                 collections=daily_inbox.vault.store if daily_inbox.vault else None,
+                planner=daily_inbox.planner,
+                captures=daily_inbox.captures,
+                zone_of=daily_inbox.zone,
+                now=clock.now,
             ),
             *build_experiment_tools(
                 PostgresExperimentStore(database),

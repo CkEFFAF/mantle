@@ -1114,3 +1114,6 @@ def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
     from .daily_collections import router as collections_router
 
     app.include_router(collections_router)
+    from .daily_routines import router as routines_router
+
+    app.include_router(routines_router)
