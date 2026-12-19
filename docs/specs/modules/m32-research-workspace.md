@@ -522,14 +522,17 @@ import mantle_sdk as mantle
 run = mantle.init(
     project="3dssg",
     name="edge-pool-v2",
-    variant="edge-pool/v2",          # 新增：想法/变体；也可来自环境变量 MANTLE_VARIANT
-    config=cfg,                       # 完整配置，自动脱敏
-    seed=1234,                        # 新增
-    split={"name": "3dssg-official", "paths": ["data/split_3dssg.py", "data/splits/"]},  # 新增：计算哈希
-    snapshot=True,                    # 新增，默认 True：采集 env/host/git
+    variant="edge-pool/v2",  # 新增：想法/变体；也可来自环境变量 MANTLE_VARIANT
+    config=cfg,  # 完整配置，自动脱敏
+    seed=1234,  # 新增
+    split={
+        "name": "3dssg-official",
+        "paths": ["data/split_3dssg.py", "data/splits/"],
+    },  # 新增：计算哈希
+    snapshot=True,  # 新增，默认 True：采集 env/host/git
 )
-run.checkpoint("ckpt/edge-pool-v2/ep34.pt", step=34, kind="best_val")   # 新增，可多次调用
-run.finish()                                                            # 原有
+run.checkpoint("ckpt/edge-pool-v2/ep34.pt", step=34, kind="best_val")  # 新增，可多次调用
+run.finish()  # 原有
 ```
 
 - 采集：Python 版本（`platform`）；PyTorch / CUDA / cuDNN 版本：`importlib.util.find_spec("torch")` 存在时才导入，失败不报错；驱动与 GPU：`nvidia-smi` 子进程（超时 3 秒），按 `CUDA_VISIBLE_DEVICES` 映射；`packages_hash`：对 `importlib.metadata.distributions()` 的「名称==版本」排序后取 SHA-256；git：`git rev-parse HEAD`、`git rev-parse --abbrev-ref HEAD`、`git status --porcelain`、脏时 `git diff HEAD` 哈希（≤2 MB 时上传）。任何采集失败只记录缺失字段，不影响训练。
@@ -542,10 +545,10 @@ run.finish()                                                            # 原有
 try:
     for epoch in range(cfg.epochs):
         ...
-        run.log({"val/mR@50": m}, step=epoch)      # 每次 log 后检查止损规则
-except mantle.StopRequested as stop:               # 命中规则
-    save_checkpoint(...)                            # 脚本自行收尾
-    raise SystemExit(0)                             # SDK 已以 stopped_by_rule 结束运行
+        run.log({"val/mR@50": m}, step=epoch)  # 每次 log 后检查止损规则
+except mantle.StopRequested as stop:  # 命中规则
+    save_checkpoint(...)  # 脚本自行收尾
+    raise SystemExit(0)  # SDK 已以 stopped_by_rule 结束运行
 ```
 
 - `init(stop_rules="auto"|"off"|[...])`：默认从服务端取适用规则；`off` 时在快照中记录「止损关闭」。
@@ -555,10 +558,15 @@ except mantle.StopRequested as stop:               # 命中规则
 ### 7.3 队列
 
 ```python
-mantle.queue.submit("edge-pool/v3", project="3dssg",
+mantle.queue.submit(
+    "edge-pool/v3",
+    project="3dssg",
     cmd="python train.py --cfg configs/edge_pool_v3.yaml",
-    workdir="~/3dssg-research", gpus=1, min_mem_gb=20)
-mantle.queue.list(project="3dssg")     # 返回排队与运行中项
+    workdir="~/3dssg-research",
+    gpus=1,
+    min_mem_gb=20,
+)
+mantle.queue.list(project="3dssg")  # 返回排队与运行中项
 mantle.queue.cancel(item_id)
 ```
 
@@ -567,11 +575,17 @@ CLI：`python -m mantle_sdk queue submit|list|cancel`。令牌需 `research.queu
 ### 7.4 测试集评测
 
 ```python
-with mantle.test_eval(project="3dssg", variant="edge-pool/v1",
-                      checkpoint="ckpt/edge-pool-v1/best_val.pt", step=41, rule="best_val",
-                      wait=True, timeout_s=86400) as ev:   # 等待用户批准
+with mantle.test_eval(
+    project="3dssg",
+    variant="edge-pool/v1",
+    checkpoint="ckpt/edge-pool-v1/best_val.pt",
+    step=41,
+    rule="best_val",
+    wait=True,
+    timeout_s=86400,
+) as ev:  # 等待用户批准
     metrics = evaluate(model, test_loader)
-    ev.record(metrics)                                      # 单次，重复调用报错
+    ev.record(metrics)  # 单次，重复调用报错
 ```
 
 未批准、已拒绝、已有有效记录时抛 `mantle.TestEvalRejected`（附原因）。CLI：`python -m mantle_sdk test-eval request|status`。
@@ -587,11 +601,13 @@ run.expect("train/loss", at_step=5, op="<", value=2.0)
 
 for epoch in range(cfg.epochs):
     ...
-    run.log({"val/mR@50": m, "train/loss": l}, step=epoch)   # 到达 at_step 时自动核验并发 exp.run.check
+    run.log(
+        {"val/mR@50": m, "train/loss": l}, step=epoch
+    )  # 到达 at_step 时自动核验并发 exp.run.check
     if epoch == cfg.warmup:
         run.stage("warmup_done", step=epoch, metrics={"lr": lr})  # 阶段点：发 exp.run.stage
 
-run.event("data_reloaded", {"shard": 3})   # 自定义事件（类型自动加前缀 exp.custom.）
+run.event("data_reloaded", {"shard": 3})  # 自定义事件（类型自动加前缀 exp.custom.）
 ```
 
 - `expect` 的比较对象：`value`（固定值）、`parent`（父变体最近一次完成运行在同一步的值）、`baseline:B-02`（已登记的复现基线）。核验在 SDK 本地按日志值计算，结果以事件上报，服务器按同样规则复算一次，两者不一致时以服务器为准并标记。

@@ -88,6 +88,7 @@ from .routes import (
     triggers,
     usage,
     workflows,
+    workspaces,
 )
 from .supervision import install as install_supervision
 from .supervision import on_event, run_supervision
@@ -355,6 +356,7 @@ def create_app(
                 app.state.workflow_import_slots = asyncio.Semaphore(2)
                 app.include_router(workflows.router)
             conversations.install(app, clock=clock, ids=next_id)
+            workspaces.install(app, clock=clock, ids=next_id)
             if "m3" in config.features:
                 episodes.install(app)
                 evaluations.install(app)

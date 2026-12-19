@@ -116,6 +116,7 @@ forbidden_modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
     "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention", "mantle.panels",
     "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.gateway", "mantle.bench", "mantle.evals",
+    "mantle.workspaces",
 ]
 
 [[tool.importlinter.contracts]]
@@ -131,6 +132,7 @@ modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
     "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention", "mantle.panels",
     "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.evals",
+    "mantle.workspaces",
 ]
 
 [[tool.importlinter.contracts]]
@@ -140,6 +142,7 @@ source_modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
     "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention", "mantle.panels",
     "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.bench", "mantle.evals",
+    "mantle.workspaces",
 ]
 forbidden_modules = ["mantle.substrate"]
 ignore_imports = [
@@ -196,6 +199,7 @@ source_modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
     "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention", "mantle.panels",
     "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.bench", "mantle.evals",
+    "mantle.workspaces",
 ]
 forbidden_modules = ["mantle.gateway"]
 

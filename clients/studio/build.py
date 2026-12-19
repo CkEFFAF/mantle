@@ -20,11 +20,13 @@ def main() -> None:
     scripts = re.findall(r"<script>(.*?)</script>", html, flags=re.S)
     styles = re.findall(r"<style>(.*?)</style>", html, flags=re.S)
     if len(scripts) != 1 or not styles:
-        raise SystemExit("prototype layout changed: expected one inline <script> and <style> blocks")
+        raise SystemExit(
+            "prototype layout changed: expected one inline <script> and <style> blocks"
+        )
     body = re.sub(r"<script>.*?</script>", "", html, flags=re.S)
     body = re.sub(r"<style>.*?</style>", "", body, flags=re.S)
     # Google Fonts are unreachable for many users; the font stacks fall back to system fonts.
-    body = re.sub(r'<link[^>]+fonts\.googleapis\.com[^>]*>\s*', "", body)
+    body = re.sub(r"<link[^>]+fonts\.googleapis\.com[^>]*>\s*", "", body)
     if DIST.exists():
         shutil.rmtree(DIST)
     DIST.mkdir(parents=True)
@@ -48,7 +50,9 @@ def main() -> None:
         '<link rel="icon" href="/mantle.svg" type="image/svg+xml">\n'
         f'<link rel="stylesheet" href="/studio/app.css?v={tag(css)}">\n'
         f'<script src="/studio/boot.js?v={tag(boot)}"></script>\n'
-        '</head>\n<body>\n' + body.strip() + f'\n<script src="/studio/app.js?v={tag(js)}"></script>\n</body>\n</html>\n'
+        "</head>\n<body>\n"
+        + body.strip()
+        + f'\n<script src="/studio/app.js?v={tag(js)}"></script>\n</body>\n</html>\n'
     )
     body = page
     (DIST / "index.html").write_text(body, encoding="utf-8")

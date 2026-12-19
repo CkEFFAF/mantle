@@ -4,7 +4,7 @@
  * 某 Bot 属于某工作面：bot.projects 含该 domain 作用域或其子项目；没有任何归属的 Bot 出现在所有工作面。
  * 工作面群聊 = kind=project、scope_id=domain 作用域的会话；首条消息时创建。
  */
-const LIVE = { on: false, uid: null, me: null, csrf: null, bots: [], keyOf: {}, idOf: {}, scope: {}, group: {}, direct: {}, loaded: {}, polling: null };
+const LIVE = { on: false, spaces: null, hub: {}, uid: null, me: null, csrf: null, bots: [], keyOf: {}, idOf: {}, scope: {}, group: {}, direct: {}, loaded: {}, polling: null };
 const API = {
   async session() {
     if (LIVE.csrf) return LIVE.csrf;
@@ -57,13 +57,22 @@ async function liveShell() {
     API.get('/v1/me').catch(() => null), API.get('/v1/bots').catch(() => []),
     API.get('/v1/conversations?limit=80').catch(() => []), API.get('/v1/tasks?limit=100').catch(() => []),
   ]);
-  await loadScopes();
+  // Every account gets its three workspaces, dedicated bots and group chats (server: POST /v1/workspaces/bootstrap).
+  const spaces = await API.post('/v1/workspaces/bootstrap').catch(() => null);
+  if (spaces) {
+    LIVE.spaces = Object.fromEntries(spaces.map(w => [w.key, w]));
+    for (const w of spaces) { LIVE.scope[w.key] = w.scope_id; LIVE.hub[w.key] = w.hub_id }
+    const fresh = await API.get('/v1/bots').catch(() => bots); bots.length = 0; bots.push(...fresh);
+    const chats = await API.get('/v1/conversations?limit=80').catch(() => convs); convs.length = 0; convs.push(...chats);
+  } else await loadScopes();
   LIVE.on = true; LIVE.me = me; LIVE.bots = bots.filter(b => b.status !== 'deleted');
   LIVE.bots.forEach(botKey);
   const running = new Map(tasks.filter(t => ['running', 'queued', 'waiting', 'paused'].includes(t.status)).map(t => [t.bot_id, t]));
   for (const ws of Object.keys(WS)) {
-    const members = LIVE.bots.filter(b => inSpace(b, ws));
-    const group = convs.find(c => c.kind === 'project' && c.scope_id === LIVE.scope[ws] && !c.archived_at);
+    const members = LIVE.spaces ? LIVE.spaces[ws].bot_ids.map(id => LIVE.bots.find(b => b.id === id)).filter(Boolean)
+      : LIVE.bots.filter(b => inSpace(b, ws));
+    const group = LIVE.spaces ? convs.find(c => c.id === LIVE.spaces[ws].group_id)
+      : convs.find(c => c.kind === 'project' && c.scope_id === LIVE.hub[ws] && !c.archived_at);
     LIVE.group[ws] = group?.id || null;
     const list = [{ id: 'g', name: (group?.title) || (DOMAIN[ws][1] + '群聊'), st: members.map(b => b.name).join('、') || '还没有 Bot，点「+ 创建 Bot」', members: members.map(b => LIVE.keyOf[b.id]) }];
     for (const b of members) {

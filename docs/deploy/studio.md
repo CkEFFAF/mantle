@@ -29,3 +29,14 @@ handle {
 
 `style-src 'unsafe-inline'` 只用于 `/studio/`：原型大量使用行内样式属性；脚本仍只允许同源文件。随着各面板改为组件渲染，逐步收紧。
 回滚：恢复 `/etc/caddy/Caddyfile.bak.<时间>` 并 `systemctl reload caddy`；React 端回滚见 `snapshots/web-before-<时间>.tgz`。
+
+## 后端发版（不含迁移时）
+
+1. 本地：`uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run lint-imports && uv run pytest tests/unit`；`uv build --wheel`。
+2. 服务器 `/root/mantle-build-00NN/`：`Dockerfile` 以上一个镜像为基础（`FROM mantle-cloud:studio-00MM`），`uv pip install --no-deps --reinstall` 新的 `mantle` wheel，构建时断言 `SCHEMA_HEAD` 并导入 `create_app`；标签 `mantle-cloud:studio-00NN`。
+3. 发版：`pg_dump` 快照到 `snapshots/db-<时间>/`，备份 `release.yaml`，替换镜像标签，`./live up -d --no-build --pull never --no-deps mantle-server mantle-worker`，轮询 `/v1/ready` 120 秒；失败自动恢复 `release.yaml` 并重启旧镜像。
+4. 含迁移时：先用 `rehearse.yaml` 在快照副本上跑迁移与冒烟，再按 `cutover.sh` 的方式切换。
+
+| 版本 | 内容 |
+| --- | --- |
+| studio-0053 | `/v1/workspaces`、`/v1/workspaces/bootstrap`（三个工作面、13 个专职 Bot、群聊）；作用域列表 200 条的 500 修复 |
