@@ -32,6 +32,7 @@ from mantle.substrate.context_source import PostgresContextSource
 from mantle.substrate.context_traces import PostgresContextTraceStore
 from mantle.substrate.continuity import PostgresContinuityStore
 from mantle.substrate.conversations import PostgresConversationStore
+from mantle.substrate.daily import PostgresPlannerStore
 from mantle.substrate.database import Database, WrongDatabaseRole, check_database
 from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.devices import PostgresDeviceRegistry
@@ -497,6 +498,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresContextTraceStore,
             PostgresEvaluationStore,
             PostgresLayoutStore,
+            PostgresPlannerStore,
             PostgresContinuityStore,
             PostgresLibraryStore,
             PostgresDirectory,
@@ -567,6 +569,28 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         }
         | TENANT_EVALUATION_QUERIES
         | TENANT_LAYOUT_QUERIES
+        | {  # test_daily_store.py
+            f"PostgresPlannerStore.{op}"
+            for op in (
+                "events_between",
+                "get_event",
+                "save_event",
+                "delete_event",
+                "todos",
+                "get_todo",
+                "save_todo",
+                "delete_todo",
+                "goals",
+                "save_goal",
+                "delete_goal",
+                "save_milestone",
+                "delete_milestone",
+                "save_key_result",
+                "delete_key_result",
+                "marks_between",
+                "set_marks",
+            )
+        }
         | {
             f"PostgresContinuityStore.{op}"
             for op in (

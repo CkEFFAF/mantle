@@ -30,6 +30,7 @@ APP_ADMIN_FUNCTIONS = {
     "supervision_queued_bots",
     "due_conversation_summaries",
     "due_conversation_episodes",
+    "due_memory_maintenance",
     "defer_episode_job",
     "settle_memory_write",
     "clear_finished_summary_job",

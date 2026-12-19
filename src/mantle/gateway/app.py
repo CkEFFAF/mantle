@@ -46,6 +46,7 @@ from .routes import (
     context,
     continuity,
     conversations,
+    daily,
     device_files,
     device_proxy,
     device_sync,
@@ -357,6 +358,7 @@ def create_app(
                 app.include_router(workflows.router)
             conversations.install(app, clock=clock, ids=next_id)
             workspaces.install(app, clock=clock, ids=next_id)
+            daily.install(app, clock=clock, ids=next_id)
             if "m3" in config.features:
                 episodes.install(app)
                 evaluations.install(app)
