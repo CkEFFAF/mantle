@@ -68,5 +68,6 @@ def require_tenant(context: TenantContext | None) -> TenantContext:
 
 
 def validate_scope_limit(limit: int) -> None:
-    if not 1 <= limit <= 200:
-        raise ValueError("Scope list limit must be between 1 and 200")
+    # Routes accept pages of up to 200 and ask the store for one extra row to detect the next page.
+    if not 1 <= limit <= 201:
+        raise ValueError("Scope list limit must be between 1 and 201")

@@ -28,8 +28,13 @@ def main() -> None:
     if DIST.exists():
         shutil.rmtree(DIST)
     DIST.mkdir(parents=True)
-    css = "\n".join(styles)
-    js = scripts[0]
+    # Editable sources: the prototype markup stays the contract; script and styles come from src/ (which
+    # started as exact copies of the prototype) plus the live data layer injected inside the same IIFE.
+    css = (ROOT / "src/app.css").read_text(encoding="utf-8")
+    js = (ROOT / "src/app.js").read_text(encoding="utf-8")
+    if "/*@LIVE@*/" not in js:
+        raise SystemExit("src/app.js lost the /*@LIVE@*/ marker")
+    js = js.replace("/*@LIVE@*/", (ROOT / "src/live.js").read_text(encoding="utf-8"), 1)
     tag = lambda text: hashlib.sha256(text.encode()).hexdigest()[:10]  # noqa: E731
     (DIST / "app.css").write_text(css, encoding="utf-8")
     (DIST / "app.js").write_text(js, encoding="utf-8")
