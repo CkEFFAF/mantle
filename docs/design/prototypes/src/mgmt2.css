@@ -1,0 +1,3 @@
+.wsscope{display:flex;flex-direction:column;gap:2px;margin-bottom:6px}.wsscope button{display:flex;gap:10px;align-items:center;padding:8px 10px;border-radius:10px;text-align:left;border:1px solid transparent}.wsscope button span{display:flex;flex-direction:column;min-width:0}.wsscope small{font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.wsscope button[aria-current="true"]{background:var(--surface);border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}.wsscope button:hover{background:var(--gray-soft)}
+.mgtop>.small{margin-left:4px}
+@media (max-width:760px){.wsscope{flex-direction:row}.wsscope small{display:none}}

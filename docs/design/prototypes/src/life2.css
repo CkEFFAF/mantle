@@ -1,0 +1,15 @@
+/* ---------- 日常 v2 ---------- */
+.inbx{display:flex;flex-direction:column;gap:12px}.inl{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.inl li{display:flex;gap:10px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surface);flex-wrap:wrap}
+.ink{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;background:var(--accent-soft);color:var(--accent);flex:none}
+.inm{flex:1;min-width:200px;display:flex;flex-direction:column;gap:2px}.inm q{font-size:13px;color:var(--muted)}.inm small{display:flex;gap:4px;align-items:center}
+.inTo{width:auto;height:32px;font-size:13px;max-width:200px}.inb{display:flex;gap:4px}
+.vmeta{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.vtab tr.pend>*{background:var(--amber-soft)}.vfoot{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.rtops{grid-template-columns:300px minmax(0,1fr)}.rtl{display:flex;flex-direction:column;gap:6px}.rti{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;background:var(--gray-soft);flex:none}
+.rttpl{border:1px dashed var(--line);border-radius:12px;padding:8px 10px}.rttpl summary{cursor:pointer}.rtt{display:flex;gap:8px;align-items:flex-start;width:100%;text-align:left;padding:6px;border-radius:8px;margin-top:4px}.rtt:hover{background:var(--gray-soft)}.rtt span{display:flex;flex-direction:column}.rtt small{font-size:11.5px}
+.rtflow{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:0}.rtflow li{display:flex;gap:10px;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface);position:relative;margin-bottom:14px;font-size:13.5px}
+.rtflow li:not(:last-child)::after{content:'';position:absolute;left:28px;bottom:-15px;height:14px;border-left:2px solid var(--line)}
+.rtflow li.trig{background:var(--bg)}.rtflow li.addst{flex-wrap:wrap;border-style:dashed}
+.sk{display:inline-flex;gap:4px;align-items:center;flex:none;min-width:92px;font-size:12px;font-weight:600;color:var(--sc);background:color-mix(in srgb,var(--sc) 12%,transparent);padding:3px 8px;border-radius:8px}
+.rtsa{margin-left:auto;display:flex;gap:2px}.rtout{border-top:1px solid var(--line2);padding-top:12px;display:flex;flex-direction:column;gap:10px}.rtout>.row{display:flex;gap:8px;align-items:center}
+@container (max-width:760px){.rtops{grid-template-columns:1fr}}
