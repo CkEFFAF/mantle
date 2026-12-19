@@ -584,8 +584,22 @@ pfGenModal = function () {
     const ids = new Set(VAULT.list.map(c => c.id));
     const picked = (S.life.gColls || []).filter(id => ids.has(id));
     S.life.gColls = picked.length ? picked : [S.life.coll && ids.has(S.life.coll) ? S.life.coll : VAULT.list[0].id];
+    const tpls = pfTpls(S.life.gColls);
+    if (!tpls.includes(S.life.pfT)) S.life.pfT = tpls[0];
   }
-  return _pfGenProto();
+  const out = _pfGenProto();
+  if (VAULT.list.length) {
+    const go = document.querySelector('#pfgen [data-act="pfgSave"]'); if (go) go.textContent = '交给档案员写';
+    const exp = document.querySelector('#pfgen .impbtns [data-act="toast"]'); if (exp) exp.hidden = true;
+    const note = document.querySelector('#pfgen .pfprev p.small'); if (note) note.textContent = '每句的上标对应一条数据；没有依据的内容不会写进去。写好的文档会出现在日常群聊里。';
+  }
+  return out;
+};
+const _pfTplsProto = pfTpls;
+pfTpls = function (picked) {
+  if (!VAULT.list.length) return _pfTplsProto(picked);
+  const own = VAULT.list.filter(c => (picked || []).includes(c.id)).flatMap(c => c.docs || []);
+  return [...new Set([...own, '简历', '奖学金申请 · 个人事迹', '个人陈述', '获奖清单'])];
 };
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-act="pfgSave"]'); if (!b || !VAULT.list.length) return;

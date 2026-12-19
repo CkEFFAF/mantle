@@ -3186,6 +3186,7 @@ const INBOX=[{id:'i1',kind:'coll',to:'profile',text:'获得校级一等奖学金
  {id:'i5',kind:'goal',to:'g1',text:'里程碑「八股」进展：MySQL 第 1 章考核 90%',src:'学习 · 考核结果',by:'co'},
  {id:'i6',kind:'coll',to:'contacts',text:'妈妈 · 上次联系 12/16 电话',src:'和生活助理的对话 · 12/16',by:'lf'},
  {id:'i7',kind:'memory',to:'memory',text:'讨厌早上 9 点前开会',src:'和日程助手的对话 · 12/12',by:'sc'}];
+function pfTpls(picked){return ['简历','奖学金申请 · 个人事迹','个人陈述','获奖清单','本月订阅支出','保修清单']}
 function vReadOpts(c){return `<option>${c.read}</option><option>所有接入的 Bot</option><option>只有我</option>`}
 function inOpts(it){return [['todo','待办'],['cal','日程'],['g1','目标：秋招'],['memory','记忆'],...COLLS.map(c=>[c.id,'集合：'+c.n])]}
 const IK={todo:['待办','check2'],event:['日程','cal'],coll:['集合','table'],goal:['目标进展','flagS'],memory:['记忆','brain']};
@@ -3230,7 +3231,7 @@ PANEL_EXTRA.vault=()=>{const c=COLLS.find(x=>x.id===S.life.coll)||COLLS[0];const
 pfGenModal=function(){document.getElementById('pfgen')?.remove();const d=document.createElement('div');d.id='pfgen';d.className='lmodal';const t=S.life.pfT||'简历';const picked=S.life.gColls||['profile'];
   const used=COLLS.filter(c=>picked.includes(c.id)).flatMap(c=>c.rows.filter(r=>!r[4]).map(r=>[c,r]));
   d.innerHTML=`<div class="lmbox" style="max-width:900px"><div class="lmh"><h3>用数据生成文档</h3><button class="iconbtn sm" data-act="pfgClose" aria-label="关闭">${ic('x',16)}</button></div>
-   <div class="exf"><span style="width:60px">模板</span><div class="tchips">${['简历','奖学金申请 · 个人事迹','个人陈述','获奖清单','本月订阅支出','保修清单'].map(n=>`<button class="tchip nob" aria-pressed="${n===t}" data-act="pfT" data-t="${n}">${n}</button>`).join('')}<button class="tchip nob" data-act="toast" data-msg="原型：上传 Word 模板或学校的申请表，Bot 识别要填的栏位">${ic('upload',12)} 用我的模板</button></div></div>
+   <div class="exf"><span style="width:60px">模板</span><div class="tchips">${pfTpls(picked).map(n=>`<button class="tchip nob" aria-pressed="${n===t}" data-act="pfT" data-t="${n}">${n}</button>`).join('')}<button class="tchip nob" data-act="toast" data-msg="原型：上传 Word 模板或学校的申请表，Bot 识别要填的栏位">${ic('upload',12)} 用我的模板</button></div></div>
    <div class="exf"><span style="width:60px">数据</span><div class="tchips">${COLLS.map(c=>`<button class="tchip nob" aria-pressed="${picked.includes(c.id)}" data-act="gColl" data-id="${c.id}">${ic(c.ic,12)} ${c.n}</button>`).join('')}</div></div>
    <div class="pfgen"><div><b class="small">用到的条目 ${used.length}（取消勾选就不用）</b><ul class="pfuse">${used.map(([c,r])=>`<li><label class="chk"><input type="checkbox" checked> ${esc(r[1]||r[0])}</label><small class="muted">${c.n}</small></li>`).join('')}</ul><p class="small muted">待确认的条目、私密字段不会发给模型；私密字段只在你本机导出时填入。</p></div>
     <div class="pfprev"><b>${t}</b><p>${used.slice(0,4).map((u,i)=>`${esc(u[1][1]||u[1][0])}<sup class="cite">${i+1}</sup>`).join('；')}……</p><p class="small muted">每句的上标对应一条数据；没有依据的内容不会写进去。生成后在协同文档里打开，可以继续改或让 AI 改。</p></div></div>
