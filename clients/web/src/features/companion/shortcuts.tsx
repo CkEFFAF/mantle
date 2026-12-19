@@ -55,12 +55,32 @@ export function Bubbles({ style, enabled, approvals, unread, run, resources }: {
   const keys: (Destination | 'resources')[] = [first[0] ?? 'ask', ...(resources ? ['resources' as const] : []), ...first.slice(1), 'shortcuts']
   const small = style.width < 80
   const size = small ? 52 : 58
-  const radius = small ? 128 : 150
-  const step = (small ? 27 : 25) * Math.PI / 180
+  let radius = small ? 128 : 150
+  // Neighbouring bubbles keep a fixed gap: the angular step follows from the radius.
+  const stepFor = (r: number) => 2 * Math.asin(Math.min(1, (size + 8) / 2 / r))
+  let step = stepFor(radius)
   const x = style.left + style.width / 2
   const y = style.top + (style.height ?? style.width) / 2
-  // Fan toward the viewport centre so bubbles stay on screen wherever the mascot was dragged.
-  const toward = Math.atan2(innerHeight / 2 - y, innerWidth / 2 - x)
+  // Fan toward the viewport centre, then rotate the arc until every bubble fits on screen (corners included),
+  // so bubbles never get squeezed onto each other at an edge.
+  const centre = Math.atan2(innerHeight / 2 - y, innerWidth / 2 - x)
+  const spread = (keys.length - 1) / 2
+  const fits = (base: number) => keys.every((_, i) => {
+    const angle = base + (i - spread) * step
+    const bx = x + radius * Math.cos(angle), by = y + radius * Math.sin(angle)
+    return bx - size / 2 >= 6 && bx + size / 2 <= innerWidth - 6 && by - size / 2 >= 6 && by + size / 2 <= innerHeight - 6
+  })
+  let toward = centre
+  // In a corner a wide arc cannot fit: widen the radius (which tightens the angle) until it does.
+  search: for (; radius <= 280; radius += 20) {
+    step = stepFor(radius)
+    for (let turn = 0; turn <= 120; turn += 5) {
+      const rad = turn * Math.PI / 180
+      if (fits(centre + rad)) { toward = centre + rad; break search }
+      if (fits(centre - rad)) { toward = centre - rad; break search }
+    }
+  }
+  if (radius > 280) { radius = small ? 128 : 150; step = stepFor(radius) }
   const clamp = (n: number, limit: number) => Math.max(6, Math.min(n - size / 2, limit - size - 6))
   return <div data-bubbles="" role="group" aria-label={zh ? '助手快捷气泡' : 'Assistant bubbles'}>
     {keys.map((key, i) => {
