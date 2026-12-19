@@ -1,0 +1,218 @@
+"""Learning knowledge web: spaces, knowledge points, memberships, links, settings (m31 §2.1, L-01).
+
+A knowledge point (node) belongs to the user, not to a space; spaces hold it as trunk or detail.
+Links join two points with a typed relation. AI-suggested links wait (``suggested``) unless their
+confidence and type meet the user's auto-accept settings, in which case they are accepted but
+``verified`` stays false until the user confirms them. Rows of other accounts raise
+``LearningNotFound``.
+"""
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Literal, Protocol
+from uuid import UUID
+
+from mantle.core.protocol import JsonObject
+from mantle.core.tenancy import TenantContext
+
+type SpaceKind = Literal["interview", "research", "work", "hobby"]
+type KnownState = Literal["none", "inferred", "confirmed", "unsure"]
+type Role = Literal["trunk", "detail", "anchor"]
+type MemberState = Literal["todo", "joined"]
+type LinkType = Literal["pre", "cause", "part", "ana", "con", "ex", "undecided"]
+type Origin = Literal["ai", "material", "user"]
+type LinkStatus = Literal["suggested", "accepted", "ignored"]
+
+SPACE_KINDS: tuple[SpaceKind, ...] = ("interview", "research", "work", "hobby")
+KNOWN_STATES: tuple[KnownState, ...] = ("none", "inferred", "confirmed", "unsure")
+LINK_TYPES: tuple[LinkType, ...] = ("pre", "cause", "part", "ana", "con", "ex", "undecided")
+THINKING_TYPES: frozenset[str] = frozenset({"cause", "ana", "con"})
+"""Types that need the learner's own thinking; they are never auto-accepted by default."""
+
+
+class LearningNotFound(LookupError):
+    """The row does not exist or belongs to someone else."""
+
+
+class LearningConflict(ValueError):
+    def __init__(self, current: int) -> None:
+        super().__init__("The item changed since it was read")
+        self.current = current
+
+
+class InvalidLearning(ValueError):
+    """A value is out of range; the message names the field."""
+
+
+@dataclass(frozen=True, slots=True)
+class Space:
+    id: UUID
+    title: str
+    kind: SpaceKind = "hobby"
+    trunk_order: tuple[UUID, ...] = ()
+    version: int = 1
+    created_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Node:
+    id: UUID
+    label: str
+    sense: str = ""
+    """One line telling this point apart from others with the same label."""
+    gist: str = ""
+    aliases: tuple[str, ...] = ()
+    known_state: KnownState = "none"
+    version: int = 1
+    created_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Membership:
+    space_id: UUID
+    node_id: UUID
+    role: Role = "detail"
+    state: MemberState = "todo"
+    joined_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Evidence:
+    quote: str
+    source_id: UUID | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Link:
+    id: UUID
+    src: UUID
+    dst: UUID
+    type: LinkType
+    note: str = ""
+    reason: str = ""
+    confidence: float = 1.0
+    origin: Origin = "user"
+    status: LinkStatus = "accepted"
+    verified: bool = True
+    evidence: tuple[Evidence, ...] = ()
+    created_by: JsonObject = field(default_factory=dict)
+    version: int = 1
+    created_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Settings:
+    auto_threshold: float = 0.85
+    auto_types: tuple[LinkType, ...] = ("part", "ex", "pre")
+    ask_batch: int = 5
+    auto_calibrate: bool = True
+    version: int = 0
+    """0 until the user saves settings for the first time."""
+
+
+def _text(name: str, value: str, limit: int, *, required: bool = False) -> None:
+    clean = value.strip()
+    if (required and not clean) or len(clean) > limit:
+        raise InvalidLearning(name)
+
+
+def check_space(space: Space) -> None:
+    _text("title", space.title, 80, required=True)
+    if space.kind not in SPACE_KINDS or len(space.trunk_order) > 12:
+        raise InvalidLearning("kind")
+
+
+def check_node(node: Node) -> None:
+    _text("label", node.label, 60, required=True)
+    _text("sense", node.sense, 80)
+    _text("gist", node.gist, 400)
+    if len(node.aliases) > 8 or any(not a.strip() or len(a) > 60 for a in node.aliases):
+        raise InvalidLearning("aliases")
+    if node.known_state not in KNOWN_STATES:
+        raise InvalidLearning("known_state")
+
+
+def check_link(link: Link) -> None:
+    if link.src == link.dst:
+        raise InvalidLearning("dst")
+    if link.type not in LINK_TYPES:
+        raise InvalidLearning("type")
+    if link.type == "undecided" and link.status != "suggested":
+        raise InvalidLearning("type")
+    _text("note", link.note, 200)
+    _text("reason", link.reason, 200)
+    if not 0.0 <= link.confidence <= 1.0:
+        raise InvalidLearning("confidence")
+    if len(link.evidence) > 3 or any(len(e.quote) > 120 for e in link.evidence):
+        raise InvalidLearning("evidence")
+
+
+def check_settings(settings: Settings) -> None:
+    if not 0.70 <= settings.auto_threshold <= 0.95:
+        raise InvalidLearning("auto_threshold")
+    if not 3 <= settings.ask_batch <= 10:
+        raise InvalidLearning("ask_batch")
+    if any(t not in LINK_TYPES or t == "undecided" for t in settings.auto_types):
+        raise InvalidLearning("auto_types")
+
+
+class LearningStore(Protocol):
+    async def spaces(self, ctx: TenantContext) -> list[Space]: ...
+
+    async def save_space(
+        self, ctx: TenantContext, space: Space, now: datetime, *, expected: int | None = None
+    ) -> Space: ...
+
+    async def delete_space(self, ctx: TenantContext, space_id: UUID) -> None:
+        """Removes the space and its memberships; the points and links stay in the web."""
+        ...
+
+    async def nodes(
+        self, ctx: TenantContext, *, ids: tuple[UUID, ...] | None = None, text: str | None = None
+    ) -> list[Node]:
+        """All points (or these ids, or matching ``text`` in label / alias / sense)."""
+        ...
+
+    async def save_node(
+        self, ctx: TenantContext, node: Node, now: datetime, *, expected: int | None = None
+    ) -> Node:
+        """A duplicate label + sense raises ``LearningConflict``."""
+        ...
+
+    async def delete_node(self, ctx: TenantContext, node_id: UUID) -> None: ...
+
+    async def memberships(
+        self, ctx: TenantContext, space_id: UUID | None = None
+    ) -> list[Membership]: ...
+
+    async def set_membership(
+        self, ctx: TenantContext, membership: Membership, now: datetime
+    ) -> Membership: ...
+
+    async def remove_membership(
+        self, ctx: TenantContext, space_id: UUID, node_id: UUID
+    ) -> None: ...
+
+    async def links(
+        self,
+        ctx: TenantContext,
+        *,
+        statuses: tuple[LinkStatus, ...] = ("accepted",),
+        node_ids: tuple[UUID, ...] | None = None,
+    ) -> list[Link]: ...
+
+    async def get_link(self, ctx: TenantContext, link_id: UUID) -> Link: ...
+
+    async def save_link(
+        self, ctx: TenantContext, link: Link, now: datetime, *, expected: int | None = None
+    ) -> Link:
+        """A live link with the same ends and type raises ``LearningConflict``."""
+        ...
+
+    async def delete_link(self, ctx: TenantContext, link_id: UUID) -> None: ...
+
+    async def settings(self, ctx: TenantContext) -> Settings: ...
+
+    async def save_settings(
+        self, ctx: TenantContext, settings: Settings, now: datetime, *, expected: int
+    ) -> Settings: ...

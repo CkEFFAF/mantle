@@ -116,7 +116,7 @@ forbidden_modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
     "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention", "mantle.panels",
     "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.gateway", "mantle.bench", "mantle.evals",
-    "mantle.workspaces", "mantle.daily",
+    "mantle.workspaces", "mantle.daily", "mantle.learning",
 ]
 
 [[tool.importlinter.contracts]]
@@ -132,7 +132,7 @@ modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
     "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention", "mantle.panels",
     "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.evals",
-    "mantle.workspaces", "mantle.daily",
+    "mantle.workspaces", "mantle.daily", "mantle.learning",
 ]
 
 [[tool.importlinter.contracts]]
@@ -142,7 +142,7 @@ source_modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
     "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention", "mantle.panels",
     "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.bench", "mantle.evals",
-    "mantle.workspaces", "mantle.daily",
+    "mantle.workspaces", "mantle.daily", "mantle.learning",
 ]
 forbidden_modules = ["mantle.substrate"]
 ignore_imports = [
@@ -190,6 +190,7 @@ ignore_imports = [
     "mantle.** -> mantle.substrate.captures_protocol",
     "mantle.** -> mantle.substrate.collections_protocol",
     "mantle.** -> mantle.substrate.calendar_feeds_protocol",
+    "mantle.** -> mantle.substrate.learning_protocol",
     "mantle.** -> mantle.substrate.device_access_protocol",
     "mantle.** -> mantle.substrate.experiments_protocol",
     "mantle.** -> mantle.substrate.backup_protocol",
@@ -203,7 +204,7 @@ source_modules = [
     "mantle.auth", "mantle.context", "mantle.trust", "mantle.runtime", "mantle.automation",
     "mantle.models", "mantle.fabric", "mantle.files", "mantle.convo", "mantle.attention", "mantle.panels",
     "mantle.plugins", "mantle.importer", "mantle.ops", "mantle.memory", "mantle.bench", "mantle.evals",
-    "mantle.workspaces", "mantle.daily",
+    "mantle.workspaces", "mantle.daily", "mantle.learning",
 ]
 forbidden_modules = ["mantle.gateway"]
 

@@ -60,6 +60,7 @@ from .routes import (
     imports,
     inbox,
     layouts,
+    learning,
     library,
     login,
     mcp,
@@ -359,6 +360,7 @@ def create_app(
             conversations.install(app, clock=clock, ids=next_id)
             workspaces.install(app, clock=clock, ids=next_id)
             daily.install(app, clock=clock, ids=next_id, public_url=config.public_url)
+            learning.install(app, clock=clock, ids=next_id)
             if "m3" in config.features:
                 episodes.install(app)
                 evaluations.install(app)
