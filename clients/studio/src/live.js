@@ -177,3 +177,119 @@ renderTop = function () {
 };
 setInterval(() => { if (LIVE.on && document.visibilityState === 'visible') livePending().then(() => { if (S.atab === 'pending') renderAsst() }) }, 30000);
 liveShell();
+
+/* ---------- 真实数据层 · 第 2 期：个人日常（日历、待办、目标、日标记、一句话添加） ----------
+ * 后端：/v1/daily/*（0053）。没有任何个人数据时保留原型示例作为体验教程；有了第一条真实数据就整体切换。
+ */
+const DAILY = { on: false, real: false, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai', todos: new Map(), events: new Map(), goals: new Map(), range: null };
+const SAMPLE = { evts: EVTS.slice(), todos: TODOS.slice(), goals: GOALS.slice(), marks: Object.assign({}, MARKS) };
+const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const hm = d => d.toTimeString().slice(0, 5);
+const MARK_COLOR = { 截止: '--rose', 考试: '--violet', 重要: '--rose', 出差: '--accent', 休息: '--ok', 生日: '--amber' };
+function dueLabel(t) {
+  if (!t.due_at) return '无日期';
+  const d = new Date(t.due_at), day = ymd(d), today = DTODAY;
+  const time = t.due_kind === 'datetime' ? ' ' + hm(d) : '';
+  if (day < today && t.state === 'open') return '今天（已逾期 ' + (d.getMonth() + 1) + '/' + d.getDate() + '）';
+  if (day === today) return '今天' + time;
+  const tomorrow = ymd(new Date(pd(today).getTime() + 864e5));
+  if (day === tomorrow) return '明天' + time;
+  return (d.getMonth() + 1) + '/' + d.getDate() + time;
+}
+function sourceLabel(src) {
+  if (!src) return '手动';
+  if (src.kind === 'quick_add') return '一句话添加';
+  if (src.bot_id && LIVE.keyOf[src.bot_id]) return BOT[LIVE.keyOf[src.bot_id]].n;
+  return { user: '手动', capture: '收件箱', routine: '例程', learning: '学习', research: '研究' }[src.kind] || '手动';
+}
+function monthRange() {
+  const d = pd(S.life.day); const first = new Date(d.getFullYear(), d.getMonth(), 1); const last = new Date(d.getFullYear(), d.getMonth() + 1, 0);
+  return [ymd(new Date(first.getTime() - 7 * 864e5)), ymd(new Date(last.getTime() + 7 * 864e5))];
+}
+async function liveDaily() {
+  const [from, to] = monthRange();
+  const q = 'from=' + from + '&to=' + to + '&tz=' + encodeURIComponent(DAILY.tz);
+  const [cal, todos, goals] = await Promise.all([
+    API.get('/v1/daily/calendar?' + q).catch(() => null), API.get('/v1/daily/todos?state=all&limit=300').catch(() => null),
+    API.get('/v1/daily/goals').catch(() => null),
+  ]);
+  if (!cal || !todos || !goals) return;   // 后端未就绪：保留示例
+  DAILY.on = true; DAILY.range = [from, to];
+  DAILY.real = DAILY.real || cal.events.length + todos.length + goals.length + cal.marks.length > 0;
+  if (!DAILY.real) { render(); return }
+  DAILY.events = new Map(cal.events.map(e => [e.id, e])); DAILY.todos = new Map(todos.map(t => [t.id, t])); DAILY.goals = new Map(goals.map(g => [g.id, g]));
+  EVTS.length = 0;
+  for (const e of cal.events) {
+    const s = new Date(e.starts_at);
+    EVTS.push({ d: ymd(s), t: e.all_day ? '全天' : hm(s), e: e.ends_at ? hm(new Date(e.ends_at)) : undefined, title: e.title, k: e.kind,
+      by: e.source?.bot_id && LIVE.keyOf[e.source.bot_id] ? LIVE.keyOf[e.source.bot_id] : 'me', _id: e.id });
+  }
+  for (const t of cal.todos) if (t.due_kind === 'datetime' && t.state === 'open') {
+    const s = new Date(t.due_at); EVTS.push({ d: ymd(s), t: hm(s), title: t.title, k: 'todo', by: 'me', _todo: t.id });
+  }
+  TODOS.length = 0;
+  for (const t of todos) TODOS.push({ id: t.id, t: t.title, due: dueLabel(t), pri: t.priority, goal: t.goal_id || undefined, src: sourceLabel(t.source), done: t.state === 'done', pending: false });
+  GOALS.length = 0;
+  for (const g of goals) GOALS.push({ id: g.id, title: g.title, why: g.why || '', due: g.due || '—', color: g.color,
+    ms: g.milestones.length ? g.milestones.map(m => ({ t: m.title, due: m.due || '—', p: m.state === 'done' ? 1 : m.progress, st: m.state, links: [] })) : [{ t: '还没有里程碑', due: '—', p: g.progress, st: 'todo', links: [] }],
+    kr: g.key_results.map(r => [r.label, `${+r.current}/${+r.target}${r.unit ? ' ' + r.unit : ''}`]) });
+  if (GOALS.length && !GOALS.some(g => g.id === S.life.goal)) S.life.goal = GOALS[0].id;
+  for (const k of Object.keys(MARKS)) delete MARKS[k];
+  for (const m of cal.marks) MARKS[m.day] = [m.labels[0], MARK_COLOR[m.labels[0]] || '--accent'];
+  render();
+}
+async function dailyThen(work, okText) {
+  try { await work; if (okText) toast(okText); DAILY.real = true; await liveDaily() }
+  catch (err) { toast(err.status === 409 ? '这条刚被改过，已刷新' : '没成功：' + (err.code || err.message)); liveDaily() }
+}
+document.addEventListener('submit', e => {
+  const f = e.target.closest && e.target.closest('.qadd'); if (!f || !DAILY.on) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  const inp = f.querySelector('input'); const v = inp.value.trim(); if (!v) return; inp.value = '';
+  const text = f.dataset.day && f.dataset.day !== 'todo' && f.dataset.day !== DTODAY && !/今天|明天|后天|周|星期|月|\d+[/-]\d+/.test(v)
+    ? `${+f.dataset.day.slice(5, 7)}月${+f.dataset.day.slice(8)}日 ${v}` : v;
+  dailyThen(API.post('/v1/daily/quick-add', { text, tz: DAILY.tz }).then(r => {
+    if (r.todo) S.life.todoTab = r.todo.due_at && ymd(new Date(r.todo.due_at)) <= DTODAY ? 'today' : 'soon';
+    const x = r.event || r.todo; const when = r.event ? new Date(r.event.starts_at) : r.todo.due_at ? new Date(r.todo.due_at) : null;
+    toast((r.kind === 'event' ? '已加到日历' : '已加待办') + (when ? ' · ' + (when.getMonth() + 1) + '/' + when.getDate() + (r.event || r.todo.due_kind === 'datetime' ? ' ' + hm(when) : '') : '') + ' · ' + x.title);
+  }));
+}, true);
+document.addEventListener('click', e => {
+  if (!DAILY.on) return;
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  const act = b.dataset.act;
+  if (act === 'dShift' || act === 'dToday') { setTimeout(() => { const [from] = monthRange(); if (!DAILY.range || from !== DAILY.range[0]) liveDaily() }, 0); return }
+  if (!DAILY.real) {
+    if (act === 'gAdd') { e.stopImmediatePropagation(); newGoal() }
+    return;
+  }
+  if (act === 'tDone' || act === 'tOk' || act === 'tDel') {
+    const t = DAILY.todos.get(b.dataset.id); if (!t) return;
+    e.stopImmediatePropagation();
+    if (act === 'tDel') dailyThen(API.req('DELETE', '/v1/daily/todos/' + t.id), '已删除');
+    else dailyThen(API.post('/v1/daily/todos/' + t.id + '/complete', { done: t.state !== 'done', version: t.version }));
+  } else if (act === 'dMark') {
+    e.stopImmediatePropagation();
+    const d = b.dataset.d, label = b.dataset.n, has = MARKS[d] && MARKS[d][0] === label;
+    dailyThen(API.req('PUT', '/v1/daily/day-marks/' + d, { labels: has ? [] : [label] }));
+  } else if (act === 'gAdd') { e.stopImmediatePropagation(); newGoal() }
+}, true);
+function newGoal() {
+  const title = (prompt('新目标：一句话写清楚（例如：2027 年秋招拿到研究岗 offer）') || '').trim(); if (!title) return;
+  const why = (prompt('为什么想做到？（可空）') || '').trim().slice(0, 300);
+  dailyThen(API.post('/v1/daily/goals', { title: title.slice(0, 120), why }), '已建目标；可以在目标页加里程碑');
+}
+const _renderTopDaily = renderTop;
+renderTop = function () {
+  _renderTopDaily();
+  if (!DAILY.real) return;
+  const chip = document.querySelector('#top .nextchip'); if (!chip) return;
+  const now = new Date();
+  const next = [...DAILY.events.values()].filter(e => !e.all_day && new Date(e.starts_at) >= now && ymd(new Date(e.starts_at)) === ymd(now)).sort((a, b) => a.starts_at.localeCompare(b.starts_at))[0];
+  if (!next) { chip.hidden = true; return }
+  chip.hidden = false;
+  const mins = Math.round((new Date(next.starts_at) - now) / 6e4);
+  chip.innerHTML = `${ic('clock', 15)}<b style="font-weight:500">${hm(new Date(next.starts_at))} ${esc(next.title)}</b><span class="muted">${mins >= 60 ? Math.floor(mins / 60) + ' 小时 ' + (mins % 60) + ' 分后' : mins + ' 分钟后'}</span>`;
+};
+liveDaily();
+setInterval(() => { if (DAILY.on && document.visibilityState === 'visible') liveDaily() }, 60000);

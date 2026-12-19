@@ -35,8 +35,9 @@ handle {
 1. 本地：`uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run lint-imports && uv run pytest tests/unit`；`uv build --wheel`。
 2. 服务器 `/root/mantle-build-00NN/`：`Dockerfile` 以上一个镜像为基础（`FROM mantle-cloud:studio-00MM`），`uv pip install --no-deps --reinstall` 新的 `mantle` wheel，构建时断言 `SCHEMA_HEAD` 并导入 `create_app`；标签 `mantle-cloud:studio-00NN`。
 3. 发版：`pg_dump` 快照到 `snapshots/db-<时间>/`，备份 `release.yaml`，替换镜像标签，`./live up -d --no-build --pull never --no-deps mantle-server mantle-worker`，轮询 `/v1/ready` 120 秒；失败自动恢复 `release.yaml` 并重启旧镜像。
-4. 含迁移时：先用 `rehearse.yaml` 在快照副本上跑迁移与冒烟，再按 `cutover.sh` 的方式切换。
+4. 含迁移时：迁移文件不在 wheel 里，镜像要额外 `COPY` 到 `/opt/release/migrations/versions/`；先把快照恢复到一次性库里跑 `upgrade head → downgrade <上一版> → upgrade head`，再切换：快照 → 换标签 → `./live run --rm -T --no-deps migrate` → 重启 server / worker → `/v1/ready`。
 
 | 版本 | 内容 |
 | --- | --- |
+| studio-0054 | 迁移 0053（日常计划：日程、待办、目标、里程碑、关键结果、日标记）；`/v1/daily/*`；原型「个人日常」日历 / 待办 / 目标 / 日标记 / 一句话添加接真数据（无数据时保留示例教程）。迁移在快照副本上演练过升级 → 降级 → 升级 |
 | studio-0053 | `/v1/workspaces`、`/v1/workspaces/bootstrap`（三个工作面、13 个专职 Bot、群聊）；作用域列表 200 条的 500 修复 |

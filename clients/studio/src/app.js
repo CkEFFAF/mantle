@@ -2888,14 +2888,14 @@ P.hand='<path d="M18 11V6a2 2 0 0 0-4 0v5M14 10V4a2 2 0 0 0-4 0v6M10 10.5V6a2 2 
 P.send='<path d="m22 2-7 20-4-9-9-4z"/><path d="M22 2 11 13"/>';
 P.flagS='<path d="M5 21V4h11l-2 4 2 4H5"/>';
 BOT.wk={n:'办事员',i:'办',c:'teal'};BOT.nw={n:'资讯员',i:'讯',c:'accent'};BOT.pf={n:'档案员',i:'档',c:'gray'};
-WS.daily.title='12 月 18 日 周五';WS.daily.sub='日历 · 目标 · 待办 · 代办';
+WS.daily.title=(()=>{const n=new Date();return `${n.getMonth()+1} 月 ${n.getDate()} 日 周${'日一二三四五六'[n.getDay()]}`})();WS.daily.sub='日历 · 目标 · 待办 · 代办';
 WS.daily.convs=[{id:'g',name:'日常群聊',st:'日程助手、生活助理、办事员',members:['sc','lf','wk']},{id:'sc',name:'日程助手',st:'17:00 交本周台账'},{id:'wk',name:'办事员',st:'台账填写中 · 等你确认提交',run:true},{id:'nw',name:'资讯员',st:'今日 AI 热点已发 3 个渠道'},{id:'pf',name:'档案员',st:'从聊天里记下 3 条待确认'},{id:'lf',name:'生活助理',st:'购物清单还剩 2 项'}];
 MSG.daily.wk=[{by:'wk',t:'16:40',text:'本周台账已经填好 4 行，停在「提交」前等你确认。你可以打开「设备代办」看实时画面。',card:'<button class="ref" data-act="dOpen" data-p="ops">'+ic('monitor',15)+'<span style="flex:1">每周台账 · 在线表格</span><span class="small muted">等你确认</span></button>'}];
 MSG.daily.nw=[{by:'nw',t:'08:00',text:'今日 AI 热点 6 条，已发到邮箱、飞书、QQ；微信发送失败，已排队重试。'}];
 MSG.daily.pf=[{by:'pf',t:'昨天',text:'你在和研究伙伴聊天时提到「拿到了校级一等奖学金」，我记成一条获奖待你确认。'}];
 SUGS.daily=['明天怎么安排','把这周进度写成汇报','帮我准备奖学金材料'];
 /* 共享数据 */
-const DTODAY='2026-12-18';
+const DTODAY=(()=>{const n=new Date();return `${n.getFullYear()}-${String(n.getMonth()+1).padStart(2,'0')}-${String(n.getDate()).padStart(2,'0')}`})();
 const pd=x=>{if(x instanceof Date)return new Date(x);const [y,m,d]=x.split('-').map(Number);return new Date(y,m-1,d)};
 const D2=(y,m,d)=>`${y}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
 const LV2={meet:['会议','--accent'],deadline:['截止','--rose'],remind:['提醒','--amber'],todo:['待办','--teal'],study:['学习','--violet'],life:['生活','--ok']};
@@ -2999,7 +2999,7 @@ PANEL_EXTRA.dreport=()=>`<div class="pad rep"><div class="pfh"><div><h2 style="m
   <p class="small muted">每条后面的标签是来源，点开能看到原始记录。你改过的内容会被记住，以后的汇报按你的写法来。</p></div>`;
 /* 左栏 */
 function dailyNav(){const pend=TODOS.filter(t=>t.pending).length+Object.values(PF).reduce((a,v)=>a+v[2].filter(r=>r[3]==='pending').length,0);
-  return `<div class="sec-label"><span>今天 · 12 月 18 日</span><button data-act="mOpen" data-s="auto">自动化</button></div><div class="ltoday">
+  return `<div class="sec-label"><span>今天 · ${+DTODAY.slice(5,7)} 月 ${+DTODAY.slice(8)} 日</span><button data-act="mOpen" data-s="auto">自动化</button></div><div class="ltoday">
    <button data-act="dOpen" data-p="cal">${ic('cal',15)}<span>日程</span><em>${EVTS.filter(e=>e.d===DTODAY).length}</em></button>
    <button data-act="dOpen" data-p="todo">${ic('check2',15)}<span>待办</span><em>${TODOS.filter(t=>!t.done&&/今天/.test(t.due)).length}</em></button>
    <button data-act="dOpen" data-p="ops">${ic('monitor',15)}<span>设备代办</span><em class="warn">1 等你</em></button>
@@ -3253,7 +3253,7 @@ PANEL_EXTRA.routines=()=>{const L=S.life;const r=ROUT.find(x=>x.id===L.rt);const
   if(v==='hist')body=`<ul class="mlog">${[['今天 16:30','停在确认前','4 步完成，截图 4 张','f-open'],['12/11 16:30','完成','5 步 · ¥0.08','run'],['12/04 16:30','完成','5 步 · ¥0.07','run'],['11/27 16:30','失败','在线表格要求重新登录，已通知你','bad2']].map(([t,s,d,c])=>`<li><span class="small muted num">${t}</span><span class="pill2 ${c}">${s}</span><span class="small">${d}</span><button class="link small" data-act="toast" data-msg="原型：查看这次运行的每一步、截图和花费">详情</button></li>`).join('')}</ul>`;
   return `<div class="pad opsw"><div class="ops rtops">${list}<div class="opd"><div class="row"><b style="font-size:17px">${r.n}</b><span class="small muted">${av(r.bot,1)} ${BOT[r.bot].n} · 模板：${r.tpl}</span><span style="margin-left:auto;display:flex;gap:6px"><button class="btn sm2" data-act="toast" data-msg="已开始运行">${ic('play',13)}现在运行</button><label class="chk"><input type="checkbox" ${r.st!=='off'?'checked':''}> 开启</label></span></div>${tabs}${body}</div></div></div>`};
 /* 左栏 */
-dailyNav=function(){return `<div class="sec-label"><span>今天 · 12 月 18 日</span><button data-act="mOpen" data-s="auto">全部自动化</button></div><div class="ltoday">
+dailyNav=function(){return `<div class="sec-label"><span>今天 · ${+DTODAY.slice(5,7)} 月 ${+DTODAY.slice(8)} 日</span><button data-act="mOpen" data-s="auto">全部自动化</button></div><div class="ltoday">
    <button data-act="dOpen" data-p="cal">${ic('cal',15)}<span>日程</span><em>${EVTS.filter(e=>e.d===DTODAY).length}</em></button>
    <button data-act="dOpen" data-p="todo">${ic('check2',15)}<span>待办</span><em>${TODOS.filter(t=>!t.done&&/今天/.test(t.due)&&!t.pending).length}</em></button>
    <button data-act="dOpen" data-p="inbox">${ic('inbox',15)}<span>收件箱</span><em class="${INBOX.length?'warn':''}">${INBOX.length}</em></button>
