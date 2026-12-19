@@ -130,7 +130,7 @@ export default function Companion({ docked, minimal, scope }: { docked: boolean;
     }}
     data-moving={move.moving || undefined} data-pose={pose}
     onBlur={event => { if (target && event.relatedTarget && !event.relatedTarget.closest('[data-step-up]') && !event.currentTarget.contains(event.relatedTarget)) close() }}>
-    <button ref={move.button} type="button" className={styles.pet} aria-label={title} aria-describedby={compact ? undefined : id + '-count'} aria-expanded={!!target}
+    <button ref={move.button} type="button" className={styles.pet} aria-label={title} aria-describedby={compact ? undefined : id + '-count'} aria-expanded={!!target || ring || !!mini}
       aria-controls={target ? id : undefined} onContextMenu={event => {
         event.preventDefault()
         if (!compact && !target) hoverIn()

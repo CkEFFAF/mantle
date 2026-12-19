@@ -91,11 +91,12 @@ function ProviderButton() {
     {deep && <span className={styles.tariff} data-period={deep.period}>
       <span aria-hidden="true">{deep.period === 'peak' ? '▲' : deep.period === 'off_peak' ? '▼' : '●'}</span>{band}
     </span>}
-    {go && <><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true" fill="none" strokeWidth="3">
-      <circle cx="10" cy="10" r="8" stroke="var(--border)" />
-      {percent !== undefined && <circle cx="10" cy="10" r="8" stroke="currentColor" pathLength="100"
-        strokeDasharray={percent + ' 100'} transform="rotate(-90 10 10)" />}
-    </svg>{amount}</>}
+    {go && <span className={styles.goPill} data-level={percent === undefined ? undefined : percent >= 90 ? 'danger' : percent >= 75 ? 'warn' : 'ok'}>
+      <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true" fill="none" strokeWidth="3.4">
+        <circle cx="10" cy="10" r="8" stroke="color-mix(in srgb, currentColor 25%, transparent)" />
+        {percent !== undefined && <circle cx="10" cy="10" r="8" stroke="currentColor" pathLength="100" strokeLinecap="round"
+          strokeDasharray={percent + ' 100'} transform="rotate(-90 10 10)" />}
+      </svg><b>Go</b>{amount}</span>}
   </>}>
     <ProviderCards />
     <Dialog.Close asChild><button className={styles.row} onClick={() => settings.open({ view: 'usage' })}>

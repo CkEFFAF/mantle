@@ -17,7 +17,6 @@ import { pinSurface, surfaceKind } from '../surfaces/preference'
 import { studioPresets } from '../surfaces/presets'
 import { firstGroup } from './tree'
 import { ProfileButton, LiveTools } from '../surfaces/tools'
-import { NextEvent } from '../surfaces/navigation'
 import { SearchTrigger, useWorkbench } from '../workbench/layout'
 import work from '../workbench/workbench.module.css'
 import { canAdd, changed, deleteLayout, layoutsQuery, saveLayout } from './data'
@@ -299,7 +298,6 @@ export function WorkspaceFrame({ ctx, store, layouts, fallback, mobile, palette,
       <header ref={mast} className={styles.mast} data-workspace-header>
         <Link to="/workspace" search={{ view: 'live' }} className={styles.wordmark}><b>M</b>Mantle</Link>
         {ctx.studio ? <SurfaceHeading caption={caption} space={ctx.space}/> : <h1 title={caption}>{caption}</h1>}
-        {ctx.studio && ctx.space !== 'learning' && <NextEvent />}
         {ctx.space === 'learning' && <StudyTools />}
         <span className={styles.spacer}/>
         {picker}

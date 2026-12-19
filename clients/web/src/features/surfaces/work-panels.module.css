@@ -179,3 +179,30 @@
 .config { margin-block: 8px; }
 .config > div { display: grid; grid-template-columns: minmax(5ch, .5fr) minmax(0, 1fr); gap: 8px; padding: 6px; border-bottom: 1px solid var(--border); }
 .config dd { margin: 0; }
+
+/* Routines (prototype): one-line create + status cards */
+.oneLine { display: flex; gap: 8px; margin: 10px 0 4px; }
+.oneLine input { flex: 1; min-width: 0; height: 36px; padding: 0 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); color: var(--ink); font: inherit; }
+.oneLine button { height: 36px; padding: 0 14px; border: 0; border-radius: 9px; background: var(--primary); color: white; font: inherit; cursor: pointer; }
+.oneLine button:disabled { opacity: .5; }
+.routineCards { display: grid; gap: 8px; margin-top: 8px; }
+.routineCards > button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 11px 12px; text-align: left; border: 1px solid var(--border);
+  border-radius: 11px; background: var(--surface); color: var(--ink); font: inherit; cursor: pointer; animation: rc-in .22s ease both; }
+.routineCards > button[aria-pressed=true] { border-color: var(--primary); box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 14%, transparent); }
+.routineCards i { width: 32px; height: 32px; flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--subtle); color: var(--muted); font-style: normal; }
+.routineCards span { display: grid; flex: 1; min-width: 0; gap: 2px; }
+.routineCards strong { font-weight: 600; }
+.routineCards small { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.routineCards em { flex: none; font-style: normal; font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 9px; }
+.routineCards em[data-state=ok] { color: var(--success); background: color-mix(in srgb, var(--success) 13%, transparent); }
+.routineCards em[data-state=wait] { color: var(--warning); background: color-mix(in srgb, var(--warning) 15%, transparent); }
+.routineCards em[data-state=bad] { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
+.routineCards em[data-state=off] { color: var(--muted); background: var(--subtle); }
+@keyframes rc-in { from { opacity: 0; transform: translateY(4px); } }
+@media (prefers-reduced-motion: reduce) { .routineCards > button { animation: none; } }
+
+.readerBar { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.readerBar button { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 11px; border: 0; border-radius: 8px;
+  background: color-mix(in srgb, var(--primary) 9%, var(--surface)); color: var(--primary); font: inherit; font-size: 12.5px; cursor: pointer; }
+.readerBar button[aria-pressed=true] { background: color-mix(in srgb, var(--primary) 18%, var(--surface)); }
+.readerBar button:disabled { background: var(--subtle); color: var(--muted); cursor: default; }

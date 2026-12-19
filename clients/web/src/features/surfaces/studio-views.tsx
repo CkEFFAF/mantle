@@ -17,6 +17,7 @@ import { Editor } from '../panels/editor'
 import { icons, TriggerRow } from '../panels/triggers'
 import type { Schema } from '../panels/triggers'
 import { m2Key } from '../workbench/queries'
+import { useWorkbench } from '../workbench/layout'
 import { Schedule, stamp, useCalendar } from './planner'
 import s from './studio.module.css'
 import pane from './work-panels.module.css'
@@ -108,42 +109,53 @@ function RoutineDetail({ row }: { row: Schema['PanelTrigger'] }) {
   </section>
 }
 
+// Prototype 例程: a one-line request ("每周五下午把本周工作填进台账") goes to a bot, which creates the routine
+// with its trigger tools; existing routines show as cards with state; a card opens its detail below.
 export function Routines({ original }: Back) {
   const features = useQuery(workspaceFeatures)
   const { t, i18n } = useTranslation()
   const zh = i18n.language.startsWith('zh')
+  const { openNew } = useWorkbench()
   const routines = useRoutines()
   const [manage, show] = useState(false)
   const [selected, select] = useState('')
-  const active = routines.data?.find(row => row.id === selected) ?? routines.data?.[0]
+  const [line, write] = useState('')
+  const active = routines.data?.find(row => row.id === selected)
+  const status = (row: Schema['PanelTrigger']) => !row.enabled ? ['off', zh ? '已暂停' : 'Paused']
+    : row.last_result === 'failed' ? ['bad', zh ? '上次失败' : 'Last run failed']
+      : row.last_result === 'queued' ? ['wait', zh ? '排队中' : 'Queued'] : ['ok', zh ? '正常' : 'On']
   return <div className={[s.sheet, pane.pane, pane.section].join(' ')}>
     <header><strong>{zh ? '例程' : 'Routines'}</strong>
       <button onClick={original}>{t('layouts.overview')}</button></header>
     <QueryStatus {...features}/>
     {features.data?.approvals ? <>
+      <form className={pane.oneLine} onSubmit={event => {
+        event.preventDefault()
+        if (!line.trim()) return
+        openNew(undefined, undefined, (zh ? '帮我创建一个例程：' : 'Create a routine: ') + line.trim())
+        write('')
+      }}>
+        <input value={line} onChange={e => write(e.target.value)} maxLength={300}
+          aria-label={zh ? '用一句话描述例程' : 'Describe the routine'}
+          placeholder={zh ? '用一句话：每周五下午把本周工作填进台账' : 'In one line: every Friday afternoon, fill in the weekly log'} />
+        <button disabled={!line.trim()}>{zh ? '创建' : 'Create'}</button>
+      </form>
       <div className={pane.actions}><button aria-pressed={!manage} onClick={() => show(false)}>{zh ? '全部例程' : 'All routines'}{routines.data ? ' · ' + routines.data.length : ''}</button>
-        <button aria-pressed={manage} onClick={() => show(true)}>＋ {zh ? '创建与管理' : 'Manage'}</button></div>
+        <button aria-pressed={manage} onClick={() => show(true)}>＋ {zh ? '手动创建与管理' : 'Manage'}</button></div>
       {manage ? <Suspense fallback={<p role="status">{zh ? '正在加载' : 'Loading'}</p>}><Automations embedded /></Suspense> : <>
         <QueryStatus {...routines}/>
-        {active && <div className={pane.split}>
-          <label className={pane.routinePicker}>
-            {zh ? '例程' : 'Routine'}
-            <select value={active.id} onChange={event => select(event.target.value)}>
-              {routines.data?.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
-            </select>
-          </label>
-          <nav className={pane.routineList} aria-label={zh ? '全部例程' : 'All routines'}>
-            {routines.data?.map(row => {
-              const Icon = icons[row.kind]
-              return <button key={row.id} aria-pressed={row.id === active.id} onClick={() => select(row.id)}>
-                <Icon size={16} />
-                <span><strong>{row.name}</strong><small>{t('auto.kind.' + row.kind)} · {t(row.enabled ? 'auto.enabled' : 'auto.disabled')}</small></span>
-              </button>
-            })}
-          </nav>
-          <RoutineDetail key={active.id} row={active} />
-        </div>}
-        {routines.isSuccess && !active && <p>{zh ? '选择 Bot，创建每天或每周重复的任务。' : 'Choose a bot and set a recurring schedule.'}</p>}
+        <div className={pane.routineCards}>{routines.data?.map(row => {
+          const Icon = icons[row.kind]
+          const [state, label] = status(row)
+          return <button key={row.id} aria-pressed={row.id === active?.id} onClick={() => select(row.id === selected ? '' : row.id)}>
+            <i><Icon size={16} /></i>
+            <span><strong>{row.name}</strong>
+              <small>{t('auto.kind.' + row.kind)}{row.next_fire_at ? ' · ' + (zh ? '下次 ' : 'next ') + formatTime(row.next_fire_at, i18n.language) : ''}</small></span>
+            <em data-state={state}>{label}</em>
+          </button>
+        })}</div>
+        {active && <RoutineDetail key={active.id} row={active} />}
+        {routines.isSuccess && !routines.data.length && <p>{zh ? '还没有例程。用上面一句话描述，Bot 会帮你建好；也可以手动创建。' : 'No routines yet.'}</p>}
       </>}
     </> : features.isSuccess && <p>{zh ? '当前服务器未开启自动化。' : 'Automations are unavailable on this server.'}</p>}
   </div>

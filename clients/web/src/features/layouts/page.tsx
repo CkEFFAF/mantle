@@ -100,7 +100,8 @@ function Sidebar({ ctx, bots, projects, store, active, toggle }: Directory & { s
       {store && !ctx.studio && <>
         <Activity bots={ctx.bots} ctx={ctx} />
       </>}
-      <details className={styles.projects} open={research && !ctx.scope && !!projects.length || undefined}>
+      {/* Prototype: projects switch from the research heading; layouts live in the header menu. Only the overview keeps this list. */}
+      {!ctx.studio && <details className={styles.projects} open={research && !ctx.scope && !!projects.length || undefined}>
         <summary>{zh ? '项目与布局' : 'Projects and layouts'}</summary>
         {store && <ViewIndex ctx={ctx} store={store} />}
       <div className={surfaceStyles.heading}>
@@ -121,7 +122,7 @@ function Sidebar({ ctx, bots, projects, store, active, toggle }: Directory & { s
       </div>)}
       <Link className={surfaceStyles.row} to="/workspace" search={{ view: 'live', space: 'home' }}>
         <PanelsTopLeft size={15} />{zh ? '总览与布局' : t('layouts.personal')}</Link>
-      </details>
+      </details>}
     </div>
     <Tools ctx={ctx} />
     {dialog && <ProjectDialog research={research} onCreate={research ? desk?.moveReading : undefined}

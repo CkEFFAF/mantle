@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { ArrowLeft, ArrowUp, AtSign, BookOpen, FileText, FolderPlus, LibraryBig, PanelLeft, Plus, Quote, Upload } from 'lucide-react'
+import { ArrowLeft, ArrowUp, AtSign, BookOpen, FileText, FolderPlus, Highlighter, Languages, LibraryBig, PanelLeft, Plus, Quote, Star, Upload } from 'lucide-react'
 import { lazy, Suspense, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -21,11 +21,11 @@ import { useItems } from './items'
 import { Courses } from '../learning/courses'
 import { ResearchPanel } from './research'
 import { Queue, Routines, Shelf, TodoList } from './studio-views'
+import { InboxCaptures } from './inbox'
 import ui from './studio.module.css'
 import s from './desk.module.css'
 import pane from './work-panels.module.css'
 
-const Notices = lazy(() => import('../companion/quick-feed').then(m => ({ default: m.Notices })))
 const PDF = lazy(() => import('../viewers/pdf'))
 const Conversation = lazy(() => import('../conversations/page').then(module => ({ default: module.ConversationView })))
 
@@ -70,6 +70,15 @@ function Paper({ panel, library }: Pick<PanelProps, 'panel'> & { library: () => 
         <PanelLeft size={15} />{zh ? '阅读侧栏' : 'Reading sidebar'}
       </button>}
     </header>
+    {/* Prototype reader actions: sidebar, translate, highlight, reading notes. Disabled until a paper is open. */}
+    <nav className={pane.readerBar} aria-label={zh ? '阅读工具' : 'Reading tools'}>
+      <button disabled={!paper} aria-pressed={!!paper && notesOpen} onClick={() => setNotesOpen(open => !open)}><PanelLeft size={14} />{zh ? '侧栏' : 'Sidebar'}</button>
+      <button disabled={!paper || !note.trim()} onClick={() => sendExcerpt(true)}><Languages size={14} />{zh ? '翻译' : 'Translate'}</button>
+      <button disabled={!paper || !note.trim() || notes.action.busy} onClick={() => paper && void notes.save({
+        title: paper.name.slice(0, 120) + ' · p.' + page, file: paper.name, size: paper.size, page, text: note.trim(),
+      }, undefined, () => view(true))}><Highlighter size={14} />{zh ? '重点高亮' : 'Highlight'}</button>
+      <button disabled={!paper} aria-pressed={history} onClick={() => { setNotesOpen(true); view(value => !value) }}><Star size={14} />{zh ? '阅读重点' : 'Highlights'}{paper ? ' ' + marks.length : ''}</button>
+    </nav>
     {paper ? <div className={pane.paperGrid} data-notes={notesOpen}>
       <div className={pane.reader}>
         <Suspense fallback={<p role="status">{t('viewer.loading')}</p>}>
@@ -248,8 +257,7 @@ export default function SurfaceView({ workspace, panel, id, children }: PanelPro
           <button aria-pressed={inbox} onClick={() => setInbox(true)}>{zh ? '收件箱' : 'Inbox'}</button>
           <button aria-pressed={!inbox} onClick={() => setInbox(false)}>{zh ? '日程' : 'Agenda'}</button>
         </div>
-        {inbox ? <div className={s.compose}><div className={s.inbox}><strong>{zh ? '收件箱' : 'Inbox'}</strong>
-          <p>{zh ? '查看 Bot 和系统发来的通知，处理待回复的消息。' : 'Review bot and system notifications and requests.'}</p></div><Notices members={workspace.bots} dismiss={() => setInbox(false)} /></div>
+        {inbox ? <InboxCaptures members={workspace.bots} />
           : <Planner calendar={false} original={() => original(true)} />}
       </div>
       if (id === 'overview') return <Routines original={() => original(true)} />

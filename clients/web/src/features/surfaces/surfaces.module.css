@@ -149,3 +149,9 @@
 @media (max-width: 680px) {
   .popup[data-profile] { inset: 54px 12px auto auto; }
 }
+/* Prototype usage pill: "Go 86%" with a progress ring, tinted by how close the window is to its limit */
+.goPill { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px 0 7px; border-radius: 8px; font-size: 12.5px; font-weight: 600;
+  color: var(--success); background: color-mix(in srgb, var(--success) 11%, transparent); font-variant-numeric: tabular-nums; }
+.goPill b { font-weight: 600; }
+.goPill[data-level=warn] { color: light-dark(#b25a00, #f2b46e); background: color-mix(in srgb, #e8a335 16%, transparent); }
+.goPill[data-level=danger] { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }

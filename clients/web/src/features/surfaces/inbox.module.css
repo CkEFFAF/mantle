@@ -1,0 +1,27 @@
+.inbox { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; font-size: 13px; color: var(--ink); overflow: auto; }
+.inbox header { display: grid; gap: 6px; }
+.inbox header strong { font-size: 20px; }
+.inbox header p { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.65; }
+.rules { justify-self: start; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; cursor: pointer; }
+.kinds { display: flex; flex-wrap: wrap; gap: 6px; }
+.kinds button { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 11px; border: 1px solid color-mix(in srgb, var(--primary) 45%, var(--border));
+  border-radius: 14px; background: var(--surface); color: var(--primary); font: inherit; font-size: 12.5px; cursor: pointer; }
+.kinds button[aria-pressed=true] { background: color-mix(in srgb, var(--primary) 12%, var(--surface)); }
+.card { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface);
+  animation: card-in .22s ease both; }
+@keyframes card-in { from { opacity: 0; transform: translateY(4px); } }
+.head { display: flex; gap: 10px; }
+.head > i { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 9px; background: var(--subtle); color: var(--primary); font-style: normal; }
+.head > div { display: grid; gap: 3px; min-width: 0; }
+.head b { font-weight: 600; overflow-wrap: anywhere; }
+.head q { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+.head small { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 11.5px; }
+.head small > span { width: 18px; height: 18px; }
+.act { display: flex; gap: 8px; align-items: center; }
+.act select { flex: 1; min-width: 0; height: 32px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; padding: 0 8px; }
+.primary { height: 32px; padding: 0 14px; border: 0; border-radius: 8px; background: var(--primary); color: white; font: inherit; cursor: pointer; }
+.dismiss { width: 32px; height: 32px; display: grid; place-items: center; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; }
+.dismiss:hover { background: var(--subtle); }
+.empty { display: flex; align-items: center; gap: 8px; color: var(--muted); margin: 8px 0; }
+@media (prefers-reduced-motion: reduce) { .card { animation: none; } }

@@ -210,3 +210,18 @@ header > .mainAction { white-space:nowrap; }
 .auto i[data-kind=schedule] { color:light-dark(#2f4fbf,#b3c1ff); background:light-dark(#e4eafc,#24346a); }
 .auto i[data-kind=remind] { color:light-dark(#9a5a0f,#f2c48e); background:light-dark(#fbefdc,#4a3416); }
 .auto i[data-kind=event] { color:light-dark(#14705c,#8fe0cb); background:light-dark(#dcf3ec,#173f37); }
+
+.goal > span { display: grid; gap: 3px; width: 100%; text-align: left; }
+.goal small { color: var(--muted); font-size: 11.5px; }
+.goal i { display: block; height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--success) var(--p), var(--subtle) var(--p)); }
+
+.project { position: relative; display: inline-flex; min-width: 0; }
+.project > button { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; padding: 2px 4px; border-radius: 8px; color: inherit; cursor: pointer; min-width: 0; }
+.project > button:hover { background: var(--subtle); }
+.project h1 { margin: 0; font-size: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.projectMenu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 60; min-width: 200px; padding: 4px; display: grid; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 12px 32px rgb(11 22 68 / 18%); animation: mini-in .16s ease-out both; }
+.projectMenu :is(a, button) { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border: 0; border-radius: 7px; background: none; color: var(--ink);
+  font: inherit; font-size: 13px; text-decoration: none; text-align: left; cursor: pointer; }
+.projectMenu :is(a, button):hover { background: var(--subtle); }
+@keyframes mini-in { from { opacity: 0; transform: translateY(-4px); } }
