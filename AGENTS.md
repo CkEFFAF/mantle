@@ -6,7 +6,7 @@
 2. [`docs/system-design.md`](docs/system-design.md)：系统设计与现行约定；与 `docs/mantle/design/technical-design.md` 冲突时以它为准。
 3. [`docs/detailed-design.md`](docs/detailed-design.md)：M2–M7 的完整设计（数据模型与确定的迁移编号、API、实时协议、事件与作业目录、核心流程、安全模型、实施顺序）；与模块规格冲突时以它为准。
 4. 当前工作项引用的 [`docs/specs/modules/`](docs/specs/modules/README.md) 模块规格，以及 `docs/specs/000N-*.md` 中的细化规格。
-5. 做科研 / 学习 / 个人日常工作面时：[`docs/specs/0006-workspaces-backend-handoff.md`](docs/specs/0006-workspaces-backend-handoff.md)。**线上界面冻结**，以 `ui/studio-prototype-align` 为基线、`docs/design/prototypes/research-workspace.html` 为原型，只把数据接到正式后端。
+5. 做科研 / 学习 / 个人日常工作面时：先读 [`docs/specs/0007-workspaces-architecture.md`](docs/specs/0007-workspaces-architecture.md)（内置 AI / 外置 AI / 契约优先，高于 0006），再读 [`docs/specs/0006-workspaces-backend-handoff.md`](docs/specs/0006-workspaces-backend-handoff.md)。**线上界面冻结**，以 `ui/studio-prototype-align` 为基线、`docs/design/prototypes/research-workspace.html` 为原型，只把数据接到正式后端。
 
 ## 1. 命令
 

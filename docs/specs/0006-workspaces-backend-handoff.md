@@ -1,5 +1,7 @@
 # 0006 三个工作面：保持界面不变，实现后端功能（实施交接）
 
+> **先读 [0007](0007-workspaces-architecture.md)**：内置 AI（工序）与外置 AI 的划分、契约优先流程、前端由 Claude 负责。两者冲突时以 0007 为准。
+
 > 对象：接手开发的代理（GPT / Codex）与人类贡献者。日期：2026-12-19。
 > 所有者要求：**线上网址 https://mantle.effaf.me 的界面保持现在的样子（与原型一致），把背后的功能实现出来。**
 > 本文件是执行清单；设计细节以模块规格为准：科研 [m32](modules/m32-research-workspace.md) / [m33](modules/m33-paper-reader.md)，学习 [m31](modules/m31-learning-surface.md) / [m31a](modules/m31a-learning-contracts.md)，个人日常 [m34](modules/m34-daily-workspace.md)，跨工作面 [m35](modules/m35-workspaces-settings-memory.md)。迁移编号见 [路线图 §6](../roadmap.md)。
