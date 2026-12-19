@@ -6,13 +6,15 @@
 > 3. 分工：**Claude 出需求、架构、接口契约和前端；GPT 按契约实现后端。**
 >
 > 本文件高于 0006 中与之冲突的部分；各模块规格（m31–m35）按 §7 修订。
+>
+> **2026-12-19 修订**：① 不单独做「内置工序引擎」，内置 AI 就是**专职 Bot**（§3）；② GPT 不再参与，**Claude 负责全部前后端**；界面 = 原型，经 `clients/studio` 上线于 `/studio/`。§5、§6 中关于 GPT 与 React 的描述作废，以 `docs/deploy/studio.md` 与本修订为准。
 
 ## 1. 三类执行方式
 
 | 类别 | 是什么 | 谁控制 | 用在哪里 | 结果放哪里 |
 | --- | --- | --- | --- | --- |
 | **确定性** | 规则、模板、比较、计算，不调用模型 | 代码 | 到期提醒、进度计算、看板刷新、队列派发、变化检测、导出 | 面板数据 + 运行记录 |
-| **内置 AI（工序）** | Mantle 自带的固定工序：版本化的配方（输入 / 输出 Schema、提示词包、模型档案、后处理、品味规则、样例），后台无会话运行 | Mantle（所有者调教，全体用户共享基线） | 固定工作：论文解析与翻译、学习内容生成与审校、出题、日报写作、资讯筛选、捕获抽取 | 写回面板（书、节、题目、论文块、日报）；过程在「进行中」可查 |
+| **内置 AI（专职 Bot 的职能）** | 每类固定工作由一个专职 Bot 负责，结构化输入输出，后台无会话运行，经验沉淀在该 Bot 的记忆里（§3） | 用户（与 Bot 交流、反馈即调教） | 固定工作：论文解析与翻译、学习内容生成与审校、出题、日报写作、资讯筛选、捕获抽取 | 写回面板（书、节、题目、论文块、日报）；过程在「进行中」可查 |
 | **外置 AI（Bot / 外部代理）** | 用户创建的 Bot、设备上的 Codex / Claude Code / OpenCode 等 | 用户 | 开放式任务、对话、需要判断和澄清的事、跨工具操作、实验报错升级 | 会话消息、任务、审批 |
 
 **原则**
@@ -94,65 +96,40 @@
 | 小墨「资源 / 审批 / 通知 / 更多」 | D |
 | 记忆写入、夜间维护 | 现有 m14（写入器为内置；夜间维护确定性为主） |
 
-## 3. 内置工序引擎（新包 `mantle.pipelines`）
+## 3. 专职 Bot（2026-12-19 所有者修订：不单独做「工序引擎」）
+
+所有者：「内置 AI 其实就是 Bot。理想上一个 Bot 是专职的，不断一起交流、经历、干活，都会沉淀。」因此本节取代原「内置工序引擎」设计（原 PL 轨道与迁移 0080–0081 取消）。
 
 ### 3.1 概念
 
-- **配方（recipe）**：`key`（如 `learning.write`）+ `version`。包含：输入 / 输出 JSON Schema、提示词包（系统提示、步骤模板）、模型档案（m27 路由档案名，如 `builtin.writer`）、确定性前后处理（代码里注册的函数名）、预算上限、并发上限、是否需要人工批准。配方是**全局**的，由实例管理员（所有者）发布。
-- **运行（run）**：某用户对某对象执行一次配方。输入快照、输入哈希（同输入可复用结果）、状态、步骤、费用、输出引用、审阅结论。
-- **品味（taste）**：让结果越来越像「我们要的样子」的资产，分三层：
-  1. **规则**：短句写法要求（「术语第一次出现附英文」「每节先给结论再给推导」），全局一份 + 每用户覆盖；
-  2. **样例**：被采纳的高质量输出片段（全局精选 + 用户自己的），作为少样本示例按相似度取用；
-  3. **反馈**：每次采纳 / 修改 / 驳回及差异和理由。
-- **评估集**：每个配方一组固定输入与期望（或评分准则）。新版本配方或新品味规则必须在评估集上不低于现行版本才能启用。
+- **专职 Bot**：每一类固定工作有且只有一个负责的 Bot（职能 `role`），例如：
+  - 科研：「论文解析员」（解析、翻译、阅读重点）、研究伙伴（核验、答疑）、实验员、代码助手；
+  - 学习：「教材编写」（资料整理、大纲、写作）、「图解师」（动图）、「审校」（逐句核对、出题审核）、学习教练（复习、费曼、面试）；
+  - 日常：日程助手、生活助理、办事员、资讯员、档案员（0010 §0）。
+  首次进入某工作面时一键创建该工作面的专职 Bot（可改名、可删除；删除后该职能回到「未分配」，界面提示）。
+- **职能（duty）**：Bot 承担的固定工作，带**输入 / 输出 Schema** 和确定性检查（例如逐句出处必须逐字存在于资料）。职能定义在代码里（`mantle.<domain>.duties`），版本化。
+- **沉淀 = Bot 自己的记忆**：Bot 每次干活、与你交流、被你采纳 / 修改 / 驳回，都写进它自己的私有作用域记忆（m14：`preference` / `procedure` / `decision`），夜间维护归纳。下一次执行职能时由上下文编译器（m02）按职能取回相关记忆（写法要求、你喜欢的例子、过去的纠正）。这就是「品味」，不另建品味库。
+- **你可以和它聊**：专职 Bot 同时是对话对象。在群聊里说「以后术语第一次出现都附英文」，它记成 `procedure` 记忆，之后的职能执行都会遵守。
 
-### 3.2 数据模型（迁移 0080–0081，路线图 §6 预留）
+### 3.2 执行
 
-全局表（`admin` 模式，经 `SECURITY DEFINER` 函数读取）：
+1. 领域服务（`research` / `learning` / `daily`）需要固定工作时，创建该 Bot 的**任务**（m21，已有 `tasks` / `runs`）：`kind = duty`、`duty = learning.write`、`subject`（如某一节）、结构化输入。**无会话**：不写聊天消息；运行过程在「进行中」可见。
+2. 运行时（m03）以该 Bot 身份执行：系统提示 = Bot 指令 + 职能说明 + 输出 Schema；上下文 = 输入 + 该 Bot 的相关记忆（按职能键召回）；模型 = Bot 的模型档案（m27）。
+3. 输出必须通过 Schema 与职能的确定性检查；失败重试一次，再失败任务 `failed`，界面给出可读原因。
+4. 结果由领域服务写回领域表（书的节、论文块、日报…）；Bot 只返回结构化结果，不直接写领域表。
+5. 用户在结果上的采纳 / 修改 / 驳回，由领域服务转成对该 Bot 的反馈：写入 Bot 记忆（「你把『几乎总在内存中』改成了『通常也在内存中』：不要比资料说得更绝对」），并附在任务记录上。
+6. 「转到对话」：任务结果旁可一键把输入输出作为引用带进与这个 Bot 的对话继续讨论。
 
-- `admin.pipeline_recipes`：`key`、`version`、`status`（`draft|canary|active|retired`）、`input_schema`、`output_schema`、`prompt_pack jsonb`、`model_profile`、`steps jsonb`、`budget_cents`、`needs_approval bool`、`created_at`。主键 `(key, version)`。
-- `admin.taste_rules_global`：`id`、`recipe_key`、`text`（≤200）、`weight`、`status`、`source`（`owner|distilled`）、`version`。
-- `admin.taste_examples_global`：`id`、`recipe_key`、`input_digest`、`output jsonb`、`note`、`embedding`。
+### 3.3 数据（不新增表）
 
-租户表（`public`，遵守 AGENTS.md §4）：
+- 任务表增加 `kind = 'duty'`、`duty text`、`subject jsonb`、`input jsonb`、`output jsonb`（迁移并入各领域的第一个迁移，例如 0061）。
+- Bot 增加 `duties text[]`（承担的职能）；同一用户同一职能只能有一个 Bot（唯一约束 `(owner_id, duty)` 放在 `bot_duties` 关联表）。
+- 反馈与沉淀全部用现有记忆（m14）与谱系，不另建表。
 
-- `pipeline_runs`：`id`、`owner_*`、`recipe_key`、`recipe_version`、`subject jsonb`（`{kind, id}`，如 `learn_section`）、`input jsonb`（快照，≤256 KB，敏感字段已剔除）、`input_sha256`、`state`（`queued|running|awaiting_approval|done|failed|cancelled`）、`output jsonb`、`cost_cents`、`model`、`error_code`、`started_at`、`ended_at`。索引 `(owner_id, subject->>'id', created_at desc)`、`(owner_id, recipe_key, input_sha256)`。
-- `pipeline_steps`：`run_id`、`idx`、`kind`（`deterministic|model|device|approval`）、`name`、`state`、`output jsonb`、`cost_cents`、时间戳。
-- `pipeline_feedback`：`id`、`owner_*`、`run_id`、`target jsonb`（输出中的具体片段）、`verdict`（`accepted|edited|rejected`）、`before`、`after`、`reason`（≤300）、`created_at`。
-- `taste_rules_user`：`id`、`owner_*`、`recipe_key`、`text`、`status`（`proposed|active|disabled`）、`source`（`user|distilled`）、`version`。
-- `taste_examples_user`：`id`、`owner_*`、`recipe_key`、`output jsonb`、`from_run`、`embedding`。
+### 3.4 与外置 AI 的区别
 
-### 3.3 执行
-
-1. 调用方（`research`、`learning`、`daily` 服务，或 Bot 工具）通过 `substrate.pipelines_protocol.PipelineRunner.submit(ctx, recipe_key, subject, input)` 提交，得到 run id。功能包不互相导入，统一经契约。
-2. 作业队列（0016）执行步骤：确定性步骤直接运行；模型步骤经 m27 网关、固定模型档案；设备步骤（如 GPU 版面解析）经 M6 派发；批准步骤经 0043。
-3. 组装提示词：配方提示词包 + 生效的全局品味规则 + 用户品味规则 + 按相似度取 ≤3 个样例 + 输入。总长受配方预算约束。
-4. 输出必须通过输出 Schema 和配方的确定性校验（例如逐句出处的原文必须逐字存在）。失败重试一次，再失败则 `failed` 并给出错误码，不把模型原文写入错误。
-5. 同一 `(recipe_key, recipe_version, input_sha256)` 已有 `done` 结果时直接复用，不再调用模型。
-6. 结果写回由调用方服务完成（例如 `learning` 把 `learning.write` 的输出写成 `learn_sections`），工序引擎不知道领域表。
-
-### 3.4 品味沉淀循环
-
-1. 用户在界面上的每次「采纳 / 改写后采纳 / 驳回」都写 `pipeline_feedback`（例如学习正文的「自己改」、论文重点的驳回、日报发送前的修改）。
-2. 夜间作业按配方汇总反馈，用一次小模型调用把高频修改归纳为**候选规则**（`taste_rules_user.status = proposed`），在「设置 · 品味」里给用户确认；用户也可直接写规则。
-3. 被采纳且未再修改的输出片段进入用户样例库。
-4. 所有者可以把某些用户规则 / 样例提升为全局（设置 · 实例 · 品味），提升前在评估集上跑一遍对比，结果不下降才允许。
-5. 配方新版本走 `draft → canary`（只对所有者账号生效）`→ active`；随时可回退到上一版本。
-
-### 3.5 接口（GPT 实现，契约由 Claude 维护在 OpenAPI）
-
-| 端点 | 说明 |
-| --- | --- |
-| `GET /v1/pipelines/runs?subject=&recipe=&state=` | 「进行中」与历史 |
-| `GET /v1/pipelines/runs/{id}` | 步骤、费用、输出摘要 |
-| `POST /v1/pipelines/runs/{id}/cancel` | 取消 |
-| `POST /v1/pipelines/runs/{id}/feedback` | 采纳 / 修改 / 驳回 |
-| `POST /v1/pipelines/runs/{id}/to-conversation` | 以引用方式带进与某 Bot 的会话（新建或指定） |
-| `GET/POST/PATCH /v1/taste/rules` | 用户品味规则 |
-| `GET /v1/taste/examples`、`DELETE /v1/taste/examples/{id}` | 用户样例 |
-| 管理：`/admin/v1/pipelines/recipes`、`/admin/v1/taste/*`、`/admin/v1/pipelines/evals` | 发布配方、提升品味、跑评估 |
-
-领域专用的提交端点仍在各自规格里（如 `POST /v1/learning/books`、`POST /v1/papers/{id}/translate`），由领域服务内部调用工序引擎。
+- 专职 Bot 也是「你的 Bot」，只是职能固定、输入输出结构化、持续沉淀；「外置 AI」指设备上的 Codex / Claude Code 等外部代理，只在需要设备执行或用户明确指定时使用（例如学习图解的代码模块、代码助手改代码）。
+- 本文件 §2 中标为 `B`（内置工序）的项，读作「由对应专职 Bot 以职能任务执行」。
 
 ## 4. 外置 AI 与会话
 
