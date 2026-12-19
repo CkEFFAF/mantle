@@ -706,7 +706,11 @@ function routineHistHtml(id) {
 }
 const _routinesPanel = PANEL_EXTRA.routines;
 PANEL_EXTRA.routines = function () {
+  // 刚建好的例程可能还没进列表：这一帧先显示第一个，但不改掉选中项
+  const keep = S.life.rt;
+  if (!ROUT.some(r => r.id === keep) && ROUT.length) S.life.rt = ROUT[0].id;
   const html = _routinesPanel();
+  S.life.rt = keep;
   const t = ROUTINE.list.find(x => x.id === S.life.rt);
   if (!t) return html;
   const v = S.life.rtView;
