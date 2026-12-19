@@ -12,6 +12,8 @@ import { experimentListQuery } from '../experiments/queries'
 import { useWorkbench } from '../workbench/layout'
 import { botsQuery, tasksQuery } from '../workbench/queries'
 import { Mascot } from './animal'
+import { MiniWindow } from './mini'
+import type { MiniKind } from './mini'
 import { useMove } from './move'
 import { countdown } from './state'
 import { useActivity, useClock } from './updates'
@@ -25,7 +27,7 @@ export default function Companion({ docked, minimal, scope }: { docked: boolean;
   const { i18n, t } = useTranslation()
   const zh = i18n.language.startsWith('zh')
   const user = useViewer().profile.user_id
-  const { companion, connection, settings } = useWorkbench()
+  const { companion, connection } = useWorkbench()
   const study = useStudyAction()
   const { prefs, open, close, target } = companion
   const enabled = !!useQuery(workspaceFeatures).data?.approvals
@@ -34,6 +36,9 @@ export default function Companion({ docked, minimal, scope }: { docked: boolean;
   const inbox = useUnread(user)
   const move = useMove(companion, docked)
   const [hover, hint] = useState(false)
+  // Prototype: clicking Mo toggles the bubble ring; a bubble opens a small window (小窗).
+  const [ring, setRing] = useState(false)
+  const [mini, setMini] = useState<MiniKind>()
   const [greet, welcome] = useState(true)
   const id = useId()
   const param = useRouterState({ select: ({ location }) => new URLSearchParams(location.searchStr).get('scope') ?? '' })
@@ -79,6 +84,16 @@ export default function Companion({ docked, minimal, scope }: { docked: boolean;
     (notice.pose === 'happy' ? zh ? '已完成' : ' finished' : notice.pose === 'waiting' ? zh ? '需要关注' : ' needs attention'
       : zh ? '已启动' : ' started') + ' · ' + notice.label : note
   useEffect(() => {
+    if (!ring && !mini) return
+    function escape(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('[role=dialog][aria-modal=true]')) return
+      if (mini) setMini(undefined)
+      else setRing(false)
+    }
+    addEventListener('keydown', escape)
+    return () => removeEventListener('keydown', escape)
+  }, [ring, mini])
+  useEffect(() => {
     const timer = window.setTimeout(() => welcome(false), 5200)
     return () => { window.clearTimeout(timer); window.clearTimeout(leave.current) }
   }, [])
@@ -121,7 +136,14 @@ export default function Companion({ docked, minimal, scope }: { docked: boolean;
         if (!compact && !target) hoverIn()
       }}
       onFocus={event => { if (event.currentTarget.matches(':focus-visible')) hint(true) }} onBlur={event => { if (!move.container.current?.contains(event.relatedTarget)) hint(false) }}
-      {...move.handlers} onPointerDown={minimal ? undefined : move.handlers.onPointerDown}>
+      {...move.handlers} onPointerDown={minimal ? undefined : move.handlers.onPointerDown}
+      onClick={event => {
+        if (compact) { move.handlers.onClick(event); return }
+        if (event.detail !== 0 && move.moving) return
+        if (target) close()
+        hint(false); welcome(false)
+        if (ring || mini) { setRing(false); setMini(undefined) } else setRing(true)
+      }}>
       {compact ? <><Timer size={15} />{duration ? <time>{duration}</time> : finished
         ? zh ? '时间到' : 'Done' : zh ? '专注' : 'Focus'}</> : <Mascot kind={prefs.character} pace={prefs.slow ? 1.4 : 1} pose={pose}
         moving={move.moving} greeting={hover || !!target} />}
@@ -137,15 +159,18 @@ export default function Companion({ docked, minimal, scope }: { docked: boolean;
       {focus ? <span className={styles.time}>{duration}</span>
         : finished || count > 0 ? <span className={styles.badge} data-urgent={!!pending || undefined}>{finished ? <Check size={13} /> : count > 99 ? '99+' : count}</span> : null}
     </span>}
-    {!move.moving && ((!target && hover) || preview) && !compact && <Bubbles style={move.style} enabled={enabled}
-      approvals={pending} unread={inbox.data} resources={() => { hint(false); settings.open({ view: 'usage' }) }} run={key => {
+    {!move.moving && ((!target && ring) || preview) && !compact && <Bubbles style={move.style} enabled={enabled}
+      approvals={pending} unread={inbox.data} resources={() => { hint(false); setMini(mini === 'resources' ? undefined : 'resources') }} run={key => {
         hint(false)
         if (target) close()
-        if (key === 'focus') { companion.start(); welcome(false) }
-        else if (key === 'import' || key === 'review') study.start(key)
-        else open(undefined, key)
+        if (key === 'focus') { companion.start(); welcome(false); setRing(false); setMini(undefined) }
+        else if (key === 'import' || key === 'review') { setRing(false); study.start(key) }
+        else if (key === 'ask' || key === 'approvals' || key === 'notifications' || key === 'shortcuts' || key === 'note') setMini(mini === key ? undefined : key)
+        else { setRing(false); open(undefined, key) }
       }} />}
-    {!move.moving && !compact && (target || (!hover && showHint)) && <div ref={move.floating} className={styles.float} onMouseEnter={hoverIn} onMouseLeave={hoverOut}>
+    {mini && !move.moving && !compact && <MiniWindow kind={mini} scope={scope ?? param} anchor={{ ...move.style, height: move.style.height ?? move.style.width }}
+      close={() => { setMini(undefined); move.button.current?.focus({ preventScroll: true }) }} />}
+    {!move.moving && !compact && !ring && !mini && (target || (!hover && showHint)) && <div ref={move.floating} className={styles.float} onMouseEnter={hoverIn} onMouseLeave={hoverOut}>
       {target ? <Suspense fallback={<span className={styles.bubble} role="status">{t('loading')}</span>}>
         <QuickPanel key={target.bot ?? target.destination ?? 'home'} id={id} dismiss={dismiss} reset={move.reset} title={title}
           target={target.bot} scope={scope ?? param} tasks={tasks} bots={bots} labs={labs} duration={duration} finished={finished}
