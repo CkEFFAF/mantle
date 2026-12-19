@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, lazyRouteComponent, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { ArrowUpRight, CalendarDays, Check, GraduationCap, PanelLeft, Microscope, PanelsTopLeft, Pencil, Plus } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useStore } from 'zustand'
 import { api } from '../../api/client'
@@ -381,7 +381,7 @@ function DirectoryPage({ scope: requestedScope, panel, open, handoff, layout: re
 const Learning = lazyRouteComponent(() => import('../learning/page'))
 const GitView = lazyRouteComponent(() => import('../git/page'))
 
-export function WorkspacePage() {
+function WorkspaceBoard() {
   const search = useSearch({ from: '/workspace/m2/workspace' })
   const user = useViewer().profile.user_id
   const packet = useQuery({
@@ -400,6 +400,14 @@ export function WorkspacePage() {
     return <DirectoryPage scope={layout?.scope_id ?? undefined} handoff={packet.data} />
   }
   return <DirectoryPage space={search.space} scope={search.scope} open={search.open} layout={search.layout} view={search.view} />
+}
+
+// The workspace UI is now the studio (built from the prototype, served at /studio/). Handoff links still open here.
+export function WorkspacePage() {
+  const search = useSearch({ from: '/workspace/m2/workspace' })
+  const studio = !search.handoff
+  useLayoutEffect(() => { if (studio) window.location.replace('/studio/') }, [studio])
+  return studio ? null : <WorkspaceBoard />
 }
 
 export function DeviceFilesPage() {

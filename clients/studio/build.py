@@ -1,0 +1,54 @@
+"""Build the studio app from the interactive prototype.
+
+The prototype (docs/design/prototypes/research-workspace.html) is the UI contract. This build splits it
+into files that run under a strict script CSP (no inline script) and adds the session gate.
+Output: clients/studio/dist/{index.html, app.js, app.css, boot.js}
+"""
+
+import hashlib
+import re
+import shutil
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+SOURCE = ROOT.parent.parent / "docs/design/prototypes/research-workspace.html"
+DIST = ROOT / "dist"
+
+
+def main() -> None:
+    html = SOURCE.read_text(encoding="utf-8")
+    scripts = re.findall(r"<script>(.*?)</script>", html, flags=re.S)
+    styles = re.findall(r"<style>(.*?)</style>", html, flags=re.S)
+    if len(scripts) != 1 or not styles:
+        raise SystemExit("prototype layout changed: expected one inline <script> and <style> blocks")
+    body = re.sub(r"<script>.*?</script>", "", html, flags=re.S)
+    body = re.sub(r"<style>.*?</style>", "", body, flags=re.S)
+    # Google Fonts are unreachable for many users; the font stacks fall back to system fonts.
+    body = re.sub(r'<link[^>]+fonts\.googleapis\.com[^>]*>\s*', "", body)
+    if DIST.exists():
+        shutil.rmtree(DIST)
+    DIST.mkdir(parents=True)
+    css = "\n".join(styles)
+    js = scripts[0]
+    tag = lambda text: hashlib.sha256(text.encode()).hexdigest()[:10]  # noqa: E731
+    (DIST / "app.css").write_text(css, encoding="utf-8")
+    (DIST / "app.js").write_text(js, encoding="utf-8")
+    (DIST / "boot.js").write_text((ROOT / "boot.js").read_text(encoding="utf-8"), encoding="utf-8")
+    boot = (ROOT / "boot.js").read_text(encoding="utf-8")
+    body = re.sub(r"<title>.*?</title>\s*", "", body, flags=re.S)
+    page = (
+        '<!doctype html>\n<html lang="zh-CN">\n<head>\n<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n'
+        '<meta name="theme-color" content="#F6F8FD">\n<title>Mantle</title>\n'
+        '<link rel="icon" href="/mantle.svg" type="image/svg+xml">\n'
+        f'<link rel="stylesheet" href="/studio/app.css?v={tag(css)}">\n'
+        f'<script src="/studio/boot.js?v={tag(boot)}"></script>\n'
+        '</head>\n<body>\n' + body.strip() + f'\n<script src="/studio/app.js?v={tag(js)}"></script>\n</body>\n</html>\n'
+    )
+    body = page
+    (DIST / "index.html").write_text(body, encoding="utf-8")
+    print("built", sum(f.stat().st_size for f in DIST.iterdir()), "bytes")
+
+
+if __name__ == "__main__":
+    main()
