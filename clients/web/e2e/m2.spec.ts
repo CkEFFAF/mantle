@@ -6000,7 +6000,11 @@ test.describe('Mantle studio', () => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     }
     await expect(page.getByText('选择本地 PDF')).toBeVisible()
-    await expect(page.getByRole('button', { name: '创建群聊' })).toBeVisible()
+    // The dock is a conversation from the start (prototype): composer and send, members folded away.
+    const starter = page.locator('[data-chat-side] [data-starter]')
+    await expect(starter.getByRole('textbox', { name: '给群聊的消息' })).toBeVisible()
+    await expect(starter.getByRole('button', { name: '发送' })).toBeVisible()
+    await expect(starter.getByText('成员 · 1')).toBeVisible()
     await snap('research')
     await page.setViewportSize({ width: 1280, height: 800 })
     await expect(page.locator('[data-panel=experiments]')).toBeVisible()

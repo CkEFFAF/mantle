@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { ArrowLeft, ArrowUp, AtSign, BookOpen, FileText, FolderPlus, LibraryBig, MessageSquarePlus, PanelLeft, Plus, Quote, Upload } from 'lucide-react'
+import { ArrowLeft, ArrowUp, AtSign, BookOpen, FileText, FolderPlus, LibraryBig, PanelLeft, Plus, Quote, Upload } from 'lucide-react'
 import { lazy, Suspense, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -9,7 +9,7 @@ import { responseData } from '../../api/result'
 import type { PanelProps } from '../../panels/contract'
 import { useMobile } from '../../ui/mobile'
 import { useAction } from '../../ui/use-action'
-import { ActionError, Input, QueryStatus } from '../../ui/workspace'
+import { ActionError, QueryStatus } from '../../ui/workspace'
 import shared from '../../ui/workspace.module.css'
 import { useViewer } from '../auth/viewer'
 import { BotAvatar, useWorkbench } from '../workbench/layout'
@@ -160,48 +160,57 @@ export function Group({ workspace }: Pick<PanelProps, 'workspace'>) {
       <button onClick={() => setPending('')}>{zh ? '清除引用' : 'Clear quote'}</button></div>}
     <Conversation key={active.id} id={active.id} docked />
   </>
-  return <div className={s.compose} data-room={workspace.studio || undefined}>
+  // Prototype: the dock is always a conversation. With no group chat yet, the composer starts one with the
+  // workspace bots; the first message lands as a draft in the new chat so it is still confirmed before sending.
+  return <div className={s.compose} data-room={workspace.studio || undefined} data-starter="">
     {pending && <div className={s.pending}><span>{pending}</span>
       <button onClick={() => setPending('')}>{zh ? '清除引用' : 'Clear quote'}</button></div>}
     {chats.length > 0 && <div className={s.chips}>
       {chats.map(c => <button key={c.id} onClick={() => select(c.id)}>{c.title || t('m2.unnamed')}</button>)}
     </div>}
-    <form className={shared.form} onSubmit={event => {
+    <form className={s.starter} onSubmit={event => {
       event.preventDefault()
       const values = new FormData(event.currentTarget)
       const bot_ids = values.getAll(id).map(String).filter(key => workspace.bots.some(b => b.id === key))
       if (!bot_ids.length) { warn(true); return }
       void state.action(async () => {
         const chat = responseData(await api.POST('/v1/conversations', { body: {
-          bot_ids, kind: project ? 'project' : 'direct', scope_id: project ?? null, title: String(values.get('title')).trim() || title,
+          bot_ids, kind: project ? 'project' : 'direct', scope_id: project ?? null, title,
         } }))
         created(chat)
         if (message.trim()) changeDraft(chat.id, old => ({ ...old, text: [old.text, message].filter(Boolean).join('\n'), key: undefined }))
       })
     }}>
-      {workspace.bots.length ? <>
-        <Input name="title" maxLength={200} label={zh ? '群聊名称' : 'Chat name'} defaultValue={title} />
-        <div className={s.chips}>
-          {workspace.bots.map(bot => <label key={bot.id}>
-            <input type="checkbox" name={id} value={bot.id} onChange={() => warn(false)} defaultChecked={workspace.bots.length <= 4} />
-            <BotAvatar bot={bot} />{bot.name}</label>)}
-        </div>
-      </> : <span>{zh ? '添加工作面的第一位 Bot 后即可组建群聊。' : 'Add a bot to start a group chat.'}</span>}
-      <div className={shared.actions}>
-        <button className={shared.button} type="button" onClick={() => openTool({ view: 'create', scope: project })}>
-          <Plus size={15} />{zh ? '创建 Bot' : 'Create bot'}</button>
-        {!!workspace.bots.length && <button className={shared.primary} disabled={state.busy}>
-          <MessageSquarePlus size={15} />{zh ? '创建群聊' : 'Create chat'}</button>}
+      <div className={s.empty}>
+        {workspace.bots.length ? <>
+          <div className={s.faces}>{workspace.bots.slice(0, 5).map(bot => <BotAvatar key={bot.id} bot={bot} />)}</div>
+          <p>{zh ? `和 ${workspace.bots.map(b => b.name).join('、')} 一起聊。发出第一句话就会建好群聊。`
+            : `Talk with ${workspace.bots.map(b => b.name).join(', ')}. Your first message starts the group chat.`}</p>
+          <details className={s.who}>
+            <summary>{zh ? '成员' : 'Members'} · {workspace.bots.length}</summary>
+            <div className={s.chips}>
+              {workspace.bots.map(bot => <label key={bot.id}>
+                <input type="checkbox" name={id} value={bot.id} onChange={() => warn(false)} defaultChecked />
+                <BotAvatar bot={bot} />{bot.name}</label>)}
+            </div>
+          </details>
+        </> : <>
+          <p>{zh ? '这个工作面还没有 Bot。先建一个，再开始群聊。' : 'Add a bot to this workspace to start chatting.'}</p>
+          <button className={shared.button} type="button" onClick={() => openTool({ view: 'create', scope: project })}>
+            <Plus size={15} />{zh ? '创建 Bot' : 'Create bot'}</button>
+        </>}
       </div>
-      {workspace.studio && <div className={s.startChat}>
+      <div className={s.startChat}>
         <div>{prompts.map(text => <button key={text} type="button" onClick={() => type(text)}>{text}</button>)}</div>
         <section>
-          <textarea value={message} onChange={e => type(e.target.value)} placeholder={zh ? '@ 某个 Bot，或直接发言' : 'Write a draft…'} maxLength={8000} />
-          <footer><AtSign size={15}/><small>{zh ? '创建群聊后确认发送' : 'Confirm in the new chat'}</small>
-            <button disabled={state.busy || !workspace.bots.length} type="submit" aria-label={zh ? '创建并预览草稿' : 'Create and preview'}><ArrowUp size={17}/></button>
+          <textarea value={message} onChange={e => type(e.target.value)} placeholder={zh ? '@ 某个 Bot，或直接发言' : 'Message the group…'} maxLength={8000}
+            aria-label={zh ? '给群聊的消息' : 'Message'}
+            onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.form?.requestSubmit() } }} />
+          <footer><AtSign size={15}/><small>{zh ? 'Enter 发送 · 首条消息会先放进新群聊的草稿' : 'Enter to send · the first message opens as a draft'}</small>
+            <button disabled={state.busy || !workspace.bots.length} type="submit" aria-label={zh ? '发送' : 'Send'}><ArrowUp size={17}/></button>
           </footer>
         </section>
-      </div>}
+      </div>
       {missing && <small role="alert">{zh ? '至少选择一位 Bot' : 'Choose at least one bot'}</small>}
       <ActionError error={state.error} />
     </form>

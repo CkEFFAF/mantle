@@ -197,3 +197,16 @@ header > .mainAction { white-space:nowrap; }
 @media(max-width:1050px) {
   header > .mainAction { padding:8px; font-size:0; gap:0; }
 }
+
+/* Top bar next-event chip (prototype) */
+.next { display:inline-flex; align-items:center; gap:6px; height:32px; padding:0 11px; margin-left:10px; border:1px solid var(--border); border-radius:9px;
+  background:var(--surface); color:var(--ink); text-decoration:none; font-size:13px; white-space:nowrap; min-width:0; max-width:300px; }
+.next span { overflow:hidden; text-overflow:ellipsis; min-width:0; }
+.next small { color:var(--muted); font-size:12.5px; }
+.next:hover { border-color:var(--focus); }
+/* Bot automation badges (prototype: 定时 / 提醒 / 事件 counts beside the avatar) */
+.auto { display:inline-flex; gap:3px; margin-left:5px; vertical-align:1px; }
+.auto i { display:inline-flex; align-items:center; gap:2px; padding:0 5px 0 4px; height:16px; border-radius:8px; font:600 10.5px/1 var(--body-font); font-style:normal; }
+.auto i[data-kind=schedule] { color:light-dark(#2f4fbf,#b3c1ff); background:light-dark(#e4eafc,#24346a); }
+.auto i[data-kind=remind] { color:light-dark(#9a5a0f,#f2c48e); background:light-dark(#fbefdc,#4a3416); }
+.auto i[data-kind=event] { color:light-dark(#14705c,#8fe0cb); background:light-dark(#dcf3ec,#173f37); }

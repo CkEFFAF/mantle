@@ -72,7 +72,9 @@ export default function Companion({ docked, minimal, scope }: { docked: boolean;
     : running.length ? zh ? `Bot 正在处理 ${running.length} 个任务` : `${running.length} running tasks`
     : active.length ? zh ? `${active.length} 个任务排队中` : `${active.length} queued tasks`
     : zh ? '点我看动态，拖动可换位置' : 'Click for activity, drag to move'
-  const showHint = hover || (!prefs.quiet && (greet || finished || !!notice) && !focus)
+  // Only speak up when there is something to say; the idle "click me" hint covered panel content (prototype: badge only).
+  const idle = !finished && !offline && !pending && !active.length && !trials.length
+  const showHint = hover || (!prefs.quiet && ((greet && !idle) || finished || !!notice) && !focus)
   const message = notice ? (notice.kind === 'lab' ? zh ? '实验' : 'Experiment' : zh ? '任务' : 'Task') +
     (notice.pose === 'happy' ? zh ? '已完成' : ' finished' : notice.pose === 'waiting' ? zh ? '需要关注' : ' needs attention'
       : zh ? '已启动' : ' started') + ' · ' + notice.label : note

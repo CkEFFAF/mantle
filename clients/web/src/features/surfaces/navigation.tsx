@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { CalendarDays, CheckSquare, Clock3, Inbox, Medal, Repeat, WandSparkles, Share2, Plus } from 'lucide-react'
 import { use } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -49,7 +50,7 @@ export function useRoutines() {
     queryFn: async ({ signal }) => responseData(await api.GET('/v1/triggers',{ signal, params:{ query:{ limit: 100 } } })),
     staleTime: 25000, refetchInterval: 60000 })
 }
-function useToday() {
+export function useToday() {
   const { key, user } = useCalendar()
   const query = useQuery({ queryKey:[...key,'today-shortcuts'], queryFn:async ({signal}) =>
     responseData(await api.POST('/v1/records/query', { signal, body:{ types:['todo'],scope:'user:'+user, descendants:false, limit:200 } })),
@@ -97,4 +98,18 @@ export function SurfaceHeading({ caption, space }: { caption: string; space?: st
     {space === 'learning' && <LearnAction/>}
     {next && <span className={s.next}><Clock3 size={14}/>{next.time.toTimeString().slice(0,5)} {next.text}</span>}
   </>
+}
+
+// Prototype top bar: the next timed item today, e.g. "14:00 组会 · 40 分钟后". Hidden when nothing is left today.
+export function NextEvent() {
+  const zh = useTranslation().i18n.language.startsWith('zh')
+  const { next } = useToday()
+  if (!next) return null
+  const minutes = Math.max(0, Math.round((+next.time - Date.now()) / 60000))
+  const time = next.time.toLocaleTimeString(zh ? 'zh-CN' : 'en', { hour: '2-digit', minute: '2-digit', hour12: false })
+  const left = minutes >= 60 ? (zh ? `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分后` : `in ${Math.floor(minutes / 60)} h ${minutes % 60} min`)
+    : zh ? `${minutes} 分钟后` : `in ${minutes} min`
+  return <Link to="/workspace" search={{ space: 'daily' }} className={s.next} title={time + ' ' + next.text}>
+    <Clock3 size={15} /><b>{time}</b><span>{next.text}</span><small>{left}</small>
+  </Link>
 }
