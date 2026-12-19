@@ -67,17 +67,20 @@ src/mantle/
   core/        配置、id、时钟、错误、租户上下文、主体、密钥、角色常量（不依赖任何包）
   substrate/   持久层：数据库连接池、仓储实现、各领域的 *_protocol.py 契约与 *_fakes.py
   auth/        模块 26：账户、会话、二次验证、令牌、滑块
-  context/     模块 2、14、18
+  context/     模块 2、14、18、35（工作面与设置解析、记忆敏感度、共享空间、访问审计）
   trust/       模块 13
   runtime/     模块 3、8、22
   automation/  模块 9、21
   models/      模块 27
-  fabric/      模块 4、10、11、12、23
+  fabric/      模块 4、10、11、12、23、35（MCP 连接器）
   files/       模块 19、24
   convo/       模块 20
   attention/   模块 25.3
   plugins/     模块 5、17
   importer/    模块 28
+  research/    模块 32、33：想法与变体、队列、基线、研究库、写作、论文阅读（M8）
+  learning/    模块 31：学习收纳、生成工坊、阅读器、知识网、练习与考核、公开站（ML）
+  daily/       模块 34：收件箱、集合、日历与目标、例程编译、设备代办、日报（MD）
   ops/         模块 15、16、worker
   gateway/     模块 6：组合根、HTTP 路由、WebSocket、MCP、ACP、中间件、遥测
   bench/       模块 29 的基准工具
@@ -93,7 +96,7 @@ tests/unit、tests/integration
 
 1. `core` 不导入 `mantle` 的任何其他包。
 2. `substrate` 只导入 `core`。
-3. 功能包（`auth`、`context`、`trust`、`runtime`、`automation`、`models`、`fabric`、`files`、`convo`、`attention`、`plugins`、`importer`、`ops`）之间互不导入；只能导入 `core` 与 `substrate` 的**契约模块**（`substrate.protocol`、`substrate.*_protocol`）。
+3. 功能包（`auth`、`context`、`trust`、`runtime`、`automation`、`models`、`fabric`、`files`、`convo`、`attention`、`plugins`、`importer`、`ops`、`research`、`learning`、`daily`）之间互不导入；只能导入 `core` 与 `substrate` 的**契约模块**（`substrate.protocol`、`substrate.*_protocol`）。
 4. 只有 `gateway` 可以导入所有包，并在 `create_app` 中把 PostgreSQL 实现装配给功能包。
 5. `mantle` 不导入 Octopus 的任何包。
 

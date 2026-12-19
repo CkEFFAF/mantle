@@ -1,0 +1,7 @@
+.edtabs{margin-bottom:8px}.edtabs button{display:inline-flex;align-items:center;gap:4px}
+.aiopts{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--accent-soft)}
+.tchip.nob::before{display:none}.tchip.nob[aria-pressed="true"]{border-color:var(--accent);color:var(--accent);background:var(--surface)}
+.aiask{display:flex;gap:6px;flex-wrap:wrap}.aiask .field{height:34px;font-size:13px}.aiask input{flex:1;min-width:200px}.aiask select{width:auto;max-width:220px}
+.edorig{margin:8px 0;font-size:.9em}.edorig p{margin:4px 0;color:var(--muted)}
+.cand{margin:8px 0;padding:10px 12px;border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:10px;background:var(--surface);font-size:.95em}.cand .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.cdiff{margin:6px 0;line-height:1.8}
+.rw{display:flex;flex-direction:column;gap:6px}.bkcard del.blk,.bkcard ins.blk{display:block;padding:6px 10px;border-radius:8px;border-bottom:0}
