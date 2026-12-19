@@ -1,4 +1,4 @@
-import { Bell, Bot, CheckCheck, ListPlus, MessageCircle, ScanLine, NotebookPen,
+import { Bell, Bot, CheckCheck, Gauge, ListPlus, MessageCircle, ScanLine, NotebookPen,
   Plus, RotateCcw, Send, Timer, Upload } from 'lucide-react'
 import { useNavigate } from '@tanstack/react-router'
 import { use } from 'react'
@@ -43,30 +43,38 @@ export function useShortcuts(enabled: boolean) {
   return { labels, order }
 }
 
-export function Bubbles({ style, enabled, approvals, unread, run }: {
-  style: { left: number; top: number; width: number }
-  enabled: boolean; approvals?: number; unread?: number; run: (key: Destination) => void
+// Prototype layout: six equal bubbles on one even arc that fans from the mascot toward the middle of the screen,
+// far enough out that nothing overlaps the mascot or each other. Counts sit in a corner badge.
+export function Bubbles({ style, enabled, approvals, unread, run, resources }: {
+  style: { left: number; top: number; width: number; height?: number }
+  enabled: boolean; approvals?: number; unread?: number; run: (key: Destination) => void; resources?: () => void
 }) {
   const { labels, order } = useShortcuts(enabled)
   const zh = useTranslation().i18n.language.startsWith('zh')
-  const keys: Destination[] = [...order.slice(0, 4), 'shortcuts']
-  const margin = style.width < 80 ? 74 : 88
-  const x = Math.max(margin, Math.min(style.left + style.width / 2, innerWidth - margin))
-  const y = Math.max(margin, Math.min(style.top + style.width / 2, innerHeight - margin))
+  const first = order.slice(0, 4)
+  const keys: (Destination | 'resources')[] = [first[0] ?? 'ask', ...(resources ? ['resources' as const] : []), ...first.slice(1), 'shortcuts']
   const small = style.width < 80
-  const radius = small ? 102 : 122
-  const size = small ? 50 : 58
-  const center = (n: number, limit: number) => Math.max(6, Math.min(n - size / 2, limit - size - 6))
+  const size = small ? 52 : 58
+  const radius = small ? 128 : 150
+  const step = (small ? 27 : 25) * Math.PI / 180
+  const x = style.left + style.width / 2
+  const y = style.top + (style.height ?? style.width) / 2
+  // Fan toward the viewport centre so bubbles stay on screen wherever the mascot was dragged.
+  const toward = Math.atan2(innerHeight / 2 - y, innerWidth / 2 - x)
+  const clamp = (n: number, limit: number) => Math.max(6, Math.min(n - size / 2, limit - size - 6))
   return <div data-bubbles="" role="group" aria-label={zh ? '助手快捷气泡' : 'Assistant bubbles'}>
     {keys.map((key, i) => {
-      const { icon: Icon, label } = labels[key]
+      const { icon: Icon, label } = key === 'resources' ? { icon: Gauge, label: zh ? '资源' : 'Resources' } : labels[key]
       const count = key === 'approvals' ? approvals : key === 'notifications' ? unread : undefined
-      const angle = (i * 35 - 25) * Math.PI / 180
-      const left = center(x + (x > innerWidth / 2 ? -1 : 1) * radius * Math.cos(angle), innerWidth)
-      const top = center(y + (y > innerHeight / 2 ? -1 : 1) * radius * Math.sin(angle), innerHeight)
+      const angle = toward + (i - (keys.length - 1) / 2) * step
+      const left = clamp(x + radius * Math.cos(angle), innerWidth)
+      const top = clamp(y + radius * Math.sin(angle), innerHeight)
       return <button key={key} type="button" className={styles.orb} data-urgent={key === 'approvals' && !!count || undefined}
-        style={{ left, top, width: size, height: size, animationDelay: i * 26 + 'ms' }} onClick={() => run(key)}>
-        <Icon size={15} /><span>{label}{count ? ' ' + count : ''}</span>
+        aria-label={label + (count ? ' · ' + count : '')}
+        style={{ left, top, width: size, height: size, animationDelay: i * 26 + 'ms' }}
+        onClick={() => key === 'resources' ? resources?.() : run(key)}>
+        <Icon size={16} /><span>{label}</span>
+        {!!count && <em className={styles.orbCount} aria-hidden="true">{count > 99 ? '99+' : count}</em>}
       </button>
     })}
   </div>

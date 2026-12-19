@@ -25,7 +25,7 @@ export default function Companion({ docked, minimal, scope }: { docked: boolean;
   const { i18n, t } = useTranslation()
   const zh = i18n.language.startsWith('zh')
   const user = useViewer().profile.user_id
-  const { companion, connection } = useWorkbench()
+  const { companion, connection, settings } = useWorkbench()
   const study = useStudyAction()
   const { prefs, open, close, target } = companion
   const enabled = !!useQuery(workspaceFeatures).data?.approvals
@@ -138,7 +138,7 @@ export default function Companion({ docked, minimal, scope }: { docked: boolean;
         : finished || count > 0 ? <span className={styles.badge} data-urgent={!!pending || undefined}>{finished ? <Check size={13} /> : count > 99 ? '99+' : count}</span> : null}
     </span>}
     {!move.moving && ((!target && hover) || preview) && !compact && <Bubbles style={move.style} enabled={enabled}
-      approvals={pending} unread={inbox.data} run={key => {
+      approvals={pending} unread={inbox.data} resources={() => { hint(false); settings.open({ view: 'usage' }) }} run={key => {
         hint(false)
         if (target) close()
         if (key === 'focus') { companion.start(); welcome(false) }
