@@ -14,6 +14,7 @@ import { studyPanel, StudyTab } from '../learning/panels'
 import { PanelHost } from '../../panels/host'
 import { fixedPanels, panelRegistry } from '../../panels/registry'
 import styles from './layouts.module.css'
+import { Loading } from '../../ui/workspace'
 
 export type Context = WorkspaceData
 
@@ -65,8 +66,7 @@ export function Unavailable() {
 }
 
 export function Panel({ id, ctx, open }: { id: string; ctx: Context; open?: (id: string) => void }) {
-  const { t } = useTranslation()
-  if (ctx.pending?.has(id)) return <p role="status">{t('loading')}</p>
+  if (ctx.pending?.has(id)) return <Loading />
   const match = panelRegistry.resolve(id)
   if (!match || !allowed(ctx, id)) return <Unavailable />
   const study = ctx.space === 'learning' && studyPanel(id, true)
@@ -99,7 +99,6 @@ export function usePanelChanges(scope: string | undefined, focus?: (id: string) 
 // through the user's API before exposing a label or mounting a component.
 export function usePanelAccess(ctx: Context, ids: string[]) {
   const user = useViewer().profile.user_id
-  const { t } = useTranslation()
   const scope = scopeFor(user, ctx.scope, ctx.bot?.id)
   const matches = [...new Set(ids)].flatMap((key) => {
     const match = panelRegistry.resolve(key)
@@ -142,5 +141,5 @@ export function usePanelAccess(ctx: Context, ids: string[]) {
       || !chat.bot_ids.every(id => ctx.bots.some(bot => bot.id === id)))) continue
     resolved.chats.push(chat)
   }
-  return { resolved, waiting: pending.size > 0 && <p role="status">{t('loading')}</p> }
+  return { resolved, waiting: pending.size > 0 && <Loading /> }
 }

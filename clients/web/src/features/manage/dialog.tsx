@@ -7,6 +7,7 @@ import { lazy, Suspense } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Destination } from './tab'
 import styles from './manage.module.css'
+import { Loading } from '../../ui/workspace'
 
 const Inbox = lazy(() => import('../inbox/page').then(mod => ({ default: mod.InboxPage })))
 const Experiment = lazy(() => import('../companion/quick-experiment').then(mod => ({ default: mod.ExperimentSetup })))
@@ -29,7 +30,7 @@ export default function ToolDialog({ tool, close }: { tool: ActionTool; close: (
           <Dialog.Close aria-label={t('commands.close')}><X size={17} /></Dialog.Close>
         </header>
         <div className={styles.contents}>
-          <Suspense fallback={<p>{t('loading')}</p>}>
+          <Suspense fallback={<Loading />}>
             {view === 'inbox' && <Inbox embedded />}
             {view === 'experiment' && <Experiment refresh={() => {
               void client.invalidateQueries({ queryKey: experimentsKey(user) })

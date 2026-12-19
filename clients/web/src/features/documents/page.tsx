@@ -10,7 +10,7 @@ import type { components } from '../../api/schema'
 import { panelKey } from '../../panels/api'
 import { isUuid } from '../../panels/contract'
 import { useAction } from '../../ui/use-action'
-import { ActionError, QueryStatus } from '../../ui/workspace'
+import { ActionError, QueryStatus, Loading } from '../../ui/workspace'
 import { useViewer } from '../auth/viewer'
 import ReviewSpace from '../comments/space'
 import { collaborate } from './sync'
@@ -69,7 +69,7 @@ function Session({ entry, user }: { entry: Entry; user: string }) {
       {state && !state.cached && !error && <span>{t('documents.local')}</span>}
       <ActionError error={action.error} />
     </div>
-    {connection?.state.ready && phase !== 'revoked' && <Suspense fallback={<p role="status">{t('loading')}</p>}>
+    {connection?.state.ready && phase !== 'revoked' && <Suspense fallback={<Loading />}>
       <ReviewSpace target={{ document_id: id }} scope={entry.scope_id} seq={connection.state.seq} disabled={!live}
         committed={() => window.dispatchEvent(new Event('mantle:document:' + id))}>
         <Editor doc={connection.doc} />

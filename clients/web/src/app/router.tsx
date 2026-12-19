@@ -37,13 +37,22 @@ function Home() {
     if (features.data?.workspace) return <HomeWorkspace />
     if (features.data) return <Navigate to="/devices" replace />
     return <div>
-      <p role="status">{features.isError ? t('errors.service_unavailable') : t('loading')}</p>
+      {features.isError ? <p role="status">{t('errors.service_unavailable')}</p> : <Splash />}
       {features.isError && <button onClick={() => { void features.refetch() }}>{t('retry')}</button>}
     </div>
   }
 
-  if (current.isPending || config.isPending) return <p className={styles.status} role="status">{t('loading')}</p>
+  if (current.isPending || config.isPending) return <Splash />
   return <Navigate to="/login" replace />
+}
+
+// Boot splash: the Mantle mark breathes while the session loads (instead of a bare status line).
+function Splash() {
+  const { t } = useTranslation()
+  return <div className={styles.splash} role="status">
+    <span className={styles.mark} aria-hidden="true">M</span>
+    <span>{t('loading')}</span>
+  </div>
 }
 
 function focusSearch(search: Record<string, unknown>): { focus?: string } {

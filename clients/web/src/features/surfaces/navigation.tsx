@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { CalendarDays, CheckSquare, Clock3, Inbox, Medal, Repeat, WandSparkles, Share2, Plus } from 'lucide-react'
+import { Bell, CalendarDays, CheckSquare, Clock3, Zap, Inbox, Medal, Repeat, WandSparkles, Share2, Plus } from 'lucide-react'
 import { use } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
@@ -112,4 +112,24 @@ export function NextEvent() {
   return <Link to="/workspace" search={{ space: 'daily' }} className={s.next} title={time + ' ' + next.text}>
     <Clock3 size={15} /><b>{time}</b><span>{next.text}</span><small>{left}</small>
   </Link>
+}
+
+// Trigger kinds → prototype badges beside a bot: schedule = 定时, absence = 提醒, event / webhook = 事件唤醒.
+export function AutoBadge({ bot }: { bot: string }) {
+  const zh = useTranslation().i18n.language.startsWith('zh')
+  const routines = useRoutines().data ?? []
+  const counts = { schedule: 0, remind: 0, event: 0 }
+  for (const row of routines) {
+    if (row.bot_id !== bot || !row.enabled) continue
+    if (row.kind === 'schedule') counts.schedule++
+    else if (row.kind === 'absence') counts.remind++
+    else if (row.kind === 'event' || row.kind === 'webhook') counts.event++
+  }
+  const names = { schedule: zh ? '定时' : 'Scheduled', remind: zh ? '提醒' : 'Reminders', event: zh ? '事件唤醒' : 'Events' }
+  const kinds = (['schedule', 'remind', 'event'] as const).filter(kind => counts[kind])
+  if (!kinds.length) return null
+  const label = kinds.map(kind => names[kind] + ' ' + counts[kind]).join(' · ')
+  return <span className={s.auto} role="img" aria-label={label} title={label}>
+    {kinds.map(kind => <i key={kind} data-kind={kind}>{kind === 'schedule' ? <Clock3 size={9}/> : kind === 'remind' ? <Bell size={9}/> : <Zap size={9}/>}{counts[kind]}</i>)}
+  </span>
 }

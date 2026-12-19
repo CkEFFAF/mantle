@@ -1,9 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { Bell, BookOpen, CalendarDays, Check, Clock3, Zap, GraduationCap, Grid2X2, MessageSquare, PanelLeft, PanelRight, Plus, Settings2, Users } from 'lucide-react'
+import { BookOpen, CalendarDays, Check, GraduationCap, Grid2X2, MessageSquare, PanelLeft, PanelRight, Plus, Settings2, Users } from 'lucide-react'
 import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { QueryStatus } from '../../ui/workspace'
+import { QueryStatus, Loading } from '../../ui/workspace'
 import { workspaceFeatures } from '../auth/features'
 import { useViewer } from '../auth/viewer'
 import { useWorkbench, BotAvatar } from '../workbench/layout'
@@ -15,7 +15,7 @@ import { ArchiveButton } from '../conversations/archive'
 import { TaskCard } from '../tasks/page'
 import { useDesk } from './desk'
 import { usePending } from './tools'
-import { useRoutines } from './navigation'
+import { AutoBadge } from './navigation'
 import s from './studio.module.css'
 
 const Pending = lazy(() => import('../companion/quick-feed').then(m => ({ default: m.Pending })))
@@ -91,25 +91,7 @@ export function Members({ ctx }: { ctx: Context }) {
   const { openTool, settings } = useWorkbench()
   const { tasks } = useActivity(ctx)
   const { speak, speaker, chats, select, active } = useDesk()
-  const routines = useRoutines().data ?? []
   const group = zh ? '群聊' : 'Group chat'
-  // Trigger kinds → prototype badges: schedule = 定时, absence = 提醒, event / webhook = 事件唤醒.
-  const badges = (botId: string) => {
-    const counts = { schedule: 0, remind: 0, event: 0 }
-    for (const row of routines) {
-      if (row.bot_id !== botId || !row.enabled) continue
-      if (row.kind === 'schedule') counts.schedule++
-      else if (row.kind === 'absence') counts.remind++
-      else if (row.kind === 'event' || row.kind === 'webhook') counts.event++
-    }
-    const names = { schedule: zh ? '定时' : 'Scheduled', remind: zh ? '提醒' : 'Reminders', event: zh ? '事件唤醒' : 'Events' }
-    const kinds = (['schedule', 'remind', 'event'] as const).filter(kind => counts[kind])
-    if (!kinds.length) return null
-    const label = kinds.map(kind => names[kind] + ' ' + counts[kind]).join(' · ')
-    return <span className={s.auto} role="img" aria-label={label} title={label}>
-      {kinds.map(kind => <i key={kind} data-kind={kind}>{kind === 'schedule' ? <Clock3 size={9}/> : kind === 'remind' ? <Bell size={9}/> : <Zap size={9}/>}{counts[kind]}</i>)}
-    </span>
-  }
   const name = surfaces.find(([id]) => id === ctx.space)
   return <section className={s.members}>
     <h2>{zh ? '群组' : 'Groups'} · {name ? name[zh ? 2 : 3] : ctx.name}
@@ -128,7 +110,7 @@ export function Members({ ctx }: { ctx: Context }) {
           <BotAvatar bot={bot} working={task?.status === 'running'} />
         </button>
         <button onClick={() => speak(bot.id)}>
-          <b>{bot.name}{badges(bot.id)}</b><small>{task?.title || t('m2.botSettings.' + bot.status)}</small>
+          <b>{bot.name}<AutoBadge bot={bot.id} /></b><small>{task?.title || t('m2.botSettings.' + bot.status)}</small>
         </button>
       </div>
     })}
@@ -169,7 +151,7 @@ export function ConversationSide({ ctx }: { ctx: Context }) {
     </header>
     <nav>{tabs.map(([id, name, count]) => <button key={id} aria-pressed={open && section === id}
       onClick={() => { expand(true); switchSection(id) }}>{name}{count > 0 && <em>{count}</em>}</button>)}</nav>
-    <Suspense fallback={<p>{t('loading')}</p>}>
+    <Suspense fallback={<Loading />}>
       <div hidden={!open || section !== 'chat'} className={s.conversation}>
         <div className={s.context}>{zh ? '助手能看到' : 'Assistant sees'} <span>{ctx.space === 'learning' ? zh ? '学习收纳' : 'Study' : ctx.space === 'daily' ? zh ? '今天的日程和待办' : 'Today' : ctx.name}</span></div>
         {bot ? <QuickChat key={bot.id + (suggestion?.id === bot.id ? suggestion.text : '')} bot={bot} project={ctx.bot ? undefined : ctx.scope}

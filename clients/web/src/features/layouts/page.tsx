@@ -99,10 +99,6 @@ function Sidebar({ ctx, bots, projects, store, active, toggle }: Directory & { s
       {store && ctx.studio && <Members ctx={ctx} />}
       {store && !ctx.studio && <>
         <Activity bots={ctx.bots} ctx={ctx} />
-        {ctx.chats.slice(0, 6).map(chat => <Link className={styles.recent} key={chat.id}
-          to="/workspace" search={{ scope: ctx.scope, space: ctx.space, open: 'chat:' + chat.id }}>
-          <span>{chat.title || t('m2.unnamed')}</span>
-        </Link>)}
       </>}
       <details className={styles.projects} open={research && !ctx.scope && !!projects.length || undefined}>
         <summary>{zh ? '项目与布局' : 'Projects and layouts'}</summary>

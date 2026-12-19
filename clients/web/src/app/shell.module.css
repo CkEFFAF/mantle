@@ -43,3 +43,11 @@
   .root:has([data-example-workspace], [data-welcome]) [data-mobile-tabs] { display: none; }
   .root:has([data-example-workspace], [data-welcome]) { --mobile-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom); }
 }
+
+.splash { min-height: 100dvh; display: grid; place-content: center; justify-items: center; gap: 14px; color: var(--muted); font-size: 13px;
+  animation: splash-in .3s ease .1s both; }
+.mark { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 14px 14px 14px 5px; background: var(--primary); color: white;
+  font: 600 24px/1 var(--display-font); box-shadow: 0 8px 24px color-mix(in srgb, var(--primary) 35%, transparent); animation: breathe 1.6s ease-in-out infinite; }
+@keyframes splash-in { from { opacity: 0; } }
+@keyframes breathe { 50% { transform: scale(.92); box-shadow: 0 4px 12px color-mix(in srgb, var(--primary) 25%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .splash, .mark { animation: none; } }

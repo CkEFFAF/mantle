@@ -114,3 +114,16 @@
 .heading a:hover { text-decoration: underline; }
 .primary:enabled:hover { background: #314fb5; }
 .button:enabled:hover { border-color: var(--focus); }
+
+/* Loading skeleton */
+.skeleton { display: grid; gap: 9px; padding: 14px; opacity: 0; animation: skeleton-in .2s ease .15s forwards; }
+.skeleton i { display: block; height: 12px; border-radius: 6px; background: linear-gradient(90deg, var(--subtle) 25%, color-mix(in srgb, var(--subtle) 40%, var(--surface)) 50%, var(--subtle) 75%);
+  background-size: 200% 100%; animation: shimmer 1.3s ease-in-out infinite; }
+.skeleton i:nth-of-type(1) { width: 62%; height: 16px; }
+.skeleton i:nth-of-type(2) { width: 92%; }
+.skeleton i:nth-of-type(3) { width: 78%; }
+.skeleton[data-compact] { padding: 6px 0; gap: 6px; }
+.srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@keyframes skeleton-in { to { opacity: 1; } }
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+@media (prefers-reduced-motion: reduce) { .skeleton, .skeleton i { animation: none; opacity: 1; } }

@@ -18,7 +18,7 @@ import { workspaceFeatures } from '../auth/features'
 import { Appearance } from '../../ui/theme'
 import { Brand } from '../../ui/brand'
 import { useAction } from '../../ui/use-action'
-import { ActionError, Input, QueryStatus } from '../../ui/workspace'
+import { ActionError, Input, QueryStatus, Loading } from '../../ui/workspace'
 import shared from '../../ui/workspace.module.css'
 import { useOptionalViewer, useSignOut, useViewer } from '../auth/viewer'
 import { botsQuery, conversationList, projectOptions } from './queries'
@@ -349,7 +349,7 @@ function Workbench({ children }: { children: ReactNode }) {
     {enabled && !panels && !picking && <Assistant />}
     </div>
     {settings.page && <div className={settings.active ? styles.host : styles.parked} inert={!settings.active}>
-      <Suspense fallback={<p>{t('loading')}</p>}><Settings page={settings.page} /></Suspense>
+      <Suspense fallback={<Loading />}><Settings page={settings.page} /></Suspense>
     </div>}
     {enabled && picking && <Suspense fallback={null}><Picker close={() => setPicking(false)} /></Suspense>}
     {enabled && searching && <Palette close={() => setSearching(false)} newChat={() => setNewChat({})} memory={!!features.data?.memory} />}

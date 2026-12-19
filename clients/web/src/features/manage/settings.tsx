@@ -2,7 +2,7 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { ArrowLeft, BookOpen, CalendarDays, Globe, GraduationCap, Plus, Search, Settings2, X } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ActionError, QueryStatus } from '../../ui/workspace'
+import { ActionError, QueryStatus, Loading } from '../../ui/workspace'
 import { useDefaults } from '../surfaces/items'
 import { Appearance } from '../../ui/theme'
 import { workspaceFeatures } from '../auth/features'
@@ -229,7 +229,7 @@ export default function Settings({ page }: { page: Destination }) {
           {!['security', 'admin', 'memory', 'devices'].includes(page.view) && <h1>{title}</h1>}
           {page.space && ['usage', 'channels', 'connectors', 'automation'].includes(page.view) &&
             <p className={s.sharedNote}>{zh ? '此项使用账号的全局设置，更改会影响所有工作面。' : 'Shared account settings. Changes apply to all workspaces.'}</p>}
-          <Suspense fallback={<p role="status">{t('loading')}</p>}>
+          <Suspense fallback={<Loading />}>
             {visible(page.view) ? <Body page={page} /> : <p>{t('layouts.unavailable')}</p>}
           </Suspense>
         </div>

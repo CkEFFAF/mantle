@@ -14,9 +14,19 @@ export function Input({ label, ...input }: ComponentProps<'input'> & { label: st
   return <label className={styles.field}>{label}<input {...input} /></label>
 }
 
+// Loading placeholder: shimmering lines that fade in after a short delay (fast loads never flash).
+// The status text stays for assistive technology.
+export function Loading({ lines = 3, compact = false }: { lines?: number; compact?: boolean }) {
+  const { t } = useTranslation()
+  return <div className={styles.skeleton} data-compact={compact || undefined} role="status">
+    <span className={styles.srOnly}>{t('loading')}</span>
+    {Array.from({ length: lines }, (_, index) => <i key={index} aria-hidden="true" />)}
+  </div>
+}
+
 export function QueryStatus({ isPending, isError, error }: { isPending: boolean; isError: boolean; error: unknown }) {
   const { t } = useTranslation()
-  if (isPending) return <p className={styles.meta} role="status">{t('loading')}</p>
+  if (isPending) return <Loading />
   if (isError) return <p className={styles.error} role="alert">{describeError(error, t)}</p>
   return null
 }

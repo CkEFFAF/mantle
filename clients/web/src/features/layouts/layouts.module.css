@@ -657,3 +657,14 @@
 }
 .windowedBar > button:hover { color:var(--accent); background:var(--subtle); }
 .windowedBar kbd { padding:1px 4px; color:var(--muted); background:var(--canvas); border-radius:4px; }
+
+/* Entry motion: panels fade up when opened or switched; sidebar rows settle in with a short stagger. */
+.panel { animation: panel-in .24s cubic-bezier(.2,.7,.3,1) both; }
+@keyframes panel-in { from { opacity: 0; transform: translateY(6px); } }
+.directory > * { animation: side-in .28s cubic-bezier(.2,.7,.3,1) both; }
+.directory > *:nth-child(2) { animation-delay: 30ms; }
+.directory > *:nth-child(3) { animation-delay: 60ms; }
+.directory > *:nth-child(4) { animation-delay: 90ms; }
+.directory > *:nth-child(n+5) { animation-delay: 120ms; }
+@keyframes side-in { from { opacity: 0; transform: translateX(-6px); } }
+@media (prefers-reduced-motion: reduce) { .panel, .directory > * { animation: none; } }

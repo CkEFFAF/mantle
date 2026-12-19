@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { ReviewContext } from './anchor'
 import type { Anchor, SelectionPort, Target } from './anchor'
 import ui from './comments.module.css'
+import { Loading } from '../../ui/workspace'
 
 const Panel = lazy(() => import('./panel'))
 
@@ -23,7 +24,6 @@ type Props = { target: Target; children: ReactNode; seq?: number; disabled?: boo
   hint?: 'hint' | 'pdfHint' | 'tableHint'; committed?: () => void }
 
 export default function ReviewSpace({ target, seq, children, disabled = false, scope, hint = 'hint', committed }: Props) {
-  const { t } = useTranslation()
   const [opened, show] = useState(false)
   const [initial, choose] = useState<Anchor | null>(null)
   const port = useRef<SelectionPort | null>(null)
@@ -38,7 +38,7 @@ export default function ReviewSpace({ target, seq, children, disabled = false, s
   return <ReviewContext.Provider value={{ opened, toggle, port, disabled }}>
     <div className={ui.space}>
       <div className={ui.work}>{children}</div>
-      {opened && <Suspense fallback={<p>{t('loading')}</p>}>
+      {opened && <Suspense fallback={<Loading />}>
         <Panel {...{ target, seq, scope, initial, disabled, port, capture, close, hint, committed }} />
       </Suspense>}
     </div>
