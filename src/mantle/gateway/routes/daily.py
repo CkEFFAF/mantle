@@ -13,7 +13,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock, IdSource, JsonObject
+from mantle.core.secrets import KeyRing, MantleSecrets
 from mantle.core.tenancy import TenantContext
+from mantle.daily.collections import Vault
 from mantle.daily.inbox import Inbox
 from mantle.daily.service import Planner, day_bounds, goal_progress
 from mantle.substrate.auth import PostgresAccountStore
@@ -30,6 +32,7 @@ from mantle.substrate.captures_protocol import (
     RuleMatch,
     SourceKind,
 )
+from mantle.substrate.collections import PostgresCollectionStore
 from mantle.substrate.daily import PostgresPlannerStore
 from mantle.substrate.daily_protocol import (
     DayMark,
@@ -904,8 +907,18 @@ _INBOX_ERRORS = (
 )
 
 
+def collection_store(
+    database: Database, clock: Clock, keys: KeyRing | None
+) -> PostgresCollectionStore:
+    return PostgresCollectionStore(database, PostgresEventLog(database, clock), keys)
+
+
 def build_inbox(
-    database: Database, clock: Clock, ids: IdSource, memory: MemoryStore | None
+    database: Database,
+    clock: Clock,
+    ids: IdSource,
+    memory: MemoryStore | None,
+    keys: KeyRing | None = None,
 ) -> Inbox:
     """Compose the inbox service; the gateway's bot tools use the same composition."""
     accounts = PostgresAccountStore(database, PostgresEventLog(database, clock))
@@ -926,7 +939,13 @@ def build_inbox(
         ids,
         clock.now,
         zone_of,
+        Vault(collection_store(database, clock, keys), ids, clock.now),
     )
+
+
+def _keys(request: Request) -> KeyRing | None:
+    secrets: MantleSecrets | None = getattr(request.app.state, "secrets", None)
+    return secrets.data_key if secrets is not None else None
 
 
 async def inbox(request: Request) -> Inbox:
@@ -937,7 +956,7 @@ async def inbox(request: Request) -> Inbox:
         PostgresEventLog(database, clock),
         embedding_model=getattr(request.app.state, "embedding_model", None),
     )
-    return build_inbox(database, clock, request.app.state.daily_ids, memory)
+    return build_inbox(database, clock, request.app.state.daily_ids, memory, _keys(request))
 
 
 InboxService = Annotated[Inbox, Depends(inbox)]
@@ -1092,3 +1111,6 @@ def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
     app.state.daily_clock = clock
     app.state.daily_ids = ids
     app.include_router(router)
+    from .daily_collections import router as collections_router
+
+    app.include_router(collections_router)

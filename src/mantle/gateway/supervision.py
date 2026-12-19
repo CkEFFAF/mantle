@@ -164,7 +164,8 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         except (*CONNECTION_ERRORS, ActionUnavailable):
             raise ToolError("Action history unavailable. Device operation was not sent.") from None
 
-    daily_inbox = build_inbox(database, clock, ids, memory)
+    data_keys = app.state.secrets.data_key if getattr(app.state, "secrets", None) else None
+    daily_inbox = build_inbox(database, clock, ids, memory, data_keys)
 
     async def submit_capture(ctx: TenantContext, draft: Capture) -> tuple[str, UUID | None]:
         done = await daily_inbox.submit(ctx, draft)
@@ -193,7 +194,11 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 else None,
                 permissions=permissions,
             ),
-            *build_daily_tools(submit=submit_capture, ids=ids),
+            *build_daily_tools(
+                submit=submit_capture,
+                ids=ids,
+                collections=daily_inbox.vault.store if daily_inbox.vault else None,
+            ),
             *build_experiment_tools(
                 PostgresExperimentStore(database),
                 analysis=getattr(app.state, "experiment_analysis", False),

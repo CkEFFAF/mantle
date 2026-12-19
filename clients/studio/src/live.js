@@ -16,7 +16,11 @@ const API = {
     const h = { Accept: 'application/json' };
     if (method !== 'GET') { h['X-CSRF-Token'] = await API.session(); h['Content-Type'] = 'application/json'; h['Idempotency-Key'] = crypto.randomUUID() }
     const r = await fetch(path, { method, credentials: 'same-origin', headers: h, body: body === undefined ? undefined : JSON.stringify(body) });
-    if (r.status === 401) { location.replace('/login'); throw new Error('auth') }
+    if (r.status === 401) {
+      let code = ''; try { code = (await r.clone().json()).error?.code || '' } catch (e) {}
+      if (code === 'step_up_required') throw Object.assign(new Error(code), { status: 401, code });
+      location.replace('/login'); throw new Error('auth');
+    }
     if (r.headers.get('X-Mantle-CSRF-Refresh') === 'required') { LIVE.csrf = null }
     if (!r.ok) { let code = ''; try { code = (await r.json()).error?.code || '' } catch (e) {} throw Object.assign(new Error(code || ('HTTP ' + r.status)), { status: r.status, code }) }
     return r.status === 204 ? null : r.json();
@@ -215,7 +219,9 @@ async function liveDaily() {
   ]);
   if (!cal || !todos || !goals) return;   // 后端未就绪：保留示例
   DAILY.on = true; DAILY.range = [from, to];
-  DAILY.real = DAILY.real || cal.events.length + todos.length + goals.length + cal.marks.length + (caps?.length || 0) > 0;
+  const colls = await API.get('/v1/daily/collections').catch(() => null);
+  VAULT.list = colls || [];
+  DAILY.real = DAILY.real || cal.events.length + todos.length + goals.length + cal.marks.length + (caps?.length || 0) + VAULT.list.length > 0;
   if (!DAILY.real) { render(); return }
   DAILY.events = new Map(cal.events.map(e => [e.id, e])); DAILY.todos = new Map(todos.map(t => [t.id, t])); DAILY.goals = new Map(goals.map(g => [g.id, g]));
   EVTS.length = 0;
@@ -237,11 +243,12 @@ async function liveDaily() {
   for (const k of Object.keys(MARKS)) delete MARKS[k];
   for (const m of cal.marks) MARKS[m.day] = [m.labels[0], MARK_COLOR[m.labels[0]] || '--accent'];
   if (caps) mapCaptures(caps);
+  await liveVault();
   render();
 }
 /* 收件箱（0054）：Bot 捕获的东西等你确认；放进去 = accept，不要 = dismiss */
-const CAP_KIND = { todo: 'todo', event: 'event', goal_progress: 'goal', memory: 'memory' };
-const CAP_TO = { todo: 'todo', event: 'cal', goal_progress: 'goal', memory: 'memory' };
+const CAP_KIND = { todo: 'todo', event: 'event', goal_progress: 'goal', memory: 'memory', row: 'coll' };
+const CAP_TO = { todo: 'todo', event: 'cal', goal_progress: 'goal', memory: 'memory', row: 'coll' };
 function capWho(botId) {
   if (botId && LIVE.keyOf[botId]) return LIVE.keyOf[botId];
   const archivist = LIVE.bots.find(b => b.slug === 'archivist');
@@ -262,6 +269,10 @@ const _inOptsProto = inOpts;
 inOpts = function (it) {
   if (!it._cap) return _inOptsProto(it);
   const c = DAILY.caps.get(it.id);
+  if (c?.kind === 'row') {
+    const coll = VAULT.list.find(x => x.key === c.proposal.collection || x.id === c.proposal.collection);
+    return [['coll', '集合：' + (coll ? coll.name : c.proposal.collection)]];
+  }
   if (c?.kind === 'goal_progress') {
     const g = DAILY.goals.get(c.proposal.goal_id);
     return [['goal', '目标：' + (g ? g.title.slice(0, 12) : '进展')]];
@@ -276,7 +287,7 @@ document.addEventListener('click', e => {
     dailyThen(API.post('/v1/daily/captures/' + c.id + '/dismiss', { version: c.version }), '已丢弃');
     return;
   }
-  const where = { todo: '待办', event: '日历', goal_progress: '目标进展', memory: '记忆' }[c.kind];
+  const where = { todo: '待办', event: '日历', goal_progress: '目标进展', memory: '记忆', row: '集合' }[c.kind];
   dailyThen(API.post('/v1/daily/captures/' + c.id + '/accept', { version: c.version, tz: DAILY.tz }).then(r => {
     toast('已放进' + where);
     if (r.suggest_rule && c.bot_id) {
@@ -344,3 +355,221 @@ renderTop = function () {
 };
 liveDaily();
 setInterval(() => { if (DAILY.on && document.visibilityState === 'visible') liveDaily() }, 60000);
+
+/* ---------- 真实数据层 · 第 4 期：集合（0055）----------
+ * 你自己的表：模板建表、加行 / 改行、确认 Bot 记下的行、编辑字段、谁能读。
+ * 私密字段只显示「私密」；点开要再输一次密码（服务器记审计），值不进列表、不给 Bot。
+ */
+const VAULT = { list: [], rows: new Map(), templates: null };
+const TPL_KEY = {};
+function money(v) { return v && typeof v === 'object' ? (v.currency === 'CNY' ? '¥' : v.currency + ' ') + v.amount : String(v ?? '') }
+function cellOf(f, row) {
+  if (f.private) return row.private.includes(f.key) ? '私密' : '';
+  const v = row.values[f.key];
+  if (v === undefined || v === null) return '';
+  if (f.type === 'money') return money(v);
+  if (f.type === 'multiselect') return v.join('、');
+  if (f.type === 'bool') return v ? '✓' : '';
+  if (f.type === 'datetime') { const d = new Date(v); return isNaN(d) ? v : ymd(d) + ' ' + hm(d) }
+  return String(v);
+}
+function rowSource(r) {
+  if (r.source.kind === 'capture') return (r.source.label || '收件箱') + (r.confirmed ? '，已确认' : '');
+  return { user: '手动', routine: '例程', import: '导入' }[r.source.kind] || '手动';
+}
+function readerLabel(c) {
+  if (c.readers.mode === 'all_bots') return '所有接入的 Bot';
+  if (c.readers.mode === 'bots') return c.readers.bot_ids.map(id => LIVE.bots.find(b => b.id === id)?.name).filter(Boolean).join('、') || '指定 Bot';
+  return '只有我';
+}
+async function liveVault() {
+  if (!VAULT.templates) {
+    VAULT.templates = await API.get('/v1/daily/collection-templates').catch(() => null);
+    for (const t of VAULT.templates || []) TPL_KEY[t.name] = t.key;
+  }
+  if (!VAULT.list.length) return;   // 还没有自己的集合：保留示例作为教程
+  const rows = await Promise.all(VAULT.list.map(c => API.get(`/v1/daily/collections/${c.id}/rows?limit=200`).catch(() => [])));
+  COLLS.length = 0;
+  VAULT.list.forEach((c, i) => {
+    VAULT.rows.set(c.id, rows[i]);
+    const shown = c.fields.filter(f => f.type !== 'longtext').slice(0, 4);
+    COLLS.push({ id: c.id, n: c.name, ic: c.icon, desc: c.description || '', read: readerLabel(c), fields: shown.map(f => f.label), _shown: shown, _real: true,
+      rows: rows[i].map(r => { const cells = shown.map(f => cellOf(f, r)); while (cells.length < 4) cells.push(''); cells[4] = r.confirmed ? 0 : 1; cells[5] = rowSource(r); return cells }),
+      tpl: c.docs || [] });
+  });
+  if (!COLLS.some(c => c.id === S.life.coll)) S.life.coll = COLLS[0].id;
+  // 「新集合」芯片：全部内置模板里还没建的 + 自定义
+  if (VAULT.templates) {
+    const have = new Set(VAULT.list.map(c => c.template_key));
+    CTPL.length = 0;
+    for (const t of VAULT.templates) if (!have.has(t.key)) CTPL.push([t.name, t.icon]);
+    CTPL.push(['自定义字段', 'table']);
+  }
+}
+const _vReadProto = vReadOpts;
+vReadOpts = function (c) {
+  if (!c._real) return _vReadProto(c);
+  const real = VAULT.list.find(x => x.id === c.id);
+  const opt = (v, n, on) => `<option value="${v}" ${on ? 'selected' : ''}>${esc(n)}</option>`;
+  const daily = LIVE.spaces?.daily?.bot_ids || [];
+  const bots = LIVE.bots.filter(b => daily.includes(b.id));
+  return opt('none', '只有我', real.readers.mode === 'none') + opt('all_bots', '所有接入的 Bot', real.readers.mode === 'all_bots')
+    + bots.map(b => opt('bot:' + b.id, '只给 ' + b.name, real.readers.mode === 'bots' && real.readers.bot_ids.length === 1 && real.readers.bot_ids[0] === b.id)).join('');
+};
+document.addEventListener('change', e => {
+  const sel = e.target.closest && e.target.closest('.vRead'); if (!sel) return;
+  const c = VAULT.list.find(x => x.id === sel.dataset.c); if (!c) return;
+  const v = sel.value;
+  const readers = v.startsWith('bot:') ? { mode: 'bots', bot_ids: [v.slice(4)] } : { mode: v };
+  dailyThen(API.patch('/v1/daily/collections/' + c.id, { version: c.version, readers }), v === 'none' ? '只有你能看到这个集合' : '已更新谁能读');
+}, true);
+function vModal(title, body, submitText, onSubmit) {
+  document.getElementById('vmodal')?.remove();
+  const d = document.createElement('div'); d.id = 'vmodal'; d.className = 'lmodal';
+  d.innerHTML = `<form class="lmbox" style="max-width:560px"><div class="lmh"><h3>${esc(title)}</h3><button type="button" class="iconbtn sm" data-vclose aria-label="关闭">${ic('x', 16)}</button></div>${body}
+    <p class="small" data-verr style="color:var(--rose);margin:0" hidden></p><div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" class="btn sm2" data-vclose>取消</button><button class="btn primary sm2" type="submit">${esc(submitText)}</button></div></form>`;
+  document.body.appendChild(d);
+  const close = () => d.remove();
+  d.addEventListener('click', e => { if (e.target === d || e.target.closest('[data-vclose]')) close() });
+  d.querySelector('form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const err = d.querySelector('[data-verr]'); err.hidden = true;
+    try { await onSubmit(d.querySelector('form')); close() } catch (x) { err.hidden = false; err.textContent = x.message }
+  });
+  d.querySelector('input,select,textarea')?.focus();
+  return d;
+}
+function inputFor(f, value) {
+  const id = 'vf-' + f.key, req = f.required ? ' required' : '';
+  const lab = `<label class="small" for="${id}" style="width:96px;flex:none">${esc(f.label)}${f.private ? ` <span class="muted">${ic('key', 11)}</span>` : ''}${f.required ? ' *' : ''}</label>`;
+  let ctl;
+  if (f.private) ctl = `<input id="${id}" class="field" name="${f.key}" type="password" autocomplete="off" placeholder="${value === '私密' ? '已填写 · 留空不改' : '私密：只存加密后的值'}">`;
+  else if (f.type === 'longtext') ctl = `<textarea id="${id}" class="field kta" name="${f.key}" rows="2"${req}>${esc(value ?? '')}</textarea>`;
+  else if (f.type === 'select') ctl = `<select id="${id}" class="field" name="${f.key}"><option value=""></option>${f.options.choices.map(c => `<option ${c === value ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>`;
+  else if (f.type === 'multiselect') ctl = `<select id="${id}" class="field" name="${f.key}" multiple>${f.options.choices.map(c => `<option ${(value || []).includes(c) ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>`;
+  else if (f.type === 'bool') ctl = `<input id="${id}" type="checkbox" name="${f.key}" ${value ? 'checked' : ''}>`;
+  else if (f.type === 'money') ctl = `<input id="${id}" class="field" name="${f.key}" inputmode="decimal" value="${esc(value?.amount ?? '')}" placeholder="${esc(f.options.currency || 'CNY')}"${req}>`;
+  else {
+    const type = { date: 'date', datetime: 'datetime-local', number: 'number', url: 'url' }[f.type] || 'text';
+    const v = f.type === 'datetime' && value ? String(value).slice(0, 16) : (value ?? '');
+    ctl = `<input id="${id}" class="field" name="${f.key}" type="${type}" ${f.type === 'number' ? 'step="any"' : ''} value="${esc(v)}"${req}>`;
+  }
+  return `<div class="exf">${lab}${ctl}</div>`;
+}
+function readForm(form, c, editing) {
+  const out = {};
+  for (const f of c.fields) {
+    const el = form.elements[f.key]; if (!el) continue;
+    if (f.private) { if (el.value) out[f.key] = el.value; continue }
+    if (f.type === 'bool') { out[f.key] = el.checked; continue }
+    if (f.type === 'multiselect') { out[f.key] = [...el.selectedOptions].map(o => o.value); continue }
+    const v = el.value.trim();
+    if (!v) { if (editing) out[f.key] = null; continue }
+    out[f.key] = f.type === 'number' ? Number(v) : f.type === 'money' ? { amount: v, currency: f.options.currency || 'CNY' } : v;
+  }
+  return out;
+}
+function rowModal(c, row) {
+  const values = row ? Object.fromEntries(c.fields.map(f => [f.key, f.private ? (row.private.includes(f.key) ? '私密' : '') : row.values[f.key]])) : {};
+  vModal(row ? '改一行 · ' + c.name : '加一行 · ' + c.name,
+    `<div class="exset">${c.fields.map(f => inputFor(f, values[f.key])).join('')}</div>${row ? `<button type="button" class="link small" data-vdel style="align-self:flex-start;color:var(--rose)">删除这一行</button>` : ''}`,
+    row ? '保存' : '加入',
+    async form => {
+      const vals = readForm(form, c, !!row);
+      try {
+        if (row) await API.patch('/v1/daily/rows/' + row.id, { version: row.version, values: vals });
+        else await API.post(`/v1/daily/collections/${c.id}/rows`, { values: vals });
+      } catch (x) { throw new Error(x.status === 409 ? '这一行刚被改过，关掉重开再改' : x.status === 422 ? '有一项格式不对：' + (x.message || '') : '没成功：' + (x.code || x.message)) }
+      toast(row ? '已保存' : '已加入「' + c.name + '」'); await liveDaily();
+    });
+  document.querySelector('#vmodal [data-vdel]')?.addEventListener('click', () => {
+    if (!confirm('删除这一行？')) return;
+    document.getElementById('vmodal')?.remove();
+    dailyThen(API.req('DELETE', '/v1/daily/rows/' + row.id), '已删除');
+  });
+}
+async function stepUp() {
+  return new Promise(resolve => {
+    vModal('再确认一次密码', `<p class="small muted" style="margin:0">查看私密字段需要最近确认过密码；5 分钟内不用再输。</p><div class="exf"><label class="small" for="vsu" style="width:60px">密码</label><input id="vsu" class="field" name="pw" type="password" autocomplete="current-password" required></div>`, '确认', async form => {
+      const r = await fetch('/v1/auth/step-up', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': await API.session() }, body: JSON.stringify({ password: form.elements.pw.value }) });
+      if (r.status !== 204) throw new Error('密码不对');
+      LIVE.csrf = r.headers.get('X-CSRF-Token') || null; resolve(true);
+    });
+    document.querySelector('#vmodal [data-vclose]')?.addEventListener('click', () => resolve(false));
+  });
+}
+async function reveal(c, row) {
+  let got;
+  try { got = await API.post('/v1/daily/rows/' + row.id + '/reveal') }
+  catch (x) {
+    if (x.code !== 'step_up_required') { toast('没打开：' + (x.code || x.message)); return }
+    if (!(await stepUp())) return;
+    try { got = await API.post('/v1/daily/rows/' + row.id + '/reveal') } catch (y) { toast('没打开：' + (y.code || y.message)); return }
+  }
+  const items = c.fields.filter(f => f.private).map(f => `<div class="exf"><span class="small" style="width:96px">${esc(f.label)}</span><code style="user-select:all">${esc(got.values[f.key] ?? '（空）')}</code></div>`).join('');
+  const d = vModal('私密字段 · ' + c.name, `<div class="exset">${items}</div><p class="small muted" style="margin:0">这次查看已记入审计。关掉后不会留在页面上。</p>`, '好', async () => {});
+  setTimeout(() => d.remove(), 60000);
+}
+const FIELD_TYPES = [['text', '文本'], ['longtext', '长文本'], ['date', '日期'], ['datetime', '日期时间'], ['number', '数字'], ['money', '金额'], ['select', '单选'], ['multiselect', '多选'], ['url', '链接'], ['bool', '是否']];
+function fieldRow(f, i) {
+  return `<div class="exf" data-fi="${i}"><input class="field" name="label" value="${esc(f.label)}" placeholder="名称" style="width:120px" required maxlength="40">
+    <select class="field" name="type" style="width:auto">${FIELD_TYPES.map(([k, n]) => `<option value="${k}" ${k === f.type ? 'selected' : ''}>${n}</option>`).join('')}</select>
+    <input class="field" name="choices" value="${esc((f.options?.choices || []).join('，'))}" placeholder="选项，用逗号分开" style="width:160px">
+    <label class="small"><input type="checkbox" name="private" ${f.private ? 'checked' : ''}> 私密</label>
+    <label class="small"><input type="checkbox" name="expiry" ${f.expiry ? 'checked' : ''}> 到期</label>
+    <input type="hidden" name="key" value="${esc(f.key)}"><button type="button" class="iconbtn sm" data-fdel aria-label="删掉这个字段">${ic('x', 12)}</button></div>`;
+}
+function fieldsModal(c) {
+  const d = vModal('编辑字段 · ' + c.name, `<p class="small muted" style="margin:0">删掉的字段，各行里的值也会一起删掉。改成私密后，已有的值会加密保存，不再给 Bot。</p><div class="exset" data-flist>${c.fields.map(fieldRow).join('')}</div><button type="button" class="link small" data-fadd style="align-self:flex-start">${ic('plus', 12)}加字段</button>`, '保存字段', async form => {
+    const fields = [...form.querySelectorAll('[data-fi]')].map((el, i) => {
+      const get = n => el.querySelector(`[name="${n}"]`);
+      const type = get('type').value, label = get('label').value.trim();
+      const choices = get('choices').value.split(/[,，、]/).map(x => x.trim()).filter(Boolean);
+      const old = c.fields.find(f => f.key === get('key').value);
+      return { key: get('key').value || ('f' + Date.now().toString(36) + i), label, type, private: get('private').checked,
+        expiry: get('expiry').checked && (type === 'date' || type === 'datetime'), required: old?.required || false,
+        options: type === 'select' || type === 'multiselect' ? { choices } : type === 'money' ? { currency: old?.options?.currency || 'CNY' } : {} };
+    });
+    try { await API.req('PUT', `/v1/daily/collections/${c.id}/fields`, { version: c.version, fields }) }
+    catch (x) { throw new Error(x.status === 409 ? '集合刚被改过，关掉重开' : '字段有误：选项至少一个、名称不能重复') }
+    toast('字段已保存'); await liveDaily();
+  });
+  d.addEventListener('click', e => {
+    if (e.target.closest('[data-fdel]')) e.target.closest('[data-fi]').remove();
+    if (e.target.closest('[data-fadd]')) d.querySelector('[data-flist]').insertAdjacentHTML('beforeend', fieldRow({ key: '', label: '', type: 'text' }, d.querySelectorAll('[data-fi]').length));
+  });
+}
+function customModal() {
+  vModal('新集合 · 自定义', `<div class="exset"><div class="exf"><label class="small" for="vcn" style="width:60px">名称</label><input id="vcn" class="field" name="name" required maxlength="40" placeholder="例如：健身计划"></div>
+    <div class="exf"><label class="small" for="vcf" style="width:60px">字段</label><input id="vcf" class="field" name="fields" required placeholder="用逗号分开：日期，项目，组数，备注"></div></div>
+    <p class="small muted" style="margin:0">先都建成文本，建好后可以在「编辑字段」里改类型、设私密。</p>`, '建立', async form => {
+    const labels = form.elements.fields.value.split(/[,，、]/).map(x => x.trim()).filter(Boolean).slice(0, 40);
+    if (!labels.length) throw new Error('至少一个字段');
+    const made = await API.post('/v1/daily/collections', { name: form.elements.name.value.trim(), fields: labels.map((l, i) => ({ key: 'f' + (i + 1), label: l.slice(0, 40), required: i === 0 })) })
+      .catch(x => { throw new Error('没建成：' + (x.code || x.message)) });
+    S.life.coll = made.id; S.life.vNew = false; DAILY.real = true; toast('已创建集合「' + made.name + '」'); await liveDaily();
+  });
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-act]'); if (!b || !DAILY.on) return;
+  const act = b.dataset.act;
+  if (act === 'vTpl') {
+    e.stopImmediatePropagation();
+    const name = b.dataset.n;
+    if (name === '自定义字段') { customModal(); return }
+    const key = TPL_KEY[name] || { '日记 / 情绪': 'journal', '健康记录': 'health', '记账': 'ledger', '投递与面试': 'applications', '课程与成绩': 'courses', '旅行': 'travel' }[name];
+    if (!key) { customModal(); return }
+    dailyThen(API.post('/v1/daily/collections/from-template', { template_key: key }).then(made => { S.life.coll = made.id; S.life.vNew = false }), '已创建集合「' + name + '」；Bot 记下的相关内容会先进收件箱');
+    return;
+  }
+  if (!['vOk', 'vNo', 'vAdd', 'vEdit', 'vReveal', 'vFields'].includes(act)) return;
+  const c = VAULT.list.find(x => x.id === b.dataset.c); if (!c) return;   // 示例集合：交给原型
+  e.stopImmediatePropagation();
+  const row = b.dataset.i !== undefined ? VAULT.rows.get(c.id)?.[+b.dataset.i] : null;
+  if (act === 'vAdd') rowModal(c);
+  else if (act === 'vFields') fieldsModal(c);
+  else if (act === 'vEdit' && row) rowModal(c, row);
+  else if (act === 'vReveal' && row) reveal(c, row);
+  else if (act === 'vOk' && row) dailyThen(API.post('/v1/daily/rows/' + row.id + '/confirm', { version: row.version }), '已确认');
+  else if (act === 'vNo' && row) dailyThen(API.req('DELETE', '/v1/daily/rows/' + row.id), '已丢弃');
+}, true);

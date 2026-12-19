@@ -28,6 +28,7 @@ from mantle.substrate.captures_protocol import (
     RouteRule,
     RuleMatch,
 )
+from mantle.substrate.collections_protocol import CollectionNotFound, RowSource
 from mantle.substrate.daily_protocol import (
     EVENT_KINDS,
     Event,
@@ -38,6 +39,8 @@ from mantle.substrate.daily_protocol import (
     Todo,
 )
 from mantle.substrate.memory_protocol import MEMORY_KINDS, MemoryDraft, MemoryKind, MemoryStore
+
+from .collections import Vault
 
 type Outcome = Literal["pending", "accepted", "ignored"]
 
@@ -152,6 +155,13 @@ def normalize(kind: CaptureKind, proposal: JsonObject) -> JsonObject:
             raise InvalidCapture("delta")
         out["delta"] = delta
         out["note"] = _str(proposal, "note", 300) or ""
+    elif kind == "row":
+        collection = _str(proposal, "collection", 40, required=True)
+        out["collection"] = collection
+        values = proposal.get("values")
+        if not isinstance(values, dict) or not 1 <= len(values) <= 40:
+            raise InvalidCapture("values")
+        out["values"] = dict(values)
     else:
         out["text"] = _str(proposal, "text", 500, required=True)
         memory_kind = proposal.get("kind", "fact")
@@ -172,8 +182,9 @@ class Inbox:
         ids: Callable[[], UUID],
         now: Callable[[], datetime],
         zone_of: Callable[[TenantContext], Awaitable[str]] | None = None,
+        vault: Vault | None = None,
     ) -> None:
-        self.captures, self.planner, self.memory = captures, planner, memory
+        self.captures, self.planner, self.memory, self.vault = captures, planner, memory, vault
         self._ids, self._now, self._zone_of = ids, now, zone_of
 
     def now(self) -> datetime:
@@ -317,6 +328,8 @@ class Inbox:
             return {"kind": "event", "id": str(made_event.id)}
         if capture.kind == "goal_progress":
             return await self._progress(ctx, p, now)
+        if capture.kind == "row":
+            return await self._row(ctx, capture)
         if self.memory is None:
             raise InvalidCapture("memory")
         scope = cast(str | None, p.get("scope_id")) or f"user:{ctx.user_id}"
@@ -335,6 +348,33 @@ class Inbox:
             now,
         )
         return {"kind": "memory", "id": str(item.id), "version": item.version}
+
+    async def _row(self, ctx: TenantContext, capture: Capture) -> JsonObject:
+        """A collection row; private fields are never taken from a capture (m34 §4.2.3)."""
+        if self.vault is None:
+            raise InvalidCapture("collection")
+        wanted = cast(str, capture.proposal["collection"])
+        found = next(
+            (
+                c
+                for c in await self.vault.store.collections(ctx)
+                if c.key == wanted or str(c.id) == wanted
+            ),
+            None,
+        )
+        if found is None:
+            raise CollectionNotFound
+        values = cast(JsonObject, capture.proposal["values"])
+        if any((f := found.field(k)) is not None and f.private for k in values):
+            raise InvalidCapture("private")
+        row = await self.vault.add_row(
+            ctx,
+            found.id,
+            values,
+            source=RowSource("capture", str(capture.id), capture.source.label),
+            actor="capture",
+        )
+        return {"kind": "row", "id": str(row.id), "collection_id": str(found.id)}
 
     async def _progress(self, ctx: TenantContext, p: JsonObject, now: datetime) -> JsonObject:
         goal_id = UUID(cast(str, p["goal_id"]))
@@ -428,11 +468,13 @@ class Inbox:
                 await self.planner.delete_todo(ctx, target)
             elif result["kind"] == "event":
                 await self.planner.delete_event(ctx, target)
+            elif result["kind"] == "row" and self.vault is not None:
+                await self.vault.store.delete_row(ctx, target)
             elif result["kind"] == "memory" and self.memory is not None:
                 await self.memory.retract(ctx, target, self._now())
             elif result["kind"] in ("milestone", "key_result"):
                 await self._revert(ctx, result)
-        except PlannerNotFound:
+        except (PlannerNotFound, CollectionNotFound):
             pass  # Already gone: undoing only needs the capture marked.
         return await self.captures.decide(
             ctx,

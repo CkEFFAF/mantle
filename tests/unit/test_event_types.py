@@ -83,6 +83,7 @@ def test_m26_event_types_have_closed_json_schemas() -> None:
         "memory.read",
         "memory.access_checked",
         "memory.protected_created",
+        "daily.secret.revealed",
         "memory.protected_forgotten",
         "memory.retracted",
         "memory.feedback",

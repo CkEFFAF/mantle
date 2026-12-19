@@ -123,3 +123,12 @@
 5. 过期不靠作业：`pending` 且过了 `expires_at` 的捕获在读取时报告为 `expired`，同一去重键再次捕获时落库为 `expired`。
 6. `daily.capture` 只提供给项目位于 `/domain:` 作用域下的工作面 Bot：给所有 Bot 一个写类工具会改变外部内容的隔离方式（见 `test_context_http`）。
 7. 去重键 = Bot + 类型 + 去掉所有空白、忽略大小写后的文字摘要。
+
+## 11. 实现记录（D-03，studio-0056）
+
+1. 字段类型先支持 `text|longtext|date|datetime|number|money|select|multiselect|url|bool`；`file` 与 `ref` 需要资料库 / 引用的跨表校验，随 D-04 文档生成一起做。
+2. 私密值以 `sealed_json`（实例 `data_key`、AES-GCM、绑定 owner 与行 id 的 AAD）存在 `daily_rows.secret` 的 JSON 信封里（含 `kid`），而不是 m34 写的 `bytea + secret_kid` 两列；行版本同样只存信封。`secret_keys` 记哪些私密字段有值，供界面显示「私密」。
+3. 查看私密值沿用系统的二次验证（`step_up_required`，401），成功后写 `daily.secret.revealed` 审计事件（只含行 id、集合 id、字段 key）。
+4. 检索 `q` 只在非私密值上做不区分大小写的子串匹配（m34 写的 tsvector 列留到数据量需要时再加）；私密值永远不参与。
+5. Bot 只能经 `daily.collection.query` 读「谁能读」允许它的集合，只拿已确认行的非私密字段；仓储的 `rows_for_bots` 根本不查密文列。捕获不能带私密字段的值（接受时 422），私密值只由你本人填写。
+6. 删除集合 = 归档（列表里消失、数据保留）；30 天清理作业待做。

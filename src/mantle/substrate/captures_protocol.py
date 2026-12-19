@@ -13,17 +13,17 @@ from uuid import UUID
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
-type CaptureKind = Literal["todo", "event", "goal_progress", "memory"]
+type CaptureKind = Literal["todo", "event", "goal_progress", "memory", "row"]
 type CaptureState = Literal["pending", "accepted", "edited", "dismissed", "expired"]
 type CaptureTrust = Literal["internal", "untrusted"]
 type SourceKind = Literal["conversation", "email", "file", "workspace", "routine"]
 type RuleAction = Literal["suggest", "auto_accept", "ignore"]
 type Decider = Literal["user", "rule"]
 
-CAPTURE_KINDS: tuple[CaptureKind, ...] = ("todo", "event", "goal_progress", "memory")
+CAPTURE_KINDS: tuple[CaptureKind, ...] = ("todo", "event", "goal_progress", "memory", "row")
 SOURCE_KINDS: tuple[SourceKind, ...] = ("conversation", "email", "file", "workspace", "routine")
 RULE_ACTIONS: tuple[RuleAction, ...] = ("suggest", "auto_accept", "ignore")
-AUTO_KINDS: frozenset[str] = frozenset({"todo"})
+AUTO_KINDS: frozenset[str] = frozenset({"todo", "row"})
 """Kinds a user-made ``auto_accept`` rule may take (m34 §2.1: events and memory always ask)."""
 BUILTIN_RULES: tuple[str, ...] = ("explicit_note", "calendar_invite", "learning_result")
 """Built-in rules (0010 DS-4-4): they can be switched off but not deleted."""

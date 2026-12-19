@@ -230,6 +230,14 @@ class _ProtectedMemoryPayload(_UserPayload):
     category: Literal["health", "financial", "identity", "location", "third_party", "other"]
 
 
+class _DailySecretPayload(_UserPayload):
+    row_id: UUID
+    collection_id: UUID
+    fields: list[Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,39}$")]] = Field(
+        max_length=40
+    )
+
+
 class _ImportPayload(_UserPayload):
     import_id: UUID
     status: Literal[
@@ -413,6 +421,7 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "memory.access_checked": _MemoryAccessCheckedPayload,
         "memory.protected_created": _ProtectedMemoryPayload,
         "memory.protected_forgotten": _ProtectedMemoryPayload,
+        "daily.secret.revealed": _DailySecretPayload,
         "memory.retracted": _MemoryPayload,
         "memory.feedback": _MemoryPayload,
         "ref.created": _RefPayload,

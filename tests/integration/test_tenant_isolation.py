@@ -29,6 +29,7 @@ from mantle.substrate.auth import PostgresTokenStore
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.captures import PostgresCaptureStore
 from mantle.substrate.channels import PostgresChannelStore
+from mantle.substrate.collections import PostgresCollectionStore
 from mantle.substrate.context_source import PostgresContextSource
 from mantle.substrate.context_traces import PostgresContextTraceStore
 from mantle.substrate.continuity import PostgresContinuityStore
@@ -501,6 +502,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresLayoutStore,
             PostgresPlannerStore,
             PostgresCaptureStore,
+            PostgresCollectionStore,
             PostgresContinuityStore,
             PostgresLibraryStore,
             PostgresDirectory,
@@ -605,6 +607,23 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "save_rule",
                 "delete_rule",
                 "hit_rule",
+            )
+        }
+        | {  # test_collection_store.py
+            f"PostgresCollectionStore.{op}"
+            for op in (
+                "collections",
+                "get_collection",
+                "create_collection",
+                "update_collection",
+                "set_fields",
+                "rows",
+                "get_row",
+                "save_row",
+                "delete_row",
+                "reveal",
+                "history",
+                "rows_for_bots",
             )
         }
         | {

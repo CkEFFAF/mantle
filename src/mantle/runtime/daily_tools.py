@@ -23,6 +23,7 @@ from mantle.substrate.captures_protocol import (
     CaptureSource,
     InvalidCapture,
 )
+from mantle.substrate.collections_protocol import CollectionStore
 
 from .tools import Tool, ToolContext, ToolError, ToolResult
 
@@ -41,7 +42,45 @@ def dedupe_key(bot: UUID, kind: str, text: str) -> str:
     return f"bot:{bot}:{kind}:{digest}"
 
 
-def build_daily_tools(*, submit: Submit, ids: IdSource) -> list[Tool]:
+def _cell(value: JsonValue) -> str:
+    if isinstance(value, dict) and "amount" in value:
+        return f"{value['amount']} {value.get('currency', '')}".strip()
+    if isinstance(value, list):
+        return "、".join(str(v) for v in value)
+    return str(value)
+
+
+def build_daily_tools(
+    *, submit: Submit, ids: IdSource, collections: CollectionStore | None = None
+) -> list[Tool]:
+    async def query(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        """Rows of collections the user lets this bot read; private fields never appear."""
+        assert collections is not None
+        readable = [
+            c for c in await collections.collections(call.tenant) if c.readers.allows(call.bot.id)
+        ]
+        wanted = args.get("collection")
+        if not wanted:
+            names = "\n".join(
+                f"- {c.key}: {c.name} ({c.row_count} rows) — fields: "
+                + ", ".join(f.label for f in c.fields if not f.private)
+                for c in readable
+            )
+            return ToolResult(names or "The user has not shared any collection with you.")
+        found = next((c for c in readable if c.key == wanted), None)
+        if found is None:
+            raise ToolError("No such collection, or the user has not shared it with you")
+        text = str(args["text"]) if args.get("text") else None
+        limit = int(cast(int, args.get("limit", 20)))
+        rows = await collections.rows_for_bots(call.tenant, found.id, text=text, limit=limit)
+        shown = [f for f in found.fields if not f.private]
+        lines = [
+            "- "
+            + "; ".join(f"{f.label}: {_cell(r.values[f.key])}" for f in shown if f.key in r.values)
+            for r in rows
+        ]
+        return ToolResult(f"{found.name}:\n" + ("\n".join(lines) or "(no rows)"))
+
     async def capture(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         kind = cast(CaptureKind, args["kind"])
         text = str(args["text"])
@@ -96,7 +135,10 @@ def build_daily_tools(*, submit: Submit, ids: IdSource) -> list[Tool]:
                         "description": "todo: {title, due?, priority? 1-3, goal_id?};"
                         " event: {title, start, end?, all_day?, location?, kind?};"
                         " goal_progress: {goal_id, milestone_id | key_result_id, delta, note?};"
-                        " memory: {text, kind? fact|preference|decision|procedure}",
+                        " memory: {text, kind? fact|preference|decision|procedure};"
+                        " row: {collection: key, values: {field_key: value}} (see"
+                        " daily.collection.query for keys; private fields are entered by the"
+                        " user only)",
                     },
                 },
                 "required": ["kind", "text", "proposal"],
@@ -104,5 +146,27 @@ def build_daily_tools(*, submit: Submit, ids: IdSource) -> list[Tool]:
             },
             "record.write",
             capture,
-        )
+        ),
+        *(
+            [
+                Tool(
+                    "daily.collection.query",
+                    "Read the user's own tables (contacts, profile, accounts, reading list…) that"
+                    " they shared with you. Without a collection, lists what you may read.",
+                    {
+                        "type": "object",
+                        "properties": {
+                            "collection": {"type": "string", "maxLength": 40},
+                            "text": {"type": "string", "maxLength": 100},
+                            "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                        },
+                        "additionalProperties": False,
+                    },
+                    "read",
+                    query,
+                )
+            ]
+            if collections is not None
+            else []
+        ),
     ]

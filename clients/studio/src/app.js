@@ -3186,6 +3186,7 @@ const INBOX=[{id:'i1',kind:'coll',to:'profile',text:'获得校级一等奖学金
  {id:'i5',kind:'goal',to:'g1',text:'里程碑「八股」进展：MySQL 第 1 章考核 90%',src:'学习 · 考核结果',by:'co'},
  {id:'i6',kind:'coll',to:'contacts',text:'妈妈 · 上次联系 12/16 电话',src:'和生活助理的对话 · 12/16',by:'lf'},
  {id:'i7',kind:'memory',to:'memory',text:'讨厌早上 9 点前开会',src:'和日程助手的对话 · 12/12',by:'sc'}];
+function vReadOpts(c){return `<option>${c.read}</option><option>所有接入的 Bot</option><option>只有我</option>`}
 function inOpts(it){return [['todo','待办'],['cal','日程'],['g1','目标：秋招'],['memory','记忆'],...COLLS.map(c=>[c.id,'集合：'+c.n])]}
 const IK={todo:['待办','check2'],event:['日程','cal'],coll:['集合','table'],goal:['目标进展','flagS'],memory:['记忆','brain']};
 /* 例程：触发 + 步骤 + 执行者 + 监督 + 输出。AI 热点、台账、日报都是例程 */
@@ -3222,9 +3223,9 @@ PANEL_EXTRA.vault=()=>{const c=COLLS.find(x=>x.id===S.life.coll)||COLLS[0];const
    ${INBOX.some(i=>i.kind==='coll')?`<div class="kfollow">${ic('inbox',14)}<span style="flex:1">收件箱里有 ${INBOX.filter(i=>i.kind==='coll').length} 条等着放进集合</span><button class="btn sm2" data-act="dOpen" data-p="inbox">去收件箱</button></div>`:''}
    <div class="pfb"><nav class="pfnav">${COLLS.map(x=>`<button aria-pressed="${x.id===c.id}" data-act="vSel" data-id="${x.id}">${ic(x.ic,15)}<span style="flex:1">${x.n}</span><span class="muted small">${x.rows.length}</span>${x.rows.some(r=>r[4])?'<i class="dotp"></i>':''}</button>`).join('')}</nav>
     <div class="pfc"><div class="row"><b>${c.n}</b><span class="small muted">${c.desc}</span></div>
-     <div class="vmeta"><span class="small muted">字段</span>${c.fields.map((f,i)=>`<span class="pill2">${f}${c.id==='ids'&&i===1?' · 私密':''}</span>`).join('')}<button class="link small" data-act="toast" data-msg="原型：增删字段，设类型（文本、日期、金额、文件、私密）">编辑字段</button><span class="small muted" style="margin-left:auto">谁能读：</span><select class="field" style="width:auto;height:28px;font-size:12px" aria-label="谁能读"><option>${c.read}</option><option>所有接入的 Bot</option><option>只有我</option></select></div>
-     <div class="tablewrap"><table class="ptab vtab"><thead><tr>${c.fields.map(f=>`<th scope="col">${f}</th>`).join('')}<th scope="col">来源</th></tr></thead><tbody>${c.rows.map((r,i)=>`<tr class="${r[4]?'pend':''}">${c.fields.map((_,j)=>`<td>${r[j]==='私密'?`<span class="muted">${ic('key',11)} 私密</span>`:esc(r[j]||'')}</td>`).join('')}<td class="small muted">${r[4]?`<span class="tpend"><button class="btn sm2" data-act="vOk" data-c="${c.id}" data-i="${i}">确认</button><button class="iconbtn sm" data-act="vNo" data-c="${c.id}" data-i="${i}" aria-label="不要">${ic('x',12)}</button></span>`:esc(r[5]||'手动')}</td></tr>`).join('')}</tbody></table></div>
-     <div class="vfoot"><button class="link small" data-act="toast" data-msg="原型：加一行，可附文件">${ic('plus',12)}加一行</button>${c.fields.some(f=>/到期|生日/.test(f))?`<span class="small">${ic('bell',12)} 「${c.fields.find(f=>/到期|生日/.test(f))}」已接入例程 <button class="link small" data-act="rtOpen" data-id="expire">到期提醒</button></span>`:''}${c.tpl.length?`<span class="small muted">可生成：${c.tpl.join('、')}</span>`:''}</div></div></div></div>`};
+     <div class="vmeta"><span class="small muted">字段</span>${c.fields.map((f,i)=>`<span class="pill2">${f}${c.id==='ids'&&i===1?' · 私密':''}</span>`).join('')}<button class="link small" data-act="vFields" data-c="${c.id}">编辑字段</button><span class="small muted" style="margin-left:auto">谁能读：</span><select class="field vRead" data-c="${c.id}" style="width:auto;height:28px;font-size:12px" aria-label="谁能读">${vReadOpts(c)}</select></div>
+     <div class="tablewrap"><table class="ptab vtab"><thead><tr>${c.fields.map(f=>`<th scope="col">${f}</th>`).join('')}<th scope="col">来源</th></tr></thead><tbody>${c.rows.map((r,i)=>`<tr class="${r[4]?'pend':''}" data-act="vEdit" data-c="${c.id}" data-i="${i}">${c.fields.map((_,j)=>`<td>${r[j]==='私密'?`<button class="link muted small" data-act="vReveal" data-c="${c.id}" data-i="${i}">${ic('key',11)} 私密</button>`:esc(r[j]||'')}</td>`).join('')}<td class="small muted">${r[4]?`<span class="tpend"><button class="btn sm2" data-act="vOk" data-c="${c.id}" data-i="${i}">确认</button><button class="iconbtn sm" data-act="vNo" data-c="${c.id}" data-i="${i}" aria-label="不要">${ic('x',12)}</button></span>`:esc(r[5]||'手动')}</td></tr>`).join('')}</tbody></table></div>
+     <div class="vfoot"><button class="link small" data-act="vAdd" data-c="${c.id}">${ic('plus',12)}加一行</button>${c.fields.some(f=>/到期|生日/.test(f))?`<span class="small">${ic('bell',12)} 「${c.fields.find(f=>/到期|生日/.test(f))}」已接入例程 <button class="link small" data-act="rtOpen" data-id="expire">到期提醒</button></span>`:''}${c.tpl.length?`<span class="small muted">可生成：${c.tpl.join('、')}</span>`:''}</div></div></div></div>`};
 /* 生成文档：任意集合 + 任意模板 */
 pfGenModal=function(){document.getElementById('pfgen')?.remove();const d=document.createElement('div');d.id='pfgen';d.className='lmodal';const t=S.life.pfT||'简历';const picked=S.life.gColls||['profile'];
   const used=COLLS.filter(c=>picked.includes(c.id)).flatMap(c=>c.rows.filter(r=>!r[4]).map(r=>[c,r]));
@@ -3279,6 +3280,9 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(
    case 'vTpl':{const n=b.dataset.n;COLLS.push({id:'c'+Date.now(),n,ic:'table',desc:'刚创建 · 字段由 Bot 按你的描述生成，可改',read:'只有我',fields:n==='投递与面试'?['公司','岗位','投递日期','状态']:['日期','内容','备注'],rows:[],tpl:[]});L.coll=COLLS[COLLS.length-1].id;L.vNew=false;renderMain();toast('已创建集合「'+n+'」；Bot 会从聊天里识别相关内容放进收件箱');break}
    case 'vOk':{const r=COLLS.find(x=>x.id===b.dataset.c).rows[+b.dataset.i];r[4]=0;r[5]=(r[5]||'')+'，已确认';renderMain();renderSide();break}
    case 'vNo':{COLLS.find(x=>x.id===b.dataset.c).rows.splice(+b.dataset.i,1);renderMain();break}
+   case 'vFields':toast('原型：增删字段，设类型（文本、日期、金额、文件、私密）');break;
+   case 'vAdd':toast('原型：加一行，可附文件');break;
+   case 'vReveal':toast('原型：查看私密字段需要再输一次密码');break;
    case 'gColl':{const a=L.gColls||(L.gColls=['profile']);const i=a.indexOf(b.dataset.id);i<0?a.push(b.dataset.id):a.splice(i,1);pfGenModal();break}
    case 'rtOpen':if(S.mg&&S.mg.s){S.mg.s=null;renderMgmt()}L.rt=b.dataset.id;L.rtView='run';S.ws='daily';openPanel('routines');render();break;
    case 'rtView':L.rtView=b.dataset.v;renderMain();break;
