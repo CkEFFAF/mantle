@@ -9,6 +9,7 @@ fixed diagnostic phrases sent to the server on failure.
 
 import collections
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -32,6 +33,101 @@ def _signal_name(code: int) -> str | None:
         return f"SIG{-code}"
 
 
+_FRAME = re.compile(r'^\s*File "([^"]+)", line (\d+), in (\S+)')
+_EXC = re.compile(r"^([A-Za-z_][\w.]*(?:Error|Exception|Interrupt|Exit))(?::|$)")
+
+
+def traceback_info(lines: list[str]) -> dict[str, Any]:
+    """Exception type and the two innermost user frames (file base name and function only)."""
+    frames: list[tuple[str, str, str]] = []
+    exc = None
+    for line in lines:
+        m = _FRAME.match(line)
+        if m:
+            frames.append((m.group(1), m.group(2), m.group(3)))
+            continue
+        e = _EXC.match(line.strip())
+        if e and frames:
+            exc = e.group(1)
+    if exc is None:  # a bare "SomethingError: message" line without a traceback
+        last = next((ln.strip() for ln in reversed(lines) if ln.strip()), "")
+        e = _EXC.match(last)
+        if e and all(part.isidentifier() for part in e.group(1).split(".")):
+            exc = e.group(1)
+    user = [
+        f
+        for f in frames
+        if "site-packages" not in f[0] and "/lib/python" not in f[0] and not f[0].startswith("<")
+    ]
+    pick = user or frames
+    out: dict[str, Any] = {}
+    if exc:
+        out["exc_type"] = exc[:120]
+    if pick:
+        out["frames"] = [f"{os.path.basename(f[0])}:{f[2]}" for f in pick[-2:]]
+        out["where"] = f"{os.path.basename(pick[-1][0])}:{pick[-1][1]}"
+    return out
+
+
+def _descendants(pid: int) -> set[int]:
+    """The process and its children (Linux /proc); just the process elsewhere."""
+    pids = {pid}
+    try:
+        parents: dict[int, int] = {}
+        for entry in os.listdir("/proc"):
+            if entry.isdigit():
+                try:
+                    with open(f"/proc/{entry}/stat") as fh:
+                        parents[int(entry)] = int(fh.read().rsplit(")", 1)[1].split()[1])
+                except (OSError, ValueError, IndexError):
+                    continue
+        grew = True
+        while grew:
+            grew = False
+            for child, parent in parents.items():
+                if parent in pids and child not in pids:
+                    pids.add(child)
+                    grew = True
+    except OSError:
+        pass
+    return pids
+
+
+def gpu_busy(pid: int) -> bool | None:
+    """True if any GPU used by the process tree is above 5 % utilisation; None if unknown."""
+    try:
+        apps = subprocess.run(
+            ["nvidia-smi", "--query-compute-apps=pid,gpu_uuid", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )  # noqa: S603, S607
+        gpus = subprocess.run(
+            ["nvidia-smi", "--query-gpu=uuid,utilization.gpu", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )  # noqa: S603, S607
+    except (OSError, subprocess.SubprocessError):
+        return None
+    tree = _descendants(pid)
+    mine = {
+        parts[1].strip()
+        for parts in (line.split(",") for line in apps.stdout.splitlines())
+        if len(parts) == 2 and parts[0].strip().isdigit() and int(parts[0]) in tree
+    }
+    if not mine:
+        return None
+    util = {
+        parts[0].strip(): parts[1].strip()
+        for parts in (line.split(",") for line in gpus.stdout.splitlines())
+        if len(parts) == 2
+    }
+    return any(float(util.get(u, "0") or 0) >= 5 for u in mine)
+
+
 def supervise(
     command: list[str],
     events: Events,
@@ -41,13 +137,20 @@ def supervise(
     env: dict[str, str] | None = None,
     cwd: str | None = None,
     on_start: Callable[[subprocess.Popen[str]], None] | None = None,
+    gpu_check: Callable[[int], bool | None] = gpu_busy,
 ) -> int:
     env = dict(os.environ if env is None else env)
     env["MANTLE_SUPERVISED"] = "1"
     started = clock()
-    process = subprocess.Popen(
-        command, stderr=subprocess.PIPE, text=True, errors="replace", env=env, cwd=cwd
-    )  # noqa: S603
+    process = subprocess.Popen(  # noqa: S603
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        errors="replace",
+        env=env,
+        cwd=cwd,
+    )
     if on_start is not None:
         on_start(process)
     events.emit("exp.run.started", {"pid": process.pid}, source="supervisor")
@@ -55,49 +158,115 @@ def supervise(
     last_output = [clock()]
     stalled = [False]
 
-    def pump() -> None:
-        assert process.stderr is not None
-        for line in process.stderr:
-            sys.stderr.write(line)
-            tail.append(line.rstrip("\n")[:1000])
+    def pump(stream: Any, sink: Any, keep: bool) -> None:
+        for line in stream:
+            sink.write(line)
+            sink.flush()
+            if keep:
+                tail.append(line.rstrip("\n")[:1000])
             last_output[0] = clock()
             stalled[0] = False
 
-    reader = threading.Thread(target=pump, daemon=True)
-    reader.start()
+    readers = [
+        threading.Thread(target=pump, args=(process.stdout, sys.stdout, False), daemon=True),
+        threading.Thread(target=pump, args=(process.stderr, sys.stderr, True), daemon=True),
+    ]
+    for reader in readers:
+        reader.start()
     while process.poll() is None:
         time.sleep(5)
         idle = (clock() - last_output[0]) / 60
         if idle >= stall_minutes and not stalled[0]:
+            busy = gpu_check(process.pid)
+            if busy is True:  # quiet but computing: not stuck
+                last_output[0] = clock() - stall_minutes * 30
+                continue
             stalled[0] = True
-            events.emit("exp.run.stalled", {"idle_minutes": round(idle, 1)}, source="supervisor")
-    reader.join(timeout=5)
+            events.emit(
+                "exp.run.stalled",
+                {"idle_minutes": round(idle, 1), "gpu_busy": busy},
+                source="supervisor",
+            )
+    for reader in readers:
+        reader.join(timeout=5)
     code = process.returncode
     minutes = round((clock() - started) / 60, 1)
     if code != 0:
-        text = "\n".join(tail)
+        lines = list(tail)
         payload: dict[str, Any] = {
             "exit_code": code,
             "signal": _signal_name(code),
-            "message": diagnostic(text),
+            "message": diagnostic("\n".join(lines)),
             "minutes": minutes,
+            **traceback_info(lines),
         }
-        last = next((line for line in reversed(tail) if line.strip()), "")
-        if ":" in last and not last.startswith(" "):
-            exc = last.partition(":")[0]
-            if exc.endswith(("Error", "Exception")) and all(
-                part.isidentifier() for part in exc.split(".")
-            ):
-                payload["exc_type"] = exc[:120]
         payload["kernel_oom"] = code in (137, -9) and any(
-            "Killed" in line or "oom" in line.lower() for line in tail
+            "Killed" in line or "oom" in line.lower() for line in lines
         )
         events.emit("exp.run.error", payload, source="supervisor")
     return code
 
 
+def _own_run(client: Any, scope: str) -> str | None:
+    """A standalone supervised command gets its own run (linked to MANTLE_VARIANT when given)."""
+    import re
+    import socket
+
+    match = re.search(r"project:([A-Za-z0-9][A-Za-z0-9_.-]{0,99})", scope)
+    variant = os.environ.get("MANTLE_VARIANT") or None
+    try:
+        variant_id = client.resolve(variant)["variant_id"] if variant else None
+        reply = client.call(
+            "POST",
+            "/v1/experiments",
+            {
+                "project": match.group(1) if match else "research",
+                "name": (variant or "supervised")[:200],
+                "config": {},
+                "tags": ["supervised"],
+                "notes": "",
+                "host": socket.gethostname()[:255],
+            },
+            ok=(201,),
+        )
+        run_id = str(reply["id"])
+        client.call(
+            "PUT",
+            f"/v1/research/runs/{run_id}",
+            {
+                "variant_id": variant_id,
+                "snapshot": {},
+                "launched_by": {"kind": "user", "via": "sdk"},
+            },
+        )
+        return run_id
+    except Exception:  # noqa: BLE001
+        print("mantle: could not create a run; events will not be linked to one", file=sys.stderr)
+        return None
+
+
+def _close_own_run(client: Any, run_id: str, code: int) -> None:
+    """If the script did not end the run itself, end it from the exit code."""
+    try:
+        info = client.call("GET", f"/v1/research/runs/{run_id}")
+        if info.get("end_reason"):
+            return
+        reason = (
+            "finished" if code == 0 else "crashed" if code < 0 or code in (137, 143) else "failed"
+        )
+        client.call(
+            "POST",
+            f"/v1/research/runs/{run_id}/end",
+            {"reason": reason, "note": f"进程退出码 {code}"},
+        )
+        client.call("PATCH", f"/v1/experiments/{run_id}", {"status": reason})
+    except Exception:  # noqa: BLE001
+        print("mantle: could not close the run", file=sys.stderr)
+
+
 def main(command: list[str]) -> int:
     from . import _run as sdk
+    from ._client import Client
 
     scope = os.environ.get("MANTLE_SCOPE")
     url, token = os.environ.get("MANTLE_URL"), os.environ.get("MANTLE_TOKEN")
@@ -106,14 +275,24 @@ def main(command: list[str]) -> int:
         return 2
     if not scope or not url or not token or os.environ.get("MANTLE_MODE", "").lower() == "disabled":
         return subprocess.call(command)  # noqa: S603
+    transport = sdk.http_transport(url, token)
+    client = Client(transport, scope)
+    run_id = os.environ.get("MANTLE_RUN_ID") or None
+    own = False
+    env = dict(os.environ)
+    if run_id is None:
+        run_id = _own_run(client, scope)
+        own = run_id is not None
+        if run_id:
+            env["MANTLE_RUN_ID"] = run_id
     events = Events(
-        sdk.http_transport(url, token),
-        scope,
-        os.environ.get("MANTLE_RUN_ID") or None,
-        queue_item=os.environ.get("MANTLE_QUEUE_ITEM") or None,
+        transport, scope, run_id, queue_item=os.environ.get("MANTLE_QUEUE_ITEM") or None
     )
     try:
         stall = float(os.environ.get("MANTLE_STALL_MINUTES", STALL_MINUTES))
     except ValueError:
         stall = STALL_MINUTES
-    return supervise(command, events, stall_minutes=max(1.0, stall))
+    code = supervise(command, events, stall_minutes=max(1.0, stall), env=env)
+    if own and run_id:
+        _close_own_run(client, run_id, code)
+    return code

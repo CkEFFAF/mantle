@@ -304,7 +304,10 @@ class Events:
         self._send, self.scope, self.run_id, self.queue_item = send, scope, run_id, queue_item
         self._seq = 0
         self._lock = threading.Lock()
-        self._file = CACHE / f"events-{run_id or 'none'}.jsonl"
+        # one offline buffer per run (or queue item), so concurrent items never overwrite each
+        # other's unsent events and a restarted process still finds and replays them; only an
+        # unlinked process falls back to its pid
+        self._file = CACHE / f"events-{run_id or queue_item or f'none-{os.getpid()}'}.jsonl"
 
     def emit(
         self,

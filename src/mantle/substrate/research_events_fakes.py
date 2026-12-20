@@ -70,7 +70,8 @@ class InMemoryEventStore:
             and (kind is None or e.kind == kind)
         ]
         if run_id is not None:
-            rows.sort(key=lambda e: (e.seq, e.created_at or datetime.min, e.id))
+            # SDK and supervisor each count their own seq: order by when it happened, then seq
+            rows.sort(key=lambda e: (e.created_at or datetime.min, e.seq, e.id))
         else:
             rows.sort(key=lambda e: e.id)
             rows.sort(key=lambda e: e.created_at or datetime.min, reverse=True)

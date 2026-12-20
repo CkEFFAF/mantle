@@ -42,7 +42,7 @@ _NEW = (
 )
 _BY_RUN = (
     "SELECT " + _E + " FROM public.research_events WHERE owner_id=$1 AND run_id=$2"
-    " AND ($3::text IS NULL OR kind=$3) ORDER BY seq, created_at, id LIMIT $4"
+    " AND ($3::text IS NULL OR kind=$3) ORDER BY created_at, seq, id LIMIT $4"
 )
 _BY_SCOPE = (
     "SELECT " + _E + " FROM public.research_events WHERE owner_id=$1"

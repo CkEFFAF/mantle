@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import socket
 import subprocess
 import sys
 import threading
@@ -224,6 +225,47 @@ class Worker:
         )
         return reply if reply and reply.get("item") else None
 
+    def open_run(self, item: dict[str, Any], claim: dict[str, Any]) -> str | None:
+        """Create the run before the process starts, linked to the variant and the queue item, so
+        events from the supervisor (even without the SDK in the script) and the script's own
+        metrics land on the same run. Best effort: without it the item still runs."""
+        import re
+
+        match = re.search(r"project:([A-Za-z0-9][A-Za-z0-9_.-]{0,99})", self.scope)
+        variant = str(claim.get("env", {}).get("MANTLE_VARIANT", "queue"))
+        try:
+            reply = self.client.call(
+                "POST",
+                "/v1/experiments",
+                {
+                    "project": match.group(1) if match else "research",
+                    "name": f"{variant} · {item['id'][:8]}"[:200],
+                    "config": {},
+                    "tags": ["queue"],
+                    "notes": "",
+                    "host": socket.gethostname()[:255],
+                },
+                ok=(201,),
+            )
+            run_id = str(reply["id"])
+            self.client.call(
+                "PUT",
+                f"/v1/research/runs/{run_id}",
+                {
+                    "variant_id": item.get("variant_id"),
+                    "queue_item_id": item["id"],
+                    "snapshot": {},
+                    "launched_by": {"kind": "user", "via": "queue"},
+                },
+            )
+            return run_id
+        except Exception:  # noqa: BLE001
+            print(
+                "mantle: could not create the run for this queue item; it will run unlinked",
+                file=sys.stderr,
+            )
+            return None
+
     def launch(self, claim: dict[str, Any]) -> threading.Thread:
         item = claim["item"]
         workdir = Path(os.path.expanduser(item["workdir"]))
@@ -240,7 +282,10 @@ class Worker:
             raise
         env = dict(os.environ)
         env.update(claim.get("env", {}))
-        events = Events(self.client._send, self.scope, None, queue_item=item["id"])
+        run_id = self.open_run(item, claim)
+        if run_id:
+            env["MANTLE_RUN_ID"] = run_id
+        events = Events(self.client._send, self.scope, run_id, queue_item=item["id"])
 
         def register(process: subprocess.Popen[str]) -> None:
             with self._lock:
@@ -249,7 +294,11 @@ class Worker:
         def body() -> None:
             started = False
             try:
-                self.client.call("POST", f"/v1/research/queue/items/{item['id']}/started", {})
+                self.client.call(
+                    "POST",
+                    f"/v1/research/queue/items/{item['id']}/started",
+                    {"run_id": run_id} if run_id else {},
+                )
                 started = True
                 try:
                     code = supervise(command, events, env=env, cwd=str(workdir), on_start=register)
@@ -257,7 +306,9 @@ class Worker:
                     with self._lock:
                         self._running.pop(item["id"], None)
                 self.client.call(
-                    "POST", f"/v1/research/queue/items/{item['id']}/finished", {"exit_code": code}
+                    "POST",
+                    f"/v1/research/queue/items/{item['id']}/finished",
+                    {"exit_code": code, **({"run_id": run_id} if run_id else {})},
                 )
             except Exception:  # noqa: BLE001
                 path = "finished" if started else "failed"
