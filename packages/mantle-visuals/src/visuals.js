@@ -11,7 +11,7 @@ export const H = 360;
 export const STEP_S = 3.2;
 export const DRAW_S = 0.9;
 export const FADE_S = 0.6;
-export const ROLES = ["q", "k", "v", "o", "hi", "x", "mut", "fg", "surface", "line", "teal"];
+export const ROLES = ["q", "k", "v", "o", "hi", "x", "mut", "fg", "surface", "line", "teal", "note"];
 
 // ---------------------------------------------------------------- small helpers
 const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
@@ -81,20 +81,27 @@ function interpolate(text, scope) {
 const SKINS = {
   paper: {
     bg: "#fbfaf6", fg: "#24272b", surface: "#ffffff", line: "#9aa0a6", mut: "#b6bac0",
-    q: "#3b6fd8", k: "#d0882f", v: "#3c9a63", o: "#1f8f5f", hi: "#e3a21a", x: "#d1453b", teal: "#1f9e9a",
+    q: "#3b6fd8", k: "#d0882f", v: "#3c9a63", o: "#1f8f5f", hi: "#e3a21a", x: "#d1453b", teal: "#1f9e9a", note: "#c2417a",
     font: "ui-sans-serif, system-ui, -apple-system, 'PingFang SC', 'Noto Sans CJK SC', sans-serif", stroke: 1.6,
   },
+  // Mantle 黑板 (owner's reference, 2026-12-20): deep navy board with a faint grid, chalk-white
+  // strokes, yellow focus circles, teal results, pink side notes; kaiti handwriting + chalk serif.
   chalk: {
-    bg: "#12291d", fg: "#f5f4ef", surface: "rgba(245,244,239,.05)", line: "rgba(245,244,239,.55)", mut: "rgba(245,244,239,.35)",
-    q: "#8fb8ff", k: "#ffc98a", v: "#9fe3b4", o: "#a6f0c6", hi: "#ffe27a", x: "#ff9a8f", teal: "#8de3df",
-    font: "'LXGW WenKai', 'Kalam', 'Patrick Hand', 'Kaiti SC', 'STKaiti', cursive", stroke: 2.2,
+    bg: "#1b2646", fg: "#eef1f6", surface: "rgba(238,241,246,.03)", line: "rgba(238,241,246,.86)", mut: "rgba(238,241,246,.5)",
+    q: "#9cc4ff", k: "#f4a65c", v: "#c7b4f3", o: "#5ed3b6", hi: "#f2c14e", x: "#ff7a7a", teal: "#5ed3b6", note: "#ee7fb0",
+    heat: "#c7a653", cell: "#3a4052",
+    font: "'LXGW WenKai', '霞鹜文楷', 'Kaiti SC', 'STKaiti', 'KaiTi', 'Iowan Old Style', Georgia, serif", stroke: 2,
   },
 };
-const CHALK = { tidy: { scale: 1.2, p: 0.35, tilt: 0.4 }, rough: { scale: 2.4, p: 0.65, tilt: 0.9 }, shaky: { scale: 3.6, p: 0.9, tilt: 1.4 } };
+const CHALK = {
+  tidy: { scale: 1.2, p: 0.35, tilt: 0.4, jitter: 0.7, over: 2, grain: 1.9 },
+  rough: { scale: 2.4, p: 0.65, tilt: 0.9, jitter: 1.5, over: 3, grain: 2.5 },
+  shaky: { scale: 3.6, p: 0.9, tilt: 1.4, jitter: 2.4, over: 4.5, grain: 3 },
+};
 
 function styleBlock(skinName, chalk) {
   const s = SKINS[skinName] || SKINS.paper;
-  const vars = ROLES.map((r) => `--${r}:${s[r] || s.fg}`).join(";");
+  const vars = [...ROLES, "heat", "cell"].map((r) => `--${r}:${s[r] || (r === "heat" ? s.hi : r === "cell" ? s.surface : s.fg)}`).join(";");
   return `<style>.mv{${vars};font-family:${s.font}}` +
     `.mv text{fill:var(--fg);font-size:14px;dominant-baseline:middle}` +
     `.mv .s{fill:var(--surface);stroke:var(--line);stroke-width:${s.stroke}}` +
@@ -105,12 +112,20 @@ function styleBlock(skinName, chalk) {
     `.mv .flow{fill:none;stroke:var(--hi);stroke-width:${s.stroke + 1.4};stroke-dasharray:8 10;stroke-linecap:round}` +
     `.mv .probe{fill:var(--hi)}.mv .cap{font-size:15px}` +
     `.mv .selbox{fill:none;stroke:var(--q);stroke-width:2;stroke-dasharray:5 4;pointer-events:none}` +
-    `.mv.pick [data-id]{cursor:pointer}.mv.pick [data-id]:hover>*{opacity:.85}</style>` +
+    `.mv.pick [data-id]{cursor:pointer}.mv.pick [data-id]:hover>*{opacity:.85}` +
+    `.mv.board .s.r-hi,.mv.board .s.r-o,.mv.board .s.r-x{stroke:var(--line)!important;stroke-width:${s.stroke}}` +
+    `.mv .mark{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:2.6}.mv .ghost{fill:none;stroke:var(--fg);opacity:.28;stroke-width:1.2}` +
+    `.mv .ledge text{fill:var(--mut);font-size:10px}.mv .serif{font-family:'Iowan Old Style',Georgia,'Times New Roman',serif}` +
+    `.mv.board .title{fill:var(--hi);font-size:26px}.mv.board .foot{fill:var(--hi);font-size:14px}.mv.board .formula{font-size:22px}</style>` +
     (skinName === "chalk" ? chalkDefs(chalk) : "");
 }
 function chalkDefs(level) {
   const c = CHALK[level] || CHALK.tidy;
-  return `<defs>${[1, 2, 3].map((n) => `<filter id="slip${n}" filterUnits="userSpaceOnUse" x="0" y="0" width="${W}" height="${H}"><feTurbulence type="fractalNoise" baseFrequency="${0.02 * n}" numOctaves="2" seed="${n * 7}"/><feDisplacementMap in="SourceGraphic" scale="${r1(c.scale * n * 0.7)}"/></filter>`).join("")}</defs>`;
+  const U = `filterUnits="userSpaceOnUse" x="0" y="0" width="${W}" height="${H}"`;
+  const grain = `<filter id="grain" ${U}><feTurbulence type="fractalNoise" baseFrequency="1.15" numOctaves="1" seed="3" result="n"/><feColorMatrix in="n" type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 -${c.grain} 1.75" result="m"/><feComposite in="SourceGraphic" in2="m" operator="in"/></filter>`;
+  const smudge = `<filter id="smudge" ${U}><feGaussianBlur stdDeviation="1.6"/></filter>`;
+  const slate = `<filter id="slate" ${U}><feTurbulence type="fractalNoise" baseFrequency="0.011 0.018" numOctaves="3" seed="11"/><feColorMatrix type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .085 -.012"/></filter>`;
+  return `<defs>${grain}${smudge}${slate}${[1, 2, 3].map((n) => `<filter id="slip${n}" filterUnits="userSpaceOnUse" x="0" y="0" width="${W}" height="${H}"><feTurbulence type="fractalNoise" baseFrequency="${0.02 * n}" numOctaves="2" seed="${n * 7}"/><feDisplacementMap in="SourceGraphic" scale="${r1(c.scale * n * 0.7)}"/></filter>`).join("")}</defs>`;
 }
 function chalkAttr(id, length, skin, level) {
   if (skin !== "chalk") return "";
@@ -166,10 +181,29 @@ function el(id, kind, box, draw, extra = {}) {
   return { id, kind, box, center: [box[0] + box[2] / 2, box[1] + box[3] / 2], len: extra.len || 2 * (box[2] + box[3]), draw, ...extra };
 }
 function roleClass(st) { return st.role ? ` r-${st.role}` : ""; }
+function chalkBox(id, x, y, w, h, level) {
+  const c = CHALK[level] || CHALK.tidy;
+  const j = (k) => (hash(id + k) - 0.5) * 2 * c.jitter;
+  const o = (k) => c.over * (0.4 + hash(id + "o" + k));
+  const P = (px, py) => `${r1(px)} ${r1(py)}`;
+  return `M${P(x - o(1), y + j(1))} L${P(x + w + o(2), y + j(2))}` +
+    ` M${P(x + w + j(3), y - o(3))} L${P(x + w + j(4), y + h + o(4))}` +
+    ` M${P(x + w + o(5), y + h + j(5))} L${P(x - o(6), y + h + j(6))}` +
+    ` M${P(x + j(7), y + h + o(7))} L${P(x + j(8), y - o(8))}`;
+}
 function boxSvg(e, st, text, ctx, opts = {}) {
   const [x, y, w, h] = e.box;
   const rx = opts.rx ?? 6;
   const fillRole = opts.fill ? ` style="fill:var(--${opts.fill});fill-opacity:${opts.fillOpacity ?? 0.18}"` : "";
+  if (ctx.skin === "chalk" && !opts.round) {
+    let s = `<rect x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}" style="fill:${opts.fill ? `var(--${opts.fill})` : "var(--surface)"};fill-opacity:${opts.fill ? opts.fillOpacity ?? 0.18 : 1};stroke:none"/>`;
+    s += `<path class="ln s${roleClass(st)}" d="${chalkBox(e.id, x, y, w, h, ctx.chalk)}" style="fill:none"${dash(st, e.len)}${chalkAttr(e.id, e.len, ctx.skin, ctx.chalk)}/>`;
+    if (text !== undefined && text !== "") {
+      const size = opts.size || Math.min(15, Math.max(9, (w - 6) / Math.max(1, textWidth(text, 1))));
+      s += `<text class="${roleClass(st).trim()}" x="${r1(x + w / 2)}" y="${r1(y + h / 2)}" text-anchor="middle" style="font-size:${r1(size)}px">${esc(text)}</text>`;
+    }
+    return s;
+  }
   let s = `<rect class="s${roleClass(st)}" x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}" rx="${rx}"${fillRole}${dash(st, e.len)}${chalkAttr(e.id, e.len, ctx.skin, ctx.chalk)}/>`;
   if (text !== undefined && text !== "") {
     const size = opts.size || Math.min(14, Math.max(9, (w - 6) / Math.max(1, textWidth(text, 1))));
@@ -186,6 +220,7 @@ function lineSvg(id, pts, st, ctx, cls = "ln", arrow = false) {
   let len = 0;
   for (let i = 1; i < pts.length; i++) len += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
   let s = `<path class="${cls}${roleClass(st)}" d="${d}"${dash(st, len)}${chalkAttr(id, len, ctx.skin, ctx.chalk)}/>`;
+  if (ctx.skin === "chalk" && cls === "ln") s += `<path class="ghost" d="${d}" transform="translate(0.8 0.6)"${dash(st, len)}/>`;
   if (arrow && pts.length > 1 && st.draw > 0.85) {
     const [a, b] = [pts[pts.length - 2], pts[pts.length - 1]];
     const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
@@ -195,6 +230,39 @@ function lineSvg(id, pts, st, ctx, cls = "ln", arrow = false) {
   }
   return { svg: s, len };
 }
+function ringPath(id, box, role, progress = 1, pad = [12, 10]) {
+  const [x, y, w, h] = box;
+  const cx = x + w / 2, cy = y + h / 2, rx = w / 2 + pad[0], ry = h / 2 + pad[1];
+  const start = Math.PI * (1.05 + (hash(id + "s") - 0.5) * 0.3), turn = Math.PI * 2 * 0.93; // an open loop: the ends do not meet
+  const pts = [];
+  for (let i = 0; i <= 30; i++) {
+    const a = start + (i / 30) * turn;
+    const grow = 1 + (i / 30) * 0.07;
+    pts.push([cx + rx * grow * Math.cos(a), cy + ry * grow * Math.sin(a) - (i / 30) * 2]);
+  }
+  const dashA = progress < 1 ? ` pathLength="1" stroke-dasharray="1" stroke-dashoffset="${r1((1 - clamp(progress)) * 100) / 100}"` : "";
+  return `<path class="mark" style="stroke:var(--${role})" d="M${pts.map((p) => `${r1(p[0])} ${r1(p[1])}`).join(" L")}"${dashA}/>`;
+}
+
+// Teacher's marks on the board: circle the focus, underline a hit, cross out an error.
+function teacherMark(id, box, role, progress, level) {
+  if (progress <= 0) return "";
+  const c = CHALK[level] || CHALK.tidy;
+  const [x, y, w, h] = box;
+  const d0 = (k) => (hash(id + role + k) - 0.5) * 2 * (c.jitter + 1);
+  const dash = progress < 1 ? ` pathLength="1" stroke-dasharray="1" stroke-dashoffset="${r1((1 - progress) * 100) / 100}"` : "";
+  if (role === "hi") return ringPath(id, box, "hi", progress, [Math.max(10, w * 0.12), Math.max(9, h * 0.14)]);
+  if (role === "o") {
+    // results: a teal frame drawn around (like the output matrix in the reference)
+    const p = 5;
+    return `<path class="mark" style="stroke:var(--o)" d="${chalkBox(id + "o", x - p, y - p, w + 2 * p, h + 2 * p, level)}"${dash}/>`;
+  }
+  if (role === "x") {
+    return `<path class="mark" style="stroke:var(--x)" d="M${r1(x - 3 + d0(1))} ${r1(y - 3)} L${r1(x + w + 3)} ${r1(y + h + 3 + d0(2))} M${r1(x + w + 3 + d0(3))} ${r1(y - 3)} L${r1(x - 3)} ${r1(y + h + 3 + d0(4))}"${dash}/>`;
+  }
+  return "";
+}
+
 function edgePoint(box, toward) {
   const [x, y, w, h] = box;
   const cx = x + w / 2, cy = y + h / 2;
@@ -214,7 +282,9 @@ const COMPONENTS = {
     const x = c.align === "center" ? b[0] + b[2] / 2 : c.align === "right" ? b[0] + b[2] : b[0];
     const w = textWidth(text, size);
     const box = [anchor === "middle" ? x - w / 2 : anchor === "end" ? x - w : x, b[1] + b[3] / 2 - size / 2, w, size];
-    return [el(c.id, "text", box, (st) => `<text class="${roleClass(st).trim()}${c.caption ? " cap" : ""}" x="${r1(x)}" y="${r1(b[1] + b[3] / 2)}" text-anchor="${anchor}" style="font-size:${size}px">${esc(text)}</text>`, { len: w, text })];
+    const color = c.role ? ` style="font-size:${size}px;fill:var(--${c.role})"` : ` style="font-size:${size}px"`;
+    return [el(c.id, "text", box, (st) => `<text class="${roleClass(st).trim()}${c.caption ? " cap" : ""}${c.serif ? " serif" : ""}" x="${r1(x)}" y="${r1(b[1] + b[3] / 2)}" text-anchor="${anchor}"${st.role ? ` style="font-size:${size}px"` : color}>${esc(text)}</text>` +
+      (c.ring ? ringPath(c.id, box, c.ring === true ? c.role || "note" : c.ring, st.draw) : ""), { len: w, text })];
   },
   box(c, b, scope, ctx) {
     const text = interpolate(c.text ?? "", scope);
@@ -225,7 +295,7 @@ const COMPONENTS = {
     const s = Math.min(b[2], b[3]) / 100;
     const ox = b[0] + (b[2] - 100 * s) / 2, oy = b[1] + (b[3] - 100 * s) / 2;
     const label = c.label ? interpolate(c.label, scope) : "";
-    return [el(c.id, "shape", b, (st) => `<g transform="translate(${r1(ox)} ${r1(oy)}) scale(${r1(s * 100) / 100})"><path class="ln${roleClass(st)}" d="${d || ""}" style="stroke:var(--fg);stroke-width:${r1(3 / Math.max(s, 0.3))}"${dash(st, 300)}${chalkAttr(c.id, 300, ctx.skin, ctx.chalk)}/></g>` + (label ? `<text x="${r1(b[0] + b[2] / 2)}" y="${r1(b[1] + b[3] - 4)}" text-anchor="middle" style="font-size:14px">${esc(label)}</text>` : ""), { len: 300 })];
+    return [el(c.id, "shape", [ox + 8 * s, oy + 8 * s, 84 * s, 84 * s], (st) => `<g transform="translate(${r1(ox)} ${r1(oy)}) scale(${r1(s * 100) / 100})"><path class="ln${roleClass(st)}" d="${d || ""}" style="stroke:var(--fg);stroke-width:${r1(3 / Math.max(s, 0.3))}"${dash(st, 300)}${chalkAttr(c.id, 300, ctx.skin, ctx.chalk)}/></g>` + (label ? `<text x="${r1(b[0] + b[2] / 2)}" y="${r1(b[1] + b[3] - 4)}" text-anchor="middle" style="font-size:14px">${esc(label)}</text>` : ""), { len: 300 })];
   },
   tokens(c, b, scope, ctx) {
     const items = c.items || [];
@@ -253,18 +323,48 @@ const COMPONENTS = {
   matrix(c, b, scope, ctx, heat = false) {
     const vals = c.values || [];
     const rows = vals.length || c.rows || 1, cols = (vals[0] || []).length || c.cols || 1;
-    const lw = c.row_labels ? 40 : 0, th = c.col_labels ? 18 : 0;
-    const size = Math.min((b[2] - lw) / cols, (b[3] - th) / rows);
-    const x0 = b[0] + lw + (b[2] - lw - size * cols) / 2, y0 = b[1] + th + (b[3] - th - size * rows) / 2;
+    const lw = c.row_labels ? 40 : 0, th = (c.col_labels ? 18 : 0) + (c.title ? 26 : 0), bh = c.note ? 20 : 0;
+    const cw = Math.min((b[2] - lw) / cols, ((b[3] - th - bh) / rows) * (c.aspect || 1));
+    const ch = cw / (c.aspect || 1);
+    const x0 = b[0] + lw + (b[2] - lw - cw * cols) / 2;
+    const y0 = c.title ? b[1] + th : b[1] + th + (b[3] - th - bh - ch * rows) / 2; // titled grids line up at the top
     const flat = vals.flat().map((v) => Number(v) || 0);
     const max = c.max || Math.max(1e-9, ...flat.map(Math.abs)); // share `max` across panels to keep one scale
+    const board = ctx.skin === "chalk";
     const out = [];
     for (let r = 0; r < rows; r++) for (let q = 0; q < cols; q++) {
       const v = vals[r] ? vals[r][q] : "";
-      out.push(el(`${c.id}.r${r}c${q}`, "shape", [x0 + q * size, y0 + r * size, size, size], (st, e) => boxSvg(e, st, heat || c.show_values === false ? "" : String(v ?? ""), ctx, { rx: 2, fill: c.role || "q", fillOpacity: heat ? (0.08 + 0.8 * Math.abs(Number(v) || 0) / max) * st.grow : 0.06 }), { text: String(v ?? "") }));
+      const box = [x0 + q * cw, y0 + r * ch, cw, ch];
+      const label = heat || c.show_values === false ? "" : String(v ?? "");
+      if (board) {
+        out.push(el(`${c.id}.r${r}c${q}`, "shape", box, (st) => {
+          const share = Math.abs(Number(v) || 0) / max;
+          const inset = Math.min(cw, ch) * 0.16;
+          let svg = heat || c.fill ? `<rect x="${r1(box[0] + inset)}" y="${r1(box[1] + inset)}" width="${r1(cw - 2 * inset)}" height="${r1(ch - 2 * inset)}" rx="3" style="fill:var(--cell);opacity:.95"/>` +
+            `<rect x="${r1(box[0] + inset)}" y="${r1(box[1] + inset)}" width="${r1(cw - 2 * inset)}" height="${r1(ch - 2 * inset)}" rx="3" style="fill:${c.role ? `var(--${c.role})` : "var(--heat)"};opacity:${r1(Math.pow(share, 1.4) * st.grow * 100) / 100}"/>` : "";
+          if (label) svg += `<text class="${roleClass(st).trim()}" x="${r1(box[0] + cw / 2)}" y="${r1(box[1] + ch / 2)}" text-anchor="middle" style="font-size:${r1(Math.min(15, ch * 0.5))}px">${esc(label)}</text>`;
+          return svg;
+        }, { text: String(v ?? ""), owner: `${c.id}.grid` }));
+      } else {
+        out.push(el(`${c.id}.r${r}c${q}`, "shape", box, (st, e) => boxSvg(e, st, label, ctx, { rx: 2, fill: c.role || "q", fillOpacity: heat ? (0.08 + 0.8 * Math.abs(Number(v) || 0) / max) * st.grow : 0.06 }), { text: String(v ?? "") }));
+      }
     }
-    (c.row_labels || []).forEach((t, r) => out.push(el(`${c.id}.row${r}`, "text", [b[0], y0 + r * size, lw - 4, size], (st) => `<text class="${roleClass(st).trim()}" x="${r1(b[0] + lw - 6)}" y="${r1(y0 + r * size + size / 2)}" text-anchor="end" style="font-size:12px">${esc(t)}</text>`, { text: t })));
-    (c.col_labels || []).forEach((t, q) => out.push(el(`${c.id}.col${q}`, "text", [x0 + q * size, b[1], size, th], (st) => `<text class="${roleClass(st).trim()}" x="${r1(x0 + q * size + size / 2)}" y="${r1(y0 - 9)}" text-anchor="middle" style="font-size:12px">${esc(t)}</text>`, { text: t })));
+    if (board) {
+      // the grid itself: outer frame and inner lines, drawn like chalk on a ruler
+      const gid = `${c.id}.grid`;
+      const gx = x0, gy = y0, gw = cw * cols, gh = ch * rows;
+      out.unshift(el(gid, "shape", [gx, gy, gw, gh], (st, e) => {
+        let d = chalkBox(gid, gx, gy, gw, gh, ctx.chalk);
+        for (let q = 1; q < cols; q++) d += ` M${r1(gx + q * cw + (hash(gid + q) - 0.5))} ${r1(gy + 1)} L${r1(gx + q * cw + (hash(gid + q + "b") - 0.5))} ${r1(gy + gh - 1)}`;
+        for (let r = 1; r < rows; r++) d += ` M${r1(gx + 1)} ${r1(gy + r * ch + (hash(gid + "r" + r) - 0.5))} L${r1(gx + gw - 1)} ${r1(gy + r * ch + (hash(gid + "s" + r) - 0.5))}`;
+        const roleStroke = st.role === "o" || st.role === "teal" ? ' style="stroke:var(--o);fill:none"' : ' style="fill:none"';
+        return `<path class="ln" d="${d}"${roleStroke}${dash(st, e.len)}${chalkAttr(gid, e.len, ctx.skin, ctx.chalk)}/>`;
+      }, { len: 2 * (gw + gh) + (cols - 1) * gh + (rows - 1) * gw }));
+    }
+    if (c.title) out.push(el(`${c.id}.title`, "text", [x0, y0 - (c.col_labels ? 18 : 0) - 26, cw * cols, 22], (st) => `<text class="${roleClass(st).trim()}" x="${r1(x0 + (cw * cols) / 2)}" y="${r1(y0 - (c.col_labels ? 18 : 0) - 14)}" text-anchor="middle" style="font-size:20px">${esc(interpolate(c.title, scope))}</text>`, { text: c.title, owner: board ? `${c.id}.grid` : undefined }));
+    if (c.note) out.push(el(`${c.id}.note`, "text", [x0, y0 + ch * rows + 6, cw * cols, 16], (st) => `<text x="${r1(x0 + (cw * cols) / 2)}" y="${r1(y0 + ch * rows + 15)}" text-anchor="middle" style="font-size:12px;fill:var(--mut)">${esc(interpolate(c.note, scope))}</text>`, { text: c.note, owner: board ? `${c.id}.grid` : undefined }));
+    (c.row_labels || []).forEach((t, r) => out.push(el(`${c.id}.row${r}`, "text", [b[0], y0 + r * ch, lw - 4, ch], (st) => `<text class="${roleClass(st).trim()}" x="${r1(b[0] + lw - 6)}" y="${r1(y0 + r * ch + ch / 2)}" text-anchor="end" style="font-size:12px">${esc(t)}</text>`, { text: t })));
+    (c.col_labels || []).forEach((t, q) => out.push(el(`${c.id}.col${q}`, "text", [x0 + q * cw, y0 - 18, cw, 18], (st) => `<text class="${roleClass(st).trim()}" x="${r1(x0 + q * cw + cw / 2)}" y="${r1(y0 - 9)}" text-anchor="middle" style="font-size:12px">${esc(t)}</text>`, { text: t })));
     return out;
   },
   heatmap(c, b, scope, ctx) { return COMPONENTS.matrix(c, b, scope, ctx, true); },
@@ -461,7 +561,10 @@ function layout(spec) {
       items.forEach((it, i) => { const ih = (h - gap * (n - 1)) * hs[i] / sum; place(it, [x, cy, w, ih]); cy += ih + gap; });
     }
   }
-  const area = [PAD, PAD, W - 2 * PAD, H - 2 * PAD - (spec.captions === false ? 0 : 28)];
+  const onBoard = (spec.skin || "paper") === "chalk";
+  const top = onBoard && spec.title && spec.board_title !== false ? 54 : PAD;
+  const bottom = (spec.captions === false ? 0 : 28) + (onBoard && spec.formula ? 34 : 0) + (onBoard && spec.note ? 22 : 0);
+  const area = [PAD, top, W - 2 * PAD, H - top - PAD - bottom];
   if (spec.layout) place(spec.layout, area);
   const free = (spec.components || []).filter((c) => !c.at && !boxes[c.id] && c.type !== "arrow").map((c) => c.id);
   if (!spec.layout && free.length) place({ type: "column", items: free }, area);
@@ -576,7 +679,13 @@ export function render(spec, opts = {}) {
     const fc = [fb[0] + fb[2] / 2, fb[1] + fb[3] / 2], tc = [tb[0] + tb[2] / 2, tb[1] + tb[3] / 2];
     const p0 = edgePoint(fb, tc), p1 = edgePoint(tb, fc);
     const label = c.text ? interpolate(c.text, scope) : "";
-    const e = el(c.id, "line", [Math.min(p0[0], p1[0]), Math.min(p0[1], p1[1]), Math.abs(p1[0] - p0[0]) || 2, Math.abs(p1[1] - p0[1]) || 2], (st) => lineSvg(c.id, [p0, p1], st, ctx, "ln", true).svg + (label ? `<text x="${r1((p0[0] + p1[0]) / 2)}" y="${r1((p0[1] + p1[1]) / 2 - 10)}" text-anchor="middle" style="font-size:12px">${esc(label)}</text>` : ""), { len: Math.hypot(p1[0] - p0[0], p1[1] - p0[1]), text: label });
+    const e = el(c.id, "line", [Math.min(p0[0], p1[0]), Math.min(p0[1], p1[1]), Math.abs(p1[0] - p0[0]) || 2, Math.abs(p1[1] - p0[1]) || 2], (st) => lineSvg(c.id, [p0, p1], st, ctx, "ln", true).svg + (label ? (() => {
+      const vertical = Math.abs(p1[1] - p0[1]) > Math.abs(p1[0] - p0[0]);
+      const mx = (p0[0] + p1[0]) / 2, my = (p0[1] + p1[1]) / 2;
+      return vertical
+        ? `<text x="${r1(mx + 10)}" y="${r1(my)}" text-anchor="start" style="font-size:13px">${esc(label)}</text>`
+        : `<text x="${r1(mx)}" y="${r1(my - 11)}" text-anchor="middle" style="font-size:13px">${esc(label)}</text>`;
+    })() : ""), { len: Math.hypot(p1[0] - p0[0], p1[1] - p0[1]), text: label });
     elements.push(e);
     byId.set(e.id, e);
   }
@@ -610,6 +719,23 @@ export function render(spec, opts = {}) {
   const cur = withhold ? { say: (steps[step] || {}).say, caption: (steps[step] || {}).caption } : steps[step] || {};
   const hiSet = new Set();
   for (const sel of cur.hi || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id, true)) hiSet.add(e.id);
+  // Where a teacher's mark goes for a selector: the element itself, a component's grid frame,
+  // or (for groups) its top-level shapes; never every cell inside.
+  const markTargets = (sel) => {
+    if (byId.has(sel) && byId.get(sel).kind !== "group") return [sel];
+    if (byId.has(sel + ".grid")) return [sel + ".grid"];
+    const hit = elements.filter((e) => covers(sel, e.id, true) && e.kind === "shape");
+    return hit.filter((e) => !(e.owner && hit.some((o) => o.id === e.owner))).map((e) => e.id);
+  };
+  const markRole = new Map();
+  for (let k = 0; k <= step && k < steps.length; k++) {
+    if (withhold && k === step) continue;
+    for (const role of ["o", "x"]) for (const sel of steps[k][role] || []) for (const one of expand(sel, scope, ids)) for (const id of markTargets(one)) markRole.set(id, role);
+  }
+  if (!withhold) for (const sel of (steps[step] || {}).hi || []) for (const one of expand(sel, scope, ids)) for (const id of markTargets(one)) markRole.set(id, "hi");
+  const freshRole = new Set();
+  for (const role of ["o", "x"]) for (const sel of cur[role] || []) for (const one of expand(sel, scope, ids)) for (const id of markTargets(one)) freshRole.add(id);
+  const board = skin === "chalk";
   const scanSel = cur.scan ? interpolate(cur.scan, scope) : null;
   let scanOrder = [];
   if (scanSel) {
@@ -643,7 +769,13 @@ export function render(spec, opts = {}) {
     if (dims.has(e.id) && !hiSet.has(e.id)) opacity = Math.min(opacity, 0.15);
     let svg = e.draw(st, e);
     if (!svg) continue;
-    if (opacity < 1 || dy) svg = `<g opacity="${r1(opacity * 100) / 100}" transform="translate(0 ${r1(dy)})">${svg}</g>`;
+    const smudged = board && dims.has(e.id) && !hiSet.has(e.id);
+    if (opacity < 1 || dy || smudged) svg = `<g opacity="${r1((smudged ? 0.24 : opacity) * 100) / 100}" transform="translate(0 ${r1(dy)})"${smudged ? ' filter="url(#smudge)"' : ""}>${svg}</g>`;
+    const mr = markRole.get(e.id) || (scanOrder.length && st.role === "hi" && scanOrder.includes(e.id) ? "hi" : null);
+    if (board && mr) {
+      const p = local === Infinity ? 1 : mr === "hi" ? clamp(local / 0.7) : freshRole.has(e.id) || [...freshRole].some((f) => e.id === f + ".grid") ? clamp(local / 0.6) : 1;
+      svg += teacherMark(e.id, e.box, mr, p, chalk);
+    }
     const tip = tips[e.id] ? `<title>${esc(interpolate(tips[e.id], scope))}</title>` : "";
     parts.push(`<g data-id="${esc(e.id)}">${tip}${svg}</g>`);
     if (selected.has(e.id)) { const [x, y, w, h] = e.box; parts.push(`<rect class="selbox" x="${r1(x - 4)}" y="${r1(y - 4)}" width="${r1(w + 8)}" height="${r1(h + 8)}" rx="6"/>`); }
@@ -677,13 +809,54 @@ export function render(spec, opts = {}) {
 
   // caption
   const say = cur.say || cur.caption;
-  if (say && spec.captions !== false) parts.push(`<text class="cap" x="${W / 2}" y="${H - 18}" text-anchor="middle">${esc(interpolate(say, scope))}</text>`);
+  if (say && spec.captions !== false) parts.push(`<text class="cap" x="${W / 2}" y="${board ? (spec.note ? H - 8 : H - 24) : H - 18}" text-anchor="middle">${esc(interpolate(say, scope))}</text>`);
 
   const sk = SKINS[skin] || SKINS.paper;
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" class="mv${opts.interactive ? " pick" : ""}" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${styleBlock(skin, chalk)}<rect width="${W}" height="${H}" fill="${sk.bg}"/>${parts.join("")}</svg>`;
+  const back = board ? boardBackground(spec, sk) : `<rect width="${W}" height="${H}" fill="${sk.bg}"/>`;
+  if (board) {
+    if (spec.title && spec.board_title !== false) parts.push(`<text class="title" x="26" y="30">${esc(interpolate(spec.title, scope))}</text>`);
+    if (spec.formula) parts.push(`<text class="formula serif" x="26" y="${H - (spec.note ? 58 : 34)}">${esc(interpolate(spec.formula, scope))}</text>`);
+    if (spec.note) parts.push(`<text class="foot" x="26" y="${H - 24}">${esc(interpolate(spec.note, scope))}</text>`);
+  }
+  const content = board ? `<g filter="url(#grain)">${parts.join("")}</g>${spec.ledge ? boardLedge(spec) : ""}` : parts.join("");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" class="mv${board ? " board" : ""}${opts.interactive ? " pick" : ""}" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${styleBlock(skin, chalk)}${back}${content}</svg>`;
   const { duration } = timeline(spec);
   const visible = [...parts.join("").matchAll(/data-id="([^"]+)"/g)].map((m) => m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&"));
   return { svg, ids, visible, boxes: Object.fromEntries(elements.map((e) => [e.id, e.box.map(r1)])), elements: elements.map((e) => ({ id: e.id, kind: e.kind, text: e.text })), warnings, steps: steps.length, duration, step };
+}
+
+// ---------------------------------------------------------------- Mantle 黑板: board and chalk ledge
+function boardBackground(spec, sk) {
+  // deep navy, a faint square grid like graph lines on the board, soft vignette; rounded like product panels
+  const g = 24;
+  let grid = "";
+  for (let x = g; x < W; x += g) grid += `M${x} 0V${H}`;
+  for (let y = g; y < H; y += g) grid += `M0 ${y}H${W}`;
+  return `<defs><radialGradient id="bgv" cx="50%" cy="42%" r="75%"><stop offset="0" stop-color="#223058"/><stop offset="1" stop-color="${sk.bg}"/></radialGradient></defs>` +
+    `<rect width="${W}" height="${H}" rx="14" fill="url(#bgv)"/><path d="${grid}" stroke="rgba(238,241,246,.045)" stroke-width="1"/>` +
+    `<rect width="${W}" height="${H}" rx="14" filter="url(#slate)" opacity=".7"/>`;
+}
+const STICK = ["hi", "q", "o", "x", "k", "v", "teal"];
+function boardLedge(spec) {
+  // the chalk ledge along the bottom; its sticks are the figure's legend
+  const used = new Set();
+  for (const c of spec.components || []) if (c.role) used.add(c.role);
+  for (const c of spec.components || []) for (const it of c.items || []) if (it && it.role) used.add(it.role);
+  for (const st of spec.steps || []) { if ((st.hi || []).length || st.path || st.scan) used.add("hi"); if ((st.o || []).length) used.add("o"); if ((st.x || []).length) used.add("x"); }
+  const names = Object.fromEntries((Array.isArray(spec.legend) ? spec.legend : []).filter((l) => Array.isArray(l)).map(([r, t]) => [r, t]));
+  for (const r of Object.keys(names)) used.add(r);
+  const roles = STICK.filter((r) => used.has(r)).slice(0, 5);
+  let x = W - 18;
+  const sticks = roles.map((r, i) => {
+    const label = names[r] ? String(names[r]).slice(0, 8) : "";
+    const lw = label ? Math.max(18, textWidth(label, 10)) + 6 : 0;
+    x -= 26 + lw;
+    const rot = r1((hash(r + i) - 0.5) * 8);
+    return `<g transform="rotate(${rot} ${r1(x + 11)} ${H - 7})"><rect x="${r1(x)}" y="${H - 9.5}" width="22" height="5" rx="2.2" style="fill:var(--${r})" opacity=".92"/></g>` +
+      (label ? `<text x="${r1(x + 26)}" y="${H - 6.5}">${esc(label)}</text>` : "");
+  }).join("");
+  return `<g class="ledge"><rect x="10" y="${H - 13}" width="${W - 20}" height="9" rx="3" fill="#16201b"/><rect x="10" y="${H - 13}" width="${W - 20}" height="1.2" fill="rgba(233,239,233,.08)"/>` +
+    `<rect x="24" y="${H - 11}" width="30" height="6" rx="1.5" fill="#2b3a32"/><rect x="24" y="${H - 11}" width="30" height="2" rx="1" fill="#e9efe9" opacity=".18"/>${sticks}</g>`;
 }
 
 // ---------------------------------------------------------------- interaction helpers (0012 §4a)

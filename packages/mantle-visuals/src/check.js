@@ -5,13 +5,13 @@ import { COMPONENT_TYPES, PICTOGRAMS, W, H, evaluate, render, sanitizeSvg, scope
 
 // Field catalog: the single source for check rules, the skill's component list and editors.
 export const FIELDS = {
-  label: { required: ["text"], optional: ["at", "size", "align", "caption"], note: "一行文字；板上只放名字、数字、短状态" },
+  label: { required: ["text"], optional: ["at", "size", "align", "caption", "role", "ring", "serif"], note: "一行文字；板上只放名字、数字、短状态" },
   box: { required: [], optional: ["text", "at", "fill"], note: "带文字的框" },
   arrow: { required: ["from", "to"], optional: ["text"], note: "from/to 是元素 id 或 [x,y]，自动连到框边" },
   tokens: { required: ["items"], optional: ["role", "at"], note: "词元行；子元素 id[i]" },
   vector: { required: ["values"], optional: ["role", "show_values", "at"], note: "一排方块；子元素 id[i]" },
-  matrix: { required: ["values"], optional: ["row_labels", "col_labels", "role", "show_values", "max", "at"], note: "矩阵；子元素 id.r{i}c{j}" },
-  heatmap: { required: ["values"], optional: ["row_labels", "col_labels", "role", "max", "at"], note: "按数值深浅着色的矩阵；对比的两张图给同一个 max，保证同一刻度" },
+  matrix: { required: ["values"], optional: ["row_labels", "col_labels", "role", "show_values", "max", "title", "note", "aspect", "fill", "at"], note: "矩阵；子元素 id.r{i}c{j}" },
+  heatmap: { required: ["values"], optional: ["row_labels", "col_labels", "role", "max", "title", "note", "aspect", "at"], note: "按数值深浅着色的矩阵；对比的两张图给同一个 max，保证同一刻度" },
   bars: { required: ["items"], optional: ["max", "role", "at"], note: "柱状对比（同一刻度）；子元素 id[i]；配合 grow" },
   flowbox: { required: ["items"], optional: ["at"], note: "流程块；子元素 id[i]、连线 id.e{i}" },
   chain: { required: ["items"], optional: ["direction", "at"], note: "链表 / 版本链；子元素 id[i]、连线 id.e{i}" },
@@ -24,7 +24,7 @@ export const FIELDS = {
   image: { required: ["src"], optional: ["alt", "at"], note: "生成 / 描出的图片，src 为 asset:<id>" },
 };
 const STEP_KEYS = new Set(["say", "caption", "show", "hi", "path", "scan", "grow", "o", "x", "dim", "move", "pause", "ask"]);
-const ROLES = new Set(["q", "k", "v", "o", "hi", "x", "mut", "fg", "teal"]);
+const ROLES = new Set(["q", "k", "v", "o", "hi", "x", "mut", "fg", "teal", "note"]);
 const ID = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/;
 const EMOJI = /\p{Extended_Pictographic}/gu;
 const FORBIDDEN_TEXT = /(javascript:|<\s*script|\bon[a-z]+\s*=)/i;

@@ -87,6 +87,16 @@ description: >
 - 对比的两张图给同一个 `max`，保证同一刻度。
 - `ask`：播放到这一步会停下，让学习者在图里点答案；答案线索（这一步的 hi / path / o）在作答前自动隐藏。
 
+## Mantle 黑板风格（`"skin": "chalk"`）
+
+我们自己的黑板，不是绿板木框：深藏青底、淡淡的方格线、圆角卡片；粉笔白线条带颗粒和轻微重描，框角略微出头；中文用楷体手写（霞鹜文楷优先），公式与拉丁字母用粉笔衬线体。
+
+- **板面结构**：左上角黄色手写标题（`title`，`board_title: false` 可关）；底部一行衬线公式（`formula`）；最下一行黄色小结（`note`，一句话串起旧知识）。逐步字幕可用 `captions: false` 关掉，让板面只留图、公式和小结。
+- **老师的记号**代替变色：`hi` = 黄色**开口圈**（首尾不相接）；`o` = 青绿**框**（如「输出」）；`x` = 红色**叉**；`dim` = 被擦过的**模糊残影**。
+- **旁注**：`label` 加 `"role": "note", "ring": true` 得到粉色椭圆圈住的旁注（如「÷ √dₖ」）。
+- **矩阵**在黑板上是一整块粉笔方格：`title`（上方，如「Q」「Kᵀ」）、`note`（下方灰字，如「n 个词 × dₖ 维」）、`aspect`（格子宽高比）；`heatmap` 的格子是金色 / 灰色内嵌小方块，深浅按数值（对比时给同一个 `max`）。
+- 参考范例：`examples/attention-board.json`（缩放点积注意力）。
+
 ## 交互（学习者能做什么）
 
 - 点选元素（Shift 多选）或拖框选中 → **问这个**（带上图名、第几步、字幕、选中元素、讲解对应步，交给学习教练）、**加批注**、**看它在哪一步出现**、**复制引用**。
@@ -106,4 +116,4 @@ description: >
 
 ## 范例
 
-`examples/`：`bptree-lookup`（树查找 + 图中提问 + 提示）、`rejection-sampling`（猫和狗，黑板皮肤）、`attention-scaling`（同一刻度的热力图对比，带讲解）、`freeform-svg`（Agent 手写的 SVG 动图放进步骤）。
+`examples/`：`attention-board`（Mantle 黑板风格的缩放点积注意力）、`bptree-lookup`（树查找 + 图中提问 + 提示）、`rejection-sampling`（猫和狗，黑板皮肤）、`attention-scaling`（同一刻度的热力图对比，带讲解）、`freeform-svg`（Agent 手写的 SVG 动图放进步骤）。
