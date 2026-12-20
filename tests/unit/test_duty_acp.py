@@ -205,6 +205,10 @@ async def test_outline_section_review_questions_share_validation_and_only_stage_
             assert (await call("mantle.learning.graph", {})).ok
             known = await call("mantle.learning.explain_from_known", {"concept": "sort"})
             assert [row["link"]["id"] for row in json.loads(known.content)] == ["one"]
+            unavailable = await call(
+                "mantle.learning.explain_from_known", {"concept": "sort", "space_id": str(DEVICE)}
+            )
+            assert not unavailable.ok and "comparison" not in unavailable.content
         draft = RESULTS[task.duty]
         writer = {
             "learning.write": "mantle.learning.section.write",

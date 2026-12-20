@@ -85,7 +85,16 @@ def build_learning_tools(
         call: ToolContext | LearningCall, args: Mapping[str, JsonValue]
     ) -> ToolResult:
         assert explain_from_known is not None
-        return ToolResult(await explain_from_known(call.tenant, None, str(args.get("concept", ""))))
+        space = _uuid(args.get("space_id"))
+        if "space_id" in args and space is None:
+            raise ToolError("Expected a learning space id")
+        concept = args.get("concept")
+        if not isinstance(concept, str) or not concept.strip():
+            raise ToolError("Expected a concept")
+        try:
+            return ToolResult(await explain_from_known(call.tenant, space, concept))
+        except LearningNotFound:
+            raise ToolError("No such learning space") from None
 
     async def visual(call: ToolContext | LearningCall, args: Mapping[str, JsonValue]) -> ToolResult:
         assert write_visual is not None
@@ -382,11 +391,13 @@ def build_learning_tools(
                 define(
                     "learning.explain_from_known",
                     "For 「用我懂的讲一遍」: the verified links from a concept to points the user already"
-                    " knows (≤ 5). Build the explanation only from these.",
+                    " knows (≤ 5). Use space_id to limit both points to one learning space."
+                    " Build the explanation only from these.",
                     {
                         "type": "object",
                         "properties": {
-                            "concept": {"type": "string", "minLength": 1, "maxLength": 60}
+                            "concept": {"type": "string", "minLength": 1, "maxLength": 60},
+                            "space_id": {"type": "string", "minLength": 1, "maxLength": 36},
                         },
                         "required": ["concept"],
                         "additionalProperties": False,

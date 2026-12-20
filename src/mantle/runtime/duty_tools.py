@@ -103,24 +103,31 @@ class DutyTools:
         ]
         return json.dumps({"nodes": nodes, "links": links}, ensure_ascii=False)
 
-    async def _explain(self, _ctx: TenantContext, _space: UUID | None, query: str | None) -> str:
+    async def _explain(self, _ctx: TenantContext, space: UUID | None, query: str | None) -> str:
+        if space is not None and str(space) != self._snapshot.get("space_id"):
+            raise ToolError("Unavailable space")
         nodes = self._records("nodes")
-        target = next(
-            (
-                n
-                for n in nodes
-                if str(n.get("label", "")).casefold() == (query or "").strip().casefold()
-            ),
-            None,
-        )
-        if target is None:
+        wanted = (query or "").strip().casefold()
+        targets = [n for n in nodes if str(n.get("label", "")).casefold() == wanted]
+        if len(targets) != 1:
             return "[]"
-        known = {str(n["id"]): n for n in nodes if n.get("known_state") == "confirmed"}
+        target = targets[0]["id"]
+        known = {
+            str(n["id"]): n
+            for n in nodes
+            if n["id"] != target and n.get("known_state") == "confirmed"
+        }
         matches = []
         for link in self._records("links"):
-            if link.get("verified") is not True or target["id"] not in (link["src"], link["dst"]):
+            # Existing task snapshots contain accepted links only and omit status.
+            if (
+                link.get("status", "accepted") != "accepted"
+                or link.get("type") == "undecided"
+                or link.get("verified") is not True
+                or target not in (link["src"], link["dst"])
+            ):
                 continue
-            other = link["dst"] if link["src"] == target["id"] else link["src"]
+            other = link["dst"] if link["src"] == target else link["src"]
             if str(other) in known:
                 matches.append({"node": known[str(other)], "link": link})
         return json.dumps(matches[:5], ensure_ascii=False)
