@@ -40,6 +40,15 @@ from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.scopes import PostgresScopeStore
+from mantle.substrate.skills import PostgresSkillStore
+from mantle.substrate.skills_protocol import (
+    MAX_SKILLS,
+    InvalidSkill,
+    SkillBinding,
+    SkillConflict,
+    SkillNotFound,
+    check_bindings,
+)
 from mantle.substrate.tasks import PostgresTaskStore
 
 from ..authentication import (
@@ -49,6 +58,7 @@ from ..authentication import (
     require_grant,
 )
 from ..idempotency import IdempotentRequest, WriteResponse
+from ..skills import BUILTINS
 from .routing import BindingBody
 
 router = APIRouter(tags=["bots"])
@@ -89,6 +99,14 @@ def _native_runtime() -> dict[str, JsonValue]:
     return {"kind": "native"}
 
 
+class Mount(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    skill_id: UUID | None = None
+    builtin: str | None = Field(default=None, max_length=40)
+    pinned: bool = Field(default=False, strict=True)
+
+
 class BotReply(BaseModel):
     id: UUID
     slug: str
@@ -112,6 +130,7 @@ class BotReply(BaseModel):
     updated_at: datetime
     runtime: dict[str, JsonValue] = Field(default_factory=_native_runtime)
     executor: JsonObject
+    skills: tuple[SkillBinding, ...]
     home_device: UUID | None = None
     allowed_devices: list[UUID] = Field(default_factory=list)
 
@@ -186,6 +205,7 @@ class UpdateBot(BaseModel):
     night_policy: NightPolicy | None = None
     runtime: Runtime | None = None
     executor: Executor | None = None
+    skills: list[Mount] | None = Field(default=None, max_length=MAX_SKILLS)
 
 
 class PermissionMode(Policy):
@@ -233,6 +253,7 @@ def _reply(bot: Bot) -> BotReply:
         night_policy=bot.night_policy,
         runtime=bot.runtime,
         executor=to_executor(bot.runtime),
+        skills=bot.skills,
         status=bot.status,
         version=bot.version,
         created_at=bot.created_at,
@@ -314,7 +335,7 @@ async def stores(request: Request) -> Stores:
     clock: Clock = request.app.state.bot_clock
     events = PostgresEventLog(database, clock)
     return Stores(
-        PostgresBotStore(database, events),
+        PostgresBotStore(database, events, skills=PostgresSkillStore(database, BUILTINS)),
         PostgresTemplateStore(database),
         PostgresScopeStore(database, events),
         clock,
@@ -436,8 +457,12 @@ async def _update(
         bot = await found.bots.update(
             principal.tenant(), bot_id, changes, version, found.clock.now()
         )
-    except (BotNotFound, BotConflict) as error:
+    except (BotNotFound, BotConflict, SkillNotFound) as error:
         _fail(error)
+    except InvalidSkill:
+        _invalid("Invalid skill bindings")
+    except SkillConflict:
+        raise MantleError(ErrorCode.STATE_CONFLICT, "Skill unavailable", status_code=409) from None
     return _reply(bot)
 
 
@@ -454,7 +479,17 @@ async def update_bot(
     if body.runtime is not None and body.executor is not None:
         _invalid("Choose one executor format")
     runtime = await _execution(tenant, found, body.executor or body.runtime)
+    skills = None
+    if body.skills is not None:
+        skills = tuple(SkillBinding(m.skill_id, m.builtin, m.pinned) for m in body.skills)
+        try:
+            check_bindings(skills, BUILTINS)
+        except InvalidSkill:
+            _invalid("Invalid skill bindings")
+        except SkillNotFound:
+            _not_found()
     changes = BotChanges(
+        skills=skills,
         name=body.name,
         avatar_color=body.avatar_color,
         instructions=body.instructions,

@@ -12,6 +12,7 @@ from mantle.core.tenancy import TenantContext
 
 from .events_protocol import EventActor, EventDraft
 from .protocol import Owner, UnitOfWork
+from .skills_protocol import SkillBinding
 
 type BotStatus = Literal["active", "paused", "degraded"]
 type NightPolicy = Literal["quiet", "normal", "urgent_only"]
@@ -79,6 +80,7 @@ class Bot:
     allowed_devices: list[UUID] = field(default_factory=list)
     runtime: JsonObject = field(default_factory=lambda: {"kind": "native"})
     """``{"kind": "native"}`` or ``{"kind": "acp", "device_id", "agent", "cwd"}``."""
+    skills: tuple[SkillBinding, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +110,7 @@ class BotChanges:
     allowed_devices: tuple[UUID, ...] | None = None
     status: BotStatus | None = None
     runtime: JsonObject | None = None
+    skills: tuple[SkillBinding, ...] | None = None
 
 
 def apply_changes(current: Bot, changes: BotChanges) -> Bot:
@@ -134,6 +137,7 @@ def apply_changes(current: Bot, changes: BotChanges) -> Bot:
         allowed_devices=current.allowed_devices
         if changes.allowed_devices is None
         else list(changes.allowed_devices),
+        skills=current.skills if changes.skills is None else changes.skills,
         runtime=current.runtime if changes.runtime is None else dict(changes.runtime),
     )
 

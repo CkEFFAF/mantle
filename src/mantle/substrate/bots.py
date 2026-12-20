@@ -30,6 +30,8 @@ from .database import Connection, Database
 from .events import PostgresEventLog
 from .protocol import UnitOfWork
 from .registry import tenant_query
+from .skills import PostgresSkillStore
+from .skills_protocol import InvalidSkill, SkillBinding, SkillConflict
 
 _TEMPLATES = "SELECT * FROM admin.list_role_templates()"
 _TEMPLATE = "SELECT * FROM admin.role_template($1, $2)"
@@ -62,6 +64,20 @@ _INSERT = """
 _LIST = f"SELECT {_COLUMNS} FROM public.bots ORDER BY name, id"
 _GET = f"SELECT {_COLUMNS} FROM public.bots WHERE id = $1"
 _GET_FOR_SHARE = f"SELECT {_COLUMNS} FROM public.bots WHERE id = $1 FOR SHARE"
+# Load only the references on the settings surface. Ordinary bot reads and
+# pre-0077 upgrade rehearsals need neither skill content nor the extra join.
+_WITH_BINDINGS = f"""SELECT {_COLUMNS},
+    (SELECT jsonb_agg(jsonb_build_object(
+        'skill_id', bs.skill_id, 'builtin', bs.builtin, 'pinned', bs.pinned
+    ) ORDER BY bs.position)
+    FROM public.bot_skills bs
+    WHERE bs.owner_id=bots.owner_id AND bs.bot_id=bots.id) AS skills
+    FROM public.bots"""
+_LIST_BOUND = _WITH_BINDINGS + " ORDER BY name, id"
+_GET_BOUND = _WITH_BINDINGS + " WHERE id = $1"
+_GET_BOUND_SHARE = _GET_BOUND + " FOR SHARE"
+_GET_BOUND_UPDATE = _GET_BOUND + " FOR NO KEY UPDATE"
+_BINDINGS = TypeAdapter(tuple[SkillBinding, ...])
 _UPDATE = f"""
     UPDATE public.bots SET
       name = $3, avatar_color = $4, instructions = $5, projects = $6, model_profiles = $7,
@@ -123,6 +139,7 @@ def _bot(row: asyncpg.Record) -> Bot:
         updated_at=row["updated_at"],
         home_device=row["home_device"],
         allowed_devices=list(row["allowed_devices"]),
+        skills=_BINDINGS.validate_python(_json(row.get("skills")) or ()),
         runtime=to_runtime(cast(JsonObject, _json(row.get("executor", row.get("runtime"))))),
     )
 
@@ -161,7 +178,14 @@ async def _resolve_role(conn: Connection, template_id: str, version: int | None)
 
 
 class PostgresBotStore:
-    def __init__(self, database: Database, events: PostgresEventLog) -> None:
+    def __init__(
+        self,
+        database: Database,
+        events: PostgresEventLog,
+        *,
+        skills: PostgresSkillStore | None = None,
+    ) -> None:
+        self._skills = skills
         self._database = database
         self._events = events
 
@@ -202,7 +226,7 @@ class PostgresBotStore:
     @tenant_query
     async def list_bots(self, ctx: TenantContext) -> list[Bot]:
         async with self._database.tenant_transaction(ctx) as conn:
-            return [_bot(row) for row in await conn.fetch(_LIST)]
+            return [_bot(row) for row in await conn.fetch(_LIST_BOUND if self._skills else _LIST)]
 
     @tenant_query
     async def get(
@@ -210,7 +234,10 @@ class PostgresBotStore:
     ) -> Bot | None:
         async with self._database.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._database, ctx)
-            row = await conn.fetchrow(_GET if work is None else _GET_FOR_SHARE, bot_id)
+            query = _GET if work is None else _GET_FOR_SHARE
+            if self._skills:
+                query = _GET_BOUND if work is None else _GET_BOUND_SHARE
+            row = await conn.fetchrow(query, bot_id)
         return None if row is None else _bot(row)
 
     @tenant_query
@@ -224,11 +251,15 @@ class PostgresBotStore:
         *,
         work: UnitOfWork | None = None,
         clear_home: bool = False,
+        restore_versions: JsonObject | None = None,
     ) -> Bot:
         async with self._database.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._database, ctx)
             current_row = await conn.fetchrow(
-                "SELECT * FROM public.bots WHERE id=$1 FOR NO KEY UPDATE", bot_id
+                _GET_BOUND_UPDATE
+                if self._skills
+                else "SELECT * FROM public.bots WHERE id=$1 FOR NO KEY UPDATE",
+                bot_id,
             )
             if current_row is None:
                 raise BotNotFound
@@ -257,6 +288,25 @@ class PostgresBotStore:
             )
             if row is None:
                 raise BotConflict(current.version)
+            versions: JsonObject = {}
+            if changes.skills is not None:
+                if self._skills is None or expected_version is None:
+                    raise InvalidSkill
+                # Bind the inverse to the exact unmounted versions. Restoring an
+                # edited skill would feed different instructions to an existing bot.
+                previous = {b.skill_id for b in current.skills if b.skill_id is not None}
+                requested = {b.skill_id for b in changes.skills if b.skill_id is not None}
+                for key in sorted(previous | requested):
+                    skill = await self._skills.get(ctx, key, work=unit)
+                    if key in previous:
+                        versions[str(key)] = skill.version
+                    if (
+                        key in requested
+                        and restore_versions is not None
+                        and restore_versions.get(str(key)) != skill.version
+                    ):
+                        raise SkillConflict
+                await self._skills.set_bindings(ctx, bot_id, changes.skills, now, work=unit)
             event = (
                 "bot.paused"
                 if changes.status == "paused" and current.status != "paused"
@@ -271,6 +321,8 @@ class PostgresBotStore:
                     for field in fields(BotChanges)
                     if getattr(current, field.name) != getattr(merged, field.name)
                 }
+                if "skills" in inverse:
+                    inverse["skill_versions"] = versions
                 if inverse:
                     await record_action(
                         self._database,
@@ -284,9 +336,15 @@ class PostgresBotStore:
                         after=current.version + 1,
                         inverse=inverse,
                         sensitive=bool(
-                            {"permission_mode", "runtime", "home_device", "allowed_devices"}
+                            {
+                                "permission_mode",
+                                "runtime",
+                                "home_device",
+                                "allowed_devices",
+                                "skills",
+                            }
                             & inverse.keys()
                         ),
                     )
             await self._events.append(ctx, bot_event(ctx, bot_id, event), uow=unit)
-            return _bot(row)
+            return replace(_bot(row), skills=merged.skills)

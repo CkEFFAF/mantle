@@ -191,6 +191,32 @@ async def test_bot_http_journey(
             duplicate = await owner.post("/v1/bots", **fresh)  # type: ignore[arg-type]
             assert first.status_code == 201 and first.json()["executor"] == selection
             assert duplicate.json() == first.json()
+
+            mount = {"builtin": "mantle-research", "pinned": True}
+            skill_edit = {"version": old_client.json()["version"], "skills": [mount]}
+            assert (
+                await stranger.patch(path, json=skill_edit, headers=stranger_headers)
+            ).status_code == 404
+            for invalid, code in (
+                ([mount, mount], 422),
+                ([{"skill_id": str(UUID(int=9898))}], 404),
+                ([{"builtin": "unknown"}], 404),
+                ([{}], 422),
+                ([dict(mount, pinned="false")], 422),
+            ):
+                failed = await owner.patch(
+                    path, json=dict(skill_edit, skills=invalid), headers=headers
+                )
+                assert failed.status_code == code
+            attached = await owner.patch(path, json=skill_edit, headers=headers)
+            assert attached.status_code == 200
+            assert attached.json()["skills"] == [dict(mount, skill_id=None)]
+            assert (await owner.get(path)).json()["skills"] == attached.json()["skills"]
+            assert (await owner.patch(path, json=skill_edit, headers=headers)).status_code == 409
+            cleared = await owner.patch(
+                path, json={"version": attached.json()["version"], "skills": []}, headers=headers
+            )
+            assert cleared.status_code == 200 and not cleared.json()["skills"]
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             owners = ([OWNER, STRANGER],)

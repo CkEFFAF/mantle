@@ -20,6 +20,8 @@ from .records import PostgresRecordStore
 from .records_protocol import InvalidRecord, RecordConflict, RecordForbidden, RecordNotFound
 from .refs import PostgresRefStore
 from .refs_protocol import InvalidRef, RefForbidden, RefNotFound
+from .skills import PostgresSkillStore
+from .skills_protocol import InvalidSkill, SkillConflict, SkillNotFound
 
 
 async def _check_bot_targets(conn: Connection, ctx: TenantContext, changes: BotChanges) -> None:
@@ -53,6 +55,8 @@ async def restore(
     work: UnitOfWork,
     clock: Clock,
     writer: PostgresMemoryWriterStore,
+    *,
+    skills: PostgresSkillStore | None = None,
 ) -> None:
     if row.action.startswith("research."):
         from .research_undo import undo_research
@@ -109,13 +113,19 @@ async def restore(
             elif row.action == "bot.settings":
                 changes = TypeAdapter(BotChanges).validate_python(inverse)
                 await _check_bot_targets(conn, ctx, changes)
-                await PostgresBotStore(db, events).update(
+                versions = inverse.get("skill_versions")
+                if changes.skills is not None and (
+                    not isinstance(versions, dict) or skills is None
+                ):
+                    raise ActionUnavailable
+                await PostgresBotStore(db, events, skills=skills).update(
                     ctx,
                     key,
                     changes,
                     expected,
                     now,
                     work=unit,
+                    restore_versions=versions if isinstance(versions, dict) else None,
                     clear_home="home_device" in inverse and changes.home_device is None,
                 )
             elif row.action in ("ref.pin", "ref.unpin"):
@@ -143,5 +153,5 @@ async def restore(
             raise ActionMissing from None
         except (BotConflict, RecordConflict) as error:
             raise ActionConflict(expected, error.current) from None
-        except (InvalidRef, InvalidRecord):
+        except (InvalidRef, InvalidRecord, SkillNotFound, SkillConflict, InvalidSkill):
             raise ActionUnavailable from None

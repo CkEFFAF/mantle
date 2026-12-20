@@ -24,10 +24,12 @@ from mantle.substrate.actions_protocol import (
 )
 from mantle.substrate.library_protocol import Conflict, Missing
 from mantle.substrate.protocol import UnitOfWork
+from mantle.substrate.skills import PostgresSkillStore
 
 from ..authentication import BrowserPrincipal, authorize_scope, identity_database, require_step_up
 from ..idempotency import IdempotentRequest, WriteResponse
 from ..memory_writes import memory_writer_store
+from ..skills import BUILTINS
 from .library import Service
 
 router = APIRouter(prefix="/v1/actions", tags=["actions"])
@@ -128,7 +130,16 @@ async def undo_action(
             except Conflict:
                 raise ActionUnavailable from None
         else:
-            await restore(db, ctx, row, inverse, work, clock, memory_writer_store(request.app, db))
+            await restore(
+                db,
+                ctx,
+                row,
+                inverse,
+                work,
+                clock,
+                memory_writer_store(request.app, db),
+                skills=PostgresSkillStore(db, BUILTINS),
+            )
 
     async def save(work: UnitOfWork | None) -> WriteResponse:
         try:
