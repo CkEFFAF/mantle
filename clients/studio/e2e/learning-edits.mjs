@@ -19,6 +19,7 @@ try {
   const sections=chapters.map((c,i)=>({id:'sec'+i,chapter_id:c.id,idx:0,title:'小节',version:2,revision:2,
     review:'pending',read_at:null,blocks:[paragraph(i?'定稿内容':'最初的段落'),{t:'sum',text:'小结'}]}))
   const original=sections[0].blocks[0]
+  original.s[0].cite={kind:'source',source_id:'excerpt',quote:'参考内容'+raw}
   const ai={id:'agent',section_id:'sec0',block_idx:0,section_revision:2,original,
     edited:'机器人的建议'+raw,reason:'原因'+raw,source:'bot',state:'pending',auto:true}
   const edits=[ai,{...ai,id:'stale',section_revision:1,edited:'过时的建议'}]
@@ -119,6 +120,9 @@ try {
   await wait()
   await row('agent').waitFor()
   assert.match(await row('agent').innerText(),/主动建议/)
+  await row('agent').getByText('对照原文摘录').click()
+  assert.equal(await row('agent').locator('blockquote').innerText(),'参考内容'+raw)
+  assert.equal(await row('agent').locator('img').count(),0)
   assert.ok((await row('agent').innerText()).includes(raw))
   assert.equal(await page.locator('.bsec img').count(),0)
   assert.equal(await row('stale').locator('[data-eact="keep"]').count(),0)

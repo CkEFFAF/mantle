@@ -110,6 +110,27 @@ function editActions(rows,busy) {
   return `<div class="fgact">${rows.filter(Boolean).map(([act,label],i)=>
     `<button class="btn sm2 ${i===0?'primary':''}" data-eact="${act}" ${busy?'disabled':''}>${label}</button>`).join('')}</div>`;
 }
+// Surface literal changes for the reviewer. A matching number is not a factual verdict.
+function editReviewHint(change,before,after) {
+  const excerpts=change.original.t==='p'?change.original.s.flatMap(line=>{
+    const ref=line.cite?.kind==='edited'?line.cite.orig_cite:line.cite;
+    return ref?.kind==='source' && typeof ref.quote==='string' && ref.quote.trim()?[ref.quote]:[];
+  }):[];
+  const plain=t=>t.replace(/\[\[[\da-f-]{36}\|([^\]]+)\]\]/gi,'$1').normalize('NFKC');
+  const numbers=t=>plain(t).match(/[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?%?/g)||[];
+  const known=new Set(numbers([before,...excerpts].join('\n')));
+  const added=[...new Set(numbers(after).filter(n=>!known.has(n)))];
+  const words=['一定','从不','所有','必然','全部','绝对','完全','唯一','总是'];
+  const stronger=words.filter(w=>after.includes(w) && ![before,...excerpts].some(t=>t.includes(w)));
+  const issues=[];
+  if (added.length) issues.push('新增数字 '+added.slice(0,5).join('、')+(added.length>5?'…':''));
+  if (stronger.length) issues.push('新增绝对表述「'+stronger.join('」「')+'」');
+  if (!issues.length && !excerpts.length && change.source==='user' && !change.instruction) return '';
+  const label=issues.length?'请核对'+issues.join('，'):excerpts.length?'对照原文摘录':'暂无出处摘录，请核对事实';
+  const summary='<span class="small '+(issues.length?'badc':'muted')+'">'+esc(label)+'</span>';
+  return excerpts.length?'<details><summary>'+summary+'</summary>'+
+    [...new Set(excerpts)].map(q=>'<blockquote class="ansq">'+esc(q)+'</blockquote>').join('')+'</details>':summary;
+}
 function editSuggestion(x,s,j,draft,off) {
   const pending=x.state==='pending';
   if (!pending && x.state!=='kept') return '';
@@ -123,6 +144,7 @@ function editSuggestion(x,s,j,draft,off) {
   const actions=pending?[change && ['keep',ai?'接受':'保留修改'],['dismiss','不要，保持原文'],
     change && ['again','再改改']]:[change && ['revert','撤销，恢复原文']];
   const card=`<div data-eid="${x.id}"><p class="pending" style="white-space:pre-wrap">${diffHtml(before,after)}</p>
+    ${pending && current?editReviewHint(x,before,after):''}
     <div class="edbar"><b>${ai?(x.auto?'Bot 主动建议':'AI 建议'):'你的修改'}</b>
     <span>删 ${count('-')} 字，增 ${count('+')} 字</span>${x.reason?`<span class="small muted">${esc(x.reason)}</span>`:''}
     ${!current?'原文已变化':!draft && pending?'本章已定稿':''}${editActions(actions,off)}</div></div>`;

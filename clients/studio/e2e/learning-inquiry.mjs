@@ -49,7 +49,7 @@ try {
       return route.fulfill({json:{answer:body.question+raw,bot_id:body.bot_id,source_title:'摘录',source_quote:'先求差'}})
     }
     if (path===rewrite) {
-      edits.push({id:'new',section_id:'sec',section_revision:2,block_idx:0,original,edited:'建议文本',source:'bot',
+      edits.push({id:'new',section_id:'sec',section_revision:2,block_idx:0,original,edited:'归一化总是提高 10.5% 的准确率',source:'bot',
         state:'pending',reason:'换一种说法',auto:false})
       return route.fulfill({status:201,json:{id:'task',duty:'learning.rewrite',bot_id:'writer',
         status:'done',subject:{section_id:'sec'}}})
@@ -116,6 +116,7 @@ try {
   await pop.locator('[name=custom]').fill('从定义开始')
   await pop.locator('button[type=submit]').click()
   await page.locator('[data-eid=new]').waitFor()
+  assert.match(await page.locator('[data-eid=new]').innerText(),/请核对新增数字 10\.5%，新增绝对表述「总是」/)
   assert.deepEqual(writes.at(-1),{path:rewrite,csrf:'fixture',body:{duty:'learning.rewrite',target_id:'sec',
     bot_id:'writer',expected_revision:2,block_idx:0,instruction:'从定义开始'}})
   assert.equal(await block.locator('[data-msentence]').first().innerText(),original.s[0].text)
