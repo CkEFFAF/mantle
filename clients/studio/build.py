@@ -36,7 +36,13 @@ def main() -> None:
     js = (ROOT / "src/app.js").read_text(encoding="utf-8")
     if "/*@LIVE@*/" not in js:
         raise SystemExit("src/app.js lost the /*@LIVE@*/ marker")
-    layers = ("live.js", "research-queue.js", "research-report.js", "research.js")
+    layers = (
+        "live.js",
+        "research-queue.js",
+        "research-report.js",
+        "research-library.js",
+        "research.js",
+    )
     live = "\n".join((ROOT / "src" / layer).read_text(encoding="utf-8") for layer in layers)
     js = js.replace("/*@LIVE@*/", live, 1)
     tag = lambda text: hashlib.sha256(text.encode()).hexdigest()[:10]  # noqa: E731
