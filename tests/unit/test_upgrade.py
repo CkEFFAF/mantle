@@ -21,7 +21,7 @@ from mantle.substrate.backup_fakes import InMemoryBackupDatabase
 
 CREATED = datetime(2026, 12, 15, 12, 0, 0, tzinfo=UTC)
 PASSWORD = "test preflight archive phrase"
-PREVIOUS = "0060"
+PREVIOUS = "0061"
 
 
 @pytest.fixture

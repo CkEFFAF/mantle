@@ -48,7 +48,17 @@ def build_learning_tools(
     chapter_text: ChapterText | None = None,
     write_section: WriteSection | None = None,
     write_question: WriteQuestion | None = None,
+    suggest_edit: WriteQuestion | None = None,
 ) -> list[Tool]:
+    async def edit(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        assert suggest_edit is not None
+        try:
+            return ToolResult(await suggest_edit(call.tenant, dict(args), call.bot.name))
+        except InvalidLearning as error:
+            raise ToolError(f"Invalid edit: {error}") from None
+        except LearningNotFound:
+            raise ToolError("No such section") from None
+
     async def question(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         assert write_question is not None
         try:
@@ -248,6 +258,31 @@ def build_learning_tools(
                 )
             ]
             if write_question is not None
+            else []
+        ),
+        *(
+            [
+                Tool(
+                    "learning.edit.suggest",
+                    "Suggest a rewrite of one block of a section (plainer, shorter, an example, a fix)."
+                    " It waits for the user; you cannot apply it yourself.",
+                    {
+                        "type": "object",
+                        "properties": {
+                            "section_id": {"type": "string", "maxLength": 36},
+                            "block_idx": {"type": "integer", "minimum": 0, "maximum": 63},
+                            "edited": {"type": "string", "minLength": 1, "maxLength": 4000},
+                            "reason": {"type": "string", "maxLength": 300},
+                            "auto": {"type": "boolean"},
+                        },
+                        "required": ["section_id", "block_idx", "edited"],
+                        "additionalProperties": False,
+                    },
+                    "record.write",
+                    edit,
+                )
+            ]
+            if suggest_edit is not None
             else []
         ),
     ]

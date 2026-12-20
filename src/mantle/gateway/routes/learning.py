@@ -774,3 +774,6 @@ def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
     from .learning_exams import router as exams_router
 
     app.include_router(exams_router)
+    from .learning_marks import router as marks_router
+
+    app.include_router(marks_router)
