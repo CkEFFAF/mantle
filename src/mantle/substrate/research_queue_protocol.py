@@ -40,6 +40,8 @@ class Queue:
     revision: int = 0
     backfill: bool = False
     allowed_devices: tuple[UUID, ...] = ()
+    held: bool = False
+    held_reason: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +148,7 @@ class QueueStore(Protocol):
         run_id: UUID | None = None,
         note: str | None = None,
         resources: JsonObject | None = None,
+        env: JsonObject | None = None,
     ) -> QueueItem:
         """Move an item between states; leaving ``queued`` closes the rank gap (revision + 1).
 

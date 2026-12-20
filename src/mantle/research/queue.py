@@ -153,6 +153,8 @@ class Queues:
         check_scope(ctx, scope_id)
         await self.expire(ctx, scope_id)
         queue = await self.store.queue(ctx, scope_id)
+        if queue.held:
+            return None
         if queue.allowed_devices and device_id not in queue.allowed_devices:
             raise QueueNotFound
         samples = await self.store.gpus(ctx, (device_id,))

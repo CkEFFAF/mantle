@@ -172,7 +172,7 @@ def _goal(raw: dict[str, Any] | None) -> Goal | None:
 
 @router.post("/events", openapi_extra=_WRITE, responses=_ERRORS)
 async def post_events(
-    body: EventsBody, principal: SdkWriter, service: Service
+    request: Request, body: EventsBody, principal: SdkWriter, service: Service
 ) -> list[IngestReply]:
     ctx = principal.tenant()
     replies: list[IngestReply] = []
@@ -200,6 +200,10 @@ async def post_events(
                     created_at=item.at,
                 ),
             )
+            if got.created:
+                from .research_auto import after_ingest
+
+                await after_ingest(request, principal, got.event, got.seen_before, got.last_run)
             replies.append(
                 IngestReply(
                     event=_event(got.event),

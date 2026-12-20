@@ -50,8 +50,16 @@ class InMemoryQueueStore:
 
     async def set_queue(self, ctx: TenantContext, queue: Queue) -> Queue:
         old = self._q(ctx, queue.scope_id)
-        saved = replace(queue, revision=old.revision + 1)
+        saved = replace(
+            queue, revision=old.revision + 1, held=old.held, held_reason=old.held_reason
+        )
         self._queues[(ctx.user_id, queue.scope_id)] = saved
+        return saved
+
+    async def hold(self, ctx: TenantContext, scope_id: str, held: bool, reason: str = "") -> Queue:
+        q = self._q(ctx, scope_id)
+        saved = replace(q, held=held, held_reason=reason[:500], revision=q.revision + 1)
+        self._queues[(ctx.user_id, scope_id)] = saved
         return saved
 
     async def items(
@@ -113,6 +121,7 @@ class InMemoryQueueStore:
         run_id: UUID | None = None,
         note: str | None = None,
         resources: JsonObject | None = None,
+        env: JsonObject | None = None,
     ) -> QueueItem:
         if note is not None and len(note) > 2000:
             raise InvalidQueue("note")
@@ -131,6 +140,7 @@ class InMemoryQueueStore:
             run_id=run_id or old.run_id,
             note=note if note is not None else old.note,
             resources=resources if resources is not None else old.resources,
+            env=env if env is not None else old.env,
             started_at=old.started_at or (now if state == "running" else None),
             ended_at=now if state in ("done", "cancelled", "failed_to_start") else None,
             version=old.version + 1,

@@ -25,7 +25,7 @@ from .research_queue_protocol import (
     idle,
 )
 
-_Q = "scope_id,revision,backfill,allowed_devices"
+_Q = "scope_id,revision,backfill,allowed_devices,held,held_reason"
 _Q_ENSURE = (
     "INSERT INTO public.research_queues(owner_kind,owner_id,scope_id) VALUES ('user',$1,$2)"
     " ON CONFLICT (owner_id,owner_kind,scope_id) DO NOTHING"
@@ -36,6 +36,10 @@ _Q_LOCK = (
 _Q_GET = "SELECT " + _Q + " FROM public.research_queues WHERE owner_id=$1 AND scope_id=$2"
 _Q_SET = (
     "UPDATE public.research_queues SET backfill=$3,allowed_devices=$4,revision=revision+1"
+    " WHERE owner_id=$1 AND scope_id=$2 RETURNING " + _Q
+)
+_Q_HOLD = (
+    "UPDATE public.research_queues SET held=$3,held_reason=$4,revision=revision+1"
     " WHERE owner_id=$1 AND scope_id=$2 RETURNING " + _Q
 )
 _Q_BUMP = (
@@ -75,7 +79,7 @@ _I_LOCK = "SELECT scope_id,state,rank FROM public.research_queue_items WHERE own
 _I_MOVE = (
     "UPDATE public.research_queue_items SET state=$3,"
     " device_id=coalesce($4,device_id), lease_until=$5, run_id=coalesce($6,run_id),"
-    " note=coalesce($7,note), resources=coalesce($8,resources),"
+    " note=coalesce($7,note), resources=coalesce($8,resources), env=coalesce($11,env),"
     " started_at=CASE WHEN $3='running' AND started_at IS NULL THEN $9 ELSE started_at END,"
     " ended_at=CASE WHEN $3 IN ('done','cancelled','failed_to_start') THEN $9 ELSE NULL END,"
     " rank=CASE WHEN $3='queued' THEN $10 ELSE rank END, version=version+1"
@@ -110,7 +114,14 @@ def _json(value: Any) -> Any:
 
 
 def _queue(r: asyncpg.Record) -> Queue:
-    return Queue(r["scope_id"], r["revision"], r["backfill"], tuple(r["allowed_devices"]))
+    return Queue(
+        r["scope_id"],
+        r["revision"],
+        r["backfill"],
+        tuple(r["allowed_devices"]),
+        r["held"],
+        r["held_reason"],
+    )
 
 
 def _item(r: asyncpg.Record) -> QueueItem:
@@ -169,6 +180,14 @@ class PostgresQueueStore:
             row = await conn.fetchrow(
                 _Q_SET, ctx.user_id, queue.scope_id, queue.backfill, list(queue.allowed_devices)
             )
+        assert row is not None
+        return _queue(row)
+
+    @tenant_query
+    async def hold(self, ctx: TenantContext, scope_id: str, held: bool, reason: str = "") -> Queue:
+        async with self._db.tenant_transaction(ctx) as conn:
+            await conn.execute(_Q_ENSURE, ctx.user_id, scope_id)
+            row = await conn.fetchrow(_Q_HOLD, ctx.user_id, scope_id, held, reason[:500])
         assert row is not None
         return _queue(row)
 
@@ -250,6 +269,7 @@ class PostgresQueueStore:
         run_id: UUID | None = None,
         note: str | None = None,
         resources: JsonObject | None = None,
+        env: JsonObject | None = None,
     ) -> QueueItem:
         if note is not None and len(note) > 2000:
             raise InvalidQueue("note")
