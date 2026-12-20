@@ -282,6 +282,50 @@ async def test_learning_web_http(
                     headers=theirs,
                 )
             ).status_code == 404
+            # Practice: review, Feynman, interview, mastery.
+            due = await owner.get(f"/v1/learning/review/due?space={space['id']}")
+            assert due.status_code == 200 and due.json()
+            rated = await owner.post(
+                f"/v1/learning/review/{nodes['回表']}", json={"rating": 3}, headers=mine
+            )
+            assert rated.status_code == 200 and rated.json()["reps"] == 1
+            assert (
+                await owner.post(
+                    f"/v1/learning/review/{nodes['回表']}", json={"rating": 9}, headers=mine
+                )
+            ).status_code == 422
+            assert (
+                await stranger.post(
+                    f"/v1/learning/review/{nodes['回表']}", json={"rating": 3}, headers=theirs
+                )
+            ).status_code == 404
+            feyn = (await owner.get(f"/v1/learning/feynman?node={nodes['索引']}")).json()
+            assert feyn["chain"] and "关键词辅助检查" in feyn["note"]
+            tried = await owner.post(
+                f"/v1/learning/feynman/{feyn['id']}/attempts",
+                json={"text": "回表和索引"},
+                headers=mine,
+            )
+            assert tried.status_code == 200
+            assert (
+                await stranger.get(f"/v1/learning/feynman?node={nodes['索引']}")
+            ).status_code == 404
+            talk = await owner.post(
+                "/v1/learning/interviews", json={"node_id": nodes["索引"]}, headers=mine
+            )
+            assert talk.status_code == 201
+            assert (
+                await stranger.post(
+                    f"/v1/learning/interviews/{talk.json()['id']}/answers",
+                    json={"text": "x"},
+                    headers=theirs,
+                )
+            ).status_code == 404
+            levels = (await owner.get(f"/v1/learning/mastery?space={space['id']}")).json()
+            assert len(levels) == 3 and all(0 <= m["level"] <= 4 for m in levels)
+            assert (
+                await stranger.get(f"/v1/learning/mastery?space={space['id']}")
+            ).status_code == 404
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             owners = ([OWNER, STRANGER],)
