@@ -216,6 +216,72 @@ async def test_learning_web_http(
                 "withdrawn_nodes": 0,
                 "withdrawn_links": 0,
             }
+            # Content: a book outlined from the trunk, approval hands the chapter to the writer.
+            no_trunk = await owner.post(
+                "/v1/learning/books", json={"space_id": space["id"], "title": "书"}, headers=mine
+            )
+            assert no_trunk.status_code == 422
+            await owner.put(
+                f"/v1/learning/spaces/{space['id']}/nodes/{nodes['索引']}",
+                json={"role": "trunk"},
+                headers=mine,
+            )
+            book = await owner.post(
+                "/v1/learning/books",
+                json={"space_id": space["id"], "title": "MySQL 八股", "goal": "interview"},
+                headers=mine,
+            )
+            assert book.status_code == 201, book.text
+            chapter = book.json()["chapters"][0]
+            assert chapter["title"] == "索引" and chapter["status"] == "outline"
+            assert (await owner.get("/v1/learning/shelf")).json()[0]["title"] == "MySQL 八股"
+            assert (
+                await stranger.get(f"/v1/learning/books/{book.json()['book']['id']}")
+            ).status_code == 404
+            assert (await stranger.get(f"/v1/learning/chapters/{chapter['id']}")).status_code == 404
+            writer = learning["bot_ids"][1]
+            approved = await owner.post(
+                f"/v1/learning/chapters/{chapter['id']}/outline/approve",
+                json={
+                    "version": chapter["version"],
+                    "writer": writer,
+                    "chat": learning["group_id"],
+                },
+                headers=mine,
+            )
+            assert approved.status_code == 200, approved.text
+            assert approved.json()["chapter"]["status"] == "queued"
+            brief = (await owner.get(f"/v1/tasks/{approved.json()['task_id']}")).json()[
+                "description"
+            ]
+            assert chapter["id"] in brief and "learning.section.write" in brief
+            again = await owner.post(
+                f"/v1/learning/chapters/{chapter['id']}/outline/approve",
+                json={"version": approved.json()["chapter"]["version"]},
+                headers=mine,
+            )
+            assert again.status_code == 409
+            assert (
+                await owner.post(
+                    f"/v1/learning/chapters/{chapter['id']}/finalize",
+                    json={"version": approved.json()["chapter"]["version"]},
+                    headers=mine,
+                )
+            ).status_code == 409  # nothing written yet
+            note = await owner.post(
+                "/v1/learning/notes",
+                json={"space_id": space["id"], "title": "回表", "body": "多查一次聚簇索引"},
+                headers=mine,
+            )
+            assert note.status_code == 201
+            assert (await stranger.get("/v1/learning/notes")).json() == []
+            assert (
+                await stranger.post(
+                    "/v1/learning/notes",
+                    json={"space_id": space["id"], "title": "x"},
+                    headers=theirs,
+                )
+            ).status_code == 404
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             owners = ([OWNER, STRANGER],)
@@ -227,6 +293,8 @@ async def test_learning_web_http(
                 "DELETE FROM public.bots WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.scopes WHERE owner_id = ANY(%s::uuid[])"
                 " AND kind IN ('agent', 'project', 'domain')",
+                "DELETE FROM public.learn_books WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.learn_notes WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.learn_sources WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.learn_links WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.learn_memberships WHERE owner_id = ANY(%s::uuid[])",

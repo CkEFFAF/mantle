@@ -52,6 +52,7 @@ from mantle.substrate.imports import PostgresImportStore
 from mantle.substrate.inbox import PostgresInboxStore
 from mantle.substrate.layouts import PostgresLayoutStore
 from mantle.substrate.learning import PostgresLearningStore
+from mantle.substrate.learning_content import PostgresContentStore
 from mantle.substrate.library import PostgresLibraryStore, PostgresLibraryUnit
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_audit import PostgresMemoryAudit
@@ -507,6 +508,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresCaptureStore,
             PostgresFeedStore,
             PostgresLearningStore,
+            PostgresContentStore,
             PostgresCollectionStore,
             PostgresContinuityStore,
             PostgresLibraryStore,
@@ -639,6 +641,24 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "add_source",
                 "record_additions",
                 "mark_source",
+            )
+        }
+        | {  # test_learning_content_store.py
+            f"PostgresContentStore.{op}"
+            for op in (
+                "books",
+                "get_book",
+                "save_book",
+                "chapters",
+                "get_chapter",
+                "save_chapter",
+                "sections",
+                "get_section",
+                "save_section",
+                "revisions",
+                "notes",
+                "save_note",
+                "delete_note",
             )
         }
         | {  # test_calendar_feed_store.py
