@@ -103,7 +103,9 @@ function styleBlock(skinName, chalk) {
     `.mv .r-o{stroke:var(--o)!important}.mv .r-x{stroke:var(--x)!important}` +
     `.mv text.r-hi{fill:var(--hi);stroke:none!important;font-weight:600}.mv text.r-o{fill:var(--o);stroke:none!important}.mv text.r-x{fill:var(--x);stroke:none!important}` +
     `.mv .flow{fill:none;stroke:var(--hi);stroke-width:${s.stroke + 1.4};stroke-dasharray:8 10;stroke-linecap:round}` +
-    `.mv .probe{fill:var(--hi)}.mv .cap{font-size:15px}</style>` +
+    `.mv .probe{fill:var(--hi)}.mv .cap{font-size:15px}` +
+    `.mv .selbox{fill:none;stroke:var(--q);stroke-width:2;stroke-dasharray:5 4;pointer-events:none}` +
+    `.mv.pick [data-id]{cursor:pointer}.mv.pick [data-id]:hover>*{opacity:.85}</style>` +
     (skinName === "chalk" ? chalkDefs(chalk) : "");
 }
 function chalkDefs(level) {
@@ -536,11 +538,16 @@ export function render(spec, opts = {}) {
   const skin = opts.skin || spec.skin || "paper";
   const chalk = opts.chalk || spec.chalk || "tidy";
   const ctx = { skin, chalk, resolve: opts.resolveAsset, allowData: !!opts.allowDataImages };
+  const selected = new Set(opts.selected || []);
+  const tips = spec.tips || {};
   const scope = scopeFor(spec, opts.params || {});
   const boxes = layout(spec);
   const reduced = !!opts.reduced;
   let { step, local } = opts.step !== undefined ? { step: opts.step, local: Infinity } : stepAt(spec, opts.t ?? Infinity);
   if (reduced) local = Infinity;
+  // An in-figure question is open on this step: draw it fully but hold back its answer cues.
+  const withhold = opts.withhold !== undefined && opts.withhold === step;
+  if (withhold) local = Infinity;
 
   // build elements
   const elements = [];
@@ -595,12 +602,12 @@ export function render(spec, opts = {}) {
   const roles = new Map(), dims = new Set(), grows = new Map();
   for (let k = 0; k <= step && k < steps.length; k++) {
     const s = steps[k];
-    for (const role of ["o", "x"]) for (const sel of s[role] || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id, true)) roles.set(e.id, role);
+    if (!(withhold && k === step)) for (const role of ["o", "x"]) for (const sel of s[role] || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id, true)) roles.set(e.id, role);
     for (const sel of s.dim || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id, true)) dims.add(e.id);
     for (const sel of s.show || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id)) dims.delete(e.id);
     for (const sel of s.grow || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id)) grows.set(e.id, k);
   }
-  const cur = steps[step] || {};
+  const cur = withhold ? { say: (steps[step] || {}).say, caption: (steps[step] || {}).caption } : steps[step] || {};
   const hiSet = new Set();
   for (const sel of cur.hi || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id, true)) hiSet.add(e.id);
   const scanSel = cur.scan ? interpolate(cur.scan, scope) : null;
@@ -637,7 +644,9 @@ export function render(spec, opts = {}) {
     let svg = e.draw(st, e);
     if (!svg) continue;
     if (opacity < 1 || dy) svg = `<g opacity="${r1(opacity * 100) / 100}" transform="translate(0 ${r1(dy)})">${svg}</g>`;
-    parts.push(svg);
+    const tip = tips[e.id] ? `<title>${esc(interpolate(tips[e.id], scope))}</title>` : "";
+    parts.push(`<g data-id="${esc(e.id)}">${tip}${svg}</g>`);
+    if (selected.has(e.id)) { const [x, y, w, h] = e.box; parts.push(`<rect class="selbox" x="${r1(x - 4)}" y="${r1(y - 4)}" width="${r1(w + 8)}" height="${r1(h + 8)}" rx="6"/>`); }
   }
 
   // path: flowing highlight + probe
@@ -671,9 +680,54 @@ export function render(spec, opts = {}) {
   if (say && spec.captions !== false) parts.push(`<text class="cap" x="${W / 2}" y="${H - 18}" text-anchor="middle">${esc(interpolate(say, scope))}</text>`);
 
   const sk = SKINS[skin] || SKINS.paper;
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" class="mv" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${styleBlock(skin, chalk)}<rect width="${W}" height="${H}" fill="${sk.bg}"/>${parts.join("")}</svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" class="mv${opts.interactive ? " pick" : ""}" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${styleBlock(skin, chalk)}<rect width="${W}" height="${H}" fill="${sk.bg}"/>${parts.join("")}</svg>`;
   const { duration } = timeline(spec);
-  return { svg, ids, boxes: Object.fromEntries(elements.map((e) => [e.id, e.box.map(r1)])), elements: elements.map((e) => ({ id: e.id, kind: e.kind, text: e.text })), warnings, steps: steps.length, duration, step };
+  const visible = [...parts.join("").matchAll(/data-id="([^"]+)"/g)].map((m) => m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&"));
+  return { svg, ids, visible, boxes: Object.fromEntries(elements.map((e) => [e.id, e.box.map(r1)])), elements: elements.map((e) => ({ id: e.id, kind: e.kind, text: e.text })), warnings, steps: steps.length, duration, step };
+}
+
+// ---------------------------------------------------------------- interaction helpers (0012 §4a)
+// The smallest visible element under a point (viewBox coordinates).
+export function hitTest(result, x, y) {
+  let best = null, area = Infinity;
+  for (const e of result.elements) {
+    const b = result.boxes[e.id];
+    if (!b || !result.visible.includes(e.id)) continue;
+    const pad = e.kind === "line" ? 6 : 0;
+    if (x >= b[0] - pad && x <= b[0] + b[2] + pad && y >= b[1] - pad && y <= b[1] + b[3] + pad) {
+      const a = Math.max(1, b[2] * b[3]);
+      if (a < area) { best = e.id; area = a; }
+    }
+  }
+  return best;
+}
+// Visible elements fully inside a dragged rectangle [x, y, w, h].
+export function selectBox(result, rect) {
+  const [x, y, w, h] = rect;
+  return result.elements.filter((e) => {
+    const b = result.boxes[e.id];
+    return b && result.visible.includes(e.id) && b[0] >= x && b[1] >= y && b[0] + b[2] <= x + w && b[1] + b[3] <= y + h;
+  }).map((e) => e.id);
+}
+// What a question about the current selection carries: enough for a bot to answer in context.
+export function askContext(spec, result, selection, explanation = null, params = {}) {
+  const step = result.step;
+  const s = (spec.steps || [])[step] || {};
+  const comp = (id) => (spec.components || []).find((c) => id === c.id || id.startsWith(c.id + ".") || id.startsWith(c.id + "["));
+  return {
+    title: spec.title || "",
+    step: step + 1,
+    steps: (spec.steps || []).length,
+    caption: s.say || s.caption || "",
+    explain_step: explanation && Array.isArray(explanation.steps) ? explanation.steps[step] || "" : "",
+    params,
+    selection: selection.map((id) => {
+      const e = result.elements.find((x) => x.id === id) || { id, kind: "unknown" };
+      const c = comp(id);
+      return { id, kind: e.kind, text: e.text || "", component: c ? c.type : null, tip: (spec.tips || {})[id] || "" };
+    }),
+    anchor: { kind: "visual", step, elements: selection },
+  };
 }
 
 // Frames at the end of every step (what a contact sheet and reduced motion show).

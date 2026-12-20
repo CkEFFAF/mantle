@@ -23,7 +23,7 @@ export const FIELDS = {
   svg: { required: ["markup"], optional: ["at"], note: "Agent 手写的 SVG（可含 SMIL 动画），清洗后显示" },
   image: { required: ["src"], optional: ["alt", "at"], note: "生成 / 描出的图片，src 为 asset:<id>" },
 };
-const STEP_KEYS = new Set(["say", "caption", "show", "hi", "path", "scan", "grow", "o", "x", "dim", "move", "pause"]);
+const STEP_KEYS = new Set(["say", "caption", "show", "hi", "path", "scan", "grow", "o", "x", "dim", "move", "pause", "ask"]);
 const ROLES = new Set(["q", "k", "v", "o", "hi", "x", "mut", "fg", "teal"]);
 const ID = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/;
 const EMOJI = /\p{Extended_Pictographic}/gu;
@@ -74,6 +74,7 @@ export function check(spec, explanation = null) {
   if (params.length > 2) out.push(issue("warn", "params", "params", `参数 ${params.length} 个，建议 ≤ 2`, "读者只动一两个旋钮"));
   params.forEach((p, i) => {
     if (!ID.test(p.id || "")) out.push(issue("error", `params[${i}].id`, "param_id", "参数 id 不合法"));
+    if (p.kind === "choice") { if (!Array.isArray(p.options) || p.options.length < 2 || p.options.length > 6) out.push(issue("error", `params[${i}].options`, "param_choice", "选择参数需要 2–6 个选项")); return; }
     if (p.kind !== "bool" && (typeof p.min !== "number" || typeof p.max !== "number" || p.min > p.max)) out.push(issue("error", `params[${i}]`, "param_range", "数值参数需要 min ≤ max"));
   });
   const steps = Array.isArray(spec.steps) ? spec.steps : [];
@@ -115,6 +116,18 @@ export function check(spec, explanation = null) {
       }
     });
   }
+
+  // interaction references: in-figure questions and hover tips
+  const allIds = base && base[0] ? base[0].ids : [];
+  const exists = (sel) => allIds.some((id) => id === sel || id.startsWith(sel + ".") || id.startsWith(sel + "["));
+  steps.forEach((s, k) => {
+    if (!s.ask) return;
+    if (!s.ask.q) out.push(issue("error", `steps[${k}].ask.q`, "ask_q", "图中提问缺少问题"));
+    if (!Array.isArray(s.ask.answer) || !s.ask.answer.length) out.push(issue("error", `steps[${k}].ask.answer`, "ask_answer", "图中提问要给出答案元素 id", "学习者点中这些元素即为答对"));
+    else s.ask.answer.forEach((a, j) => { if (!exists(a)) out.push(issue("error", `steps[${k}].ask.answer[${j}]`, "missing_id", `答案「${a}」不存在`, "用 ids 命令列出元素")); });
+    if (!s.ask.explain) out.push(issue("warn", `steps[${k}].ask.explain`, "ask_explain", "图中提问没有解释", "答对 / 看答案后显示一句为什么"));
+  });
+  for (const id of Object.keys(spec.tips || {})) if (!exists(id)) out.push(issue("warn", `tips.${id}`, "tip_missing", `提示指向的「${id}」不存在`));
 
   // 2. safety
   for (const [path, text] of strings(spec, "", [])) {
