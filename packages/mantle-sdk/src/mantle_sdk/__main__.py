@@ -20,11 +20,19 @@ from ._run import MantleError
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv[:1] == ["run"]:
+    from ._cli import GROUPS
+    from ._cli import main as research
+
+    first = argv[0] if argv else ""
+    if first == "run" and argv[1:2] and argv[1] in ("show", "mark", "summary", "events"):
+        return research(argv)
+    if first == "run":
         from ._supervise import main as supervise
 
         rest = argv[1:]
         return supervise(rest[1:] if rest[:1] == ["--"] else rest)
+    if first in GROUPS or first == "--scope":
+        return research(argv)
     parser = argparse.ArgumentParser(prog="python -m mantle_sdk")
     commands = parser.add_subparsers(dest="command", required=True)
     imported = commands.add_parser("import", help="Import a JSON Lines, CSV or trainer log")

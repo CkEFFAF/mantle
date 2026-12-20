@@ -38,8 +38,10 @@ def supervise(
     *,
     stall_minutes: float = STALL_MINUTES,
     clock: Callable[[], float] = time.monotonic,
+    env: dict[str, str] | None = None,
+    cwd: str | None = None,
 ) -> int:
-    env = dict(os.environ)
+    env = dict(os.environ if env is None else env)
     env["MANTLE_SUPERVISED"] = "1"
     started = clock()
     process = subprocess.Popen(

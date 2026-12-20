@@ -1,0 +1,486 @@
+"""Research workbench client (m32 §7): every experiment step as a plain, deterministic call.
+
+    from mantle_sdk import research
+    r = research.connect(scope="user:<id>/domain:research/project:3dssg")
+    idea = r.idea_create("edge-pool", "Edge pooling")
+    v2 = r.variant_derive("edge-pool", "v2", "Pool edges", parent="v1", change="pool size 4")
+    r.finding_add("result", "v2 beats v1 by 1.2", evidence=[("variant", v2["id"])])
+
+Standard library only. Errors raise ``MantleError`` (or a subclass) with the server message.
+"""
+
+import os
+from collections.abc import Mapping
+from typing import Any
+from urllib.parse import quote, urlencode
+
+from ._run import MantleError, Transport, _message, http_transport
+
+
+class VariantNotFound(MantleError):
+    pass
+
+
+class TestEvalRejected(MantleError):
+    pass
+
+
+class QueueChanged(MantleError):
+    def __init__(self, message: str, latest: Any = None) -> None:
+        super().__init__(message)
+        self.latest = latest
+
+
+class StopRequested(Exception):  # noqa: N818 - public name from the spec
+    """A stop rule matched; the run has been ended with ``stopped_by_rule``."""
+
+    def __init__(self, rule: Mapping[str, Any]) -> None:
+        super().__init__(f"Stop rule {rule.get('name') or rule.get('id')} matched")
+        self.rule = dict(rule)
+
+
+def _q(**params: Any) -> str:
+    clean = {k: v for k, v in params.items() if v is not None}
+    return ("?" + urlencode(clean)) if clean else ""
+
+
+class Client:
+    def __init__(self, transport: Transport, scope: str | None = None) -> None:
+        self._send = transport
+        self.scope = scope
+
+    # --- plumbing ---------------------------------------------------------------------------
+    def call(
+        self,
+        method: str,
+        path: str,
+        body: Mapping[str, Any] | None = None,
+        *,
+        ok: tuple[int, ...] = (200, 201, 204),
+    ) -> Any:
+        try:
+            status, reply = self._send(method, path, None if body is None else dict(body))
+        except OSError as error:
+            raise MantleError(f"Mantle is unreachable: {error}") from None
+        if status in ok:
+            return reply
+        detail = reply.get("error", {}).get("details", {}) if isinstance(reply, dict) else {}
+        reason = detail.get("reason") if isinstance(detail, dict) else None
+        message = f"{method} {path.split('?')[0]} failed ({status}): {_message(reply)}"
+        if reason == "queue_changed":
+            raise QueueChanged(message, detail.get("queue"))
+        if status == 404 and "/resolve" in path:
+            raise VariantNotFound(message)
+        raise MantleError(message)
+
+    def _scope(self, scope: str | None) -> str:
+        found = scope or self.scope or os.environ.get("MANTLE_SCOPE")
+        if not found:
+            raise MantleError("Give scope= or set MANTLE_SCOPE (user:<id>/…/project:<name>)")
+        return found
+
+    # --- ideas and variants -----------------------------------------------------------------
+    def ideas(
+        self, *, q: str | None = None, status: str | None = None, scope: str | None = None
+    ) -> list[dict[str, Any]]:
+        return self.call(
+            "GET", "/v1/research/ideas" + _q(scope=self._scope(scope), q=q, status=status)
+        )
+
+    def idea(self, idea_id: str) -> dict[str, Any]:
+        return self.call("GET", f"/v1/research/ideas/{quote(idea_id)}")
+
+    def idea_create(
+        self,
+        slug: str,
+        title: str,
+        *,
+        origin: str = "",
+        tags: list[str] | None = None,
+        scope: str | None = None,
+    ) -> dict[str, Any]:
+        return self.call(
+            "POST",
+            "/v1/research/ideas",
+            {
+                "scope": self._scope(scope),
+                "slug": slug,
+                "title": title,
+                "origin": origin,
+                "tags": tags or [],
+            },
+        )
+
+    def idea_update(self, idea_id: str, version: int, **changes: Any) -> dict[str, Any]:
+        return self.call(
+            "PATCH", f"/v1/research/ideas/{quote(idea_id)}", {"version": version, **changes}
+        )
+
+    def resolve(self, ref: str, *, scope: str | None = None) -> dict[str, Any]:
+        return self.call(
+            "GET",
+            "/v1/research/resolve"
+            + _q(ref=ref, scope=scope or self.scope or os.environ.get("MANTLE_SCOPE")),
+        )
+
+    def variant(self, variant_id: str) -> dict[str, Any]:
+        return self.call("GET", f"/v1/research/variants/{quote(variant_id)}")
+
+    def variant_derive(
+        self,
+        idea: str,
+        slug: str,
+        title: str,
+        *,
+        parent: str | None = None,
+        change: str = "",
+        config: Mapping[str, Any] | None = None,
+        code_refs: list[Mapping[str, Any]] | None = None,
+        scope: str | None = None,
+    ) -> dict[str, Any]:
+        """``idea`` is a slug; ``parent`` a variant slug of the same idea (config is copied unless given)."""
+        idea_id = self.resolve(idea, scope=scope)["idea_id"]
+        parent_id = self.resolve(f"{idea}/{parent}", scope=scope)["variant_id"] if parent else None
+        body: dict[str, Any] = {
+            "idea_id": idea_id,
+            "slug": slug,
+            "title": title,
+            "parent_id": parent_id,
+            "change_summary": change,
+        }
+        if config is not None:
+            body["config"] = dict(config)
+        if code_refs is not None:
+            body["code_refs"] = [dict(r) for r in code_refs]
+        return self.call("POST", "/v1/research/variants", body)
+
+    def variant_update(self, variant_id: str, version: int, **changes: Any) -> dict[str, Any]:
+        return self.call(
+            "PATCH", f"/v1/research/variants/{quote(variant_id)}", {"version": version, **changes}
+        )
+
+    # --- runs and events --------------------------------------------------------------------
+    def run(self, run_id: str) -> dict[str, Any]:
+        return self.call("GET", f"/v1/research/runs/{quote(run_id)}")
+
+    def mark_run(self, run_id: str, outcome: str | None, note: str = "") -> dict[str, Any]:
+        """``outcome``: ``poor``, ``invalid`` or None to clear."""
+        return self.call(
+            "POST", f"/v1/research/runs/{quote(run_id)}/outcome", {"outcome": outcome, "note": note}
+        )
+
+    def summary(
+        self, run_id: str, *, metric: str | None = None, direction: str = "max"
+    ) -> dict[str, Any]:
+        return self.call(
+            "GET",
+            f"/v1/research/runs/{quote(run_id)}/summary" + _q(metric=metric, direction=direction),
+        )
+
+    def events(
+        self,
+        *,
+        run_id: str | None = None,
+        kind: str | None = None,
+        limit: int = 200,
+        scope: str | None = None,
+    ) -> list[dict[str, Any]]:
+        return self.call(
+            "GET",
+            "/v1/research/events"
+            + _q(
+                run_id=run_id, scope=None if run_id else self._scope(scope), kind=kind, limit=limit
+            ),
+        )
+
+    def reference(self, variant_id: str, metric: str, step: int) -> float | None:
+        return self.call(
+            "GET",
+            f"/v1/research/variants/{quote(variant_id)}/reference" + _q(metric=metric, step=step),
+        )["value"]
+
+    def error_class_add(
+        self, err_class: str, pattern: str, field: str = "message", *, scope: str | None = None
+    ) -> dict[str, Any]:
+        return self.call(
+            "POST",
+            "/v1/research/error-classes",
+            {
+                "scope": self._scope(scope),
+                "err_class": err_class,
+                "pattern": pattern,
+                "field": field,
+            },
+        )
+
+    # --- findings, claims, baselines --------------------------------------------------------
+    def findings(self, *, scope: str | None = None) -> list[dict[str, Any]]:
+        return self.call("GET", "/v1/research/findings" + _q(scope=self._scope(scope)))
+
+    def finding_add(
+        self,
+        kind: str,
+        title: str,
+        body: str = "",
+        *,
+        evidence: list[tuple[str, str]] | None = None,
+        scope: str | None = None,
+    ) -> dict[str, Any]:
+        return self.call(
+            "POST",
+            "/v1/research/findings",
+            {
+                "scope": self._scope(scope),
+                "kind": kind,
+                "title": title,
+                "body": body,
+                "evidence": [{"kind": k, "id": i} for k, i in evidence or []],
+            },
+        )
+
+    def finding_update(self, finding_id: str, version: int, **changes: Any) -> dict[str, Any]:
+        return self.call(
+            "PATCH", f"/v1/research/findings/{quote(finding_id)}", {"version": version, **changes}
+        )
+
+    def claims(self, *, scope: str | None = None) -> list[dict[str, Any]]:
+        return self.call("GET", "/v1/research/claims" + _q(scope=self._scope(scope)))
+
+    def claim_add(
+        self,
+        paper_id: str,
+        statement: str,
+        *,
+        anchor: str = "",
+        paper_kind: str = "record",
+        scope: str | None = None,
+    ) -> dict[str, Any]:
+        return self.call(
+            "POST",
+            "/v1/research/claims",
+            {
+                "scope": self._scope(scope),
+                "paper_kind": paper_kind,
+                "paper_id": paper_id,
+                "anchor": anchor,
+                "statement": statement,
+            },
+        )
+
+    def claim_check(
+        self, claim_id: str, version: int, status: str, note: str = ""
+    ) -> dict[str, Any]:
+        return self.call(
+            "PATCH",
+            f"/v1/research/claims/{quote(claim_id)}",
+            {"version": version, "status": status, "note": note},
+        )
+
+    def baselines(self, *, scope: str | None = None) -> list[dict[str, Any]]:
+        return self.call("GET", "/v1/research/baselines" + _q(scope=self._scope(scope)))
+
+    def baseline_reported(
+        self,
+        method: str,
+        metrics: Mapping[str, float],
+        citation: str,
+        *,
+        split: str = "",
+        eval_set: str = "test",
+        scope: str | None = None,
+    ) -> dict[str, Any]:
+        return self.call(
+            "POST",
+            "/v1/research/baselines",
+            {
+                "scope": self._scope(scope),
+                "method": method,
+                "source": "reported",
+                "metrics": dict(metrics),
+                "citation": citation,
+                "split": split,
+                "eval_set": eval_set,
+            },
+        )
+
+    def baseline_reproduced(
+        self,
+        method: str,
+        *,
+        run_id: str | None = None,
+        rule: str = "final",
+        step: int | None = None,
+        metrics: list[str] | None = None,
+        test_eval_id: str | None = None,
+        split: str = "",
+        scope: str | None = None,
+    ) -> dict[str, Any]:
+        """Numbers come from the run (val) or a completed test evaluation (test), never from you."""
+        return self.call(
+            "POST",
+            "/v1/research/baselines",
+            {
+                "scope": self._scope(scope),
+                "method": method,
+                "source": "reproduced",
+                "split": split,
+                "eval_set": "test" if test_eval_id else "val",
+                "checkpoint_rule": rule,
+                "step": step,
+                "metrics": dict.fromkeys(metrics or [], 0.0),
+                "run_id": run_id,
+                "test_eval_id": test_eval_id,
+            },
+        )
+
+    # --- links ------------------------------------------------------------------------------
+    def link(
+        self,
+        src_kind: str,
+        src_id: str,
+        dst_kind: str,
+        rel: str,
+        *,
+        dst_id: str | None = None,
+        dst_key: str | None = None,
+    ) -> dict[str, Any]:
+        return self.call(
+            "POST",
+            "/v1/research/links",
+            {
+                "src_kind": src_kind,
+                "src_id": src_id,
+                "dst_kind": dst_kind,
+                "rel": rel,
+                "dst_id": dst_id,
+                "dst_key": dst_key,
+            },
+        )
+
+    def backlinks(self, *, id: str | None = None, key: str | None = None) -> dict[str, Any]:  # noqa: A002
+        return self.call("GET", "/v1/research/links/backlinks" + _q(id=id, key=key))
+
+    # --- queue ------------------------------------------------------------------------------
+    def queue(self, *, scope: str | None = None) -> dict[str, Any]:
+        return self.call("GET", "/v1/research/queue" + _q(scope=self._scope(scope)))
+
+    def queue_submit(
+        self,
+        variant: str,
+        cmd: str,
+        workdir: str,
+        *,
+        gpus: int = 1,
+        min_mem_gb: float = 0,
+        device_id: str | None = None,
+        env: Mapping[str, str] | None = None,
+        scope: str | None = None,
+    ) -> dict[str, Any]:
+        """``variant`` is ``idea/variant``."""
+        variant_id = self.resolve(variant, scope=scope)["variant_id"]
+        if not variant_id:
+            raise VariantNotFound(f"{variant!r} names an idea, not a variant")
+        return self.call(
+            "POST",
+            "/v1/research/queue/items",
+            {
+                "scope": self._scope(scope),
+                "variant_id": variant_id,
+                "command": cmd,
+                "workdir": workdir,
+                "gpus": gpus,
+                "min_mem_gb": min_mem_gb,
+                "device_id": device_id,
+                "env": dict(env or {}),
+            },
+        )
+
+    def queue_cancel(self, item_id: str) -> None:
+        self.call("DELETE", f"/v1/research/queue/items/{quote(item_id)}")
+
+    def queue_order(
+        self, item_ids: list[str], *, revision: int | None = None, scope: str | None = None
+    ) -> dict[str, Any]:
+        scope = self._scope(scope)
+        if revision is None:
+            revision = self.queue(scope=scope)["revision"]
+        return self.call(
+            "PUT",
+            "/v1/research/queue/order",
+            {"scope": scope, "revision": revision, "item_ids": item_ids},
+        )
+
+    def queue_settings(
+        self,
+        *,
+        backfill: bool = False,
+        allowed_devices: list[str] | None = None,
+        scope: str | None = None,
+    ) -> dict[str, Any]:
+        return self.call(
+            "PATCH",
+            "/v1/research/queue",
+            {
+                "scope": self._scope(scope),
+                "backfill": backfill,
+                "allowed_devices": allowed_devices or [],
+            },
+        )
+
+    def gpus(self, *, scope: str | None = None) -> list[dict[str, Any]]:
+        return self.call("GET", "/v1/research/gpus" + _q(scope=scope or self.scope))
+
+    # --- test-set evaluations ---------------------------------------------------------------
+    def test_eval_request(
+        self,
+        variant: str,
+        run_id: str,
+        checkpoint: str,
+        *,
+        step: int | None = None,
+        rule: str = "best_val",
+        supersede_reason: str = "",
+        scope: str | None = None,
+    ) -> dict[str, Any]:
+        variant_id = self.resolve(variant, scope=scope)["variant_id"]
+        point: dict[str, Any] = {"path": checkpoint, "rule": rule}
+        if step is not None:
+            point["step"] = step
+        try:
+            return self.call(
+                "POST",
+                f"/v1/research/variants/{variant_id}/test-evals",
+                {"run_id": run_id, "checkpoint": point, "supersede_reason": supersede_reason},
+            )
+        except MantleError as error:
+            if "(409)" in str(error):
+                raise TestEvalRejected(str(error)) from None
+            raise
+
+    def test_eval(self, eval_id: str) -> dict[str, Any]:
+        return self.call("GET", f"/v1/research/test-evals/{quote(eval_id)}")
+
+    def test_eval_record(
+        self, eval_id: str, metrics: Mapping[str, float], split_hash: str = ""
+    ) -> dict[str, Any]:
+        return self.call(
+            "POST",
+            f"/v1/research/test-evals/{quote(eval_id)}/result",
+            {"metrics": dict(metrics), "split_hash": split_hash},
+        )
+
+
+def connect(
+    scope: str | None = None,
+    *,
+    url: str | None = None,
+    token: str | None = None,
+    transport: Transport | None = None,
+) -> Client:
+    if transport is None:
+        url = url or os.environ.get("MANTLE_URL")
+        token = token or os.environ.get("MANTLE_TOKEN")
+        if not url or not token:
+            raise MantleError("Set MANTLE_URL and MANTLE_TOKEN, or pass url= and token=")
+        transport = http_transport(url, token)
+    return Client(transport, scope or os.environ.get("MANTLE_SCOPE"))

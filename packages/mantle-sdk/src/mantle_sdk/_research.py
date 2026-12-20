@@ -104,8 +104,90 @@ def gpus() -> list[dict[str, Any]]:
     return found[:16]
 
 
+def visible(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Only the GPUs ``CUDA_VISIBLE_DEVICES`` exposes (by index or UUID)."""
+    mask = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if mask is None or not mask.strip():
+        return found
+    wanted = [m.strip() for m in mask.split(",") if m.strip()]
+    return [g for g in found if str(g["index"]) in wanted or g.get("uuid") in wanted]
+
+
+def driver() -> str | None:
+    try:
+        done = subprocess.run(  # noqa: S603
+            ["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"],  # noqa: S607
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    line = done.stdout.strip().splitlines()
+    return line[0][:40] if line else None
+
+
+def packages_hash() -> str | None:
+    try:
+        from importlib import metadata
+
+        names = sorted(
+            f"{d.metadata['Name']}=={d.version}"
+            for d in metadata.distributions()
+            if d.metadata["Name"]
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    return "sha256:" + hashlib.sha256("\n".join(names).encode()).hexdigest()
+
+
+SPLIT_LIMIT = 2 * 1024**3
+
+
+def split_hash(name: str, paths: list[str]) -> dict[str, Any]:
+    """Hash the files that define a data split; directories go file by file in sorted order."""
+    files: list[Path] = []
+    for raw in paths:
+        path = Path(raw).expanduser()
+        if path.is_dir():
+            files.extend(sorted(p for p in path.rglob("*") if p.is_file()))
+        elif path.is_file():
+            files.append(path)
+    total = sum(f.stat().st_size for f in files)
+    digest = hashlib.sha256()
+    approx = total > SPLIT_LIMIT
+    for f in files:
+        digest.update(str(f).encode())
+        if approx:
+            digest.update(str(f.stat().st_size).encode())
+            continue
+        with f.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(chunk)
+    result: dict[str, Any] = {
+        "split_name": name[:120],
+        "split_hash": "sha256:" + digest.hexdigest(),
+        "hashed_paths": [str(p)[:300] for p in paths][:50],
+    }
+    if approx:
+        result["approx"] = True
+    return result
+
+
 def env_info() -> dict[str, Any]:
     env: dict[str, Any] = {"python": platform.python_version()}
+    import importlib.util
+
+    if (
+        "torch" not in sys.modules
+        and importlib.util.find_spec("torch") is not None
+        and os.environ.get("MANTLE_SNAPSHOT_TORCH", "1") == "1"
+    ):
+        try:
+            import torch  # noqa: F401
+        except Exception:  # noqa: BLE001, S110
+            pass
     torch = sys.modules.get("torch")
     if torch is not None:
         env["torch"] = str(getattr(torch, "__version__", ""))[:40]
@@ -117,6 +199,12 @@ def env_info() -> dict[str, Any]:
             env["cudnn"] = str(backends.cudnn.version())[:20]  # type: ignore[union-attr]
         except Exception:  # noqa: BLE001, S110
             pass
+    found = driver()
+    if found:
+        env["driver"] = found
+    packages = packages_hash()
+    if packages:
+        env["packages_hash"] = packages
     return env
 
 
@@ -125,11 +213,13 @@ def snapshot(
     *,
     seed: int | None = None,
     data: Mapping[str, Any] | None = None,
+    split: Mapping[str, Any] | None = None,
+    full: bool = True,
 ) -> dict[str, Any]:
     snap: dict[str, Any] = {
         "config": redact(dict(config or {})),
-        "env": env_info(),
-        "host": {"hostname": socket.gethostname()[:255], "gpus": gpus()},
+        "env": env_info() if full else {"python": platform.python_version()},
+        "host": {"hostname": socket.gethostname()[:255], "gpus": visible(gpus()) if full else []},
         "checkpoints": [],
         "command": " ".join(Path(a).name if i == 0 else a for i, a in enumerate(sys.argv))[:2000],
     }
@@ -137,7 +227,18 @@ def snapshot(
         snap["seed"] = seed
     if data:
         snap["data"] = redact(dict(data))
-    git = git_info()
+    if split:
+        try:
+            snap["data"] = {
+                **snap.get("data", {}),
+                **split_hash(str(split.get("name", "")), list(split.get("paths", []))),
+            }
+        except OSError:
+            snap.setdefault("data", {})["split_name"] = str(split.get("name", ""))[:120]
+    device = os.environ.get("MANTLE_DEVICE_ID")
+    if device:
+        snap["host"]["device_id"] = device
+    git = git_info() if full else None
     if git:
         snap["git"] = git
     return snap

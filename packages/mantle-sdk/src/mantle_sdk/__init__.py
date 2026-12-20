@@ -14,7 +14,25 @@ sent in the background; an uncaught exception marks the run ``failed`` and a nor
 marks it ``finished``.
 """
 
+from . import _client as research
+from ._client import QueueChanged, StopRequested, TestEvalRejected, VariantNotFound, connect
 from ._run import MantleError, Run, current, finish, init, log, summary
+from ._testeval import test_eval
 
-__all__ = ["MantleError", "Run", "current", "finish", "init", "log", "summary"]
+__all__ = [
+    "MantleError",
+    "QueueChanged",
+    "Run",
+    "StopRequested",
+    "TestEvalRejected",
+    "VariantNotFound",
+    "connect",
+    "current",
+    "finish",
+    "init",
+    "log",
+    "research",
+    "summary",
+    "test_eval",
+]
 __version__ = "0.3.0"

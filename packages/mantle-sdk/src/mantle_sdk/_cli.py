@@ -1,0 +1,332 @@
+"""Research commands (m32 §7): ``python -m mantle_sdk <group> <action> …``.
+
+    queue submit|list|cancel|order|settings|worker
+    test-eval request|status|record
+    idea list|show|create      variant show|derive|resolve
+    finding list|add|status    claim list|add|check
+    baseline list|reported|reproduced
+    run show|mark|summary|events      link add|back      error-class add
+    snapshot --print
+
+``MANTLE_URL``, ``MANTLE_TOKEN`` and ``MANTLE_SCOPE`` configure the server and project. Output is
+JSON so scripts and schedulers can use it.
+"""
+
+import argparse
+import json
+import sys
+from typing import Any
+
+from ._client import Client, MantleError, connect
+
+GROUPS = (
+    "queue",
+    "test-eval",
+    "idea",
+    "variant",
+    "finding",
+    "claim",
+    "baseline",
+    "run",
+    "link",
+    "error-class",
+    "snapshot",
+)
+
+
+def _kv(values: list[str]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for item in values:
+        key, sep, raw = item.partition("=")
+        if not sep:
+            raise SystemExit(f"mantle: expected key=value, got {item!r}")
+        try:
+            out[key] = json.loads(raw)
+        except ValueError:
+            out[key] = raw
+    return out
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="python -m mantle_sdk")
+    p.add_argument("--scope", help="Project scope (default: MANTLE_SCOPE)")
+    g = p.add_subparsers(dest="group", required=True)
+
+    q = g.add_parser("queue").add_subparsers(dest="action", required=True)
+    s = q.add_parser("submit")
+    s.add_argument("variant", help="idea/variant")
+    s.add_argument("--cmd", required=True)
+    s.add_argument("--workdir", required=True)
+    s.add_argument("--gpus", type=int, default=1)
+    s.add_argument("--min-mem-gb", type=float, default=0)
+    s.add_argument("--device")
+    s.add_argument("--env", action="append", default=[], help="MANTLE_*/HP_* key=value")
+    q.add_parser("list")
+    c = q.add_parser("cancel")
+    c.add_argument("item_id")
+    o = q.add_parser("order")
+    o.add_argument("item_ids", nargs="+")
+    o.add_argument("--revision", type=int)
+    st = q.add_parser("settings")
+    st.add_argument("--backfill", action="store_true")
+    st.add_argument("--device", action="append", default=[])
+    w = q.add_parser("worker")
+    w.add_argument("--device", required=True)
+    w.add_argument("--show-users", action="store_true")
+    w.add_argument("--once", action="store_true")
+
+    t = g.add_parser("test-eval").add_subparsers(dest="action", required=True)
+    r = t.add_parser("request")
+    r.add_argument("variant")
+    r.add_argument("--run", required=True)
+    r.add_argument("--checkpoint", required=True)
+    r.add_argument("--step", type=int)
+    r.add_argument("--rule", default="best_val", choices=("best_val", "last", "step_n"))
+    r.add_argument("--supersede-reason", default="")
+    t.add_parser("status").add_argument("eval_id")
+    rec = t.add_parser("record")
+    rec.add_argument("eval_id")
+    rec.add_argument("metrics", nargs="+", help="name=value")
+    rec.add_argument("--split-hash", default="")
+
+    i = g.add_parser("idea").add_subparsers(dest="action", required=True)
+    il = i.add_parser("list")
+    il.add_argument("--q")
+    il.add_argument("--status")
+    i.add_parser("show").add_argument("idea_id")
+    ic = i.add_parser("create")
+    ic.add_argument("slug")
+    ic.add_argument("title")
+    ic.add_argument("--origin", default="")
+    ic.add_argument("--tag", action="append", default=[])
+
+    v = g.add_parser("variant").add_subparsers(dest="action", required=True)
+    v.add_parser("show").add_argument("variant_id")
+    v.add_parser("resolve").add_argument("ref")
+    vd = v.add_parser("derive")
+    vd.add_argument("idea")
+    vd.add_argument("slug")
+    vd.add_argument("title")
+    vd.add_argument("--parent")
+    vd.add_argument("--change", default="")
+    vd.add_argument("--config", help="JSON file")
+
+    f = g.add_parser("finding").add_subparsers(dest="action", required=True)
+    f.add_parser("list")
+    fa = f.add_parser("add")
+    fa.add_argument("kind", choices=("phenomenon", "result", "problem", "conclusion"))
+    fa.add_argument("title")
+    fa.add_argument("--body", default="")
+    fa.add_argument("--variant", action="append", default=[], help="variant id as evidence")
+    fa.add_argument("--run", action="append", default=[], help="run id as evidence")
+    fs = f.add_parser("status")
+    fs.add_argument("finding_id")
+    fs.add_argument("status", choices=("open", "verified", "resolved", "rejected"))
+    fs.add_argument("--version", type=int, required=True)
+
+    cl = g.add_parser("claim").add_subparsers(dest="action", required=True)
+    cl.add_parser("list")
+    ca = cl.add_parser("add")
+    ca.add_argument("paper_id")
+    ca.add_argument("statement")
+    ca.add_argument("--anchor", default="")
+    cc = cl.add_parser("check")
+    cc.add_argument("claim_id")
+    cc.add_argument("status", choices=("unverified", "consistent", "partial", "inconsistent"))
+    cc.add_argument("--note", default="")
+    cc.add_argument("--version", type=int, required=True)
+
+    b = g.add_parser("baseline").add_subparsers(dest="action", required=True)
+    b.add_parser("list")
+    br = b.add_parser("reported")
+    br.add_argument("method")
+    br.add_argument("metrics", nargs="+", help="name=value")
+    br.add_argument("--citation", required=True)
+    br.add_argument("--split", default="")
+    br.add_argument("--eval-set", default="test", choices=("val", "test"))
+    bp = b.add_parser("reproduced")
+    bp.add_argument("method")
+    bp.add_argument("--run")
+    bp.add_argument("--rule", default="final", choices=("final", "best_val", "last", "step"))
+    bp.add_argument("--step", type=int)
+    bp.add_argument("--metric", action="append", default=[])
+    bp.add_argument("--test-eval")
+    bp.add_argument("--split", default="")
+
+    ru = g.add_parser("run").add_subparsers(dest="action", required=True)
+    ru.add_parser("show").add_argument("run_id")
+    rm = ru.add_parser("mark")
+    rm.add_argument("run_id")
+    rm.add_argument("outcome", choices=("poor", "invalid", "clear"))
+    rm.add_argument("--note", default="")
+    rs = ru.add_parser("summary")
+    rs.add_argument("run_id")
+    rs.add_argument("--metric")
+    rs.add_argument("--direction", default="max", choices=("max", "min"))
+    re_ = ru.add_parser("events")
+    re_.add_argument("run_id")
+    re_.add_argument("--kind")
+
+    lk = g.add_parser("link").add_subparsers(dest="action", required=True)
+    la = lk.add_parser("add")
+    la.add_argument("src_kind")
+    la.add_argument("src_id")
+    la.add_argument("rel")
+    la.add_argument("dst_kind")
+    la.add_argument("dst")
+    lb = lk.add_parser("back")
+    lb.add_argument("target", help="id or key")
+
+    ec = g.add_parser("error-class").add_subparsers(dest="action", required=True)
+    ea = ec.add_parser("add")
+    ea.add_argument("err_class")
+    ea.add_argument("pattern")
+    ea.add_argument("--field", default="message", choices=("exc_type", "message", "stderr"))
+
+    sn = g.add_parser("snapshot")
+    sn.add_argument("--print", action="store_true", dest="show", required=True)
+    sn.add_argument("--config", help="JSON file")
+    sn.add_argument("--split-name")
+    sn.add_argument("--split-path", action="append", default=[])
+    return p
+
+
+def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911, PLR0912
+    g, a = args.group, getattr(args, "action", None)
+    if g == "queue":
+        if a == "submit":
+            return client.queue_submit(
+                args.variant,
+                args.cmd,
+                args.workdir,
+                gpus=args.gpus,
+                min_mem_gb=args.min_mem_gb,
+                device_id=args.device,
+                env=_kv(args.env),
+            )
+        if a == "list":
+            return client.queue()
+        if a == "cancel":
+            client.queue_cancel(args.item_id)
+            return {"cancelled": args.item_id}
+        if a == "order":
+            return client.queue_order(args.item_ids, revision=args.revision)
+        if a == "settings":
+            return client.queue_settings(backfill=args.backfill, allowed_devices=args.device)
+        from ._worker import Worker
+
+        return Worker(client, args.device, show_users=args.show_users, once=args.once).loop()
+    if g == "test-eval":
+        if a == "request":
+            return client.test_eval_request(
+                args.variant,
+                args.run,
+                args.checkpoint,
+                step=args.step,
+                rule=args.rule,
+                supersede_reason=args.supersede_reason,
+            )
+        if a == "status":
+            return client.test_eval(args.eval_id)
+        return client.test_eval_record(
+            args.eval_id, {k: float(v) for k, v in _kv(args.metrics).items()}, args.split_hash
+        )
+    if g == "idea":
+        if a == "list":
+            return client.ideas(q=args.q, status=args.status)
+        if a == "show":
+            return client.idea(args.idea_id)
+        return client.idea_create(args.slug, args.title, origin=args.origin, tags=args.tag)
+    if g == "variant":
+        if a == "show":
+            return client.variant(args.variant_id)
+        if a == "resolve":
+            return client.resolve(args.ref)
+        config = json.loads(open(args.config).read()) if args.config else None  # noqa: SIM115, PTH123
+        return client.variant_derive(
+            args.idea, args.slug, args.title, parent=args.parent, change=args.change, config=config
+        )
+    if g == "finding":
+        if a == "list":
+            return client.findings()
+        if a == "add":
+            evidence = [("variant", x) for x in args.variant] + [("run", x) for x in args.run]
+            return client.finding_add(args.kind, args.title, args.body, evidence=evidence)
+        return client.finding_update(args.finding_id, args.version, status=args.status)
+    if g == "claim":
+        if a == "list":
+            return client.claims()
+        if a == "add":
+            return client.claim_add(args.paper_id, args.statement, anchor=args.anchor)
+        return client.claim_check(args.claim_id, args.version, args.status, args.note)
+    if g == "baseline":
+        if a == "list":
+            return client.baselines()
+        if a == "reported":
+            return client.baseline_reported(
+                args.method,
+                {k: float(v) for k, v in _kv(args.metrics).items()},
+                args.citation,
+                split=args.split,
+                eval_set=args.eval_set,
+            )
+        return client.baseline_reproduced(
+            args.method,
+            run_id=args.run,
+            rule=args.rule,
+            step=args.step,
+            metrics=args.metric,
+            test_eval_id=args.test_eval,
+            split=args.split,
+        )
+    if g == "run":
+        if a == "show":
+            return client.run(args.run_id)
+        if a == "mark":
+            return client.mark_run(
+                args.run_id, None if args.outcome == "clear" else args.outcome, args.note
+            )
+        if a == "summary":
+            return client.summary(args.run_id, metric=args.metric, direction=args.direction)
+        return client.events(run_id=args.run_id, kind=args.kind)
+    if g == "link":
+        if a == "add":
+            is_id = len(args.dst) == 36 and args.dst.count("-") == 4
+            return client.link(
+                args.src_kind,
+                args.src_id,
+                args.dst_kind,
+                args.rel,
+                dst_id=args.dst if is_id else None,
+                dst_key=None if is_id else args.dst,
+            )
+        is_id = len(args.target) == 36 and args.target.count("-") == 4
+        return client.backlinks(
+            id=args.target if is_id else None, key=None if is_id else args.target
+        )
+    if g == "error-class":
+        return client.error_class_add(args.err_class, args.pattern, args.field)
+    raise SystemExit(f"mantle: unknown command {g} {a}")
+
+
+def main(argv: list[str]) -> int:
+    args = _parser().parse_args(argv)
+    if args.group == "snapshot":
+        from ._research import snapshot
+
+        config = json.loads(open(args.config).read()) if args.config else None  # noqa: SIM115, PTH123
+        split = (
+            {"name": args.split_name or "", "paths": args.split_path} if args.split_path else None
+        )
+        print(json.dumps(snapshot(config, split=split), indent=2, ensure_ascii=False))
+        return 0
+    try:
+        client = connect(args.scope)
+        result = _do(args, client)
+    except MantleError as error:
+        print(f"mantle: {error}", file=sys.stderr)
+        return 1
+    if isinstance(result, int) and not isinstance(result, bool):
+        return result
+    print(json.dumps(result, indent=2, ensure_ascii=False, default=str))
+    return 0
