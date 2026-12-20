@@ -1,0 +1,421 @@
+"""Experiment queue and GPU status over HTTP (m32 §3.2; R-05, R-06).
+
+People reorder in the browser (``PUT /queue/order``, 409 ``queue_changed`` with the latest queue).
+The queue worker on the user's own device uses a token with ``experiments.write`` to report GPU
+samples, claim work and confirm start and end.
+"""
+
+from datetime import datetime
+from typing import Annotated, Any, NoReturn
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Query, Request, Response
+from pydantic import BaseModel, ConfigDict, Field
+
+from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
+from mantle.core.grants import GrantOperation
+from mantle.core.principal import Principal
+from mantle.core.protocol import Clock, IdSource
+from mantle.core.tenancy import TenantContext
+from mantle.research.queue import Queues
+from mantle.research.runs import Runs
+from mantle.substrate.research import PostgresResearchStore
+from mantle.substrate.research_protocol import (
+    InvalidResearch,
+    ResearchConflict,
+    ResearchNotFound,
+    check_scope,
+)
+from mantle.substrate.research_queue import PostgresQueueStore
+from mantle.substrate.research_queue_protocol import (
+    GpuStatus,
+    InvalidQueue,
+    ItemState,
+    Queue,
+    QueueChanged,
+    QueueItem,
+    QueueNotFound,
+)
+from mantle.substrate.research_runs import PostgresRunInfoStore
+
+from ..authentication import BrowserPrincipal, identity_database, require_grant
+
+router = APIRouter(prefix="/v1/research", tags=["research"])
+_ERRORS: dict[int | str, dict[str, object]] = {
+    401: {"model": ErrorEnvelope, "description": "Authentication required"},
+    403: {"model": ErrorEnvelope, "description": "Forbidden"},
+    404: {"model": ErrorEnvelope, "description": "Item unavailable"},
+    409: {"model": ErrorEnvelope, "description": "The queue changed"},
+    422: {"model": ErrorEnvelope, "description": "Invalid value"},
+}
+_WRITE = {"x-mantle-idempotent": False}
+SdkWriter = Annotated[Principal, Depends(require_grant(GrantOperation.EXPERIMENTS_WRITE))]
+
+
+class _Body(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ItemReply(_Body):
+    id: UUID
+    scope_id: str
+    variant_id: UUID
+    command: str
+    workdir: str
+    rank: int
+    state: ItemState
+    resources: dict[str, Any]
+    env: dict[str, Any]
+    submitted_by: dict[str, Any]
+    submitted_at: datetime | None
+    device_id: UUID | None
+    started_at: datetime | None
+    ended_at: datetime | None
+    run_id: UUID | None
+    note: str
+    version: int
+
+
+class QueueReply(_Body):
+    scope_id: str
+    revision: int
+    backfill: bool
+    allowed_devices: list[UUID]
+    running: list[ItemReply]
+    queued: list[ItemReply]
+    recent: list[ItemReply]
+
+
+class SubmitBody(_Body):
+    scope: str = Field(min_length=1, max_length=1024)
+    variant_id: UUID
+    command: str = Field(min_length=1, max_length=4000)
+    workdir: str = Field(min_length=1, max_length=1024)
+    gpus: int = Field(default=1, ge=0, le=16)
+    min_mem_gb: float = Field(default=0, ge=0, le=1024)
+    device_id: UUID | None = None
+    env: dict[str, str] = Field(default_factory=dict, max_length=32)
+
+
+class OrderBody(_Body):
+    scope: str = Field(min_length=1, max_length=1024)
+    revision: int = Field(ge=0)
+    item_ids: list[UUID] = Field(max_length=500)
+
+
+class SettingsBody(_Body):
+    scope: str = Field(min_length=1, max_length=1024)
+    backfill: bool = False
+    allowed_devices: list[UUID] = Field(default_factory=list, max_length=32)
+
+
+class GpuSample(_Body):
+    index: int = Field(ge=0, le=63)
+    name: str = Field(default="", max_length=120)
+    uuid: str = Field(default="", max_length=120)
+    util_pct: int = Field(ge=0, le=100)
+    mem_used_mb: int = Field(ge=0)
+    mem_total_mb: int = Field(ge=0)
+    temp_c: int | None = None
+    processes: list[dict[str, Any]] = Field(default_factory=list, max_length=64)
+
+
+class GpuBody(_Body):
+    gpus: list[GpuSample] = Field(max_length=64)
+
+
+class GpuReply(_Body):
+    device_id: UUID
+    index: int
+    name: str
+    uuid: str
+    util_pct: int
+    mem_used_mb: int
+    mem_total_mb: int
+    temp_c: int | None
+    processes: list[dict[str, Any]]
+    idle: bool
+    sampled_at: datetime | None
+
+
+class ClaimBody(_Body):
+    scope: str = Field(min_length=1, max_length=1024)
+    device_id: UUID
+
+
+class ClaimReply(_Body):
+    item: ItemReply | None
+    gpus: list[int] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+
+
+class StartedBody(_Body):
+    run_id: UUID | None = None
+
+
+class FailedBody(_Body):
+    note: str = Field(default="", max_length=2000)
+
+
+class FinishedBody(_Body):
+    exit_code: int
+    run_id: UUID | None = None
+
+
+async def queues(request: Request) -> Queues:
+    database = await identity_database(request)
+    clock: Clock = request.app.state.research_clock
+    ids: IdSource = request.app.state.research_ids
+    archive = PostgresResearchStore(database)
+    runs = Runs(PostgresRunInfoStore(database), archive, clock.now)
+    queue_store = PostgresQueueStore(database)
+
+    async def changed(ctx: TenantContext, variant_id: UUID) -> None:
+        queued = any(
+            i.variant_id == variant_id
+            for i in await queue_store.items(ctx, None, states=("queued",))
+        )
+        try:
+            await runs.refresh_variant(ctx, variant_id, queued=queued)
+        except (ResearchNotFound, ResearchConflict):
+            return
+
+    return Queues(queue_store, archive, ids, clock.now, variant_changed=changed)
+
+
+Service = Annotated[Queues, Depends(queues)]
+
+
+def _item(i: QueueItem) -> ItemReply:
+    return ItemReply(
+        id=i.id,
+        scope_id=i.scope_id,
+        variant_id=i.variant_id,
+        command=i.command,
+        workdir=i.workdir,
+        rank=i.rank,
+        state=i.state,
+        resources=dict(i.resources),
+        env=dict(i.env),
+        submitted_by=dict(i.submitted_by),
+        submitted_at=i.submitted_at,
+        device_id=i.device_id,
+        started_at=i.started_at,
+        ended_at=i.ended_at,
+        run_id=i.run_id,
+        note=i.note,
+        version=i.version,
+    )
+
+
+def _gpu(g: GpuStatus) -> GpuReply:
+    return GpuReply(
+        device_id=g.device_id,
+        index=g.gpu_index,
+        name=g.name,
+        uuid=g.uuid,
+        util_pct=g.util_pct,
+        mem_used_mb=g.mem_used_mb,
+        mem_total_mb=g.mem_total_mb,
+        temp_c=g.temp_c,
+        processes=[dict(p) for p in g.processes],
+        idle=g.idle_samples >= 2,
+        sampled_at=g.sampled_at,
+    )
+
+
+async def _view(service: Queues, ctx: TenantContext, scope: str) -> QueueReply:
+    queue = await service.store.queue(ctx, scope)
+    live = await service.store.items(ctx, scope)
+    recent = await service.store.items(ctx, scope, states=("done", "cancelled", "failed_to_start"))
+    recent.sort(key=lambda i: i.ended_at or i.submitted_at or datetime.min, reverse=True)
+    return QueueReply(
+        scope_id=scope,
+        revision=queue.revision,
+        backfill=queue.backfill,
+        allowed_devices=list(queue.allowed_devices),
+        running=[_item(i) for i in live if i.state in ("running", "dispatching")],
+        queued=[_item(i) for i in live if i.state == "queued"],
+        recent=[_item(i) for i in recent[:20]],
+    )
+
+
+def _fail(error: Exception) -> NoReturn:
+    if isinstance(error, QueueChanged):
+        raise MantleError(
+            ErrorCode.STATE_CONFLICT,
+            "The queue changed",
+            status_code=409,
+            details={"reason": "queue_changed", "revision": error.revision},
+        ) from None
+    if isinstance(error, InvalidQueue | InvalidResearch):
+        raise MantleError(
+            ErrorCode.VALIDATION_FAILED, f"Invalid {error}", status_code=422
+        ) from None
+    raise MantleError(ErrorCode.NOT_FOUND, "Item unavailable", status_code=404) from None
+
+
+_HANDLED = (QueueNotFound, QueueChanged, InvalidQueue, InvalidResearch, ResearchNotFound)
+
+
+@router.get("/queue", responses=_ERRORS)
+async def get_queue(
+    principal: BrowserPrincipal,
+    service: Service,
+    response: Response,
+    scope: Annotated[str, Query(min_length=1, max_length=1024)],
+) -> QueueReply:
+    response.headers["Cache-Control"] = "no-store"
+    return await _view(service, principal.tenant(), scope)
+
+
+@router.patch("/queue", openapi_extra=_WRITE, responses=_ERRORS)
+async def queue_settings(
+    body: SettingsBody, principal: BrowserPrincipal, service: Service
+) -> QueueReply:
+    ctx = principal.tenant()
+    try:
+        check_scope(ctx, body.scope)
+        await service.store.set_queue(
+            ctx, Queue(body.scope, 0, body.backfill, tuple(body.allowed_devices))
+        )
+    except _HANDLED as error:
+        _fail(error)
+    return await _view(service, ctx, body.scope)
+
+
+@router.post("/queue/items", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
+async def submit(body: SubmitBody, principal: SdkWriter, service: Service) -> ItemReply:
+    resources: dict[str, Any] = {"gpus": body.gpus, "min_mem_gb": body.min_mem_gb}
+    if body.device_id is not None:
+        resources["device_id"] = str(body.device_id)
+    try:
+        item, _ = await service.submit(
+            principal.tenant(),
+            body.scope,
+            body.variant_id,
+            body.command,
+            body.workdir,
+            resources=resources,
+            env=dict(body.env),
+        )
+    except _HANDLED as error:
+        _fail(error)
+    return _item(item)
+
+
+@router.put("/queue/order", openapi_extra=_WRITE, responses=_ERRORS)
+async def reorder(body: OrderBody, principal: BrowserPrincipal, service: Service) -> QueueReply:
+    ctx = principal.tenant()
+    try:
+        check_scope(ctx, body.scope)
+        await service.store.reorder(ctx, body.scope, body.revision, body.item_ids)
+    except QueueChanged as error:
+        latest = await _view(service, ctx, body.scope)
+        raise MantleError(
+            ErrorCode.STATE_CONFLICT,
+            "The queue changed",
+            status_code=409,
+            details={
+                "reason": "queue_changed",
+                "revision": error.revision,
+                "queue": latest.model_dump(mode="json"),
+            },
+        ) from None
+    except _HANDLED as error:
+        _fail(error)
+    return await _view(service, ctx, body.scope)
+
+
+@router.delete("/queue/items/{item_id}", status_code=204, openapi_extra=_WRITE, responses=_ERRORS)
+async def cancel(item_id: UUID, principal: SdkWriter, service: Service) -> Response:
+    try:
+        await service.cancel(principal.tenant(), item_id)
+    except _HANDLED as error:
+        _fail(error)
+    return Response(status_code=204)
+
+
+@router.get("/gpus", responses=_ERRORS)
+async def gpus(
+    principal: BrowserPrincipal,
+    service: Service,
+    scope: Annotated[str | None, Query(max_length=1024)] = None,
+) -> list[GpuReply]:
+    ctx = principal.tenant()
+    allowed = (await service.store.queue(ctx, scope)).allowed_devices if scope else ()
+    return [_gpu(g) for g in await service.store.gpus(ctx, allowed or None)]
+
+
+@router.post("/queue/devices/{device_id}/gpus", openapi_extra=_WRITE, responses=_ERRORS)
+async def report_gpus(
+    device_id: UUID, body: GpuBody, principal: SdkWriter, service: Service
+) -> list[GpuReply]:
+    samples = [
+        GpuStatus(
+            device_id,
+            g.index,
+            g.name,
+            g.uuid,
+            g.util_pct,
+            g.mem_used_mb,
+            g.mem_total_mb,
+            g.temp_c,
+            tuple(
+                {
+                    k: p[k]
+                    for k in ("os_user", "mem_mb", "run_id")
+                    if k in p and isinstance(p[k], str | int)
+                }
+                for p in g.processes
+            ),
+        )
+        for g in body.gpus
+    ]
+    try:
+        return [_gpu(g) for g in await service.report(principal.tenant(), device_id, samples)]
+    except _HANDLED as error:
+        _fail(error)
+
+
+@router.post("/queue/claim", openapi_extra=_WRITE, responses=_ERRORS)
+async def claim(body: ClaimBody, principal: SdkWriter, service: Service) -> ClaimReply:
+    try:
+        got = await service.claim(principal.tenant(), body.scope, body.device_id)
+    except _HANDLED as error:
+        _fail(error)
+    if got is None:
+        return ClaimReply(item=None)
+    return ClaimReply(item=_item(got.item), gpus=list(got.gpus), env=got.env)
+
+
+@router.post("/queue/items/{item_id}/started", openapi_extra=_WRITE, responses=_ERRORS)
+async def started(
+    item_id: UUID, body: StartedBody, principal: SdkWriter, service: Service
+) -> ItemReply:
+    try:
+        return _item(await service.started(principal.tenant(), item_id, body.run_id))
+    except _HANDLED as error:
+        _fail(error)
+
+
+@router.post("/queue/items/{item_id}/failed", openapi_extra=_WRITE, responses=_ERRORS)
+async def failed(
+    item_id: UUID, body: FailedBody, principal: SdkWriter, service: Service
+) -> ItemReply:
+    try:
+        return _item(await service.failed_to_start(principal.tenant(), item_id, body.note))
+    except _HANDLED as error:
+        _fail(error)
+
+
+@router.post("/queue/items/{item_id}/finished", openapi_extra=_WRITE, responses=_ERRORS)
+async def finished(
+    item_id: UUID, body: FinishedBody, principal: SdkWriter, service: Service
+) -> ItemReply:
+    try:
+        return _item(
+            await service.finished(principal.tenant(), item_id, body.exit_code, body.run_id)
+        )
+    except _HANDLED as error:
+        _fail(error)

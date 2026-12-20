@@ -1,0 +1,230 @@
+"""Queue submission, ordering and pull-based dispatch (m32 §4.5–4.6; R-05, R-06).
+
+A queue worker on one of the user's own devices reports GPU samples and claims work. The head
+item (lowest rank) goes first; when it does not fit and backfill is off, nothing is dispatched.
+A GPU counts as free after two idle samples in a row. The claim carries a lease; an item whose
+lease runs out before the worker confirms the start becomes ``failed_to_start`` and is not retried.
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from uuid import UUID
+
+from mantle.core.protocol import JsonObject
+from mantle.core.tenancy import TenantContext
+from mantle.substrate.research_protocol import ResearchStore, check_scope
+from mantle.substrate.research_queue_protocol import (
+    GpuStatus,
+    InvalidQueue,
+    QueueChanged,
+    QueueItem,
+    QueueNotFound,
+    QueueStore,
+)
+
+LEASE = timedelta(minutes=10)
+IDLE_SAMPLES = 2
+
+
+@dataclass(frozen=True, slots=True)
+class Claim:
+    item: QueueItem
+    gpus: tuple[int, ...]
+    env: dict[str, str]
+
+
+def fits(item: QueueItem, device_id: UUID, free: list[GpuStatus]) -> tuple[int, ...] | None:
+    """GPU indexes for the item on this device, or None."""
+    wanted = item.resources.get("device_id")
+    if wanted is not None and str(wanted) != str(device_id):
+        return None
+    count = item.resources.get("gpus", 1)
+    need_mb = float(item.resources.get("min_mem_gb", 0) or 0) * 1024  # type: ignore[arg-type]
+    usable = [g.gpu_index for g in free if g.mem_total_mb >= need_mb]
+    if not isinstance(count, int) or len(usable) < count:
+        return None
+    return tuple(usable[:count])
+
+
+def choose(
+    queued: list[QueueItem], device_id: UUID, free: list[GpuStatus], backfill: bool
+) -> tuple[QueueItem, tuple[int, ...]] | None:
+    for position, item in enumerate(sorted(queued, key=lambda i: i.rank)):
+        picked = fits(item, device_id, free)
+        if picked is not None:
+            return item, picked
+        if not backfill and position == 0:
+            return None
+    return None
+
+
+class Queues:
+    def __init__(
+        self,
+        store: QueueStore,
+        archive: ResearchStore,
+        ids: Callable[[], UUID],
+        now: Callable[[], datetime],
+        *,
+        variant_changed: Callable[[TenantContext, UUID], object] | None = None,
+    ) -> None:
+        self.store, self.archive, self._ids, self._now = store, archive, ids, now
+        self._variant_changed = variant_changed
+
+    async def submit(
+        self,
+        ctx: TenantContext,
+        scope_id: str,
+        variant_id: UUID,
+        command: str,
+        workdir: str,
+        *,
+        resources: JsonObject | None = None,
+        env: JsonObject | None = None,
+        submitted_by: JsonObject | None = None,
+    ) -> tuple[QueueItem, int]:
+        check_scope(ctx, scope_id)
+        await self.archive.get_variant(ctx, variant_id)
+        return await self.store.submit(
+            ctx,
+            QueueItem(
+                self._ids(),
+                scope_id,
+                variant_id,
+                command,
+                workdir,
+                resources=dict(resources or {"gpus": 1}),
+                env=dict(env or {}),
+                submitted_by=submitted_by or {"kind": "user"},
+            ),
+            self._now(),
+        )
+
+    async def cancel(self, ctx: TenantContext, item_id: UUID) -> QueueItem:
+        return await self.store.transition(ctx, item_id, ("queued",), "cancelled", self._now())
+
+    async def requeue(
+        self, ctx: TenantContext, item_id: UUID, overrides: JsonObject | None = None, note: str = ""
+    ) -> QueueItem:
+        """Put a finished, failed or cancelled item back at the end, with resource overrides."""
+        item = await self.store.get_item(ctx, item_id)
+        resources = dict(item.resources)
+        for key, value in (overrides or {}).items():
+            if key not in ("gpus", "min_mem_gb"):
+                raise InvalidQueue("overrides")
+            resources[key] = value
+        return await self.store.transition(
+            ctx,
+            item_id,
+            ("done", "cancelled", "failed_to_start", "running"),
+            "queued",
+            self._now(),
+            resources=resources,
+            note=note or None,
+        )
+
+    async def expire(self, ctx: TenantContext, scope_id: str | None = None) -> list[QueueItem]:
+        now = self._now()
+        gone: list[QueueItem] = []
+        for item in await self.store.items(ctx, scope_id, states=("dispatching",)):
+            if item.lease_until is not None and item.lease_until < now:
+                try:
+                    gone.append(
+                        await self.store.transition(
+                            ctx,
+                            item.id,
+                            ("dispatching",),
+                            "failed_to_start",
+                            now,
+                            note="设备没有确认启动",
+                        )
+                    )
+                except QueueChanged:
+                    continue
+        return gone
+
+    async def report(
+        self, ctx: TenantContext, device_id: UUID, statuses: list[GpuStatus]
+    ) -> list[GpuStatus]:
+        return await self.store.report_gpus(ctx, device_id, statuses, self._now())
+
+    async def claim(self, ctx: TenantContext, scope_id: str, device_id: UUID) -> Claim | None:
+        check_scope(ctx, scope_id)
+        await self.expire(ctx, scope_id)
+        queue = await self.store.queue(ctx, scope_id)
+        if queue.allowed_devices and device_id not in queue.allowed_devices:
+            raise QueueNotFound
+        samples = await self.store.gpus(ctx, (device_id,))
+        if not samples:
+            raise QueueNotFound  # Only devices of this account that report samples can claim.
+        busy = {
+            g
+            for i in await self.store.items(ctx, None, states=("dispatching", "running"))
+            if i.device_id == device_id
+            for g in (i.resources.get("assigned") or [])  # type: ignore[union-attr]
+        }
+        free = [g for g in samples if g.idle_samples >= IDLE_SAMPLES and g.gpu_index not in busy]
+        queued = await self.store.items(ctx, scope_id, states=("queued",))
+        picked = choose(queued, device_id, free, queue.backfill)
+        if picked is None:
+            return None
+        item, gpus = picked
+        try:
+            claimed = await self.store.transition(
+                ctx,
+                item.id,
+                ("queued",),
+                "dispatching",
+                self._now(),
+                device_id=device_id,
+                lease_until=self._now() + LEASE,
+                resources={**item.resources, "assigned": list(gpus)},
+            )
+        except QueueChanged:
+            return None
+        variant = await self.archive.get_variant(ctx, item.variant_id)
+        idea = await self.archive.get_idea(ctx, variant.idea_id)
+        env = {str(k): str(v) for k, v in claimed.env.items()}
+        env.update(
+            CUDA_VISIBLE_DEVICES=",".join(str(g) for g in gpus),
+            MANTLE_SCOPE=scope_id,
+            MANTLE_VARIANT=f"{idea.slug}/{variant.slug}",
+            MANTLE_QUEUE_ITEM=str(claimed.id),
+        )
+        return Claim(claimed, gpus, env)
+
+    async def started(
+        self, ctx: TenantContext, item_id: UUID, run_id: UUID | None = None
+    ) -> QueueItem:
+        item = await self.store.transition(
+            ctx, item_id, ("dispatching",), "running", self._now(), run_id=run_id
+        )
+        await self._changed(ctx, item.variant_id)
+        return item
+
+    async def failed_to_start(self, ctx: TenantContext, item_id: UUID, note: str) -> QueueItem:
+        return await self.store.transition(
+            ctx, item_id, ("dispatching",), "failed_to_start", self._now(), note=note[:2000]
+        )
+
+    async def finished(
+        self, ctx: TenantContext, item_id: UUID, exit_code: int, run_id: UUID | None = None
+    ) -> QueueItem:
+        item = await self.store.transition(
+            ctx,
+            item_id,
+            ("running", "dispatching"),
+            "done",
+            self._now(),
+            run_id=run_id,
+            note=f"退出码 {exit_code}",
+        )
+        await self._changed(ctx, item.variant_id)
+        return item
+
+    async def _changed(self, ctx: TenantContext, variant_id: UUID) -> None:
+        if self._variant_changed is not None:
+            result = self._variant_changed(ctx, variant_id)
+            if hasattr(result, "__await__"):
+                await result  # type: ignore[misc]

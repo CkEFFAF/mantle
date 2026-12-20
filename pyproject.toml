@@ -201,6 +201,7 @@ ignore_imports = [
     "mantle.** -> mantle.substrate.research_runs_protocol",
     "mantle.** -> mantle.substrate.research_events_protocol",
     "mantle.** -> mantle.substrate.research_findings_protocol",
+    "mantle.** -> mantle.substrate.research_queue_protocol",
     "mantle.** -> mantle.substrate.device_access_protocol",
     "mantle.** -> mantle.substrate.experiments_protocol",
     "mantle.** -> mantle.substrate.backup_protocol",
