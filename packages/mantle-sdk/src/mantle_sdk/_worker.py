@@ -105,13 +105,15 @@ def changed(old: list[dict[str, Any]] | None, new: list[dict[str, Any]]) -> bool
         return True
     for a, b in zip(old, new, strict=True):
         if (
-            abs(a["util_pct"] - b["util_pct"]) >= 5
+            a.get("uuid") != b.get("uuid")
+            or a.get("index") != b.get("index")
+            or abs(a["util_pct"] - b["util_pct"]) >= 5
             or abs(a["mem_used_mb"] - b["mem_used_mb"]) >= 256
         ):
             return True
-        if sorted((p.get("os_user"), p.get("run_id")) for p in a["processes"]) != sorted(
-            (p.get("os_user"), p.get("run_id")) for p in b["processes"]
-        ):
+        if sorted(
+            (p.get("os_user") or "", p.get("run_id") or "") for p in a["processes"]
+        ) != sorted((p.get("os_user") or "", p.get("run_id") or "") for p in b["processes"]):
             return True
     return False
 

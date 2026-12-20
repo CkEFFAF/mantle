@@ -15,6 +15,7 @@ from collections import deque
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from functools import cache
+from http import HTTPStatus
 from types import TracebackType
 from typing import Any
 
@@ -110,6 +111,8 @@ class Run:
         heartbeat_every_s: float = HEARTBEAT_EVERY_S,
         background: bool = True,
     ) -> None:
+        from ._research import redact
+
         self._send = transport
         status, reply = self._call(
             "POST",
@@ -117,14 +120,15 @@ class Run:
             {
                 "project": project,
                 "name": name,
-                "config": json.loads(json.dumps(dict(config or {}), default=str)),
+                "config": redact(dict(config or {})),
                 "tags": list(tags or []),
                 "notes": notes,
                 "host": socket.gethostname()[:255],
             },
         )
         if status != 201:
-            raise MantleError(f"Could not create the experiment ({status}): {_message(reply)}")
+            hint = "Check experiments.write permission" if status == 403 else _message(status)
+            raise MantleError(f"Could not create the experiment ({status}): {hint}")
         self.id: str = reply["id"]
         self.project = project
         self.name = name
@@ -162,9 +166,9 @@ class Run:
         for attempt in range(attempts):
             try:
                 status, reply = self._send(method, path, body)
-            except OSError as error:
+            except OSError:
                 if attempt == attempts - 1:
-                    raise MantleError(f"Mantle is unreachable: {error}") from None
+                    raise MantleError("Mantle is unreachable") from None
             else:
                 if status < 500 and status != 429:
                     return status, reply
@@ -204,9 +208,9 @@ class Run:
     def summary(self, values: Mapping[str, Any]) -> None:
         """Set summary values shown with the run (merged into the latest metric values)."""
         body = json.loads(json.dumps(dict(values), default=str))
-        status, reply = self._call("PATCH", self._path, {"summary": body}, attempts=3)
+        status, _ = self._call("PATCH", self._path, {"summary": body}, attempts=3)
         if status != 200:
-            raise MantleError(f"Could not set the summary ({status}): {_message(reply)}")
+            raise MantleError(f"Could not set the summary ({status}): {_message(status)}")
 
     def flush(self, *, strict: bool = False) -> bool:
         """Send every buffered point now; False if some could not be sent."""
@@ -216,11 +220,11 @@ class Run:
             if not batch:
                 return True
             try:
-                status, reply = self._call(
+                status, _ = self._call(
                     "POST", f"{self._path}/metrics", {"points": batch}, attempts=3
                 )
-            except MantleError as error:
-                status, reply = 0, str(error)
+            except MantleError:
+                status = 0
             if status == 200:
                 self._last_sent = time.monotonic()
                 continue
@@ -230,7 +234,7 @@ class Run:
                 return False
             if strict:
                 raise MantleError(f"Mantle refused {len(batch)} points ({status})")
-            _LOG.warning("Mantle refused %d points (%s): %s", len(batch), status, _message(reply))
+            _LOG.warning("Mantle refused %d points (%s): %s", len(batch), status, _message(status))
 
     def attach(
         self,
@@ -260,9 +264,9 @@ class Run:
             ),
             "launched_by": {"kind": "user", "via": "queue" if queue_item else "sdk"},
         }
-        status, reply = self._call("PUT", f"/v1/research/runs/{self.id}", body, attempts=3)
+        status, _ = self._call("PUT", f"/v1/research/runs/{self.id}", body, attempts=3)
         if status != 200:
-            raise MantleError(f"Could not register the run ({status}): {_message(reply)}")
+            raise MantleError(f"Could not register the run ({status}): {_message(status)}")
         self.goal = dict(goal) if goal else None
         self.events = _research.Events(self._send, scope, self.id, queue_item=queue_item)
         self.events.replay()
@@ -417,11 +421,9 @@ class Run:
         body: dict[str, Any] = {"path": path[:500], "step": step, "kind": kind}
         if sha256:
             body["sha256"] = sha256
-        status, reply = self._call(
-            "POST", f"/v1/research/runs/{self.id}/checkpoints", body, attempts=3
-        )
+        status, _ = self._call("POST", f"/v1/research/runs/{self.id}/checkpoints", body, attempts=3)
         if status != 200:
-            _LOG.warning("Checkpoint not recorded (%s): %s", status, _message(reply))
+            _LOG.warning("Checkpoint not recorded (%s): %s", status, _message(status))
 
     def report_error(self, payload: Mapping[str, Any]) -> None:
         if self.events is not None:
@@ -489,9 +491,9 @@ class Run:
             body["summary"] = {
                 "_sdk": {"dropped_points": self._dropped, "skipped_non_finite": self._skipped}
             }
-        code, reply = self._call("PATCH", self._path, body, attempts=3)
+        code, _ = self._call("PATCH", self._path, body, attempts=3)
         if code != 200:
-            raise MantleError(f"Could not finish the run ({code}): {_message(reply)}")
+            raise MantleError(f"Could not finish the run ({code}): {_message(code)}")
         self.status = status
         if self.events is not None:
             try:
@@ -566,12 +568,12 @@ class _Disabled:
         self.finish()
 
 
-def _message(reply: Any) -> str:
-    if isinstance(reply, dict):
-        error = reply.get("error")
-        if isinstance(error, dict):
-            return str(error.get("message", ""))[:300]
-    return str(reply)[:300]
+def _message(status: int) -> str:
+    # Never echo backend response text or transport exceptions into CLI output or logs.
+    try:
+        return HTTPStatus(status).phrase
+    except ValueError:
+        return "Request failed"
 
 
 run: "Run | _Disabled | None" = None

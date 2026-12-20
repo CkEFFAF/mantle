@@ -35,6 +35,16 @@ GROUPS = (
 )
 
 
+def _environment(values: list[str]) -> dict[str, str]:
+    result = {}
+    for item in values:
+        name, sep, value = item.partition("=")
+        if not sep or not name:
+            raise SystemExit("mantle: expected --env key=value")
+        result[name] = value
+    return result
+
+
 def _kv(values: list[str]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for item in values:
@@ -203,7 +213,7 @@ def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911
                 gpus=args.gpus,
                 min_mem_gb=args.min_mem_gb,
                 device_id=args.device,
-                env=_kv(args.env),
+                env=_environment(args.env),
             )
         if a == "list":
             return client.queue()

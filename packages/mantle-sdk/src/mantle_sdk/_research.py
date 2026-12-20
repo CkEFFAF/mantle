@@ -22,7 +22,9 @@ from pathlib import Path
 from typing import Any
 
 Transport = Callable[[str, str, "dict[str, Any] | None"], "tuple[int, Any]"]
-SECRET_KEY = re.compile(r"(?i)(token|secret|password|passwd|api[_-]?key|credential)")
+SECRET_KEY = re.compile(
+    r"(?i)(token|secret|password|passwd|api[_-]?key|credential|cookie|authorization|private[_-]?key|request[_-]?body)"
+)
 CACHE = Path(os.environ.get("MANTLE_CACHE", Path.home() / ".cache" / "mantle"))
 
 
@@ -93,12 +95,16 @@ def gpus() -> list[dict[str, Any]]:
     for line in done.stdout.splitlines():
         parts = [p.strip() for p in line.split(",")]
         if len(parts) == 4 and parts[0].isdigit():
+            try:
+                memory = int(float(parts[3]))
+            except (ValueError, OverflowError):
+                continue
             found.append(
                 {
                     "index": int(parts[0]),
                     "name": parts[1][:80],
                     "uuid": parts[2][:80],
-                    "mem_total_mb": int(float(parts[3] or 0)),
+                    "mem_total_mb": memory,
                 }
             )
     return found[:16]
@@ -107,7 +113,7 @@ def gpus() -> list[dict[str, Any]]:
 def visible(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Only the GPUs ``CUDA_VISIBLE_DEVICES`` exposes (by index or UUID)."""
     mask = os.environ.get("CUDA_VISIBLE_DEVICES")
-    if mask is None or not mask.strip():
+    if mask is None:
         return found
     wanted = [m.strip() for m in mask.split(",") if m.strip()]
     return [g for g in found if str(g["index"]) in wanted or g.get("uuid") in wanted]
@@ -222,7 +228,8 @@ def snapshot(
         "env": env_info() if full else {"python": platform.python_version()},
         "host": {"hostname": socket.gethostname()[:255], "gpus": visible(gpus()) if full else []},
         "checkpoints": [],
-        "command": " ".join(Path(a).name if i == 0 else a for i, a in enumerate(sys.argv))[:2000],
+        # Arguments (including positional values) can contain credentials.
+        "command": Path(sys.argv[0]).name[:2000] if sys.argv else "",
     }
     if seed is not None:
         snap["seed"] = seed
@@ -245,13 +252,41 @@ def snapshot(
     return snap
 
 
+# Keep only known diagnostics for the gateway classifier. Raw exceptions and stderr
+# can include request bodies or credentials even when there are no secret-looking keys.
+_DIAGNOSTICS = (
+    "CUDA out of memory",
+    "OutOfMemoryError",
+    "CUBLAS_STATUS_ALLOC_FAILED",
+    "ProcessGroupNCCL",
+    "NCCL",
+    "CUDA driver",
+    "CUDA error: an illegal",
+    "CUDA error: unspecified launch",
+    "CUDA error: device-side assert",
+    "cudaErrorLaunchFailure",
+    "No space left on device",
+    "Disk quota exceeded",
+    "DataLoader worker",
+    "corrupt",
+    "UnicodeDecodeError",
+    "non-finite",
+    "loss is nan",
+)
+
+
+def diagnostic(text: str) -> str:
+    folded = text.casefold()
+    return next((phrase for phrase in _DIAGNOSTICS if phrase.casefold() in folded), "")
+
+
 def error_payload(kind: type[BaseException], error: BaseException, trace: Any) -> dict[str, Any]:
     frames = traceback.extract_tb(trace) if trace is not None else []
     user = [
         f for f in frames if "site-packages" not in f.filename and "/lib/python" not in f.filename
     ]
     last = (user or frames)[-1] if (user or frames) else None
-    message = str(error).splitlines()[0][:500] if str(error) else ""
+    message = diagnostic(str(error))
     return {
         "exc_type": f"{kind.__module__}.{kind.__qualname__}".removeprefix("builtins.")[:120],
         "message": message,
@@ -294,7 +329,7 @@ class Events:
                 event["run_id"] = self.run_id
             if self.queue_item:
                 event["queue_item_id"] = self.queue_item
-            event.update({k: v for k, v in extra.items() if v is not None})
+            event.update(redact({k: v for k, v in extra.items() if v is not None}))
             pending = self._load() + [event]
             sent = self._post(pending)
             self._store(pending[sent:])

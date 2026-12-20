@@ -3,8 +3,8 @@
     MANTLE_SCOPE=user:…/project:x python -m mantle_sdk run -- python train.py --cfg a.yaml
 
 Works without the SDK inside the script. Only reports; never kills the process. The command line,
-environment and working directory are never sent. stderr is passed through; its last lines are
-sent only when the process fails, and the server keeps just the classification and fingerprint.
+environment and working directory are never sent. stderr is passed through locally, with only
+fixed diagnostic phrases sent to the server on failure.
 """
 
 import collections
@@ -17,7 +17,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from ._research import Events
+from ._research import Events, diagnostic
 
 TAIL_LINES = 200
 STALL_MINUTES = 30.0
@@ -45,7 +45,7 @@ def supervise(
     env["MANTLE_SUPERVISED"] = "1"
     started = clock()
     process = subprocess.Popen(
-        command, stderr=subprocess.PIPE, text=True, errors="replace", env=env
+        command, stderr=subprocess.PIPE, text=True, errors="replace", env=env, cwd=cwd
     )  # noqa: S603
     events.emit("exp.run.started", {"pid": process.pid}, source="supervisor")
     tail: collections.deque[str] = collections.deque(maxlen=TAIL_LINES)
@@ -76,14 +76,16 @@ def supervise(
         payload: dict[str, Any] = {
             "exit_code": code,
             "signal": _signal_name(code),
-            "stderr_tail": text[-4000:],
+            "message": diagnostic(text),
             "minutes": minutes,
         }
         last = next((line for line in reversed(tail) if line.strip()), "")
         if ":" in last and not last.startswith(" "):
-            exc, _, message = last.partition(":")
-            if exc.replace(".", "").replace("_", "").isalnum():
-                payload["exc_type"], payload["message"] = exc.strip()[:120], message.strip()[:500]
+            exc = last.partition(":")[0]
+            if exc.endswith(("Error", "Exception")) and all(
+                part.isidentifier() for part in exc.split(".")
+            ):
+                payload["exc_type"] = exc[:120]
         payload["kernel_oom"] = code in (137, -9) and any(
             "Killed" in line or "oom" in line.lower() for line in tail
         )

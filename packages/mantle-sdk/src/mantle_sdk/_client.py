@@ -6,7 +6,7 @@
     v2 = r.variant_derive("edge-pool", "v2", "Pool edges", parent="v1", change="pool size 4")
     r.finding_add("result", "v2 beats v1 by 1.2", evidence=[("variant", v2["id"])])
 
-Standard library only. Errors raise ``MantleError`` (or a subclass) with the server message.
+Standard library only. Errors raise ``MantleError`` (or a subclass) with the HTTP status.
 """
 
 import os
@@ -60,13 +60,14 @@ class Client:
     ) -> Any:
         try:
             status, reply = self._send(method, path, None if body is None else dict(body))
-        except OSError as error:
-            raise MantleError(f"Mantle is unreachable: {error}") from None
+        except OSError:
+            raise MantleError("Mantle is unreachable") from None
         if status in ok:
             return reply
-        detail = reply.get("error", {}).get("details", {}) if isinstance(reply, dict) else {}
+        error = reply.get("error") if isinstance(reply, dict) else None
+        detail = error.get("details", {}) if isinstance(error, dict) else {}
         reason = detail.get("reason") if isinstance(detail, dict) else None
-        message = f"{method} {path.split('?')[0]} failed ({status}): {_message(reply)}"
+        message = f"{method} {path.split('?')[0]} failed ({status}): {_message(status)}"
         if reason == "queue_changed":
             raise QueueChanged(message, detail.get("queue"))
         if status == 404 and "/resolve" in path:
