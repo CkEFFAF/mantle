@@ -82,9 +82,9 @@ from mantle.substrate.research_events import PostgresEventStore
 from mantle.substrate.research_findings import PostgresFindingStore
 from mantle.substrate.research_lookup import PostgresResearchLookup
 from mantle.substrate.research_queue import PostgresQueueStore
+from mantle.substrate.research_records import PostgresExpRecordStore
 from mantle.substrate.research_reports import PostgresReportStore
 from mantle.substrate.research_rules import PostgresRuleStore
-from mantle.substrate.research_records import PostgresExpRecordStore
 from mantle.substrate.research_runs import PostgresRunInfoStore
 from mantle.substrate.routing import PostgresRoutingStore
 from mantle.substrate.scopes import PostgresScopeStore

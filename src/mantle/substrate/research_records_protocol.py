@@ -105,10 +105,19 @@ def check_notes(notes: JsonObject) -> None:
     if not isinstance(refs, list) or len(refs) > 10:
         raise InvalidExpRecord("decided_from")
     for ref in refs:
-        if not isinstance(ref, dict) or ref.get("kind") not in ("finding", "message", "doc", "run", "variant", "report", "claim", "paper") or not isinstance(ref.get("id") or ref.get("key"), str):
+        if (
+            not isinstance(ref, dict)
+            or ref.get("kind")
+            not in ("finding", "message", "doc", "run", "variant", "report", "claim", "paper")
+            or not isinstance(ref.get("id") or ref.get("key"), str)
+        ):
             raise InvalidExpRecord("decided_from")
     expect: Any = notes.get("expect", {})
-    if not isinstance(expect, dict) or len(expect) > 20 or any(v not in EXPECT for v in expect.values()):
+    if (
+        not isinstance(expect, dict)
+        or len(expect) > 20
+        or any(v not in EXPECT for v in expect.values())
+    ):
         raise InvalidExpRecord("expect")
 
 
