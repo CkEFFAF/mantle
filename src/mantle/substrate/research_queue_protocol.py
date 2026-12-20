@@ -170,6 +170,7 @@ class QueueStore(Protocol):
         device_id: UUID | None = None,
         lease_until: datetime | None = None,
         run_id: UUID | None = None,
+        expected_version: int | None = None,
         note: str | None = None,
         resources: JsonObject | None = None,
         env: JsonObject | None = None,

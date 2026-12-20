@@ -187,7 +187,7 @@ async def queues(request: Request) -> Queues:
         except (ResearchNotFound, ResearchConflict):
             return
 
-    return Queues(queue_store, archive, ids, clock.now, variant_changed=changed)
+    return Queues(queue_store, archive, ids, clock.now, runs=runs.store, variant_changed=changed)
 
 
 Service = Annotated[Queues, Depends(queues)]
@@ -283,8 +283,8 @@ async def get_queue(
 ) -> QueueReply:
     from .research_sync import reconcile_runs
 
-    await reconcile_runs(request, principal.tenant())
     check_scope_owner(principal, scope)
+    await reconcile_runs(request, principal.tenant())
     response.headers["Cache-Control"] = "no-store"
     return await _view(service, principal.tenant(), scope)
 
@@ -471,14 +471,28 @@ async def _close_after_exit(
     try:
         database = await identity_database(request)
         clock: Clock = request.app.state.research_clock
-        runs = Runs(PostgresRunInfoStore(database), PostgresResearchStore(database), clock.now)
+        log = PostgresEventLog(database, clock)
+        runs = Runs(
+            PostgresRunInfoStore(database, log), PostgresResearchStore(database, log), clock.now
+        )
         info = await runs.store.get(ctx, run_id)
-        if info.end_reason is not None:
+        if info.queue_item_id != item.id or info.variant_id != item.variant_id:
+            return
+        variant = await runs.archive.get_variant(ctx, item.variant_id)
+        if (await runs.archive.get_idea(ctx, variant.idea_id)).scope_id != item.scope_id:
             return
         stops = [
             s
-            for s in await PostgresAutoStore(database).stops(ctx, states=("delivered",))
+            for s in await PostgresAutoStore(database).stops(
+                ctx, scope_id=item.scope_id, states=("delivered",)
+            )
             if s.queue_item_id == item.id
+            and s.scope_id == item.scope_id
+            and s.run_id in (None, run_id)
+            and s.device_id in (None, item.device_id)
+            and item.started_at is not None
+            and s.created_at is not None
+            and item.started_at <= s.created_at
         ]
         reason: EndReason
         status: ExperimentStatus
@@ -492,21 +506,33 @@ async def _close_after_exit(
                 if who == "bot"
                 else "stopped_by_user"
             )
-            note, status = stops[0].reason, "finished"
+            note = stops[0].reason
             raw = stops[0].requested_by.get("id")
             if reason == "stopped_by_rule" and isinstance(raw, str):
                 rule_id = UUID(raw)
         elif exit_code == 0:
-            reason, status, note = "finished", "finished", "进程正常退出"
+            reason, note = "finished", "进程正常退出"
         elif exit_code < 0 or exit_code in (137, 143):
-            reason, status, note = "crashed", "crashed", f"进程被信号结束（退出码 {exit_code}）"
+            reason, note = "crashed", f"进程被信号结束（退出码 {exit_code}）"
         else:
-            reason, status, note = "failed", "failed", f"进程异常退出（退出码 {exit_code}）"
-        await runs.end(ctx, run_id, reason, note, stop_rule_id=rule_id)
+            reason, note = "failed", f"进程异常退出（退出码 {exit_code}）"
         experiments = PostgresExperimentStore(database)
         run = await experiments.get(ctx, run_id)
-        if run is not None and run.status == "running":
-            await experiments.update(ctx, run_id, ExperimentChanges(status=status), clock.now())
+        if run is None:
+            return
+        if run.status != "running":
+            await runs.close_from_experiment(ctx, run_id, run.status)
+            return
+        ended = await runs.end(ctx, run_id, reason, note, stop_rule_id=rule_id)
+        # A script may have recorded its explicit reason but failed its final PATCH.
+        status = (
+            "crashed"
+            if ended.end_reason == "crashed"
+            else "failed"
+            if ended.end_reason == "failed"
+            else "finished"
+        )
+        await experiments.update(ctx, run_id, ExperimentChanges(status=status), clock.now())
     except Exception:  # noqa: BLE001 - the queue state is already recorded; never fail the worker's report
         logging.getLogger("mantle.research.sync").warning(
             "Closing the run after process exit failed"

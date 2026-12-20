@@ -299,7 +299,13 @@ class Events:
     """Posts events in order; keeps unsent ones in a file and replays them later."""
 
     def __init__(
-        self, send: Transport, scope: str, run_id: str | None, *, queue_item: str | None = None
+        self,
+        send: Transport,
+        scope: str,
+        run_id: str | None,
+        *,
+        queue_item: str | None = None,
+        supervisor: bool = False,
     ) -> None:
         self._send, self.scope, self.run_id, self.queue_item = send, scope, run_id, queue_item
         self._seq = 0
@@ -307,7 +313,23 @@ class Events:
         # one offline buffer per run (or queue item), so concurrent items never overwrite each
         # other's unsent events and a restarted process still finds and replays them; only an
         # unlinked process falls back to its pid
-        self._file = CACHE / f"events-{run_id or queue_item or f'none-{os.getpid()}'}.jsonl"
+        key = run_id or queue_item or f"none-{os.getpid()}"
+        if not re.fullmatch("[A-Za-z0-9_-]{1,100}", key):
+            key = hashlib.sha256(key.encode()).hexdigest()
+        suffix = "-supervisor" if supervisor else ""
+        self._file = CACHE / f"events-{key}{suffix}.jsonl"
+
+    def heartbeat(self) -> None:
+        """An empty batch keeps a supervised, SDK-free run alive."""
+        if not self.run_id:
+            return
+        from uuid import UUID
+
+        try:
+            run = UUID(self.run_id)
+            self._send("POST", f"/v1/experiments/{run}/metrics", {"points": []})
+        except (OSError, ValueError):
+            return
 
     def emit(
         self,

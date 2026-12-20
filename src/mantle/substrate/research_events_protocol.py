@@ -131,8 +131,9 @@ class EventStore(Protocol):
         scope_id: str | None = None,
         kind: str | None = None,
         limit: int = 200,
+        timeline: bool = False,
     ) -> list[Event]:
-        """Newest first unless ``run_id`` is given (then by ``seq``)."""
+        """Newest first, or per run by seq. Mixed-producer timelines use occurrence time."""
         ...
 
     async def by_fingerprint(

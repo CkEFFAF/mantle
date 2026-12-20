@@ -6,7 +6,7 @@ from uuid import UUID
 
 from mantle.core.tenancy import TenantContext
 
-from .research_runs_protocol import RunInfo, RunNotFound
+from .research_runs_protocol import RunInfo, RunNotFound, check_run_change
 
 
 class InMemoryRunInfoStore:
@@ -39,6 +39,7 @@ class InMemoryRunInfoStore:
             raise RunNotFound
         if info.variant_id is not None and (ctx.user_id, info.variant_id) not in self.variants:
             raise RunNotFound
+        check_run_change(self._rows.get((ctx.user_id, info.experiment_id)), info)
         saved = replace(info, updated_at=now)
         self._rows[(ctx.user_id, info.experiment_id)] = saved
         return saved

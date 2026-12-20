@@ -26,6 +26,7 @@ from mantle.substrate.research_queue_protocol import (
     QueueNotFound,
     QueueStore,
 )
+from mantle.substrate.research_runs_protocol import RunInfoStore, RunNotFound
 
 LEASE = timedelta(minutes=10)
 IDLE_SAMPLES = 2
@@ -86,10 +87,12 @@ class Queues:
         ids: Callable[[], UUID],
         now: Callable[[], datetime],
         *,
+        runs: RunInfoStore | None = None,
         variant_changed: Callable[[TenantContext, UUID], object] | None = None,
     ) -> None:
         self.store, self.archive, self._ids, self._now = store, archive, ids, now
         self._variant_changed = variant_changed
+        self._runs = runs
 
     async def estimates(
         self, ctx: TenantContext, queue: Queue, live: list[QueueItem]
@@ -136,7 +139,9 @@ class Queues:
         submitted_by: JsonObject | None = None,
     ) -> tuple[QueueItem, int]:
         check_scope(ctx, scope_id)
-        await self.archive.get_variant(ctx, variant_id)
+        variant = await self.archive.get_variant(ctx, variant_id)
+        if (await self.archive.get_idea(ctx, variant.idea_id)).scope_id != scope_id:
+            raise QueueNotFound
         return await self.store.submit(
             ctx,
             QueueItem(
@@ -169,9 +174,11 @@ class Queues:
         item = await self.store.get_item(ctx, item_id)
         if scope_id is not None and item.scope_id != scope_id:
             raise QueueNotFound
+        variant = await self.archive.get_variant(ctx, item.variant_id)
+        if (await self.archive.get_idea(ctx, variant.idea_id)).scope_id != item.scope_id:
+            raise QueueNotFound
         env = None
         if halve is not None:
-            variant = await self.archive.get_variant(ctx, item.variant_id)
             tunable = variant.config.get("tunable")
             key = f"HP_{halve.upper()}"
             raw = item.env.get(key)
@@ -253,6 +260,10 @@ class Queues:
         if picked is None:
             return None
         item, gpus = picked
+        variant = await self.archive.get_variant(ctx, item.variant_id)
+        idea = await self.archive.get_idea(ctx, variant.idea_id)
+        if idea.scope_id != scope_id:
+            raise QueueNotFound
         try:
             claimed = await self.store.transition(
                 ctx,
@@ -266,8 +277,6 @@ class Queues:
             )
         except QueueChanged:
             return None
-        variant = await self.archive.get_variant(ctx, item.variant_id)
-        idea = await self.archive.get_idea(ctx, variant.idea_id)
         env = {str(k): str(v) for k, v in claimed.env.items()}
         env.update(
             CUDA_VISIBLE_DEVICES=",".join(str(g) for g in gpus),
@@ -277,11 +286,44 @@ class Queues:
         )
         return Claim(claimed, gpus, env)
 
+    async def _report_item(
+        self, ctx: TenantContext, item_id: UUID, run_id: UUID | None
+    ) -> QueueItem:
+        item = await self.store.get_item(ctx, item_id)
+        variant = await self.archive.get_variant(ctx, item.variant_id)
+        if (await self.archive.get_idea(ctx, variant.idea_id)).scope_id != item.scope_id:
+            raise QueueNotFound
+        if run_id is not None and item.run_id not in (None, run_id):
+            raise QueueNotFound
+        linked = run_id or item.run_id
+        if self._runs and linked is not None:
+            try:
+                info = await self._runs.get(ctx, linked)
+            except RunNotFound:
+                raise QueueNotFound from None
+            if info.queue_item_id != item.id or info.variant_id != item.variant_id:
+                raise QueueNotFound
+            # A requeue keeps its id but loses the association with the previous run.
+            if item.run_id is None and info.end_reason is not None:
+                raise QueueNotFound
+        return item
+
     async def started(
         self, ctx: TenantContext, item_id: UUID, run_id: UUID | None = None
     ) -> QueueItem:
+        current = await self._report_item(ctx, item_id, run_id)
+        # A lost start response can lead to an identical confirmation. Only
+        # the same bound run can acknowledge a retry without another write.
+        if run_id is not None and current.state == "running" and current.run_id == run_id:
+            return current
         item = await self.store.transition(
-            ctx, item_id, ("dispatching",), "running", self._now(), run_id=run_id
+            ctx,
+            item_id,
+            ("dispatching",),
+            "running",
+            self._now(),
+            run_id=run_id,
+            expected_version=current.version,
         )
         await self._changed(ctx, item.variant_id)
         return item
@@ -294,6 +336,7 @@ class Queues:
     async def finished(
         self, ctx: TenantContext, item_id: UUID, exit_code: int, run_id: UUID | None = None
     ) -> QueueItem:
+        current = await self._report_item(ctx, item_id, run_id)
         item = await self.store.transition(
             ctx,
             item_id,
@@ -301,6 +344,7 @@ class Queues:
             "done",
             self._now(),
             run_id=run_id,
+            expected_version=current.version,
             note=f"退出码 {exit_code}",
         )
         await self._changed(ctx, item.variant_id)

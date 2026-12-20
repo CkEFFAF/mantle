@@ -126,11 +126,15 @@ class Run:
         if existing:
             # The queue worker already created this run (MANTLE_RUN_ID): attach to it instead of
             # creating a second experiment, so the supervisor's events and the script's metrics meet.
+            from uuid import UUID
+
+            try:
+                existing = str(UUID(existing))
+            except ValueError:
+                raise MantleError("Invalid run id") from None
             status, reply = self._call("PATCH", f"/v1/experiments/{existing}", body, attempts=3)
             if status != 200:
-                raise MantleError(
-                    f"Could not attach to run {existing} ({status}): {_message(reply)}"
-                )
+                raise MantleError(f"Could not attach to the run ({status}): {_message(status)}")
         else:
             status, reply = self._call(
                 "POST",
@@ -502,16 +506,22 @@ class Run:
             body["summary"] = {
                 "_sdk": {"dropped_points": self._dropped, "skipped_non_finite": self._skipped}
             }
+        if self.events is not None:
+            # PATCH also closes legacy research runs. Persist a precise stop
+            # reason first so that its generic status cannot win the race.
+            try:
+                end: dict[str, Any] = {"reason": self._end_reason, "note": self._end_note}
+                if self._stop_rule_id:
+                    end["stop_rule_id"] = self._stop_rule_id
+                self._call("POST", f"/v1/research/runs/{self.id}/end", end, attempts=3)
+            except (MantleError, OSError):
+                _LOG.warning("Run end not recorded")
         code, _ = self._call("PATCH", self._path, body, attempts=3)
         if code != 200:
             raise MantleError(f"Could not finish the run ({code}): {_message(code)}")
         self.status = status
         if self.events is not None:
             try:
-                end: dict[str, Any] = {"reason": self._end_reason, "note": self._end_note}
-                if self._stop_rule_id:
-                    end["stop_rule_id"] = self._stop_rule_id
-                self._call("POST", f"/v1/research/runs/{self.id}/end", end, attempts=3)
                 if self._end_reason.startswith("stopped"):
                     self.events.emit(
                         "exp.run.stopped",

@@ -122,13 +122,19 @@ async def _link_queue_item(
     clock: Clock = request.app.state.research_clock
     store = PostgresQueueStore(database, PostgresEventLog(database, clock))
     try:
+        # The worker's /started confirms launch. A later script may supply
+        # a link for an older worker that started without pre-creating the run.
+        item = await store.get_item(principal.tenant(), item_id)
+        if item.state != "running" or item.run_id is not None:
+            return
         await store.transition(
             principal.tenant(),
             item_id,
-            ("dispatching", "running"),
+            ("running",),
             "running",
             clock.now(),
             run_id=run_id,
+            expected_version=item.version,
         )
     except (QueueNotFound, QueueChanged):
         return
@@ -151,7 +157,12 @@ def _reply(info: RunInfo) -> RunReply:
 
 
 @router.get("/{experiment_id}", responses=_ERRORS)
-async def get_run(experiment_id: UUID, principal: SdkReader, service: Service) -> RunReply:
+async def get_run(
+    request: Request, experiment_id: UUID, principal: SdkReader, service: Service
+) -> RunReply:
+    from .research_sync import reconcile_runs
+
+    await reconcile_runs(request, principal.tenant())
     try:
         return _reply(await service.store.get(principal.tenant(), experiment_id))
     except _HANDLED as error:

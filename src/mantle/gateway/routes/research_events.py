@@ -235,7 +235,7 @@ async def list_events(
     check_scope_owner(principal, scope)
     response.headers["Cache-Control"] = "no-store"
     found = await service.store.events(
-        principal.tenant(), run_id=run_id, scope_id=scope, kind=kind, limit=limit
+        principal.tenant(), run_id=run_id, scope_id=scope, kind=kind, limit=limit, timeline=True
     )
     return [_event(e) for e in found]
 

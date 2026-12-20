@@ -125,7 +125,16 @@ def gpu_busy(pid: int) -> bool | None:
         for parts in (line.split(",") for line in gpus.stdout.splitlines())
         if len(parts) == 2
     }
-    return any(float(util.get(u, "0") or 0) >= 5 for u in mine)
+    # MIG, WDDM and some older drivers return N/A for utilisation.
+    # Missing samples must not unwind supervision while the child is alive.
+    known = [
+        int(util[u])
+        for u in mine
+        if u in util and util[u].isascii() and util[u].isdecimal() and len(util[u]) <= 3
+    ]
+    if any(5 <= value <= 100 for value in known):
+        return True
+    return False if len(known) == len(mine) and all(value < 5 for value in known) else None
 
 
 def supervise(
@@ -173,9 +182,14 @@ def supervise(
     ]
     for reader in readers:
         reader.start()
+    last_heartbeat = started
     while process.poll() is None:
         time.sleep(5)
-        idle = (clock() - last_output[0]) / 60
+        now = clock()
+        if now - last_heartbeat >= 60:
+            events.heartbeat()
+            last_heartbeat = now
+        idle = (now - last_output[0]) / 60
         if idle >= stall_minutes and not stalled[0]:
             busy = gpu_check(process.pid)
             if busy is True:  # quiet but computing: not stuck
@@ -248,18 +262,18 @@ def _own_run(client: Any, scope: str) -> str | None:
 def _close_own_run(client: Any, run_id: str, code: int) -> None:
     """If the script did not end the run itself, end it from the exit code."""
     try:
-        info = client.call("GET", f"/v1/research/runs/{run_id}")
-        if info.get("end_reason"):
-            return
+        # /end is first-writer-wins. A write-only SDK token cannot GET the run.
         reason = (
             "finished" if code == 0 else "crashed" if code < 0 or code in (137, 143) else "failed"
         )
-        client.call(
+        info = client.call(
             "POST",
             f"/v1/research/runs/{run_id}/end",
             {"reason": reason, "note": f"进程退出码 {code}"},
         )
-        client.call("PATCH", f"/v1/experiments/{run_id}", {"status": reason})
+        actual = info.get("end_reason") or reason
+        status = actual if actual in ("failed", "crashed") else "finished"
+        client.call("PATCH", f"/v1/experiments/{run_id}", {"status": status})
     except Exception:  # noqa: BLE001
         print("mantle: could not close the run", file=sys.stderr)
 
@@ -286,13 +300,21 @@ def main(command: list[str]) -> int:
         if run_id:
             env["MANTLE_RUN_ID"] = run_id
     events = Events(
-        transport, scope, run_id, queue_item=os.environ.get("MANTLE_QUEUE_ITEM") or None
+        transport,
+        scope,
+        run_id,
+        queue_item=os.environ.get("MANTLE_QUEUE_ITEM") or None,
+        supervisor=True,
     )
     try:
         stall = float(os.environ.get("MANTLE_STALL_MINUTES", STALL_MINUTES))
     except ValueError:
         stall = STALL_MINUTES
-    code = supervise(command, events, stall_minutes=max(1.0, stall), env=env)
+    try:
+        code = supervise(command, events, stall_minutes=max(1.0, stall), env=env)
+    except OSError:
+        print("mantle: supervised command unavailable", file=sys.stderr)
+        code = 127
     if own and run_id:
         _close_own_run(client, run_id, code)
     return code

@@ -51,6 +51,12 @@ class Runs:
         via = launched_by.get("via", "sdk")
         if kind not in ("user", "bot") or via not in ("sdk", "queue", "import"):
             raise InvalidRun("launched_by")
+        try:
+            previous = await self.store.get(ctx, experiment_id)
+        except RunNotFound:
+            previous = RunInfo(experiment_id)
+        if previous.end_reason is not None:
+            raise InvalidRun("end_reason")
         info = await self.store.save(
             ctx,
             RunInfo(
@@ -59,6 +65,8 @@ class Runs:
                 queue_item_id,
                 {k: launched_by[k] for k in ("kind", "id", "via") if k in launched_by},
                 check_snapshot(snapshot),
+                outcome=previous.outcome,
+                outcome_note=previous.outcome_note,
             ),
             self._now(),
         )

@@ -14,13 +14,21 @@ from mantle.core.tenancy import TenantContext
 from .registry import tenant_query
 from .research_audit import audit_change
 from .research_changes import ResearchChanges
-from .research_runs_protocol import RunInfo, RunNotFound
+from .research_runs_protocol import RunInfo, RunNotFound, check_run_change
 
 _R = (
     "experiment_id,variant_id,queue_item_id,launched_by,snapshot,end_reason,end_note,outcome,"
     "outcome_note,stop_rule_id,updated_at,xmin::text::bigint AS stamp"
 )
 _LOCK_RUN = "SELECT id FROM public.experiments WHERE owner_id=$1 AND id=$2 FOR UPDATE"
+_QUEUE_LINK = """
+    SELECT q.id FROM public.research_queue_items q
+    JOIN public.research_variants v ON v.owner_id=q.owner_id AND v.id=q.variant_id
+    JOIN public.research_ideas i ON i.owner_id=q.owner_id AND i.id=v.idea_id AND i.scope_id=q.scope_id
+    WHERE q.owner_id=$1 AND q.id=$2 AND q.variant_id=$3
+      AND q.state IN ('dispatching','running') AND (q.run_id=$4 OR (q.run_id IS NULL AND $5::bool))
+    FOR SHARE OF q
+"""
 _QUEUE_SCOPE = "SELECT scope_id FROM public.research_queue_items WHERE owner_id=$1 AND id=$2"
 _GET = "SELECT " + _R + " FROM public.research_runs WHERE owner_id=$1 AND experiment_id=$2"
 _FOR = (
@@ -117,6 +125,18 @@ class PostgresRunInfoStore(ResearchChanges):
             if not await conn.fetchval(_LOCK_RUN, ctx.user_id, info.experiment_id):
                 raise RunNotFound
             before = await conn.fetchrow(_GET, ctx.user_id, info.experiment_id)
+            old = _info(before) if before else None
+            check_run_change(old, info)
+            if info.queue_item_id is not None and (old is None or old.queue_item_id is None):
+                if not await conn.fetchval(
+                    _QUEUE_LINK,
+                    ctx.user_id,
+                    info.queue_item_id,
+                    info.variant_id,
+                    info.experiment_id,
+                    old is None,
+                ):
+                    raise RunNotFound
             try:
                 row = await conn.fetchrow(
                     _SAVE,
@@ -137,7 +157,6 @@ class PostgresRunInfoStore(ResearchChanges):
                 raise RunNotFound from None
             assert row is not None
             saved = _info(row)
-            old = _info(before) if before else None
             action, inverse = _run_audit(old, saved, row["stamp"])
             scope = None
             if info.variant_id is not None:

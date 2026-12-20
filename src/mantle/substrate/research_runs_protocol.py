@@ -59,6 +59,22 @@ class RunInfo:
     updated_at: datetime | None = None
 
 
+def check_run_change(old: RunInfo | None, new: RunInfo) -> None:
+    """A late checkpoint, re-registration or stale end may not move or reopen a run."""
+    if old is None:
+        return
+    if (old.variant_id is not None and new.variant_id != old.variant_id) or (
+        old.queue_item_id is not None and new.queue_item_id != old.queue_item_id
+    ):
+        raise RunNotFound
+    if old.end_reason is not None and (new.end_reason, new.end_note, new.stop_rule_id) != (
+        old.end_reason,
+        old.end_note,
+        old.stop_rule_id,
+    ):
+        raise InvalidRun("end_reason")
+
+
 def redact(value: Any) -> Any:
     """Replace values whose key looks secret, at any depth."""
     if isinstance(value, dict):

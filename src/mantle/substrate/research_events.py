@@ -42,7 +42,8 @@ _NEW = (
 )
 _BY_RUN = (
     "SELECT " + _E + " FROM public.research_events WHERE owner_id=$1 AND run_id=$2"
-    " AND ($3::text IS NULL OR kind=$3) ORDER BY created_at, seq, id LIMIT $4"
+    " AND ($3::text IS NULL OR kind=$3) AND ($5::text IS NULL OR scope_id=$5)"
+    " ORDER BY CASE WHEN $6::bool THEN created_at END, seq, created_at, id LIMIT $4"
 )
 _BY_SCOPE = (
     "SELECT " + _E + " FROM public.research_events WHERE owner_id=$1"
@@ -159,11 +160,14 @@ class PostgresEventStore(ResearchChanges):
         scope_id: str | None = None,
         kind: str | None = None,
         limit: int = 200,
+        timeline: bool = False,
     ) -> list[Event]:
         limit = max(1, min(limit, 1000))
         async with self._db.tenant_transaction(ctx) as conn:
             if run_id is not None:
-                rows = await conn.fetch(_BY_RUN, ctx.user_id, run_id, kind, limit)
+                rows = await conn.fetch(
+                    _BY_RUN, ctx.user_id, run_id, kind, limit, scope_id, timeline
+                )
             else:
                 rows = await conn.fetch(_BY_SCOPE, ctx.user_id, scope_id, kind, limit)
         return [_event(r) for r in rows]

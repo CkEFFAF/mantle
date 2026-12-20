@@ -13,6 +13,7 @@ from fastapi import Request
 
 from mantle.core.tenancy import TenantContext
 from mantle.research.runs import Runs
+from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.experiments import PostgresExperimentStore
 from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_runs import PostgresRunInfoStore
@@ -26,8 +27,9 @@ async def _runs(request: Request) -> tuple[Runs, PostgresExperimentStore]:
     database = await identity_database(request)
     state = request.app.state
     clock = getattr(state, "research_clock", None) or state.experiment_clock
+    log = PostgresEventLog(database, clock)
     return Runs(
-        PostgresRunInfoStore(database), PostgresResearchStore(database), clock.now
+        PostgresRunInfoStore(database, log), PostgresResearchStore(database, log), clock.now
     ), PostgresExperimentStore(database)
 
 

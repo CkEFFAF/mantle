@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -127,6 +127,8 @@ def changed(old: list[dict[str, Any]] | None, new: list[dict[str, Any]]) -> bool
 class _Child:
     process: subprocess.Popen[str]
     signalled: bool = False
+    run_id: str | None = None
+    receipt_attempted: threading.Event = field(default_factory=threading.Event)
 
 
 class Worker:
@@ -191,6 +193,7 @@ class Worker:
         except Exception:  # noqa: BLE001 - transient transport or decoding failure
             print("mantle: stop requests unavailable", file=sys.stderr)
             stops = []
+        stopped: list[_Child] = []
         for stop in stops:
             item, stop_id, version = stop.get("queue_item_id"), stop.get("id"), stop.get("version")
             if (
@@ -204,7 +207,13 @@ class Worker:
                 continue
             child = children.get(item)
             with self._lock:
-                if not child or self._running.get(item) is not child or child.signalled:
+                if (
+                    not child
+                    or self._running.get(item) is not child
+                    or child.signalled
+                    or stop.get("run_id") not in (None, child.run_id)
+                    or stop.get("device_id") not in (None, self.device_id)
+                ):
                     continue
                 try:
                     if child.process.poll() is not None:
@@ -217,7 +226,10 @@ class Worker:
                     continue
                 child.signalled = True
                 self._receipts[stop_id] = version
+                stopped.append(child)
         self._flush_receipts()
+        for child in stopped:
+            child.receipt_attempted.set()
 
     def claim(self) -> dict[str, Any] | None:
         reply = self.client.call(
@@ -282,17 +294,28 @@ class Worker:
             raise
         env = dict(os.environ)
         env.update(claim.get("env", {}))
+        # A stale parent id must never attach this script to the previous job.
+        env.pop("MANTLE_RUN_ID", None)
+        env["MANTLE_SCOPE"] = self.scope
+        env["MANTLE_QUEUE_ITEM"] = item["id"]
         run_id = self.open_run(item, claim)
         if run_id:
             env["MANTLE_RUN_ID"] = run_id
-        events = Events(self.client._send, self.scope, run_id, queue_item=item["id"])
+        events = Events(
+            self.client._send, self.scope, run_id, queue_item=item["id"], supervisor=True
+        )
+
+        owned: _Child | None = None
 
         def register(process: subprocess.Popen[str]) -> None:
+            nonlocal owned
+            owned = _Child(process, run_id=run_id)
             with self._lock:
-                self._running[item["id"]] = _Child(process)
+                self._running[item["id"]] = owned
 
         def body() -> None:
             started = False
+            code = 127
             try:
                 self.client.call(
                     "POST",
@@ -304,7 +327,12 @@ class Worker:
                     code = supervise(command, events, env=env, cwd=str(workdir), on_start=register)
                 finally:
                     with self._lock:
-                        self._running.pop(item["id"], None)
+                        if self._running.get(item["id"]) is owned:
+                            self._running.pop(item["id"], None)
+                    # A process may die immediately after terminate(). Give the
+                    # delivery receipt a chance to arrive before /finished.
+                    if owned is not None and owned.signalled:
+                        owned.receipt_attempted.wait(timeout=10)
                 self.client.call(
                     "POST",
                     f"/v1/research/queue/items/{item['id']}/finished",
@@ -312,7 +340,11 @@ class Worker:
                 )
             except Exception:  # noqa: BLE001
                 path = "finished" if started else "failed"
-                payload = {"exit_code": 127} if started else {"note": "could not start"}
+                payload = (
+                    {"exit_code": code, **({"run_id": run_id} if run_id else {})}
+                    if started
+                    else {"note": "could not start"}
+                )
                 try:
                     self.client.call(
                         "POST", f"/v1/research/queue/items/{item['id']}/{path}", payload

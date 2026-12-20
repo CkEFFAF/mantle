@@ -97,7 +97,7 @@ _I_RANK = (
     " WHERE q.owner_id=$1 AND q.scope_id=$2 AND q.id=o.id"
 )
 _I_SCOPE = "SELECT scope_id FROM public.research_queue_items WHERE owner_id=$1 AND id=$2"
-_I_LOCK = "SELECT state,rank,version FROM public.research_queue_items WHERE owner_id=$1 AND id=$2 FOR UPDATE"
+_I_LOCK = "SELECT state,rank,version,run_id FROM public.research_queue_items WHERE owner_id=$1 AND id=$2 FOR UPDATE"
 _I_MOVE = (
     "UPDATE public.research_queue_items SET state=$3,"
     " device_id=CASE WHEN $3='queued' THEN NULL ELSE coalesce($4,device_id) END, lease_until=$5,"
@@ -370,6 +370,7 @@ class PostgresQueueStore(ResearchChanges):
         device_id: UUID | None = None,
         lease_until: datetime | None = None,
         run_id: UUID | None = None,
+        expected_version: int | None = None,
         note: str | None = None,
         resources: JsonObject | None = None,
         env: JsonObject | None = None,
@@ -387,7 +388,11 @@ class PostgresQueueStore(ResearchChanges):
             if locked is None or found is None:
                 raise QueueNotFound
             queue = _queue(locked)
-            if found["state"] not in expected:
+            if run_id is not None and found["run_id"] not in (None, run_id):
+                raise QueueNotFound
+            if found["state"] not in expected or (
+                expected_version is not None and found["version"] != expected_version
+            ):
                 raise QueueChanged(queue.revision)
             rank = 0
             if state == "queued" and found["state"] != "queued":

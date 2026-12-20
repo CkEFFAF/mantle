@@ -59,6 +59,7 @@ class InMemoryEventStore:
         scope_id: str | None = None,
         kind: str | None = None,
         limit: int = 200,
+        timeline: bool = False,
     ) -> list[Event]:
         limit = max(1, min(limit, 1000))
         rows = [
@@ -66,12 +67,14 @@ class InMemoryEventStore:
             for (o, _), e in self._events.items()
             if o == ctx.user_id
             and (run_id is None or e.run_id == run_id)
-            and (scope_id is None or run_id is not None or e.scope_id == scope_id)
+            and (scope_id is None or e.scope_id == scope_id)
             and (kind is None or e.kind == kind)
         ]
         if run_id is not None:
             # SDK and supervisor each count their own seq: order by when it happened, then seq
             rows.sort(key=lambda e: (e.created_at or datetime.min, e.seq, e.id))
+            if not timeline:
+                rows.sort(key=lambda e: e.seq)
         else:
             rows.sort(key=lambda e: e.id)
             rows.sort(key=lambda e: e.created_at or datetime.min, reverse=True)

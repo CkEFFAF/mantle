@@ -132,6 +132,7 @@ def test_once_supervises_its_own_child_until_exit_and_flushes_receipt(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, persistent_failure: bool
 ) -> None:
     process = child()
+    process.stdout = io.StringIO()
     process.stderr = io.StringIO()
     process.returncode = -15
     terminated = threading.Event()

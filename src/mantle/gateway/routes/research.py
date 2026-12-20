@@ -321,8 +321,8 @@ async def list_ideas(
 ) -> list[IdeaReply]:
     from .research_sync import reconcile_runs
 
-    await reconcile_runs(request, principal.tenant())
     check_scope_owner(principal, scope)
+    await reconcile_runs(request, principal.tenant())
     response.headers["Cache-Control"] = "no-store"
     return [_idea(t) for t in await service.tree(principal.tenant(), scope, q=q, status=status)]
 

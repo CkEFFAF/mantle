@@ -130,6 +130,7 @@ class InMemoryQueueStore:
         device_id: UUID | None = None,
         lease_until: datetime | None = None,
         run_id: UUID | None = None,
+        expected_version: int | None = None,
         note: str | None = None,
         resources: JsonObject | None = None,
         env: JsonObject | None = None,
@@ -137,7 +138,11 @@ class InMemoryQueueStore:
         if note is not None and len(note) > 2000:
             raise InvalidQueue("note")
         old = await self.get_item(ctx, item_id)
-        if old.state not in expected:
+        if run_id is not None and old.run_id not in (None, run_id):
+            raise QueueNotFound
+        if old.state not in expected or (
+            expected_version is not None and old.version != expected_version
+        ):
             raise QueueChanged(self._q(ctx, old.scope_id).revision)
         if device_id is not None and (ctx.user_id, device_id) not in self.devices:
             raise QueueNotFound
