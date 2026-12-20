@@ -1,0 +1,263 @@
+"""Browser-owned assignments and review. Duty leases and source copies stay server-side."""
+
+import json
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Request, Response
+from pydantic import BaseModel, ConfigDict, Field
+
+from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
+from mantle.core.protocol import Clock, IdSource, JsonObject
+from mantle.core.tenancy import TenantContext
+from mantle.learning.duties import DUTIES
+from mantle.substrate.bots import PostgresBotStore
+from mantle.substrate.bots_protocol import Bot
+from mantle.substrate.conversations import PostgresConversationStore
+from mantle.substrate.database import Database
+from mantle.substrate.duties import PostgresDutyStore
+from mantle.substrate.duties_protocol import DutyConflict, DutyNotFound, DutyTask
+from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
+from mantle.substrate.memory import PostgresMemoryStore
+from mantle.substrate.memory_protocol import MemoryDraft
+
+from ..authentication import BrowserPrincipal, identity_database
+from ..learning_duties import LearningDuties
+
+router = APIRouter(
+    prefix="/v1/duties",
+    tags=["duties"],
+    responses={code: {"model": ErrorEnvelope} for code in (401, 403, 404, 409, 422)},
+)
+_META = {"x-mantle-idempotent": False}
+
+
+class _Body(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+
+class Assignment(_Body):
+    bot_id: UUID | None
+
+
+class Submission(_Body):
+    duty: str = Field(min_length=1, max_length=96)
+    target_id: UUID
+    source_ids: list[UUID] = Field(default_factory=list, max_length=6)
+    instruction: str = Field(default="", max_length=500)
+
+
+class Feedback(_Body):
+    decision: Literal["adopt", "modify", "reject"]
+    note: str = Field(default="", max_length=500)
+
+
+class Reply(_Body):
+    id: UUID
+    bot_id: UUID
+    duty: str
+    status: str
+    subject: JsonObject
+    draft: JsonObject | None
+    feedback: JsonObject | None
+
+
+def _reply(task: DutyTask) -> Reply:
+    output = task.output
+    if output and task.duty == "learning.questions":
+        # Never expose answers via a second read API.
+        output = {"status": "draft", "draft_id": output.get("draft_id")}
+    return Reply(
+        id=task.id,
+        bot_id=task.bot_id,
+        duty=task.duty,
+        status=task.status,
+        subject=task.subject,
+        draft=output,
+        feedback=task.feedback,
+    )
+
+
+@contextmanager
+def _errors() -> Iterator[None]:
+    try:
+        yield
+    except (DutyNotFound, LearningNotFound):
+        raise MantleError(ErrorCode.NOT_FOUND, "Item unavailable", status_code=404) from None
+    except (DutyConflict, LearningConflict):
+        raise MantleError(
+            ErrorCode.STATE_CONFLICT, "Duty or target changed", status_code=409
+        ) from None
+    except InvalidLearning:
+        raise MantleError(
+            ErrorCode.VALIDATION_FAILED, "Invalid duty input", status_code=422
+        ) from None
+
+
+class Duties:
+    def __init__(self, database: Database, clock: Clock, ids: IdSource) -> None:
+        self.db, self.clock, self.ids = database, clock, ids
+        self.events = PostgresEventLog(database, clock)
+        self.bots = PostgresBotStore(database, self.events)
+        self.tasks = PostgresDutyStore(database)
+        self.learning = LearningDuties(database, clock, ids)
+
+    async def bot(
+        self, ctx: TenantContext, duty: str, bot_id: UUID | None, chat: UUID | None = None
+    ) -> Bot:
+        if duty not in DUTIES:
+            raise DutyNotFound
+        current = (await self.tasks.assignments(ctx)).get(duty)
+        key = bot_id or current
+        bot = await self.bots.get(ctx, key) if key else None
+        if bot is None:
+            raise DutyNotFound
+        if chat is not None:
+            room = await PostgresConversationStore(self.db, self.events).get(ctx, chat)
+            if room is None or room.archived_at or bot.id not in room.bot_ids:
+                raise DutyNotFound
+        if bot.status != "active" or current not in (None, bot.id):
+            raise DutyConflict
+        return bot
+
+    async def submit(
+        self, ctx: TenantContext, duty: str, target: UUID, bot: Bot, data: JsonObject
+    ) -> DutyTask:
+        spec = DUTIES[duty]
+        subject: JsonObject = {spec.subject_key: str(target)}
+        snapshot = await self.learning.prepare(ctx, duty, subject, data)
+        now = self.clock.now()
+        await self.tasks.assign(ctx, duty, bot.id, now, only_if_empty=True)
+        return await self.tasks.create(
+            ctx,
+            DutyTask(
+                self.ids(),
+                bot.id,
+                duty,
+                subject,
+                snapshot,
+                now,
+                scope_id=bot.scope_id,
+                description=f"{duty} · {target} · {', '.join(spec.tools)}",
+            ),
+        )
+
+    async def review(self, ctx: TenantContext, key: UUID, body: Feedback) -> DutyTask:
+        now = self.clock.now()
+        async with self.db.unit_of_work(ctx) as work:
+            task = await self.tasks.feedback(ctx, key, body.model_dump(mode="json"), now, work=work)
+            bot = await self.bots.get(ctx, task.bot_id, work=work)
+            if bot is None or task.scope_id != bot.scope_id:
+                raise DutyNotFound
+            memory = MemoryDraft(
+                self.ids(),
+                bot.scope_id,
+                "preference",
+                f"{task.duty} · {body.decision} {body.note.strip()}".rstrip(),
+                authority_bot_id=bot.id,
+                trust="untrusted",
+                provenance={"source": "duty_feedback", "duty": task.duty, "task_id": str(task.id)},
+            )
+            await PostgresMemoryStore(self.db, self.events, ids=self.ids).remember(
+                ctx, memory, now, work=work
+            )
+        return task
+
+
+async def services(request: Request) -> Duties:
+    return Duties(
+        await identity_database(request),
+        request.app.state.learning_clock,
+        request.app.state.learning_ids,
+    )
+
+
+async def preflight(
+    request: Request, ctx: TenantContext, duty: str, bot_id: UUID, chat: UUID | None
+) -> Bot:
+    with _errors():
+        return await (await services(request)).bot(ctx, duty, bot_id, chat)
+
+
+async def submit_learning(
+    request: Request, ctx: TenantContext, duty: str, target: UUID, bot: Bot
+) -> UUID:
+    with _errors():
+        return (await (await services(request)).submit(ctx, duty, target, bot, {})).id
+
+
+@router.get("", openapi_extra=_META)
+async def assignments(
+    request: Request, response: Response, principal: BrowserPrincipal
+) -> dict[str, UUID | None]:
+    response.headers["Cache-Control"] = "no-store"
+    assigned = await (await services(request)).tasks.assignments(principal.tenant())
+    return {name: assigned.get(name) for name in DUTIES}
+
+
+@router.put("/assignments/{duty}", openapi_extra=_META)
+async def assign(
+    duty: str, body: Assignment, request: Request, principal: BrowserPrincipal
+) -> Assignment:
+    api = await services(request)
+    ctx = principal.tenant()
+    with _errors():
+        if duty not in DUTIES:
+            raise DutyNotFound
+        if body.bot_id is not None:
+            bot = await api.bots.get(ctx, body.bot_id)
+            if bot is None:
+                raise DutyNotFound
+            if bot.status != "active":
+                raise DutyConflict
+        await api.tasks.assign(ctx, duty, body.bot_id, api.clock.now())
+    return body
+
+
+@router.post("/tasks", status_code=201, openapi_extra=_META)
+async def submit(body: Submission, request: Request, principal: BrowserPrincipal) -> Reply:
+    api = await services(request)
+    ctx = principal.tenant()
+    with _errors():
+        bot = await api.bot(ctx, body.duty, None)
+        data: JsonObject = {
+            "instruction": body.instruction,
+            "source_ids": [str(i) for i in body.source_ids],
+        }
+        return _reply(await api.submit(ctx, body.duty, body.target_id, bot, data))
+
+
+@router.get("/tasks/{task_id}", openapi_extra=_META)
+async def detail(
+    task_id: UUID, request: Request, response: Response, principal: BrowserPrincipal
+) -> Reply:
+    response.headers["Cache-Control"] = "no-store"
+    with _errors():
+        return _reply(await (await services(request)).tasks.get(principal.tenant(), task_id))
+
+
+@router.post("/tasks/{task_id}/feedback", openapi_extra=_META)
+async def feedback(
+    task_id: UUID, body: Feedback, request: Request, principal: BrowserPrincipal
+) -> Reply:
+    with _errors():
+        return _reply(await (await services(request)).review(principal.tenant(), task_id, body))
+
+
+@router.get("/tasks/{task_id}/reference", openapi_extra=_META)
+async def reference(
+    task_id: UUID, request: Request, response: Response, principal: BrowserPrincipal
+) -> dict[str, str]:
+    """Prepare an unsent quotation for the same bot. No room, message or run is created."""
+    response.headers["Cache-Control"] = "no-store"
+    with _errors():
+        task = await (await services(request)).tasks.get(principal.tenant(), task_id)
+        if task.status != "done":
+            raise DutyConflict
+        quote = json.dumps(
+            {"target": task.subject, "draft": _reply(task).draft}, ensure_ascii=False
+        )
+        return {"bot_id": str(task.bot_id), "text": f"引用 {task.duty} · {task.id}\n{quote[:3600]}"}

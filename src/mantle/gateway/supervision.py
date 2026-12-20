@@ -77,6 +77,7 @@ from .context_compilation import (
 )
 from .context_recall import ContextRecall, recall_excerpt, render_recall
 from .device_work import LinkBridge
+from .duty_jobs import duty_worker
 from .model_router import RouterCaller, process_router, query_embedding
 from .quarantine import allowed_preload, isolate_selected, isolated_reader
 from .readiness import DatabaseProvider
@@ -762,6 +763,19 @@ async def run_supervision(app: FastAPI, config: Settings) -> AsyncIterator[None]
             with suppress(TimeoutError):
                 await asyncio.wait_for(wake.wait(), POLL_INTERVAL)
 
+    async def follow_duties() -> None:
+        worker: Worker | None = None
+        while True:
+            try:
+                database = await provider.get()
+                if worker is None and database is not None and await database.schema_ready():
+                    worker = duty_worker(app, database)
+                if worker is not None and await worker.run_once():
+                    continue
+            except* CONNECTION_ERRORS:
+                _LOGGER.warning("Duty worker waiting for PostgreSQL")
+            await asyncio.sleep(POLL_INTERVAL)
+
     async def follow_runs() -> None:
         work: PostgresSupervisionWork | None = None
         while True:
@@ -793,6 +807,8 @@ async def run_supervision(app: FastAPI, config: Settings) -> AsyncIterator[None]
     routes = asyncio.create_task(follow_routes(), name="mantle-routing")
     runs = asyncio.create_task(follow_runs(), name="mantle-supervision")
     followers = [routes, runs]
+    if getattr(app.state, "run_bots", True):
+        followers.append(asyncio.create_task(follow_duties(), name="mantle-duties"))
     if "m4" in config.features:
         followers.append(
             asyncio.create_task(

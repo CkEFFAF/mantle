@@ -52,6 +52,7 @@ from .routes import (
     device_sync,
     devices,
     documents,
+    duties,
     episodes,
     evaluations,
     experiments,
@@ -362,6 +363,7 @@ def create_app(
             workspaces.install(app, clock=clock, ids=next_id)
             daily.install(app, clock=clock, ids=next_id, public_url=config.public_url)
             learning.install(app, clock=clock, ids=next_id)
+            app.include_router(duties.router)
             research.install(app, clock=clock, ids=next_id)
             if "m3" in config.features:
                 episodes.install(app)

@@ -31,7 +31,7 @@ from mantle.substrate.learning_content_protocol import (
 from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
 
 from ..authentication import BrowserPrincipal, identity_database
-from .daily_tasks import hand_to_bot
+from .duties import preflight, submit_learning
 
 router = APIRouter(prefix="/v1/learning", tags=["learning"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -116,7 +116,7 @@ class BookPatch(_Body):
 class ApproveBody(_Body):
     version: int = Field(ge=1)
     writer: UUID | None = None
-    """The learning bot that writes the chapter now (its task goes to ``chat``)."""
+    """Run writing privately. A legacy chat ID only verifies membership."""
     chat: UUID | None = None
 
 
@@ -133,7 +133,7 @@ class ReviewBody(_Body):
 
 class RewriteBody(_Body):
     writer: UUID
-    chat: UUID
+    chat: UUID | None = None
 
 
 class FinalizeBody(_Body):
@@ -352,23 +352,18 @@ async def approve_outline(
     service: Service,
 ) -> ApproveReply:
     ctx = principal.tenant()
+    bot = (
+        await preflight(request, ctx, "learning.write", body.writer, body.chat)
+        if body.writer
+        else None
+    )
     try:
         chapter = await service.approve_outline(ctx, chapter_id, body.version)
-        brief = await service.writing_brief(ctx, chapter) if body.writer and body.chat else None
     except _HANDLED as error:
         _fail(error)
-    task_id = None
-    if brief is not None and body.writer and body.chat:
-        _, task_id = await hand_to_bot(
-            request,
-            ctx,
-            bot_id=body.writer,
-            conversation_id=body.chat,
-            text=f"写第 {chapter.idx + 1} 章「{chapter.title}」",
-            title=f"写章节：{chapter.title}",
-            brief=brief,
-            source="learning.write",
-        )
+    task_id = (
+        await submit_learning(request, ctx, "learning.write", chapter_id, bot) if bot else None
+    )
     return ApproveReply(chapter=_chapter(chapter), task_id=task_id)
 
 
@@ -398,28 +393,8 @@ async def rewrite_section(
 ) -> TaskReply:
     """Ask the writer to rewrite one section by the user's feedback."""
     ctx = principal.tenant()
-    try:
-        section = await service.content.get_section(ctx, section_id)
-        chapter = await service.content.get_chapter(ctx, section.chapter_id)
-        if chapter.status == "final":
-            raise LearningConflict(chapter.version)
-        brief = await service.writing_brief(
-            ctx,
-            chapter,
-            feedback=f"只重写第 {section.idx + 1} 节「{section.title}」（idx={section.idx}）：{section.feedback or '未写原因'}",
-        )
-    except _HANDLED as error:
-        _fail(error)
-    _, task_id = await hand_to_bot(
-        request,
-        ctx,
-        bot_id=body.writer,
-        conversation_id=body.chat,
-        text=f"按反馈重写「{section.title}」",
-        title=f"重写：{section.title}",
-        brief=brief,
-        source="learning.rewrite",
-    )
+    bot = await preflight(request, ctx, "learning.rewrite", body.writer, body.chat)
+    task_id = await submit_learning(request, ctx, "learning.rewrite", section_id, bot)
     return TaskReply(task_id=task_id)
 
 

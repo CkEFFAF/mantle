@@ -80,6 +80,7 @@ async def test_learning_web_http(
                 return {CSRF_HEADER: stepped.headers[CSRF_HEADER]}
 
             assert (await owner.get("/v1/learning/graph")).status_code == 401
+            assert (await owner.get("/v1/duties")).status_code == 401
             mine = await login(owner, OWNER, step_up=False)
             theirs = await login(stranger, STRANGER, step_up=False)
             assert (
@@ -197,6 +198,42 @@ async def test_learning_web_http(
             assert added.json()["task_id"] is not None
             task = (await owner.get(f"/v1/tasks/{added.json()['task_id']}")).json()
             assert source["id"] in task["description"] and "learning.suggest" in task["description"]
+            assert task["conversation_id"] is None
+            assert (await owner.get("/v1/duties")).json()["learning.extract"] == coach
+            endpoint = f"/v1/duties/tasks/{added.json()['task_id']}"
+            view = await owner.get(endpoint)
+            assert view.status_code == 200 and view.headers["Cache-Control"] == "no-store"
+            assert view.json()["subject"] == {"source_id": source["id"]}
+            assert not ({"lease_id", "input", "lease_until"} & view.json().keys())
+            assert (await stranger.get(endpoint)).status_code == 404
+            assert (await stranger.get(endpoint + "/reference")).status_code == 404
+            assert (
+                await stranger.post(
+                    endpoint + "/feedback", headers=theirs, json={"decision": "adopt"}
+                )
+            ).status_code == 404
+            assignment = "/v1/duties/assignments/learning.extract"
+            assert (await owner.put(assignment, json={"bot_id": coach})).status_code == 403
+            assert (
+                await stranger.put(assignment, json={"bot_id": coach}, headers=theirs)
+            ).status_code == 404
+            assert (
+                await owner.put(assignment, json={"bot_id": coach}, headers=mine)
+            ).status_code == 200
+            submission = {"duty": "learning.extract", "target_id": source["id"]}
+            assert (
+                await stranger.post("/v1/duties/tasks", headers=theirs, json=submission)
+            ).status_code == 404
+            assert (
+                await owner.post(
+                    "/v1/duties/tasks",
+                    headers=mine,
+                    json={**submission, "source_ids": [source["id"]]},
+                )
+            ).status_code == 422
+            assert (
+                await owner.post("/v1/duties/tasks", headers=mine, json=submission)
+            ).status_code == 201
             again = await owner.post(
                 "/v1/learning/sources",
                 json={"title": "重复", "text": "InnoDB 的索引是 B+ 树。 回表要先查二级索引。"},
@@ -396,6 +433,7 @@ async def test_learning_web_http(
             owners = ([OWNER, STRANGER],)
             for sql in (
                 "DELETE FROM public.messages WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM admin.jobs WHERE kind='duty.run' AND owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.runs WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.tasks WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.conversations WHERE owner_id = ANY(%s::uuid[])",

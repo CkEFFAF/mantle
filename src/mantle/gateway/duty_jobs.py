@@ -1,0 +1,108 @@
+"""Dispatch private duty jobs separately from low-latency chat routing."""
+
+import asyncio
+from datetime import timedelta
+from uuid import UUID
+
+from fastapi import FastAPI
+
+from mantle.auth.principal import background_principal
+from mantle.core.protocol import Clock, IdSource, JsonObject
+from mantle.core.tenancy import TenantContext
+from mantle.learning.duties import DUTIES, validate_output
+from mantle.ops.jobs import Worker
+from mantle.runtime.duties import DutyRunner, Plan
+from mantle.substrate.bots import PostgresBotStore
+from mantle.substrate.bots_protocol import Bot
+from mantle.substrate.database import Database
+from mantle.substrate.duties import PostgresDutyStore
+from mantle.substrate.duties_protocol import DUTY_RUN, DutyConflict, DutyNotFound, DutyTask
+from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.jobs import PostgresJobQueue
+from mantle.substrate.jobs_protocol import Job, JobDraft
+from mantle.substrate.memory import PostgresMemoryStore
+
+from .learning_duties import LearningDuties
+from .model_router import RouterCaller, process_router
+
+
+def duty_worker(app: FastAPI, database: Database) -> Worker:
+    clock: Clock = app.state.supervision_clock
+    ids: IdSource = app.state.supervision_ids
+    events = PostgresEventLog(database, clock)
+    jobs = PostgresJobQueue(database, kinds=(DUTY_RUN,))
+    store = PostgresDutyStore(database)
+    worker = Worker(jobs, clock, execution_seconds=630)
+
+    async def device(ctx: TenantContext, bot: Bot, task: DutyTask, prompt: str) -> JsonObject:
+        from .duty_acp import run_acp
+
+        return await run_acp(app, database, clock, ctx, bot, task, prompt)
+
+    @worker.job_handler(DUTY_RUN)
+    async def run(job: Job) -> None:
+        if job.owner_id is None:
+            raise ValueError("Duty requires an owner")
+        ctx = background_principal(job.owner_id).tenant()
+        task_id = UUID(job.payload["task_id"])
+        try:
+            task = await store.get(ctx, task_id)
+            if task.status in ("cancelled", "done", "failed"):
+                return
+            if task.status == "running":
+                # Recovery after an interrupted job. A domain write may already
+                # have committed. Never run it or charge the user twice.
+                if task.lease_until is None:
+                    raise DutyConflict
+                if task.lease_until <= clock.now():
+                    lease = ids()
+                    await store.claim(ctx, task_id, lease, clock.now())
+                    await store.finish(ctx, task_id, lease, "failed", None, clock.now())
+                    return
+                after = task.lease_until
+            else:
+                spec = DUTIES[task.duty]
+                learning = LearningDuties(database, clock, ids)
+
+                async def write(output: JsonObject, author: str) -> JsonObject:
+                    return await learning.write(
+                        ctx, task.duty, task.subject, task.input, output, author
+                    )
+
+                plan = Plan(
+                    spec.version,
+                    spec.instruction,
+                    spec.schema,
+                    lambda raw: validate_output(task.duty, task.subject, task.input, raw),
+                    write,
+                )
+                runner = DutyRunner(
+                    store,
+                    PostgresBotStore(database, events),
+                    PostgresMemoryStore(database, events, ids=ids),
+                    clock,
+                    ids,
+                    RouterCaller(process_router(app, database)),
+                    device,
+                )
+                async with asyncio.timeout(600):
+                    result = await runner.execute(ctx, task, plan)
+                if result.status != "waiting":
+                    return
+                after = clock.now() + timedelta(seconds=30)
+            await jobs.enqueue(
+                JobDraft(
+                    "background",
+                    DUTY_RUN,
+                    after,
+                    f"duty.check:{job.id}",
+                    ctx.user_id,
+                    {"task_id": str(task_id)},
+                ),
+                clock.now(),
+            )
+        except (DutyNotFound, DutyConflict):
+            # Removed, cancelled or claimed by another worker.
+            return
+
+    return worker

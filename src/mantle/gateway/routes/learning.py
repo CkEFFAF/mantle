@@ -40,7 +40,7 @@ from mantle.substrate.learning_protocol import (
 )
 
 from ..authentication import BrowserPrincipal, identity_database
-from .daily_tasks import hand_to_bot
+from .duties import preflight, submit_learning
 
 router = APIRouter(prefix="/v1/learning", tags=["learning"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -566,7 +566,7 @@ class SourceBody(_Body):
     kind: Literal["paste", "conversation"] = "paste"
     space_id: UUID | None = None
     extract_with: UUID | None = None
-    """A learning bot that should extract points and links now (its task goes to ``chat``)."""
+    """Run extraction without a chat turn. A legacy chat ID only verifies membership."""
     chat: UUID | None = None
 
 
@@ -631,23 +631,18 @@ async def add_source(
 ) -> SourceCreated:
     """Add a material; optionally hand it to a learning bot to extract points and links."""
     ctx = principal.tenant()
+    bot = (
+        await preflight(request, ctx, "learning.extract", body.extract_with, body.chat)
+        if body.extract_with
+        else None
+    )
     try:
         made = await service.add(ctx, body.title, body.text, kind=body.kind, space_id=body.space_id)
     except _HANDLED as error:
         _fail(error)
     task_id = None
-    if body.extract_with is not None and body.chat is not None:
-        brief = await service.brief(ctx, made)
-        _, task_id = await hand_to_bot(
-            request,
-            ctx,
-            bot_id=body.extract_with,
-            conversation_id=body.chat,
-            text=f"从资料《{made.title}》里抽取知识点和联系",
-            title=f"抽取：{made.title}"[:200],
-            brief=brief,
-            source="learning.extract",
-        )
+    if bot:
+        task_id = await submit_learning(request, ctx, "learning.extract", made.id, bot)
     return SourceCreated(source=_source(made), task_id=task_id)
 
 
