@@ -58,6 +58,7 @@ from mantle.substrate.learning_marks import PostgresMarkStore
 from mantle.substrate.learning_practice import PostgresPracticeStore
 from mantle.substrate.learning_sites import PostgresSiteStore
 from mantle.substrate.learning_visuals import PostgresVisualStore
+from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.library import PostgresLibraryStore, PostgresLibraryUnit
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_audit import PostgresMemoryAudit
@@ -520,6 +521,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresMarkStore,
             PostgresVisualStore,
             PostgresSiteStore,
+            PostgresResearchStore,
             PostgresCollectionStore,
             PostgresContinuityStore,
             PostgresLibraryStore,
@@ -719,6 +721,23 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         }
         | {  # test_learning_sites.py
             f"PostgresSiteStore.{op}" for op in ("sites", "publish", "revoke")
+        }
+        | {  # test_research_store.py
+            f"PostgresResearchStore.{op}"
+            for op in (
+                "ideas",
+                "get_idea",
+                "save_idea",
+                "variants",
+                "get_variant",
+                "save_variant",
+                "repos",
+                "save_repo",
+                "links",
+                "add_link",
+                "delete_link",
+                "next_code",
+            )
         }
         | {  # test_calendar_feed_store.py
             f"PostgresFeedStore.{op}" for op in ("active", "rotate", "revoke", "touch")
