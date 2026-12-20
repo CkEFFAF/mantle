@@ -1,13 +1,14 @@
 """Experiment records over HTTP (m32 §4.16): table, figures, inheritance, links.
 
 Reads and writes use the same token grants as the rest of research (``experiments.read`` /
-``experiments.write``; browser sessions pass), so the SDK, bots and the studio all see one record.
+``experiments.write``; browser sessions pass), with browser-only, stepped-up
+consent for posting a discussion and creating the resulting task.
 """
 
 from typing import Annotated, Any, Literal, NoReturn
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
@@ -15,9 +16,15 @@ from mantle.core.grants import GrantOperation
 from mantle.core.principal import Principal
 from mantle.core.protocol import Clock, IdSource
 from mantle.research.archive import Archive
-from mantle.research.records import Records
+from mantle.research.records import Records, public_config
+from mantle.substrate.bots import PostgresBotStore
+from mantle.substrate.conversations import PostgresConversationStore
+from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.library import PostgresLibraryStore
 from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_boards_protocol import BoardNotFound, InvalidBoard
+from mantle.substrate.research_lookup import PostgresResearchLookup
+from mantle.substrate.research_lookup_protocol import safe_text
 from mantle.substrate.research_protocol import (
     InvalidResearch,
     ResearchConflict,
@@ -27,10 +34,16 @@ from mantle.substrate.research_protocol import (
 from mantle.substrate.research_records import PostgresExpRecordStore
 from mantle.substrate.research_records_protocol import ExpRecordConflict, InvalidExpRecord
 
-from ..authentication import identity_database, require_grant
+from ..authentication import RecentPrincipal, identity_database, require_grant
+from .research import check_scope_owner
 from .research_boards import build_boards
 
-router = APIRouter(prefix="/v1/research", tags=["research"])
+
+async def _private(response: Response) -> None:
+    response.headers["Cache-Control"] = "private, no-store"
+
+
+router = APIRouter(prefix="/v1/research", tags=["research"], dependencies=[Depends(_private)])
 _ERRORS: dict[int | str, dict[str, object]] = {
     401: {"model": ErrorEnvelope, "description": "Authentication required"},
     403: {"model": ErrorEnvelope, "description": "Forbidden"},
@@ -106,7 +119,7 @@ def _fail(error: Exception) -> NoReturn:
         ) from None
     if isinstance(error, InvalidExpRecord | InvalidResearch | InvalidBoard):
         raise MantleError(
-            ErrorCode.VALIDATION_FAILED, f"Invalid {error}", status_code=422
+            ErrorCode.VALIDATION_FAILED, "Invalid experiment record", status_code=422
         ) from None
     raise MantleError(ErrorCode.NOT_FOUND, "Item unavailable", status_code=404) from None
 
@@ -127,11 +140,16 @@ async def records(request: Request) -> Records:
     db = await identity_database(request)
     ids: IdSource = request.app.state.research_ids
     clock: Clock = request.app.state.research_clock
+    events = PostgresEventLog(db, clock)
     return Records(
         PostgresExpRecordStore(db),
         Archive(PostgresResearchStore(db), ids, clock.now),
         build_boards(db, ids, clock),
         clock.now,
+        lookup=PostgresResearchLookup(db),
+        library=PostgresLibraryStore(db, clock),
+        conversations=PostgresConversationStore(db, events),
+        bots=PostgresBotStore(db, events),
     )
 
 
@@ -150,9 +168,18 @@ async def get_record(
     deltas against the parent, curves, pictures, frozen tables, library documents, backlinks."""
     from .research_sync import reconcile_runs
 
-    await reconcile_runs(request, principal.tenant())
+    ctx = principal.tenant()
     try:
-        return await service.record(principal.tenant(), idea_id, variant_id)
+        # Never trigger reconciliation for an unavailable or unrelated object.
+        idea = await service.archive.store.get_idea(ctx, idea_id)
+        await service.store.get(ctx, idea.scope_id, "idea", idea.id)
+        if (
+            variant_id is not None
+            and (await service.archive.store.get_variant(ctx, variant_id)).idea_id != idea.id
+        ):
+            raise ResearchNotFound
+        await reconcile_runs(request, ctx)
+        return await service.record(ctx, idea_id, variant_id)
     except _HANDLED as error:
         _fail(error)
 
@@ -169,7 +196,7 @@ async def variant_config(
         config, origin = await service.effective_config(ctx, idea.scope_id, variant)
     except _HANDLED as error:
         _fail(error)
-    return {"config": config, "set_in": origin}
+    return {"config": public_config(config), "set_in": origin}
 
 
 @router.post("/variants/derive", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
@@ -198,7 +225,7 @@ async def derive(body: DeriveBody, principal: SdkWriter, service: Service) -> di
         )
     except _HANDLED as error:
         _fail(error)
-    return {"id": str(v.id), "slug": v.slug, "overrides": dict(v.config)}
+    return {"id": str(v.id), "slug": v.slug, "overrides": public_config(dict(v.config))}
 
 
 @router.post("/variants/{variant_id}/inherit", openapi_extra=_WRITE, responses=_ERRORS)
@@ -210,7 +237,7 @@ async def make_inheriting(
         v = await service.make_inheriting(principal.tenant(), variant_id)
     except _HANDLED as error:
         _fail(error)
-    return {"id": str(v.id), "overrides": dict(v.config)}
+    return {"id": str(v.id), "overrides": public_config(dict(v.config))}
 
 
 @router.get("/record-template", responses=_ERRORS)
@@ -219,7 +246,13 @@ async def get_template(
     service: Service,
     scope: Annotated[str, Query(min_length=1, max_length=1024)],
 ) -> dict[str, Any]:
-    rec = await service.store.get(principal.tenant(), scope, "project", None)
+    check_scope_owner(principal, scope)
+    ctx = principal.tenant()
+    try:
+        check_scope(ctx, scope)
+        rec = await service.store.get(ctx, scope, "project", None)
+    except _HANDLED as error:
+        _fail(error)
     return {"spec": dict(rec.spec) if rec else {}, "version": rec.version if rec else None}
 
 
@@ -230,7 +263,8 @@ async def set_template(
     service: Service,
     scope: Annotated[str, Query(min_length=1, max_length=1024)],
 ) -> dict[str, Any]:
-    """The project's record template: metrics, primary metric, baselines, figures, pinned params."""
+    """Project metrics, primary metric, baselines, figures and pinned params."""
+    check_scope_owner(principal, scope)
     ctx = principal.tenant()
     try:
         check_scope(ctx, scope)
@@ -312,7 +346,7 @@ async def attach(
 async def set_notes(
     variant_id: UUID, body: NotesBody, principal: SdkWriter, service: Service
 ) -> dict[str, Any]:
-    """Why the variant exists and what came of it (people and bots both write here)."""
+    """Why the variant exists and what came of it (owner and authorized SDK)."""
     notes = body.model_dump(exclude_none=True, exclude={"version"})
     try:
         rec = await service.set_notes(principal.tenant(), variant_id, notes, body.version)
@@ -323,7 +357,7 @@ async def set_notes(
 
 @router.post("/ideas/{idea_id}/discuss", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
 async def discuss(
-    request: Request, idea_id: UUID, body: DiscussBody, principal: SdkWriter, service: Service
+    request: Request, idea_id: UUID, body: DiscussBody, principal: RecentPrincipal, service: Service
 ) -> dict[str, Any]:
     """Start a discussion with a bot from this record: the question is posted in the chat (so it is
     visible and continues there), the bot gets the record digest as its brief. Ideas, variants and
@@ -333,17 +367,24 @@ async def discuss(
     ctx = principal.tenant()
     try:
         idea = await service.archive.store.get_idea(ctx, idea_id)
+        await service.check_discussion(ctx, idea, body.bot_id, body.conversation_id)
         digest = await service.digest(ctx, idea_id, body.variant_id)
     except _HANDLED as error:
         _fail(error)
+    # The same conservative projection used by the research read tools. Never
+    # copy a secret-looking title or user question into chat, a task or events.
+    title = safe_text(idea.title)[:160] or "实验记录"
+    question = body.question.strip()
+    if not safe_text(question):
+        _fail(InvalidResearch("question"))
     message_id, task_id = await hand_to_bot(
         request,
         ctx,
         bot_id=body.bot_id,
         conversation_id=body.conversation_id,
-        text=f"【{idea.title}】{body.question}",
-        title=f"讨论：{idea.title}"[:200],
-        brief=f"{body.question}\n\n{digest}",
+        text=f"【{title}】{question}",
+        title=f"讨论：{title}"[:200],
+        brief=f"{question}\n\n{digest}",
         source=f"research_record:{idea.id}",
     )
     await service.archive.link(
