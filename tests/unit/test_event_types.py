@@ -155,6 +155,8 @@ def test_m26_event_types_have_closed_json_schemas() -> None:
         "research.finding.changed",
         "research.baseline.changed",
         "research.doc.revised",
+        "research.report.ready",
+        "research.snapshot.stale",
         "summary.created",
     }
     assert all(schema["additionalProperties"] is False for schema in EVENT_SCHEMAS.values())

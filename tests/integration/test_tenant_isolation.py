@@ -80,6 +80,7 @@ from mantle.substrate.research_boards import PostgresBoardStore
 from mantle.substrate.research_events import PostgresEventStore
 from mantle.substrate.research_findings import PostgresFindingStore
 from mantle.substrate.research_queue import PostgresQueueStore
+from mantle.substrate.research_reports import PostgresReportStore
 from mantle.substrate.research_rules import PostgresRuleStore
 from mantle.substrate.research_runs import PostgresRunInfoStore
 from mantle.substrate.routing import PostgresRoutingStore
@@ -538,6 +539,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresDutyStore,
             PostgresAutoStore,
             PostgresBoardStore,
+            PostgresReportStore,
             PostgresCollectionStore,
             PostgresContinuityStore,
             PostgresLibraryStore,
@@ -843,6 +845,20 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "save_snapshot",
                 "latest_run",
                 "metric_values",
+            )
+        }
+        | {  # test_research_reports_store.py
+            f"PostgresReportStore.{op}"
+            for op in (
+                "timezone",
+                "reports",
+                "save_report",
+                "material",
+                "resolve_ref",
+                "draft_refs",
+                "set_refs",
+                "embedded_snapshots",
+                "mark_stale",
             )
         }
         | {  # test_research_auto_store.py
