@@ -73,3 +73,18 @@ The exit status is 0 when the budgets pass, 1 when any budget fails, and 2 when 
 ## Device job receipts
 
 Run `uv run --locked pytest tests/integration/device_sync_benchmark.py -s --tb=short` with the disposable integration database. The nightly suite sets `MANTLE_TEST_SYNC_REPORT` to retain the aggregate JSON timings. The [local replay](../docs/development/m6-device-sync.md#一万条回执的本机基准) checks 10,000 receipts against `device_outbox_10000_seconds`. The device lab separately measures reconnection and LAN traffic.
+
+## Research workloads (m32)
+
+Include a `research_p95_ms` object alongside `p95_ms` in recorded results for
+`mantle-bench check --results <report>`. Provide all three measurements in
+milliseconds. If comparing against a baseline, both reports must cover the same
+workloads. Each p95 must be strictly below the corresponding limit in
+`bench/budgets.json`.
+
+- `backlinks_10000` measures a reverse lookup among 10,000 links.
+- `board_refresh_8x50000` measures refreshing eight curves of 50,000 points each.
+- `idea_tree_50x500` measures loading 50 ideas with 500 variants in total.
+
+The HTTP smoke run does not measure these workloads. A report without this
+section leaves research performance unverified.

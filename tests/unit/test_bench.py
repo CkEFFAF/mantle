@@ -93,3 +93,35 @@ def test_identity_check_applies_regression_and_requires_matching_coverage(tmp_pa
     assert main(args) == 1
     failures = json.loads(output.read_text(encoding="utf-8"))["failures"]
     assert failures == ["auth.login p95 regressed 20.00% (limit 10%)"]
+
+
+@pytest.mark.parametrize(
+    ("name", "threshold"),
+    [("backlinks_10000", 30), ("board_refresh_8x50000", 300), ("idea_tree_50x500", 80)],
+)
+def test_research_check_requires_complete_profiles_and_strict_limits(
+    tmp_path: Path, name: str, threshold: int
+) -> None:
+    result = tmp_path / "result.json"
+    baseline = tmp_path / "baseline.json"
+    budgets = Path(__file__).resolve().parents[2] / "bench/budgets.json"
+    public = {"p95_ms": {"/v1/health": 10, "/v1/openapi.json": 10}}
+    times = {"backlinks_10000": 20, "board_refresh_8x50000": 200, "idea_tree_50x500": 50}
+    report = {**public, "research_p95_ms": times}
+    args = ["check", "--results", str(result), "--budgets", str(budgets)]
+    result.write_text(json.dumps(report), encoding="utf-8")
+    assert main(args) == 0
+    baseline.write_text(json.dumps(public), encoding="utf-8")
+    compare = [*args, "--baseline", str(baseline)]
+    assert main(compare) == 2
+    baseline.write_text(json.dumps(report), encoding="utf-8")
+    times[name] = threshold - 1
+    result.write_text(json.dumps(report), encoding="utf-8")
+    assert main(args) == 0
+    assert main(compare) == 1
+    times[name] = threshold
+    result.write_text(json.dumps(report), encoding="utf-8")
+    assert main(args) == 1
+    del times[name]
+    result.write_text(json.dumps(report), encoding="utf-8")
+    assert main(args) == 2

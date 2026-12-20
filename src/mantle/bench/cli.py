@@ -10,6 +10,8 @@ from .dataset import SIZES, generate
 from .http_reads import ENDPOINTS, measure_reads
 from .identity import IDENTITY_OPERATIONS, measure_identity
 
+RESEARCH_OPERATIONS = ("backlinks_10000", "board_refresh_8x50000", "idea_tree_50x500")
+
 
 def _numbers(
     values: object, label: str, operations: tuple[str, ...] = ENDPOINTS, *, exact: bool = True
@@ -145,6 +147,18 @@ def main(argv: list[str] | None = None) -> int:
                 budget_failures(identity, service_budgets, regression_percent, service_baseline)
             )
             report["service_p95_ms"] = identity
+        key = "research_p95_ms"
+        if baseline is not None and (key in report) != (key in baseline):
+            raise ValueError("Research coverage differs between baseline and result")
+        if key in report:
+            measurements = _numbers(report[key], f"result {key}", RESEARCH_OPERATIONS)
+            limits = _numbers(budgets.get(key), f"budget {key}", RESEARCH_OPERATIONS)
+            previous = (
+                _numbers(baseline[key], f"baseline {key}", RESEARCH_OPERATIONS)
+                if baseline is not None
+                else None
+            )
+            failures.extend(budget_failures(measurements, limits, regression_percent, previous))
         report.update(p95_ms=timings, failures=failures)
         _write_report(args.output, report)
         return int(bool(failures))
