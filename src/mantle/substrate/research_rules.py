@@ -9,8 +9,8 @@ import asyncpg
 
 from mantle.core.tenancy import TenantContext
 
-from .database import Database
 from .registry import tenant_query
+from .research_changes import ResearchChanges
 from .research_rules_protocol import (
     BotRead,
     InvalidRule,
@@ -113,10 +113,7 @@ async def _conflict(conn: Any, sql: str, owner: UUID, key: UUID) -> Exception:
     return RuleNotFound() if current is None else RuleConflict(current)
 
 
-class PostgresRuleStore:
-    def __init__(self, database: Database) -> None:
-        self._db = database
-
+class PostgresRuleStore(ResearchChanges):
     @tenant_query
     async def rules(self, ctx: TenantContext, scope_id: str) -> list[StopRule]:
         async with self._db.tenant_transaction(ctx) as conn:
@@ -209,10 +206,13 @@ class PostgresRuleStore:
     async def bump_revision(
         self, ctx: TenantContext, entry_id: UUID, now: datetime, debounce_s: int = 30
     ) -> list[ResearchDoc]:
-        async with self._db.tenant_transaction(ctx) as conn:
+        async with self._db.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self._db, ctx)
             rows = await conn.fetch(
                 _D_BUMP, ctx.user_id, entry_id, now, now - timedelta(seconds=debounce_s)
             )
+            for row in rows:
+                await self._changed(ctx, unit, row["scope_id"], "research.doc.revised", row["id"])
         return [_doc(r) for r in rows]
 
     @tenant_query

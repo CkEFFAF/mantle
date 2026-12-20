@@ -9,8 +9,8 @@ import asyncpg
 
 from mantle.core.tenancy import TenantContext
 
-from .database import Database
 from .registry import tenant_query
+from .research_changes import ResearchChanges
 from .research_protocol import (
     CounterKind,
     Idea,
@@ -172,10 +172,7 @@ async def _conflict(conn: Any, sql: str, owner: UUID, row_id: UUID) -> Exception
     return ResearchNotFound() if current is None else ResearchConflict(current)
 
 
-class PostgresResearchStore:
-    def __init__(self, database: Database) -> None:
-        self._db = database
-
+class PostgresResearchStore(ResearchChanges):
     @tenant_query
     async def ideas(self, ctx: TenantContext, scope_id: str | None = None) -> list[Idea]:
         async with self._db.tenant_transaction(ctx) as conn:
@@ -202,7 +199,8 @@ class PostgresResearchStore:
             list(idea.tags),
             idea.conclusion,
         )
-        async with self._db.tenant_transaction(ctx) as conn:
+        async with self._db.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self._db, ctx)
             try:
                 if expected is None:
                     row = await conn.fetchrow(
@@ -222,7 +220,8 @@ class PostgresResearchStore:
                         raise await _conflict(conn, _IDEA_VERSION, ctx.user_id, idea.id)
             except asyncpg.UniqueViolationError:
                 raise ResearchConflict(expected or 0) from None
-        assert row is not None
+            assert row is not None
+            await self._changed(ctx, unit, row["scope_id"], "research.idea.changed", row["id"])
         return _idea(row)
 
     @tenant_query
@@ -254,7 +253,8 @@ class PostgresResearchStore:
             variant.result_summary,
             dict(variant.key_metric) if variant.key_metric is not None else None,
         )
-        async with self._db.tenant_transaction(ctx) as conn:
+        async with self._db.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self._db, ctx)
             try:
                 if expected is None:
                     row = await conn.fetchrow(
@@ -276,7 +276,9 @@ class PostgresResearchStore:
                 raise ResearchConflict(expected or 0) from None
             except asyncpg.ForeignKeyViolationError:
                 raise ResearchNotFound from None
-        assert row is not None
+            assert row is not None
+            scope = await self._variant_scope(ctx, unit, row["id"])
+            await self._changed(ctx, unit, scope, "research.variant.changed", row["id"])
         return _variant(row)
 
     @tenant_query

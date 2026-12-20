@@ -17,6 +17,7 @@ from mantle.core.grants import GrantOperation
 from mantle.core.principal import Principal
 from mantle.core.protocol import Clock, IdSource
 from mantle.research.events import Events, Goal
+from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.experiments import PostgresExperimentStore
 from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_events import PostgresEventStore
@@ -127,12 +128,13 @@ _HANDLED = (EventNotFound, InvalidEvent, InvalidResearch, RunNotFound)
 async def events(request: Request) -> Events:
     database = await identity_database(request)
     clock: Clock = request.app.state.research_clock
+    log = PostgresEventLog(database, clock)
     ids: IdSource = request.app.state.research_ids
     return Events(
-        PostgresEventStore(database),
-        PostgresRunInfoStore(database),
+        PostgresEventStore(database, log),
+        PostgresRunInfoStore(database, log),
         PostgresExperimentStore(database),
-        PostgresResearchStore(database),
+        PostgresResearchStore(database, log),
         ids,
         clock.now,
     )

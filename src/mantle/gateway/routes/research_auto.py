@@ -20,6 +20,7 @@ from mantle.research.auto import TEMPLATES, Context, Engine
 from mantle.research.findings import Findings
 from mantle.research.queue import Queues
 from mantle.research.runs import Runs
+from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.experiments import PostgresExperimentStore
 from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_auto import PostgresAutoStore
@@ -146,18 +147,19 @@ _HANDLED = (AutoNotFound, AutoConflict, InvalidAuto, InvalidResearch, LookupErro
 
 
 def build_engine(database: Any, clock: Clock, ids: IdSource) -> Engine:
-    archive_store = PostgresResearchStore(database)
-    runs = Runs(PostgresRunInfoStore(database), archive_store, clock.now)
-    queues = Queues(PostgresQueueStore(database), archive_store, ids, clock.now)
+    log = PostgresEventLog(database, clock)
+    archive_store = PostgresResearchStore(database, log)
+    runs = Runs(PostgresRunInfoStore(database, log), archive_store, clock.now)
+    queues = Queues(PostgresQueueStore(database, log), archive_store, ids, clock.now)
     findings = Findings(
-        PostgresFindingStore(database),
+        PostgresFindingStore(database, log),
         Archive(archive_store, ids, clock.now),
         runs.store,
         PostgresExperimentStore(database),
         ids,
         clock.now,
     )
-    return Engine(PostgresAutoStore(database), queues, runs, findings, ids, clock.now)
+    return Engine(PostgresAutoStore(database, log), queues, runs, findings, ids, clock.now)
 
 
 async def engine(request: Request) -> Engine:

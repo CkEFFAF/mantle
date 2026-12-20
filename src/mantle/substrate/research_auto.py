@@ -9,7 +9,6 @@ import asyncpg
 
 from mantle.core.tenancy import TenantContext
 
-from .database import Database
 from .inbox_delivery import schedule_notice
 from .registry import tenant_query
 from .research_auto_protocol import (
@@ -21,6 +20,7 @@ from .research_auto_protocol import (
     StopState,
     check_rule,
 )
+from .research_changes import ResearchChanges
 
 _R = "id,scope_id,name,trigger,actions,template,cooldown_s,max_per_day,enabled,version"
 _R_LIST = (
@@ -37,6 +37,7 @@ _R_SET = (
     "UPDATE public.research_auto_rules SET name=$3,trigger=$4,actions=$5,cooldown_s=$6,max_per_day=$7,enabled=$8,"
     "updated_at=$9,version=version+1 WHERE owner_id=$1 AND id=$2 AND version=$10 RETURNING " + _R
 )
+_R_SCOPE = "SELECT scope_id FROM public.research_auto_rules WHERE owner_id=$1 AND id=$2"
 _R_VER = "SELECT version FROM public.research_auto_rules WHERE owner_id=$1 AND id=$2"
 _R_DEL = "DELETE FROM public.research_auto_rules WHERE owner_id=$1 AND id=$2 RETURNING id"
 
@@ -126,10 +127,7 @@ async def _conflict(conn: Any, sql: str, owner: UUID, key: UUID) -> Exception:
     return AutoNotFound() if current is None else AutoConflict(current)
 
 
-class PostgresAutoStore:
-    def __init__(self, database: Database) -> None:
-        self._db = database
-
+class PostgresAutoStore(ResearchChanges):
     @tenant_query
     async def rules(self, ctx: TenantContext, scope_id: str) -> list[AutoRule]:
         async with self._db.tenant_transaction(ctx) as conn:
@@ -217,6 +215,10 @@ class PostgresAutoStore:
             if row is None:
                 raise AutoNotFound
             saved = _firing(row)
+            scope = await conn.fetchval(_R_SCOPE, ctx.user_id, saved.rule_id)
+            if scope is None:
+                raise AutoNotFound
+            await self._changed(ctx, unit, scope, "research.auto.fired", saved.id)
             if saved.outcome in ("done", "needs_approval") and any(
                 a.get("do") in ("notify", "propose_baseline") and a.get("ok") is True
                 for a in saved.actions

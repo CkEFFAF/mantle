@@ -345,7 +345,25 @@ class _LimitPayload(_UserPayload):
     limit_id: UUID
 
 
-_EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
+class _ResearchPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    id: UUID
+
+
+class _EndedResearchRun(_ResearchPayload):
+    end_reason: Literal[
+        "finished", "failed", "crashed", "stopped_by_user", "stopped_by_rule", "stopped_by_bot"
+    ]
+
+
+class _QueueChange(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    revision: int = Field(ge=0, strict=True)
+
+
+_EVENT_MODELS: Mapping[str, type[BaseModel]] = MappingProxyType(
     {
         "user.registered": _UserPayload,
         "user.verified": _UserPayload,
@@ -463,6 +481,32 @@ _EVENT_MODELS: Mapping[str, type[_UserPayload]] = MappingProxyType(
         "message.delta": _MessageDeltaPayload,
         "message.updated": _MessagePayload,
         "message.completed": _MessagePayload,
+        "exp.run.started": _ResearchPayload,
+        "exp.run.stage": _ResearchPayload,
+        "exp.run.check": _ResearchPayload,
+        "exp.run.error": _ResearchPayload,
+        "exp.run.nonfinite": _ResearchPayload,
+        "exp.run.stalled": _ResearchPayload,
+        "exp.run.stopped": _ResearchPayload,
+        "exp.run.finished": _ResearchPayload,
+        "exp.run.custom": _ResearchPayload,
+        "exp.queue.dispatched": _ResearchPayload,
+        "exp.queue.failed_to_start": _ResearchPayload,
+        "exp.queue.held": _ResearchPayload,
+        "exp.gpu.freed": _ResearchPayload,
+        "exp.gpu.busy": _ResearchPayload,
+        "exp.device.offline": _ResearchPayload,
+        "research.auto.fired": _ResearchPayload,
+        "research.idea.changed": _ResearchPayload,
+        "research.variant.changed": _ResearchPayload,
+        "research.run.ended": _EndedResearchRun,
+        "research.queue.changed": _QueueChange,
+        "research.queue.dispatched": _ResearchPayload,
+        "research.test_eval.requested": _ResearchPayload,
+        "research.test_eval.completed": _ResearchPayload,
+        "research.finding.changed": _ResearchPayload,
+        "research.baseline.changed": _ResearchPayload,
+        "research.doc.revised": _ResearchPayload,
         "summary.created": _SummaryPayload,
     }
 )

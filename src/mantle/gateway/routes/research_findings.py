@@ -18,6 +18,7 @@ from mantle.core.principal import Principal
 from mantle.core.protocol import Clock, IdSource
 from mantle.research.archive import Archive
 from mantle.research.findings import Findings
+from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.experiments import PostgresExperimentStore
 from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_findings import PostgresFindingStore
@@ -238,11 +239,12 @@ _HANDLED = (
 async def findings(request: Request) -> Findings:
     database = await identity_database(request)
     clock: Clock = request.app.state.research_clock
+    log = PostgresEventLog(database, clock)
     ids: IdSource = request.app.state.research_ids
     return Findings(
-        PostgresFindingStore(database),
-        Archive(PostgresResearchStore(database), ids, clock.now),
-        PostgresRunInfoStore(database),
+        PostgresFindingStore(database, log),
+        Archive(PostgresResearchStore(database, log), ids, clock.now),
+        PostgresRunInfoStore(database, log),
         PostgresExperimentStore(database),
         ids,
         clock.now,

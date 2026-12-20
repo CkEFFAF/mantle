@@ -9,8 +9,8 @@ import asyncpg
 
 from mantle.core.tenancy import TenantContext
 
-from .database import Database
 from .registry import tenant_query
+from .research_changes import ResearchChanges
 from .research_findings_protocol import (
     Baseline,
     Claim,
@@ -191,10 +191,7 @@ async def _conflict(conn: Any, sql: str, owner: UUID, key: UUID) -> Exception:
     return FindingNotFound() if current is None else FindingConflict(current)
 
 
-class PostgresFindingStore:
-    def __init__(self, database: Database) -> None:
-        self._db = database
-
+class PostgresFindingStore(ResearchChanges):
     @tenant_query
     async def findings(self, ctx: TenantContext, scope_id: str | None = None) -> list[Finding]:
         async with self._db.tenant_transaction(ctx) as conn:
@@ -213,7 +210,8 @@ class PostgresFindingStore:
         self, ctx: TenantContext, f: Finding, now: datetime, *, expected: int | None = None
     ) -> Finding:
         check_finding(f)
-        async with self._db.tenant_transaction(ctx) as conn:
+        async with self._db.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self._db, ctx)
             if expected is None:
                 try:
                     row = await conn.fetchrow(
@@ -245,7 +243,8 @@ class PostgresFindingStore:
                 )
                 if row is None:
                     raise await _conflict(conn, _F_VER, ctx.user_id, f.id)
-        assert row is not None
+            assert row is not None
+            await self._changed(ctx, unit, row["scope_id"], "research.finding.changed", row["id"])
         return _finding(row)
 
     @tenant_query
@@ -332,7 +331,8 @@ class PostgresFindingStore:
             b.run_id,
             b.test_eval_id,
         )
-        async with self._db.tenant_transaction(ctx) as conn:
+        async with self._db.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self._db, ctx)
             try:
                 if expected is None:
                     row = await conn.fetchrow(
@@ -353,7 +353,8 @@ class PostgresFindingStore:
                 raise FindingConflict(0) from None
             except asyncpg.ForeignKeyViolationError:
                 raise FindingNotFound from None
-        assert row is not None
+            assert row is not None
+            await self._changed(ctx, unit, row["scope_id"], "research.baseline.changed", row["id"])
         return _baseline(row)
 
     @tenant_query
@@ -375,7 +376,8 @@ class PostgresFindingStore:
     async def request_test_eval(
         self, ctx: TenantContext, e: TestEval, now: datetime, *, supersede: UUID | None = None
     ) -> TestEval:
-        async with self._db.tenant_transaction(ctx) as conn:
+        async with self._db.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self._db, ctx)
             live = await conn.fetchval(_T_LIVE, ctx.user_id, e.variant_id)
             if live is not None:
                 if supersede is None or live != supersede:
@@ -398,12 +400,15 @@ class PostgresFindingStore:
                 raise FindingConflict(0, "test_eval_exists") from None
             except asyncpg.ForeignKeyViolationError:
                 raise FindingNotFound from None
-        assert row is not None
+            assert row is not None
+            scope = await self._variant_scope(ctx, unit, row["variant_id"])
+            await self._changed(ctx, unit, scope, "research.test_eval.requested", row["id"])
         return _eval(row)
 
     @tenant_query
     async def save_test_eval(self, ctx: TenantContext, e: TestEval, *, expected: int) -> TestEval:
-        async with self._db.tenant_transaction(ctx) as conn:
+        async with self._db.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self._db, ctx)
             row = await conn.fetchrow(
                 _T_SET,
                 ctx.user_id,
@@ -418,4 +423,7 @@ class PostgresFindingStore:
             )
             if row is None:
                 raise await _conflict(conn, _T_VER, ctx.user_id, e.id)
+            if row["state"] == "done":
+                scope = await self._variant_scope(ctx, unit, row["variant_id"])
+                await self._changed(ctx, unit, scope, "research.test_eval.completed", row["id"])
         return _eval(row)

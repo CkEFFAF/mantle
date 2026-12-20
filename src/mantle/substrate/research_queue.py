@@ -10,8 +10,8 @@ import asyncpg
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
-from .database import Database
 from .registry import tenant_query
+from .research_changes import ResearchChanges
 from .research_queue_protocol import (
     LIVE,
     GpuStatus,
@@ -168,10 +168,7 @@ def _gpu(r: asyncpg.Record) -> GpuStatus:
     )
 
 
-class PostgresQueueStore:
-    def __init__(self, database: Database) -> None:
-        self._db = database
-
+class PostgresQueueStore(ResearchChanges):
     @tenant_query
     async def queue(self, ctx: TenantContext, scope_id: str) -> Queue:
         async with self._db.tenant_transaction(ctx) as conn:
@@ -180,20 +177,28 @@ class PostgresQueueStore:
 
     @tenant_query
     async def set_queue(self, ctx: TenantContext, queue: Queue) -> Queue:
-        async with self._db.tenant_transaction(ctx) as conn:
+        async with self._db.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self._db, ctx)
             await conn.execute(_Q_ENSURE, ctx.user_id, queue.scope_id)
             row = await conn.fetchrow(
                 _Q_SET, ctx.user_id, queue.scope_id, queue.backfill, list(queue.allowed_devices)
             )
-        assert row is not None
+            assert row is not None
+            await self._changed(
+                ctx, unit, row["scope_id"], "research.queue.changed", revision=row["revision"]
+            )
         return _queue(row)
 
     @tenant_query
     async def hold(self, ctx: TenantContext, scope_id: str, held: bool, reason: str = "") -> Queue:
-        async with self._db.tenant_transaction(ctx) as conn:
+        async with self._db.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self._db, ctx)
             await conn.execute(_Q_ENSURE, ctx.user_id, scope_id)
             row = await conn.fetchrow(_Q_HOLD, ctx.user_id, scope_id, held, reason[:500])
-        assert row is not None
+            assert row is not None
+            await self._changed(
+                ctx, unit, row["scope_id"], "research.queue.changed", revision=row["revision"]
+            )
         return _queue(row)
 
     @tenant_query
@@ -218,7 +223,8 @@ class PostgresQueueStore:
         self, ctx: TenantContext, item: QueueItem, now: datetime
     ) -> tuple[QueueItem, int]:
         check_item(item)
-        async with self._db.tenant_transaction(ctx) as conn:
+        async with self._db.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self._db, ctx)
             await conn.execute(_Q_ENSURE, ctx.user_id, item.scope_id)
             await conn.fetchrow(_Q_LOCK, ctx.user_id, item.scope_id)
             rank = await conn.fetchval(_I_COUNT, ctx.user_id, item.scope_id)
@@ -240,14 +246,18 @@ class PostgresQueueStore:
             except asyncpg.ForeignKeyViolationError:
                 raise QueueNotFound from None
             revision = await conn.fetchval(_Q_BUMP, ctx.user_id, item.scope_id)
-        assert row is not None
+            assert row is not None
+            await self._changed(
+                ctx, unit, item.scope_id, "research.queue.changed", revision=revision
+            )
         return _item(row), int(revision)
 
     @tenant_query
     async def reorder(
         self, ctx: TenantContext, scope_id: str, revision: int, item_ids: list[UUID]
     ) -> int:
-        async with self._db.tenant_transaction(ctx) as conn:
+        async with self._db.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self._db, ctx)
             await conn.execute(_Q_ENSURE, ctx.user_id, scope_id)
             locked = await conn.fetchrow(_Q_LOCK, ctx.user_id, scope_id)
             if locked is None:
@@ -261,7 +271,9 @@ class PostgresQueueStore:
             ):
                 raise QueueChanged(queue.revision)
             await conn.execute(_I_RANK, ctx.user_id, scope_id, item_ids)
-            return int(await conn.fetchval(_Q_BUMP, ctx.user_id, scope_id))
+            updated = int(await conn.fetchval(_Q_BUMP, ctx.user_id, scope_id))
+            await self._changed(ctx, unit, scope_id, "research.queue.changed", revision=updated)
+            return updated
 
     @tenant_query
     async def transition(
@@ -281,7 +293,8 @@ class PostgresQueueStore:
     ) -> QueueItem:
         if note is not None and len(note) > 2000:
             raise InvalidQueue("note")
-        async with self._db.tenant_transaction(ctx) as conn:
+        async with self._db.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self._db, ctx)
             # Match reorder's lock order: immutable scope lookup, then queue, then item.
             scope = await conn.fetchval(_I_SCOPE, ctx.user_id, item_id)
             if scope is None:
@@ -317,9 +330,13 @@ class PostgresQueueStore:
                 raise QueueNotFound from None
             if found["state"] == "queued" and state != "queued":
                 await conn.execute(_I_CLOSE_GAP, ctx.user_id, scope, found["rank"])
+            revision = queue.revision
             if (found["state"] == "queued") != (state == "queued"):
-                await conn.fetchval(_Q_BUMP, ctx.user_id, scope)
-        assert row is not None
+                revision = await conn.fetchval(_Q_BUMP, ctx.user_id, scope)
+            assert row is not None
+            await self._changed(ctx, unit, scope, "research.queue.changed", revision=revision)
+            if state == "dispatching" and found["state"] != "dispatching":
+                await self._changed(ctx, unit, scope, "research.queue.dispatched", item_id)
         return _item(row)
 
     @tenant_query

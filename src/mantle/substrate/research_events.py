@@ -9,8 +9,8 @@ import asyncpg
 
 from mantle.core.tenancy import TenantContext
 
-from .database import Database
 from .registry import tenant_query
+from .research_changes import ResearchChanges
 from .research_events_protocol import (
     MERGED_KINDS,
     ClassRule,
@@ -95,14 +95,12 @@ def _rule(r: asyncpg.Record) -> ClassRule:
     return ClassRule(r["id"], r["scope_id"], r["class"], r["pattern"], r["field"], r["version"])
 
 
-class PostgresEventStore:
-    def __init__(self, database: Database) -> None:
-        self._db = database
-
+class PostgresEventStore(ResearchChanges):
     @tenant_query
     async def add(self, ctx: TenantContext, event: Event, now: datetime) -> tuple[Event, bool]:
         check_event(event)
-        async with self._db.tenant_transaction(ctx) as conn:
+        async with self._db.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self._db, ctx)
             known = await conn.fetchrow(_GET, ctx.user_id, event.id)
             if known is not None:
                 return _event(known), False
@@ -148,6 +146,7 @@ class PostgresEventStore:
                 if row is None:
                     raise EventNotFound
                 return _event(row), False
+            await self._changed(ctx, unit, row["scope_id"], row["kind"], row["id"])
         return _event(row), True
 
     @tenant_query

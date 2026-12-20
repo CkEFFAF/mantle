@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Literal, Protocol
 from uuid import UUID
 
+from mantle.core.grants import grant_scope
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
@@ -123,10 +124,14 @@ class Link:
 
 
 def check_scope(ctx: TenantContext, scope_id: str) -> None:
+    try:
+        canonical = grant_scope(scope_id)
+    except ValueError:
+        raise InvalidResearch("scope_id") from None
     if (
         not scope_id.startswith(f"user:{ctx.user_id}/")
         or "/project:" not in scope_id
-        or len(scope_id) > 1024
+        or scope_id != canonical
     ):
         raise InvalidResearch("scope_id")
 

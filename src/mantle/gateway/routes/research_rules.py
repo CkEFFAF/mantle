@@ -16,6 +16,7 @@ from mantle.core.grants import GrantOperation
 from mantle.core.principal import Principal
 from mantle.core.protocol import Clock, IdSource
 from mantle.research.rules import Rules
+from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.experiments import PostgresExperimentStore
 from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_findings import PostgresFindingStore
@@ -126,11 +127,12 @@ _HANDLED = (RuleNotFound, RuleConflict, InvalidRule, InvalidResearch, ResearchNo
 async def rules(request: Request) -> Rules:
     database = await identity_database(request)
     clock: Clock = request.app.state.research_clock
+    log = PostgresEventLog(database, clock)
     ids: IdSource = request.app.state.research_ids
     return Rules(
-        PostgresRuleStore(database),
-        PostgresResearchStore(database),
-        PostgresFindingStore(database),
+        PostgresRuleStore(database, log),
+        PostgresResearchStore(database, log),
+        PostgresFindingStore(database, log),
         PostgresExperimentStore(database),
         ids,
         clock.now,

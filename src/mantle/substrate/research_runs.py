@@ -9,14 +9,16 @@ import asyncpg
 
 from mantle.core.tenancy import TenantContext
 
-from .database import Database
 from .registry import tenant_query
+from .research_changes import ResearchChanges
 from .research_runs_protocol import RunInfo, RunNotFound
 
 _R = (
     "experiment_id,variant_id,queue_item_id,launched_by,snapshot,end_reason,end_note,outcome,"
     "outcome_note,stop_rule_id,updated_at"
 )
+_LOCK_RUN = "SELECT id FROM public.experiments WHERE owner_id=$1 AND id=$2 FOR UPDATE"
+_QUEUE_SCOPE = "SELECT scope_id FROM public.research_queue_items WHERE owner_id=$1 AND id=$2"
 _GET = "SELECT " + _R + " FROM public.research_runs WHERE owner_id=$1 AND experiment_id=$2"
 _FOR = (
     "SELECT " + _R + " FROM public.research_runs WHERE owner_id=$1 AND variant_id=$2"
@@ -52,10 +54,7 @@ def _info(r: asyncpg.Record) -> RunInfo:
     )
 
 
-class PostgresRunInfoStore:
-    def __init__(self, database: Database) -> None:
-        self._db = database
-
+class PostgresRunInfoStore(ResearchChanges):
     @tenant_query
     async def get(self, ctx: TenantContext, experiment_id: UUID) -> RunInfo:
         async with self._db.tenant_transaction(ctx) as conn:
@@ -71,7 +70,13 @@ class PostgresRunInfoStore:
 
     @tenant_query
     async def save(self, ctx: TenantContext, info: RunInfo, now: datetime) -> RunInfo:
-        async with self._db.tenant_transaction(ctx) as conn:
+        async with self._db.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self._db, ctx)
+            before = None
+            if info.end_reason is not None:
+                # Serialize first completion even if the extension row does not exist yet.
+                await conn.fetchval(_LOCK_RUN, ctx.user_id, info.experiment_id)
+                before = await conn.fetchrow(_GET, ctx.user_id, info.experiment_id)
             try:
                 row = await conn.fetchrow(
                     _SAVE,
@@ -90,5 +95,20 @@ class PostgresRunInfoStore:
                 )
             except asyncpg.ForeignKeyViolationError:
                 raise RunNotFound from None
-        assert row is not None
+            assert row is not None
+            if info.end_reason is not None and (before is None or before["end_reason"] is None):
+                scope = None
+                if info.variant_id is not None:
+                    scope = await self._variant_scope(ctx, unit, info.variant_id)
+                elif info.queue_item_id is not None:
+                    scope = await conn.fetchval(_QUEUE_SCOPE, ctx.user_id, info.queue_item_id)
+                if scope is not None:
+                    await self._changed(
+                        ctx,
+                        unit,
+                        scope,
+                        "research.run.ended",
+                        info.experiment_id,
+                        end_reason=info.end_reason,
+                    )
         return _info(row)

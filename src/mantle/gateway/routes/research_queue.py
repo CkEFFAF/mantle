@@ -19,6 +19,7 @@ from mantle.core.protocol import Clock, IdSource
 from mantle.core.tenancy import TenantContext
 from mantle.research.queue import Queues
 from mantle.research.runs import Runs
+from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_protocol import (
     InvalidResearch,
@@ -167,10 +168,11 @@ class FinishedBody(_Body):
 async def queues(request: Request) -> Queues:
     database = await identity_database(request)
     clock: Clock = request.app.state.research_clock
+    log = PostgresEventLog(database, clock)
     ids: IdSource = request.app.state.research_ids
-    archive = PostgresResearchStore(database)
-    runs = Runs(PostgresRunInfoStore(database), archive, clock.now)
-    queue_store = PostgresQueueStore(database)
+    archive = PostgresResearchStore(database, log)
+    runs = Runs(PostgresRunInfoStore(database, log), archive, clock.now)
+    queue_store = PostgresQueueStore(database, log)
 
     async def changed(ctx: TenantContext, variant_id: UUID) -> None:
         queued = any(

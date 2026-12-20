@@ -16,6 +16,7 @@ from mantle.core.grants import GrantOperation
 from mantle.core.principal import Principal
 from mantle.core.protocol import Clock
 from mantle.research.runs import Runs
+from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_protocol import ResearchConflict, ResearchNotFound
 from mantle.substrate.research_runs import PostgresRunInfoStore
@@ -102,7 +103,10 @@ _HANDLED = (RunNotFound, InvalidRun, ResearchNotFound, ResearchConflict)
 async def runs(request: Request) -> Runs:
     database = await identity_database(request)
     clock: Clock = request.app.state.research_clock
-    return Runs(PostgresRunInfoStore(database), PostgresResearchStore(database), clock.now)
+    log = PostgresEventLog(database, clock)
+    return Runs(
+        PostgresRunInfoStore(database, log), PostgresResearchStore(database, log), clock.now
+    )
 
 
 Service = Annotated[Runs, Depends(runs)]
@@ -114,8 +118,9 @@ async def _link_queue_item(
     from mantle.substrate.research_queue import PostgresQueueStore
     from mantle.substrate.research_queue_protocol import QueueChanged, QueueNotFound
 
-    store = PostgresQueueStore(await identity_database(request))
+    database = await identity_database(request)
     clock: Clock = request.app.state.research_clock
+    store = PostgresQueueStore(database, PostgresEventLog(database, clock))
     try:
         await store.transition(
             principal.tenant(),

@@ -16,6 +16,7 @@ from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.grants import GrantOperation
 from mantle.core.principal import Principal
 from mantle.core.protocol import Clock, IdSource
+from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.experiments import PostgresExperimentStore
 from mantle.substrate.experiments_protocol import (
     MAX_POINTS_PER_BATCH,
@@ -193,7 +194,9 @@ async def stores(request: Request) -> Stores:
         PostgresExperimentStore(database),
         request.app.state.experiment_clock,
         request.app.state.experiment_ids,
-        PostgresRunInfoStore(database),
+        PostgresRunInfoStore(
+            database, PostgresEventLog(database, request.app.state.experiment_clock)
+        ),
     )
 
 

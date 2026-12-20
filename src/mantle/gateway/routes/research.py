@@ -17,6 +17,7 @@ from mantle.core.grants import GrantOperation
 from mantle.core.principal import Principal
 from mantle.core.protocol import Clock, IdSource
 from mantle.research.archive import Archive, Tree
+from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_protocol import (
     IdeaStatus,
@@ -234,8 +235,9 @@ _HANDLED = (ResearchNotFound, ResearchConflict, InvalidResearch)
 async def archive(request: Request) -> Archive:
     database = await identity_database(request)
     clock: Clock = request.app.state.research_clock
+    log = PostgresEventLog(database, clock)
     ids: IdSource = request.app.state.research_ids
-    return Archive(PostgresResearchStore(database), ids, clock.now)
+    return Archive(PostgresResearchStore(database, log), ids, clock.now)
 
 
 Service = Annotated[Archive, Depends(archive)]

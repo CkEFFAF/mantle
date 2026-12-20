@@ -224,6 +224,10 @@
 
 `exp.*`（实验事件，见 §4.15.1）、`research.auto.fired`、`research.idea.changed`、`research.variant.changed`、`research.run.ended`（含 `end_reason`）、`research.queue.changed`（含 `revision`）、`research.queue.dispatched`、`research.test_eval.requested|completed`、`research.finding.changed`、`research.baseline.changed`、`research.snapshot.stale`、`research.doc.revised`、`research.report.ready`。WebSocket 频道 `research:<scope>` 推送这些事件的摘要（只含 id 与类型），前端收到后重取。
 
+当前（0071）事件与业务变更共用一个数据库事务。实验事件只记录事件编号，科研事件只记录对象编号、队列修订号或运行结束原因，不带标题、日志、指标、配置或原始事件包。运行首次结束时按当前用户的变体或队列项确定项目，无法确定时不广播。自动处理在触发记录结算时发出事件。快照过期和周报就绪分别随 R-09、R-10 接入。
+
+订阅和发送时均要求本人会话或对该项目有 `experiments.read` 权限的个人令牌。项目路径必须符合授权路径格式，不允许通配符。事件仅投递到路径完全匹配的 `research:<scope>`，实时与回放均不经通用频道转发。除频道、游标和类型外，帧内只有 `data.id`，队列修订用事件编号作刷新提示。撤权后不再发送排队中的数据。
+
 ### 3.4 机器人工具
 
 所有工具返回带对象编号的紧凑 Markdown；结果按 m13 标记来源（SDK 写入的名称、配置为不可信文本）。
