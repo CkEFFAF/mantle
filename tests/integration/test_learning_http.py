@@ -26,6 +26,7 @@ from mantle.learning.content import Library
 from mantle.runtime.model import ModelCall, ModelPiece, ModelReply, ModelUnavailable, UsageLimitHit
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.database import Database
+from mantle.substrate.duties import PostgresDutyStore
 from mantle.substrate.learning import PostgresLearningStore
 from mantle.substrate.learning_content import PostgresContentStore
 
@@ -551,6 +552,38 @@ async def test_learning_web_http(
             failed = await owner.post(ask_path, json=query, headers=mine)
             assert failed.status_code == 503 and "private provider" not in failed.text
 
+            rewrite_path = "/v1/duties/tasks"
+            rw = {
+                "duty": "learning.rewrite",
+                "target_id": str(section.id),
+                "instruction": "更直白",
+                "expected_revision": 1,
+                "block_idx": 2,
+                "bot_id": writer,
+            }
+            assert (await stranger.post(rewrite_path, json=rw, headers=theirs)).status_code == 404
+            assert (await owner.post(rewrite_path, json=rw)).status_code == 403
+            assign_rewrite = await owner.put(
+                "/v1/duties/assignments/learning.rewrite", json={"bot_id": writer}, headers=mine
+            )
+            assert assign_rewrite.status_code == 200
+            for invalid_rw, code in (
+                ({"expected_revision": 2}, 409),
+                ({"block_idx": 1}, 422),
+                ({"bot_id": coach}, 409),
+                ({"source_ids": []}, 422),
+            ):
+                assert (
+                    await owner.post(rewrite_path, json={**rw, **invalid_rw}, headers=mine)
+                ).status_code == code
+            proposed = await owner.post(rewrite_path, json=rw, headers=mine)
+            assert proposed.status_code == 201 and proposed.json()["bot_id"] == writer
+            work = await PostgresDutyStore(db).get(
+                TenantContext(OWNER), UUID(proposed.json()["id"])
+            )
+            assert work.input["block"] == section.blocks[2] and work.input["section_revision"] == 1
+            assert {"blocks", "feedback", "sources", "nodes", "links"}.isdisjoint(work.input)
+            assert (await owner.get(chapter_path)).json() == draft
             annotations = f"/v1/learning/books/{book_id}/annotations"
             anchor = {
                 "chapter_id": chapter["id"],

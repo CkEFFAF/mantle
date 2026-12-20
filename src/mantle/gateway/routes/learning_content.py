@@ -380,7 +380,10 @@ async def review_section(
 
 
 @router.post(
-    "/sections/{section_id}/rewrite", status_code=201, openapi_extra=_WRITE, responses=_ERRORS
+    "/sections/{section_id}/rewrite",
+    status_code=201,
+    openapi_extra=_WRITE,
+    responses={**_ERRORS, 429: {"model": ErrorEnvelope, "description": "Rewrite limit reached"}},
 )
 async def rewrite_section(
     section_id: UUID,

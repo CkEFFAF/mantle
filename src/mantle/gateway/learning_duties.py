@@ -10,13 +10,18 @@ from pydantic import JsonValue
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.learning.content import Library
-from mantle.learning.duties import DUTIES, Request, validate_input, validate_output
+from mantle.learning.duties import DUTIES, validate_input, validate_output
 from mantle.learning.exams import Exams
 from mantle.learning.marks import Marks
 from mantle.learning.practice import Practice
 from mantle.learning.sources import BRIEF_TEXT
 from mantle.learning.visuals import Visuals
+from mantle.substrate.bots import PostgresBotStore
+from mantle.substrate.bots_protocol import BotStore
 from mantle.substrate.database import Database
+from mantle.substrate.duties import PostgresDutyStore
+from mantle.substrate.duties_protocol import DutyStore
+from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.learning import PostgresLearningStore
 from mantle.substrate.learning_content import PostgresContentStore
 from mantle.substrate.learning_exam import PostgresExamStore
@@ -33,14 +38,27 @@ class LearningDrafts:
     exams: Exams
     marks: Marks
     visuals: Visuals
+    bots: BotStore | None = None
+    assignments: DutyStore | None = None
+
+    async def _rewrite_bot(self, ctx: TenantContext, bot_id: UUID) -> int:
+        if not self.bots or not self.assignments:
+            raise LearningNotFound
+        bot = await self.bots.get(ctx, bot_id)
+        domain = f"user:{ctx.user_id}/domain:learning"
+        if not bot or not any(p == domain or p.startswith(domain + "/") for p in bot.projects):
+            raise LearningNotFound
+        assigned = (await self.assignments.assignments(ctx)).get("learning.rewrite")
+        if bot.status != "active" or assigned != bot.id:
+            raise LearningConflict(bot.version)
+        return bot.version
 
     async def prepare(
         self, ctx: TenantContext, duty: str, subject: JsonObject, data: JsonObject
     ) -> JsonObject:
         """Only the requested material, one chapter or one section, never a chat history."""
-        validate_input(duty, subject, data)
+        request = validate_input(duty, subject, data)
         spec = DUTIES[duty]
-        request = Request.model_validate(data)
         snapshot: JsonObject = {**subject, "version": spec.version, "request": deepcopy(data)}
         key = UUID(str(subject[spec.subject_key]))
         web = self.library.web
@@ -60,6 +78,34 @@ class LearningDrafts:
         else:
             if spec.subject_key == "section_id":
                 section = await content.get_section(ctx, key)
+                if request.block_idx is not None and request.bot_id is not None:
+                    # A selection grants exactly one block. No surrounding text,
+                    # private feedback, annotations, unselected sources or graph.
+                    chapter = await content.get_chapter(ctx, section.chapter_id)
+                    book = await content.get_book(ctx, chapter.book_id)
+                    if book.status == "archived":
+                        raise LearningNotFound
+                    if chapter.status != "draft" or section.revision != request.expected_revision:
+                        raise LearningConflict(section.revision)
+                    idx = request.block_idx
+                    if idx >= len(section.blocks) or section.blocks[idx]["t"] not in (
+                        "p",
+                        "list",
+                        "note",
+                        "sum",
+                        "ans30",
+                    ):
+                        raise InvalidLearning("block_idx")
+                    snapshot.update(
+                        bot_version=await self._rewrite_bot(ctx, UUID(request.bot_id)),
+                        space_id=str(book.space_id),
+                        chapter_version=chapter.version,
+                        chapter_id=str(chapter.id),
+                        section_revision=section.revision,
+                        section_version=section.version,
+                        block=deepcopy(section.blocks[idx]),
+                    )
+                    return snapshot
                 snapshot.update(
                     section_version=section.version,
                     section_title=section.title,
@@ -190,11 +236,15 @@ class LearningDrafts:
             )
             draft_id = question.id
         elif duty == "learning.rewrite":
+            # Older whole-section snapshots carry only section_version.
+            revision = current.get("section_revision")
             edit = await self.marks.suggest(
                 ctx,
                 key,
                 int(str(output["block_idx"])),
                 str(output["edited"]),
+                expected_revision=int(str(revision)) if revision is not None else None,
+                expected_version=int(str(current["section_version"])),
                 source=f"agent:{author}"[:80],
                 reason=str(output.get("reason", "")),
             )
@@ -232,4 +282,6 @@ class LearningDuties(LearningDrafts):
             Exams(PostgresExamStore(database), content, practice, ids, clock.now),
             Marks(PostgresMarkStore(database), content, ids, clock.now),
             Visuals(PostgresVisualStore(database), web, ids, clock.now),
+            PostgresBotStore(database, PostgresEventLog(database, clock)),
+            PostgresDutyStore(database),
         )

@@ -9,10 +9,12 @@ from uuid import UUID
 from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from mantle.auth.throttle import AttemptLimits
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
-from mantle.learning.duties import DUTIES
+from mantle.learning.duties import DUTIES, validate_input
+from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.bots_protocol import Bot
 from mantle.substrate.conversations import PostgresConversationStore
@@ -20,6 +22,7 @@ from mantle.substrate.database import Database
 from mantle.substrate.duties import PostgresDutyStore
 from mantle.substrate.duties_protocol import DIAGNOSE, DutyConflict, DutyNotFound, DutyTask
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.learning_content_protocol import MAX_BLOCKS
 from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_protocol import MemoryDraft
@@ -48,6 +51,9 @@ class Submission(_Body):
     target_id: UUID
     source_ids: list[UUID] = Field(default_factory=list, max_length=6)
     instruction: str = Field(default="", max_length=500)
+    expected_revision: int | None = Field(default=None, strict=True, ge=1)
+    block_idx: int | None = Field(default=None, strict=True, ge=0, lt=MAX_BLOCKS)
+    bot_id: UUID | None = None
 
 
 class Feedback(_Body):
@@ -132,7 +138,13 @@ class Duties:
         subject: JsonObject = {spec.subject_key: str(target)}
         snapshot = await self.learning.prepare(ctx, duty, subject, data)
         now = self.clock.now()
-        await self.tasks.assign(ctx, duty, bot.id, now, only_if_empty=True)
+        if "bot_id" in data:
+            # create() locks and verifies the existing assignment. Never restore
+            # a binding the user removed between selecting and submitting.
+            if data["bot_id"] != str(bot.id):
+                raise DutyConflict
+        else:
+            await self.tasks.assign(ctx, duty, bot.id, now, only_if_empty=True)
         return await self.tasks.create(
             ctx,
             DutyTask(
@@ -184,11 +196,24 @@ async def preflight(
         return await (await services(request)).bot(ctx, duty, bot_id, chat)
 
 
+async def _rewrite_quota(request: Request, api: Duties, ctx: TenantContext, duty: str) -> None:
+    if duty == "learning.rewrite":
+        limits = AttemptLimits(
+            PostgresAuthStore(api.db),
+            request.app.state.secrets.token_hmac_key,
+            family="learning-rewrite",
+            message="Rewrite limit reached",
+        )
+        await limits.check("user", ctx.user_id.bytes, api.clock.now(), minutes=1, limit=20)
+
+
 async def submit_learning(
     request: Request, ctx: TenantContext, duty: str, target: UUID, bot: Bot
 ) -> UUID:
     with _errors():
-        return (await (await services(request)).submit(ctx, duty, target, bot, {})).id
+        api = await services(request)
+        await _rewrite_quota(request, api, ctx, duty)
+        return (await api.submit(ctx, duty, target, bot, {})).id
 
 
 @router.get("", openapi_extra=_META)
@@ -219,16 +244,25 @@ async def assign(
     return body
 
 
-@router.post("/tasks", status_code=201, openapi_extra=_META)
+@router.post(
+    "/tasks", status_code=201, openapi_extra=_META, responses={429: {"model": ErrorEnvelope}}
+)
 async def submit(body: Submission, request: Request, principal: BrowserPrincipal) -> Reply:
     api = await services(request)
     ctx = principal.tenant()
     with _errors():
-        bot = await api.bot(ctx, body.duty, None)
-        data: JsonObject = {
-            "instruction": body.instruction,
-            "source_ids": [str(i) for i in body.source_ids],
-        }
+        if body.model_fields_set.intersection({"expected_revision", "block_idx", "bot_id"}):
+            data: JsonObject = body.model_dump(
+                mode="json", exclude_unset=True, exclude={"duty", "target_id"}
+            )
+            validate_input(body.duty, {"section_id": str(body.target_id)}, data)
+        else:
+            data = {
+                "instruction": body.instruction,
+                "source_ids": [str(i) for i in body.source_ids],
+            }
+        bot = await api.bot(ctx, body.duty, body.bot_id)
+        await _rewrite_quota(request, api, ctx, body.duty)
         return _reply(await api.submit(ctx, body.duty, body.target_id, bot, data))
 
 

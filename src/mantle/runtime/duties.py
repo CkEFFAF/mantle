@@ -117,6 +117,18 @@ class DutyRunner:
             bot = await self.bots.get(ctx, task.bot_id)
             if bot is None or bot.status != "active" or task.scope_id != bot.scope_id:
                 raise PermissionError
+            if task.duty == "learning.rewrite" and "block" in task.input:
+                # A pinned paragraph may queue while its writer is moved or
+                # reconfigured. Check before every native or device dispatch.
+                request = task.input.get("request")
+                domain = f"user:{ctx.user_id}/domain:learning"
+                if (
+                    not isinstance(request, dict)
+                    or request.get("bot_id") != str(bot.id)
+                    or task.input.get("bot_version") != bot.version
+                    or not any(p == domain or p.startswith(domain + "/") for p in bot.projects)
+                ):
+                    raise PermissionError
             if plan.project is not None and (
                 plan.project not in bot.projects or bot.runtime.get("kind") != "native"
             ):

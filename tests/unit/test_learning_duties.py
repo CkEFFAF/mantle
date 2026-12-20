@@ -1,14 +1,23 @@
 """Shared checks for session-free learning candidates, with no external services."""
 
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import cast
+from unittest.mock import Mock
 from uuid import UUID
 
 import pytest
+from fastapi import Request
+from pydantic import JsonValue, SecretBytes
 
+from mantle.core.errors import ErrorCode, MantleError
+from mantle.core.fakes import FakeClock
 from mantle.core.protocol import JsonObject
+from mantle.core.secrets import KeyRing
 from mantle.core.tenancy import TenantContext
 from mantle.gateway.learning_duties import LearningDrafts
+from mantle.gateway.routes import duties as routes
 from mantle.learning.content import Library
 from mantle.learning.duties import DUTIES, validate_input, validate_output
 from mantle.learning.exams import Exams
@@ -16,8 +25,13 @@ from mantle.learning.marks import Marks
 from mantle.learning.practice import Practice
 from mantle.learning.sources import Sources
 from mantle.learning.visuals import Visuals
+from mantle.substrate.auth_fakes import InMemoryAuthStore
+from mantle.substrate.bots_fakes import InMemoryBotStore, sample_template
+from mantle.substrate.bots_protocol import BotChanges, BotDraft
+from mantle.substrate.duties_fakes import InMemoryDutyStore
+from mantle.substrate.events_fakes import InMemoryEventLog
 from mantle.substrate.learning_content_fakes import InMemoryContentStore
-from mantle.substrate.learning_content_protocol import Book, Chapter
+from mantle.substrate.learning_content_protocol import Book, Chapter, Section
 from mantle.substrate.learning_exam_fakes import InMemoryExamStore
 from mantle.substrate.learning_fakes import InMemoryLearningStore
 from mantle.substrate.learning_marks_fakes import InMemoryMarkStore
@@ -376,3 +390,149 @@ async def test_selected_material_and_node_scope_are_not_expandable_by_a_draft() 
         )
     with pytest.raises(InvalidLearning):
         validate_input(duty, CHAPTER_TARGET, {"source_ids": [str(source), str(source)]})
+
+
+_REWRITE = "learning.rewrite"
+_WRITER = UUID(int=31)
+_PIN: JsonObject = {"bot_id": str(_WRITER), "expected_revision": 1, "block_idx": 1}
+_DOMAIN = f"user:{ME.user_id}/domain:learning"
+
+
+async def _rewrite_setup() -> tuple[LearningDrafts, Section, JsonObject]:
+    service, _, _ = await _setup()
+    service.marks.store = InMemoryMarkStore(content=service.library.content)
+    bots = service.bots = InMemoryBotStore(InMemoryEventLog(FakeClock()))
+    await bots.create(
+        ME,
+        BotDraft(
+            _WRITER,
+            "writer",
+            "Writer",
+            "#334455",
+            sample_template(),
+            projects=(_DOMAIN + "/project:hub",),
+        ),
+        NOW,
+    )
+    service.assignments = InMemoryDutyStore({ME.user_id: {_WRITER}})
+    await service.assignments.assign(ME, _REWRITE, _WRITER, NOW)
+    section = await service.library.write_section(
+        ME,
+        CHAPTER,
+        0,
+        "Title",
+        [
+            {"t": "sum", "text": "Private paragraph"},
+            {"t": "note", "text": "Targeted text"},
+            {"t": "fig", "visual_id": "figure"},
+        ],
+        "Writer",
+    )
+    return service, section, {"section_id": str(section.id)}
+
+
+def test_rewrite_requires_all_three_fields_and_excludes_sources() -> None:
+    target: JsonObject = {"section_id": str(N1)}
+    for name in _PIN:
+        with pytest.raises(InvalidLearning):
+            validate_input(_REWRITE, target, {k: v for k, v in _PIN.items() if k != name})
+        with pytest.raises(InvalidLearning):
+            validate_input(_REWRITE, target, {**_PIN, name: None})
+    invalid: tuple[tuple[str, JsonValue], ...] = (
+        ("block_idx", False),
+        ("block_idx", -1),
+        ("block_idx", "1"),
+        ("block_idx", 64),
+        ("expected_revision", True),
+        ("expected_revision", 0),
+        ("bot_id", "not a uuid"),
+        ("instruction", "i" * 501),
+        ("source_ids", []),
+        ("source_ids", [str(N1)]),
+    )
+    for name, value in invalid:
+        with pytest.raises(InvalidLearning):
+            validate_input(_REWRITE, target, {**_PIN, name: value})
+    with pytest.raises(InvalidLearning):
+        validate_input("learning.check", target, _PIN)
+    validate_input(_REWRITE, target, {**_PIN, "instruction": "i" * 500})
+
+
+async def test_rewrite_only_grants_one_block_and_only_writes_a_pending_draft() -> None:
+    service, section, target = await _rewrite_setup()
+    request: JsonObject = {**_PIN, "instruction": "按我选中的批注改：保留原意"}
+    with pytest.raises(LearningNotFound):
+        await service.prepare(OTHER, _REWRITE, target, request)
+    with pytest.raises(LearningNotFound):
+        await service.prepare(ME, _REWRITE, target, {**request, "bot_id": str(OUTSIDE)})
+    for idx in [2, 3]:
+        with pytest.raises(InvalidLearning):
+            await service.prepare(ME, _REWRITE, target, {**request, "block_idx": idx})
+    with pytest.raises(LearningConflict):
+        await service.prepare(ME, _REWRITE, target, {**request, "expected_revision": 2})
+    data = await service.prepare(ME, _REWRITE, target, request)
+    assert data["block"] == section.blocks[1]
+    assert data["request"] == request and "Private" not in str(data)
+    assert not set(data).intersection(
+        {"blocks", "sources", "nodes", "feedback", "links", "outline"}
+    )
+    draft: JsonObject = {**target, "block_idx": 1, "edited": "Improved"}
+    for invalid in ({"block_idx": 0}, {"section_id": str(N2)}, {"auto": True}, {"state": "kept"}):
+        with pytest.raises(InvalidLearning):
+            await service.write(ME, _REWRITE, target, data, {**draft, **invalid}, "Writer")
+    assert not await service.marks.store.edits(ME, section.id)
+    made = await service.write(ME, _REWRITE, target, data, draft, "Writer")
+    row = await service.marks.store.get_edit(ME, UUID(str(made["draft_id"])))
+    assert row.state == "pending" and not row.auto and row.source == "agent:Writer"
+    assert row.block_idx == 1 and row.section_revision == 1 and row.original == section.blocks[1]
+    assert await service.library.content.get_section(ME, section.id) == section
+
+
+@pytest.mark.parametrize("change", ["unassigned", "paused", "moved", "stale", "final"])
+async def test_rewrite_rechecks_ownership_and_revision_before_appending(change: str) -> None:
+    service, section, target = await _rewrite_setup()
+    data = await service.prepare(ME, _REWRITE, target, _PIN)
+    assert service.bots and service.assignments
+    if change == "unassigned":
+        await service.assignments.assign(ME, _REWRITE, None, NOW)
+    elif change == "paused":
+        await service.bots.update(ME, _WRITER, BotChanges(status="paused"), 1, NOW)
+    elif change == "moved":
+        await service.bots.update(
+            ME, _WRITER, BotChanges(projects=(_DOMAIN + "-other/project:hub",)), 1, NOW
+        )
+    elif change == "stale":
+        await service.library.write_section(
+            ME, CHAPTER, 0, "Other", [{"t": "sum", "text": "Changed"}, section.blocks[1]], "Writer"
+        )
+    else:
+        chapter = await service.library.content.get_chapter(ME, CHAPTER)
+        await service.library.content.save_chapter(
+            ME, replace(chapter, status="final"), NOW, expected=chapter.version
+        )
+    with pytest.raises(LearningNotFound if change == "moved" else LearningConflict):
+        await service.write(
+            ME, _REWRITE, target, data, {**target, "block_idx": 1, "edited": "Improved"}, "Writer"
+        )
+    assert not await service.marks.store.edits(ME, section.id)
+
+
+async def test_rewrite_quota_is_per_user_and_not_shared_with_other_duties(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    auth = InMemoryAuthStore()
+    clock = FakeClock()
+    api = Mock(spec=routes.Duties, clock=clock, db=object())
+    keys = KeyRing(SecretBytes(bytes(range(32))), {})
+    state = SimpleNamespace(secrets=SimpleNamespace(token_hmac_key=keys))
+    request = Request({"type": "http", "app": SimpleNamespace(state=state)})
+    monkeypatch.setattr(routes, "PostgresAuthStore", lambda db: auth)
+    for _ in range(20):
+        await routes._rewrite_quota(request, api, ME, _REWRITE)
+    with pytest.raises(MantleError) as exc:
+        await routes._rewrite_quota(request, api, ME, _REWRITE)
+    assert exc.value.status_code == 429 and exc.value.code == ErrorCode.RATE_LIMITED
+    await routes._rewrite_quota(request, api, ME, "learning.check")
+    await routes._rewrite_quota(request, api, OTHER, _REWRITE)
+    clock.advance(timedelta(minutes=1))
+    await routes._rewrite_quota(request, api, ME, _REWRITE)

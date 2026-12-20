@@ -32,6 +32,9 @@ type _Label = Annotated[str, Field(min_length=1, max_length=60, pattern=r"\S")]
 class Request(_Shape):
     source_ids: list[_Id] = Field(default_factory=list, max_length=6)
     instruction: str = Field(default="", max_length=500)
+    expected_revision: int | None = Field(default=None, ge=1)
+    block_idx: int | None = Field(default=None, ge=0, lt=MAX_BLOCKS)
+    bot_id: _Id | None = None
 
 
 class _Node(_Shape):
@@ -180,7 +183,8 @@ DUTIES = {
     "learning.rewrite": DutySpec(
         "section_id",
         _Rewrite,
-        "根据反馈提出针对本节一个块的改写建议。",
+        "根据反馈提出针对本节一个块的改写建议。指定 block_idx 时只改所给块，原样返回其编号。"
+        "保留原意与出处，段落每句一行，列表每项一行。",
         ("learning.chapter", "learning.edit.suggest"),
     ),
     "learning.voice": DutySpec(
@@ -202,7 +206,7 @@ def _size(value: object) -> int:
     return len(raw)
 
 
-def validate_input(duty: str, subject: JsonObject, data: JsonObject) -> None:
+def validate_input(duty: str, subject: JsonObject, data: JsonObject) -> Request:
     spec = DUTIES.get(duty)
     if spec is None or set(subject) != {spec.subject_key}:
         raise InvalidLearning("subject")
@@ -217,7 +221,16 @@ def validate_input(duty: str, subject: JsonObject, data: JsonObject) -> None:
         duty == "learning.extract" and request.source_ids
     ):
         raise InvalidLearning("source_ids")
+    if {"expected_revision", "block_idx", "bot_id"}.intersection(data) and (
+        duty != "learning.rewrite"
+        or request.expected_revision is None
+        or request.block_idx is None
+        or request.bot_id is None
+        or "source_ids" in data
+    ):
+        raise InvalidLearning("input")
     _size(data)
+    return request
 
 
 def _records(data: JsonObject, key: str) -> list[JsonObject]:
@@ -332,7 +345,20 @@ def validate_output(duty: str, subject: JsonObject, data: JsonObject, output: Js
             if any(issue.quote not in sentences.get(issue.sid, "") for issue in draft.issues):
                 raise InvalidLearning("issues")
         elif isinstance(draft, _Rewrite):
-            block = _records(data, "blocks")[draft.block_idx]
+            raw = data.get("request", {})
+            if not isinstance(raw, dict):
+                raise InvalidLearning("snapshot")
+            request = validate_input(duty, subject, raw)
+            if request.block_idx is not None:
+                block = data.get("block")
+                if (
+                    not isinstance(block, dict)
+                    or draft.block_idx != request.block_idx
+                    or data.get("section_revision") != request.expected_revision
+                ):
+                    raise InvalidLearning("block_idx")
+            else:
+                block = _records(data, "blocks")[draft.block_idx]
             limits = {"p": 300, "sum": 120, "note": 200, "ans30": 300, "list": 4000}
             if len(draft.edited) > limits.get(str(block["t"]), 0):
                 raise InvalidLearning("edited")

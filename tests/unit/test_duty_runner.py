@@ -1,21 +1,24 @@
 """Duties never generate a normal conversation or fall back across runtimes."""
 
 import json
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import timedelta
+from typing import cast
 from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
 
 from mantle.core.fakes import FakeClock
+from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.gateway.skills import duty_guidance
 from mantle.runtime.duties import DutyRunner, Plan
-from mantle.runtime.model import ModelPiece, ModelReply
+from mantle.runtime.model import ModelCall, ModelPiece, ModelReply
 from mantle.runtime.protocol import DeviceOffline
 from mantle.substrate.bots_fakes import InMemoryBotStore, InMemoryTemplateStore
-from mantle.substrate.bots_protocol import BotDraft
+from mantle.substrate.bots_protocol import Bot, BotChanges, BotDraft
 from mantle.substrate.duties_fakes import InMemoryDutyStore
 from mantle.substrate.duties_protocol import DutyConflict, DutyTask
 from mantle.substrate.events_fakes import InMemoryEventLog
@@ -25,17 +28,20 @@ ME = TenantContext(UUID(int=501))
 
 
 class Model:
-    def __init__(self):
-        self.calls = []
-        self.outputs = []
+    def __init__(self) -> None:
+        self.calls: list[ModelCall] = []
+        self.outputs: list[str] = []
 
-    async def stream(self, ctx, call):
+    async def stream(self, ctx: TenantContext, call: ModelCall) -> AsyncIterator[ModelPiece]:
         self.calls.append(call)
         yield ModelPiece("done", reply=ModelReply(self.outputs.pop(0), (), "local"))
 
 
+type DutyFixture = tuple[DutyRunner, Bot, DutyTask, Plan, Model, AsyncMock]
+
+
 @pytest.fixture
-async def duty():
+async def duty() -> DutyFixture:
     clock = FakeClock()
     bots = InMemoryBotStore(InMemoryEventLog(clock))
     template = await InMemoryTemplateStore().template("general")
@@ -63,7 +69,7 @@ async def duty():
     device = AsyncMock()
     runner = DutyRunner(tasks, bots, memory, clock, ids.__next__, model, device)
 
-    def validate(raw):
+    def validate(raw: JsonObject) -> None:
         if raw != {"value": "ok"}:
             raise ValueError
 
@@ -72,12 +78,14 @@ async def duty():
 
 
 @pytest.mark.parametrize("bad", ["not-json", "[]", '{"value": "other"}'])
-async def test_invalid_native_output_retries_once_and_preserves_attribution(duty, bad):
+async def test_invalid_native_output_retries_once_and_preserves_attribution(
+    duty: DutyFixture, bad: str
+) -> None:
     runner, bot, pending, plan, model, device = duty
     model.outputs = [bad, '{"value":"ok"}']
     saved = await runner.execute(ME, pending, plan)
     assert saved.status == "done" and saved.output == {"draft": "ok"}
-    plan.write.assert_awaited_once_with({"value": "ok"}, bot.name)
+    cast(AsyncMock, plan.write).assert_awaited_once_with({"value": "ok"}, bot.name)
     assert len(model.calls) == 2
     for call in model.calls:
         assert call.conversation_id is None and call.task_id == pending.id and not call.tools
@@ -88,34 +96,34 @@ async def test_invalid_native_output_retries_once_and_preserves_attribution(duty
         await runner.execute(ME, pending, plan)
 
 
-async def test_bad_drafts_never_write(duty):
+async def test_bad_drafts_never_write(duty: DutyFixture) -> None:
     runner, _, pending, plan, model, _ = duty
     model.outputs = ["{}", "{}"]
     assert (await runner.execute(ME, pending, plan)).status == "failed"
     assert len(model.calls) == 2
-    plan.write.assert_not_awaited()
+    cast(AsyncMock, plan.write).assert_not_awaited()
 
 
-async def test_offline_wait_and_resume_do_not_fallback(duty):
+async def test_offline_wait_and_resume_do_not_fallback(duty: DutyFixture) -> None:
     runner, bot, pending, plan, model, device = duty
     runner.bots = AsyncMock(get=AsyncMock(return_value=replace(bot, runtime={"kind": "acp"})))
     device.side_effect = [DeviceOffline(), {}, {"value": "ok"}]
     waiting = await runner.execute(ME, pending, plan)
     assert waiting.status == "waiting" and waiting.attempt == 0
-    plan.write.assert_not_awaited()
+    cast(AsyncMock, plan.write).assert_not_awaited()
     assert (await runner.execute(ME, waiting, plan)).status == "done"
     assert device.await_count == 3 and not model.calls
-    plan.write.assert_awaited_once()
+    cast(AsyncMock, plan.write).assert_awaited_once()
 
 
 @pytest.mark.parametrize("cause", ["expired", "unassigned"])
-async def test_lost_lease_never_writes(duty, cause):
+async def test_lost_lease_never_writes(duty: DutyFixture, cause: str) -> None:
     runner, bot, pending, plan, model, device = duty
     runner.bots = AsyncMock(get=AsyncMock(return_value=replace(bot, runtime={"kind": "acp"})))
 
-    async def denied(*args):
+    async def denied(*args: object) -> JsonObject:
         if cause == "expired":
-            runner.clock.advance(timedelta(hours=24))
+            cast(FakeClock, runner.clock).advance(timedelta(hours=24))
         else:
             await runner.tasks.assign(ME, pending.duty, None, runner.clock.now())
         return {"value": "ok"}
@@ -123,20 +131,22 @@ async def test_lost_lease_never_writes(duty, cause):
     device.side_effect = denied
     with pytest.raises(DutyConflict):
         await runner.execute(ME, pending, plan)
-    plan.write.assert_not_awaited()
+    cast(AsyncMock, plan.write).assert_not_awaited()
     assert not model.calls
 
 
-async def test_no_retry_after_domain_write_attempt(duty):
+async def test_no_retry_after_domain_write_attempt(duty: DutyFixture) -> None:
     runner, _, pending, plan, model, _ = duty
     model.outputs = ['{"value":"ok"}']
-    plan.write.side_effect = ValueError("changed")
+    cast(AsyncMock, plan.write).side_effect = ValueError("changed")
     assert (await runner.execute(ME, pending, plan)).status == "failed"
-    plan.write.assert_awaited_once()
+    cast(AsyncMock, plan.write).assert_awaited_once()
 
 
 @pytest.mark.parametrize("response,status", [("{}", "failed"), ('{"value":"ok"}', "done")])
-async def test_read_only_diagnosis_is_single_shot_and_project_bound(duty, response, status):
+async def test_read_only_diagnosis_is_single_shot_and_project_bound(
+    duty: DutyFixture, response: str, status: str
+) -> None:
     runner, bot, pending, plan, model, device = duty
     project = f"user:{ME.user_id}/project:lab"
     runner.bots = AsyncMock(get=AsyncMock(return_value=replace(bot, projects=[project])))
@@ -147,11 +157,11 @@ async def test_read_only_diagnosis_is_single_shot_and_project_bound(duty, respon
     assert result.status == status
     assert len(model.calls) == 1 and model.calls[0].scope_id == project
     assert not model.calls[0].tools and model.calls[0].max_output_tokens == 1024
-    runner.memory.list_items.assert_not_awaited()
+    cast(AsyncMock, runner.memory.list_items).assert_not_awaited()
     device.assert_not_awaited()
 
 
-async def test_duty_guidance_is_scoped_untrusted_and_not_a_tool_grant(duty):
+async def test_duty_guidance_is_scoped_untrusted_and_not_a_tool_grant(duty: DutyFixture) -> None:
     runner, _bot, pending, plan, model, device = duty
     model.outputs = ['{"value":"ok"}']
     guidance = duty_guidance(pending.duty)
@@ -170,10 +180,63 @@ async def test_duty_guidance_is_scoped_untrusted_and_not_a_tool_grant(duty):
     device.assert_not_awaited()
 
 
-async def test_duty_guidance_cannot_import_personal_files(duty):
+async def test_duty_guidance_cannot_import_personal_files(duty: DutyFixture) -> None:
     runner, _bot, pending, plan, model, device = duty
     skill = replace(duty_guidance(pending.duty)[0], files=(UUID(int=1),))
     result = await runner.execute(ME, pending, replace(plan, guidance=(skill,)))
     assert result.status == "failed"
     assert not model.calls
     device.assert_not_awaited()
+
+
+@pytest.mark.parametrize("kind", ["native", "acp"])
+@pytest.mark.parametrize("change", ["none", "version", "project", "writer"])
+async def test_selected_rewrite_checks_grant_before_dispatch(
+    duty: DutyFixture, kind: str, change: str
+) -> None:
+    runner, bot, pending, plan, model, device = duty
+    domain = f"user:{ME.user_id}/domain:learning"
+    project = domain + ("-elsewhere/project:hub" if change == "project" else "/project:hub")
+    writer = await runner.bots.update(
+        ME,
+        bot.id,
+        BotChanges(projects=(project,), runtime={"kind": kind}),
+        bot.version,
+        runner.clock.now(),
+    )
+    duty_name = "learning.rewrite"
+    await runner.tasks.assign(ME, duty_name, writer.id, runner.clock.now())
+    pinned = await runner.tasks.create(
+        ME,
+        replace(
+            pending,
+            id=UUID(int=19),
+            duty=duty_name,
+            input={
+                "block": {"t": "note", "text": "Private selection"},
+                "bot_version": writer.version,
+                "request": {
+                    "bot_id": str(UUID(int=22) if change == "writer" else writer.id),
+                    "block_idx": 0,
+                    "expected_revision": 1,
+                },
+            },
+        ),
+    )
+    if change == "version":
+        await runner.bots.update(
+            ME, bot.id, BotChanges(instructions="Other writer"), writer.version, runner.clock.now()
+        )
+    model.outputs = ['{"value":"ok"}']
+    device.return_value = {"value": "ok"}
+    saved = await runner.execute(ME, pinned, plan)
+    if change == "none":
+        assert saved.status == "done" and (len(model.calls), device.await_count) == (
+            (1, 0) if kind == "native" else (0, 1)
+        )
+        cast(AsyncMock, plan.write).assert_awaited_once()
+    else:
+        assert saved.status == "failed" and not model.calls
+        cast(AsyncMock, runner.memory.list_items).assert_not_awaited()
+        device.assert_not_awaited()
+        cast(AsyncMock, plan.write).assert_not_awaited()
