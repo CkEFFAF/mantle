@@ -1,8 +1,8 @@
 /* ---------- 真实数据层 · 第 1 期：外壳（账户、工作面 Bot、群聊与单聊、待处理、进行中） ----------
  * 插在原型 IIFE 末尾（build.py 把本文件放到 / *@LIVE@* / 处），直接替换原型的示例数据对象。
  * 工作面 = 个人作用域下的 domain 作用域：user:<uid>/domain:research|learning|daily。
- * 某 Bot 属于某工作面：bot.projects 含该 domain 作用域或其子项目；没有任何归属的 Bot 出现在所有工作面。
- * 工作面群聊 = kind=project、scope_id=domain 作用域的会话；首条消息时创建。
+ * 工作面名单来自 /v1/workspaces。项目授权另行判断，不在客户端从项目路径推断成员。
+ * 群聊仅使用服务端为当前名单匹配的项目群。
  */
 const LIVE = { on: false, spaces: null, hub: {}, uid: null, me: null, csrf: null, bots: [], keyOf: {}, idOf: {}, scope: {}, group: {}, direct: {}, loaded: {}, polling: null };
 S.pending = []; S.tasks = [];
@@ -36,61 +36,23 @@ const hhmm = iso => { const d = new Date(iso), n = new Date(); return d.toDateSt
 const textOf = m => (m.content || []).map(p => p.type === 'text' ? p.text : p.type === 'choice' ? (p.prompt || '') : p.text || '').filter(Boolean).join('\n') || '（这条消息包含附件或交互内容）';
 
 function botKey(bot, i) {
-  const key = 'b' + bot.id.replace(/-/g, '').slice(-10);
+  const key = 'b' + bot.id.replace(/-/g, '');
   BOT[key] = { n: bot.name, i: [...bot.name.trim()][0] || 'B', c: tone[i % tone.length] };
   LIVE.keyOf[bot.id] = key; LIVE.idOf[key] = bot.id; return key;
 }
-function inSpace(bot, ws) {
-  const scope = LIVE.scope[ws];
-  const mine = (bot.projects || []).filter(p => p.startsWith('user:' + LIVE.uid + '/domain:'));
-  if (!mine.length) return true;
-  return !!scope && mine.some(p => p === scope || p.startsWith(scope + '/'));
-}
-async function ensureScope(ws) {
-  if (LIVE.scope[ws]) return LIVE.scope[ws];
-  const [slug, title] = DOMAIN[ws];
-  try { const sc = await API.post('/v1/scopes', { parent: 'user:' + LIVE.uid, kind: 'domain', slug, title }); LIVE.scope[ws] = sc.id }
-  catch (e) { await loadScopes(); if (!LIVE.scope[ws]) throw e }
-  return LIVE.scope[ws];
-}
-async function loadScopes() {
-  const page = await API.get('/v1/scopes?parent=' + encodeURIComponent('user:' + LIVE.uid) + '&limit=100').catch(() => ({ items: [] }));
-  for (const sc of page.items || []) for (const ws of Object.keys(DOMAIN)) if (sc.id === 'user:' + LIVE.uid + '/domain:' + DOMAIN[ws][0]) LIVE.scope[ws] = sc.id;
-}
-
 async function liveShell() {
-  try { await API.session() } catch (e) { return }
-  const [me, bots, convs, tasks] = await Promise.all([
-    API.get('/v1/me').catch(() => null), API.get('/v1/bots').catch(() => []),
-    API.get('/v1/conversations?limit=80').catch(() => []), API.get('/v1/tasks?limit=100').catch(() => []),
+  try { await API.session() } catch { return }
+  const [me, tasks, spaces] = await Promise.all([
+    API.get('/v1/me').catch(() => null), API.get('/v1/tasks?limit=100').catch(() => []),
+    API.post('/v1/workspaces/bootstrap').catch(() => null),
   ]);
-  // Every account gets its three workspaces, dedicated bots and group chats (server: POST /v1/workspaces/bootstrap).
-  const spaces = await API.post('/v1/workspaces/bootstrap').catch(() => null);
-  if (spaces) {
-    LIVE.spaces = Object.fromEntries(spaces.map(w => [w.key, w]));
-    for (const w of spaces) { LIVE.scope[w.key] = w.scope_id; LIVE.hub[w.key] = w.hub_id }
-    const fresh = await API.get('/v1/bots').catch(() => bots); bots.length = 0; bots.push(...fresh);
-    const chats = await API.get('/v1/conversations?limit=80').catch(() => convs); convs.length = 0; convs.push(...chats);
-  } else await loadScopes();
-  LIVE.on = true; LIVE.me = me; LIVE.bots = bots.filter(b => b.status !== 'deleted');
-  LIVE.bots.forEach(botKey);
-  const running = new Map(tasks.filter(t => ['running', 'queued', 'waiting', 'paused'].includes(t.status)).map(t => [t.bot_id, t]));
-  for (const ws of Object.keys(WS)) {
-    const members = LIVE.spaces ? LIVE.spaces[ws].bot_ids.map(id => LIVE.bots.find(b => b.id === id)).filter(Boolean)
-      : LIVE.bots.filter(b => inSpace(b, ws));
-    const group = LIVE.spaces ? convs.find(c => c.id === LIVE.spaces[ws].group_id)
-      : convs.find(c => c.kind === 'project' && c.scope_id === LIVE.hub[ws] && !c.archived_at);
-    LIVE.group[ws] = group?.id || null;
-    const list = [{ id: 'g', name: (group?.title) || (DOMAIN[ws][1] + '群聊'), st: members.map(b => b.name).join('、') || '还没有 Bot，点「+ 创建 Bot」', members: members.map(b => LIVE.keyOf[b.id]) }];
-    for (const b of members) {
-      const t = running.get(b.id);
-      list.push({ id: LIVE.keyOf[b.id], name: b.name, st: t ? t.title : (b.status === 'paused' ? '已暂停' : '空闲'), run: t?.status === 'running' });
-      const dm = convs.find(c => c.kind === 'direct' && c.bot_ids.length === 1 && c.bot_ids[0] === b.id && !c.archived_at);
-      if (dm) LIVE.direct[b.id] = dm.id;
-    }
-    WS[ws].convs = list;
-    S.msgs[ws] = {}; S.conv[ws] = list.some(c => c.id === S.conv[ws]) ? S.conv[ws] : 'g';
+  LIVE.me = me;
+  try {
+    await installWorkspaces(spaces,tasks);
+  } catch {
+    workspaceUnavailable();
   }
+  LIVE.on = true;
   S.tasks = tasks.filter(t => ['running', 'queued', 'waiting', 'paused'].includes(t.status)).map(t => ({
     by: LIVE.keyOf[t.bot_id] || 'g', ws: spaceOfScope(t.scope_id), title: t.title,
     st: ({ running: '运行中', queued: '排队', waiting: '等待 · ' + (t.waiting_reason || '等你'), paused: '已暂停' })[t.status], p: Math.round(t.progress?.percent || 0), wait: t.status === 'waiting',
@@ -110,11 +72,11 @@ async function livePending() { return liveNoticesLoad() }
 // 会话消息：按需加载，发送后短时轮询直到 Bot 回复完成。
 function convId(ws, cid) { return cid === 'g' ? LIVE.group[ws] : LIVE.direct[LIVE.idOf[cid]] }
 async function loadMessages(ws, cid) {
-  if (!LIVE.on) return;
-  const id = convId(ws, cid);
+  if (!LIVE.on || !WS[ws]?.convs.some(c => c.id === cid)) return;
+  const id = convId(ws, cid), room = workspaceRoom(ws,cid);
   if (!id) { S.msgs[ws][cid] = S.msgs[ws][cid] || []; if (S.ws === ws) renderAsst(); return }
   const rows = await API.get('/v1/conversations/' + id + '/messages?limit=40').catch(() => null);
-  if (!rows) return;
+  if (!rows || !WS[ws]?.convs.some(c => c.id === cid) || workspaceRoom(ws,cid)!==room || id!==convId(ws,cid)) return;
   S.msgs[ws][cid] = rows.map(m => m.author_kind === 'user' ? { me: 1, text: textOf(m) }
     : { by: LIVE.keyOf[m.author_id] || (WS[ws].convs[0].members[0] || cid), t: hhmm(m.created_at), text: textOf(m) + (m.status === 'streaming' ? ' …' : '') });
   LIVE.loaded[ws + ':' + cid] = rows.some(m => m.status === 'streaming' || m.status === 'pending');
@@ -122,25 +84,36 @@ async function loadMessages(ws, cid) {
 }
 function poll(ws, cid, until) {
   clearTimeout(LIVE.polling);
-  const tick = async () => { await loadMessages(ws, cid); if (Date.now() < until) LIVE.polling = setTimeout(tick, 2500) };
+  const tick = async () => { await loadMessages(ws, cid); if (Date.now() < until && S.ws===ws && S.conv[ws]===cid) LIVE.polling = setTimeout(tick, 2500) };
   LIVE.polling = setTimeout(tick, 1200);
 }
+const workspaceSending = new Set();
 async function send(ws, cid, text) {
-  let id = convId(ws, cid);
-  if (!id) {
-    if (cid === 'g') {
-      const scope = await ensureScope(ws);
-      const members = WS[ws].convs[0].members.map(k => LIVE.idOf[k]).filter(Boolean);
-      if (!members.length) throw Object.assign(new Error('no_bots'), { code: 'no_bots' });
-      const conv = await API.post('/v1/conversations', { kind: 'project', scope_id: scope, bot_ids: members, title: DOMAIN[ws][1] + '群聊' });
-      id = LIVE.group[ws] = conv.id;
-    } else {
-      const conv = await API.post('/v1/conversations', { kind: 'direct', scope_id: null, bot_ids: [LIVE.idOf[cid]], title: null });
-      id = LIVE.direct[LIVE.idOf[cid]] = conv.id;
+  let id = convId(ws,cid);
+  const room = workspaceRoom(ws,cid), row = LIVE.spaces?.[ws];
+  const changed = () => Object.assign(new Error(),{code:'workspace_changed'});
+  if (!row || !WS[ws].convs.some(c=>c.id===cid)) throw changed();
+  if (cid==='g' && !row.bot_ids.length) throw Object.assign(new Error(),{code:'no_bots'});
+  if (row.id) {
+    // Another browser may have changed this roster. Never reroute a draft automatically.
+    const spaces = await API.get('/v1/workspaces');
+    const latest = spaces.find(w=>w.id===row.id);
+    if (!latest || latest.version!==row.version || latest.group_id!==row.group_id ||
+        room!==workspaceRoom(ws,cid) || latest.bot_ids.join()!==row.bot_ids.join()) {
+      if (row===LIVE.spaces[ws]) await reloadWorkspaces();
+      throw changed();
     }
   }
-  await API.post('/v1/conversations/' + id + '/messages', { content: [{ type: 'text', text }] });
-  poll(ws, cid, Date.now() + 90000);
+  if (!id) {
+    if (cid==='g') throw changed();
+    const bot = LIVE.idOf[cid];
+    const conv = await API.post('/v1/conversations', { kind:'direct', scope_id:null, bot_ids:[bot], title:null });
+    if (!conv.id || conv.kind!=='direct' || conv.bot_ids?.length!==1 || conv.bot_ids[0]!==bot) throw changed();
+    id = LIVE.direct[bot] = conv.id;
+  }
+  if (room!==workspaceRoom(ws,cid) || id!==convId(ws,cid)) throw changed();
+  await API.post('/v1/conversations/' + id + '/messages', { content: [{ type:'text', text }] });
+  if (room===workspaceRoom(ws,cid)) poll(ws,cid,Date.now()+90000);
 }
 
 // 接管原型的发送与待处理操作（文档捕获阶段先于原型的监听器）。
@@ -148,9 +121,17 @@ document.addEventListener('submit', e => {
   if (!LIVE.on || e.target.id !== 'composer') return;
   e.preventDefault(); e.stopImmediatePropagation();
   const inp = document.getElementById('ask'); const v = inp.value.trim(); if (!v) return;
-  const ws = S.ws, cid = S.conv[ws];
-  (S.msgs[ws][cid] = S.msgs[ws][cid] || []).push({ me: 1, text: v }); inp.value = ''; renderAsst();
-  send(ws, cid, v).catch(err => toast(err.code === 'no_bots' ? '这个工作面还没有 Bot，先创建一个' : '没发出去：' + (err.code || err.message)));
+  const ws = S.ws, cid = S.conv[ws], room = workspaceRoom(ws,cid);
+  if (workspaceSending.has(room)) return;
+  workspaceSending.add(room);
+  const draft = inp.value;
+  send(ws, cid, v).then(() => {
+    if (draftRoom===room && inp.value===draft) inp.value='';
+    if (roomDrafts.get(room)===draft) roomDrafts.delete(room);
+    void loadMessages(ws,cid);
+  }).catch(err => toast(err.code==='no_bots' ? '请先在工作面设置中添加 Bot' :
+    err.code==='workspace_changed' ? '工作面成员已调整，消息未发送，请重新确认收件人' : '消息未发送，请检查工作面后重试'))
+    .finally(() => workspaceSending.delete(room));
 }, true);
 document.addEventListener('click', e => {
   if (!LIVE.on) return;
@@ -338,7 +319,7 @@ renderTop = function () {
   const chip = document.querySelector('#top .nextchip'); if (!chip) return;
   const now = new Date();
   const next = [...DAILY.events.values()].filter(e => !e.all_day && new Date(e.starts_at) >= now && ymd(new Date(e.starts_at)) === ymd(now)).sort((a, b) => a.starts_at.localeCompare(b.starts_at))[0];
-  if (!next) { chip.hidden = true; return }
+  if (!next || WS.daily.hidden) { chip.hidden = true; return }
   chip.hidden = false;
   const mins = Math.round((new Date(next.starts_at) - now) / 6e4);
   chip.innerHTML = `${ic('clock', 15)}<b style="font-weight:500">${hm(new Date(next.starts_at))} ${esc(next.title)}</b><span class="muted">${mins >= 60 ? Math.floor(mins / 60) + ' 小时 ' + (mins % 60) + ' 分后' : mins + ' 分钟后'}</span>`;
@@ -1050,7 +1031,7 @@ const roomDrafts = new Map();
 let draftRoom = null;
 function syncDraftRoom() {
   const input = document.getElementById('ask');
-  const key = S.ws + ':' + S.conv[S.ws];
+  const key = workspaceRoom(S.ws,S.conv[S.ws]);
   if (!input || key === draftRoom) return;
   if (draftRoom !== null) {
     if (input.value) roomDrafts.set(draftRoom, input.value);

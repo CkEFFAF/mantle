@@ -39,6 +39,7 @@ def main() -> None:
         raise SystemExit("src/app.js lost the /*@LIVE@*/ marker")
     layers = (
         "live.js",
+        "workspaces.js",
         "learning-reader.js",
         "learning-visuals.js",
         "learning-player.js",

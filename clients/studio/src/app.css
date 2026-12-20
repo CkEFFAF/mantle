@@ -1329,3 +1329,21 @@ ol.mst{margin:0;padding:0;list-style:none;display:grid;gap:0}ol.mst li{display:g
 .gtools{align-self:center;gap:0}.gtools .iconbtn.sm{width:26px;height:26px}.gtools .iconbtn.sm svg{width:14px;height:14px}
 .gtabstrip{display:flex;align-items:flex-end;gap:inherit;flex:1;min-width:0;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain}
 @media (max-width:760px){.gtab{max-width:128px}.gtab>button:first-child{max-width:110px}}
+/* Keep workspaces and their existing controls reachable with custom lists. */
+.ws-list{overflow-y:auto;max-height:42vh;flex:none}
+.ws-list>.ws,.rail-body>button{flex:none}
+.ws-list b,.mgscope,.crumb .small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rail-body{overflow-y:auto}
+.mgtop .scopetabs{min-width:0}
+.mgtop>.scopetabs button{flex:none}
+#mgmt :is([data-workspace-config],[data-workspace-roster]) .srow .sc{min-width:0;max-width:75%}
+#mgmt [data-workspace-roster] .srow .sc>.wrap,[data-workspace-config] .icopick.wrap{justify-content:flex-end}
+#mgmt .bchip,.mgin .sl,.mgin .mgh,.mgin .botc b,#workspace-members .sl{overflow-wrap:anywhere}
+#mgmt .bchip{height:auto;min-height:30px;min-width:0}
+#workspace-members .sc,#workspace-new .field{min-width:0;max-width:100%;flex-wrap:wrap}
+#workspace-members .field{max-width:min(260px,55vw)}
+#workspace-new .field{display:block;margin-top:6px;width:100%}
+@media (max-width:900px){
+  #mgmt :is([data-workspace-config],[data-workspace-roster]) .srow .sc{max-width:100%}
+  #mgmt [data-workspace-roster] .srow .sc>.wrap,[data-workspace-config] .icopick.wrap{justify-content:flex-start}
+}

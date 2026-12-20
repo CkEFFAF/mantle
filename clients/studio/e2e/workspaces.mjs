@@ -1,0 +1,220 @@
+// Exercise the real Studio shell with a changing server roster, completely offline.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || 'playwright-core')
+const id=n=>n.toString(16).padStart(8,'0')+'-0000-4000-8000-000000000123'
+const owner=id(1), prefix='user:'+owner+'/domain:'
+const bots=['研究员','学习教练 <img>','口译员'].map((name,i)=>({name,id:id(i+2),status:'active',
+  projects:[prefix+'research/project:hub'],runtime:{kind:'native'}}))
+const make=(key,title,num,idx,ids=[])=>({
+  id:id(num),key,title,icon:key.startsWith('c-')?'folder':key,scope_id:prefix+key,hub_id:prefix+key+'/project:hub',
+  idx,hidden:false,version:1,settings:{},group_id:ids.length?id(num+20):null,
+  bot_ids:ids,bots:ids.map((bot_id,i)=>({bot_id,primary:true,idx:i,pending:2,running:1,automations:3})),
+})
+const lab=make('research','科研组',10,20,[bots[0].id])
+const learn=make('learning','阅读 <img>',11,30,[bots[1].id])
+const daily=make('daily','日常',12,40)
+const rows=[lab,learn,daily]
+const fixtures={
+  '/v1/auth/session':{user_id:owner,csrf_token:'fixture'},
+  '/v1/me':{username:'fixture'},'/v1/bots':bots,'/v1/notifications':{items:[]},
+  '/v1/daily/calendar':{events:[],marks:[]},'/v1/duties':{},'/v1/scopes':{items:[],next_cursor:null},
+}
+const origin='https://mantle.invalid'
+const files=new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/app.css','app.css']])
+const browser=await chromium.launch({executablePath:process.env.CHROME,headless:true})
+try {
+  const context=await browser.newContext({offline:true,serviceWorkers:'block',viewport:{width:1500,height:920}})
+  const page=await context.newPage()
+  page.setDefaultTimeout(4800)
+  await page.addInitScript(()=>{window.WebSocket=class {send(){} close(){}}})
+  const errors=[],writes=[],sent=[]
+  let fail=false,delayed=false,offline=false
+  const releases=[]
+  page.on('pageerror',err=>{errors.push(err.message); console.error(err.stack)})
+  await page.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url()),path=url.pathname,verb=req.method()
+    if (url.origin!==origin) return route.abort()
+    if (files.has(path)) return route.fulfill({
+      body:readFileSync(new URL('../dist/'+files.get(path),import.meta.url)),
+      contentType:path==='/'?'text/html; charset=utf-8':path.endsWith('.css')?'text/css':'application/javascript',
+    })
+    const reply=(json,status=200)=>route.fulfill({json,status})
+    if (path in fixtures) return reply(fixtures[path])
+    if (verb!=='GET' && req.headers()['x-csrf-token']!=='fixture') errors.push('missing CSRF')
+    if (path==='/v1/workspaces/bootstrap' || path==='/v1/workspaces' && verb==='GET') {
+      if (offline) return reply({},503)
+      return reply(rows)
+    }
+    if (path.startsWith('/v1/conversations/') && path.endsWith('/messages')) {
+      if (verb==='POST') { sent.push({path,body:req.postDataJSON()}); return reply({}) }
+      if (path.includes(id(30))) {
+        if (delayed) await new Promise(resolve=>releases.push(resolve))
+        return reply([{author_kind:'user',content:[{type:'text',text:'仅限原群'}]}])
+      }
+      return reply([])
+    }
+    if (verb==='GET') return reply([])
+    const body=req.postDataJSON()
+    writes.push({path,verb,body})
+    if (path==='/v1/workspaces' && verb==='POST') {
+      const created=make(body.key,body.title,16,99)
+      rows.push(created)
+      return reply(created,201)
+    }
+    const row=rows.find(r=>path==='/v1/workspaces/'+r.id || path==='/v1/workspaces/'+r.id+'/bots')
+    if (!row) { errors.push(path); return reply({},404) }
+    if (fail) return reply({error:{code:'invalid_setting'}},422)
+    if (verb==='DELETE') {
+      if (+url.searchParams.get('if_version')!==row.version) errors.push('missing delete precondition')
+      rows.splice(rows.indexOf(row),1)
+      return route.fulfill({status:204})
+    }
+    if (body.if_version!==row.version) return reply({error:{code:'version_conflict'}},409)
+    if (verb==='PATCH') {
+      const {if_version,...patch}=body
+      Object.assign(row,patch)
+    } else if (verb==='PUT') {
+      row.bots=body.bots.map((m,i)=>({...m,idx:i,pending:0,running:0,automations:0}))
+      row.bot_ids=row.bots.map(m=>m.bot_id)
+      row.group_id=row.bots.length?id(60):null
+    } else errors.push(verb)
+    row.version++
+    return reply(row)
+  })
+
+  const side=page.locator('.ws-list'), nav=k=>side.locator('[data-ws="'+k+'"]')
+  const menu=page.locator('#mgmt'), modal=page.locator('#workspace-members')
+  const ask=page.locator('#ask')
+  const tab=k=>menu.locator('[data-w="'+k+'"]')
+  const config=menu.locator('[data-workspace-config]')
+  const save=config.getByRole('button',{name:'保存设置'})
+  const open=()=>page.locator('#side .side-foot [data-act=cmdk]').click()
+  const close=()=>menu.locator('[data-act=mClose]').click()
+  const click=name=>modal.getByRole('button',{name,exact:true}).click()
+  const members=page.locator('.conv-list')
+  const assertMembers=async names=>assert.deepEqual(await members.locator('button:not([data-id=g]) .meta b').allTextContents(),names)
+  await page.goto(origin+'/',{waitUntil:'networkidle'})
+  await nav('research').getByText('科研组').waitFor()
+  await assertMembers(['研究员'])
+  await page.getByText('仅限原群').waitFor()
+  assert.equal(await side.locator('img').count(),0)
+  assert.equal(await members.getByTitle('3 个自动任务').count(),1)
+  await ask.fill('研究群草稿')
+  await nav('learning').click()
+  await assertMembers(['学习教练 <img>'])
+  assert.equal(await members.locator('img').count(),0)
+  assert.equal(await ask.inputValue(),'')
+  await ask.fill('阅读群草稿')
+  delayed=true
+  await nav('research').click()
+  assert.equal(await ask.inputValue(),'研究群草稿')
+  await open()
+  await config.getByLabel('名称').fill('科研 <img>')
+  await config.getByLabel('排序').fill('32')
+  await config.getByRole('button',{name:'星标'}).click()
+  await save.click()
+  await nav('research').getByText('科研 <img>').waitFor()
+  assert.deepEqual(writes[0],{verb:'PATCH',path:'/v1/workspaces/'+lab.id,
+    body:{if_version:1,title:'科研 <img>',idx:32,icon:'star',hidden:false}})
+  assert.equal(await page.locator('#mgmt img,.ws-list img').count(),0)
+  assert.deepEqual(await side.locator('b').allTextContents(),['阅读 <img>','科研 <img>','日常'])
+  await menu.getByRole('button',{name:'调整成员'}).click()
+  await modal.getByLabel('选择 Bot').selectOption(bots[2].id)
+  await click('加入')
+  await click('上移 口译员')
+  await modal.getByLabel('设为主工作面 口译员').check()
+  await click('保存成员')
+  await modal.waitFor({state:'detached'})
+  assert.deepEqual(writes[1],{verb:'PUT',path:'/v1/workspaces/'+lab.id+'/bots',body:{if_version:2,
+    bots:[{bot_id:bots[2].id,primary:true},{bot_id:bots[0].id,primary:true}]}})
+  await close()
+  await assertMembers(['口译员','研究员'])
+  assert.equal(await ask.inputValue(),'')
+  delayed=false
+  assert.ok(releases.length)
+  for (const release of releases) release()
+  await page.waitForLoadState('networkidle')
+  assert.doesNotMatch(await page.locator('#abody').innerText(),/仅限原群/)
+  await nav('learning').click()
+  assert.equal(await ask.inputValue(),'阅读群草稿')
+  await nav('research').click()
+  await ask.fill('新群确认')
+  await ask.press('Enter')
+  await page.waitForFunction(()=>!document.getElementById('ask').value)
+  assert.deepEqual(sent,[{path:'/v1/conversations/'+lab.group_id+'/messages',body:{content:[{type:'text',text:'新群确认'}]}}])
+
+  // Another browser switched the roster. Do not redirect the existing draft or leak messages.
+  lab.version++
+  lab.bots.pop()
+  lab.bot_ids.pop()
+  lab.group_id=id(61)
+  await ask.fill('不能发给新成员')
+  await ask.press('Enter')
+  await page.getByText(/消息未发送，请重新确认收件人/).waitFor()
+  assert.equal(sent.length,1)
+  assert.equal(await ask.inputValue(),'')
+  await assertMembers(['口译员'])
+
+  // Hide, restore, reject validation, detect a concurrent update, refresh after conflict.
+  await open()
+  await config.getByLabel('显示在左栏').uncheck()
+  await save.click()
+  await nav('research').waitFor({state:'detached'})
+  assert.equal(await nav('learning').getAttribute('aria-current'),'true')
+  assert.equal(await ask.inputValue(),'阅读群草稿')
+  await tab('research').click()
+  await config.getByLabel('显示在左栏').check()
+  await save.click()
+  await nav('research').waitFor()
+  fail=true
+  await config.getByLabel('名称').fill('无效变更')
+  await save.click()
+  await page.getByText(/请检查工作面名称/).waitFor()
+  assert.equal(lab.title,'科研 <img>')
+  fail=false
+  lab.title='其他设备的名称'
+  lab.version++
+  await save.click()
+  await nav('research').getByText(lab.title).waitFor()
+  assert.equal(await config.getByLabel('名称').inputValue(),lab.title)
+  assert.equal(await menu.locator('[data-workspace-delete]').count(),0)
+
+  // Custom workspaces start empty. The browser remembers only the owned workspace ID.
+  await menu.getByRole('button',{name:'新工作面'}).click()
+  const create=page.locator('#workspace-new')
+  await create.getByLabel('名称').fill('测试项目')
+  await create.getByLabel('标识').fill('lab-x')
+  await create.getByRole('button',{name:'创建工作面'}).click()
+  await create.waitFor({state:'detached'})
+  await close()
+  await nav('c-lab-x').click()
+  await assertMembers([])
+  await page.getByText(/这个分组是空的/).waitFor()
+  await page.reload({waitUntil:'networkidle'})
+  assert.equal(await nav('c-lab-x').getAttribute('aria-current'),'true')
+  await page.locator('#side [data-workspace-members]').click()
+  await click('加入')
+  await click('移除 研究员')
+  await click('取消')
+  assert.equal(writes.at(-1).verb,'POST')
+  await open()
+  page.once('dialog',dialog=>dialog.accept())
+  await menu.locator('[data-workspace-delete]').click()
+  await nav('c-lab-x').waitFor({state:'detached'})
+  assert.equal(writes.at(-1).verb,'DELETE')
+  assert.equal(await nav('learning').getAttribute('aria-current'),'true')
+  await close()
+  // A failed bootstrap and list cannot promote unrelated project bots into a workspace.
+  offline=true
+  await page.reload({waitUntil:'networkidle'})
+  await assertMembers([])
+  await ask.fill('无网络时不发送')
+  await ask.press('Enter')
+  await page.getByText(/消息未发送，请重新确认收件人/).waitFor()
+  assert.equal(sent.length,1)
+  assert.deepEqual(errors,[])
+  console.log('PASS Studio workspaces: owned settings, conflicts, hide/order, custom layouts, bot roster and stale recipient isolation')
+} finally { await browser.close() }

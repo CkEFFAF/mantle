@@ -11,9 +11,10 @@ async function copyLivePanelLink(pid) {
   }
 }
 function followLivePanelLink() {
-  const match = /^#(?:(research|learning|daily)\/)?([a-z]+)$/.exec(location.hash);
+  const match = /^#(?:(research|learning|daily|c-[a-z0-9-]{1,24})\/)?([a-z]+)$/.exec(location.hash);
   if (!LIVE.on || !match || !Object.hasOwn(PN,match[2])) return false;
   const [,space,pid] = match;
+  if (space && !Object.hasOwn(WS,space)) return false;
   // Previously copied #panel links lacked the workspace. Prefer the catalog
   // group, e.g. #cal opens Daily even on a fresh start in Research.
   const group = PGROUP.find(([,panels])=>panels.includes(pid))?.[0];

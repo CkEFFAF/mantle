@@ -27,7 +27,7 @@ const BOT = {
   rp:{n:'研究伙伴',i:'研',c:'accent'}, ex:{n:'实验员',i:'实',c:'gray'}, cd:{n:'代码助手',i:'码',c:'gray'},
   co:{n:'学习教练',i:'学',c:'teal'}, sc:{n:'日程助手',i:'日',c:'amber'}, lf:{n:'生活助理',i:'生',c:'amber'}
 };
-const av = (id,sm)=> id==='g' ? `<span class="av group${sm?' sm':''}">${ic('chat',sm?13:15)}</span>` : `<span class="av ${BOT[id].c}${sm?' sm':''}">${BOT[id].i}</span>`;
+const av = (id,sm)=> id==='g' ? `<span class="av group${sm?' sm':''}">${ic('chat',sm?13:15)}</span>` : `<span class="av ${BOT[id].c}${sm?' sm':''}">${esc(BOT[id].i)}</span>`;
 const WS = {
   research:{name:'科研', sub:'3DSSG · 论文与实验', icon:'book', title:'3DSSG 项目',
     convs:[{id:'g',name:'3DSSG 群聊',st:'研究伙伴、实验员、代码助手',members:['rp','ex','cd']},
@@ -122,19 +122,20 @@ function renderSide(){
   const side=document.getElementById('side');
   side.classList.toggle('rail',!S.side);
   const w=WS[S.ws];
+  const visible=Object.entries(WS).filter(([,v])=>!v.hidden);
   const convBtn = c => {
     const unread = S.pending.filter(p=>p.ws===S.ws && c.id!=='g' && p.by===c.id).length;
     return `<button class="conv" data-act="conv" data-id="${c.id}" aria-current="${S.conv[S.ws]===c.id}">
       ${av(c.id)}<span class="meta"><b>${esc(c.name)}</b><span>${esc(c.st)}</span></span>
       ${c.run?'<span class="dot-run" title="运行中"></span>':''}${unread?`<span class="badge">${unread}</span>`:''}</button>`};
   const full = `<div class="side-full" style="display:flex;flex-direction:column;min-height:0;flex:1">
-    <div class="side-head"><h2>工作面 <span class="muted" style="font-weight:400">3</span></h2>
+    <div class="side-head"><h2>工作面 <span class="muted" style="font-weight:400">${visible.length}</span></h2>
       <button class="iconbtn" data-act="side" aria-label="收起左栏" title="收起">${ic('left',18)}</button></div>
-    <div class="ws-list">${Object.entries(WS).map(([k,v])=>`
+    <div class="ws-list">${visible.map(([k,v])=>`
       <button class="ws" data-act="ws" data-ws="${k}" aria-current="${S.ws===k}">
-        <span class="ic">${ic(v.icon,17)}</span><span style="flex:1;min-width:0"><b>${v.name}</b><span class="small muted">${v.sub}</span></span>
+        <span class="ic">${ic(v.icon,17)}</span><span style="flex:1;min-width:0"><b title="${esc(v.name)}">${esc(v.name)}</b><span class="small muted">${esc(v.sub)}</span></span>
         ${S.ws===k?`<span style="color:var(--accent)">${ic('check',16,2)}</span>`:''}</button>`).join('')}</div>
-    ${S.ws==='learning'?learnNav():''}${S.ws==='daily'?dailyNav():''}<div class="sec-label"><span>群组 · ${esc(w.name)}</span><button data-act="cmdk">+ 创建 Bot</button></div>
+    ${S.ws==='learning'?learnNav():''}${S.ws==='daily'?dailyNav():''}<div class="sec-label"><span>群组 · ${esc(w.name)}</span><button data-act="${LIVE.spaces?.[S.ws]?.id?'addMember':'cmdk'}" data-workspace-members>${LIVE.spaces?.[S.ws]?.id?'+ 加 Bot':'+ 创建 Bot'}</button></div>
     <div class="conv-list scroll" style="min-height:0">${w.convs.map(convBtn).join('')}</div>
     <div class="side-foot">
       <button data-act="cmdk">${ic('grid')}<span style="flex:1;text-align:left">全部工具</span><kbd>⌘K</kbd></button>
@@ -142,7 +143,7 @@ function renderSide(){
     </div></div>`;
   const rail = `<div class="rail-body" ${S.side?'hidden':''} style="display:${S.side?'none':'flex'}">
     <button class="iconbtn" data-act="side" aria-label="展开左栏" title="展开">${ic('left',18)}</button>
-    ${Object.entries(WS).map(([k,v])=>`<button class="rail-ws" data-act="ws" data-ws="${k}" aria-current="${S.ws===k}" aria-label="${v.name}"><span class="ic">${ic(v.icon,17)}</span>${v.name.slice(-2)}</button>`).join('')}
+    ${visible.map(([k,v])=>`<button class="rail-ws" data-act="ws" data-ws="${k}" aria-current="${S.ws===k}" aria-label="${esc(v.name)}"><span class="ic">${ic(v.icon,17)}</span>${esc([...v.name].slice(-2).join(""))}</button>`).join('')}
     <span class="rail-sep"></span>
     ${w.convs.map(c=>{const u=S.pending.filter(p=>p.ws===S.ws&&c.id!=='g'&&p.by===c.id).length;
       return `<button class="rail-conv" data-act="conv" data-id="${c.id}" aria-current="${S.conv[S.ws]===c.id}" aria-label="${esc(c.name)}" title="${esc(c.name)} · ${esc(c.st)}">${av(c.id)}${u?`<span class="badge">${u}</span>`:''}${c.run?'<span class="dot-run"></span>':''}</button>`}).join('')}
@@ -175,7 +176,7 @@ function msgHtml(m){
   if(m.propose){extra=`<div class="box"><div style="display:flex;align-items:center;gap:8px">${ic('cal',16)}<b>读 Edge-Aware §2–3</b><span class="small muted" style="margin-left:auto">16:00–17:00</span></div>
     ${S.accepted?`<div style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ok)">${ic('check',15,2)}已加入日程<button style="margin-left:auto;color:var(--accent);padding:4px" data-act="accept">撤销</button></div>`
     :`<div style="display:flex;gap:8px"><button class="btn primary" style="flex:1" data-act="accept">加入日程</button><button class="btn" style="flex:1">换个时间</button></div>`}</div>`}
-  return `<div class="msg">${av(m.by)}<div class="b"><div class="h"><b>${BOT[m.by].n}</b>${m.t||''}</div><p>${esc(m.text)}</p>${extra}</div></div>`;
+  return `<div class="msg">${av(m.by)}<div class="b"><div class="h"><b>${esc(BOT[m.by]?.n || '群聊')}</b>${m.t||''}</div><p>${esc(m.text)}</p>${extra}</div></div>`;
 }
 function renderAsst(){
   if (LIVE.on) syncDraftRoom();
@@ -198,14 +199,14 @@ function renderAsst(){
   } else if(S.atab==='pending'){
     const order=[S.ws,...Object.keys(WS).filter(k=>k!==S.ws)];
     body=`<div class="abody scroll">${S.pending.length?order.map(ws=>{const items=S.pending.filter(p=>p.ws===ws);if(!items.length)return '';
-      return `<div class="group-h">${WS[ws].name}${ws===S.ws?' · 当前':''}</div>`+items.map(p=>`<div class="item">
-        <div class="top2">${av(p.by,1)}<span class="kind ${p.kind}">${p.k}</span><span class="small muted">${BOT[p.by].n}</span></div>
+      return `<div class="group-h">${esc(WS[ws].name)}${ws===S.ws?' · 当前':''}</div>`+items.map(p=>`<div class="item">
+        <div class="top2">${av(p.by,1)}<span class="kind ${p.kind}">${p.k}</span><span class="small muted">${esc(BOT[p.by]?.n || '群聊')}</span></div>
         <b>${esc(p.title)}</b><span style="line-height:1.6">${esc(p.body)}</span>${p.meta?`<span class="small muted">${esc(p.meta)}</span>`:''}
         <div class="acts">${p.acts.map(([l,cls,done],i)=>`<button class="btn ${cls}" data-act="resolve" data-id="${p.id}" data-i="${i}">${l}</button>`).join('')}</div></div>`).join('')}).join('')
       :`<div class="empty">${ic('check',22,2)}<p>没有需要你处理的事。</p></div>`}
       <p class="small muted" style="margin:0">审批、审阅、Bot 的提问和通知都在这里。顶栏铃铛的数字就是这里的条数。</p></div>`;
   } else {
-    body=`<div class="abody scroll">${S.tasks.map(k=>`<div class="item"><div class="top2">${av(k.by,1)}<b style="flex:1">${esc(k.title)}</b><span class="tag ${k.ws==='research'?'r':k.ws==='learning'?'l':'d'}">${WS[k.ws].name}</span></div>
+    body=`<div class="abody scroll">${S.tasks.map(k=>`<div class="item"><div class="top2">${av(k.by,1)}<b style="flex:1">${esc(k.title)}</b><span class="tag ${k.ws==='research'?'r':k.ws==='learning'?'l':'d'}">${esc(WS[k.ws]?.name || '工作面')}</span></div>
       <span class="small" style="color:var(${k.wait?'--warn':'--muted'})">${esc(k.st)}</span>${k.p?`<div class="bar"><i style="width:${k.p}%"></i></div>`:''}</div>`).join('')}
       <p class="small muted" style="margin:0">每个后台任务都属于一个 Bot，写明在等什么（批准、你、低谷时段、设备）。</p></div>`;
   }
@@ -248,7 +249,7 @@ function renderXm(){
   } else if(S.xmWin==='appr'){
     const items=S.pending.filter(p=>p.kind!=='info');
     h=head('审批与审阅')+`<div class="xm-win-b scroll">${items.length?items.map(p=>`<div class="item">
-      <div class="top2">${av(p.by,1)}<span class="kind ${p.kind}">${p.k}</span><span class="small muted">${BOT[p.by].n} · ${WS[p.ws].name}</span></div>
+      <div class="top2">${av(p.by,1)}<span class="kind ${p.kind}">${p.k}</span><span class="small muted">${esc(BOT[p.by]?.n || '群聊')} · ${esc(WS[p.ws]?.name || '工作面')}</span></div>
       <b>${esc(p.title)}</b><span style="line-height:1.6">${esc(p.body)}</span>${p.meta?`<span class="small muted">${esc(p.meta)}</span>`:''}
       <div class="acts">${p.acts.map(([l,cls],i)=>`<button class="btn ${cls}" data-act="resolve" data-id="${p.id}" data-i="${i}">${l}</button>`).join('')}</div></div>`).join('')
       :`<div class="empty">${ic('check',22,2)}<p>没有要你批的事。</p></div>`}</div>`;
@@ -258,7 +259,7 @@ function renderXm(){
       ${infos.map(p=>`<div class="item"><div class="top2">${av(p.by,1)}<b style="flex:1">${esc(p.title)}</b></div><span class="small muted">${esc(p.body)}</span>
         <div class="acts">${p.acts.map(([l,cls],i)=>`<button class="btn ${cls}" data-act="resolve" data-id="${p.id}" data-i="${i}">${l}</button>`).join('')}</div></div>`).join('')}
       <div class="small muted" style="font-weight:500">进行中</div>
-      ${S.tasks.map(k=>`<div class="item" style="gap:6px"><div class="top2">${av(k.by,1)}<b style="flex:1">${esc(k.title)}</b><span class="tag ${k.ws==='research'?'r':k.ws==='learning'?'l':'d'}">${WS[k.ws].name}</span></div>
+      ${S.tasks.map(k=>`<div class="item" style="gap:6px"><div class="top2">${av(k.by,1)}<b style="flex:1">${esc(k.title)}</b><span class="tag ${k.ws==='research'?'r':k.ws==='learning'?'l':'d'}">${esc(WS[k.ws]?.name || '工作面')}</span></div>
         <span class="small" style="color:var(${k.wait?'--warn':'--muted'})">${esc(k.st)}</span>${k.p?`<div class="bar"><i style="width:${k.p}%"></i></div>`:''}</div>`).join('')}
     </div>`;
   } else if(S.xmWin==='ask'){
@@ -3014,11 +3015,13 @@ const AUTO=[{bot:'sc',k:'sched',t:'每日简报',when:'每天 08:30',next:'明�
  {bot:'co',k:'sched',t:'今日复习',when:'每天 15:30',next:'今天 15:30',last:'昨天 ✓',on:true},{bot:'co',k:'sched',t:'本周小测',when:'每周日 20:00',next:'12/20 20:00',last:'12/13 · 80%',on:true},
  {bot:'pf',k:'event',t:'聊天中出现获奖 / 经历时记一条待确认',when:'事件：对话中识别到成就',next:'持续',last:'昨天 触发 2 次',on:true},{bot:'rp',k:'event',t:'研究库文档更新时重读',when:'事件：文档修订',next:'持续',last:'12/17',on:true},{bot:'lf',k:'remind',t:'晚上提醒带水',when:'每天 21:30',next:'今天 21:30',last:'昨天 ✓',on:true},{bot:'cd',k:'event',t:'PR 有新评论时回复草稿',when:'事件：GitHub 评论',next:'持续',last:'12/16',on:false}];
 const AK={sched:['定时','clock','--accent'],remind:['提醒','bell','--amber'],event:['事件唤醒','bolt','--teal']};
-function autoBadge(id){const a=AUTO.filter(x=>x.bot===id&&x.on);if(!a.length)return '';const c=k=>a.filter(x=>x.k===k).length;
+function autoBadge(id){const n=LIVE.spaces?.[S.ws]?.bots?.find(b=>b.bot_id===LIVE.idOf[id])?.automations;
+  if(Number.isSafeInteger(n))return n>0?`<span class="abadge" title="${n} 个自动任务"><i style="--ac:var(--accent)">${ic('clock',10,2.2)}${n}</i></span>`:'';
+  const a=AUTO.filter(x=>x.bot===id&&x.on);if(!a.length)return '';const c=k=>a.filter(x=>x.k===k).length;
   return `<span class="abadge" title="${a.map(x=>AK[x.k][0]+'：'+x.t+'（'+x.next+'）').join('\n')}">${['sched','remind','event'].filter(k=>c(k)).map(k=>`<i style="--ac:var(${AK[k][2]})">${ic(AK[k][1],10,2.2)}${c(k)}</i>`).join('')}</span>`}
 const _rs=renderSide;
 renderSide=function(){_rs();document.querySelectorAll('#side .conv[data-id]').forEach(el=>{const id=el.dataset.id;if(id==='g'||el.querySelector('.abadge'))return;const h=autoBadge(id);if(h)el.querySelector('.meta b')?.insertAdjacentHTML('afterend',h)});
-  document.querySelectorAll('#side .rail-conv[data-id]').forEach(el=>{const a=AUTO.filter(x=>x.bot===el.dataset.id&&x.on).length;if(a&&!el.querySelector('.adot'))el.insertAdjacentHTML('beforeend',`<span class="adot" title="${a} 个自动任务">${a}</span>`)});
+  document.querySelectorAll('#side .rail-conv[data-id]').forEach(el=>{const a=LIVE.spaces?.[S.ws]?.bots?.find(b=>b.bot_id===LIVE.idOf[el.dataset.id])?.automations ?? AUTO.filter(x=>x.bot===el.dataset.id&&x.on).length;if(a&&!el.querySelector('.adot'))el.insertAdjacentHTML('beforeend',`<span class="adot" title="${a} 个自动任务">${a}</span>`)});
   const ft=document.querySelector('#side .side-foot');if(ft&&!ft.querySelector('.mlinks2')){ft.querySelector('span.small')?.remove();ft.insertAdjacentHTML('beforeend',`<div class="mlinks2">${[['memory','记忆'],['bots','Bot'],['channels','通道'],['models','模型'],['library','资料库'],['admin','管理']].map(([s,n])=>`<button data-act="mOpen" data-s="${s}">${n}</button>`).join('')}</div>`)}};
 /* 数据 */
 const CHN=[{id:'mail',n:'邮箱',ic:'mail',st:'ok',addr:'e***@***.com · SMTP 已验证',test:'今天 08:00'},{id:'feishu',n:'飞书',ic:'chat',st:'ok',addr:'机器人 · 群「我的通知」',test:'今天 08:00'},{id:'qq',n:'QQ',ic:'chat',st:'ok',addr:'官方机器人 · 私聊',test:'今天 08:01'},{id:'wx',n:'微信',ic:'chat',st:'bad',addr:'企业微信应用 · 回调验证失败',test:'今天 08:00 失败'},{id:'tg',n:'Telegram',ic:'send',st:'off',addr:'未连接'},{id:'push',n:'手机推送',ic:'phone',st:'ok',addr:'Mantle 手机端 · 2 台设备',test:'昨天'}];
@@ -3270,7 +3273,7 @@ function withScope(fn){if(S.mg.ws==='all')return fn();const bak=[[AUTO,AUTO.slic
   AUTO.splice(0,AUTO.length,...bak[0][1].filter(a=>inWs(a.bot)));MCP.splice(0,MCP.length,...bak[1][1].filter(m=>m.bots.some(inWs)));SUBS.splice(0,SUBS.length,...bak[2][1].filter(s=>s[1]==='—'||inWs(s[1])));
   const mb={rp:'m2',sc:'m4'};MEMT.splice(0,MEMT.length,...bak[3][1].filter(m=>S.mg.ws==='research'?/3DSSG|研究/.test(m.sc+m.bots):S.mg.ws==='learning'?/学习/.test(m.sc+m.bots):/个人|日程|生活|档案|办事/.test(m.sc+m.bots)));
   try{return fn()}finally{bak.forEach(([a,c])=>a.splice(0,a.length,...c))}}
-const wsName=w=>w==='all'?'全局':WS[w].name;
+const wsName=w=>w==='all'?'全局':esc(WS[w].name);
 mgShell=function(body){const s=S.mg.s,w=S.mg.ws;const secs=w==='all'?GSEC:WSEC;
   return `<div class="mgbox" role="dialog" aria-label="设置"><div class="mgtop"><b>${ic('gear',16)} 设置</b><span class="small muted">${wsName(w)} › ${(secs.find(x=>x[0]===s)||['',''])[1]}</span><label class="ksearch" style="margin-left:16px">${ic('searchS',13)}<span class="sr-only">搜索设置</span><input placeholder="搜索设置、Bot、文件"></label><button class="iconbtn" data-act="mClose" aria-label="关闭" style="margin-left:auto">${ic('x',18)}</button></div>
   <div class="mgb"><nav class="mgnav"><div class="small muted mgg">范围</div><div class="wsscope">${[['all','全局','globe','账号、模型、通道凭证、实例']].concat(Object.entries(WS).map(([k,v])=>[k,v.name,v.icon,v.sub])).map(([k,n,i,sub])=>`<button aria-current="${k===w}" data-act="mWs" data-w="${k}">${ic(i,16)}<span><b>${n}</b><small class="muted">${sub}</small></span></button>`).join('')}<button data-act="toast" data-msg="原型：新建工作面：名称、图标、从模板（科研 / 学习 / 日常 / 空白）带出默认 Bot 和面板">${ic('plus',16)}<span><b>新工作面</b></span></button></div>
@@ -3304,9 +3307,9 @@ const sel=(opts,w)=>`<select class="field" style="width:${w||'auto'}">${opts.map
 const tog=on=>`<label class="switch"><input type="checkbox" ${on?'checked':''}><span></span></label>`;
 mgShell=function(body){const s=S.mg.s,w=S.mg.ws;const groups=w==='all'?GSEC2:WSEC2;const all=groups.flatMap(g=>g[1]);const cur=all.find(x=>x[0]===s)||all[0];
   return `<div class="mgbox" role="dialog" aria-label="设置"><div class="mgtop"><b>${ic('gear',16)} 设置</b>
-    <div class="scopetabs" role="tablist" aria-label="范围">${[['all','全局','globe']].concat(Object.entries(WS).map(([k,v])=>[k,v.name,v.icon])).map(([k,n,i])=>`<button role="tab" aria-selected="${k===w}" data-act="mWs" data-w="${k}">${ic(i,15)}${n}</button>`).join('')}<button class="addws" data-act="toast" data-msg="原型：新建工作面：名称、图标、从模板（科研 / 学习 / 日常 / 空白）带出默认 Bot 和面板" aria-label="新工作面">${ic('plus',15)}</button></div>
+    <div class="scopetabs" role="tablist" aria-label="范围">${[['all','全局','globe']].concat(Object.entries(WS).map(([k,v])=>[k,v.name,v.icon])).map(([k,n,i])=>`<button role="tab" aria-selected="${k===w}" data-act="mWs" data-w="${k}">${ic(i,15)}${esc(n)}</button>`).join('')}<button class="addws" data-workspace-add ${LIVE.spaces?.research?.id?'':'disabled'} aria-label="新工作面">${ic('plus',15)}</button></div>
     <label class="ksearch mgsearch">${ic('searchS',13)}<span class="sr-only">搜索设置</span><input placeholder="搜索设置"></label><button class="iconbtn" data-act="mClose" aria-label="关闭">${ic('x',18)}</button></div>
-   <div class="mgb"><nav class="mgnav" aria-label="${wsName(w)}的设置"><div class="mgscope">${w==='all'?ic('globe',14)+' 全局':ic(WS[w].icon,14)+' '+WS[w].name}<small class="muted">${w==='all'?'对所有工作面生效':'没设的项沿用全局'}</small></div>
+   <div class="mgb"><nav class="mgnav" aria-label="${wsName(w)}的设置"><div class="mgscope">${w==='all'?ic('globe',14)+' 全局':ic(WS[w].icon,14)+' '+esc(WS[w].name)}<small class="muted">${w==='all'?'对所有工作面生效':'没设的项沿用全局'}</small></div>
     ${groups.map(([g,items])=>`<div class="small muted mgg">${g}</div>${items.map(([k,n,i])=>`<button aria-current="${k===cur[0]}" data-act="mOpen" data-s="${k}">${ic(i,15)}<span>${n}</span>${k==='memory'?'<em>3</em>':k==='channels'&&w==='all'?'<em class="bad">1</em>':''}</button>`).join('')}`).join('')}</nav>
     <main class="mgmain"><div class="mgin">${body}</div></main></div></div>`};
 /* 范围切换时保留当前项（如果新范围也有） */
@@ -3432,7 +3435,7 @@ const PRESETS={
 S.lay={}; S.layName={}; S.maxG=null; S.addMenu=null; S.focusG=null;
 Object.keys(WS).forEach(ws=>{const v=load('lay13.'+ws,null);
   if(v&&v.root){S.lay[ws]=v.root;S.layName[ws]=v.name}else{const n=Object.keys(PRESETS[ws])[0];S.lay[ws]=PRESETS[ws][n]();S.layName[ws]=n}});
-function saveLay(custom){if(custom)S.layName[S.ws]='自定义';save('lay13.'+S.ws,{root:S.lay[S.ws],name:S.layName[S.ws]})}
+function saveLay(custom){if(custom)S.layName[S.ws]='自定义';save('lay13.'+(S.ws.startsWith('c-') ? LIVE.spaces[S.ws].id : S.ws),{root:S.lay[S.ws],name:S.layName[S.ws]})}
 function grps(n,out=[]){if(n.t==='grp')out.push(n);else{grps(n.a,out);grps(n.b,out)}return out}
 function findNode(n,id,p=null){if(n.id===id)return {node:n,parent:p};if(n.t==='split')return findNode(n.a,id,n)||findNode(n.b,id,n);return null}
 function replaceNode(id,nn){const f=findNode(S.lay[S.ws],id);if(!f)return;if(!f.parent)S.lay[S.ws]=nn;else if(f.parent.a.id===id)f.parent.a=nn;else f.parent.b=nn}
@@ -3631,7 +3634,7 @@ document.addEventListener('click',e=>{
   if(!b) return; const a=b.dataset.act;
   if(b.tagName==='A') e.preventDefault();
   switch(a){
-    case 'ws': S.ws=b.dataset.ws; S.atab='chat'; S.maxG=null; S.addMenu=null; render(); break;
+    case 'ws': S.ws=b.dataset.ws; S.atab='chat'; S.fs=S.maxG=S.addMenu=S.focusG=null; render(); break;
     case 'conv': S.conv[S.ws]=b.dataset.id; S.atab='chat'; if(!S.asst){S.asst=true;save('asst',true)} renderSide(); renderAsst(); renderXm(); break;
     case 'side': S.side=!S.side; S.focus=false; save('side',S.side); render(); break;
     case 'asst': S.asst=!S.asst; S.focus=false; save('asst',S.asst); render(); break;
