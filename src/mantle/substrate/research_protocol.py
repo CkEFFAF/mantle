@@ -35,6 +35,7 @@ KINDS = (
     "code",
     "queue_item",
     "message",
+    "asset",
 )
 RELS = (
     "source",
