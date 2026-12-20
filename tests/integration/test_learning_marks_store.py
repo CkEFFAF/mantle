@@ -48,7 +48,8 @@ def stores(request: pytest.FixtureRequest) -> tuple[object, object, MarkStore]:
     if request.param == "postgres":
         db = request.getfixturevalue("marks_db")
         return PostgresLearningStore(db), PostgresContentStore(db), PostgresMarkStore(db)
-    return InMemoryLearningStore(), InMemoryContentStore(), InMemoryMarkStore()
+    content = InMemoryContentStore()
+    return InMemoryLearningStore(), content, InMemoryMarkStore(content=content)
 
 
 async def test_marks_and_isolation(stores: tuple[object, object, MarkStore]) -> None:
@@ -83,6 +84,15 @@ async def test_marks_and_isolation(stores: tuple[object, object, MarkStore]) -> 
     ]
     with pytest.raises(LearningConflict):
         await store.save_annotation(ME, note, NOW, expected=1)
+    with pytest.raises(LearningConflict):
+        await store.delete_annotation(ME, note.id, expected=1)
+    with pytest.raises(LearningConflict):
+        await store.save_annotation(ME, replace(note, id=uid(20), section_revision=2), NOW)
+    with pytest.raises(LearningNotFound):
+        await store.save_annotation(
+            ME, replace(note, id=uid(21), anchor={"section_id": str(uid(22))}), NOW
+        )
+    assert await store.annotations(ME, book.id) == [replied]
     edit = await store.save_edit(
         ME, Edit(uid(6), section.id, 0, {"t": "sum", "text": "小结"}, "新小结"), NOW
     )

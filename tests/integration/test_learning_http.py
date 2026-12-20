@@ -470,12 +470,67 @@ async def test_learning_web_http(
                 UUID(chapter["id"]),
                 0,
                 "索引",
-                [{"t": "sum", "text": "聚簇索引"}],
+                [
+                    {"t": "sum", "text": "聚簇索引"},
+                    {"t": "fig", "visual_id": "tree"},
+                    {
+                        "t": "p",
+                        "s": [{"sid": "s_aa", "text": "🌱树的叶子", "cite": {"kind": "unsourced"}}],
+                    },
+                ],
                 "教材编写",
             )
             chapter_path = f"/v1/learning/chapters/{chapter['id']}"
             section_path = f"/v1/learning/sections/{section.id}"
             draft = (await owner.get(chapter_path)).json()
+            annotations = f"/v1/learning/books/{book_id}/annotations"
+            anchor = {
+                "chapter_id": chapter["id"],
+                "section_id": str(section.id),
+                "block_idx": 1,
+                "kind": "visual",
+                "visual_id": "tree",
+                "step": 0,
+                "elements": ["leaf"],
+                "x": 42,
+                "y": 15,
+            }
+            pin = {"anchor": anchor, "kind": "comment", "body": "叶节点", "expected_revision": 1}
+            stale = {**pin, "expected_revision": 2}
+            assert (await stranger.post(annotations, json=stale, headers=theirs)).status_code == 404
+            assert (await owner.post(annotations, json=stale, headers=mine)).status_code == 409
+            for patch in ({"visual_id": "other"}, {"x": -1}, {"step": True}, {"block_idx": 2}):
+                invalid_pin = {**pin, "anchor": {**anchor, **patch}}
+                assert (
+                    await owner.post(annotations, json=invalid_pin, headers=mine)
+                ).status_code == 422
+            created_pin = await owner.post(annotations, json=pin, headers=mine)
+            assert created_pin.status_code == 201 and created_pin.json()["anchor"] == anchor
+            mark_id = created_pin.json()["id"]
+            reply_path = f"{annotations}/{mark_id}/replies"
+            reply_data = {"text": "确认", "version": 1}
+            assert (await owner.post(reply_path, json=reply_data, headers=mine)).json()[
+                "version"
+            ] == 2
+            remove_mark = f"/v1/learning/annotations/{mark_id}"
+            assert (await owner.delete(remove_mark, headers=mine)).status_code == 422
+            assert (await owner.delete(remove_mark + "?version=1", headers=mine)).status_code == 409
+            assert (
+                await stranger.delete(remove_mark + "?version=2", headers=theirs)
+            ).status_code == 404
+            assert (await owner.delete(remove_mark + "?version=2", headers=mine)).status_code == 204
+            sentence = {
+                "chapter_id": chapter["id"],
+                "section_id": str(section.id),
+                "block_idx": 2,
+                "sid": "s_aa",
+                "offset": 1,
+                "quote": "树的叶子",
+            }
+            highlight = {"kind": "highlight", "anchor": sentence, "expected_revision": 1}
+            assert (await owner.post(annotations, json=highlight, headers=mine)).status_code == 201
+            sentence["offset"] = 2
+            assert (await owner.post(annotations, json=highlight, headers=mine)).status_code == 422
             finalize = chapter_path + "/finalize"
             body = {
                 "version": draft["chapter"]["version"],

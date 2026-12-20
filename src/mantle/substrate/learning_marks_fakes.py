@@ -6,6 +6,7 @@ from uuid import UUID
 
 from mantle.core.tenancy import TenantContext
 
+from .learning_content_protocol import ContentStore
 from .learning_marks_protocol import Addition, Annotation, Edit
 from .learning_protocol import LearningConflict, LearningNotFound
 
@@ -15,7 +16,10 @@ class InMemoryMarkStore:
         self,
         books: set[tuple[UUID, UUID]] | None = None,
         sections: set[tuple[UUID, UUID]] | None = None,
+        *,
+        content: ContentStore | None = None,
     ) -> None:
+        self._content = content
         self.books = books if books is not None else set()
         self.sections = sections if sections is not None else set()
         self._notes: dict[tuple[UUID, UUID], Annotation] = {}
@@ -35,6 +39,18 @@ class InMemoryMarkStore:
         key = (ctx.user_id, item.id)
         current = self._notes.get(key)
         if expected is None:
+            if self._content is None:
+                if (ctx.user_id, item.section_id()) not in self.sections:
+                    raise LearningNotFound
+                revision = 1
+            else:
+                section = await self._content.get_section(ctx, item.section_id())
+                chapter = await self._content.get_chapter(ctx, section.chapter_id)
+                if chapter.book_id != item.book_id:
+                    raise LearningNotFound
+                revision = section.revision
+            if revision != item.section_revision:
+                raise LearningConflict(revision)
             if current is not None:
                 raise LearningConflict(1)
             saved = replace(item, version=1, created_at=now)
@@ -47,9 +63,16 @@ class InMemoryMarkStore:
         self._notes[key] = saved
         return saved
 
-    async def delete_annotation(self, ctx: TenantContext, annotation_id: UUID) -> None:
-        if self._notes.pop((ctx.user_id, annotation_id), None) is None:
+    async def delete_annotation(
+        self, ctx: TenantContext, annotation_id: UUID, *, expected: int | None = None
+    ) -> None:
+        key = (ctx.user_id, annotation_id)
+        current = self._notes.get(key)
+        if current is None:
             raise LearningNotFound
+        if expected is not None and current.version != expected:
+            raise LearningConflict(current.version)
+        del self._notes[key]
 
     async def edits(self, ctx: TenantContext, section_id: UUID) -> list[Edit]:
         if (ctx.user_id, section_id) not in self.sections:

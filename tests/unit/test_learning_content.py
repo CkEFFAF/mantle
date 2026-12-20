@@ -7,8 +7,10 @@ import pytest
 
 from mantle.core.tenancy import TenantContext
 from mantle.learning.content import Library, validate_blocks
+from mantle.learning.marks import Marks
 from mantle.substrate.learning_content_fakes import InMemoryContentStore
 from mantle.substrate.learning_fakes import InMemoryLearningStore
+from mantle.substrate.learning_marks_fakes import InMemoryMarkStore
 from mantle.substrate.learning_protocol import (
     InvalidLearning,
     LearningConflict,
@@ -143,6 +145,42 @@ async def test_outline_write_review_finalize() -> None:
     ready = await lib.content.get_chapter(ME, second.id)
     await lib.finalize(ME, ready.id, ready.version, confirm=False)
     assert (await lib.content.books(ME))[0].status == "done"
+
+
+async def test_text_anchor_uses_visible_unicode_and_the_read_revision() -> None:
+    lib, nodes, space = await library()
+    book, chapters = await lib.create_book(ME, space.id, "MySQL", goal="interview")
+    chapter = await lib.approve_outline(ME, chapters[0].id, chapters[0].version)
+    section = await lib.write_section(
+        ME,
+        chapter.id,
+        0,
+        "树",
+        [para("s_c1", f"🌱[[{nodes['B+ 树'].id}|B+ 树]]矮胖。")],
+        "教材编写",
+    )
+    store = InMemoryMarkStore({(ME.user_id, book.id)}, content=lib.content)
+    marks = Marks(store, lib.content, lib.new_id, lambda: NOW)
+    anchor = dict(
+        chapter_id=str(chapter.id),
+        section_id=str(section.id),
+        block_idx=0,
+        sid="s_c1",
+        quote="矮胖",
+        offset=5,
+    )
+    made = await marks.annotate(ME, book.id, anchor, "highlight", expected_revision=1)
+    assert made.section_revision == 1 and made.anchor == anchor
+    with pytest.raises(LearningNotFound):
+        await marks.annotate(THEM, book.id, anchor, "highlight", expected_revision=2)
+    with pytest.raises(LearningConflict):
+        await marks.annotate(ME, book.id, anchor, "highlight", expected_revision=2)
+    for change in ({"offset": 6}, {"sid": "s_c2"}, {"quote": "无关内容"}, {"block_idx": False}):
+        with pytest.raises(InvalidLearning):
+            await marks.annotate(
+                ME, book.id, {**anchor, **change}, "highlight", expected_revision=1
+            )
+    assert await store.annotations(ME, book.id) == [made]
 
 
 async def test_books_need_a_trunk_and_stay_private() -> None:

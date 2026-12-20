@@ -236,7 +236,7 @@
 | `PATCH /nodes/{id}` | 已懂状态、别名、释义 |
 | `GET/PUT /settings` | 接入设置、配音、考核设置 |
 | `GET /calibrations`、`POST /calibrations/{id}` | 自校准建议：`apply|dismiss|revert` |
-| `POST /annotations`、`PATCH`、`DELETE /annotations/{id}`、`POST /annotations/{id}/replies` | 标注 |
+| `GET/POST /books/{book_id}/annotations`、`DELETE /annotations/{id}?version=…`、`POST /books/{book_id}/annotations/{id}/replies` | 标注。新建带 `expected_revision`，回复与删除校验标注版本，过期返回 409，跨账号返回 404。 |
 | `POST /edits` | `{section_id, block_idx, edited}`（自己改）→ `pending` |
 | `POST /edits/suggest` | `{section_id, block_idx, instruction, custom?, executor}` → 返回 1–3 个候选（不落库），每个含 `edited`、`reason`、`same?` |
 | `POST /edits/{id}` | `{action: keep|revert|dismiss}`；`keep` 写章节新修订 |

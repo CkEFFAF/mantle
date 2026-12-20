@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal, NoReturn
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
@@ -50,6 +50,7 @@ class AnnotationReply(_Body):
 
 
 class AnnotationBody(_Body):
+    expected_revision: int = Field(ge=1, le=2147483647, strict=True)
     anchor: JsonObject
     kind: Literal["highlight", "comment", "ink", "pin"]
     color: Literal["yellow", "green", "wavy"] = "yellow"
@@ -201,6 +202,7 @@ async def annotate(
             color=body.color,
             body=body.body,
             ink=tuple(body.ink),
+            expected_revision=body.expected_revision,
         )
     except _HANDLED as error:
         _fail(error)
@@ -229,10 +231,13 @@ async def reply(
     "/annotations/{annotation_id}", status_code=204, openapi_extra=_RW, responses=_ERRORS
 )
 async def delete_annotation(
-    annotation_id: UUID, principal: BrowserPrincipal, service: Service
+    annotation_id: UUID,
+    principal: BrowserPrincipal,
+    service: Service,
+    version: Annotated[int, Query(ge=1, le=2147483647)],
 ) -> Response:
     try:
-        await service.store.delete_annotation(principal.tenant(), annotation_id)
+        await service.store.delete_annotation(principal.tenant(), annotation_id, expected=version)
     except _HANDLED as error:
         _fail(error)
     return Response(status_code=204)

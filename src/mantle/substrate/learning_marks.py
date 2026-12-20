@@ -32,7 +32,15 @@ _A_SET = (
     + _A
 )
 _A_VERSION = "SELECT version FROM public.learn_annotations WHERE owner_id=$1 AND id=$2"
-_A_DEL = "DELETE FROM public.learn_annotations WHERE owner_id=$1 AND id=$2 RETURNING id"
+_A_DEL = (
+    "DELETE FROM public.learn_annotations WHERE owner_id=$1 AND id=$2"
+    " AND ($3::int IS NULL OR version=$3) RETURNING id"
+)
+_ANCHOR_REVISION = (
+    "SELECT s.revision FROM public.learn_sections s JOIN public.learn_chapters c"
+    " ON c.owner_id=s.owner_id AND c.owner_kind=s.owner_kind AND c.id=s.chapter_id"
+    " WHERE s.owner_id=$1 AND s.id=$2 AND c.book_id=$3 FOR SHARE OF s"
+)
 _E = "id,section_id,block_idx,original,edited,source,instruction,reason,auto,state,decided_at,created_at"
 _SECTION = "SELECT id FROM public.learn_sections WHERE owner_id=$1 AND id=$2"
 _E_LIST = (
@@ -133,6 +141,14 @@ class PostgresMarkStore:
         async with self._db.tenant_transaction(ctx) as conn:
             try:
                 if expected is None:
+                    # Hold the revision stable through INSERT, including concurrent rewrites.
+                    revision = await conn.fetchval(
+                        _ANCHOR_REVISION, ctx.user_id, item.section_id(), item.book_id
+                    )
+                    if revision is None:
+                        raise LearningNotFound
+                    if revision != item.section_revision:
+                        raise LearningConflict(revision)
                     row = await conn.fetchrow(
                         _A_NEW,
                         ctx.user_id,
@@ -156,10 +172,13 @@ class PostgresMarkStore:
         return _annotation(row)
 
     @tenant_query
-    async def delete_annotation(self, ctx: TenantContext, annotation_id: UUID) -> None:
+    async def delete_annotation(
+        self, ctx: TenantContext, annotation_id: UUID, *, expected: int | None = None
+    ) -> None:
         async with self._db.tenant_transaction(ctx) as conn:
-            if await conn.fetchval(_A_DEL, ctx.user_id, annotation_id) is None:
-                raise LearningNotFound
+            if await conn.fetchval(_A_DEL, ctx.user_id, annotation_id, expected) is None:
+                current = await conn.fetchval(_A_VERSION, ctx.user_id, annotation_id)
+                raise LearningNotFound if current is None else LearningConflict(current)
 
     @tenant_query
     async def edits(self, ctx: TenantContext, section_id: UUID) -> list[Edit]:

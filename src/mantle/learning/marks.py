@@ -6,6 +6,7 @@ as ``orig_cite``) and stores the original so revert can put it back. An addition
 the user files it as body text (a new unsourced paragraph, their own words) or as a note.
 """
 
+import re
 import secrets
 from collections.abc import Callable
 from dataclasses import replace
@@ -17,7 +18,7 @@ from pydantic import JsonValue
 
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
-from mantle.substrate.learning_content_protocol import ContentStore
+from mantle.substrate.learning_content_protocol import ContentStore, Section
 from mantle.substrate.learning_marks_protocol import Addition, Annotation, Edit, MarkKind, MarkStore
 from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
 
@@ -50,6 +51,61 @@ def _edited_block(original: JsonObject, text: str, edit_id: UUID) -> JsonObject:
     raise InvalidLearning("block_idx")
 
 
+def _check_anchor(section: Section, anchor: JsonObject, kind: MarkKind) -> None:
+    if anchor.get("chapter_id") != str(section.chapter_id):
+        raise InvalidLearning("anchor")
+    index = anchor.get("block_idx")
+    if type(index) is not int or not 0 <= index < len(section.blocks):
+        raise InvalidLearning("anchor")
+    block = section.blocks[index]
+    if anchor.get("kind") == "visual" or "x" in anchor or "y" in anchor:
+        if block.get("t") != "fig" or kind == "highlight":
+            raise InvalidLearning("anchor")
+        if "x" in anchor or "y" in anchor:
+            for key in ("x", "y"):
+                value = anchor.get(key)
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, (float, int))
+                    or not 0 <= value <= 100
+                ):
+                    raise InvalidLearning("anchor")
+        if anchor.get("kind") == "visual":
+            step, elements = anchor.get("step"), anchor.get("elements")
+            if (
+                anchor.get("visual_id") != block.get("visual_id")
+                or type(step) is not int
+                or not 0 <= step < 12
+                or not isinstance(elements, list)
+                or len(elements) > 64
+                or any(not isinstance(e, str) or len(e) > 120 for e in elements)
+            ):
+                raise InvalidLearning("anchor")
+        return
+    if kind in ("ink", "pin"):
+        return
+    lines = block.get("s")
+    quote, offset = anchor.get("quote"), anchor.get("offset", 0)
+    if (
+        block.get("t") != "p"
+        or not isinstance(lines, list)
+        or not isinstance(quote, str)
+        or not quote.strip()
+        or type(offset) is not int
+        or offset < 0
+    ):
+        raise InvalidLearning("anchor")
+    for line in lines:
+        if isinstance(line, dict) and line.get("sid") == anchor.get("sid"):
+            visible = re.sub(
+                r"\[\[[0-9a-f-]{36}\|([^\]]+)\]\]", r"\1", str(line.get("text")), flags=re.I
+            )
+            matches = visible.startswith(quote, offset) if "offset" in anchor else quote in visible
+            if matches:
+                return
+    raise InvalidLearning("anchor")
+
+
 class Marks:
     def __init__(
         self,
@@ -70,6 +126,7 @@ class Marks:
         anchor: JsonObject,
         kind: MarkKind,
         *,
+        expected_revision: int,
         color: str = "yellow",
         body: str = "",
         ink: tuple[JsonObject, ...] = (),
@@ -81,6 +138,9 @@ class Marks:
         chapter = await self.content.get_chapter(ctx, section.chapter_id)
         if chapter.book_id != book_id:
             raise LearningNotFound
+        if section.revision != expected_revision:
+            raise LearningConflict(section.revision)
+        _check_anchor(section, anchor, kind)
         if color not in ("yellow", "green", "wavy") or len(body) > 2000 or len(ink) > 50:
             raise InvalidLearning("annotation")
         return await self.store.save_annotation(

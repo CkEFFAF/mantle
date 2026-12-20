@@ -13,6 +13,8 @@ from uuid import UUID
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
+from .learning_protocol import LearningNotFound
+
 type MarkKind = Literal["highlight", "comment", "ink", "pin"]
 type EditState = Literal["pending", "kept", "reverted", "dismissed"]
 type AdditionState = Literal["draft", "body", "note"]
@@ -32,6 +34,15 @@ class Annotation:
     orphaned: bool = False
     version: int = 1
     created_at: datetime | None = None
+
+    def section_id(self) -> UUID:
+        value = self.anchor.get("section_id")
+        if not isinstance(value, str):
+            raise LearningNotFound
+        try:
+            return UUID(value)
+        except ValueError:
+            raise LearningNotFound from None
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,7 +80,9 @@ class MarkStore(Protocol):
         self, ctx: TenantContext, item: Annotation, now: datetime, *, expected: int | None = None
     ) -> Annotation: ...
 
-    async def delete_annotation(self, ctx: TenantContext, annotation_id: UUID) -> None: ...
+    async def delete_annotation(
+        self, ctx: TenantContext, annotation_id: UUID, *, expected: int | None = None
+    ) -> None: ...
 
     async def edits(self, ctx: TenantContext, section_id: UUID) -> list[Edit]: ...
 
