@@ -68,13 +68,11 @@ class Runs:
     ) -> RunInfo:
         check_checkpoint(point)
         info = await self.store.get(ctx, experiment_id)
-        points = [
-            p for p in list(info.snapshot.get("checkpoints", []) or []) if isinstance(p, dict)
-        ]  # type: ignore[arg-type]
-        if len(points) >= 200:
+        points = info.snapshot.get("checkpoints", [])
+        if not isinstance(points, list) or len(points) >= 200:
             raise InvalidRun("checkpoints")
-        keep = {k: point[k] for k in ("path", "step", "kind", "sha256") if k in point}
-        snapshot = {**info.snapshot, "checkpoints": [*points, keep]}
+        keep: JsonObject = {k: point[k] for k in ("path", "step", "kind", "sha256") if k in point}
+        snapshot: JsonObject = {**info.snapshot, "checkpoints": [*points, keep]}
         return await self.store.save(ctx, replace(info, snapshot=snapshot), self._now())
 
     async def end(

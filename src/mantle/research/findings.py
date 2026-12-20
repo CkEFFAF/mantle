@@ -31,7 +31,7 @@ from mantle.substrate.research_findings_protocol import (
     InvalidFinding,
     TestEval,
 )
-from mantle.substrate.research_protocol import check_scope
+from mantle.substrate.research_protocol import CounterKind, check_scope
 from mantle.substrate.research_runs_protocol import RunInfoStore, RunNotFound
 
 from .archive import Archive
@@ -58,8 +58,8 @@ class Findings:
     def now(self) -> datetime:
         return self._now()
 
-    async def _code(self, ctx: TenantContext, scope_id: str, kind: str) -> str:
-        number = await self.archive.store.next_code(ctx, scope_id, kind)  # type: ignore[arg-type]
+    async def _code(self, ctx: TenantContext, scope_id: str, kind: CounterKind) -> str:
+        number = await self.archive.store.next_code(ctx, scope_id, kind)
         return f"{kind}-{number:02d}"
 
     async def add_finding(
@@ -150,11 +150,11 @@ class Findings:
                 self._ids(),
                 scope_id,
                 await self._code(ctx, scope_id, "C"),
-                paper_kind,
+                "record" if paper_kind == "record" else "library",
                 paper_id,
                 anchor,
                 statement,
-            ),  # type: ignore[arg-type]
+            ),
             self._now(),
         )
 
@@ -183,14 +183,20 @@ class Findings:
                 info = await self.runs.get(ctx, run_id)
             except RunNotFound:
                 info = None
-            points = [
-                p
-                for p in (info.snapshot.get("checkpoints", []) if info else []) or []
-                if isinstance(p, dict) and p.get("kind") == "best_val"
-            ]  # type: ignore[union-attr]
-            if not points:
+            points = info.snapshot.get("checkpoints", []) if info else []
+            if not isinstance(points, list):
                 raise InvalidFinding("checkpoint_rule")
-            step = int(points[-1]["step"])  # type: ignore[arg-type, index]
+            best_step = next(
+                (
+                    p.get("step")
+                    for p in reversed(points)
+                    if isinstance(p, dict) and p.get("kind") == "best_val"
+                ),
+                None,
+            )
+            if not isinstance(best_step, int):
+                raise InvalidFinding("checkpoint_rule")
+            step = best_step
             rule = "step"
         if rule in ("final", "last"):
             return {n: keys[n].last_value for n in wanted}, None

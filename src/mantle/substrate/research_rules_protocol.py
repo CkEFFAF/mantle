@@ -81,9 +81,8 @@ def check_rule(rule: StopRule) -> None:
         raise InvalidRule("value")
     if op == "below_baseline" and not isinstance(body.get("baseline"), str):
         raise InvalidRule("baseline")
-    if op == "no_improve" and not (
-        isinstance(body.get("patience"), int) and 1 <= body["patience"] <= 10000
-    ):  # type: ignore[operator]
+    patience = body.get("patience")
+    if op == "no_improve" and not (type(patience) is int and 1 <= patience <= 10000):
         raise InvalidRule("patience")
     extra = set(body) - {
         "op",

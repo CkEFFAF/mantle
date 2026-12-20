@@ -244,7 +244,10 @@ class PostgresQueueStore:
     ) -> int:
         async with self._db.tenant_transaction(ctx) as conn:
             await conn.execute(_Q_ENSURE, ctx.user_id, scope_id)
-            queue = _queue(await conn.fetchrow(_Q_LOCK, ctx.user_id, scope_id))
+            locked = await conn.fetchrow(_Q_LOCK, ctx.user_id, scope_id)
+            if locked is None:
+                raise QueueNotFound
+            queue = _queue(locked)
             current = [r["id"] for r in await conn.fetch(_I_QUEUED, ctx.user_id, scope_id)]
             if (
                 queue.revision != revision
@@ -279,7 +282,10 @@ class PostgresQueueStore:
                 raise QueueNotFound
             scope = found["scope_id"]
             await conn.execute(_Q_ENSURE, ctx.user_id, scope)
-            queue = _queue(await conn.fetchrow(_Q_LOCK, ctx.user_id, scope))
+            locked = await conn.fetchrow(_Q_LOCK, ctx.user_id, scope)
+            if locked is None:
+                raise QueueNotFound
+            queue = _queue(locked)
             if found["state"] not in expected:
                 raise QueueChanged(queue.revision)
             rank = 0

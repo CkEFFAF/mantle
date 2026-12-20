@@ -21,6 +21,7 @@ from mantle.substrate.research_auto_protocol import (
     AutoRule,
     AutoStore,
     Firing,
+    FiringOutcome,
     InvalidAuto,
     StopRequest,
 )
@@ -271,7 +272,9 @@ class Engine:
                 fired.append(firing)
         return fired
 
-    async def _gate(self, ctx: TenantContext, rule: AutoRule) -> tuple[Any, list[JsonObject]]:
+    async def _gate(
+        self, ctx: TenantContext, rule: AutoRule
+    ) -> tuple[FiringOutcome | None, list[JsonObject]]:
         now = self._now()
         recent = await self.store.firings(
             ctx, rule_id=rule.id, since=now - timedelta(days=1), limit=1000
@@ -290,9 +293,9 @@ class Engine:
 
     async def _run_actions(
         self, ctx: TenantContext, rule: AutoRule, c: Context
-    ) -> tuple[list[JsonObject], Any]:
+    ) -> tuple[list[JsonObject], FiringOutcome]:
         done: list[JsonObject] = []
-        outcome = "done"
+        outcome: FiringOutcome = "done"
         for action in rule.actions:
             try:
                 result = await self._act(ctx, rule, action, c)
@@ -300,14 +303,18 @@ class Engine:
                 done.append({"do": action.get("do"), "ok": False, "error": type(error).__name__})
                 outcome = "failed"
                 continue
-            if result.get("limit_reached") and action.get("else"):
-                for fallback in action["else"]:  # type: ignore[union-attr]
+            fallbacks = action.get("else")
+            if result.get("limit_reached") and isinstance(fallbacks, list) and fallbacks:
+                for fallback in fallbacks:
+                    if not isinstance(fallback, dict):
+                        outcome = "failed"
+                        continue
                     try:
-                        done.append({**await self._act(ctx, rule, fallback, c), "fallback": True})  # type: ignore[arg-type]
+                        done.append({**await self._act(ctx, rule, fallback, c), "fallback": True})
                     except Exception as error:  # noqa: BLE001
                         done.append(
                             {"do": fallback.get("do"), "ok": False, "error": type(error).__name__}
-                        )  # type: ignore[union-attr]
+                        )
                         outcome = "failed"
                 continue
             done.append(result)
@@ -363,7 +370,9 @@ class Engine:
             item_id = await self._queue_item(ctx, c)
             if item_id is None:
                 return {"do": do, "ok": False, "reason": "not from the queue"}
-            limit = int(action.get("max", 1))  # type: ignore[call-overload]
+            limit = action.get("max", 1)
+            if type(limit) is not int or limit < 0:
+                raise InvalidAuto("max")
             earlier = [
                 f
                 for f in await self.store.firings(ctx, rule_id=rule.id, limit=1000)
@@ -405,12 +414,15 @@ class Engine:
         if do == "mark_outcome":
             if c.event.run_id is None:
                 return {"do": do, "ok": False}
+            outcome = action.get("outcome", "invalid")
+            if outcome not in ("poor", "invalid"):
+                raise InvalidAuto("outcome")
             await self.runs.mark(
                 ctx,
                 c.event.run_id,
-                action.get("outcome", "invalid"),
+                "poor" if outcome == "poor" else "invalid",
                 render(str(action.get("note", "")), fields),
-            )  # type: ignore[arg-type]
+            )
             return {"do": do, "ok": True}
         if do == "stop_run":
             needs = bool(action.get("approve", True))
@@ -448,7 +460,7 @@ class Engine:
                 text[:200],
                 "自动处理生成的草稿，待确认。",
                 evidence=evidence,
-                created_by={"kind": "rule", "id": str(rule.id)},  # type: ignore[arg-type]
+                created_by={"kind": "rule", "id": str(rule.id)},
             )
             return {"do": do, "ok": True, "finding": finding.code}
         if do == "propose_baseline":
@@ -578,7 +590,7 @@ class Engine:
     async def dry_run(
         self, ctx: TenantContext, rule: AutoRule, events: list[Event]
     ) -> list[JsonObject]:
-        out = []
+        out: list[JsonObject] = []
         for event in events:
             for firing in await self.handle(
                 ctx, Context(event), dry_run=True, only=replace(rule, enabled=True)

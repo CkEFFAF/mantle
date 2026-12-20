@@ -106,12 +106,19 @@ def check_item(item: QueueItem) -> None:
 
 
 def idle(status: GpuStatus) -> bool:
-    busy = [p for p in status.processes if int(p.get("mem_mb", 0) or 0) >= 1024]  # type: ignore[call-overload]
-    return not busy and status.mem_used_mb < 1024 and status.util_pct < 5
+    for process in status.processes:
+        memory = process.get("mem_mb", 0)
+        if not isinstance(memory, int | float) or not 0 <= memory < 1024:
+            return False
+    return status.mem_used_mb < 1024 and status.util_pct < 5
 
 
 class QueueStore(Protocol):
     async def queue(self, ctx: TenantContext, scope_id: str) -> Queue: ...
+
+    async def hold(
+        self, ctx: TenantContext, scope_id: str, held: bool, reason: str = ""
+    ) -> Queue: ...
 
     async def set_queue(self, ctx: TenantContext, queue: Queue) -> Queue:
         """Change backfill and allowed devices (revision + 1)."""

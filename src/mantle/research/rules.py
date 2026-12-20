@@ -8,7 +8,7 @@ baselines cannot back a stop rule.
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from mantle.core.protocol import JsonObject
@@ -127,8 +127,8 @@ class Rules:
         check_scope(ctx, scope_id)
         if kind not in ("domain", "manual"):
             raise InvalidRule("kind")
-        prefix = "D" if kind == "domain" else "M"
-        number = await self.archive.next_code(ctx, scope_id, prefix)  # type: ignore[arg-type]
+        prefix: Literal["D", "M"] = "D" if kind == "domain" else "M"
+        number = await self.archive.next_code(ctx, scope_id, prefix)
         return await self.store.save_doc(
             ctx,
             ResearchDoc(
@@ -136,11 +136,11 @@ class Rules:
                 scope_id,
                 entry_id,
                 f"{prefix}-{number:02d}",
-                kind,
+                "domain" if kind == "domain" else "manual",
                 bot_onboarding,
                 priority,
                 summary=summary,
-            ),  # type: ignore[arg-type]
+            ),
             self._now(),
         )
 

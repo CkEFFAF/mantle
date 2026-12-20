@@ -9,6 +9,7 @@ lease runs out before the worker confirms the start becomes ``failed_to_start`` 
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from inspect import isawaitable
 from uuid import UUID
 
 from mantle.core.protocol import JsonObject
@@ -228,5 +229,5 @@ class Queues:
     async def _changed(self, ctx: TenantContext, variant_id: UUID) -> None:
         if self._variant_changed is not None:
             result = self._variant_changed(ctx, variant_id)
-            if hasattr(result, "__await__"):
-                await result  # type: ignore[misc]
+            if isawaitable(result):
+                await result
