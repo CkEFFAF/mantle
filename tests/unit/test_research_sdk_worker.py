@@ -141,7 +141,7 @@ def test_worker_reports_heartbeat_while_idle(monkeypatch: pytest.MonkeyPatch) ->
 def test_supervisor_start_exit_and_safe_error_events(
     code: int, stderr: str, signal: str | None, oom: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    process = Mock(pid=12, returncode=code, stderr=io.StringIO(stderr))
+    process = Mock(pid=12, returncode=code, stdout=io.StringIO(""), stderr=io.StringIO(stderr))
     process.poll.return_value = code
     spawn = Mock(return_value=process)
     monkeypatch.setattr(_supervise.subprocess, "Popen", spawn)
@@ -175,14 +175,60 @@ def test_supervisor_start_exit_and_safe_error_events(
 
 
 def test_supervisor_reports_stall_once_without_killing(monkeypatch: pytest.MonkeyPatch) -> None:
-    process = Mock(pid=13, returncode=0, stderr=io.StringIO())
+    process = Mock(pid=13, returncode=0, stdout=io.StringIO(), stderr=io.StringIO())
     process.poll.side_effect = [None, None, 0]
     monkeypatch.setattr(_supervise.subprocess, "Popen", Mock(return_value=process))
     monkeypatch.setattr(_supervise, "time", Mock())
     events = Mock()
     clock = Mock(side_effect=[0, 0, 60, 120, 120])
-    assert _supervise.supervise(["train"], events, stall_minutes=1, clock=clock) == 0
+    assert (
+        _supervise.supervise(
+            ["train"], events, stall_minutes=1, clock=clock, gpu_check=lambda pid: None
+        )
+        == 0
+    )
     assert events.emit.call_count == 2
-    events.emit.assert_called_with("exp.run.stalled", {"idle_minutes": 1.0}, source="supervisor")
+    events.emit.assert_called_with(
+        "exp.run.stalled", {"idle_minutes": 1.0, "gpu_busy": None}, source="supervisor"
+    )
     process.terminate.assert_not_called()
     process.kill.assert_not_called()
+
+
+def test_supervisor_does_not_call_a_quiet_run_stalled_while_its_gpu_is_busy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    process = Mock(pid=14, returncode=0, stdout=io.StringIO(), stderr=io.StringIO())
+    process.poll.side_effect = [None, None, 0]
+    monkeypatch.setattr(_supervise.subprocess, "Popen", Mock(return_value=process))
+    monkeypatch.setattr(_supervise, "time", Mock())
+    events = Mock()
+    ticks = iter([0, 0, 60, 60, 120])
+    assert (
+        _supervise.supervise(
+            ["train"],
+            events,
+            stall_minutes=1,
+            clock=lambda: next(ticks, 120),
+            gpu_check=lambda pid: True,
+        )
+        == 0
+    )
+    assert [c.args[0] for c in events.emit.call_args_list] == ["exp.run.started"]
+
+
+def test_traceback_info_reads_type_and_innermost_user_frames() -> None:
+    lines = [
+        "Traceback (most recent call last):",
+        '  File "/home/u/p/train.py", line 60, in main',
+        '  File "/usr/lib/python3.11/site-packages/torch/nn/module.py", line 1, in __call__',
+        '  File "/home/u/p/model.py", line 33, in forward',
+        "KeyError: 'edge_feat'",
+    ]
+    info = _supervise.traceback_info(lines)
+    assert info == {
+        "exc_type": "KeyError",
+        "frames": ["train.py:main", "model.py:forward"],
+        "where": "model.py:33",
+    }
+    assert "/home/u" not in str(info)

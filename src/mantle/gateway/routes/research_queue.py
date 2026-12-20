@@ -461,14 +461,18 @@ async def _close_after_exit(
 
     from mantle.research.runs import Runs
     from mantle.substrate.experiments import PostgresExperimentStore
-    from mantle.substrate.experiments_protocol import ExperimentChanges
+    from mantle.substrate.experiments_protocol import ExperimentChanges, ExperimentStatus
     from mantle.substrate.research_auto import PostgresAutoStore
+    from mantle.substrate.research_runs_protocol import EndReason
 
+    run_id = item.run_id
+    if run_id is None:
+        return
     try:
         database = await identity_database(request)
         clock: Clock = request.app.state.research_clock
         runs = Runs(PostgresRunInfoStore(database), PostgresResearchStore(database), clock.now)
-        info = await runs.store.get(ctx, item.run_id)
+        info = await runs.store.get(ctx, run_id)
         if info.end_reason is not None:
             return
         stops = [
@@ -476,33 +480,33 @@ async def _close_after_exit(
             for s in await PostgresAutoStore(database).stops(ctx, states=("delivered",))
             if s.queue_item_id == item.id
         ]
+        reason: EndReason
+        status: ExperimentStatus
+        rule_id: UUID | None = None
         if stops:
-            who = stops[0].requested_by.get("kind")
-            reason = {"rule": "stopped_by_rule", "bot": "stopped_by_bot"}.get(
-                str(who), "stopped_by_user"
+            who = str(stops[0].requested_by.get("kind"))
+            reason = (
+                "stopped_by_rule"
+                if who == "rule"
+                else "stopped_by_bot"
+                if who == "bot"
+                else "stopped_by_user"
             )
-            note = stops[0].reason
+            note, status = stops[0].reason, "finished"
+            raw = stops[0].requested_by.get("id")
+            if reason == "stopped_by_rule" and isinstance(raw, str):
+                rule_id = UUID(raw)
         elif exit_code == 0:
-            reason, note = "finished", "进程正常退出"
+            reason, status, note = "finished", "finished", "进程正常退出"
         elif exit_code < 0 or exit_code in (137, 143):
-            reason, note = "crashed", f"进程被信号结束（退出码 {exit_code}）"
+            reason, status, note = "crashed", "crashed", f"进程被信号结束（退出码 {exit_code}）"
         else:
-            reason, note = "failed", f"进程异常退出（退出码 {exit_code}）"
-        rule_id = stops[0].requested_by.get("id") if stops and reason == "stopped_by_rule" else None
-        await runs.end(
-            ctx, item.run_id, reason, note, stop_rule_id=UUID(rule_id) if rule_id else None
-        )  # type: ignore[arg-type]
+            reason, status, note = "failed", "failed", f"进程异常退出（退出码 {exit_code}）"
+        await runs.end(ctx, run_id, reason, note, stop_rule_id=rule_id)
         experiments = PostgresExperimentStore(database)
-        run = await experiments.get(ctx, item.run_id)
+        run = await experiments.get(ctx, run_id)
         if run is not None and run.status == "running":
-            status = (
-                "finished"
-                if reason in ("finished", "stopped_by_user", "stopped_by_rule", "stopped_by_bot")
-                else reason
-            )
-            await experiments.update(
-                ctx, item.run_id, ExperimentChanges(status=status), clock.now()
-            )  # type: ignore[arg-type]
+            await experiments.update(ctx, run_id, ExperimentChanges(status=status), clock.now())
     except Exception:  # noqa: BLE001 - the queue state is already recorded; never fail the worker's report
         logging.getLogger("mantle.research.sync").warning(
             "Closing the run after process exit failed"

@@ -112,26 +112,35 @@ class Run:
         flush_every_s: float = FLUSH_EVERY_S,
         heartbeat_every_s: float = HEARTBEAT_EVERY_S,
         background: bool = True,
+        existing: str | None = None,
     ) -> None:
         from ._research import redact
 
         self._send = transport
-        status, reply = self._call(
-            "POST",
-            "/v1/experiments",
-            {
-                "project": project,
-                "name": name,
-                "config": redact(dict(config or {})),
-                "tags": list(tags or []),
-                "notes": notes,
-                "host": socket.gethostname()[:255],
-            },
-        )
-        if status != 201:
-            hint = "Check experiments.write permission" if status == 403 else _message(status)
-            raise MantleError(f"Could not create the experiment ({status}): {hint}")
-        self.id: str = reply["id"]
+        body = {
+            "name": name,
+            "config": redact(dict(config or {})),
+            "tags": list(tags or []),
+            "notes": notes,
+        }
+        if existing:
+            # The queue worker already created this run (MANTLE_RUN_ID): attach to it instead of
+            # creating a second experiment, so the supervisor's events and the script's metrics meet.
+            status, reply = self._call("PATCH", f"/v1/experiments/{existing}", body, attempts=3)
+            if status != 200:
+                raise MantleError(
+                    f"Could not attach to run {existing} ({status}): {_message(reply)}"
+                )
+        else:
+            status, reply = self._call(
+                "POST",
+                "/v1/experiments",
+                {"project": project, **body, "host": socket.gethostname()[:255]},
+            )
+            if status != 201:
+                hint = "Check experiments.write permission" if status == 403 else _message(status)
+                raise MantleError(f"Could not create the experiment ({status}): {hint}")
+        self.id: str = existing or reply["id"]
         self.project = project
         self.name = name
         self._path = f"/v1/experiments/{self.id}"
@@ -619,7 +628,15 @@ def init(
             raise MantleError("Set MANTLE_URL and MANTLE_TOKEN, or pass url= and token=")
         transport = http_transport(url, token)
     name = name or f"{project}-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
-    run = Run(transport, project=project, name=name, config=config, tags=tags, notes=notes)
+    run = Run(
+        transport,
+        project=project,
+        name=name,
+        config=config,
+        tags=tags,
+        notes=notes,
+        existing=os.environ.get("MANTLE_RUN_ID") or None,
+    )
     scope = scope or os.environ.get("MANTLE_SCOPE")
     variant = variant or os.environ.get("MANTLE_VARIANT") or None
     if scope:
