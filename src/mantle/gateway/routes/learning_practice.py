@@ -276,3 +276,70 @@ async def mastery(
         )
         for m in await service.mastery(ctx, space)
     ]
+
+
+class BookProgress(_Body):
+    book_id: UUID
+    title: str
+    chapters: int
+    final: int
+    sections: int
+    read: int
+
+
+class OverviewReply(_Body):
+    spaces: int
+    points: int
+    levels: list[int]
+    """How many points sit at L0, L1, L2, L3 and L4."""
+    due_reviews: int
+    books: list[BookProgress]
+    last_exam: JsonObject | None
+
+
+@router.get("/overview", openapi_extra=_READ, responses=_ERRORS)
+async def overview(
+    request: Request, response: Response, principal: BrowserPrincipal, service: Service
+) -> OverviewReply:
+    """The learning overview (m31 §4.15): mastery spread, reviews due, book progress, last exam."""
+    from mantle.substrate.learning_content import PostgresContentStore
+    from mantle.substrate.learning_exam import PostgresExamStore
+
+    response.headers["Cache-Control"] = "no-store"
+    ctx = principal.tenant()
+    database = await identity_database(request)
+    content, exams = PostgresContentStore(database), PostgresExamStore(database)
+    levels = [0, 0, 0, 0, 0]
+    for m in await service.mastery(ctx, None):
+        levels[m.level] += 1
+    books = []
+    for book in (await content.books(ctx))[:20]:
+        chapters = await content.chapters(ctx, book.id)
+        sections = [s for c in chapters for s in await content.sections(ctx, c.id)]
+        books.append(
+            BookProgress(
+                book_id=book.id,
+                title=book.title,
+                chapters=len(chapters),
+                final=sum(1 for c in chapters if c.status == "final"),
+                sections=len(sections),
+                read=sum(1 for s in sections if s.read_at is not None),
+            )
+        )
+    sessions = await exams.sessions(ctx, limit=1)
+    last = sessions[0] if sessions else None
+    return OverviewReply(
+        spaces=len(await service.web.spaces(ctx)),
+        points=sum(levels),
+        levels=levels,
+        due_reviews=len(await service.due(ctx, None, 50)),
+        books=books,
+        last_exam={
+            "kind": last.kind,
+            "score": last.score,
+            "state": last.state,
+            "finished_at": last.finished_at.isoformat() if last.finished_at else None,
+        }
+        if last
+        else None,
+    )
