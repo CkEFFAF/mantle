@@ -137,6 +137,26 @@ export const PICTOGRAMS = {
   gpu: "M20 34h60v32h-60zM28 42h20v16h-20zM56 42h16v16h-16zM20 70v8M80 70v8M30 34v-6M70 34v-6",
 };
 
+// ---------------------------------------------------------------- free-form material (agent-made SVG / images)
+// Agents (Codex, Claude Code, image models) may hand-write animated SVG or generate pictures.
+// They are not restricted in what they draw; we only make the markup safe to display:
+// no scripts, no foreignObject, no event handlers, no external references (only #fragment
+// links and host-resolved asset: URLs).
+export function sanitizeSvg(markup) {
+  let s = String(markup);
+  s = s.replace(/<\?xml[^>]*>|<!DOCTYPE[^>]*>|<!--[\s\S]*?-->/gi, "");
+  s = s.replace(/<\s*(script|foreignObject|iframe|object|embed|audio|video|style)\b[\s\S]*?<\s*\/\s*\1\s*>/gi, "");
+  s = s.replace(/<\s*(script|foreignObject|iframe|object|embed|audio|video)\b[^>]*\/?>/gi, "");
+  s = s.replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+  s = s.replace(/\s(xlink:href|href)\s*=\s*("([^"]*)"|'([^']*)')/gi, (m, attr, q, a, b) => {
+    const v = (a ?? b ?? "").trim();
+    return v.startsWith("#") || v.startsWith("asset:") ? ` ${attr}="${v}"` : "";
+  });
+  s = s.replace(/url\(\s*['"]?\s*(?!#)[^)]*\)/gi, "none");
+  s = s.replace(/javascript:/gi, "");
+  return s;
+}
+
 // ---------------------------------------------------------------- element model
 // Every component yields elements {id, kind, box, center, len, draw(st)} where st = {vis, draw, role, dim, grow}.
 function el(id, kind, box, draw, extra = {}) {
@@ -386,6 +406,22 @@ const COMPONENTS = {
       return cells.slice(0, shown).map(([r, q]) => `<rect x="${r1(x0 + q * size)}" y="${r1(y0 + r * size)}" width="${r1(size * 0.92)}" height="${r1(size * 0.92)}" style="fill:var(--${c.role || "fg"});opacity:.85"/>`).join("");
     }, { len: cells.length })];
   },
+  svg(c, b, scope, ctx) {
+    // Agent-made SVG (may contain its own <animate>/<animateTransform>/CSS-free SMIL animation).
+    // Drawn into the component box, scaled to fit its own viewBox.
+    const raw = sanitizeSvg(c.markup || "");
+    const vb = (raw.match(/viewBox\s*=\s*"([^"]+)"/i) || [])[1] || `0 0 ${b[2]} ${b[3]}`;
+    const inner = raw.replace(/^[\s\S]*?<svg\b[^>]*>/i, "").replace(/<\/svg>\s*$/i, "");
+    return [el(c.id, "shape", b, () => `<svg x="${r1(b[0])}" y="${r1(b[1])}" width="${r1(b[2])}" height="${r1(b[3])}" viewBox="${esc(vb)}" preserveAspectRatio="xMidYMid meet">${inner}</svg>`, { len: 200 })];
+  },
+  image(c, b, scope, ctx) {
+    // A generated or traced picture stored as an asset; the host resolves asset:<id> to a URL.
+    const src = String(c.src || "");
+    const ok = src.startsWith("asset:") || (ctx.allowData && /^data:image\/(png|webp|jpeg|gif);base64,/.test(src));
+    const href = ok ? (ctx.resolve ? ctx.resolve(src) : src) : "";
+    const alt = c.alt ? interpolate(c.alt, scope) : "";
+    return [el(c.id, "shape", b, () => (href ? `<image href="${esc(href)}" x="${r1(b[0])}" y="${r1(b[1])}" width="${r1(b[2])}" height="${r1(b[3])}" preserveAspectRatio="xMidYMid meet"><title>${esc(alt)}</title></image>` : `<rect class="s" x="${r1(b[0])}" y="${r1(b[1])}" width="${r1(b[2])}" height="${r1(b[3])}" rx="6"/><text x="${r1(b[0] + b[2] / 2)}" y="${r1(b[1] + b[3] / 2)}" text-anchor="middle">${esc(alt || "图片")}</text>`), { len: 0, text: alt })];
+  },
   arrow(c, b, scope, ctx, all) {
     // resolved after the others (needs their boxes); see render()
     return [el(c.id, "line", b, () => "", { pending: c })];
@@ -498,7 +534,7 @@ export function render(spec, opts = {}) {
   const warnings = [];
   const skin = opts.skin || spec.skin || "paper";
   const chalk = opts.chalk || spec.chalk || "tidy";
-  const ctx = { skin, chalk };
+  const ctx = { skin, chalk, resolve: opts.resolveAsset, allowData: !!opts.allowDataImages };
   const scope = scopeFor(spec, opts.params || {});
   const boxes = layout(spec);
   const reduced = !!opts.reduced;
