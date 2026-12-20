@@ -226,6 +226,7 @@ function researchArchive() {
       <dl class="xdl"><dt>上一版</dt><dd>${parent && parent.idea_id === idea.id ? `<button class="lk" data-research-variant="${parent.id}">${esc(parent.slug)}</button>` : '—'}</dd>
       <dt>改动</dt><dd>${esc(v.change_summary || '—')}</dd><dt>结果</dt><dd>${esc(v.result_summary || '还没有结果')}</dd>
       ${v.code_refs?.length ? `<dt>代码</dt><dd><button class="lk" data-code-origin="${v.id}">${ic('code',13)}查看代码引用 · ${v.code_refs.length}</button></dd>` : ''}</dl></div>
+      ${recordFold(v)}
       <section class="rruns" data-live-runs>${researchRuns(state,v.id)}</section>` : ''}
     <section><h3>结论与下一步</h3><p>${esc(idea.conclusion || '还没有结论。')}</p></section></div>`;
   return browseShell('exp',researchTree(),doc,'搜想法、变体、改动、结果');

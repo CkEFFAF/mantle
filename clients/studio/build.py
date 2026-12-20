@@ -43,6 +43,7 @@ def main() -> None:
         "research-library.js",
         "research-draft.js",
         "research-code.js",
+        "research-record.js",
         "research-board.js",
         "research-baseline.js",
         "research.js",

@@ -65,7 +65,7 @@ function gate() {
   return {promise,release}
 }
 const session = gate(), delayed = gate(), repoReply = gate()
-let holdRepos = false
+let holdRepos = false, mismatchRecord = true
 let holdArchive = false
 const origin = 'https://mantle.invalid'
 const files = new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/app.css','app.css']])
@@ -131,6 +131,21 @@ try {
       if (path === '/v1/research/queue') return reply(queue(scope))
       if (path === '/v1/research/reports' && url.searchParams.get('period') === 'this')
         return reply(scope === hub ? [report] : [])
+    }
+    if (method==='GET' && path==='/v1/research/ideas/'+idea.id+'/record' && url.searchParams.get('variant_id')===id(4)) {
+      const mismatch = mismatchRecord
+      mismatchRecord = false
+      return reply({
+        idea:{id:idea.id},variant:mismatch?id(3):id(4),
+        lineage:[{id:id(4),slug:'second',parent_id:id(3),notes:{hypothesis:'<img src=x> 改善召回'},
+          analysis:{lines:['运行：完成 2 次']}}],
+        config:{rows:[{key:'lr',value:0.02,parent:0.03,set_in:'second',changed:true}],config:{ignored:'private-raw'}},
+        table:{spec:{rows:[{kind:'variant',id:id(4)}]},
+          cells:[{row:0,metric:'score',value:.91,citation:'r-07@18'}],
+          deltas:{[id(4)]:{score:{parent:{level:1,label:'更优',delta:0.1},
+                              baselines:{'B-1':{level:-1,label:'略低',delta:-0.02}}}}}},
+        figures:[{kind:'curve',metric:'score',spec:{rows:[{label:'second'}]},cells:[{points:[[1,.89],[2,.91]]}]}],
+      })
     }
     if (path === '/v1/research/runs') {
       const variantId = url.searchParams.get('variant_id')
@@ -201,6 +216,20 @@ try {
   assert.doesNotMatch(await archive.innerHTML(), /private-/)
   await archive.locator('.xlr[data-research-variant="'+id(4)+'"]').click()
   await archive.getByText('还没有运行记录').waitFor()
+  const view = archive.locator('[data-live-record]')
+  await view.locator('summary').click()
+  await view.getByText('无法核实当前变体记录，请收起后重新展开。').waitFor()
+  assert.doesNotMatch(await view.innerText(),/r-07@18|改善召回/)
+  await view.locator('summary').click()
+  await view.locator('summary').click()
+  await view.getByText('r-07@18',{exact:true}).waitFor()
+  await view.getByText('父变体 · 更优 +0.1').waitFor()
+  await view.getByText('B-1 · 略低 -0.02').waitFor()
+  await view.getByText('运行：完成 2 次').waitFor()
+  await view.getByText('0.03',{exact:true}).waitFor()
+  await view.getByRole('img',{name:'训练步数与指标值'}).waitFor()
+  assert.equal(await view.locator('img').count(),0)
+  assert.doesNotMatch(await archive.innerHTML(),/private-/)
   await queuePanel.locator('[data-qv]').first().waitFor()
   assert.deepEqual(await order(),committed)
   assert.doesNotMatch(await queuePanel.innerHTML(),/private-/)
