@@ -134,6 +134,8 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 
 ### 4.3 学习
 
+**图解 / 动图 / 板书先看 [`docs/specs/0012-learning-content-harness.md`](../specs/0012-learning-content-harness.md)**：共享渲染器 `packages/mantle-visuals`、配方 → 组件 → 图元分层与自动布局、声明式动画、作者工具 `ids/check/render/sheet/diff/submit`（native 工具、设备侧 MCP、CLI 同一实现）、内置 skill。工作项 V-01–V-07；V-01–V-03 排在学习前端之前，V-04 与 0011 B-04 一起做。
+
 | 项 | 要点 |
 | --- | --- |
 | L-05 阅读器 / 课程前端 | 接 `routes/learning_content.py`（书架、书、章节、阅读进度、修订、笔记）、`learning_marks.py`（标注 / 建议 / 补充）、`learning_visuals.py`（图解与板书）。 |
@@ -161,7 +163,7 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 2. §3.1：Bot 模型剩余项 B-01、B-03、B-04（其余部分），B-05 在 W-04 之后，B-06 随前端；之后的 R-12、学习前端、P 系列都依赖它。
 3. §3 的其余缺口：接入实验员（`escalate_to_bot` 走职能任务）、队列 ETA、研究文档修订去抖（若相应提交已完成则跳过）。
 4. R-09 → R-10 → R-11 → R-12（含 escalate）→ R-13 / R-14。
-5. 学习前端（L-05、L-10、L-11、L-14、L-12）→ L-15。
+5. 学习内容制作环境 V-01 → V-03（V-04 随 B-04），然后学习前端（L-05、L-10、L-11、L-14、L-12）→ L-15。
 6. W-01 → W-02 → W-03 → W-06（含 L-13）→ W-07 → W-08 → W-04/05 → W-09。
 7. P-01 → P-07 → P-02 → P-03 → P-04 → P-05 → P-06。
 8. 日常 D-09–D-12。
