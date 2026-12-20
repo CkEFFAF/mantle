@@ -287,7 +287,11 @@ class Exams:
                 await self.practice.store.add_evidence(
                     ctx,
                     Evidence(
-                        self._ids(), node_id, "exam_pass", {"session_id": str(session.id)}, now
+                        self._ids(),
+                        node_id,
+                        "exam_pass",
+                        {"session_id": str(session.id), "exam_kind": session.kind},
+                        now,
                     ),
                 )
             elif share < 0.7:

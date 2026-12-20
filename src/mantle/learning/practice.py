@@ -200,6 +200,27 @@ def chain_for(node: Node, links: list[Link], nodes: dict[UUID, Node]) -> list[Js
     return ring[:8]
 
 
+def interview_recap(item: Interview) -> tuple[str, list[UUID]]:
+    """Only a completed interview may disclose the outline from its frozen chain."""
+    if item.finished_at is None or not item.chain:
+        return "", []
+    # Share the speaking budget across all rings, including the conclusion.
+    limit = max(1, (120 - 3 * (len(item.chain) - 1)) // len(item.chain))
+    gaps: list[UUID] = []
+    outline = []
+    for i, ring in enumerate(item.chain):
+        text = " ".join(str(ring.get("text") or "").split())
+        if text:
+            outline.append(text if len(text) <= limit else text[: limit - 1] + "…")
+        node = ring.get("node_id")
+        if i not in item.covered and isinstance(node, str):
+            try:
+                gaps.append(UUID(node))
+            except ValueError:
+                continue
+    return " → ".join(outline)[:120], gaps
+
+
 def covered(text: str, chain: tuple[JsonObject, ...] | list[JsonObject]) -> list[int]:
     lowered = text.casefold()
     return [
@@ -232,21 +253,23 @@ def level_of(
     )
     angle_count = len(angles_of(node_id, [link for link in links if link.status == "accepted"]))
     kinds = [e.kind for e in evidence if e.node_id == node_id]
-    understood = "feynman_pass" in kinds or "exam_pass" in kinds
+    # Untyped legacy results and retries cannot stand in for a specific assessment.
+    passed = [
+        e.ref.get("exam_kind") for e in evidence if e.node_id == node_id and e.kind == "exam_pass"
+    ]
+    understood = "feynman_pass" in kinds or "chapter" in passed
     remembered = (
         review is not None and review.reps >= 2 and retrievability(review, now) >= RETENTION
     )
-    interviews = kinds.count("interview_pass") + (
-        1 if "exam_pass" in kinds and kinds.count("interview_pass") >= 1 else 0
-    )
+    interviews = kinds.count("interview_pass") + int("comprehensive" in passed)
     checks = (
         (1, "至少 1 条确认过的联系", confirmed >= 1),
         (2, "3 种以上角度", angle_count >= 3),
         (2, "费曼因果链完整或章节考核 ≥ 80%", understood),
         (3, "复习 2 次以上且记得率 ≥ 90%", remembered),
-        (3, "面试追问通过或综合考核 ≥ 80%", interviews >= 1 or "exam_pass" in kinds),
+        (3, "面试追问通过或综合考核 ≥ 80%", interviews >= 1),
         (4, "6 种角度齐全", angle_count >= 6),
-        (4, "两次面试通过", interviews >= 2),
+        (4, "面试通过两次（综合考核最多替代一次）", interviews >= 2),
     )
     level = 0
     for target in (1, 2, 3, 4):

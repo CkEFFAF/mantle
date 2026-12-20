@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock, JsonObject
-from mantle.learning.practice import Practice, next_angle, retrievability
+from mantle.learning.practice import Practice, interview_recap, next_angle, retrievability
 from mantle.substrate.learning import PostgresLearningStore
 from mantle.substrate.learning_practice import PostgresPracticeStore
 from mantle.substrate.learning_practice_protocol import Feynman, Interview
@@ -88,6 +88,8 @@ class InterviewReply(_Body):
     turns: list[JsonObject]
     covered: list[int]
     rings: int
+    summary: str
+    gaps: list[UUID]
     passed: bool | None
     finished: bool
     version: int
@@ -122,7 +124,10 @@ def _feynman(f: Feynman) -> FeynmanReply:
 
 
 def _interview(i: Interview) -> InterviewReply:
+    summary, gaps = interview_recap(i)
     return InterviewReply(
+        summary=summary,
+        gaps=gaps,
         id=i.id,
         node_id=i.node_id,
         question=i.question,
