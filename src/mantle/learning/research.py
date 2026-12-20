@@ -6,6 +6,7 @@ from mantle.core.protocol import Clock, IdSource
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.learning_protocol import InvalidLearning, Source
 from mantle.substrate.learning_research_protocol import (
+    ChapterRef,
     Kind,
     LearningResearchStore,
     Material,
@@ -22,6 +23,11 @@ class ResearchSources:
 
     async def origins(self, ctx: TenantContext, space_id: UUID) -> list[Origin]:
         return await self.store.origins(ctx, space_id)
+
+    async def chapters(
+        self, ctx: TenantContext, project_id: str, kind: Kind, key: UUID
+    ) -> list[ChapterRef]:
+        return await self.store.chapters(ctx, project_id, kind, key)
 
     async def capture(
         self,

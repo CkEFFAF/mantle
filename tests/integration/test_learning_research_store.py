@@ -15,10 +15,13 @@ from isolated_postgres import isolated_database
 from test_group_store import OWNER, STRANGER
 from test_group_store import group_db as group_db
 
+from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.learning.sources import digest
 from mantle.substrate.database import Database
 from mantle.substrate.learning import PostgresLearningStore
+from mantle.substrate.learning_content import PostgresContentStore
+from mantle.substrate.learning_content_protocol import Book, Chapter, ContentStore, Section
 from mantle.substrate.learning_fakes import InMemoryLearningStore
 from mantle.substrate.learning_protocol import (
     InvalidLearning,
@@ -30,7 +33,12 @@ from mantle.substrate.learning_protocol import (
 )
 from mantle.substrate.learning_research import PostgresLearningResearchStore
 from mantle.substrate.learning_research_fakes import InMemoryLearningResearchStore
-from mantle.substrate.learning_research_protocol import LearningResearchStore, Material, Origin
+from mantle.substrate.learning_research_protocol import (
+    ChapterRef,
+    LearningResearchStore,
+    Material,
+    Origin,
+)
 
 
 def uid(i: int) -> UUID:
@@ -139,6 +147,120 @@ def stores(
     return store, web, url
 
 
+@pytest.fixture
+def content(
+    stores: tuple[LearningResearchStore, LearningStore, str | None], request: pytest.FixtureRequest
+) -> ContentStore:
+    store, _, _ = stores
+    if isinstance(store, InMemoryLearningResearchStore):
+        store.content.spaces.update({(OWNER, SPACE), (OWNER, uid(22))})
+        return store.content
+    return PostgresContentStore(request.getfixturevalue("research_db"))
+
+
+async def citing_chapter(
+    content: ContentStore,
+    book: Book,
+    source: UUID | list[str],
+    number: int,
+    idx: int = 0,
+    *,
+    kind: str = "source",
+    final: bool = True,
+    revision: int = 1,
+) -> Chapter:
+    chapter = await content.save_chapter(
+        ME,
+        Chapter(uid(100 + number), book.id, idx, f"章节 {number}", status="draft"),
+        NOW,
+    )
+    cite: JsonObject = {
+        "kind": kind,
+        "source_id": str(source) if isinstance(source, UUID) else [*source],
+        "quote": "私有引用",
+    }
+    section = await content.save_section(
+        ME,
+        Section(
+            uid(200 + number),
+            chapter.id,
+            0,
+            "第一节",
+            (
+                {
+                    "t": "p",
+                    "s": [
+                        {"sid": "s_one", "text": "私有正文", "cite": cite},
+                        {"sid": "s_two", "text": "同一来源引用两次", "cite": cite},
+                    ],
+                },
+            ),
+        ),
+        NOW,
+    )
+    if not final:
+        return chapter
+    snapshot: JsonObject = {
+        "sections": [{"id": str(section.id), "revision": revision, "version": section.version}]
+    }
+    return await content.save_chapter(
+        ME,
+        replace(chapter, status="final", finalized_snapshot=snapshot),
+        NOW,
+        expected=chapter.version,
+        expected_sections={section.id: section.version},
+    )
+
+
+async def test_chapters_require_live_owned_material_and_private_finalized_citation(
+    stores: tuple[LearningResearchStore, LearningStore, str | None],
+    content: ContentStore,
+) -> None:
+    store, web, _ = stores
+    await web.save_space(ME, Space(SPACE, "同一空间"), NOW)
+    await web.save_space(ME, Space(uid(22), "另一空间"), NOW)
+    assert await store.chapters(ME, PROJECT, "finding", FINDING.key) == []
+    imported = await store.import_source(
+        ME, PROJECT, "finding", FINDING.key, 2, SPACE, uid(20), NOW
+    )
+    book = await content.save_book(ME, Book(uid(21), SPACE, "同源书籍"), NOW)
+    wrong = await content.save_book(ME, Book(uid(23), uid(22), "另一空间的书"), NOW)
+    await citing_chapter(content, wrong, imported.id, 1)
+    await citing_chapter(content, book, imported.id, 2, 0, final=False)
+    await citing_chapter(content, book, imported.id, 3, 1, kind="edited")
+    await citing_chapter(content, book, imported.id, 4, 2, revision=2)
+    await citing_chapter(content, book, FINDING.key, 5, 3, kind="research")
+    await citing_chapter(content, book, [str(imported.id)], 8, 6, kind="research")
+    assert await store.chapters(ME, PROJECT, "finding", FINDING.key) == []
+    first = await citing_chapter(content, book, imported.id, 6, 4)
+    second = await citing_chapter(content, book, imported.id, 7, 5, kind="research")
+    assert await store.chapters(ME, PROJECT, "finding", FINDING.key) == [
+        ChapterRef(book.id, book.title, c.id, c.idx, c.title, imported.id, 2)
+        for c in (first, second)
+    ]
+    assert await store.chapters(ME, PROJECT, "doc", DOC.key) == []
+    for attempt in (
+        store.chapters(THEM, PROJECT, "finding", FINDING.key),
+        store.chapters(ME, OTHER, "finding", FINDING.key),
+        store.chapters(ME, PROJECT, "doc", FINDING.key),
+        store.chapters(ME, PROJECT, "doc", uid(8)),
+        store.chapters(ME, PROJECT, "finding", uid(6)),
+    ):
+        with pytest.raises(LearningNotFound):
+            await attempt
+    current = await content.get_book(ME, book.id)
+    archived = await content.save_book(
+        ME, replace(current, status="archived"), NOW, expected=current.version
+    )
+    assert await store.chapters(ME, PROJECT, "finding", FINDING.key) == []
+    await content.save_book(ME, current, NOW, expected=archived.version)
+    assert len(await store.chapters(ME, PROJECT, "finding", FINDING.key)) == 2
+    await web.mark_source(ME, imported.id, "removed", NOW)
+    assert await store.chapters(ME, PROJECT, "finding", FINDING.key) == []
+    await store.import_source(ME, PROJECT, "finding", FINDING.key, 2, SPACE, uid(24), NOW)
+    assert await store.chapters(ME, PROJECT, "finding", FINDING.key) == []
+
+
 async def test_project_metadata_and_import_isolation(
     stores: tuple[LearningResearchStore, LearningStore, str | None],
 ) -> None:
@@ -243,6 +365,10 @@ async def test_snapshots_stay_private_when_project_or_file_changes(
         Origin(finding.id, PROJECT, "finding", FINDING.key, 2, None),
         Origin(doc.id, PROJECT, "doc", DOC.key, 3, None),
     ]
+    with pytest.raises(LearningNotFound):
+        await store.chapters(ME, PROJECT, "doc", DOC.key)
+    with pytest.raises(LearningNotFound):
+        await store.chapters(ME, PROJECT, "finding", FINDING.key)
     assert (await web.get_source(ME, doc.id)).text == TEXT
     assert (await web.get_source(ME, finding.id)).text == BODY
 
@@ -268,6 +394,55 @@ async def test_no_empty_or_truncated_document(
             )
         assert await store.materials(ME, PROJECT) == [FINDING]
     assert await web.sources(ME) == [] and await store.origins(ME, SPACE) == []
+
+
+@pytest.mark.integration
+async def test_collaborative_document_requires_current_markdown_snapshot(
+    research_db: Database, migrated_database: DatabaseUrls
+) -> None:
+    web = PostgresLearningStore(research_db)
+    store = PostgresLearningResearchStore(research_db)
+    await web.save_space(ME, Space(SPACE, "学习"), NOW)
+    with psycopg.connect(psycopg_url(migrated_database.admin), autocommit=True) as conn:
+        for fmt, seq, version in (
+            ("richtext", 0, uid(5)),
+            ("markdown", 1, uid(5)),
+            ("markdown", 0, uid(7)),
+        ):
+            conn.execute(
+                """
+                INSERT INTO public.documents(owner_kind,owner_id,id,library_item_id,format,
+                    ydoc_state,state_vector,seq,compacted,snapshot_seq,snapshot_version_id,updated_at)
+                VALUES('user',%s,%s,%s,%s,%s,%s,%s,0,0,%s,%s)
+                ON CONFLICT(owner_id,id) DO UPDATE SET format=excluded.format,
+                    seq=excluded.seq,snapshot_version_id=excluded.snapshot_version_id
+                """,
+                (OWNER, ENTRY, ENTRY, fmt, b"\x00\x00", b"\x00", seq, version, NOW),
+            )
+            assert await store.materials(ME, PROJECT) == [FINDING]
+            with pytest.raises(LearningNotFound):
+                await store.chapters(ME, PROJECT, "doc", DOC.key)
+            with pytest.raises(LearningNotFound):
+                await store.import_source(
+                    ME, PROJECT, "doc", DOC.key, 3, SPACE, uid(41), NOW, snapshot_version_id=uid(5)
+                )
+        assert await web.sources(ME) == []
+        conn.execute(
+            "UPDATE public.documents SET snapshot_version_id=%s WHERE owner_id=%s AND id=%s",
+            (uid(5), OWNER, ENTRY),
+        )
+        assert await store.materials(ME, PROJECT) == [DOC, FINDING]
+        saved = await store.import_source(
+            ME, PROJECT, "doc", DOC.key, 3, SPACE, uid(41), NOW, snapshot_version_id=uid(5)
+        )
+        assert saved.text == TEXT
+        conn.execute(
+            "UPDATE public.documents SET seq=seq+1 WHERE owner_id=%s AND id=%s", (OWNER, ENTRY)
+        )
+        assert await store.origins(ME, SPACE) == [
+            Origin(saved.id, PROJECT, "doc", DOC.key, 3, None)
+        ]
+        assert (await web.get_source(ME, saved.id)).text == TEXT
 
 
 @pytest.mark.integration

@@ -8,7 +8,7 @@ from pydantic import Field
 
 from mantle.learning.research import ResearchSources
 from mantle.substrate.learning_research import PostgresLearningResearchStore
-from mantle.substrate.learning_research_protocol import Kind, Material, Origin
+from mantle.substrate.learning_research_protocol import ChapterRef, Kind, Material, Origin
 
 from ..authentication import BrowserPrincipal, identity_database
 from .learning import _ERRORS, _HANDLED, _READ, _WRITE, SourceReply, _Body, _fail, _source
@@ -45,6 +45,20 @@ async def materials(
 ) -> list[Material]:
     try:
         return await service.materials(principal.tenant(), project_id)
+    except _HANDLED as error:
+        _fail(error)
+
+
+@router.get("/chapters", openapi_extra=_READ, responses=_ERRORS)
+async def chapters(
+    project_id: Annotated[str, Query(min_length=1, max_length=512, pattern=r"^[^\x00]+$")],
+    kind: Kind,
+    key: UUID,
+    principal: BrowserPrincipal,
+    service: Service,
+) -> list[ChapterRef]:
+    try:
+        return await service.chapters(principal.tenant(), project_id, kind, key)
     except _HANDLED as error:
         _fail(error)
 

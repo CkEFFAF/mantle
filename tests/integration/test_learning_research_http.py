@@ -23,6 +23,7 @@ from test_learning_research_store import (
     PROJECT,
     SPACE,
     TEXT,
+    citing_chapter,
     uid,
 )
 from test_learning_research_store import research_db as research_db
@@ -36,6 +37,8 @@ from mantle.gateway.app import create_app
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.database import Database
 from mantle.substrate.learning import PostgresLearningStore
+from mantle.substrate.learning_content import PostgresContentStore
+from mantle.substrate.learning_content_protocol import Book
 from mantle.substrate.learning_protocol import Space
 
 
@@ -81,6 +84,7 @@ async def test_private_research_imports_require_owner_csrf_and_current_snapshot(
     base = "/v1/learning/research"
     materials = f"{base}/materials?project_id={PROJECT}"
     origins = f"{base}/origins?space_id={SPACE}"
+    chapters = f"{base}/chapters?project_id={PROJECT}&kind=doc&key={DOC.key}"
     sources = f"{base}/sources"
     doc = {
         "project_id": PROJECT,
@@ -107,12 +111,18 @@ async def test_private_research_imports_require_owner_csrf_and_current_snapshot(
             await asyncio.sleep(0.01)
         assert (await owner.get(materials)).status_code == 401
         assert (await owner.get(origins)).status_code == 401
+        assert (await owner.get(chapters)).status_code == 401
         assert (await owner.post(sources, json=doc)).status_code == 401
         mine = await login(owner, OWNER)
         theirs = await login(stranger, STRANGER)
         assert (await owner.post(sources, json=doc)).status_code == 403
         assert (await stranger.get(materials)).status_code == 404
         assert (await stranger.get(origins)).status_code == 404
+        assert (await stranger.get(chapters)).status_code == 404
+        assert (await owner.get(chapters.replace("kind=doc", "kind=paper"))).status_code == 422
+        assert (await owner.get(chapters.replace(str(DOC.key), "bad"))).status_code == 422
+        assert (await owner.get(chapters.replace(PROJECT, OTHER))).status_code == 404
+        assert (await owner.get(chapters)).json() == []
         assert (await stranger.post(sources, json=doc, headers=theirs)).status_code == 404
         assert (await owner.get(f"{base}/materials")).status_code == 422
         assert (await owner.get(f"{base}/origins?space_id=bad")).status_code == 422
@@ -158,15 +168,35 @@ async def test_private_research_imports_require_owner_csrf_and_current_snapshot(
             first["current_revision"] == first["revision"] == DOC.revision and not first["updated"]
         )
         assert TEXT.splitlines()[0] not in linked.text
+        content = PostgresContentStore(research_db)
+        book = await content.save_book(ME, Book(uid(80), SPACE, "入门书"), NOW)
+        chapter = await citing_chapter(content, book, UUID(source["id"]), 81)
+        refs = await owner.get(chapters)
+        assert refs.status_code == 200 and refs.headers["Cache-Control"] == "no-store"
+        assert refs.json() == [
+            {
+                "book_id": str(book.id),
+                "book_title": book.title,
+                "chapter_id": str(chapter.id),
+                "chapter_idx": chapter.idx,
+                "chapter_title": chapter.title,
+                "source_id": source["id"],
+                "revision": DOC.revision,
+            }
+        ]
+        assert "私有引用" not in refs.text and "私有正文" not in refs.text
+        assert (await stranger.get(chapters)).status_code == 404
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             conn.execute(
                 "UPDATE public.library_items SET current_version_id=%s WHERE owner_id=%s AND id=%s",
                 (uid(7), OWNER, ENTRY),
             )
         assert (await owner.get(origins)).json()[0]["updated"] is True
+        assert (await owner.get(chapters)).json() == refs.json()
         assert (await owner.post(sources, json=doc, headers=mine)).status_code == 409
         assert (await owner.delete(source_path, headers=mine)).status_code == 200
         assert (await owner.get(origins)).json() == []
+        assert (await owner.get(chapters)).json() == []
         added = await owner.post(sources, json=finding, headers=mine)
         assert added.status_code == 201 and added.json()["title"] == FINDING.title
         assert added.json().get("text") is None and BODY not in added.text
@@ -177,6 +207,7 @@ async def test_private_research_imports_require_owner_csrf_and_current_snapshot(
                 (OWNER, PROJECT),
             )
         assert (await owner.get(materials)).status_code == 404
+        assert (await owner.get(chapters)).status_code == 404
         assert (await owner.post(sources, json=finding, headers=mine)).status_code == 404
         (unavailable,) = (await owner.get(origins)).json()
         assert unavailable["current_revision"] is None and unavailable["key"] == str(FINDING.key)

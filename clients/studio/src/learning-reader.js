@@ -39,9 +39,10 @@ function leaveReview() {
   const saved = reader.sections.find(s=>s.id===id)?.feedback || '';
   return text===saved || confirm('本节反馈还未保存。要放弃当前输入吗？');
 }
-async function openLiveBook(book,chapterIdx=null) {
+async function openLiveBook(book,chapterIdx=null,chapterId=null) {
   if (!readerId(book.id) || !LIVE.uid || !leaveReview()) return;
   closeReader();
+  if (COURSES[book.space_id]?._real) S.lc=book.space_id;
   const r = reader = {owner:LIVE.uid, book, chapters:[], sections:null};
   S.ws = 'learning'; S.bk.id = book.id; S.bk.ch = 0;
   openPanel('book'); render();
@@ -55,8 +56,10 @@ async function openLiveBook(book,chapterIdx=null) {
     if (!activeReader(r)) return;
     r.book = dutyBook(detail.book);
     r.chapters = detail.chapters.sort((a,b) => a.idx - b.idx);
-    const index = r.chapters.findIndex(c=>readableChapter(c) && (chapterIdx===null || c.idx===chapterIdx));
+    const index = r.chapters.findIndex(c=>readableChapter(c) && (chapterIdx===null || c.idx===chapterIdx)
+      && (chapterId===null || (c.id===chapterId && c.status==='final')));
     if (index >= 0) return openLiveChapter(index);
+    if (chapterId!==null) throw Error();
     r.sections = [];
     renderMain();
   } catch { readerFailure(r) }
@@ -232,6 +235,8 @@ function showReaderCite(r,button) {
   pop.id = 'citepop'; pop.className = 'ctxmenu';
   pop.style.cssText = `width:320px;padding:12px;left:${rect.left}px;top:${rect.bottom+6}px`;
   pop.innerHTML = `<b>${esc(source?.title || kind || '出处')}</b>${cite.kind==='edited'?' · 经你确认，原出处仅供参考':''}<blockquote class="ansq">${esc(ref.quote || ref.expr || '未提供摘录')}</blockquote>`;
+  if (source?.kind==='research' && readerId(source.id) && ['source','research'].includes(ref.kind))
+    addResearchSnapshot(r,button,pop,source.id);
   document.body.appendChild(pop);
 }
 function liveReaderHtml() {

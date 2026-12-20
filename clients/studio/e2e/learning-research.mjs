@@ -217,7 +217,150 @@ try {
   assert.doesNotMatch(await page.locator('body').innerText(),/入门指南|研究发现/)
   assert.equal(writes.length,3)
   assert.deepEqual(errors,[])
-  console.log('Learning research imports, revisions, provenance, project and account isolation offline OK')
+  // Backlinks are requested only by the user, scoped to the visible research
+  // row, and opened through the real reader in the chapter's learning space.
+  session.user_id=owner
+  const owned={...book,id:uuid(60),space_id:b,title:'我的学习记录'}
+  const first={...chapter,id:uuid(61),book_id:owned.id,title:'其他章节'}
+  const second={...first,id:uuid(62),idx:1,title:'引用材料的章节'+raw}
+  const original={id:uuid(63),space_id:b,kind:'research',status:'ready',title:'原研究资料',text:null}
+  const paragraph={t:'p',s:[{text:'测试引用',cite:{kind:'research',source_id:original.id,quote:'资料摘录'}}]}
+  const citeSection={id:uuid(64),chapter_id:second.id,idx:0,title:'学习中的引用',version:1,revision:1,review:'ok',blocks:[paragraph]}
+  const ref={book_id:owned.id,book_title:owned.title,chapter_id:second.id,chapter_title:second.title,
+    chapter_idx:second.idx,source_id:original.id,revision:13}
+  learning.shelf=[owned]
+  learning['books/'+owned.id]={book:owned,chapters:[first,second]}
+  learning['chapters/'+second.id]={chapter:second,sections:[citeSection]}
+  learning['chapters/'+second.id+'/changes']={sections:[{section_id: citeSection.id,section_revision:1,edits:[],additions:[]}]}
+  const entry=uuid(65)
+  const docs=[{scope_id:project,id:doc.key,kind:'domain',entry_id:entry,code:'D-01',version:1}]
+  const findings=[{scope_id:project,id:finding.key,kind:'result',status:'verified',title:'条目 2',body:'已验证',code:'F-02',version:2}]
+  const claim={scope_id:project,id:uuid(66),code:'C-03',statement:'不支持的来源',status:'partial',note:'',version:1}
+  const backlinkReads=[],opened=[],snapshotReads=[]
+  let denied=false,chapters=[ref],pending,wrongSource=true
+  await page.route('**/v1/**',async route=>{
+    const req=route.request(),{pathname:path,searchParams:params}=new URL(req.url())
+    if (path==='/v1/learning/sources') return route.fulfill({json:params.get('space')===b?[original]:[]})
+    if (path==='/v1/learning/sources/'+original.id) {
+      snapshotReads.push(req.method())
+      return route.fulfill({json:wrongSource?{...original,space_id:a,text:'其他空间的资料正文'}:
+        {...original,text:'学习侧保存的资料正文'+raw}})
+    }
+    if (path===prefix+'origins') return route.fulfill({json:[{source_id:original.id,kind:'doc',project_id:project,
+      key:doc.key,revision:13,current_revision:15,updated:true}]})
+    if (path===prefix+'chapters') {
+      backlinkReads.push({method:req.method(),...Object.fromEntries(params)})
+      if (denied) return route.fulfill({status:404,json:{error:{code:'private-message'}}})
+      const json=chapters
+      if (pending) { const wait=pending; pending=null; await wait }
+      return route.fulfill({json})
+    }
+    if (path.startsWith('/v1/learning/chapters/')) opened.push(path)
+    if (path==='/v1/research/lookup') {
+      const body=req.postDataJSON()
+      if (body.operation==='research.backlinks') return route.fulfill({json:{scope:body.scope,operation:body.operation,items:[]}})
+    }
+    if (path.startsWith('/v1/research/') && params.get('scope')===project) {
+      const rows={docs,findings,claims:[claim]}[path.slice('/v1/research/'.length)]
+      if (rows) return route.fulfill({json:rows})
+    }
+    if (path==='/v1/documents/'+entry) return route.fulfill({json:{id:entry,scope_id:project,
+      library_item_id:entry,format:'markdown',name:'已保存的文档',snapshot_version_id:fresh.snapshot_version_id}})
+    if (path==='/v1/library/'+entry+'/content') return route.fulfill({status:206,body:'doc',headers:{'Content-Length':'3'}})
+    return route.fallback()
+  })
+  const panel=page.locator('[data-live-library]'), query=panel.locator('[data-library-study]')
+  const goToRow=async kind=>{
+    const row=panel.locator('.kbi[data-library-entry^="'+kind+':"]')
+    if (!await row.isVisible()) await panel.locator('[data-act=xBrowse]').click()
+    await row.click()
+  }
+  const link=panel.locator('[data-library-chapter]')
+  const delayChapters=()=>{
+    let release
+    pending=new Promise(resolve=>{release=resolve})
+    const match=r=>new URL(r.url()).pathname===prefix+'chapters'
+    return {release,sent:page.waitForRequest(match),received:page.waitForResponse(match)}
+  }
+  const library=async tag=>{
+    await page.goto('https://mantle.invalid/?'+tag+'#research/kb')
+    await query.waitFor()
+  }
+  await library('links')
+  assert.deepEqual(backlinkReads,[])
+  await goToRow('claim')
+  assert.equal(await query.count(),0)
+  await goToRow('doc')
+  const previous=delayChapters()
+  await query.evaluate(el=>{el.click();el.click()})
+  await previous.sent
+  await goToRow('finding')
+  chapters=[]
+  await query.click()
+  await panel.getByText(/暂无引用此材料/).waitFor()
+  previous.release()
+  await previous.received
+  assert.deepEqual(backlinkReads,[
+    {method:'GET',project_id:project,kind:'doc',key:doc.key},
+    {method:'GET',project_id:project,kind:'finding',key:finding.key},
+  ])
+  assert.equal(await link.count(),0)
+  denied=true
+  await query.click()
+  await panel.getByText(/无法读取学习章节/).waitFor()
+  assert.doesNotMatch(await panel.innerText(),/private-message|我的学习记录/)
+  denied=false
+  chapters=Array(51).fill(ref)
+  await goToRow('doc')
+  await query.click()
+  await panel.getByText(/无法读取学习章节/).waitFor()
+  assert.equal(await link.count(),0)
+  chapters=[{...ref,book_id:uuid(100),book_title:'无权展示的书'},ref]
+  await query.click()
+  await link.waitFor()
+  assert.equal(await link.count(),1)
+  assert.match(await link.innerText(),/我的学习记录 · 第 2 章/)
+  assert.doesNotMatch(await panel.innerText(),/无权展示的书/)
+  assert.equal(await panel.locator('img').count(),0)
+  await link.click()
+  await page.locator('[data-live-book] .bsec').waitFor()
+  assert.equal(opened[0],'/v1/learning/chapters/'+second.id)
+  await reader.getByText(/材料已更新/).waitFor()
+  await act('readerCite').click()
+  assert.deepEqual(snapshotReads,[])
+  const snapshot=page.locator('#citepop [data-reader-research]')
+  await snapshot.click()
+  await page.locator('#citepop [data-research-text]').filter({hasText:/暂时无法读取/}).waitFor()
+  assert.doesNotMatch(await page.locator('#citepop').innerText(),/其他空间的资料正文/)
+  wrongSource=false
+  await snapshot.click()
+  await page.locator('#citepop [data-research-text]').filter({hasText:/学习侧保存的资料正文/}).waitFor()
+  assert.equal(await page.locator('#citepop img').count(),0)
+  assert.deepEqual(snapshotReads,['GET','GET'])
+  assert.equal(writes.length,3)
+
+  const fetched=opened.length
+  chapters=[{...ref,chapter_idx:first.idx}]
+  await library('moved')
+  await query.click()
+  await link.click()
+  await page.getByText('学习内容不可用，请重新打开').waitFor()
+  assert.equal(opened.length,fetched)
+  chapters=[ref]
+  await library('switch-owner')
+  const priorOwner=delayChapters()
+  await query.click()
+  await priorOwner.sent
+  session.user_id=uuid(90)
+  learning.shelf=[]
+  const nextOwner=page.waitForEvent('load')
+  priorOwner.release()
+  await nextOwner
+  await page.locator('[data-live-library]').waitFor()
+  assert.doesNotMatch(await page.locator('body').innerText(),/我的学习记录|引用材料的章节/)
+  assert.equal(writes.length,3)
+  assert.deepEqual(errors,[])
+  console.log('Learning research imports, revisions, private chapter links, citation snapshots and account isolation offline OK')
 } finally {
   await browser.close()
 }

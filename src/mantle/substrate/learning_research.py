@@ -10,7 +10,15 @@ from mantle.core.tenancy import TenantContext
 from .database import Database
 from .learning import _SOURCE_NEW, _source
 from .learning_protocol import SOURCE_TEXT_LIMIT, LearningConflict, LearningNotFound, Source
-from .learning_research_protocol import LIMIT, Kind, Material, Origin, snapshot
+from .learning_research_protocol import (
+    CHAPTER_LIMIT,
+    LIMIT,
+    ChapterRef,
+    Kind,
+    Material,
+    Origin,
+    snapshot,
+)
 from .registry import tenant_query
 
 _PROJECT = """
@@ -28,10 +36,19 @@ _DOC_FROM = """
     JOIN public.file_versions v
         ON v.owner_id=i.owner_id AND v.item_id=i.id AND v.id=i.current_version_id
     JOIN public.blobs b ON b.owner_id=v.owner_id AND b.sha256=v.blob_sha256
+    LEFT JOIN public.documents live ON live.owner_id=i.owner_id AND live.id=i.id
     WHERE d.owner_id=$1 AND d.kind='domain' AND d.bot_onboarding
         AND i.kind='file' AND i.deleted_at IS NULL AND NOT b.encrypted
         AND b.extracted_text IS NOT NULL AND b.refcount>0
         AND b.media_type='text/plain' AND b.size<=1048576
+        AND (live.id IS NULL OR (live.format='markdown' AND live.snapshot_seq=live.seq
+            AND live.snapshot_version_id=i.current_version_id))
+"""
+# Yjs edits can advance seq without modifying the library item. Import locks
+# the document too, then rechecks the snapshot without reading its draft.
+_LIVE_DOCUMENT = """
+    SELECT format='markdown' AND snapshot_seq=seq AND snapshot_version_id=$3
+    FROM public.documents WHERE owner_id=$1 AND id=$2 FOR SHARE
 """
 _FINDING = """
     SELECT 'finding' AS kind,f.id AS key,f.scope_id AS project_id,f.title,f.version AS revision,
@@ -53,7 +70,7 @@ _MATERIALS = (
 )
 _READ = {
     "doc": _DOC
-    + ", b.extracted_text AS text "
+    + ", b.extracted_text AS text, i.id AS entry_id "
     + _DOC_FROM
     + " AND d.scope_id=$2 AND d.id=$3 FOR SHARE OF d,i,b",
     "finding": _FINDING
@@ -88,6 +105,55 @@ _ORIGINS = (
 )
 
 
+# Keep the eligible object even if it has no chapters, so a missing or revoked
+# object never returns the same result as an accessible, uncited one. Compare
+# every finalized section in index order, ignoring unrelated read metadata.
+_CHAPTERS = (
+    "WITH eligible AS ("
+    + _ELIGIBLE
+    + """
+    )
+    SELECT refs.* FROM eligible m
+    LEFT JOIN LATERAL (
+        SELECT DISTINCT ON (b.created_at,b.id,c.idx)
+            b.id AS book_id,b.title AS book_title,c.id AS chapter_id,c.idx AS chapter_idx,
+            c.title AS chapter_title,s.id AS source_id,o.revision,b.created_at
+        FROM public.learn_research_origins o
+        JOIN public.learn_sources s ON s.owner_id=o.owner_id AND s.id=o.source_id
+            AND s.kind='research' AND s.status<>'removed'
+        JOIN public.learn_books b ON b.owner_id=s.owner_id AND b.space_id=s.space_id
+            AND b.status<>'archived'
+        JOIN public.learn_chapters c ON c.owner_id=b.owner_id AND c.book_id=b.id
+            AND c.status='final'
+        WHERE o.owner_id=$1 AND o.project_id=m.project_id AND o.kind=m.kind
+          AND o.object_id=m.key AND coalesce(o.doc_id,o.finding_id)=m.key
+          AND (
+              SELECT bool_or(jsonb_path_exists(
+                  sec.blocks,
+                  '$[*] ? (@.t == "p").s[*].cite ? (
+                     (@.kind == "source" || @.kind == "research")
+                     && @.source_id.type() == "string" && @.source_id == $sid
+                  )',
+                  jsonb_build_object('sid',s.id)
+              )) AND jsonb_agg(jsonb_build_array(sec.id,sec.revision) ORDER BY sec.idx) = (
+                  SELECT jsonb_agg(jsonb_build_array(ref->'id',ref->'revision') ORDER BY pos)
+                  FROM jsonb_array_elements(CASE
+                      WHEN jsonb_typeof(c.finalized_snapshot->'sections')='array'
+                      THEN c.finalized_snapshot->'sections' ELSE '[]'::jsonb END)
+                      WITH ORDINALITY AS snapshot(ref,pos)
+              )
+              FROM public.learn_sections sec
+              WHERE sec.owner_id=c.owner_id AND sec.chapter_id=c.id
+          )
+        ORDER BY b.created_at DESC,b.id DESC,c.idx,s.created_at DESC,s.id DESC
+        LIMIT $6
+    ) refs ON true
+    WHERE m.project_id=$2 AND m.kind=$4 AND m.key=$5
+    ORDER BY refs.created_at DESC,refs.book_id DESC,refs.chapter_idx
+    """
+)
+
+
 def _material(row: asyncpg.Record) -> Material:
     return Material(
         row["kind"],
@@ -112,6 +178,32 @@ class PostgresLearningResearchStore:
         return [_material(row) for row in rows]
 
     @tenant_query
+    async def chapters(
+        self, ctx: TenantContext, project_id: str, kind: Kind, key: UUID
+    ) -> list[ChapterRef]:
+        async with self._db.tenant_transaction(ctx) as conn:
+            if await conn.fetchval(_PROJECT, ctx.user_id, project_id) is None:
+                raise LearningNotFound
+            rows = await conn.fetch(
+                _CHAPTERS, ctx.user_id, project_id, SOURCE_TEXT_LIMIT, kind, key, CHAPTER_LIMIT
+            )
+        if not rows:
+            raise LearningNotFound
+        return [
+            ChapterRef(
+                r["book_id"],
+                r["book_title"],
+                r["chapter_id"],
+                r["chapter_idx"],
+                r["chapter_title"],
+                r["source_id"],
+                r["revision"],
+            )
+            for r in rows
+            if r["chapter_id"] is not None
+        ]
+
+    @tenant_query
     async def import_source(
         self,
         ctx: TenantContext,
@@ -133,6 +225,12 @@ class PostgresLearningResearchStore:
             row = await conn.fetchrow(_READ[kind], ctx.user_id, project_id, key)
             if row is None:
                 raise LearningNotFound
+            if kind == "doc":
+                valid = await conn.fetchval(
+                    _LIVE_DOCUMENT, ctx.user_id, row["entry_id"], row["snapshot_version_id"]
+                )
+                if valid is False:
+                    raise LearningNotFound
             source = snapshot(
                 _material(row), row["text"], revision, snapshot_version_id, space_id, source_id
             )

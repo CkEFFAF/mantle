@@ -6,6 +6,41 @@ const researchRef=m=>researchId(m?.key) && ['doc','finding'].includes(m.kind) &&
 const sourceProject=(id,owner)=>typeof id==='string' && id.startsWith('user:'+owner+'/domain:research/project:');
 const researchLabel=m=>m.kind==='finding'?'发现':m.onboarding?'Bot 入门文档':'领域文档';
 
+// Deliberately read the learner's pinned copy, not the current project file.
+function addResearchSnapshot(r,anchor,pop,id) {
+  const link=document.createElement('button');
+  link.className='link small';link.dataset.readerResearch='';
+  link.textContent='查看导入时的研究资料';
+  const text=document.createElement('div');
+  text.dataset.researchText=''; text.className='small';
+  text.style.cssText='max-height:30vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere';
+  pop.style.maxWidth='calc(100vw - 24px)';
+  pop.append(link,text);
+  const active=()=>pop.isConnected && anchor.isConnected && LIVE.on && S.ws==='learning' &&
+    activeReader(r) && r.book.space_id===S.lc;
+  link.addEventListener('click',async ()=>{
+    if (!active() || link.disabled) return;
+    link.disabled=true;
+    try {
+      await learningOwner(r.owner);
+      if (!active()) return;
+      const source=await API.get('/v1/learning/sources/'+id);
+      await learningOwner(r.owner);
+      if (!active()) return;
+      if (source.id!==id || source.space_id!==r.book.space_id || source.status!=='ready' ||
+          source.kind!=='research' || typeof source.text!=='string') throw Error();
+      text.textContent=source.text;
+      text.tabIndex=0;
+      link.remove();
+      const box=pop.getBoundingClientRect();
+      if (box.bottom>innerHeight-10) pop.style.top=Math.max(8,innerHeight-box.height-10)+'px';
+      text.focus({preventScroll:true});
+    } catch {
+      if (active()) { text.textContent='暂时无法读取这份资料。'; link.disabled=false }
+    }
+  });
+}
+
 let materialListId=0;
 function learningMaterials(space,sources,css='nwsrc') {
   const id=++materialListId, owner=LIVE.uid;

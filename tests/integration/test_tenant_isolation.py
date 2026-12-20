@@ -735,7 +735,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         }
         | {  # test_learning_research_store.py
             f"PostgresLearningResearchStore.{op}"
-            for op in ("materials", "import_source", "origins")
+            for op in ("materials", "import_source", "origins", "chapters")
         }
         | {  # test_learning_marks_store.py
             f"PostgresMarkStore.{op}"

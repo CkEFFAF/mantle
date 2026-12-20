@@ -18,6 +18,7 @@ from .learning_protocol import (
 
 type Kind = Literal["doc", "finding"]
 LIMIT = 200
+CHAPTER_LIMIT = 50
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +40,19 @@ class Origin:
     revision: int
     current_revision: int | None
     updated: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ChapterRef:
+    """An owned, finalized chapter and the research revision its source captured."""
+
+    book_id: UUID
+    book_title: str
+    chapter_id: UUID
+    chapter_idx: int
+    chapter_title: str
+    source_id: UUID
+    revision: int
 
 
 def snapshot(
@@ -83,4 +97,10 @@ class LearningResearchStore(Protocol):
 
     async def origins(self, ctx: TenantContext, space_id: UUID) -> list[Origin]:
         """Missing or no longer eligible objects have no current revision."""
+        ...
+
+    async def chapters(
+        self, ctx: TenantContext, project_id: str, kind: Kind, key: UUID
+    ) -> list[ChapterRef]:
+        """One entry per finalized citing chapter, using its newest matching import."""
         ...
