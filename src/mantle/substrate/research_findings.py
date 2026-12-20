@@ -46,6 +46,14 @@ _C_LIST = (
     " AND ($2::text IS NULL OR scope_id=$2) ORDER BY code, id LIMIT 1000"
 )
 _C_GET = "SELECT " + _C + " FROM public.research_claims WHERE owner_id=$1 AND id=$2"
+_LIBRARY_PAPER = """
+    SELECT id FROM public.library_items
+    WHERE owner_id=$1 AND scope_id=$2 AND id=$3 AND deleted_at IS NULL AND kind<>'folder'
+    FOR SHARE
+"""
+_RECORD_PAPER = """
+    SELECT id FROM public.records WHERE owner_id=$1 AND scope_id=$2 AND id=$3 FOR SHARE
+"""
 _C_NEW = (
     "INSERT INTO public.research_claims(owner_kind,owner_id,id,scope_id,code,paper_kind,paper_id,"
     "anchor,statement,status,note,created_at,updated_at)"
@@ -66,6 +74,18 @@ _B_LIST = (
     " AND ($2::text IS NULL OR scope_id=$2) ORDER BY code, id LIMIT 1000"
 )
 _B_GET = "SELECT " + _B + " FROM public.research_baselines WHERE owner_id=$1 AND id=$2"
+_TEST_SOURCE = """
+    SELECT t.id FROM public.research_test_evals t
+    JOIN public.research_variants v ON v.owner_id=t.owner_id AND v.id=t.variant_id
+    JOIN public.research_ideas i ON i.owner_id=v.owner_id AND i.id=v.idea_id
+    JOIN public.experiments e ON e.owner_id=t.owner_id AND e.id=t.run_id
+    LEFT JOIN public.research_runs r ON r.owner_id=t.owner_id AND r.experiment_id=t.run_id
+    WHERE t.owner_id=$1 AND t.id=$2 AND t.run_id=$3 AND i.scope_id=$4
+      AND t.state='done' AND t.superseded_by IS NULL AND t.decided_at IS NOT NULL
+      AND t.executed_at IS NOT NULL AND t.metrics=$5::jsonb
+      AND (r.variant_id=t.variant_id OR (r.experiment_id IS NULL AND e.project=$6))
+    FOR SHARE OF t
+"""
 _B_NEW = (
     "INSERT INTO public.research_baselines(owner_kind,owner_id,id,scope_id,code,method,source,split,"
     "eval_set,checkpoint_rule,step,metrics,citation,run_id,test_eval_id,registered_by,created_at,"
@@ -267,6 +287,15 @@ class PostgresFindingStore(ResearchChanges):
         check_claim(c)
         async with self._db.tenant_transaction(ctx) as conn:
             if expected is None:
+                # Old free-text citations remain opaque. UUIDs are actual project objects.
+                try:
+                    paper = UUID(c.paper_id.strip())
+                except ValueError:
+                    paper = None
+                if paper is not None:
+                    query = _LIBRARY_PAPER if c.paper_kind == "library" else _RECORD_PAPER
+                    if await conn.fetchval(query, ctx.user_id, c.scope_id, paper) is None:
+                        raise FindingNotFound
                 try:
                     row = await conn.fetchrow(
                         _C_NEW,
@@ -333,6 +362,21 @@ class PostgresFindingStore(ResearchChanges):
         )
         async with self._db.unit_of_work(ctx) as unit:
             conn = unit.connection_for(self._db, ctx)
+            # Recheck under the evaluation lock in case a concurrent retest superseded it.
+            if (
+                b.test_eval_id is not None
+                and await conn.fetchval(
+                    _TEST_SOURCE,
+                    ctx.user_id,
+                    b.test_eval_id,
+                    b.run_id,
+                    b.scope_id,
+                    dict(b.metrics),
+                    b.scope_id.rsplit("/project:", 1)[-1],
+                )
+                is None
+            ):
+                raise FindingNotFound
             try:
                 if expected is None:
                     row = await conn.fetchrow(

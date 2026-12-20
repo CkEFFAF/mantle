@@ -62,6 +62,37 @@ class Findings:
         number = await self.archive.store.next_code(ctx, scope_id, kind)
         return f"{kind}-{number:02d}"
 
+    async def _variant_scope(self, ctx: TenantContext, variant_id: UUID) -> str:
+        variant = await self.archive.store.get_variant(ctx, variant_id)
+        return (await self.archive.store.get_idea(ctx, variant.idea_id)).scope_id
+
+    async def _check_run(
+        self,
+        ctx: TenantContext,
+        scope_id: str,
+        run_id: UUID,
+        *,
+        evaluation_variant: UUID | None = None,
+    ) -> None:
+        """Never use one project's run as another project's evidence."""
+        try:
+            run = await self.runs.get(ctx, run_id)
+        except RunNotFound:
+            # Older evaluations predate research_runs. Their variant supplies the scope.
+            # The repository also requires an existing experiment for this owner.
+            if evaluation_variant is None:
+                raise FindingNotFound from None
+            experiment = await self.experiments.get(ctx, run_id)
+            if experiment is not None and experiment.project != scope_id.rsplit("/project:", 1)[-1]:
+                raise FindingNotFound from None
+            return
+        if run.variant_id is None or (
+            evaluation_variant is not None and run.variant_id != evaluation_variant
+        ):
+            raise FindingNotFound
+        if await self._variant_scope(ctx, run.variant_id) != scope_id:
+            raise FindingNotFound
+
     async def add_finding(
         self,
         ctx: TenantContext,
@@ -83,9 +114,10 @@ class Findings:
             raise InvalidFinding("evidence")
         for k, target in evidence:
             if k == "variant":
-                await self.archive.store.get_variant(ctx, target)
-            elif await self.experiments.get(ctx, target) is None:
-                raise FindingNotFound
+                if await self._variant_scope(ctx, target) != scope_id:
+                    raise FindingNotFound
+            else:
+                await self._check_run(ctx, scope_id, target)
         finding = await self.store.save_finding(
             ctx,
             Finding(
@@ -233,17 +265,34 @@ class Findings:
         if eval_set not in ("val", "test"):
             raise InvalidFinding("eval_set")
         values: JsonObject = dict(metrics or {})
+        if source == "reported" and (run_id is not None or test_eval_id is not None):
+            raise InvalidFinding("source")
         if source == "reproduced":
             if eval_set == "test":
                 if test_eval_id is None:
                     raise InvalidFinding("test_eval_id")
                 evaluation = await self.store.get_test_eval(ctx, test_eval_id)
-                if evaluation.state != "done":
+                if await self._variant_scope(
+                    ctx, evaluation.variant_id
+                ) != scope_id or run_id not in (None, evaluation.run_id):
+                    raise FindingNotFound
+                await self._check_run(
+                    ctx, scope_id, evaluation.run_id, evaluation_variant=evaluation.variant_id
+                )
+                if (
+                    evaluation.state != "done"
+                    or evaluation.superseded_by is not None
+                    or evaluation.decided_at is None
+                    or evaluation.executed_at is None
+                ):
                     raise InvalidFinding("test_eval_id")
                 values, run_id = dict(evaluation.metrics), evaluation.run_id
             else:
                 if run_id is None:
                     raise InvalidFinding("run_id")
+                if test_eval_id is not None:
+                    raise InvalidFinding("test_eval_id")
+                await self._check_run(ctx, scope_id, run_id)
                 values, picked = await self._run_metrics(
                     ctx, run_id, checkpoint_rule, step, list(values)
                 )
@@ -284,7 +333,8 @@ class Findings:
         requested_by: JsonObject | None = None,
         supersede_reason: str = "",
     ) -> TestEval:
-        await self.archive.store.get_variant(ctx, variant_id)
+        scope = await self._variant_scope(ctx, variant_id)
+        await self._check_run(ctx, scope, run_id, evaluation_variant=variant_id)
         if checkpoint.get("rule") not in ("best_val", "last", "step_n") or not isinstance(
             checkpoint.get("path", ""), str
         ):
@@ -319,7 +369,7 @@ class Findings:
         self, ctx: TenantContext, eval_id: UUID, approve: bool, expected: int
     ) -> TestEval:
         evaluation = await self.store.get_test_eval(ctx, eval_id)
-        if evaluation.state != "requested":
+        if evaluation.state != "requested" or evaluation.superseded_by is not None:
             raise FindingConflict(evaluation.version, "state_conflict")
         return await self.store.save_test_eval(
             ctx,
@@ -338,7 +388,11 @@ class Findings:
         executed_by: JsonObject,
     ) -> TestEval:
         evaluation = await self.store.get_test_eval(ctx, eval_id)
-        if evaluation.state != "approved" or evaluation.executed_at is not None:
+        if (
+            evaluation.state != "approved"
+            or evaluation.executed_at is not None
+            or evaluation.superseded_by is not None
+        ):
             raise FindingConflict(evaluation.version, "state_conflict")
         if (
             not metrics

@@ -30,6 +30,7 @@ class InMemoryFindingStore:
         self._evals: _Rows[TestEval] = {}
         self.experiments: set[tuple[UUID, UUID]] = set()
         self.variants: set[tuple[UUID, UUID]] = set()
+        self.papers: set[tuple[UUID, str, str, UUID]] = set()
 
     def _list[T](self, table: _Rows[T], ctx: TenantContext) -> list[T]:
         return [v for (o, _), v in table.items() if o == ctx.user_id]
@@ -117,6 +118,16 @@ class InMemoryFindingStore:
         self, ctx: TenantContext, c: Claim, now: datetime, *, expected: int | None = None
     ) -> Claim:
         check_claim(c)
+        if expected is None:
+            try:
+                paper = UUID(c.paper_id.strip())
+            except ValueError:
+                paper = None
+            if (
+                paper is not None
+                and (ctx.user_id, c.scope_id, c.paper_kind, paper) not in self.papers
+            ):
+                raise FindingNotFound
         old = self._claims.get((ctx.user_id, c.id))
         fixed = {"paper_kind": old.paper_kind, "paper_id": old.paper_id} if old else {}
         return self._save(self._claims, ctx, c, now, expected, fixed)
@@ -140,8 +151,17 @@ class InMemoryFindingStore:
         check_baseline(b)
         if b.run_id is not None and (ctx.user_id, b.run_id) not in self.experiments:
             raise FindingNotFound
-        if b.test_eval_id is not None and (ctx.user_id, b.test_eval_id) not in self._evals:
-            raise FindingNotFound
+        if b.test_eval_id is not None:
+            ev = await self.get_test_eval(ctx, b.test_eval_id)
+            if (
+                ev.run_id != b.run_id
+                or ev.state != "done"
+                or ev.superseded_by is not None
+                or ev.decided_at is None
+                or ev.executed_at is None
+                or ev.metrics != b.metrics
+            ):
+                raise FindingNotFound
         old = self._baselines.get((ctx.user_id, b.id))
         return self._save(
             self._baselines,
