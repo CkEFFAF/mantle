@@ -6,8 +6,10 @@ from itertools import count
 from uuid import UUID
 
 import pytest
+from pydantic import JsonValue
 
 from mantle.core.fakes import FakeClock
+from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.research.archive import Archive
 from mantle.research.auto import Context, Engine
@@ -46,7 +48,7 @@ DEVICE, RUN = UUID(int=12), UUID(int=13)
 
 
 class Lab:
-    def __init__(self):
+    def __init__(self) -> None:
         self.clock = FakeClock()
         self._ids = count(100)
         self.archive = Archive(InMemoryResearchStore(), self.next_id, self.clock.now)
@@ -89,7 +91,7 @@ class Lab:
             self.auto_store, self.queue, self.runs, self.findings, self.next_id, self.clock.now
         )
 
-    async def add_member(self, owner, bot, scope):
+    async def add_member(self, owner: TenantContext, bot: UUID, scope: str) -> None:
         template = RoleTemplate("reader", 1, "Reader", "", [], [], [], {}, [], {})
         draft = BotDraft(bot, f"reader-{bot.int}", "Reader", "#4f46e5", template, projects=(scope,))
         await self.bots.create(owner, draft, self.clock.now())
@@ -98,21 +100,23 @@ class Lab:
     def next_id(self) -> UUID:
         return UUID(int=next(self._ids))
 
-    async def variant(self, **config) -> Variant:
+    async def variant(self, **config: JsonValue) -> Variant:
         idea = await self.archive.create_idea(ME, SCOPE, "cnn", "Compare networks")
         variant = await self.archive.derive(ME, idea.id, "v1", "Baseline", config=config)
         self.queue_store.variants.add((ME.user_id, variant.id))
         self.finding_store.variants.add((ME.user_id, variant.id))
         return variant
 
-    async def idle(self):
+    async def idle(self) -> None:
         self.queue_store.devices.add((ME.user_id, DEVICE))
         gpu = GpuStatus(DEVICE, 2, "GPU", "gpu-2", 0, 150, 24576)
         await self.queue.report(ME, DEVICE, [gpu])
         await self.queue.report(ME, DEVICE, [gpu])
 
 
-async def test_derive_inherits_config_and_rejects_cycles_stale_edits_and_missing_bot_summary():
+async def test_derive_inherits_config_and_rejects_cycles_stale_edits_and_missing_bot_summary() -> (
+    None
+):
     lab = Lab()
     base = await lab.variant(batch_size=8)
     child = await lab.archive.derive(ME, base.idea_id, "v2", "Ablation", parent_id=base.id)
@@ -131,7 +135,7 @@ async def test_derive_inherits_config_and_rejects_cycles_stale_edits_and_missing
         await lab.archive.resolve(OTHER, "cnn/v2", SCOPE)
 
 
-async def test_run_checkpoint_redaction_and_variant_lifecycle():
+async def test_run_checkpoint_redaction_and_variant_lifecycle() -> None:
     lab = Lab()
     v = await lab.variant()
     lab.run_store.experiments.add((ME.user_id, RUN))
@@ -148,7 +152,7 @@ async def test_run_checkpoint_redaction_and_variant_lifecycle():
     )
     assert "sentinel" not in repr(info)
     assert (await lab.archive.store.get_variant(ME, v.id)).status == "running"
-    point = {"kind": "best_val", "step": 4, "path": "model.bin"}
+    point: JsonObject = {"kind": "best_val", "step": 4, "path": "model.bin"}
     saved = await lab.runs.checkpoint(ME, RUN, {**point, "untrusted": "sentinel"})
     assert saved.snapshot["checkpoints"] == [point]
     with pytest.raises(InvalidRun, match="checkpoint"):
@@ -161,11 +165,11 @@ async def test_run_checkpoint_redaction_and_variant_lifecycle():
     assert (await lab.archive.store.get_variant(ME, v.id)).status == "done"
 
 
-async def test_claim_lock_requires_approval_and_reproduction_uses_verified_metrics():
+async def test_claim_lock_requires_approval_and_reproduction_uses_verified_metrics() -> None:
     lab = Lab()
     v = await lab.variant()
     lab.finding_store.experiments.add((ME.user_id, RUN))
-    point = {"rule": "best_val", "path": "m.bin", "extra": "sentinel"}
+    point: JsonObject = {"rule": "best_val", "path": "m.bin", "extra": "sentinel"}
     evaluation = await lab.findings.request_test_eval(ME, v.id, RUN, point)
     assert "extra" not in evaluation.checkpoint
     with pytest.raises(FindingConflict):
@@ -187,7 +191,7 @@ async def test_claim_lock_requires_approval_and_reproduction_uses_verified_metri
     assert benchmark.metrics == {"acc": 0.4} and benchmark.run_id == RUN
 
 
-async def test_findings_require_evidence_and_claim_version():
+async def test_findings_require_evidence_and_claim_version() -> None:
     lab = Lab()
     v = await lab.variant()
     with pytest.raises(InvalidFinding, match="evidence"):
@@ -209,7 +213,7 @@ async def test_findings_require_evidence_and_claim_version():
         await lab.findings.add_claim(ME, SCOPE, "other", "paper", "Unknown")
 
 
-async def test_stop_rules_filter_variants_and_reject_unreproduced_baselines():
+async def test_stop_rules_filter_variants_and_reject_unreproduced_baselines() -> None:
     lab = Lab()
     v = await lab.variant()
     ref = await lab.findings.register_baseline(
@@ -236,7 +240,7 @@ async def test_stop_rules_filter_variants_and_reject_unreproduced_baselines():
     assert not (await lab.rules.knowledge(ME, bot, SCOPE))[0]["stale"]
 
 
-async def test_queue_gpu_leases_and_device_ownership():
+async def test_queue_gpu_leases_and_device_ownership() -> None:
     lab = Lab()
     v = await lab.variant()
     item, _ = await lab.queue.submit(ME, SCOPE, v.id, "train", "/lab")
@@ -259,7 +263,7 @@ async def test_queue_gpu_leases_and_device_ownership():
     assert (await lab.queue.finished(ME, item.id, 0)).state == "done"
 
 
-async def test_events_classify_clip_and_deduplicate_before_rules():
+async def test_events_classify_clip_and_deduplicate_before_rules() -> None:
     lab = Lab()
     event = Event(
         lab.next_id(),
@@ -305,10 +309,12 @@ async def test_events_classify_clip_and_deduplicate_before_rules():
         (["batch_size"], "sentinel"),
     ],
 )
-async def test_oom_rule_halves_only_declared_existing_integer_and_never_exposes_env(tunable, batch):
+async def test_oom_rule_halves_only_declared_existing_integer_and_never_exposes_env(
+    tunable: list[JsonValue], batch: str | None
+) -> None:
     lab = Lab()
     v = await lab.variant(tunable=tunable)
-    env = {"HP_UNRELATED": "sentinel"}
+    env: JsonObject = {"HP_UNRELATED": "sentinel"}
     if batch is not None:
         env["HP_BATCH_SIZE"] = batch
     item, _ = await lab.queue.submit(ME, SCOPE, v.id, "train", "/lab", env=env)
@@ -343,13 +349,13 @@ async def test_oom_rule_halves_only_declared_existing_integer_and_never_exposes_
         assert all(a["do"] != "notify" for a in fired.actions)
 
 
-async def test_concurrent_replays_cannot_repeat_external_effects():
+async def test_concurrent_replays_cannot_repeat_external_effects() -> None:
     import asyncio
 
     lab = Lab()
     calls = []
 
-    async def notify(*args):
+    async def notify(*args: object) -> None:
         calls.append(args)
         await asyncio.sleep(0)
 
@@ -365,7 +371,7 @@ async def test_concurrent_replays_cannot_repeat_external_effects():
     assert len(calls) == 1
 
 
-async def test_bot_read_cannot_advance_a_document_in_another_project():
+async def test_bot_read_cannot_advance_a_document_in_another_project() -> None:
     lab = Lab()
     bot, entry = lab.next_id(), lab.next_id()
     await lab.add_member(ME, bot, SCOPE + "-other")

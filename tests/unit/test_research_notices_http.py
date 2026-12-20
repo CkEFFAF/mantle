@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 
 from mantle.core.protocol import JsonObject
 from mantle.substrate.research_auto_protocol import AutoRule, Firing, FiringOutcome
+from tests.unit.test_research_routes import Gateway
 from tests.unit.test_research_routes import api as api
 from tests.unit.test_research_services import ME, OTHER, RUN, SCOPE, Lab
 
@@ -39,7 +40,7 @@ async def _record(
     return firing
 
 
-async def test_notice_permissions_and_scope_validation(api):
+async def test_notice_permissions_and_scope_validation(api: Gateway) -> None:
     assert (await api.client.get(PATH)).status_code == 401
     api.token("notifications.read")
     assert (await api.client.get(PATH)).status_code == 403
@@ -58,7 +59,7 @@ async def test_notice_permissions_and_scope_validation(api):
         assert (await api.client.get(PATH, params=params)).status_code == 422
 
 
-async def test_notice_projection_keeps_legacy_unscoped_reads_private(api):
+async def test_notice_projection_keeps_legacy_unscoped_reads_private(api: Gateway) -> None:
     lab = api.lab
     rule = await _rule(lab, SCOPE)
     other = await _rule(lab, SECOND)
@@ -95,7 +96,7 @@ async def test_notice_projection_keeps_legacy_unscoped_reads_private(api):
     assert (await api.client.get(PATH)).json() == []
 
 
-async def test_scope_and_time_are_applied_before_the_notice_cap(api):
+async def test_scope_and_time_are_applied_before_the_notice_cap(api: Gateway) -> None:
     api.token("experiments.read")
     lab = api.lab
     rule = await _rule(lab, SCOPE)

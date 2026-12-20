@@ -1,5 +1,6 @@
 """Exercise all research routers in-process, including auth and error envelopes."""
 
+from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock
 
 import pytest
@@ -11,6 +12,7 @@ from mantle.auth.principal import _issue_principal
 from mantle.auth.tokens import TokenService
 from mantle.core.principal import Grant, PrincipalKind
 from mantle.core.secrets import KeyRing
+from mantle.core.tenancy import TenantContext
 from mantle.gateway import authentication
 from mantle.gateway.app import create_app
 from mantle.gateway.fakes import FakeReadiness
@@ -27,7 +29,7 @@ from tests.unit.test_research_services import DEVICE, ME, OTHER, RUN, SCOPE, Lab
 
 
 class Gateway:
-    def __init__(self):
+    def __init__(self) -> None:
         self.lab = lab = Lab()
         self.app = create_app(readiness=FakeReadiness())
         self.app.state.login_clock = lab.clock
@@ -47,7 +49,7 @@ class Gateway:
             transport=ASGITransport(app=self.app), base_url="http://test/v1/research/"
         )
 
-    def browser(self, user=ME, *, recent=False):
+    def browser(self, user: TenantContext = ME, *, recent: bool = False) -> None:
         principal = _issue_principal(
             kind=PrincipalKind.SESSION,
             user_id=user.user_id,
@@ -58,7 +60,7 @@ class Gateway:
             principal
         ).resolve_principal
 
-    def token(self, *ops):
+    def token(self, *ops: str) -> None:
         principal = _issue_principal(
             kind=PrincipalKind.PAT,
             user_id=ME.user_id,
@@ -71,7 +73,7 @@ class Gateway:
 
 
 @pytest.fixture
-async def api(monkeypatch):
+async def api(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Gateway]:
     gateway = Gateway()
     tokens = TokenService(
         AsyncMock(), KeyRing(SecretBytes(b"f" * 32), {}), gateway.lab.clock, gateway.lab.next_id
@@ -81,7 +83,7 @@ async def api(monkeypatch):
         yield gateway
 
 
-async def test_all_research_endpoints_require_authentication(api):
+async def test_all_research_endpoints_require_authentication(api: Gateway) -> None:
     client = api.client
     paths = api.app.openapi()["paths"]
     registered = {path: ops for path, ops in paths.items() if path.startswith("/v1/research/")}
@@ -92,7 +94,7 @@ async def test_all_research_endpoints_require_authentication(api):
             assert reply.status_code == 401, (method, path, reply.status_code)
 
 
-async def test_pat_grants_do_not_authorize_browser_policy_changes(api):
+async def test_pat_grants_do_not_authorize_browser_policy_changes(api: Gateway) -> None:
     api.token("experiments.read")
     client = api.client
     assert (await client.get("ideas")).status_code == 200
@@ -113,7 +115,7 @@ async def test_pat_grants_do_not_authorize_browser_policy_changes(api):
     ).status_code == 201
 
 
-async def test_routes_resolve_validate_and_hide_tenant_resources(api):
+async def test_routes_resolve_validate_and_hide_tenant_resources(api: Gateway) -> None:
     api.browser()
     client = api.client
     idea = {"scope": SCOPE, "title": "Network", "slug": "cnn"}
@@ -168,7 +170,9 @@ async def test_routes_resolve_validate_and_hide_tenant_resources(api):
         assert hidden.status_code == 404 and hidden.json()["error"]["code"] == "not_found"
 
 
-async def test_test_eval_decision_requires_recent_session_and_results_are_write_once(api):
+async def test_test_eval_decision_requires_recent_session_and_results_are_write_once(
+    api: Gateway,
+) -> None:
     lab, client = api.lab, api.client
     variant = await lab.variant()
     lab.finding_store.experiments.add((ME.user_id, RUN))
@@ -193,7 +197,7 @@ async def test_test_eval_decision_requires_recent_session_and_results_are_write_
     assert (await client.post(path + "/result", json=result)).status_code == 409
 
 
-async def test_queue_conflict_returns_order_without_echoing_inputs(api):
+async def test_queue_conflict_returns_order_without_echoing_inputs(api: Gateway) -> None:
     v = await api.lab.variant()
     api.browser()
     client = api.client
@@ -222,7 +226,9 @@ async def test_queue_conflict_returns_order_without_echoing_inputs(api):
     assert (await client.delete("queue/items/" + item_id)).status_code == 404
 
 
-async def test_rule_and_event_roundtrip_without_network(api, monkeypatch):
+async def test_rule_and_event_roundtrip_without_network(
+    api: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
     api.browser()
     client = api.client
     stop_rule = {"scope": SCOPE, "rule": {"op": "no_improve", "metric": "accuracy", "patience": 3}}
@@ -261,7 +267,9 @@ async def test_rule_and_event_roundtrip_without_network(api, monkeypatch):
         assert (await client.delete(path)).status_code == 404
 
 
-async def test_scope_filters_and_writes_hide_foreign_owner_without_partial_ingestion(api):
+async def test_scope_filters_and_writes_hide_foreign_owner_without_partial_ingestion(
+    api: Gateway,
+) -> None:
     api.browser(OTHER)
     client = api.client
     for path in [
@@ -312,7 +320,9 @@ async def test_scope_filters_and_writes_hide_foreign_owner_without_partial_inges
     assert response.status_code == 422
 
 
-async def test_signals_match_device_scope_and_current_run_and_require_approval(api):
+async def test_signals_match_device_scope_and_current_run_and_require_approval(
+    api: Gateway,
+) -> None:
     lab = api.lab
     v = await lab.variant()
     item, _ = await lab.queue.submit(ME, SCOPE, v.id, "train", "/lab")
@@ -345,8 +355,8 @@ async def test_signals_match_device_scope_and_current_run_and_require_approval(a
 
 
 async def test_diagnosis_history_hides_inputs_and_rejects_writes_and_foreign_scopes(
-    api, monkeypatch
-):
+    api: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from mantle.substrate.duties_protocol import DutyTask
 
     task = DutyTask(
@@ -389,7 +399,7 @@ async def test_diagnosis_history_hides_inputs_and_rejects_writes_and_foreign_sco
     ]
 
 
-async def test_knowledge_requires_project_membership_even_for_owned_bots():
+async def test_knowledge_requires_project_membership_even_for_owned_bots() -> None:
     gateway = Gateway()
     lab = gateway.lab
     gateway.browser()
