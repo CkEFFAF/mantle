@@ -101,11 +101,21 @@ class InMemoryContentStore:
         return found
 
     async def save_chapter(
-        self, ctx: TenantContext, chapter: Chapter, now: datetime, *, expected: int | None = None
+        self,
+        ctx: TenantContext,
+        chapter: Chapter,
+        now: datetime,
+        *,
+        expected: int | None = None,
+        expected_sections: dict[UUID, int] | None = None,
     ) -> Chapter:
         book = await self.get_book(ctx, chapter.book_id)
         if expected is not None:
             current = await self.get_chapter(ctx, chapter.id)
+            if expected_sections is not None:
+                versions = {s.id: s.version for s in await self.sections(ctx, chapter.id)}
+                if expected_sections != versions:
+                    raise LearningConflict(current.version)
             if current.book_id != chapter.book_id:
                 raise LearningConflict(current.version)
         if expected is None and any(
@@ -146,10 +156,12 @@ class InMemoryContentStore:
         expected: int | None = None,
         source: str = "user",
     ) -> Section:
-        await self.get_chapter(ctx, section.chapter_id)
+        chapter = await self.get_chapter(ctx, section.chapter_id)
         key = (ctx.user_id, section.id)
         current = self._sections.get(key)
         if expected is None:
+            if chapter.status == "final":
+                raise LearningConflict(chapter.version)
             if current is not None or any(
                 owner == ctx.user_id and s.chapter_id == section.chapter_id and s.idx == section.idx
                 for (owner, _), s in self._sections.items()
@@ -160,7 +172,11 @@ class InMemoryContentStore:
         else:
             if current is None:
                 raise LearningNotFound
-            if current.version != expected:
+            if current.version != expected or current.chapter_id != section.chapter_id:
+                raise LearningConflict(current.version)
+            if chapter.status == "final" and (
+                section.read_at is None or replace(current, read_at=section.read_at) != section
+            ):
                 raise LearningConflict(current.version)
             changed = section.blocks != current.blocks
             saved = replace(

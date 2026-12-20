@@ -139,6 +139,9 @@ class RewriteBody(_Body):
 class FinalizeBody(_Body):
     version: int = Field(ge=1)
     confirm: bool = False
+    section_versions: dict[UUID, Annotated[int, Field(strict=True, ge=1)]] = Field(
+        default_factory=dict, max_length=20
+    )
 
 
 class RevisionReply(_Body):
@@ -400,7 +403,11 @@ async def finalize_chapter(
     try:
         return _chapter(
             await service.finalize(
-                principal.tenant(), chapter_id, body.version, confirm=body.confirm
+                principal.tenant(),
+                chapter_id,
+                body.version,
+                confirm=body.confirm,
+                section_versions=body.section_versions,
             )
         )
     except _HANDLED as error:
@@ -419,8 +426,9 @@ async def read_section(
 
 @router.get("/sections/{section_id}/revisions", openapi_extra=_READ, responses=_ERRORS)
 async def section_revisions(
-    section_id: UUID, principal: BrowserPrincipal, service: Service
+    section_id: UUID, response: Response, principal: BrowserPrincipal, service: Service
 ) -> list[RevisionReply]:
+    response.headers["Cache-Control"] = "no-store"
     try:
         found = await service.content.revisions(principal.tenant(), section_id)
     except _HANDLED as error:

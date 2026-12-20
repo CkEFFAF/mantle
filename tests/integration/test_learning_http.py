@@ -18,9 +18,13 @@ from mantle.core.device_pki import init_device_ca
 from mantle.core.fakes import FakeClock
 from mantle.core.secrets import init_secrets
 from mantle.core.settings import PasswordKdfSettings, Settings
+from mantle.core.tenancy import TenantContext
 from mantle.gateway.app import create_app
+from mantle.learning.content import Library
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.database import Database
+from mantle.substrate.learning import PostgresLearningStore
+from mantle.substrate.learning_content import PostgresContentStore
 
 PASSWORD = "synthetic cherry sky and sandy fields"
 
@@ -443,6 +447,54 @@ async def test_learning_web_http(
                 headers=mine,
             )
             assert finished.status_code == 200 and finished.json()["score"] == 1
+
+            library = Library(
+                PostgresContentStore(db),
+                PostgresLearningStore(db),
+                app.state.learning_ids,
+                app.state.learning_clock.now,
+            )
+            section = await library.write_section(
+                TenantContext(OWNER),
+                UUID(chapter["id"]),
+                0,
+                "索引",
+                [{"t": "sum", "text": "聚簇索引"}],
+                "教材编写",
+            )
+            chapter_path = f"/v1/learning/chapters/{chapter['id']}"
+            section_path = f"/v1/learning/sections/{section.id}"
+            draft = (await owner.get(chapter_path)).json()
+            finalize = chapter_path + "/finalize"
+            body = {
+                "version": draft["chapter"]["version"],
+                "section_versions": {str(section.id): section.version},
+            }
+            assert (await owner.post(finalize, json=body, headers=mine)).status_code == 422
+            feedback = {"version": section.version, "state": "wrong", "feedback": "请补全例子"}
+            review = section_path + "/review"
+            assert (await stranger.post(review, json=feedback, headers=theirs)).status_code == 404
+            response = await owner.post(review, json=feedback, headers=mine)
+            assert (
+                response.status_code == 200 and response.json()["feedback"] == feedback["feedback"]
+            )
+            assert (await owner.post(review, json=feedback, headers=mine)).status_code == 409
+            # A user must re-confirm the newer draft, even if the chapter version did not change.
+            body["confirm"] = True
+            assert (await owner.post(finalize, json=body, headers=mine)).status_code == 409
+            body["section_versions"] = {str(section.id): response.json()["version"]}
+            assert (await stranger.post(finalize, json=body, headers=theirs)).status_code == 404
+            decided = await owner.post(finalize, json=body, headers=mine)
+            assert decided.status_code == 200 and decided.json()["status"] == "final"
+            snapshot = decided.json()["finalized_snapshot"]["sections"][0]
+            assert snapshot["id"] == str(section.id) and snapshot["review"] == "wrong"
+            assert snapshot["version"] == response.json()["version"]
+            assert (await owner.post(finalize, json=body, headers=mine)).status_code == 409
+            assert (await owner.get("/v1/learning/shelf")).json()[0]["status"] == "done"
+            assert (await owner.post(section_path + "/read", headers=mine)).json()["read_at"]
+            assert (await owner.get(section_path + "/revisions")).headers[
+                "cache-control"
+            ] == "no-store"
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             owners = ([OWNER, STRANGER],)

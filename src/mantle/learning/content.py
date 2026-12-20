@@ -442,17 +442,34 @@ class Library:
         )
 
     async def finalize(
-        self, ctx: TenantContext, chapter_id: UUID, expected: int, *, confirm: bool
+        self,
+        ctx: TenantContext,
+        chapter_id: UUID,
+        expected: int,
+        *,
+        confirm: bool,
+        section_versions: dict[UUID, int] | None = None,
     ) -> Chapter:
         chapter = await self.content.get_chapter(ctx, chapter_id)
         sections = await self.content.sections(ctx, chapter_id)
+        versions = {s.id: s.version for s in sections}
+        if section_versions is not None and versions != section_versions:
+            raise LearningConflict(chapter.version)
         if not sections or chapter.status != "draft":
             raise LearningConflict(chapter.version)
         if any(s.review != "ok" for s in sections) and not confirm:
             raise InvalidLearning("confirm")
         snapshot: JsonObject = {
             "sections": [
-                {"idx": s.idx, "review": s.review, "feedback": s.feedback, "rewrites": s.rewrites}
+                {
+                    "id": str(s.id),
+                    "version": s.version,
+                    "revision": s.revision,
+                    "idx": s.idx,
+                    "review": s.review,
+                    "feedback": s.feedback,
+                    "rewrites": s.rewrites,
+                }
                 for s in sections
             ]
         }
@@ -464,6 +481,7 @@ class Library:
             ),
             self._now(),
             expected=expected,
+            expected_sections=versions,
         )
 
     async def mark_read(self, ctx: TenantContext, section_id: UUID) -> Section:

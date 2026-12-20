@@ -155,6 +155,43 @@ async def test_shelf_tracks_concurrent_chapters_and_preserves_archives(
     assert unarchived.status == "done"
 
 
+async def test_finalization_pins_all_sections_and_preserves_read_progress(
+    stores: tuple[ContentStore, LearningStore],
+) -> None:
+    content, web = stores
+    space = await web.save_space(ME, Space(uid(1), "MySQL", "interview"), NOW)
+    book = await content.save_book(ME, Book(uid(2), space.id, "课程"), NOW)
+    chapter = await content.save_chapter(
+        ME, Chapter(uid(3), book.id, 0, "索引", status="draft"), NOW
+    )
+    first = await content.save_section(ME, Section(uid(4), chapter.id, 0, "主键", (BLOCK,)), NOW)
+    final = replace(chapter, status="final")
+    reviewed = await content.save_section(ME, replace(first, review="ok"), NOW, expected=1)
+    with pytest.raises(LearningConflict):
+        await content.save_chapter(
+            ME, final, NOW, expected=chapter.version, expected_sections={first.id: first.version}
+        )
+    extra = Section(uid(5), chapter.id, 1, "聚簇索引", (BLOCK,))
+    added = await content.save_section(ME, extra, NOW)
+    with pytest.raises(LearningConflict):
+        await content.save_chapter(
+            ME, final, NOW, expected=chapter.version, expected_sections={first.id: reviewed.version}
+        )
+    assert (await content.get_chapter(ME, chapter.id)).status == "draft"
+    versions = {reviewed.id: reviewed.version, added.id: added.version}
+    await content.save_chapter(ME, final, NOW, expected=chapter.version, expected_sections=versions)
+    with pytest.raises(LearningConflict):
+        await content.save_section(ME, replace(extra, id=uid(6), idx=2), NOW)
+    with pytest.raises(LearningConflict):
+        await content.save_section(ME, replace(added, review="wrong"), NOW, expected=added.version)
+    with pytest.raises(LearningConflict):
+        await content.save_section(
+            ME, replace(added, title="替换正文", read_at=NOW), NOW, expected=added.version
+        )
+    read = await content.save_section(ME, replace(added, read_at=NOW), NOW, expected=added.version)
+    assert read.read_at == NOW and read.revision == added.revision
+
+
 async def test_notes(stores: tuple[ContentStore, LearningStore]) -> None:
     content, web = stores
     space = await web.save_space(ME, Space(uid(20), "笔记空间", "hobby"), NOW)

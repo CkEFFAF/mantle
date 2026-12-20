@@ -1,6 +1,7 @@
 """PostgreSQL learning content (0059). Every statement is fixed; values are parameters."""
 
 import json
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -52,6 +53,12 @@ _CHAPTERS = (
     " ORDER BY idx LIMIT 50"
 )
 _CHAPTER_GET = "SELECT " + _CHAPTER + " FROM public.learn_chapters WHERE owner_id=$1 AND id=$2"
+_CHAPTER_LOCK = (
+    "SELECT version,status FROM public.learn_chapters WHERE owner_id=$1 AND id=$2 FOR NO KEY UPDATE"
+)
+_SECTION_VERSIONS = (
+    "SELECT id,version FROM public.learn_sections WHERE owner_id=$1 AND chapter_id=$2"
+)
 _CHAPTER_NEW = (
     "INSERT INTO public.learn_chapters(owner_kind,owner_id,id,book_id,idx,title,node_ids,status,"
     "outline,read_minutes,finalized_snapshot,created_at,updated_at)"
@@ -82,9 +89,6 @@ _SECTION_SET = (
     "rewrites=$8,read_at=$9,revision=revision + CASE WHEN blocks IS DISTINCT FROM $4 THEN 1 ELSE 0 END,"
     "updated_at=$10,version=version+1 WHERE owner_id=$1 AND id=$2 AND version=$11"
     " RETURNING " + _SECTION
-)
-_SECTION_BLOCKS = (
-    "SELECT blocks,revision,version FROM public.learn_sections WHERE owner_id=$1 AND id=$2"
 )
 _SECTION_VERSION = "SELECT version FROM public.learn_sections WHERE owner_id=$1 AND id=$2"
 _REVISION_NEW = (
@@ -268,7 +272,13 @@ class PostgresContentStore:
 
     @tenant_query
     async def save_chapter(
-        self, ctx: TenantContext, chapter: Chapter, now: datetime, *, expected: int | None = None
+        self,
+        ctx: TenantContext,
+        chapter: Chapter,
+        now: datetime,
+        *,
+        expected: int | None = None,
+        expected_sections: dict[UUID, int] | None = None,
     ) -> Chapter:
         values = (
             chapter.title,
@@ -285,6 +295,15 @@ class PostgresContentStore:
                 book = await conn.fetchrow(_BOOK_LOCK, ctx.user_id, chapter.book_id)
                 if book is None:
                     raise LearningNotFound
+                if expected_sections is not None:
+                    # Section writes take this same lock, including inserts. Checking only
+                    # the existing section rows would miss an in-flight new section.
+                    current = await conn.fetchrow(_CHAPTER_LOCK, ctx.user_id, chapter.id)
+                    if current is None:
+                        raise LearningNotFound
+                    versions = await conn.fetch(_SECTION_VERSIONS, ctx.user_id, chapter.id)
+                    if {r["id"]: r["version"] for r in versions} != expected_sections:
+                        raise LearningConflict(current["version"])
                 if expected is None:
                     row = await conn.fetchrow(
                         _CHAPTER_NEW,
@@ -349,7 +368,12 @@ class PostgresContentStore:
         authors = [dict(a) for a in section.authors]
         async with self._db.tenant_transaction(ctx) as conn:
             try:
+                chapter = await conn.fetchrow(_CHAPTER_LOCK, ctx.user_id, section.chapter_id)
+                if chapter is None:
+                    raise LearningNotFound
                 if expected is None:
+                    if chapter["status"] == "final":
+                        raise LearningConflict(chapter["version"])
                     row = await conn.fetchrow(
                         _SECTION_NEW,
                         ctx.user_id,
@@ -370,7 +394,16 @@ class PostgresContentStore:
                         _REVISION_NEW, ctx.user_id, section.id, 1, blocks, source[:80], now
                     )
                 else:
-                    before = await conn.fetchrow(_SECTION_BLOCKS, ctx.user_id, section.id)
+                    before = await conn.fetchrow(_SECTION_GET, ctx.user_id, section.id)
+                    if before is None:
+                        raise LearningNotFound
+                    if before["chapter_id"] != section.chapter_id:
+                        raise LearningConflict(before["version"])
+                    if chapter["status"] == "final" and (
+                        section.read_at is None
+                        or replace(_section(before), read_at=section.read_at) != section
+                    ):
+                        raise LearningConflict(before["version"])
                     row = await conn.fetchrow(
                         _SECTION_SET,
                         ctx.user_id,
@@ -387,7 +420,7 @@ class PostgresContentStore:
                     )
                     if row is None:
                         raise await _conflict(conn, _SECTION_VERSION, ctx.user_id, section.id)
-                    if before is not None and row["revision"] != before["revision"]:
+                    if row["revision"] != before["revision"]:
                         await conn.execute(
                             _REVISION_NEW,
                             ctx.user_id,

@@ -109,9 +109,15 @@ class ContentStore(Protocol):
     async def get_chapter(self, ctx: TenantContext, chapter_id: UUID) -> Chapter: ...
 
     async def save_chapter(
-        self, ctx: TenantContext, chapter: Chapter, now: datetime, *, expected: int | None = None
+        self,
+        ctx: TenantContext,
+        chapter: Chapter,
+        now: datetime,
+        *,
+        expected: int | None = None,
+        expected_sections: dict[UUID, int] | None = None,
     ) -> Chapter:
-        """Also advance the live book version if its aggregate status changed."""
+        """Check supplied section versions atomically and update aggregate book progress."""
         ...
 
     async def sections(self, ctx: TenantContext, chapter_id: UUID) -> list[Section]: ...
