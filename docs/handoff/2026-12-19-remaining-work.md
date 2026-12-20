@@ -2,6 +2,23 @@
 
 本文件是 `studio/prototype-live` 分支（原始交接提交 `02cfc8c`，最新进度见下文）的交接说明：哪些已经做完、怎么做的、偏离了规格的地方、还剩什么、每一项的设计与验收要求。接手者先读 `AGENTS.md`，再读本文件，然后按 §5 的顺序开发。
 
+> **分支验收进度（2026-12-21，后端 `f260377`，Studio `9b06af0`）** 继续在 `studio/prototype-live` 开发。沿用 Studio 工作面与阅读器，未改动 CC 的共享图解包和原型，未合并 main，未部署。本轮无新迁移，仍为 0080，下一号 0081。线上最后记录为 studio-0059 / 0056，本轮未核验。
+>
+> **本轮完成** V-07 阅读器按需播放与候选审批、L-05 学习笔记和修订历史、L-06 文字与图解标注，具体范围见 §4.3。图解提问和批注都先产生草稿。没有指定学习教练就提示配置，绝不改投群聊。
+>
+> **本地后端** Windows 用 `uv sync --locked`、Ruff 检查和格式、mypy（704 个源文件）、6 条 import-linter 契约全部通过。`uv run pytest tests/unit -rs` 通过 1,795 项，按原有条件跳过 4 项 POSIX 测试。PostgreSQL 16 的 `uv run pytest tests/integration` 通过 925 项，含新旧修订、并发回复与删除、跨账号 404 和标注锚点校验。共享图解包 21 项通过。
+>
+> **Linux CI** [Mantle CI 50664960304](https://github.com/CkEFFAF/mantle/actions/runs/50664960304) 在后端提交 `f260377` 的 m0 与 supply-chain 均通过。后续 Studio 提交以本地构建和离线 Edge 为验证依据。
+>
+> **Studio 回归** `uv run python clients/studio/build.py` 和 `node clients/studio/e2e/offline.mjs` 通过，含主脚本和播放器语法、5 项周报测试与 24 组离线浏览器测试。新增 `learning-player`、`learning-visuals`、`learning-notes`、`learning-marks`。浏览器使用本地拦截接口，运行真实构建与 B+ 树图解。覆盖延迟加载、分屏审批保留反馈、跨账号与跨空间隔离、参数与图钉回跳、私聊草稿、重叠勾画和旧版本冲突。
+>
+> **首屏预算未通过** `node clients/studio/bundle-budget.mjs` 退出码 1。Windows 构建 gzip -9 合计 429,047 字节，目标小于 300,000 字节。主脚本 397,264、样式 30,598、启动脚本 341、HTML 844 字节。播放器另按需加载。仍需拆分首屏脚本并验证实际传输量。
+>
+> **下一项** 先按 §4.3 接正文修改建议与补充，再按 §5 继续学习工作面。真实设备 ACP、GPU、WebSocket、模型计费、语音、移动端、性能负载、线上快照及部署待验收。上线前按 §6 核验播放器静态路径与页面嵌入策略。
+
+<details>
+<summary>保留 56c7bb9 的验收证据和当时的待办</summary>
+
 > **分支验收进度（2026-12-21，后端 `7dbb25c`，Studio `15e1009`，预算检查 `2c9326f`）** 沿 `studio/prototype-live` 继续开发，未合并 main、未部署。迁移至 0080，下一号 0081。线上沿用上次记录的 studio-0059 / 0056，本轮未查询线上数据。保留现有工作面布局。
 >
 > **已做** 先完成科研 Bot 自提醒、SDK / CLI 与 Studio 管理（§4.1），再接 V-03 服务端图解校验、V-04 / B-04 设备 MCP 创作和 L-05 正式书架、章节、阅读进度、逐节审核与定稿（§4.3）。Bot 的写入需要用户确认。书架不再把取消归档的书一律标记为完成。
@@ -15,6 +32,8 @@
 > **首屏预算未通过** 本次 Windows 构建运行 `node clients/studio/bundle-budget.mjs` 退出码 1，gzip 9 合计 414,069 字节，目标小于 300,000。其中主脚本 382,286、样式 30,598、启动脚本 341 和入口 HTML 844 字节。需拆分并延迟加载后再测，未测线上传输量。
 >
 > **下一项** L-05 继续按 §4.3 接 V-07 正式图解、审批卡、阅读笔记、修订和标注。随后按 §5 推进。待验收项包括真实设备 ACP、GPU、实际 WebSocket、模型与费用、真机移动端、性能负载、线上快照演练和部署。部署前核对 §6 运行时与静态文件路径。
+
+</details>
 
 <details>
 <summary>保留 18bd982 的科研回归证据和当时的待办</summary>
@@ -198,6 +217,9 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 - V-04 / B-04 `39eff4b` 在图解写入职能租约内提供设备 MCP 的 `ids/check/render/sheet/submit`。检查与被动 SVG 预览在设备本机执行，提交候选须由网关再次检查。用户保留审批权。PNG、动画预览、`diff`、`asset.put`、原生预览工具与真机验收待完成。未改动共享图解包。
 - L-05 `b9b2402`、`c1eee3d` 按章节汇总书状态，取消归档恢复实际进度。正式书架和工坊可进入按需加载的阅读器，显示引用、读完进度，生成中可先看草稿。历史书的错误状态随下次写入校正。示例模式保留。正式账号未接线的面板不显示模拟结果。
 - L-05 `7dbb25c`、`15e1009` 已接逐节采纳、有误反馈、定稿。定稿校验章版本和全部节版本，记录审核快照，定稿后保留阅读进度写入。未全采纳时需二次确认，冲突需重读。反馈不会自动发起重写。详见 m31 §4.5.3。
+- V-07 `2d92d4b`、`9b06af0` 在现有阅读器与图形库中使用共享渲染器。分镜预览、白板 / 黑板、播放控制、参数、候选批准与退回均接入。候选不会进入正文。审批冲突重读，成功后局部更新对应占位图。播放与交互在沙箱内进行。提问使用指定教练的私聊草稿，就地问答、在线配音与缓存、文楷子集、自由素材 V-09、画笔持久化及答题转掌握度尚待接入。
+- L-05 `a0f5e36`、`2535f93` 的笔记按学习空间展示。支持私有新建、来源、编辑和删除，编辑公开内容先确认。列表最多 200 条，已有笔记更新按租户和 ID 单独查询。删除携带版本号。
+- L-05 / L-06 `f260377`、`9b06af0` 支持逐节修订历史、选句勾画、编号批注、回复、删除和图上批注。节修订与标注版本分别检查。旧文重定位优先匹配同一句，歧义留在汇总里。图钉可定位原步骤。图形库里的批注先生成私有笔记草稿。详见 m31 §4.7、m31a §2 和 0012。
 
 <details>
 <summary>原始图解分工与后续验收要求（进度以上文为准）</summary>
@@ -208,7 +230,7 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 
 | 项 | 要点 |
 | --- | --- |
-| L-05 阅读器 / 课程前端 | 已接部分见本节顶部。继续接 `routes/learning_content.py` 的修订和笔记、`learning_marks.py` 的标注 / 建议 / 补充、V-07 的 `learning_visuals.py` 图解与板书、图形库和审批卡。 |
+| L-05 阅读器 / 课程前端 | 已接部分见本节顶部。继续接 `learning_marks.py` 的正文修改建议与补充、批注编辑、就地问答，再接板书课程与讲解。处理建议时保留原文，用户确认后才能改写。 |
 | L-10 复习 / 费曼 / 面试前端 | 接 `learning_practice.py`（`/review/due`、`/review/{node}`、`/feynman`、`/interviews`、`/mastery`）。 |
 | L-11 考核中心前端 | 接 `learning_exams.py`；判分在服务器，前端拿不到答案（`public_body`）。 |
 | L-14 总览 / 书架前端 | 接 `/overview`；手机端三条流程。 |
@@ -243,6 +265,6 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 
 - 上次记录的线上镜像为 `mantle-cloud:studio-0059`（迁移 0056）。切换前重新核验镜像和数据库版本。部署 0057–0080 所有迁移时，运行镜像须带 Node 22.13+ 和新版 wheel 内的图解检查脚本。沿用旧镜像时同步补齐 Node 运行时依赖，并以服务用户复跑根 Dockerfile 中的图解校验。回退至 0079 之前先停止新增排期，取消已排期提醒并等已派发任务结束。
 - 按原计划构建 wheel；新镜像 `FROM` 上一个镜像，再把每个新迁移 COPY 到 `/opt/release/migrations/versions/`；先在快照上演练（`rehearse00NN.sh`），再切换（`cutover00NN.sh`），工作目录 `/root/mantle-itest`；线上 postgres 超级用户是 `mantle_admin`。
-- 前端部署前先核对实际静态目录。旧交接记载绑定挂载 `/root/mantle-rollout-7901113/web` → `/opt/mantle-web`。当前 `clients/studio/deploy.sh` 用 `MANTLE_DEPLOY_HOST`，写 `/var/www/mantle-studio`，先复制 `app.js`、`app.css` 和 `boot.js`，最后替换 `index.html`。两路径关系未在目标机核验，先确认反向代理和挂载指向，不重命名挂载目录。
+- 前端部署前先核对实际静态目录。旧交接记载绑定挂载 `/root/mantle-rollout-7901113/web` → `/opt/mantle-web`。当前 `clients/studio/deploy.sh` 用 `MANTLE_DEPLOY_HOST`，写 `/var/www/mantle-studio`，构建端须有 Node 22.13+ 以及仓库的 `packages/mantle-visuals`。先复制 `visual-player.js`、`visual-player.html`，再复制 `app.js`、`app.css` 和 `boot.js`，最后替换 `index.html`。核对 `/studio/visual-player.html`、`/studio/visual-player.js` 的路径、MIME 类型和缓存，确认同站页面允许沙箱嵌入。保留 `sandbox="allow-scripts"` 与禁网策略。两路径关系未在目标机核验，先确认反向代理和挂载指向，不重命名挂载目录。
 - 本地环境会杀进程（exit 137/144）：重任务放到服务器上用 nohup 跑并轮询，小步提交。
 - 测试账号只通过环境变量 `MANTLE_E2E_USER` / `MANTLE_E2E_PASS` 使用，不写入文件；不要提交 `.env` 与密钥；服务器 root 口令与 GitHub 令牌不得保存。
