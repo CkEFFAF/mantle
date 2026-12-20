@@ -80,14 +80,26 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 
 - **契约测试缺失**：科研的 9 个存储（research、research_runs、research_events、research_findings、research_queue、research_rules、research_auto，以及学习的 sites、visuals）只登记了跨租户用例，没有 `tests/integration/test_*_store.py` 契约测试文件（fake + postgres 参数化）。单元测试只有 `tests/unit/test_research_events.py`（分类与指纹）。科研服务和路由都没有单元 / 路由测试。
 - **SDK 测试缺失**：快照（临时 git 仓库、伪造 `nvidia-smi`）、脱敏、止损四种规则、声明式核验、测试集流程（批准 / 拒绝 / 超时）、队列 CLI、worker 的 `sample()/changed()`、监管器。
-- **SDK worker 未拉取停止信号**：服务器已有 `GET /v1/research/queue/devices/{id}/signals` 与 `POST /stops/{id}/delivered`，`_worker.py` 需要在每轮循环里取信号，对本 worker 启动的子进程发 SIGTERM，然后回执 `delivered`（`Worker` 需要记录 item → Popen 映射，`supervise` 需要把 Popen 交给调用者）。
+- ✅ 已由 `acc08be` 完成。~~**SDK worker 未拉取停止信号**~~：服务器已有 `GET /v1/research/queue/devices/{id}/signals` 与 `POST /stops/{id}/delivered`，`_worker.py` 需要在每轮循环里取信号，对本 worker 启动的子进程发 SIGTERM，然后回执 `delivered`（`Worker` 需要记录 item → Popen 映射，`supervise` 需要把 Popen 交给调用者）。
 - **`escalate_to_bot` 未接 bot**：`Engine` 的 `escalate` 回调为空，触发时记录 `no bot connected`。需要在 `routes/research_auto.py` 的 `build_engine` 里注入：按工作面找到「实验员」bot 与其对话，调用 `routes/daily_tasks.py` 的 `hand_to_bot(...)`，把事件包作为 brief；bot 回复必须是结构化 `{diagnosis, confidence, proposed_actions}`，否则记失败、不重试（m32 §4.15.6）。
-- **通知没有进收件箱**：`notify` 只写入触发记录，`GET /v1/research/auto/notifications` 列出。收件箱 `Notice` 需要 task/approval/message 等目标；方案二选一：给 `NoticeSource` 增加研究触发 id（需要迁移与 m22 规格修改），或把通知挂到一个「研究动态」任务上。
+- ✅ 已由 `c677563` 完成。~~**通知没有进收件箱**~~：`notify` 只写入触发记录，`GET /v1/research/auto/notifications` 列出。收件箱 `Notice` 需要 task/approval/message 等目标；方案二选一：给 `NoticeSource` 增加研究触发 id（需要迁移与 m22 规格修改），或把通知挂到一个「研究动态」任务上。
 - **队列 ETA**（m32 §4.5 最后一条）没做。
 - **`research.*` 事件没进 outbox / WebSocket 频道 `research:<scope>`**（m32 §3.3），前端目前只能轮询。
 - **研究文档 revision 去抖**：`bump_revision` 已有，但还没有从资料库协同文档更新事件调用它。
 - **bench/budgets.json**：反向链接、看板刷新、想法树三个性能预算未加。
 - SDK `README.md` 未更新到 0.3。
+
+### 3.1 与 0007 设计未对齐（影响所有 Bot 相关开发，优先处理）
+
+- **专职 Bot 的职能任务没有实现**（0007 §3）。设计：任务 `kind='duty'`、`duty`、`subject`、`input`、`output`；`bot_duties` 关联表保证同一用户同一职能只有一个 Bot；职能任务**无会话**（不写聊天消息，只在「进行中」可见）；输出经 Schema 与确定性检查后由领域服务写回；用户的采纳 / 修改 / 驳回转成该 Bot 的记忆。**现状**：领域交给 Bot 的工作都走 `gateway/routes/daily_tasks.py` 的 `hand_to_bot`，会在对话里发一条可见的用户消息再建任务，与「无会话」不一致；也没有 `bot_duties`。需要新增迁移（任务表加列 + `bot_duties`）、职能注册（`mantle.<domain>.duties`）、把学习的生成 / 出题 / 改写 / 图解调用改成职能任务，保留「转到对话」。
+- **专职 Bot 必须可以用本地 Agent（Claude Code / Codex / OpenCode）执行**（0007 §7.1，所有者 2026-12-19 修订）。底层已有：`Bot.runtime = {"kind": "acp", ...}` 与 `runtime/external.py`、设备侧 MCP（M6-02，目前只暴露 6 个通用工具）。**缺的**：
+  1. 设备侧 MCP 暴露职能工具 `mantle.learning.*`（复用 `runtime/learning_tools.py` 的注入可调用对象），以后科研 / 日常的职能工具同样暴露；
+  2. 这些工具只在职能任务租约内可用，作用域限定到该任务；
+  3. 写回走同样的确定性检查，结果都是草稿；
+  4. 设备离线时等待，不自动切到模型 API；
+  5. 生成向导和书卡上显示「Bot · 执行方式」，可为每个分工选择内置模型档案或本机 Agent。
+  验收：用 `sim/` 的假 ACP 代理跑完「大纲 → 写一节 → 审校 → 出题」，产出与 native 路径通过同一组检查；工具在任务外调用被拒；设备离线时任务等待而不产生模型调用。
+- **工作面配置对象未建**（W-01）：现在的工作面只隐含在作用域路径 `…/domain:<name>` 里，`WORKSPACE_TOOLS` 靠 Bot 项目路径判断。W-01 建好后改为读工作面配置。
 
 ## 4. 剩余工作项与设计要求
 
@@ -139,13 +151,14 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 ## 5. 建议顺序
 
 1. **补测试让 CI 变绿**（不改功能）：`uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run lint-imports && uv run pytest tests/unit`，再跑 `tests/integration`。修复类型与逻辑问题；为 §3 列出的存储补契约测试，为科研服务 / 路由 / SDK 补单元测试。
-2. §3 的缺口：worker 停止信号、`escalate_to_bot` 接 bot、通知进收件箱、outbox 事件。
-3. R-09 → R-10 → R-11 → R-12（含 escalate）→ R-13 / R-14。
-4. 学习前端（L-05、L-10、L-11、L-14、L-12）→ L-15。
-5. W-01 → W-02 → W-03 → W-06（含 L-13）→ W-07 → W-08 → W-04/05 → W-09。
-6. P-01 → P-07 → P-02 → P-03 → P-04 → P-05 → P-06。
-7. 日常 D-09–D-12。
-8. 部署（§6），然后交给所有者统一测试。
+2. §3.1：职能任务 + 专职 Bot 可用本地 Agent 执行（之后的 R-12、学习前端、P 系列都依赖它）。
+3. §3 的其余缺口：`escalate_to_bot` 接 bot、outbox 事件（停止信号与收件箱通知已完成）。
+4. R-09 → R-10 → R-11 → R-12（含 escalate）→ R-13 / R-14。
+5. 学习前端（L-05、L-10、L-11、L-14、L-12）→ L-15。
+6. W-01 → W-02 → W-03 → W-06（含 L-13）→ W-07 → W-08 → W-04/05 → W-09。
+7. P-01 → P-07 → P-02 → P-03 → P-04 → P-05 → P-06。
+8. 日常 D-09–D-12。
+9. 部署（§6），然后交给所有者统一测试。
 
 ## 6. 部署方法（线上服务器）
 

@@ -197,6 +197,17 @@ clients/web/src/
 - **m35**：设置新增「品味」页：用户规则、候选规则、样例；管理员页新增配方与全局品味。
 - **路线图**：新增「PL 内置工序」轨道（PL-01 引擎与运行、PL-02 品味与反馈、PL-03 评估与发布、PL-04 临时线程），迁移 0080–0081。
 
+### 7.1 2026-12-19 所有者修订：专职 Bot 可以用本地 Agent 执行
+
+所有者：「学习内容生成那些 Bot 应该可以使用本地 Agent，如 Claude Code、Codex 等。」本节取代 §7 中「外置代理只用于 `visual`」的限制，适用于所有专职 Bot 的职能（学习的整理、大纲、写作、图解、审校、出题，科研的论文解析与翻译，日常的日报写作等）。
+
+1. **执行方式是 Bot 的属性，不是职能的属性。** 每个专职 Bot 的 `runtime` 二选一：`native`（经 m03 运行时 + m27 模型网关）或 `acp`（`{"kind": "acp", "device_id", "agent", "cwd"}`，经 m10 / M6-01 在用户设备上驱动 Claude Code / Codex / OpenCode 等，已有 `runtime/external.py`）。同一职能仍然只有一个负责的 Bot；换执行方式 = 改这个 Bot 的 `runtime`，职能、记忆沉淀、Schema 和检查都不变。
+2. **同一套职能工具。** 本地 Agent 通过设备侧 MCP 服务器（M6-02）拿到与 native Bot 相同的职能工具，以 `mantle.` 前缀暴露：`mantle.learning.graph`、`mantle.learning.chapter`、`mantle.learning.section.write`、`mantle.learning.question.write`、`mantle.learning.edit.suggest`、`mantle.learning.visual.write`、`mantle.learning.explain_from_known`（以及之后各领域的职能工具）。服务端实现与 `runtime/learning_tools.py` 共用同一批注入的可调用对象，不另写一套。
+3. **权限收窄。** 这些工具只在「职能任务」的租约内可用：令牌 / 会话作用域限定为该任务（m31 §4.3 的 `job_id` 约束，24 小时过期），只能读本任务的资料副本、写回本任务的草稿；不能调用任务以外的写工具。工作目录需要 `agent` 类文件夹授权（已有逻辑）。
+4. **产出同等校验。** 无论 native 还是本地 Agent，写回都经过同样的确定性检查（`validate_blocks`、逐句出处逐字存在、题目 `check_question`、图解 `check_visual` / `check_beats`），结果一律是草稿 / 待确认，由用户批准；失败重试一次后任务 `failed`。
+5. **设备离线或 Agent 不可用**时任务进入等待并在「进行中」提示，不自动改用模型 API（避免悄悄产生费用）；用户可手动把该 Bot 切回 `native`。
+6. **界面**：书卡和协作记录的执行者标签显示 Bot 名 + 执行方式，如「教材编写 · Claude Code（我的工作站）」「审校 · 内置 · 质量」。生成向导的分工表里，每个分工可以选「内置模型档案」或「本机 Agent（列出设备上已安装的 Agent）」。
+
 ## 8. 待所有者确认的问题
 
 1. 内置工序默认用哪些模型（按配方给档案）：例如解析兜底与抽取用便宜模型，写作与审校用质量模型。是否接受按配方固定档案、只在设置里给「质量 / 均衡 / 省钱」三档？
