@@ -769,3 +769,9 @@ run.event("data_reloaded", {"shard": 3})  # 自定义事件（类型自动加前
 - 用户指定变体时只读取该想法内的对应变体。找不到或跨项目时返回 404。派生只接受完整配置或增量其一。备注来源 `decided_from` 新写入仅接受同项目的 `{kind,id}`，其中 id 是可核验的 UUID。旧自由文本 key 无法校验，保留原数据。附件限可用的同项目图片，论文来源限同项目资料库 PDF。
 - 讨论必须由本人在近期验证的浏览器会话发起，且目标为同项目未归档的会话，Bot 已启用、已分配至该项目且属于此会话。项目无法核实时拒绝发送。讨论摘要不包含原始配置。Bot 只读和提议，候选仍由人审核。
 - 运行 `python -m mantle_sdk record` 可用 `show`、`config`、`derive`、`inherit`、`template`、`set-template`、`notes`、`attach`、`board`、`freeze`、`discuss`。对应 SDK 为 `record`、`variant_config`、`record_derive`、`variant_inherit`、`record_template`、`record_set_template`、`record_notes`、`record_attach`、`record_board`、`record_freeze`、`record_discussion_draft`。最后一项仅在本地生成未发送的草稿。模板和备注可提交版本号，遇 409 不自动重试。
+
+### R-13 止损规则的适用范围与修改
+
+- 编辑和启停直接按属主、规则编号、版本核验，无想法的项目也可管理止损。查询 SDK 适用规则时，指定变体须属于请求项目，否则返回 404。
+- `applies_to` 省略筛选条件表示整个项目。明确指定 `ideas` 或 `variants` 时须为非空列表，内容分别为想法短名、`想法短名/变体短名`。`derived_only` 仅允许布尔值。旧记录中格式不合法的条件不下发，避免意外扩大适用范围。
+- 止损步数必须是非负整数，阈值必须是有限数值，同步骤比较开关必须是布尔值。新建规则在 Studio 默认关闭。用户明确启用后，SDK 下次初始化才读取。409 时保留本地草稿，核对最新版本后再操作。当前删除接口没有版本检查，Studio 不提供无条件删除。

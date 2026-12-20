@@ -26,6 +26,12 @@ class InMemoryRuleStore:
         self.entries: set[tuple[UUID, UUID]] = set()
         self.bots: set[tuple[UUID, UUID]] = set()
 
+    async def get_rule(self, ctx: TenantContext, rule_id: UUID) -> StopRule:
+        try:
+            return self._rules[ctx.user_id, rule_id]
+        except KeyError:
+            raise RuleNotFound from None
+
     async def rules(self, ctx: TenantContext, scope_id: str) -> list[StopRule]:
         return sorted(
             (r for (o, _), r in self._rules.items() if o == ctx.user_id and r.scope_id == scope_id),

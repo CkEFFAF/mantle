@@ -15,7 +15,7 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.experiments_protocol import ExperimentStore
 from mantle.substrate.research_findings_protocol import FindingStore
-from mantle.substrate.research_protocol import ResearchStore, check_scope
+from mantle.substrate.research_protocol import ResearchNotFound, ResearchStore, check_scope
 from mantle.substrate.research_rules_protocol import (
     BotRead,
     InvalidRule,
@@ -23,6 +23,7 @@ from mantle.substrate.research_rules_protocol import (
     RuleStore,
     StopRule,
     applies,
+    check_rule,
 )
 
 
@@ -79,11 +80,14 @@ class Rules:
     async def applicable(
         self, ctx: TenantContext, scope_id: str, variant_id: UUID | None
     ) -> list[dict[str, Any]]:
+        check_scope(ctx, scope_id)
         idea_slug = variant_ref = None
         derived = False
         if variant_id is not None:
             variant = await self.archive.get_variant(ctx, variant_id)
             idea = await self.archive.get_idea(ctx, variant.idea_id)
+            if idea.scope_id != scope_id:
+                raise ResearchNotFound
             idea_slug, variant_ref, derived = (
                 idea.slug,
                 f"{idea.slug}/{variant.slug}",
@@ -92,6 +96,12 @@ class Rules:
         baselines = {b.code: b for b in await self.findings.baselines(ctx, scope_id)}
         out: list[dict[str, Any]] = []
         for rule in await self.store.rules(ctx, scope_id):
+            # Legacy rows may predate selector validation. Never apply an invalid
+            # restriction as a project-wide rule.
+            try:
+                check_rule(rule)
+            except InvalidRule:
+                continue
             if not rule.enabled or not applies(rule, idea_slug, variant_ref, derived):
                 continue
             body: dict[str, Any] = dict(rule.rule)

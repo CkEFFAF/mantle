@@ -4,6 +4,7 @@ Changing stop rules needs a browser session (m32 §5.1); the SDK reads the resol
 apply to its variant. Documents are metadata over library entries (the text stays in the library).
 """
 
+from dataclasses import replace
 from datetime import datetime
 from typing import Annotated, Any, Literal, NoReturn
 from uuid import UUID
@@ -212,12 +213,7 @@ async def update_rule(
 ) -> RuleReply:
     ctx = principal.tenant()
     try:
-        rules_ = [r for r in await _all_rules(service, ctx) if r.id == rule_id]
-        if not rules_:
-            raise RuleNotFound
-        current = rules_[0]
-        from dataclasses import replace
-
+        current = await service.store.get_rule(ctx, rule_id)
         changed = replace(
             current,
             rule=body.rule if body.rule is not None else current.rule,
@@ -227,14 +223,6 @@ async def update_rule(
         return _rule(await service.update(ctx, changed, body.version))
     except _HANDLED as error:
         _fail(error)
-
-
-async def _all_rules(service: Rules, ctx: Any) -> list[StopRule]:
-    scopes = {i.scope_id for i in await service.archive.ideas(ctx)}
-    found: list[StopRule] = []
-    for scope in scopes:
-        found.extend(await service.store.rules(ctx, scope))
-    return found
 
 
 @router.delete("/stop-rules/{rule_id}", status_code=204, openapi_extra=_WRITE, responses=_ERRORS)

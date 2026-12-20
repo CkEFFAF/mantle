@@ -821,6 +821,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | {  # test_research_rules_store.py
             f"PostgresRuleStore.{op}"
             for op in (
+                "get_rule",
                 "rules",
                 "save_rule",
                 "delete_rule",

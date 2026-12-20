@@ -4,6 +4,7 @@ Stop rules are changed only from a browser session; the SDK reads the rules that
 variant and judges them locally. ``below_baseline`` may reference reproduced baselines only.
 """
 
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal, Protocol
@@ -13,6 +14,7 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .protocol import UnitOfWork
+from .research_protocol import IDEA_SLUG, VARIANT_SLUG
 
 RULE_OPS = ("below_baseline", "nonfinite", "no_improve", "below_value")
 
@@ -74,13 +76,23 @@ def check_rule(rule: StopRule) -> None:
     if (
         op not in RULE_OPS
         or not isinstance(body.get("metric"), str)
-        or not 0 < len(str(body["metric"])) <= 128
+        or not str(body["metric"]).strip()
+        or len(str(body["metric"])) > 128
     ):
         raise InvalidRule("rule")
-    if op in ("below_baseline", "below_value") and not isinstance(body.get("at_step"), int):
+    step = body.get("at_step")
+    if op in ("below_baseline", "below_value") and (type(step) is not int or step < 0):
         raise InvalidRule("at_step")
-    if op == "below_value" and not isinstance(body.get("value"), int | float):
+    value = body.get("value")
+    if op == "below_value" and (
+        not isinstance(value, int | float)
+        or isinstance(value, bool)
+        or not -sys.float_info.max <= value <= sys.float_info.max
+    ):
         raise InvalidRule("value")
+    for flag in ("same_step", "and_below_parent_same_step"):
+        if flag in body and type(body[flag]) is not bool:
+            raise InvalidRule(flag)
     if op == "below_baseline" and not isinstance(body.get("baseline"), str):
         raise InvalidRule("baseline")
     patience = body.get("patience")
@@ -98,8 +110,28 @@ def check_rule(rule: StopRule) -> None:
     }
     if extra:
         raise InvalidRule("rule")
-    if set(rule.applies_to) - {"ideas", "variants", "derived_only"}:
+    selection = rule.applies_to
+    if (
+        set(selection) - {"ideas", "variants", "derived_only"}
+        or type(selection.get("derived_only", False)) is not bool
+    ):
         raise InvalidRule("applies_to")
+    for key in ("ideas", "variants"):
+        if key not in selection:
+            continue
+        items = selection[key]
+        if not isinstance(items, list) or not items:
+            raise InvalidRule("applies_to")
+        for item in items:
+            if not isinstance(item, str):
+                raise InvalidRule("applies_to")
+            idea, sep, variant = item.partition("/")
+            if IDEA_SLUG.fullmatch(idea) is None or (
+                (not sep or VARIANT_SLUG.fullmatch(variant) is None)
+                if key == "variants"
+                else bool(sep)
+            ):
+                raise InvalidRule("applies_to")
 
 
 def applies(rule: StopRule, idea_slug: str | None, variant_ref: str | None, derived: bool) -> bool:
@@ -113,6 +145,8 @@ def applies(rule: StopRule, idea_slug: str | None, variant_ref: str | None, deri
 
 
 class RuleStore(Protocol):
+    async def get_rule(self, ctx: TenantContext, rule_id: UUID) -> StopRule: ...
+
     async def rules(self, ctx: TenantContext, scope_id: str) -> list[StopRule]: ...
 
     async def save_rule(

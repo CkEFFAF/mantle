@@ -25,6 +25,7 @@ from .research_rules_protocol import (
 )
 
 _R = "id,scope_id,code,rule,applies_to,enabled,doc_id,version,updated_at"
+_R_GET = "SELECT " + _R + " FROM public.research_stop_rules WHERE owner_id=$1 AND id=$2"
 _R_LIST = (
     "SELECT "
     + _R
@@ -123,6 +124,14 @@ async def _conflict(conn: Any, sql: str, owner: UUID, key: UUID) -> Exception:
 
 
 class PostgresRuleStore(ResearchChanges):
+    @tenant_query
+    async def get_rule(self, ctx: TenantContext, rule_id: UUID) -> StopRule:
+        async with self._db.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(_R_GET, ctx.user_id, rule_id)
+        if row is None:
+            raise RuleNotFound
+        return _rule(row)
+
     @tenant_query
     async def rules(self, ctx: TenantContext, scope_id: str) -> list[StopRule]:
         async with self._db.tenant_transaction(ctx) as conn:

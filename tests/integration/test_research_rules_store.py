@@ -71,13 +71,19 @@ async def test_rule_conflicts_and_tenant_isolation(rules: RuleStore) -> None:
         await rules.save_rule(ME, replace(rule, rule={**rule.rule, "patience": 0}), NOW)
     first = await rules.save_rule(ME, rule, NOW)
     assert await rules.rules(ME, SCOPE) == [first] and await rules.rules(THEM, SCOPE) == []
+    assert await rules.get_rule(ME, first.id) == first
+    with pytest.raises(RuleNotFound):
+        await rules.get_rule(THEM, first.id)
     saved = await rules.save_rule(ME, replace(first, enabled=False), NOW, expected=1)
+    assert await rules.get_rule(ME, first.id) == saved
     assert saved.version == 2 and not saved.enabled
     with pytest.raises(RuleConflict):
         await rules.save_rule(ME, rule, NOW, expected=1)
     with pytest.raises(RuleNotFound):
         await rules.delete_rule(THEM, rule.id)
     await rules.delete_rule(ME, rule.id)
+    with pytest.raises(RuleNotFound):
+        await rules.get_rule(ME, first.id)
     assert await rules.rules(ME, SCOPE) == []
 
 
