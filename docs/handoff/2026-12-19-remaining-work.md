@@ -89,6 +89,18 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 - **bench/budgets.json**：反向链接、看板刷新、想法树三个性能预算未加。
 - SDK `README.md` 未更新到 0.3。
 
+### 3.1 与 0007 设计未对齐（影响所有 Bot 相关开发，优先处理）
+
+- **专职 Bot 的职能任务没有实现**（0007 §3）。设计：任务 `kind='duty'`、`duty`、`subject`、`input`、`output`；`bot_duties` 关联表保证同一用户同一职能只有一个 Bot；职能任务**无会话**（不写聊天消息，只在「进行中」可见）；输出经 Schema 与确定性检查后由领域服务写回；用户的采纳 / 修改 / 驳回转成该 Bot 的记忆。**现状**：领域交给 Bot 的工作都走 `gateway/routes/daily_tasks.py` 的 `hand_to_bot`，会在对话里发一条可见的用户消息再建任务，与「无会话」不一致；也没有 `bot_duties`。需要新增迁移（任务表加列 + `bot_duties`）、职能注册（`mantle.<domain>.duties`）、把学习的生成 / 出题 / 改写 / 图解调用改成职能任务，保留「转到对话」。
+- **专职 Bot 必须可以用本地 Agent（Claude Code / Codex / OpenCode）执行**（0007 §7.1，所有者 2026-12-19 修订）。底层已有：`Bot.runtime = {"kind": "acp", ...}` 与 `runtime/external.py`、设备侧 MCP（M6-02，目前只暴露 6 个通用工具）。**缺的**：
+  1. 设备侧 MCP 暴露职能工具 `mantle.learning.*`（复用 `runtime/learning_tools.py` 的注入可调用对象），以后科研 / 日常的职能工具同样暴露；
+  2. 这些工具只在职能任务租约内可用，作用域限定到该任务；
+  3. 写回走同样的确定性检查，结果都是草稿；
+  4. 设备离线时等待，不自动切到模型 API；
+  5. 生成向导和书卡上显示「Bot · 执行方式」，可为每个分工选择内置模型档案或本机 Agent。
+  验收：用 `sim/` 的假 ACP 代理跑完「大纲 → 写一节 → 审校 → 出题」，产出与 native 路径通过同一组检查；工具在任务外调用被拒；设备离线时任务等待而不产生模型调用。
+- **工作面配置对象未建**（W-01）：现在的工作面只隐含在作用域路径 `…/domain:<name>` 里，`WORKSPACE_TOOLS` 靠 Bot 项目路径判断。W-01 建好后改为读工作面配置。
+
 ## 4. 剩余工作项与设计要求
 
 每项都先读所列规格；规格与本文件冲突时，以本文件 §1、§2.4 的约定为准。
@@ -139,13 +151,14 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 ## 5. 建议顺序
 
 1. **补测试让 CI 变绿**（不改功能）：`uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run lint-imports && uv run pytest tests/unit`，再跑 `tests/integration`。修复类型与逻辑问题；为 §3 列出的存储补契约测试，为科研服务 / 路由 / SDK 补单元测试。
-2. §3 的缺口：worker 停止信号、`escalate_to_bot` 接 bot、通知进收件箱、outbox 事件。
-3. R-09 → R-10 → R-11 → R-12（含 escalate）→ R-13 / R-14。
-4. 学习前端（L-05、L-10、L-11、L-14、L-12）→ L-15。
-5. W-01 → W-02 → W-03 → W-06（含 L-13）→ W-07 → W-08 → W-04/05 → W-09。
-6. P-01 → P-07 → P-02 → P-03 → P-04 → P-05 → P-06。
-7. 日常 D-09–D-12。
-8. 部署（§6），然后交给所有者统一测试。
+2. §3.1：职能任务 + 专职 Bot 可用本地 Agent 执行（之后的 R-12、学习前端、P 系列都依赖它）。
+3. §3 的其余缺口：worker 停止信号、`escalate_to_bot` 接 bot、通知进收件箱、outbox 事件。
+4. R-09 → R-10 → R-11 → R-12（含 escalate）→ R-13 / R-14。
+5. 学习前端（L-05、L-10、L-11、L-14、L-12）→ L-15。
+6. W-01 → W-02 → W-03 → W-06（含 L-13）→ W-07 → W-08 → W-04/05 → W-09。
+7. P-01 → P-07 → P-02 → P-03 → P-04 → P-05 → P-06。
+8. 日常 D-09–D-12。
+9. 部署（§6），然后交给所有者统一测试。
 
 ## 6. 部署方法（线上服务器）
 
