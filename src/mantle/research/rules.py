@@ -13,6 +13,7 @@ from uuid import UUID
 
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.substrate.bots_protocol import BotStore
 from mantle.substrate.experiments_protocol import ExperimentStore
 from mantle.substrate.research_findings_protocol import FindingStore
 from mantle.substrate.research_protocol import ResearchNotFound, ResearchStore, check_scope
@@ -36,7 +37,9 @@ class Rules:
         experiments: ExperimentStore,
         ids: Callable[[], UUID],
         now: Callable[[], datetime],
+        bots: BotStore,
     ) -> None:
+        self._bots = bots
         self.store, self.archive, self.findings, self.experiments = (
             store,
             archive,
@@ -162,9 +165,16 @@ class Rules:
             ctx, replace(doc, **changes), self._now(), expected=expected
         )
 
+    async def _require_member(self, ctx: TenantContext, bot_id: UUID, scope_id: str) -> None:
+        check_scope(ctx, scope_id)
+        bot = await self._bots.get(ctx, bot_id)
+        if bot is None or scope_id not in bot.projects:
+            raise ResearchNotFound
+
     async def knowledge(
         self, ctx: TenantContext, bot_id: UUID, scope_id: str
     ) -> list[dict[str, Any]]:
+        await self._require_member(ctx, bot_id, scope_id)
         reads = {r.doc_id: r for r in await self.store.reads(ctx, bot_id)}
         out = []
         for doc in await self.store.docs(ctx, scope_id):
@@ -187,6 +197,7 @@ class Rules:
         self, ctx: TenantContext, bot_id: UUID, doc_id: UUID, run_id: UUID | None = None
     ) -> BotRead:
         doc = await self.store.get_doc(ctx, doc_id)
+        await self._require_member(ctx, bot_id, doc.scope_id)
         return await self.store.mark_read(
             ctx, BotRead(bot_id, doc.id, doc.revision, self._now(), run_id)
         )

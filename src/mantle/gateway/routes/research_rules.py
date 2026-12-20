@@ -17,6 +17,7 @@ from mantle.core.grants import GrantOperation
 from mantle.core.principal import Principal
 from mantle.core.protocol import Clock, IdSource
 from mantle.research.rules import Rules
+from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.experiments import PostgresExperimentStore
 from mantle.substrate.research import PostgresResearchStore
@@ -137,6 +138,7 @@ async def rules(request: Request) -> Rules:
         PostgresExperimentStore(database),
         ids,
         clock.now,
+        PostgresBotStore(database, log),
     )
 
 
@@ -281,4 +283,7 @@ async def bot_knowledge(
     bot_id: UUID, principal: BrowserPrincipal, service: Service, scope: Scope
 ) -> list[dict[str, Any]]:
     check_scope_owner(principal, scope)
-    return await service.knowledge(principal.tenant(), bot_id, scope)
+    try:
+        return await service.knowledge(principal.tenant(), bot_id, scope)
+    except _HANDLED as error:
+        _fail(error)

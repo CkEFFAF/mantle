@@ -16,6 +16,9 @@ from mantle.research.findings import Findings
 from mantle.research.queue import Queues
 from mantle.research.rules import Rules
 from mantle.research.runs import Runs
+from mantle.substrate.bots_fakes import InMemoryBotStore
+from mantle.substrate.bots_protocol import BotDraft, RoleTemplate
+from mantle.substrate.events_fakes import InMemoryEventLog
 from mantle.substrate.experiments_fakes import InMemoryExperimentStore
 from mantle.substrate.research_auto_fakes import InMemoryAutoStore
 from mantle.substrate.research_auto_protocol import AutoRule
@@ -72,6 +75,7 @@ class Lab:
             self.clock.now,
         )
         self.queue = Queues(self.queue_store, self.archive.store, self.next_id, self.clock.now)
+        self.bots = InMemoryBotStore(InMemoryEventLog(self.clock))
         self.rules = Rules(
             self.rule_store,
             self.archive.store,
@@ -79,10 +83,17 @@ class Lab:
             self.experiments,
             self.next_id,
             self.clock.now,
+            self.bots,
         )
         self.engine = Engine(
             self.auto_store, self.queue, self.runs, self.findings, self.next_id, self.clock.now
         )
+
+    async def add_member(self, owner, bot, scope):
+        template = RoleTemplate("reader", 1, "Reader", "", [], [], [], {}, [], {})
+        draft = BotDraft(bot, f"reader-{bot.int}", "Reader", "#4f46e5", template, projects=(scope,))
+        await self.bots.create(owner, draft, self.clock.now())
+        self.rule_store.bots.add((owner.user_id, bot))
 
     def next_id(self) -> UUID:
         return UUID(int=next(self._ids))
@@ -218,7 +229,7 @@ async def test_stop_rules_filter_variants_and_reject_unreproduced_baselines():
     assert (await lab.rules.applicable(ME, SCOPE, child.id))[0]["id"] == str(rule.id)
     entry, bot = lab.next_id(), lab.next_id()
     lab.rule_store.entries.add((ME.user_id, entry))
-    lab.rule_store.bots.add((ME.user_id, bot))
+    await lab.add_member(ME, bot, SCOPE)
     doc = await lab.rules.register_doc(ME, SCOPE, entry, "manual", bot_onboarding=True)
     assert (await lab.rules.knowledge(ME, bot, SCOPE))[0]["stale"]
     await lab.rules.mark_read(ME, bot, doc.id)
@@ -352,3 +363,14 @@ async def test_concurrent_replays_cannot_repeat_external_effects():
     assert sum(map(len, results)) == 1 and len(calls) == 1
     assert await engine.handle(ME, Context(event)) == []
     assert len(calls) == 1
+
+
+async def test_bot_read_cannot_advance_a_document_in_another_project():
+    lab = Lab()
+    bot, entry = lab.next_id(), lab.next_id()
+    await lab.add_member(ME, bot, SCOPE + "-other")
+    lab.rule_store.entries.add((ME.user_id, entry))
+    doc = await lab.rules.register_doc(ME, SCOPE, entry, "manual", bot_onboarding=True)
+    with pytest.raises(ResearchNotFound):
+        await lab.rules.mark_read(ME, bot, doc.id)
+    assert await lab.rule_store.reads(ME, bot) == []

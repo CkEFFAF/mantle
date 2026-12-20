@@ -387,3 +387,26 @@ async def test_diagnosis_history_hides_inputs_and_rejects_writes_and_foreign_sco
             "draft": None,
         }
     ]
+
+
+async def test_knowledge_requires_project_membership_even_for_owned_bots():
+    gateway = Gateway()
+    lab = gateway.lab
+    gateway.browser()
+    bot, foreign, missing, elsewhere, entry = (lab.next_id() for _ in range(5))
+    await lab.add_member(ME, bot, SCOPE)
+    await lab.add_member(ME, elsewhere, SCOPE + "-other")
+    await lab.add_member(OTHER, foreign, f"user:{OTHER.user_id}/project:vision")
+    lab.rule_store.entries.add((ME.user_id, entry))
+    doc = await lab.rules.register_doc(ME, SCOPE, entry, "manual", bot_onboarding=True)
+    async with gateway.client as client:
+        response = await client.get(f"bots/{bot}/knowledge", params={"scope": SCOPE})
+        assert response.status_code == 200
+        assert response.json()[0]["doc_id"] == str(doc.id)
+        for candidate in (missing, foreign, elsewhere):
+            response = await client.get(f"bots/{candidate}/knowledge", params={"scope": SCOPE})
+            assert response.status_code == 404
+            assert str(doc.id) not in response.text
+        gateway.browser(OTHER)
+        response = await client.get(f"bots/{bot}/knowledge", params={"scope": SCOPE})
+        assert response.status_code == 404
