@@ -46,6 +46,7 @@ async def learning_db(
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             for sql in (
+                "DELETE FROM public.learn_sources WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.learn_links WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.learn_memberships WHERE owner_id=ANY(%s::uuid[])",
                 "DELETE FROM public.learn_nodes WHERE owner_id=ANY(%s::uuid[])",
@@ -189,3 +190,37 @@ async def test_concurrent_node_updates_have_one_winner(store: LearningStore) -> 
     )
     assert sum(1 for o in outcomes if isinstance(o, Node)) == 1
     assert all(isinstance(o, (Node, LearningConflict)) for o in outcomes)
+
+
+async def test_sources_dedupe_additions_and_isolation(store: LearningStore) -> None:
+    from mantle.substrate.learning_protocol import Source
+
+    space = await store.save_space(ME, Space(uid(40), "索引", "interview"), NOW)
+    sha = "a" * 64
+    made = await store.add_source(
+        ME, Source(uid(41), "InnoDB 索引笔记", "paste", "B+ 树……", sha, space.id), NOW
+    )
+    assert made.status == "ready" and made.space_id == space.id
+    with pytest.raises(LearningConflict):
+        await store.add_source(ME, Source(uid(42), "同一份", "paste", "B+ 树……", sha), NOW)
+    listed = await store.sources(ME)
+    assert [s.id for s in listed] == [made.id] and listed[0].text == ""  # lists carry no text
+    assert (await store.get_source(ME, made.id)).text == "B+ 树……"
+    added = await store.record_additions(ME, made.id, (uid(43),), (uid(44), uid(45)), NOW)
+    again = await store.record_additions(ME, made.id, (uid(43),), (uid(45),), NOW)
+    assert set(added.added_links) == {uid(44), uid(45)} and set(again.added_nodes) == {uid(43)}
+    assert await store.sources(THEM) == []
+    for attempt in (
+        store.get_source(THEM, made.id),
+        store.record_additions(THEM, made.id, (), (), NOW),
+        store.mark_source(THEM, made.id, "removed", NOW),
+        store.add_source(THEM, Source(uid(46), "x", "paste", "y", "b" * 64, space.id), NOW),
+    ):
+        with pytest.raises(LearningNotFound):
+            await attempt
+    await store.mark_source(ME, made.id, "removed", NOW)
+    assert await store.sources(ME) == []
+    with pytest.raises(LearningNotFound):
+        await store.get_source(ME, made.id)
+    # A removed source frees its hash.
+    await store.add_source(ME, Source(uid(47), "再导入", "paste", "B+ 树……", sha), NOW)

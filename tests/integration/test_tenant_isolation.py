@@ -634,6 +634,11 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "delete_link",
                 "settings",
                 "save_settings",
+                "sources",
+                "get_source",
+                "add_source",
+                "record_additions",
+                "mark_source",
             )
         }
         | {  # test_calendar_feed_store.py

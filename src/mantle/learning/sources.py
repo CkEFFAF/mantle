@@ -64,7 +64,7 @@ class Applied:
 
 
 def digest(text: str) -> str:
-    return hashlib.sha256(" ".join(text.split()).encode()).hexdigest()
+    return hashlib.sha256("".join(text.split()).encode()).hexdigest()
 
 
 def extraction_brief(source: Source, known_labels: list[str], space_title: str | None) -> str:

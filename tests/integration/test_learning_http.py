@@ -177,10 +177,57 @@ async def test_learning_web_http(
                     headers=mine,
                 )
             ).status_code == 422
+            # Sources: add, dedupe, read, extract with the study coach, remove.
+            spaces = (await owner.post("/v1/workspaces/bootstrap", headers=mine)).json()
+            learning = next(w for w in spaces if w["key"] == "learning")
+            coach = learning["bot_ids"][0]
+            added = await owner.post(
+                "/v1/learning/sources",
+                json={
+                    "title": "InnoDB 索引笔记",
+                    "text": "InnoDB 的索引是 B+ 树。回表要先查二级索引。",
+                    "space_id": space["id"],
+                    "extract_with": coach,
+                    "chat": learning["group_id"],
+                },
+                headers=mine,
+            )
+            assert added.status_code == 201, added.text
+            source = added.json()["source"]
+            assert added.json()["task_id"] is not None
+            task = (await owner.get(f"/v1/tasks/{added.json()['task_id']}")).json()
+            assert source["id"] in task["description"] and "learning.suggest" in task["description"]
+            again = await owner.post(
+                "/v1/learning/sources",
+                json={"title": "重复", "text": "InnoDB 的索引是 B+ 树。 回表要先查二级索引。"},
+                headers=mine,
+            )
+            assert again.status_code == 409
+            listed = (await owner.get("/v1/learning/sources")).json()
+            assert [x["id"] for x in listed] == [source["id"]] and listed[0]["text"] is None
+            detail = (await owner.get(f"/v1/learning/sources/{source['id']}")).json()
+            assert detail["text"].startswith("InnoDB")
+            assert (await stranger.get(f"/v1/learning/sources/{source['id']}")).status_code == 404
+            assert (
+                await stranger.delete(f"/v1/learning/sources/{source['id']}", headers=theirs)
+            ).status_code == 404
+            removed = await owner.delete(f"/v1/learning/sources/{source['id']}", headers=mine)
+            assert removed.status_code == 200 and removed.json() == {
+                "withdrawn_nodes": 0,
+                "withdrawn_links": 0,
+            }
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             owners = ([OWNER, STRANGER],)
             for sql in (
+                "DELETE FROM public.messages WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.runs WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.tasks WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.conversations WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.bots WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.scopes WHERE owner_id = ANY(%s::uuid[])"
+                " AND kind IN ('agent', 'project', 'domain')",
+                "DELETE FROM public.learn_sources WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.learn_links WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.learn_memberships WHERE owner_id = ANY(%s::uuid[])",
                 "DELETE FROM public.learn_nodes WHERE owner_id = ANY(%s::uuid[])",
