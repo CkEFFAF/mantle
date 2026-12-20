@@ -2,11 +2,11 @@
 
 本文件是 `studio/prototype-live` 分支（截至 `02cfc8c`）的交接说明：哪些已经做完、怎么做的、偏离了规格的地方、还剩什么、每一项的设计与验收要求。接手者先读 `AGENTS.md`，再读本文件，然后按 §5 的顺序开发。
 
-> **分支验收进度（截至 `ce8a026`）** 本轮未合并 main，未部署，未更改线上界面。上次交接记录的线上版本为 studio-0059 / 0056，开发分支迁移到 0071。合并后再更新路线图。
+> **分支验收进度（2026-12-20，代码截至 `d2a8d88`）** 未合并 main，未部署，线上界面冻结。上次交接记录的线上版本为 studio-0059 / 0056，开发分支已到 0076。合并后再更新路线图。
 >
-> Windows 本地执行 `uv sync --locked`、Ruff 检查及格式、mypy、6 条 import-linter 契约均通过。单元测试 1,271 项通过，4 项由原有平台条件跳过。PostgreSQL 集成套件通过 744 项，之后新增 5 项 outbox 测试并重跑 9 项 WebSocket 测试，14 项均通过。升级恢复演练使用本地测试数据，覆盖 0050a 和 0056 至 0071。Linux 验证、真机、性能与线上验收另计。
+> Windows 本地 `uv sync --locked`、Ruff 检查及格式、mypy、6 条 import-linter 契约通过。单元测试 1,529 项通过、4 项按原有平台条件跳过。PostgreSQL 全量 836 项通过，B-01 回退收尾后另跑 40 项职能与租户隔离测试通过，两组有重叠。此前升级恢复演练使用本地测试数据，覆盖 0050a 和 0056 至 0071。仍需最终全量回归、Linux、真机、性能、最新迁移的线上快照演练与部署验收。
 >
-> **下一项** 按 §3.1、§5 做无会话职能任务和本地 Agent，再接通实验员诊断。
+> **下一项** B-03 skill → B-04 设备侧工具 → R-12 业务接线 → R-13 / R-14。Claude 并行负责图解包，分工见 §4.3。
 
 ## 1. 基本约定（必须遵守，详见 AGENTS.md）
 
@@ -15,7 +15,7 @@
 - 每个新契约模块加进 `pyproject.toml` import-linter 的 `ignore_imports`；新功能包加进四个 contract 列表（`mantle.research` 已加）。
 - 租户表：`owner_kind`/`owner_id`、`enable_tenant_rls` + `protect_owner` + `GRANT ... TO mantle_app`、索引以 `owner_id` 开头、复合外键；每个仓储公开方法 `@tenant_query`，并在 `tests/integration/test_tenant_isolation.py` 登记。
 - 迁移只追加；每加一个迁移同时改 `mantle/core/roles.py` 的 `SCHEMA_HEAD`、`src/mantle/ops/upgrade.py` 的 `TESTED_TRANSITIONS`、`tests/unit/test_upgrade.py` 的 `PREVIOUS`。
-- **下一个迁移编号是 0072。** 规格里写的编号（m32 的 0054–0059/0069、m33 的 0060、m34 的 0074/0075、m35 的 0076–0079）都已被占用或过时，一律顺延，并在 PR 里写明实际编号。
+- **截至 0076，下一个迁移编号是 0077。** 规格里写的编号（m32 的 0054–0059/0069、m33 的 0060、m34 的 0074/0075、m35 的 0076–0079）都已被占用或过时，一律顺延，并在 PR 里写明实际编号。
 - 时间只用注入的 `Clock`，id 只用注入的 `IdSource`；测试不发网络请求。
 - 线上界面冻结：以 `clients/studio`（原型 `docs/design/prototypes/research-workspace.html`）为准，只把数据接到正式后端；有真实数据时替换样例，没有时保留样例作为教程。
 - **内置 AI 原则**（`docs/specs/0007`、记忆 builtin-vs-external-ai）：固定工作交给专职 bot，bot 写入一律是建议 / 草稿 / 候选，由用户确认。
@@ -43,6 +43,11 @@
 | 0069 | 实验队列、`device_gpu_status` |
 | 0070 | 研究文档、bot 阅读状态、止损规则 |
 | 0071 | 自动处理规则、触发记录、停止请求、队列暂停列 |
+| 0072 | Bot 职能绑定与无会话任务 |
+| 0073 | 科研看板与版本快照 |
+| 0074 | 周报及稿件引用 |
+| 0075 | 科研 Bot 候选与审核 |
+| 0076 | Bot 执行方式及兼容迁移 |
 
 ### 2.2 学习（L-01–L-12、L-14 后端）
 
@@ -85,11 +90,11 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 - ✅ `68efba5`、`e7d2ecc`、`f3d85e6` 补齐学习 sites、visuals 和 7 个科研存储的内存 / PostgreSQL 双实现契约测试，以及科研服务、路由测试。`561f81a` 增加规则触发预占与中断保护。
 - ✅ `d537013`、`acc08be` 补充 SDK 离线测试，覆盖脱敏、止损、核验、评测、队列、GPU 采样、监管与停止回执。
 - ✅ `acc08be` Worker 只终止本进程启动且仍存活的匹配子进程。回执失败在进程内重试，重启后不保留。模拟进程验证通过，待真机验证。
-- **`escalate_to_bot` 待接入**。按 §3.1 通过职能任务提交受限事件包。原提议的 `hand_to_bot` 会写可见用户消息，不符合无会话要求。实验员仅输出结构化 `{diagnosis, confidence, proposed_actions}` 建议，无权执行实验。格式不符记失败且不重试，执行去重与预算限制（m32 §4.15.6）。
+- ✅ `a17a65f` 已接入 `escalate_to_bot`，仅返回未核实建议。按 §3.1 通过职能任务提交受限事件包。原提议的 `hand_to_bot` 会写可见用户消息，不符合无会话要求。实验员仅输出结构化 `{diagnosis, confidence, proposed_actions}` 建议，无权执行实验。格式不符记失败且不重试，执行去重与预算限制（m32 §4.15.6）。
 - ✅ `c677563` 科研通知随触发记录结算入队，投递前复核归属与结果。复用现有收件箱来源，无新增迁移。
-- **队列 ETA**（m32 §4.5 最后一条）没做。
+- ✅ `1fa7664` 队列 ETA 用已核验的 epoch 数据估算，SDK 和 CLI 同步提供。
 - ✅ `ce8a026` 现有科研事件接入事务 outbox 和 `research:<scope>`。快照过期、周报就绪分别随 R-09、R-10 实现，前端订阅和重取随 R-13 接入。
-- **研究文档 revision 去抖**：`bump_revision` 已有，但还没有从资料库协同文档更新事件调用它。
+- ✅ `6f22590` 资料库协同文档更新已接研究文档 revision 去抖。
 - ✅ `a4e701e` 已登记三项科研性能预算并支持离线报告检查。实际负载测量待做。
 - ✅ `acc08be` SDK 0.3 文档已更新。
 
@@ -101,7 +106,7 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 
 - ✅ **B-02 职能任务**：`cafe30f`（迁移 0072，无会话任务与执行租约）、`284e89e`（八个学习职能 Schema 与版本校验草稿）、`e273ccc`（派发私有学习任务、反馈写入 Bot 记忆）、`d3466e3`（前端接学习职能）。
 - 🔶 **B-04 设备侧 MCP**：`4154b34` 已把专职 ACP 工具绑定到活动的职能租约与已授权文件夹。还缺：按 Bot 的 `tools` 动态暴露全部 Mantle 工具（不只是职能工具）、`mantle.skill.*`、`mantle.connector.*`；与 native 路径同一组检查的端到端验收。
-- ⬜ **B-01 `executor`**：把 `runtime` 改为 `executor`（`native` / `local_agent`，兼容读取旧的 `acp`），加 `fallback`（`wait` 默认 / `native` 明确切换并标注费用）；`/v1/devices/{id}/agents` 列出设备上已安装的 Agent。
+- ✅ **B-01 `executor`**（`aa39d6c`、`5d3dbc0`、`0d1a183`、`d2a8d88`，行为限制见 0011 §11，暂无可靠的额度耗尽信号）：把 `runtime` 改为 `executor`（`native` / `local_agent`，兼容读取旧的 `acp`），加 `fallback`（`wait` 默认 / `native` 明确切换并标注费用）；`/v1/devices/{id}/agents` 列出设备上已安装的 Agent。
 - ⬜ **B-03 skill**：`skills`、`bot_skills`、内置 skill、`skill.load` / `skill.file` 工具、上下文里的「名称 + 何时使用」清单；skill 不提升权限、作为不可信文本进入上下文。
 - ⬜ **B-05 Bot 连接器**：`bot_connectors` 与连接器工具代理（native 与本地 Agent 共用，凭据不下发设备），依赖 W-04。
 - ⬜ **B-06**：`/v1/bots/{id}/capabilities` 与 Bot 详情页签（身份 · 能力 · 记忆 · 设备与执行 · 职能 · 权限）。
@@ -114,9 +119,16 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 
 ### 4.1 科研
 
+以下表格保留完整要求。当前进度按可用范围区分。
+
+- R-09 / R-10 后端及 SDK、CLI 已有看板刷新、版本快照、对比表导出、周报及引用检查。周报目前使用默认调度。周报就绪与快照过期通过 outbox 发布，未接收件箱，Studio 订阅待 R-13。
+- R-11 已有权限判定、角色默认值、项目审计及受限撤销。仅支持有安全逆操作和所需密钥的变更。SDK 可查审计，撤销仅限本人交互操作。
+- R-12 已有运行租约绑定候选、本人审核接口、SDK / CLI 只读查询和工具参数、授权校验。通过审核只保存草稿。仍缺正式业务回调、逐对象归属校验及网关注入验证。
+- R-13 / R-14 仍需按现有界面接数据并验收交互。
+
 | 项 | 规格 | 设计要点与验收 |
 | --- | --- | --- |
-| R-09 看板 / 快照 / 对比表导出 | m32 §2.6、§4.10–4.12 | 新迁移（0072 起）：`research_boards`（定义 jsonb + revision）、`research_snapshots`（表 / 图冻结数据 + 输入哈希 + 版本）。刷新**只计算不调用模型**，同输入同输出；快照记录来源运行与指标的哈希，`/status` 比对后报告过期；导出 LaTeX / Markdown / CSV 为纯函数，用黄金文件测试。SDK 与 CLI 同步加 `board refresh`、`snapshot create/status`、`export table`。 |
+| R-09 看板 / 快照 / 对比表导出 | m32 §2.6、§4.10–4.12 | 新迁移（实际 0073）：`research_boards`（定义 jsonb + revision）、`research_snapshots`（表 / 图冻结数据 + 输入哈希 + 版本）。刷新**只计算不调用模型**，同输入同输出；快照记录来源运行与指标的哈希，`/status` 比对后报告过期；导出 LaTeX / Markdown / CSV 为纯函数，用黄金文件测试。SDK 与 CLI 同步加 `board refresh`、`snapshot create/status`、`export table`。 |
 | R-10 周报与草稿检查 | m32 §4.13 | 周报按模板从事件、运行结束原因、发现、核验变化、基线生成（确定性，不调模型；需要「文字润色」时只能作为 bot 建议）。草稿检查：引用 `open` 状态发现时警告、引用的快照过期时警告。定时生成可用现有触发器。黄金文件测试 + 断言没有模型调用。 |
 | R-11 研究动作权限、审计与撤销 | m32 §5 | 给 bot 写动作加 `action` 字段与权限检查（`research.archive.write`、`research.finding.write`、`research.queue.submit` 等，见 §5.1 表）；锁定动作（测试集评测）写 allow 返回 422；所有写动作写审计（谁、哪条规则 / bot / SDK）；可撤销动作（派生变体、发现状态、标记结果、队列排序）提供 undo，重复撤销被拒。 |
 | R-12 bot 工具 `research.*` | m32 §3.4 | 放在 `runtime/research_tools.py`，可调用对象从 gateway 注入（参照 `runtime/learning_tools.py` 与 `WORKSPACE_TOOLS`）。只读工具返回带编号的紧凑 Markdown，SDK 写入的名称与配置标为不可信文本。写工具一律产生建议或草稿（派生变体必须写 `change_summary`；发现必须带证据；`test_eval.request` 永远需要用户批准）。每个写工具有权限拒绝路径测试。同时把 R-17 的 `escalate_to_bot` 接上（§3）。 |
@@ -160,8 +172,8 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 ## 5. 建议顺序
 
 1. **补测试让 CI 变绿**（不改功能）：`uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run lint-imports && uv run pytest tests/unit`，再跑 `tests/integration`。修复类型与逻辑问题；为 §3 列出的存储补契约测试，为科研服务 / 路由 / SDK 补单元测试。
-2. §3.1：Bot 模型剩余项 B-01、B-03、B-04（其余部分），B-05 在 W-04 之后，B-06 随前端；之后的 R-12、学习前端、P 系列都依赖它。
-3. §3 的其余缺口：接入实验员（`escalate_to_bot` 走职能任务）、队列 ETA、研究文档修订去抖（若相应提交已完成则跳过）。
+2. §3.1：Bot 模型剩余项 B-03、B-04（其余部分），B-05 在 W-04 之后，B-06 随前端；之后的 R-12、学习前端、P 系列都依赖它。
+3. §3 的实验员诊断、队列 ETA、研究文档修订去抖已提交。保留真机与性能验收。
 4. R-09 → R-10 → R-11 → R-12（含 escalate）→ R-13 / R-14。
 5. 学习内容制作环境 V-01 → V-03（V-04 随 B-04），然后学习前端（L-05、L-10、L-11、L-14、L-12）→ L-15。
 6. W-01 → W-02 → W-03 → W-06（含 L-13）→ W-07 → W-08 → W-04/05 → W-09。
