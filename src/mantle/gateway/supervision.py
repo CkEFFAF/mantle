@@ -29,6 +29,7 @@ from mantle.runtime.device_jobs import DeviceJobs
 from mantle.runtime.devices import build_device_tools
 from mantle.runtime.experiment_tools import build_experiment_tools
 from mantle.runtime.external import ExternalRuntime, RuntimeSelector
+from mantle.runtime.learning_tools import build_learning_tools
 from mantle.runtime.model import Message, ToolDef
 from mantle.runtime.permissions import PermissionEngine
 from mantle.runtime.supervisor import Supervisor, conversation_history, model_message
@@ -80,6 +81,7 @@ from .model_router import RouterCaller, process_router, query_embedding
 from .quarantine import allowed_preload, isolate_selected, isolated_reader
 from .readiness import DatabaseProvider
 from .routes.daily import build_inbox
+from .routes.learning import bot_callables as learning_callables
 from .wake import PrepareWake
 
 HISTORY = 20
@@ -165,6 +167,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
             raise ToolError("Action history unavailable. Device operation was not sent.") from None
 
     data_keys = app.state.secrets.data_key if getattr(app.state, "secrets", None) else None
+    learning_suggest, learning_graph = learning_callables(database, clock, ids)
     daily_inbox = build_inbox(database, clock, ids, memory, data_keys)
 
     async def submit_capture(ctx: TenantContext, draft: Capture) -> tuple[str, UUID | None]:
@@ -203,6 +206,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 zone_of=daily_inbox.zone,
                 now=clock.now,
             ),
+            *build_learning_tools(suggest=learning_suggest, graph_text=learning_graph),
             *build_experiment_tools(
                 PostgresExperimentStore(database),
                 analysis=getattr(app.state, "experiment_analysis", False),

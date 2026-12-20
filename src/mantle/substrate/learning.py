@@ -19,10 +19,13 @@ from .learning_protocol import (
     Membership,
     Node,
     Settings,
+    Source,
+    SourceStatus,
     Space,
     check_link,
     check_node,
     check_settings,
+    check_source,
     check_space,
 )
 from .registry import tenant_query
@@ -119,6 +122,32 @@ _SETTINGS_SET = (
 )
 _SETTINGS_VERSION = "SELECT version FROM public.learn_settings WHERE owner_id=$1"
 
+_SOURCE_META = "id,title,kind,sha256,space_id,status,added_nodes,added_links,created_at"
+_SOURCES = (
+    "SELECT " + _SOURCE_META + ",'' AS text FROM public.learn_sources WHERE owner_id=$1"
+    " AND status <> 'removed' AND ($2::uuid IS NULL OR space_id=$2)"
+    " ORDER BY created_at DESC, id DESC LIMIT 200"
+)
+_SOURCE_GET = (
+    "SELECT " + _SOURCE_META + ",text FROM public.learn_sources WHERE owner_id=$1 AND id=$2"
+    " AND status <> 'removed'"
+)
+_SOURCE_NEW = (
+    "INSERT INTO public.learn_sources(owner_kind,owner_id,id,space_id,kind,title,text,sha256,"
+    "status,created_at,updated_at) VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$9)"
+    " RETURNING " + _SOURCE_META + ",text"
+)
+_SOURCE_ADD = (
+    "UPDATE public.learn_sources SET"
+    " added_nodes=ARRAY(SELECT DISTINCT unnest(added_nodes || $3::uuid[])),"
+    " added_links=ARRAY(SELECT DISTINCT unnest(added_links || $4::uuid[])),updated_at=$5"
+    " WHERE owner_id=$1 AND id=$2 AND status <> 'removed' RETURNING " + _SOURCE_META + ",text"
+)
+_SOURCE_MARK = (
+    "UPDATE public.learn_sources SET status=$3,updated_at=$4"
+    " WHERE owner_id=$1 AND id=$2 AND status <> 'removed' RETURNING " + _SOURCE_META + ",text"
+)
+
 
 def _json(value: Any) -> Any:
     return json.loads(value) if isinstance(value, str) else value
@@ -186,6 +215,21 @@ def _evidence_json(link: Link) -> list[dict[str, Any]]:
         {"quote": e.quote, **({"source_id": str(e.source_id)} if e.source_id else {})}
         for e in link.evidence
     ]
+
+
+def _source(row: asyncpg.Record) -> Source:
+    return Source(
+        row["id"],
+        row["title"],
+        row["kind"],
+        row["text"],
+        row["sha256"],
+        row["space_id"],
+        row["status"],
+        tuple(row["added_nodes"]),
+        tuple(row["added_links"]),
+        row["created_at"],
+    )
 
 
 def _settings(row: asyncpg.Record) -> Settings:
@@ -406,3 +450,67 @@ class PostgresLearningStore:
                 current = await conn.fetchval(_SETTINGS_VERSION, ctx.user_id)
                 raise LearningConflict(current or 0)
         return _settings(row)
+
+    @tenant_query
+    async def sources(self, ctx: TenantContext, space_id: UUID | None = None) -> list[Source]:
+        async with self._db.tenant_transaction(ctx) as conn:
+            return [_source(r) for r in await conn.fetch(_SOURCES, ctx.user_id, space_id)]
+
+    @tenant_query
+    async def get_source(self, ctx: TenantContext, source_id: UUID) -> Source:
+        async with self._db.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(_SOURCE_GET, ctx.user_id, source_id)
+        if row is None:
+            raise LearningNotFound
+        return _source(row)
+
+    @tenant_query
+    async def add_source(self, ctx: TenantContext, source: Source, now: datetime) -> Source:
+        check_source(source)
+        async with self._db.tenant_transaction(ctx) as conn:
+            try:
+                row = await conn.fetchrow(
+                    _SOURCE_NEW,
+                    ctx.user_id,
+                    source.id,
+                    source.space_id,
+                    source.kind,
+                    source.title.strip(),
+                    source.text,
+                    source.sha256,
+                    source.status,
+                    now,
+                )
+            except asyncpg.UniqueViolationError:
+                raise LearningConflict(1) from None
+            except asyncpg.ForeignKeyViolationError:
+                raise LearningNotFound from None
+        assert row is not None
+        return _source(row)
+
+    @tenant_query
+    async def record_additions(
+        self,
+        ctx: TenantContext,
+        source_id: UUID,
+        nodes: tuple[UUID, ...],
+        links: tuple[UUID, ...],
+        now: datetime,
+    ) -> Source:
+        async with self._db.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(
+                _SOURCE_ADD, ctx.user_id, source_id, list(nodes), list(links), now
+            )
+        if row is None:
+            raise LearningNotFound
+        return _source(row)
+
+    @tenant_query
+    async def mark_source(
+        self, ctx: TenantContext, source_id: UUID, status: SourceStatus, now: datetime
+    ) -> Source:
+        async with self._db.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(_SOURCE_MARK, ctx.user_id, source_id, status, now)
+        if row is None:
+            raise LearningNotFound
+        return _source(row)

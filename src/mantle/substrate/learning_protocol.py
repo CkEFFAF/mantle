@@ -22,6 +22,10 @@ type MemberState = Literal["todo", "joined"]
 type LinkType = Literal["pre", "cause", "part", "ana", "con", "ex", "undecided"]
 type Origin = Literal["ai", "material", "user"]
 type LinkStatus = Literal["suggested", "accepted", "ignored"]
+type SourceKind = Literal["paste", "conversation", "library", "research", "paper"]
+type SourceStatus = Literal["ready", "extracting", "removed"]
+
+SOURCE_TEXT_LIMIT = 200_000
 
 SPACE_KINDS: tuple[SpaceKind, ...] = ("interview", "research", "work", "hobby")
 KNOWN_STATES: tuple[KnownState, ...] = ("none", "inferred", "confirmed", "unsure")
@@ -110,6 +114,22 @@ class Settings:
     """0 until the user saves settings for the first time."""
 
 
+@dataclass(frozen=True, slots=True)
+class Source:
+    """A material the learner added. Its text is untrusted: used for extraction and quotes only."""
+
+    id: UUID
+    title: str
+    kind: SourceKind
+    text: str
+    sha256: str
+    space_id: UUID | None = None
+    status: SourceStatus = "ready"
+    added_nodes: tuple[UUID, ...] = ()
+    added_links: tuple[UUID, ...] = ()
+    created_at: datetime | None = None
+
+
 def _text(name: str, value: str, limit: int, *, required: bool = False) -> None:
     clean = value.strip()
     if (required and not clean) or len(clean) > limit:
@@ -154,6 +174,14 @@ def check_settings(settings: Settings) -> None:
         raise InvalidLearning("ask_batch")
     if any(t not in LINK_TYPES or t == "undecided" for t in settings.auto_types):
         raise InvalidLearning("auto_types")
+
+
+def check_source(source: Source) -> None:
+    _text("title", source.title, 200, required=True)
+    if not source.text.strip() or len(source.text) > SOURCE_TEXT_LIMIT:
+        raise InvalidLearning("text")
+    if len(source.sha256) != 64:
+        raise InvalidLearning("sha256")
 
 
 class LearningStore(Protocol):
@@ -216,3 +244,30 @@ class LearningStore(Protocol):
     async def save_settings(
         self, ctx: TenantContext, settings: Settings, now: datetime, *, expected: int
     ) -> Settings: ...
+
+    async def sources(self, ctx: TenantContext, space_id: UUID | None = None) -> list[Source]:
+        """Live sources (not removed), newest first, without their text."""
+        ...
+
+    async def get_source(self, ctx: TenantContext, source_id: UUID) -> Source:
+        """One source with its text."""
+        ...
+
+    async def add_source(self, ctx: TenantContext, source: Source, now: datetime) -> Source:
+        """A live source with the same ``sha256`` raises ``LearningConflict``."""
+        ...
+
+    async def record_additions(
+        self,
+        ctx: TenantContext,
+        source_id: UUID,
+        nodes: tuple[UUID, ...],
+        links: tuple[UUID, ...],
+        now: datetime,
+    ) -> Source:
+        """Remember what extraction from this source added, so removing it can withdraw them."""
+        ...
+
+    async def mark_source(
+        self, ctx: TenantContext, source_id: UUID, status: SourceStatus, now: datetime
+    ) -> Source: ...

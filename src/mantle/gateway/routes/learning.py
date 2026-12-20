@@ -14,7 +14,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock, IdSource
+from mantle.core.tenancy import TenantContext
+from mantle.learning.sources import ProposedLink, ProposedNode, Sources
 from mantle.learning.web import Decision, Web
+from mantle.substrate.database import Database
 from mantle.substrate.learning import PostgresLearningStore
 from mantle.substrate.learning_protocol import (
     InvalidLearning,
@@ -30,11 +33,14 @@ from mantle.substrate.learning_protocol import (
     Origin,
     Role,
     Settings,
+    Source,
+    SourceKind,
     Space,
     SpaceKind,
 )
 
 from ..authentication import BrowserPrincipal, identity_database
+from .daily_tasks import hand_to_bot
 
 router = APIRouter(prefix="/v1/learning", tags=["learning"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -540,6 +546,219 @@ async def put_settings(
     except _HANDLED as error:
         _fail(error)
     return _settings(saved)
+
+
+class SourceReply(_Body):
+    id: UUID
+    title: str
+    kind: SourceKind
+    space_id: UUID | None
+    status: str
+    added_nodes: int
+    added_links: int
+    created_at: datetime | None
+    text: str | None = None
+
+
+class SourceBody(_Body):
+    title: str = Field(min_length=1, max_length=200)
+    text: str = Field(min_length=1, max_length=200_000)
+    kind: Literal["paste", "conversation"] = "paste"
+    space_id: UUID | None = None
+    extract_with: UUID | None = None
+    """A learning bot that should extract points and links now (its task goes to ``chat``)."""
+    chat: UUID | None = None
+
+
+class SourceCreated(_Body):
+    source: SourceReply
+    task_id: UUID | None
+
+
+class RemovedReply(_Body):
+    withdrawn_nodes: int
+    withdrawn_links: int
+
+
+def _source(s: Source, *, text: bool = False) -> SourceReply:
+    return SourceReply(
+        id=s.id,
+        title=s.title,
+        kind=s.kind,
+        space_id=s.space_id,
+        status=s.status,
+        added_nodes=len(s.added_nodes),
+        added_links=len(s.added_links),
+        created_at=s.created_at,
+        text=s.text if text else None,
+    )
+
+
+async def sources(request: Request) -> Sources:
+    database = await identity_database(request)
+    clock: Clock = request.app.state.learning_clock
+    return Sources(PostgresLearningStore(database), request.app.state.learning_ids, clock.now)
+
+
+SourceService = Annotated[Sources, Depends(sources)]
+
+
+@router.get("/sources", openapi_extra=_READ, responses=_ERRORS)
+async def list_sources(
+    response: Response,
+    principal: BrowserPrincipal,
+    service: SourceService,
+    space: UUID | None = None,
+) -> list[SourceReply]:
+    response.headers["Cache-Control"] = "no-store"
+    return [_source(s) for s in await service.store.sources(principal.tenant(), space)]
+
+
+@router.get("/sources/{source_id}", openapi_extra=_READ, responses=_ERRORS)
+async def get_source(
+    source_id: UUID, response: Response, principal: BrowserPrincipal, service: SourceService
+) -> SourceReply:
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return _source(await service.store.get_source(principal.tenant(), source_id), text=True)
+    except _HANDLED as error:
+        _fail(error)
+
+
+@router.post("/sources", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
+async def add_source(
+    body: SourceBody, request: Request, principal: BrowserPrincipal, service: SourceService
+) -> SourceCreated:
+    """Add a material; optionally hand it to a learning bot to extract points and links."""
+    ctx = principal.tenant()
+    try:
+        made = await service.add(ctx, body.title, body.text, kind=body.kind, space_id=body.space_id)
+    except _HANDLED as error:
+        _fail(error)
+    task_id = None
+    if body.extract_with is not None and body.chat is not None:
+        brief = await service.brief(ctx, made)
+        _, task_id = await hand_to_bot(
+            request,
+            ctx,
+            bot_id=body.extract_with,
+            conversation_id=body.chat,
+            text=f"从资料《{made.title}》里抽取知识点和联系",
+            title=f"抽取：{made.title}"[:200],
+            brief=brief,
+            source="learning.extract",
+        )
+    return SourceCreated(source=_source(made), task_id=task_id)
+
+
+@router.delete("/sources/{source_id}", openapi_extra=_WRITE, responses=_ERRORS)
+async def remove_source(
+    source_id: UUID, principal: BrowserPrincipal, service: SourceService
+) -> RemovedReply:
+    try:
+        nodes, links = await service.remove(principal.tenant(), source_id)
+    except _HANDLED as error:
+        _fail(error)
+    return RemovedReply(withdrawn_nodes=nodes, withdrawn_links=links)
+
+
+def _proposals(raw: list[object], kind: str) -> list[object]:
+    out: list[object] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise InvalidLearning(kind)
+        try:
+            if kind == "nodes":
+                out.append(
+                    ProposedNode(
+                        str(item["label"]),
+                        str(item.get("sense", "")),
+                        str(item.get("gist", "")),
+                        tuple(str(a) for a in item.get("aliases", []) or []),
+                    )
+                )
+            else:
+                out.append(
+                    ProposedLink(
+                        str(item["src"]),
+                        str(item["dst"]),
+                        item["type"],
+                        float(item.get("confidence", 0.5)),
+                        str(item.get("reason", "")),
+                        str(item.get("quote", "")),
+                    )
+                )
+        except (KeyError, TypeError, ValueError):
+            raise InvalidLearning(kind) from None
+    return out
+
+
+def bot_callables(database: Database, clock: Clock, ids: IdSource):  # type: ignore[no-untyped-def]
+    """The two callables the learning bot tools need, over the same composition as the routes."""
+    store = PostgresLearningStore(database)
+    service = Sources(store, ids, clock.now)
+    graph_service = Web(store, ids, clock.now)
+
+    async def suggest(
+        ctx: TenantContext,
+        source_id: UUID | None,
+        space_id: UUID | None,
+        nodes: list[object],
+        links: list[object],
+        trust: str,
+    ) -> str:
+        done = await service.apply(
+            ctx,
+            source_id,
+            space_id,
+            _proposals(nodes, "nodes"),  # type: ignore[arg-type]
+            _proposals(links, "links"),  # type: ignore[arg-type]
+            origin="material" if source_id else "ai",
+            allow_auto=trust != "untrusted",
+        )
+        skipped = (
+            f"；跳过 {len(done.skipped)} 项（{('、'.join(done.skipped[:5]))}）"
+            if done.skipped
+            else ""
+        )
+        return (
+            f"新建知识点 {done.new_nodes} 个、对上已有 {done.matched_nodes} 个；"
+            f"联系自动接入 {done.accepted} 条、等用户确认 {done.suggested} 条{skipped}。"
+        )
+
+    async def graph_text(ctx: TenantContext, space_id: UUID | None, query: str | None) -> str:
+        if space_id is not None and not any(s.id == space_id for s in await store.spaces(ctx)):
+            raise LearningNotFound
+        found = await graph_service.graph(ctx, space_id=space_id)
+        names = {n.id: n.label for n in found.nodes}
+        nodes = [n for n in found.nodes if not query or query.casefold() in n.label.casefold()][
+            :150
+        ]
+        state = {"confirmed": "已懂", "inferred": "可能懂", "unsure": "不太懂", "none": "要学"}
+        lines = [
+            f"- {n.label}{'（' + n.sense + '）' if n.sense else ''} [{state[n.known_state]}]"
+            for n in nodes
+        ]
+        rel = {
+            "pre": "先学",
+            "cause": "导致",
+            "part": "组成",
+            "ana": "类比",
+            "con": "对立",
+            "ex": "例子",
+        }
+        links = [
+            f"- {names.get(link.src, '?')} —{rel.get(link.type, link.type)}→ {names.get(link.dst, '?')}"
+            for link in found.links[:200]
+        ]
+        return (
+            f"知识点 {len(found.nodes)} 个：\n"
+            + "\n".join(lines)
+            + f"\n联系 {len(found.links)} 条（另有 {found.pending} 条等用户确认）：\n"
+            + "\n".join(links)
+        )
+
+    return suggest, graph_text
 
 
 def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:

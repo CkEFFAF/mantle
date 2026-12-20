@@ -67,6 +67,8 @@ WORKSPACE_TOOLS = frozenset(
         "daily.calendar.list",
         "daily.todos.list",
         "daily.inbox.list",
+        "learning.graph",
+        "learning.suggest",
     }
 )
 """Offered to the dedicated bots of the research, learning and daily workspaces (0007 §3), whose

@@ -14,10 +14,13 @@ from .learning_protocol import (
     Membership,
     Node,
     Settings,
+    Source,
+    SourceStatus,
     Space,
     check_link,
     check_node,
     check_settings,
+    check_source,
     check_space,
 )
 
@@ -35,6 +38,7 @@ class InMemoryLearningStore:
         self._members: dict[tuple[UUID, UUID, UUID], Membership] = {}
         self._links: dict[_Key, Link] = {}
         self._settings: dict[UUID, Settings] = {}
+        self._sources: dict[_Key, Source] = {}
 
     async def spaces(self, ctx: TenantContext) -> list[Space]:
         found = [s for (owner, _), s in self._spaces.items() if owner == ctx.user_id]
@@ -222,4 +226,58 @@ class InMemoryLearningStore:
             raise LearningConflict(current.version)
         saved = replace(settings, version=expected + 1)
         self._settings[ctx.user_id] = saved
+        return saved
+
+    async def sources(self, ctx: TenantContext, space_id: UUID | None = None) -> list[Source]:
+        found = [
+            replace(src, text="")
+            for (owner, _), src in self._sources.items()
+            if owner == ctx.user_id
+            and src.status != "removed"
+            and (space_id is None or src.space_id == space_id)
+        ]
+        return sorted(found, key=lambda x: (_stamp(x.created_at), str(x.id)), reverse=True)
+
+    async def get_source(self, ctx: TenantContext, source_id: UUID) -> Source:
+        found = self._sources.get((ctx.user_id, source_id))
+        if found is None or found.status == "removed":
+            raise LearningNotFound
+        return found
+
+    async def add_source(self, ctx: TenantContext, source: Source, now: datetime) -> Source:
+        check_source(source)
+        if source.space_id is not None and (ctx.user_id, source.space_id) not in self._spaces:
+            raise LearningNotFound
+        if any(
+            owner == ctx.user_id and other.status != "removed" and other.sha256 == source.sha256
+            for (owner, _), other in self._sources.items()
+        ):
+            raise LearningConflict(1)
+        saved = replace(source, created_at=now, added_nodes=(), added_links=())
+        self._sources[(ctx.user_id, source.id)] = saved
+        return saved
+
+    async def record_additions(
+        self,
+        ctx: TenantContext,
+        source_id: UUID,
+        nodes: tuple[UUID, ...],
+        links: tuple[UUID, ...],
+        now: datetime,
+    ) -> Source:
+        current = await self.get_source(ctx, source_id)
+        saved = replace(
+            current,
+            added_nodes=tuple(dict.fromkeys((*current.added_nodes, *nodes))),
+            added_links=tuple(dict.fromkeys((*current.added_links, *links))),
+        )
+        self._sources[(ctx.user_id, source_id)] = saved
+        return saved
+
+    async def mark_source(
+        self, ctx: TenantContext, source_id: UUID, status: SourceStatus, now: datetime
+    ) -> Source:
+        current = await self.get_source(ctx, source_id)
+        saved = replace(current, status=status)
+        self._sources[(ctx.user_id, source_id)] = saved
         return saved
