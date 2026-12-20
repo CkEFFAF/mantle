@@ -7,9 +7,11 @@ from uuid import UUID
 
 import asyncpg
 
+from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .registry import tenant_query
+from .research_audit import audit_change
 from .research_changes import ResearchChanges
 from .research_protocol import (
     CounterKind,
@@ -41,6 +43,7 @@ _IDEA_SET = (
     "UPDATE public.research_ideas SET slug=$3,title=$4,origin=$5,status=$6,tags=$7,conclusion=$8,"
     "updated_at=$9,version=version+1 WHERE owner_id=$1 AND id=$2 AND version=$10 RETURNING " + _IDEA
 )
+_LOCK_IDEA = _IDEA_GET + " FOR UPDATE"
 _IDEA_VERSION = "SELECT version FROM public.research_ideas WHERE owner_id=$1 AND id=$2"
 
 _VAR = (
@@ -62,6 +65,7 @@ _VAR_SET = (
     "code_refs=$8,status=$9,result_summary=$10,key_metric=$11,updated_at=$12,version=version+1"
     " WHERE owner_id=$1 AND id=$2 AND version=$13 RETURNING " + _VAR
 )
+_LOCK_VAR = _VAR_GET + " FOR UPDATE"
 _VAR_VERSION = "SELECT version FROM public.research_variants WHERE owner_id=$1 AND id=$2"
 
 _REPO = "id,scope_id,name,device_id,path,remote_url,version"
@@ -201,6 +205,11 @@ class PostgresResearchStore(ResearchChanges):
         )
         async with self._db.unit_of_work(ctx) as unit:
             conn = unit.connection_for(self._db, ctx)
+            prev = (
+                await conn.fetchrow(_LOCK_IDEA, ctx.user_id, idea.id)
+                if expected is not None
+                else None
+            )
             try:
                 if expected is None:
                     row = await conn.fetchrow(
@@ -221,6 +230,24 @@ class PostgresResearchStore(ResearchChanges):
             except asyncpg.UniqueViolationError:
                 raise ResearchConflict(expected or 0) from None
             assert row is not None
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                "research.idea.create" if prev is None else "research.idea.update",
+                row["id"],
+                row["scope_id"],
+                before=expected or 0,
+                after=row["version"],
+                inverse={
+                    "private": {
+                        k: prev[k]
+                        for k in ("slug", "title", "origin", "status", "tags", "conclusion")
+                    }
+                }
+                if prev
+                else None,
+            )
             await self._changed(ctx, unit, row["scope_id"], "research.idea.changed", row["id"])
         return _idea(row)
 
@@ -255,6 +282,11 @@ class PostgresResearchStore(ResearchChanges):
         )
         async with self._db.unit_of_work(ctx) as unit:
             conn = unit.connection_for(self._db, ctx)
+            prev = (
+                await conn.fetchrow(_LOCK_VAR, ctx.user_id, variant.id)
+                if expected is not None
+                else None
+            )
             try:
                 if expected is None:
                     row = await conn.fetchrow(
@@ -278,6 +310,41 @@ class PostgresResearchStore(ResearchChanges):
                 raise ResearchNotFound from None
             assert row is not None
             scope = await self._variant_scope(ctx, unit, row["id"])
+            inverse: JsonObject | None = None
+            if prev is None:
+                if row["parent_id"] is not None:
+                    inverse = {"derived": True}
+            elif (
+                prev["parent_id"] == row["parent_id"]
+                and prev["code_refs"] == row["code_refs"]
+                and prev["status"] not in ("queued", "running")
+                and row["status"] not in ("queued", "running")
+            ):
+                inverse = {
+                    "private": {
+                        k: prev[k]
+                        for k in (
+                            "slug",
+                            "title",
+                            "change_summary",
+                            "config",
+                            "status",
+                            "result_summary",
+                            "key_metric",
+                        )
+                    }
+                }
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                "research.variant.update" if prev else "research.variant.create",
+                row["id"],
+                scope,
+                before=expected or 0,
+                after=row["version"],
+                inverse=inverse,
+            )
             await self._changed(ctx, unit, scope, "research.variant.changed", row["id"])
         return _variant(row)
 
@@ -300,7 +367,17 @@ class PostgresResearchStore(ResearchChanges):
                 row = await conn.fetchrow(_REPO_SET, ctx.user_id, repo.id, *values, now, expected)
                 if row is None:
                     raise await _conflict(conn, _REPO_VERSION, ctx.user_id, repo.id)
-        assert row is not None
+            assert row is not None
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                "research.repo.write",
+                row["id"],
+                row["scope_id"],
+                before=expected or 0,
+                after=row["version"],
+            )
         return _repo(row)
 
     @tenant_query
@@ -334,7 +411,17 @@ class PostgresResearchStore(ResearchChanges):
                 dict(link.created_by),
                 now,
             )
-            if row is None:
+            if row is not None:
+                await audit_change(
+                    self._db,
+                    conn,
+                    ctx,
+                    "research.link.add",
+                    link.id,
+                    f"user:{ctx.user_id}",
+                    inverse={"created": now.isoformat()} if link.origin == "manual" else None,
+                )
+            else:
                 row = await conn.fetchrow(
                     _LINK_SAME,
                     ctx.user_id,
@@ -353,6 +440,16 @@ class PostgresResearchStore(ResearchChanges):
         async with self._db.tenant_transaction(ctx) as conn:
             if await conn.fetchval(_LINK_DEL, ctx.user_id, link_id) is None:
                 raise ResearchNotFound
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                "research.link.remove",
+                link_id,
+                f"user:{ctx.user_id}",
+                before=1,
+                after=0,
+            )
 
     @tenant_query
     async def next_code(self, ctx: TenantContext, scope_id: str, kind: CounterKind) -> int:

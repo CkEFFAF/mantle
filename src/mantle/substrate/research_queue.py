@@ -11,6 +11,7 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .registry import tenant_query
+from .research_audit import audit_change
 from .research_changes import ResearchChanges
 from .research_queue_protocol import (
     LIVE,
@@ -87,7 +88,7 @@ _I_NEW = (
     " VALUES ('user',$1,$2,$3,$4,$5,'queued',$6,$7,$8,$9,$10,$11) RETURNING " + _I
 )
 _I_QUEUED = (
-    "SELECT id FROM public.research_queue_items WHERE owner_id=$1 AND scope_id=$2 AND state='queued'"
+    "SELECT id,version FROM public.research_queue_items WHERE owner_id=$1 AND scope_id=$2 AND state='queued'"
     " ORDER BY rank FOR UPDATE"
 )
 _I_RANK = (
@@ -96,9 +97,7 @@ _I_RANK = (
     " WHERE q.owner_id=$1 AND q.scope_id=$2 AND q.id=o.id"
 )
 _I_SCOPE = "SELECT scope_id FROM public.research_queue_items WHERE owner_id=$1 AND id=$2"
-_I_LOCK = (
-    "SELECT state,rank FROM public.research_queue_items WHERE owner_id=$1 AND id=$2 FOR UPDATE"
-)
+_I_LOCK = "SELECT state,rank,version FROM public.research_queue_items WHERE owner_id=$1 AND id=$2 FOR UPDATE"
 _I_MOVE = (
     "UPDATE public.research_queue_items SET state=$3,"
     " device_id=CASE WHEN $3='queued' THEN NULL ELSE coalesce($4,device_id) END, lease_until=$5,"
@@ -204,6 +203,17 @@ class PostgresQueueStore(ResearchChanges):
                 _Q_SET, ctx.user_id, queue.scope_id, queue.backfill, list(queue.allowed_devices)
             )
             assert row is not None
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                "research.queue.configure",
+                ctx.user_id,
+                row["scope_id"],
+                before=row["revision"] - 1,
+                after=row["revision"],
+                inverse=None,
+            )
             await self._changed(
                 ctx, unit, row["scope_id"], "research.queue.changed", revision=row["revision"]
             )
@@ -216,6 +226,17 @@ class PostgresQueueStore(ResearchChanges):
             await conn.execute(_Q_ENSURE, ctx.user_id, scope_id)
             row = await conn.fetchrow(_Q_HOLD, ctx.user_id, scope_id, held, reason[:500])
             assert row is not None
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                "research.queue.hold",
+                ctx.user_id,
+                row["scope_id"],
+                before=row["revision"] - 1,
+                after=row["revision"],
+                inverse=None,
+            )
             await self._changed(
                 ctx, unit, row["scope_id"], "research.queue.changed", revision=row["revision"]
             )
@@ -280,6 +301,17 @@ class PostgresQueueStore(ResearchChanges):
                 raise QueueNotFound from None
             revision = await conn.fetchval(_Q_BUMP, ctx.user_id, item.scope_id)
             assert row is not None
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                "research.queue.submit",
+                item.id,
+                item.scope_id,
+                before=revision - 1,
+                after=revision,
+                inverse={"version": row["version"]},
+            )
             await self._changed(
                 ctx, unit, item.scope_id, "research.queue.changed", revision=revision
             )
@@ -296,7 +328,8 @@ class PostgresQueueStore(ResearchChanges):
             if locked is None:
                 raise QueueNotFound
             queue = _queue(locked)
-            current = [r["id"] for r in await conn.fetch(_I_QUEUED, ctx.user_id, scope_id)]
+            queued = await conn.fetch(_I_QUEUED, ctx.user_id, scope_id)
+            current = [r["id"] for r in queued]
             if (
                 queue.revision != revision
                 or len(item_ids) != len(current)
@@ -305,6 +338,23 @@ class PostgresQueueStore(ResearchChanges):
                 raise QueueChanged(queue.revision)
             await conn.execute(_I_RANK, ctx.user_id, scope_id, item_ids)
             updated = int(await conn.fetchval(_Q_BUMP, ctx.user_id, scope_id))
+            if current:
+                # A queued item's resource edits can change its version without
+                # touching the queue revision. Protect both on reversal.
+                await audit_change(
+                    self._db,
+                    conn,
+                    ctx,
+                    "research.queue.reorder",
+                    current[0],
+                    scope_id,
+                    before=queue.revision,
+                    after=updated,
+                    inverse={
+                        "order": [str(key) for key in current],
+                        "versions": [r["version"] + 1 for r in queued],
+                    },
+                )
             await self._changed(ctx, unit, scope_id, "research.queue.changed", revision=updated)
             return updated
 
@@ -367,6 +417,25 @@ class PostgresQueueStore(ResearchChanges):
             if (found["state"] == "queued") != (state == "queued"):
                 revision = await conn.fetchval(_Q_BUMP, ctx.user_id, scope)
             assert row is not None
+            action = {
+                "queued": "research.queue.requeue",
+                "dispatching": "research.queue.dispatch",
+                "running": "research.queue.start",
+                "done": "research.queue.finish",
+                "cancelled": "research.queue.cancel",
+                "failed_to_start": "research.queue.fail",
+            }[state]
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                action,
+                item_id,
+                scope,
+                before=found["version"],
+                after=row["version"],
+                inverse=None,
+            )
             await self._changed(ctx, unit, scope, "research.queue.changed", revision=revision)
             if state == "dispatching" and found["state"] != "dispatching":
                 await self._changed(ctx, unit, scope, "research.queue.dispatched", item_id)

@@ -1,21 +1,24 @@
 """Run extension store (0066). Every statement is fixed; values are parameters."""
 
 import json
-from datetime import datetime
+from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 import asyncpg
 
+from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .registry import tenant_query
+from .research_audit import audit_change
 from .research_changes import ResearchChanges
 from .research_runs_protocol import RunInfo, RunNotFound
 
 _R = (
     "experiment_id,variant_id,queue_item_id,launched_by,snapshot,end_reason,end_note,outcome,"
-    "outcome_note,stop_rule_id,updated_at"
+    "outcome_note,stop_rule_id,updated_at,xmin::text::bigint AS stamp"
 )
 _LOCK_RUN = "SELECT id FROM public.experiments WHERE owner_id=$1 AND id=$2 FOR UPDATE"
 _QUEUE_SCOPE = "SELECT scope_id FROM public.research_queue_items WHERE owner_id=$1 AND id=$2"
@@ -54,6 +57,34 @@ def _info(r: asyncpg.Record) -> RunInfo:
     )
 
 
+def _revision(at: datetime | None) -> int:
+    if at is None:
+        return 0
+    delta = at - datetime(1970, 1, 1, tzinfo=UTC)
+    return (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
+
+
+def _run_audit(old: RunInfo | None, saved: RunInfo, stamp: int) -> tuple[str, JsonObject | None]:
+    previous = old or RunInfo(saved.experiment_id)
+    if saved.end_reason is not None and previous.end_reason is None:
+        if saved.end_reason.startswith("stopped_by_"):
+            return "research.run.stop", None
+        return "research.run.finish", None
+    if (previous.outcome, previous.outcome_note) != (saved.outcome, saved.outcome_note) and replace(
+        saved,
+        outcome=previous.outcome,
+        outcome_note=previous.outcome_note,
+        updated_at=previous.updated_at,
+    ) == previous:
+        # The run extension has no revision column. Keep the row stamp private
+        # and compare it along with the timestamp, including on a frozen clock.
+        inverse: JsonObject = {"outcome": previous.outcome, "stamp": stamp}
+        if previous.outcome_note:
+            inverse["outcome_note"] = previous.outcome_note
+        return "research.run.outcome", inverse
+    return ("research.run.register" if old is None else "research.run.update"), None
+
+
 class PostgresRunInfoStore(ResearchChanges):
     @tenant_query
     async def get(self, ctx: TenantContext, experiment_id: UUID) -> RunInfo:
@@ -72,11 +103,11 @@ class PostgresRunInfoStore(ResearchChanges):
     async def save(self, ctx: TenantContext, info: RunInfo, now: datetime) -> RunInfo:
         async with self._db.unit_of_work(ctx) as unit:
             conn = unit.connection_for(self._db, ctx)
-            before = None
-            if info.end_reason is not None:
-                # Serialize first completion even if the extension row does not exist yet.
-                await conn.fetchval(_LOCK_RUN, ctx.user_id, info.experiment_id)
-                before = await conn.fetchrow(_GET, ctx.user_id, info.experiment_id)
+            # Lock in the same order as undo, including the first annotation
+            # when the extension row does not exist yet.
+            if not await conn.fetchval(_LOCK_RUN, ctx.user_id, info.experiment_id):
+                raise RunNotFound
+            before = await conn.fetchrow(_GET, ctx.user_id, info.experiment_id)
             try:
                 row = await conn.fetchrow(
                     _SAVE,
@@ -96,19 +127,37 @@ class PostgresRunInfoStore(ResearchChanges):
             except asyncpg.ForeignKeyViolationError:
                 raise RunNotFound from None
             assert row is not None
-            if info.end_reason is not None and (before is None or before["end_reason"] is None):
-                scope = None
-                if info.variant_id is not None:
-                    scope = await self._variant_scope(ctx, unit, info.variant_id)
-                elif info.queue_item_id is not None:
-                    scope = await conn.fetchval(_QUEUE_SCOPE, ctx.user_id, info.queue_item_id)
-                if scope is not None:
-                    await self._changed(
-                        ctx,
-                        unit,
-                        scope,
-                        "research.run.ended",
-                        info.experiment_id,
-                        end_reason=info.end_reason,
-                    )
-        return _info(row)
+            saved = _info(row)
+            old = _info(before) if before else None
+            action, inverse = _run_audit(old, saved, row["stamp"])
+            scope = None
+            if info.variant_id is not None:
+                scope = await self._variant_scope(ctx, unit, info.variant_id)
+            elif info.queue_item_id is not None:
+                scope = await conn.fetchval(_QUEUE_SCOPE, ctx.user_id, info.queue_item_id)
+            owner_scope = scope or f"user:{ctx.user_id}"
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                action,
+                info.experiment_id,
+                owner_scope,
+                before=_revision(old.updated_at if old else None),
+                after=_revision(saved.updated_at),
+                inverse=inverse,
+            )
+            if (
+                scope is not None
+                and info.end_reason is not None
+                and (before is None or before["end_reason"] is None)
+            ):
+                await self._changed(
+                    ctx,
+                    unit,
+                    scope,
+                    "research.run.ended",
+                    info.experiment_id,
+                    end_reason=info.end_reason,
+                )
+        return saved

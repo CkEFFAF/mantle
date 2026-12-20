@@ -76,6 +76,7 @@ from mantle.substrate.memory_protocol import EMBED_MEMORY, MemoryForbidden, Memo
 from mantle.substrate.nightly import PostgresNightStore
 from mantle.substrate.nightly_protocol import EXPIRE_QUESTIONS, NIGHTLY, SCHEDULE
 from mantle.substrate.protocol import Owner
+from mantle.substrate.research_audit import research_actor
 from mantle.substrate.research_rules import PostgresRuleStore
 from mantle.substrate.scopes_protocol import can_write
 from mantle.substrate.tasks import PostgresTaskStore
@@ -162,7 +163,8 @@ def library_worker(database: Database, config: Settings, clock: Clock) -> Worker
                     await tx.enqueue(revision_job(ctx.user_id, row, followup=True), now)
                     return
                 rules = PostgresRuleStore(database, store.events)
-                await rules.bump_revision(ctx, key, now, changed_at=row.updated_at, work=unit)
+                with research_actor(clock, "system"):
+                    await rules.bump_revision(ctx, key, now, changed_at=row.updated_at, work=unit)
 
     @worker.job_handler(CONVERT)
     @worker.job_handler(SNAPSHOT)

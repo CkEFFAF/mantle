@@ -52,6 +52,7 @@ class FakeActionStore:
         actor: ActorKind | None,
         before: Cursor | None,
         limit: int,
+        research_only: bool = False,
     ) -> list[Action]:
         rows = [
             row
@@ -59,6 +60,14 @@ class FakeActionStore:
             if user == ctx.user_id
             and row.target_owner_id in (ctx.user_id, *ctx.group_ids)
             and (scope is None or row.scope_id == scope or row.scope_id.startswith(scope + "/"))
+            and (
+                not research_only
+                or (
+                    row.action.startswith("research.")
+                    and row.scope_id == scope
+                    and row.target_owner_id == ctx.user_id
+                )
+            )
             and (actor is None or row.actor == actor)
             and (before is None or (row.created_at, row.id) < before)
         ]

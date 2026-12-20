@@ -26,6 +26,7 @@ from mantle.substrate.duties import PostgresDutyStore
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.experiments import PostgresExperimentStore
 from mantle.substrate.research import PostgresResearchStore
+from mantle.substrate.research_audit import research_actor
 from mantle.substrate.research_auto import PostgresAutoStore
 from mantle.substrate.research_auto_protocol import (
     AutoConflict,
@@ -173,6 +174,7 @@ def build_engine(database: Any, clock: Clock, ids: IdSource) -> Engine:
         ids,
         clock.now,
         escalate=experimenter.enqueue,
+        rule_actor=lambda rule: research_actor(clock, "rule", rule),
     )
 
 

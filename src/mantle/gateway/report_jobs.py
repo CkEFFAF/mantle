@@ -17,6 +17,7 @@ from mantle.core.tenancy import TenantContext
 from mantle.research.reports import Reports
 from mantle.substrate.database import CONNECTION_ERRORS
 from mantle.substrate.events_protocol import StreamEvent
+from mantle.substrate.research_audit import research_actor
 
 from .readiness import DatabaseProvider
 from .routes.research_reports import build_reports
@@ -65,7 +66,8 @@ async def check_embeds(service: Reports, ctx: TenantContext, scope: str) -> None
             # A referenced source that disappeared also needs a manual review.
             stale = True
         if stale:
-            await service.store.mark_stale(ctx, scope, key, service.clock.now())
+            with research_actor(service.clock, "system"):
+                await service.store.mark_stale(ctx, scope, key, service.clock.now())
 
 
 def schedule(now: datetime, zone: str) -> tuple[bool, datetime]:
@@ -90,7 +92,8 @@ async def sweep(service: Reports, work: Projects) -> datetime:
                 due, upcoming = schedule(now, zone)
                 next_scan = min(next_scan, upcoming)
                 if due:
-                    await service.generate(ctx, scope, "last", zone, automatic=True)
+                    with research_actor(service.clock, "system"):
+                        await service.generate(ctx, scope, "last", zone, automatic=True)
             except (LookupError, ValueError, ZoneInfoNotFoundError):
                 _LOGGER.warning("Research report input unavailable")
         cursor = rows[-1][:2]

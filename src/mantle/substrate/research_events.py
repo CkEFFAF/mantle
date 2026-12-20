@@ -10,6 +10,7 @@ import asyncpg
 from mantle.core.tenancy import TenantContext
 
 from .registry import tenant_query
+from .research_audit import audit_change
 from .research_changes import ResearchChanges
 from .research_events_protocol import (
     MERGED_KINDS,
@@ -65,7 +66,7 @@ _RULE_SAVE = (
     " DO UPDATE SET class=$4,pattern=$5,field=$6,version=public.research_error_classes.version+1"
     " RETURNING " + _C
 )
-_RULE_DEL = "DELETE FROM public.research_error_classes WHERE owner_id=$1 AND id=$2 RETURNING id"
+_RULE_DEL = "DELETE FROM public.research_error_classes WHERE owner_id=$1 AND id=$2 RETURNING scope_id,version"
 
 
 def _json(value: Any) -> Any:
@@ -199,11 +200,32 @@ class PostgresEventStore(ResearchChanges):
                 rule.field,
                 now,
             )
-        assert row is not None
+            assert row is not None
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                "research.error_class.write",
+                row["id"],
+                row["scope_id"],
+                before=row["version"] - 1,
+                after=row["version"],
+            )
         return _rule(row)
 
     @tenant_query
     async def delete_rule(self, ctx: TenantContext, rule_id: UUID) -> None:
         async with self._db.tenant_transaction(ctx) as conn:
-            if await conn.fetchval(_RULE_DEL, ctx.user_id, rule_id) is None:
+            row = await conn.fetchrow(_RULE_DEL, ctx.user_id, rule_id)
+            if row is None:
                 raise EventNotFound
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                "research.error_class.delete",
+                rule_id,
+                row["scope_id"],
+                before=row["version"],
+                after=0,
+            )

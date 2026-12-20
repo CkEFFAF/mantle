@@ -7,10 +7,12 @@ from uuid import UUID
 
 import asyncpg
 
+from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .protocol import UnitOfWork
 from .registry import tenant_query
+from .research_audit import audit_change
 from .research_changes import ResearchChanges
 from .research_rules_protocol import (
     BotRead,
@@ -37,7 +39,9 @@ _R_SET = (
     "version=version+1 WHERE owner_id=$1 AND id=$2 AND version=$8 RETURNING " + _R
 )
 _R_VER = "SELECT version FROM public.research_stop_rules WHERE owner_id=$1 AND id=$2"
-_R_DEL = "DELETE FROM public.research_stop_rules WHERE owner_id=$1 AND id=$2 RETURNING id"
+_R_DEL = (
+    "DELETE FROM public.research_stop_rules WHERE owner_id=$1 AND id=$2 RETURNING scope_id,version"
+)
 
 _D = "id,scope_id,entry_id,code,kind,bot_onboarding,priority,revision,summary,version,revised_at"
 _D_LIST = (
@@ -54,6 +58,10 @@ _D_SET = (
     "UPDATE public.research_docs SET bot_onboarding=$3,priority=$4,summary=$5,version=version+1"
     " WHERE owner_id=$1 AND id=$2 AND version=$6 RETURNING " + _D
 )
+_D_PREVIOUS = """
+    SELECT bot_onboarding,priority,summary FROM public.research_docs
+    WHERE owner_id=$1 AND id=$2 AND version=$3 FOR NO KEY UPDATE
+"""
 _D_VER = "SELECT version FROM public.research_docs WHERE owner_id=$1 AND id=$2"
 _D_BUMP = (
     "UPDATE public.research_docs SET revision=revision+1, revised_at=$3"
@@ -140,14 +148,35 @@ class PostgresRuleStore(ResearchChanges):
                 raise RuleConflict(0) from None
             except asyncpg.ForeignKeyViolationError:
                 raise InvalidRule("doc_id") from None
-        assert row is not None
+            assert row is not None
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                "research.stop_rule.write",
+                row["id"],
+                row["scope_id"],
+                before=row["version"] - 1,
+                after=row["version"],
+            )
         return _rule(row)
 
     @tenant_query
     async def delete_rule(self, ctx: TenantContext, rule_id: UUID) -> None:
         async with self._db.tenant_transaction(ctx) as conn:
-            if await conn.fetchval(_R_DEL, ctx.user_id, rule_id) is None:
+            row = await conn.fetchrow(_R_DEL, ctx.user_id, rule_id)
+            if row is None:
                 raise RuleNotFound
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                "research.stop_rule.delete",
+                rule_id,
+                row["scope_id"],
+                before=row["version"],
+                after=0,
+            )
 
     @tenant_query
     async def docs(self, ctx: TenantContext, scope_id: str) -> list[ResearchDoc]:
@@ -168,6 +197,7 @@ class PostgresRuleStore(ResearchChanges):
     ) -> ResearchDoc:
         if len(doc.summary) > 1000:
             raise InvalidRule("summary")
+        inverse: JsonObject | None = None
         async with self._db.tenant_transaction(ctx) as conn:
             try:
                 if expected is None:
@@ -185,6 +215,11 @@ class PostgresRuleStore(ResearchChanges):
                         now,
                     )
                 else:
+                    previous = await conn.fetchrow(_D_PREVIOUS, ctx.user_id, doc.id, expected)
+                    if previous is None:
+                        raise await _conflict(conn, _D_VER, ctx.user_id, doc.id)
+                    # The activity service seals private metadata or drops the inverse.
+                    inverse = {"private": dict(previous)}
                     row = await conn.fetchrow(
                         _D_SET,
                         ctx.user_id,
@@ -200,7 +235,18 @@ class PostgresRuleStore(ResearchChanges):
                 raise RuleConflict(0) from None
             except asyncpg.ForeignKeyViolationError:
                 raise RuleNotFound from None
-        assert row is not None
+            assert row is not None
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                "research.doc.create" if expected is None else "research.doc.update",
+                row["id"],
+                row["scope_id"],
+                before=row["version"] - 1,
+                after=row["version"],
+                inverse=inverse,
+            )
         return _doc(row)
 
     @tenant_query
@@ -221,6 +267,16 @@ class PostgresRuleStore(ResearchChanges):
             conn = unit.connection_for(self._db, ctx)
             rows = await conn.fetch(_D_BUMP, ctx.user_id, entry_id, now, changed_at or cutoff)
             for row in rows:
+                await audit_change(
+                    self._db,
+                    conn,
+                    ctx,
+                    "research.doc.revised",
+                    row["id"],
+                    row["scope_id"],
+                    before=row["revision"] - 1,
+                    after=row["revision"],
+                )
                 await self._changed(ctx, unit, row["scope_id"], "research.doc.revised", row["id"])
         return [_doc(r) for r in rows]
 
@@ -239,7 +295,19 @@ class PostgresRuleStore(ResearchChanges):
                 )
             except asyncpg.ForeignKeyViolationError:
                 raise RuleNotFound from None
-        assert row is not None
+            assert row is not None
+            doc = await conn.fetchrow(_D_GET, ctx.user_id, row["doc_id"])
+            if doc is None:
+                raise RuleNotFound
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                "research.doc.read",
+                row["doc_id"],
+                doc["scope_id"],
+                after=row["revision_read"],
+            )
         return _read(row)
 
     @tenant_query

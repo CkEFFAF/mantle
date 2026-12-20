@@ -54,6 +54,11 @@ async def restore(
     clock: Clock,
     writer: PostgresMemoryWriterStore,
 ) -> None:
+    if row.action.startswith("research."):
+        from .research_undo import undo_research
+
+        await undo_research(db, ctx, row, inverse, work, clock)
+        return
     events = PostgresEventLog(db, clock)
     key, scope, expected, owner = (
         row.target_id,

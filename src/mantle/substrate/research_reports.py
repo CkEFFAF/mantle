@@ -13,6 +13,7 @@ from .auth import PostgresAccountStore
 from .database import Database
 from .events import PostgresEventLog
 from .registry import tenant_query
+from .research_audit import audit_change
 from .research_changes import ResearchChanges
 from .research_reports_protocol import (
     DraftRef,
@@ -236,6 +237,7 @@ class PostgresReportStore(ResearchChanges):
                 )
             except asyncpg.UniqueViolationError:
                 raise InvalidReport("id") from None
+            created = row is not None
             if row is None and replace_existing:
                 row = await conn.fetchrow(
                     _REPLACE, *key, report.period_end, report.body, sources, report.created_at
@@ -245,6 +247,16 @@ class PostgresReportStore(ResearchChanges):
                 assert row is not None
                 return _report(row)
             saved = _report(row)
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                "research.report.create" if created else "research.report.replace",
+                saved.id,
+                saved.scope_id,
+                before=0 if created else saved.template_version,
+                after=saved.template_version,
+            )
             await self._changed(ctx, unit, saved.scope_id, "research.report.ready", saved.id)
             return saved
 
@@ -304,6 +316,7 @@ class PostgresReportStore(ResearchChanges):
             await conn.executemany(
                 _ADD, [(ctx.user_id, self._ids(), doc_id, r.kind, r.id, now) for r in unique]
             )
+            await audit_change(self._db, conn, ctx, "research.draft.refs", doc_id, scope_id)
 
     @tenant_query
     async def embedded_snapshots(self, ctx: TenantContext, scope_id: str) -> list[UUID]:
@@ -319,5 +332,8 @@ class PostgresReportStore(ResearchChanges):
             conn = unit.connection_for(self._db, ctx)
             if not await conn.fetchval(_MARK, ctx.user_id, scope_id, snapshot_id, now):
                 return False
+            await audit_change(
+                self._db, conn, ctx, "research.snapshot.stale", snapshot_id, scope_id
+            )
             await self._changed(ctx, unit, scope_id, "research.snapshot.stale", snapshot_id)
             return True

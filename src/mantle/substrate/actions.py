@@ -41,6 +41,7 @@ _PAGE = """
     LEFT JOIN public.memory_lineage u ON u.owner_id=l.owner_id AND u.owner_kind=l.owner_kind AND u.id=l.undone_by
     WHERE a.owner_id=$1 AND a.target_owner_id=ANY($2::uuid[])
         AND ($3::text IS NULL OR a.scope_id=$3 OR starts_with(a.scope_id,$3||'/'))
+        AND (NOT $8::boolean OR (starts_with(a.action,'research.') AND a.target_owner_id=$1 AND a.scope_id=$3))
         AND ($4::text IS NULL OR a.actor->>'kind'=$4)
         AND ($5::timestamptz IS NULL OR (a.created_at,a.id)<($5,$6::uuid))
     ORDER BY a.created_at DESC,a.id DESC LIMIT $7
@@ -72,6 +73,14 @@ def _summary(row: asyncpg.Record) -> Action:
 
 
 def _aad(ctx: TenantContext, row: Action) -> bytes:
+    if row.action.startswith("research."):
+        return (
+            b"mantle:research:v1:"
+            + row.action.encode()
+            + ctx.user_id.bytes
+            + row.id.bytes
+            + row.target_id.bytes
+        )
     return b"mantle:bot-settings:v1:" + ctx.user_id.bytes + row.id.bytes + row.target_id.bytes
 
 
@@ -94,6 +103,15 @@ def _values(
     db: Database, ctx: TenantContext, row: Action, inverse: JsonObject | None
 ) -> tuple[object, ...]:
     validate(ctx, row, inverse)
+    if (
+        inverse is not None
+        and row.action.startswith("research.")
+        and ("outcome_note" in inverse or "private" in inverse)
+    ):
+        sealed = _seal(db, ctx, row, inverse)
+        inverse = {"sealed": sealed} if sealed else None
+        if inverse is None:
+            row = row.model_copy(update={"undoable": False})
     if inverse is not None and row.action == "bot.settings":
         inverse = _seal(db, ctx, row, inverse)
         if inverse is None:
@@ -248,6 +266,7 @@ class PostgresActionStore:
         actor: ActorKind | None,
         before: Cursor | None,
         limit: int,
+        research_only: bool = False,
     ) -> list[Action]:
         async with self.db.tenant_transaction(ctx) as conn:
             rows = await conn.fetch(
@@ -258,6 +277,7 @@ class PostgresActionStore:
                 actor,
                 *(before or (None, None)),
                 limit,
+                research_only,
             )
             return [_summary(row) for row in rows]
 
@@ -282,6 +302,10 @@ class PostgresActionStore:
             inverse: JsonObject = row["undo"]
             if entry.action == "bot.settings":
                 inverse = _open(self.db, ctx, entry, inverse)
+            if entry.action.startswith("research.") and isinstance(
+                sealed := inverse.get("sealed"), dict
+            ):
+                inverse = _open(self.db, ctx, entry, sealed)
             token = _UNDO.set(conn)
             try:
                 await apply(entry, inverse, unit)

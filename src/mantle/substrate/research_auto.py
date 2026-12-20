@@ -11,6 +11,7 @@ from mantle.core.tenancy import TenantContext
 
 from .inbox_delivery import schedule_notice
 from .registry import tenant_query
+from .research_audit import audit_change
 from .research_auto_protocol import (
     AutoConflict,
     AutoNotFound,
@@ -39,7 +40,9 @@ _R_SET = (
 )
 _R_SCOPE = "SELECT scope_id FROM public.research_auto_rules WHERE owner_id=$1 AND id=$2"
 _R_VER = "SELECT version FROM public.research_auto_rules WHERE owner_id=$1 AND id=$2"
-_R_DEL = "DELETE FROM public.research_auto_rules WHERE owner_id=$1 AND id=$2 RETURNING id"
+_R_DEL = (
+    "DELETE FROM public.research_auto_rules WHERE owner_id=$1 AND id=$2 RETURNING scope_id,version"
+)
 
 _F = "id,rule_id,event_id,dedupe_key,outcome,actions,run_id,created_at"
 _F_NEW = (
@@ -171,14 +174,35 @@ class PostgresAutoStore(ResearchChanges):
                 )
                 if row is None:
                     raise await _conflict(conn, _R_VER, ctx.user_id, rule.id)
-        assert row is not None
+            assert row is not None
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                "research.auto_rule.write",
+                row["id"],
+                row["scope_id"],
+                before=row["version"] - 1,
+                after=row["version"],
+            )
         return _rule(row)
 
     @tenant_query
     async def delete_rule(self, ctx: TenantContext, rule_id: UUID) -> None:
         async with self._db.tenant_transaction(ctx) as conn:
-            if await conn.fetchval(_R_DEL, ctx.user_id, rule_id) is None:
+            row = await conn.fetchrow(_R_DEL, ctx.user_id, rule_id)
+            if row is None:
                 raise AutoNotFound
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                "research.auto_rule.delete",
+                rule_id,
+                row["scope_id"],
+                before=row["version"],
+                after=0,
+            )
 
     @tenant_query
     async def record(self, ctx: TenantContext, firing: Firing, now: datetime) -> Firing | None:
@@ -218,6 +242,7 @@ class PostgresAutoStore(ResearchChanges):
             scope = await conn.fetchval(_R_SCOPE, ctx.user_id, saved.rule_id)
             if scope is None:
                 raise AutoNotFound
+            await audit_change(self._db, conn, ctx, "research.auto.fired", saved.id, scope)
             await self._changed(ctx, unit, scope, "research.auto.fired", saved.id)
             if saved.outcome in ("done", "needs_approval") and any(
                 a.get("do") in ("notify", "propose_baseline") and a.get("ok") is True
@@ -264,7 +289,16 @@ class PostgresAutoStore(ResearchChanges):
                 )
             except asyncpg.ForeignKeyViolationError:
                 raise AutoNotFound from None
-        assert row is not None
+            assert row is not None
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                "research.stop.request",
+                row["id"],
+                row["scope_id"],
+                after=row["version"],
+            )
         return _stop(row)
 
     @tenant_query
@@ -288,4 +322,19 @@ class PostgresAutoStore(ResearchChanges):
             row = await conn.fetchrow(_S_SET, ctx.user_id, stop_id, state, expected)
             if row is None:
                 raise await _conflict(conn, _S_VER, ctx.user_id, stop_id)
+            action = {
+                "approved": "research.stop.approve",
+                "rejected": "research.stop.reject",
+                "delivered": "research.stop.deliver",
+            }[row["state"]]
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                action,
+                row["id"],
+                row["scope_id"],
+                before=expected,
+                after=row["version"],
+            )
         return _stop(row)

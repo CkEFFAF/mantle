@@ -156,6 +156,9 @@ def test_m26_event_types_have_closed_json_schemas() -> None:
         "research.baseline.changed",
         "research.doc.revised",
         "research.report.ready",
+        "research.run.changed",
+        "research.claim.changed",
+        "research.board.changed",
         "research.snapshot.stale",
         "summary.created",
     }

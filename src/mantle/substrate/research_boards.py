@@ -11,6 +11,7 @@ from mantle.core.tenancy import TenantContext
 
 from .database import Database
 from .registry import tenant_query
+from .research_audit import audit_change
 from .research_boards_protocol import (
     Board,
     BoardConflict,
@@ -29,6 +30,7 @@ _BOARDS = (
     + " FROM public.research_boards WHERE owner_id=$1 AND scope_id=$2 ORDER BY updated_at DESC,id LIMIT 100"
 )
 _BOARD_GET = "SELECT " + _BOARD + " FROM public.research_boards WHERE owner_id=$1 AND id=$2"
+_BOARD_LOCK = _BOARD_GET + " FOR UPDATE"
 _BOARD_INSERT = (
     """
     INSERT INTO public.research_boards(owner_kind,owner_id,id,scope_id,name,definition,baseline_id,designed_by,revision,version,updated_at)
@@ -177,6 +179,11 @@ class PostgresBoardStore:
                 _BASELINE, ctx.user_id, board.scope_id, board.baseline_id
             ):
                 raise BoardNotFound
+            old = (
+                await conn.fetchrow(_BOARD_LOCK, ctx.user_id, board.id)
+                if expected is not None
+                else None
+            )
             try:
                 if expected is None:
                     row = await conn.fetchrow(_BOARD_INSERT, *args)
@@ -191,6 +198,25 @@ class PostgresBoardStore:
                 if current is None or current["scope_id"] != board.scope_id:
                     raise BoardNotFound
                 raise BoardConflict(current["version"])
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                "research.board.update" if old else "research.board.create",
+                board.id,
+                board.scope_id,
+                before=expected or 0,
+                after=row["version"],
+                inverse={
+                    "private": {
+                        "name": old["name"],
+                        "definition": old["definition"],
+                        "baseline_id": str(old["baseline_id"]) if old["baseline_id"] else None,
+                    }
+                }
+                if old
+                else None,
+            )
             return _board(row)
 
     @tenant_query
@@ -256,6 +282,16 @@ class PostgresBoardStore:
                 raise BoardNotFound from None
             if row is None:
                 raise BoardConflict(current)
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                "research.snapshot.create",
+                snapshot.id,
+                snapshot.scope_id,
+                before=current,
+                after=current + 1,
+            )
             return _snapshot(row)
 
     @tenant_query

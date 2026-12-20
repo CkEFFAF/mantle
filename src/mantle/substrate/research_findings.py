@@ -7,9 +7,11 @@ from uuid import UUID
 
 import asyncpg
 
+from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .registry import tenant_query
+from .research_audit import audit_change
 from .research_changes import ResearchChanges
 from .research_findings_protocol import (
     Baseline,
@@ -29,6 +31,7 @@ _F_LIST = (
     " AND ($2::text IS NULL OR scope_id=$2) ORDER BY created_at DESC, id LIMIT 1000"
 )
 _F_GET = "SELECT " + _F + " FROM public.research_findings WHERE owner_id=$1 AND id=$2"
+_F_LOCK = _F_GET + " FOR NO KEY UPDATE"
 _F_NEW = (
     "INSERT INTO public.research_findings(owner_kind,owner_id,id,scope_id,code,kind,title,body,"
     "status,created_by,created_at,updated_at) VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10)"
@@ -54,6 +57,7 @@ _LIBRARY_PAPER = """
 _RECORD_PAPER = """
     SELECT id FROM public.records WHERE owner_id=$1 AND scope_id=$2 AND id=$3 FOR SHARE
 """
+_C_LOCK = _C_GET + " FOR NO KEY UPDATE"
 _C_NEW = (
     "INSERT INTO public.research_claims(owner_kind,owner_id,id,scope_id,code,paper_kind,paper_id,"
     "anchor,statement,status,note,created_at,updated_at)"
@@ -119,7 +123,7 @@ _T_NEW = (
 )
 _T_SUPERSEDE = (
     "UPDATE public.research_test_evals SET superseded_by=$3,version=version+1"
-    " WHERE owner_id=$1 AND id=$2 AND superseded_by IS NULL"
+    " WHERE owner_id=$1 AND id=$2 AND superseded_by IS NULL RETURNING version"
 )
 _T_SET = (
     "UPDATE public.research_test_evals SET state=$3,split_hash=$4,metrics=$5,decided_at=$6,"
@@ -230,6 +234,7 @@ class PostgresFindingStore(ResearchChanges):
         self, ctx: TenantContext, f: Finding, now: datetime, *, expected: int | None = None
     ) -> Finding:
         check_finding(f)
+        inverse: JsonObject | None = None
         async with self._db.unit_of_work(ctx) as unit:
             conn = unit.connection_for(self._db, ctx)
             if expected is None:
@@ -250,6 +255,16 @@ class PostgresFindingStore(ResearchChanges):
                 except asyncpg.UniqueViolationError:
                     raise FindingConflict(0) from None
             else:
+                prior = await conn.fetchrow(_F_LOCK, ctx.user_id, f.id)
+                if prior is None:
+                    raise FindingNotFound
+                # Editing the body may also change mention links. Never partially undo it.
+                if (prior["kind"], prior["title"], prior["body"]) == (
+                    f.kind,
+                    f.title.strip(),
+                    f.body,
+                ) and prior["status"] != f.status:
+                    inverse = {"status": prior["status"]}
                 row = await conn.fetchrow(
                     _F_SET,
                     ctx.user_id,
@@ -264,6 +279,18 @@ class PostgresFindingStore(ResearchChanges):
                 if row is None:
                     raise await _conflict(conn, _F_VER, ctx.user_id, f.id)
             assert row is not None
+            operation = "create" if expected is None else "status" if inverse else "update"
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                "research.finding." + operation,
+                row["id"],
+                row["scope_id"],
+                before=expected or 0,
+                after=row["version"],
+                inverse=inverse,
+            )
             await self._changed(ctx, unit, row["scope_id"], "research.finding.changed", row["id"])
         return _finding(row)
 
@@ -285,7 +312,9 @@ class PostgresFindingStore(ResearchChanges):
         self, ctx: TenantContext, c: Claim, now: datetime, *, expected: int | None = None
     ) -> Claim:
         check_claim(c)
-        async with self._db.tenant_transaction(ctx) as conn:
+        inverse: JsonObject | None = None
+        async with self._db.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self._db, ctx)
             if expected is None:
                 # Old free-text citations remain opaque. UUIDs are actual project objects.
                 try:
@@ -314,6 +343,14 @@ class PostgresFindingStore(ResearchChanges):
                 except asyncpg.UniqueViolationError:
                     raise FindingConflict(0) from None
             else:
+                prior = await conn.fetchrow(_C_LOCK, ctx.user_id, c.id)
+                if prior is None:
+                    raise FindingNotFound
+                if (prior["anchor"], prior["statement"]) == (c.anchor, c.statement) and (
+                    prior["status"],
+                    prior["note"],
+                ) != (c.status, c.note):
+                    inverse = {"private": {"status": prior["status"], "note": prior["note"]}}
                 row = await conn.fetchrow(
                     _C_SET,
                     ctx.user_id,
@@ -327,7 +364,20 @@ class PostgresFindingStore(ResearchChanges):
                 )
                 if row is None:
                     raise await _conflict(conn, _C_VER, ctx.user_id, c.id)
-        assert row is not None
+            assert row is not None
+            operation = "create" if expected is None else "check" if inverse else "update"
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                "research.claim." + operation,
+                row["id"],
+                row["scope_id"],
+                before=expected or 0,
+                after=row["version"],
+                inverse=inverse,
+            )
+            await self._changed(ctx, unit, row["scope_id"], "research.claim.changed", row["id"])
         return _claim(row)
 
     @tenant_query
@@ -398,6 +448,17 @@ class PostgresFindingStore(ResearchChanges):
             except asyncpg.ForeignKeyViolationError:
                 raise FindingNotFound from None
             assert row is not None
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                "research.baseline.register" if expected is None else "research.baseline.update",
+                row["id"],
+                row["scope_id"],
+                before=expected or 0,
+                after=row["version"],
+                inverse={"remove": True} if expected is None else None,
+            )
             await self._changed(ctx, unit, row["scope_id"], "research.baseline.changed", row["id"])
         return _baseline(row)
 
@@ -426,7 +487,7 @@ class PostgresFindingStore(ResearchChanges):
             if live is not None:
                 if supersede is None or live != supersede:
                     raise FindingConflict(0, "test_eval_exists")
-                await conn.execute(_T_SUPERSEDE, ctx.user_id, live, e.id)
+                revision = await conn.fetchval(_T_SUPERSEDE, ctx.user_id, live, e.id)
             try:
                 row = await conn.fetchrow(
                     _T_NEW,
@@ -446,6 +507,18 @@ class PostgresFindingStore(ResearchChanges):
                 raise FindingNotFound from None
             assert row is not None
             scope = await self._variant_scope(ctx, unit, row["variant_id"])
+            if live is not None:
+                await audit_change(
+                    self._db,
+                    conn,
+                    ctx,
+                    "research.test_eval.supersede",
+                    live,
+                    scope,
+                    before=revision - 1,
+                    after=revision,
+                )
+            await audit_change(self._db, conn, ctx, "research.test_eval.request", row["id"], scope)
             await self._changed(ctx, unit, scope, "research.test_eval.requested", row["id"])
         return _eval(row)
 
@@ -467,7 +540,20 @@ class PostgresFindingStore(ResearchChanges):
             )
             if row is None:
                 raise await _conflict(conn, _T_VER, ctx.user_id, e.id)
+            scope = await self._variant_scope(ctx, unit, row["variant_id"])
+            operation = {"done": "complete", "approved": "approve", "rejected": "reject"}.get(
+                row["state"], "update"
+            )
+            await audit_change(
+                self._db,
+                conn,
+                ctx,
+                "research.test_eval." + operation,
+                row["id"],
+                scope,
+                before=expected,
+                after=row["version"],
+            )
             if row["state"] == "done":
-                scope = await self._variant_scope(ctx, unit, row["variant_id"])
                 await self._changed(ctx, unit, scope, "research.test_eval.completed", row["id"])
         return _eval(row)
