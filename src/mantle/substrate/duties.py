@@ -20,6 +20,7 @@ from .duties_protocol import (
     DutyNotFound,
     DutyResult,
     DutyTask,
+    ExecutionMode,
     check_duty,
     check_new,
     check_project,
@@ -27,6 +28,7 @@ from .duties_protocol import (
     claimed,
     diagnosis_request,
     finished,
+    recorded,
     reviewed,
     verify_lease,
 )
@@ -54,7 +56,7 @@ _CREATE = """
 """
 _ROWS = """
     SELECT id,bot_id,duty,subject,input,created_at,scope_id,status,output,duty_lease_id,
-           duty_lease_until,duty_feedback,duty_attempt,description
+           duty_lease_until,duty_feedback,duty_attempt,description, progress->'duty_executor' AS executor
     FROM public.tasks WHERE owner_id=$1 AND kind='duty'
 """
 _GET = _ROWS + " AND id=$2"
@@ -120,6 +122,7 @@ def _task(row: asyncpg.Record) -> DutyTask:
         feedback=_json(row["duty_feedback"]) if row["duty_feedback"] is not None else None,
         attempt=row["duty_attempt"],
         description=row["description"],
+        executor=_json(row["executor"]) if row["executor"] is not None else None,
     )
 
 
@@ -285,6 +288,27 @@ class PostgresDutyStore:
         self, ctx: TenantContext, task_id: UUID, lease_id: UUID, now: datetime
     ) -> DutyTask:
         return verify_lease(await self.get(ctx, task_id), lease_id, now)
+
+    @tenant_query
+    async def record_execution(
+        self, ctx: TenantContext, task_id: UUID, lease_id: UUID, mode: ExecutionMode, now: datetime
+    ) -> DutyTask:
+        async with self._db.tenant_transaction(ctx) as conn:
+            previous = await _read(conn, ctx, task_id, lock=True)
+            task = recorded(previous, lease_id, mode, now)
+            if previous.executor is None:
+                await conn.execute(
+                    """
+                    UPDATE public.tasks SET progress=jsonb_set(progress,'{duty_executor}',$3::jsonb),
+                        updated_at=$4,version=version+1
+                    WHERE owner_id=$1 AND id=$2 AND kind='duty'
+                    """,
+                    ctx.user_id,
+                    task_id,
+                    task.executor,
+                    now,
+                )
+            return task
 
     @tenant_query
     async def finish(

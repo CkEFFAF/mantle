@@ -16,6 +16,7 @@ from .duties_protocol import (
     DutyNotFound,
     DutyResult,
     DutyTask,
+    ExecutionMode,
     check_duty,
     check_new,
     check_project,
@@ -23,6 +24,7 @@ from .duties_protocol import (
     claimed,
     diagnosis_request,
     finished,
+    recorded,
     reviewed,
     verify_lease,
 )
@@ -145,6 +147,11 @@ class InMemoryDutyStore:
         self, ctx: TenantContext, task_id: UUID, lease_id: UUID, now: datetime
     ) -> DutyTask:
         return verify_lease(await self.get(ctx, task_id), lease_id, now)
+
+    async def record_execution(
+        self, ctx: TenantContext, task_id: UUID, lease_id: UUID, mode: ExecutionMode, now: datetime
+    ) -> DutyTask:
+        return self._save(ctx, recorded(await self.get(ctx, task_id), lease_id, mode, now))
 
     async def finish(
         self,

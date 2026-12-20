@@ -14,6 +14,7 @@ from .research_events_protocol import FINGERPRINT
 from .research_protocol import InvalidResearch, check_scope
 
 type DutyStatus = Literal["queued", "running", "waiting", "failed", "cancelled", "done"]
+type ExecutionMode = Literal["local_agent", "device_offline", "agent_missing"]
 type DutyResult = Literal["done", "failed", "waiting"]
 LEASE_TTL = timedelta(hours=24)
 DUTY_RUN = "duty.run"
@@ -91,6 +92,7 @@ class DutyTask:
     feedback: JsonObject | None = field(default=None, repr=False)
     attempt: int = 0
     description: str = ""
+    executor: JsonObject | None = None
 
 
 def diagnosis_request(ctx: TenantContext, task: DutyTask) -> DiagnosisRequest:
@@ -127,6 +129,7 @@ def check_new(task: DutyTask) -> None:
         or task.lease_id is not None
         or task.lease_until is not None
         or task.feedback is not None
+        or task.executor is not None
         or task.attempt != 0
         or not isinstance(task.subject, dict)
         or not isinstance(task.input, dict)
@@ -160,6 +163,21 @@ def verify_lease(task: DutyTask, lease_id: UUID, now: datetime) -> DutyTask:
     ):
         raise DutyConflict
     return task
+
+
+def recorded(task: DutyTask, lease_id: UUID, mode: ExecutionMode, now: datetime) -> DutyTask:
+    """Pin the executor before dispatch. A waiting task must never switch after local work."""
+    verify_lease(task, lease_id, now)
+    if task.duty == DIAGNOSE or mode not in ("local_agent", "device_offline", "agent_missing"):
+        raise DutyConflict
+    if task.executor is not None:
+        if mode == "local_agent" and task.executor.get("kind") == "local_agent":
+            return task
+        raise DutyConflict
+    data: JsonObject = {"kind": "local_agent", "attempt": task.attempt, "at": now.isoformat()}
+    if mode != "local_agent":
+        data.update(kind="native", fallback_from="local_agent", reason=mode, billable=True)
+    return replace(task, executor=data)
 
 
 def finished(
@@ -210,6 +228,9 @@ class DutyStore(Protocol):
     ) -> DutyTask: ...
     async def check_lease(
         self, ctx: TenantContext, task_id: UUID, lease_id: UUID, now: datetime
+    ) -> DutyTask: ...
+    async def record_execution(
+        self, ctx: TenantContext, task_id: UUID, lease_id: UUID, mode: ExecutionMode, now: datetime
     ) -> DutyTask: ...
     async def finish(
         self,

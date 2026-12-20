@@ -1,17 +1,21 @@
-"""One fresh ACP turn per duty attempt. Never falls through to native execution."""
+"""One fresh ACP turn per duty attempt. Only an authorized preflight can signal fallback."""
 
 import json
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Literal
 from uuid import UUID
 
 from fastapi import FastAPI
 from mantle_protocol import CallResultPayload
+from pydantic import ValidationError
 
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.fabric.links import DeviceLinks, DeviceUnavailable
 from mantle.learning.duties import DUTIES, validate_output
+from mantle.runtime.duties import UnavailableBeforeDispatch
 from mantle.runtime.duty_tools import DutyTools
 from mantle.runtime.permissions import ActionRequest, PermissionEngine, evaluate
 from mantle.runtime.protocol import DeviceOffline
@@ -21,9 +25,12 @@ from mantle.substrate.bots_protocol import Bot
 from mantle.substrate.database import Database
 from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.device_access_protocol import normal_path
+from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.duties import PostgresDutyStore
 from mantle.substrate.duties_protocol import DutyTask
 from mantle.substrate.events import PostgresEventLog
+
+from .routes.agents import Discovery
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +70,34 @@ async def dispatch_duty_call(
         return denied
 
 
+async def missing_agent(
+    links: DeviceLinks, ctx: TenantContext, device: UUID, name: str, request_id: UUID
+) -> bool:
+    """Use a fresh, command-free catalog. Stale, missing or untrusted results cannot opt in."""
+    try:
+        result = await links.invoke(
+            ctx.user_id, device, "agent.catalog", {}, run_id=request_id, timeout_s=15
+        )
+        if not result.ok:
+            if result.error and result.error.code.value == "forbidden":
+                raise PermissionError
+            raise DeviceOffline
+        items = Discovery.model_validate(result.data).items
+    except (DeviceUnavailable, TimeoutError, ValidationError):
+        raise DeviceOffline from None
+    if len({item.adapter for item in items}) != len(items):
+        raise DeviceOffline
+    matching = next((item for item in items if item.adapter == name), None)
+    if matching is None:
+        # Catalogs can be truncated at 128 entries.
+        if len(items) == 128:
+            raise DeviceOffline
+        return True
+    if matching.auth_status == "needs_login" or matching.tier != "acp":
+        raise PermissionError
+    return not matching.available
+
+
 async def run_acp(
     app: FastAPI,
     database: Database,
@@ -82,14 +117,30 @@ async def run_acp(
     ):
         raise PermissionError
     lease = task.lease_id
-    device = UUID(str(runtime["device_id"]))
-    cwd = normal_path(str(runtime["cwd"]))
-    if bot.allowed_devices and device not in bot.allowed_devices:
-        raise PermissionError
-    links: DeviceLinks | None = getattr(app.state, "device_links", None)
-    if links is None or not {"acp", "invoke.v1", "call.v1", "duty.v1"}.issubset(
-        links.online(ctx.user_id, device) or ()
+    agent, path = runtime.get("agent"), runtime.get("cwd")
+    if (
+        not isinstance(agent, str)
+        or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", agent)
+        or not isinstance(path, str)
+        or not path
     ):
+        raise PermissionError
+    device = UUID(str(runtime.get("device_id")))
+    cwd = normal_path(path)
+    if bot.allowed_devices:
+        if device not in bot.allowed_devices:
+            raise PermissionError
+    elif runtime.get("fallback") == "native" and bot.home_device != device:
+        raise PermissionError
+    fallback = runtime.get("fallback") == "native" and task.executor is None
+    links: DeviceLinks | None = getattr(app.state, "device_links", None)
+    if links is None:
+        raise DeviceOffline
+    features = links.online(ctx.user_id, device)
+    if features is None:
+        if not fallback:
+            raise DeviceOffline
+    elif not {"acp", "invoke.v1", "call.v1", "duty.v1"}.issubset(features):
         raise DeviceOffline
     ids: IdSource = app.state.device_ids
     run_id = ids()
@@ -131,6 +182,7 @@ async def run_acp(
 
     async def launch() -> None:
         await verify()
+        await duties.record_execution(ctx, task.id, lease, "local_agent", clock.now())
         if await access.use(ctx, device, "agent", cwd, bot.id) != root:
             raise PermissionError
 
@@ -140,6 +192,28 @@ async def run_acp(
     spec = DUTIES.get(task.duty)
     if spec is None:
         raise PermissionError
+    if fallback:
+        await verify()
+        reason: Literal["agent_missing", "device_offline"] | None = None
+        if features is None:
+            reason = "device_offline"
+        elif "agents.v1" in features and await missing_agent(links, ctx, device, agent, ids()):
+            reason = "agent_missing"
+        if reason is not None:
+            enrolled = await PostgresDeviceRegistry(database, events).get(ctx, device)
+            if (
+                enrolled is None
+                or enrolled.owner_id != ctx.user_id
+                or enrolled.revoked_at is not None
+                or enrolled.cert_expires_at <= clock.now()
+            ):
+                raise PermissionError
+            await verify()
+            if links.online(ctx.user_id, device) != features or (
+                reason == "device_offline" and enrolled.status != "offline"
+            ):
+                raise DeviceOffline
+            raise UnavailableBeforeDispatch(reason)
     tools = DutyTools(ctx, bot, task.input, spec.tools, validate)
     timeout = min(3600.0, (task.lease_until - clock.now()).total_seconds())
     if timeout <= 0:
@@ -158,7 +232,7 @@ async def run_acp(
                 "duty": True,
                 "expected_tier": "acp",
                 "cwd": cwd,
-                "agent": runtime["agent"],
+                "agent": agent,
                 "allowed_root": root,
                 "prompt": prompt,
                 "timeout_s": timeout,

@@ -3,6 +3,7 @@
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Literal
 
 from pydantic import TypeAdapter
 
@@ -32,6 +33,14 @@ class Plan:
 
 
 type DeviceCall = Callable[[TenantContext, Bot, DutyTask, str], Awaitable[JsonObject]]
+
+
+class UnavailableBeforeDispatch(DeviceOffline):
+    """Only raised after affirmative authorization and before any ACP job was sent."""
+
+    def __init__(self, reason: Literal["device_offline", "agent_missing"]) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 def _encode(value: object) -> str:
@@ -71,8 +80,15 @@ class DutyRunner:
     async def _native(
         self, ctx: TenantContext, bot: Bot, task: DutyTask, instruction: str, data: str, plan: Plan
     ) -> JsonObject:
+        profile = (
+            bot.runtime.get("profile", "chat")
+            if plan.project is None and bot.runtime.get("kind") == "native"
+            else "chat"
+        )
+        if not isinstance(profile, str) or not profile:
+            raise PermissionError
         call = ModelCall(
-            "chat",
+            profile,
             (Message("system", instruction), Message("user", data, trust="untrusted")),
             bot_profiles=bot.model_profiles,
             bot_id=bot.id,
@@ -118,18 +134,42 @@ class DutyRunner:
                 len((instruction + data).encode("utf8")) + plan.max_output + 256 > plan.budget
             ):
                 raise PermissionError
+            kind = bot.runtime.get("kind")
+            if task.executor is not None and (
+                kind != "acp" or task.executor.get("kind") != "local_agent"
+            ):
+                raise PermissionError
             for attempt in range(plan.attempts):
                 if await verify() != bot:
                     raise PermissionError
                 try:
-                    match bot.runtime.get("kind"):
-                        case "acp":
+                    if kind == "acp":
+                        try:
                             raw = await self.device(ctx, bot, task, instruction + "\n" + data)
-                        case "native":
+                        except UnavailableBeforeDispatch as error:
+                            if (
+                                bot.runtime.get("fallback") != "native"
+                                or attempt != 0
+                                or task.executor is not None
+                                or plan.project is not None
+                            ):
+                                raise
+                            if await verify() != bot:
+                                raise PermissionError from None
+                            await self.tasks.record_execution(
+                                ctx, task.id, lease, error.reason, self.clock.now()
+                            )
+                            if await verify() != bot:
+                                raise PermissionError from None
+                            kind = "native"
                             raw = await self._native(ctx, bot, task, instruction, data, plan)
-                        case _:
-                            raise PermissionError
+                    elif kind == "native":
+                        raw = await self._native(ctx, bot, task, instruction, data, plan)
+                    else:
+                        raise PermissionError
                     plan.validate(raw)
+                except DutyConflict:
+                    raise
                 except ValueError:
                     if attempt + 1 >= plan.attempts:
                         break

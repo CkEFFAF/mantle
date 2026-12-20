@@ -63,6 +63,7 @@ class Reply(_Body):
     subject: JsonObject
     draft: JsonObject | None
     feedback: JsonObject | None
+    executor: JsonObject | None = None
 
 
 def _reply(task: DutyTask) -> Reply:
@@ -78,6 +79,7 @@ def _reply(task: DutyTask) -> Reply:
         subject=task.subject,
         draft=output,
         feedback=task.feedback,
+        executor=task.executor,
     )
 
 
