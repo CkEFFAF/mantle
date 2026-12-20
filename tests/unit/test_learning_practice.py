@@ -10,6 +10,7 @@ import pytest
 from mantle.core.tenancy import TenantContext
 from mantle.learning.practice import (
     Practice,
+    WeekActivity,
     covered,
     level_of,
     next_angle,
@@ -80,6 +81,24 @@ async def world() -> tuple[Practice, dict[str, Node], Space]:
         ME, Link(UUID(int=0x61BB_0002), nodes["叶子链表"].id, nodes["B+ 树"].id, "part"), NOW
     )
     return p, nodes, space
+
+
+async def test_overview_counts_this_week_only_and_ignores_unverified_links() -> None:
+    practice, nodes, space = await world()
+    nid = nodes["B+ 树"].id
+    monday = datetime(2026, 12, 14, tzinfo=UTC)
+    step = timedelta(microseconds=1)
+    for i, at in enumerate((monday - step, monday, NOW, NOW + step)):
+        await practice.store.add_evidence(ME, Evidence(UUID(int=700 + i), nid, "review", at=at))
+    await practice.store.add_evidence(ME, Evidence(UUID(int=710), nid, "feynman_pass", at=monday))
+    await practice.store.add_evidence(ME, Evidence(UUID(int=711), nid, "interview_pass", at=NOW))
+    await practice.web.save_link(
+        ME, Link(UUID(int=712), nid, nodes["磁盘页"].id, "ex", verified=False), NOW
+    )
+    mastery, stats = await practice.snapshot(ME, space.id)
+    assert stats == WeekActivity(links=2, reviews=2, feynman_pass=1, interview_pass=1)
+    assert len(mastery) == 3
+    assert await practice.snapshot(THEM, None) == ([], WeekActivity())
 
 
 async def test_requeue_does_not_rate_and_old_ratings_conflict() -> None:
