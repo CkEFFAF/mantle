@@ -319,6 +319,7 @@ class AgentRuntime:
                 pending = await self._permissions.before(context, tool, args)
                 if pending is not None:
                     return pending
+                context = replace(context, permission_checked=True)
             return await asyncio.wait_for(tool.handler(context, args), tool.timeout_s)
         except TimeoutError:
             return ToolResult(f"{call.name} timed out.", ok=False)

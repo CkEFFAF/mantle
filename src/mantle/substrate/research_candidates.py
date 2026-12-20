@@ -9,6 +9,7 @@ import asyncpg
 
 from mantle.core.tenancy import TenantContext
 
+from .database import Connection
 from .device_access_protocol import operation_fingerprint
 from .protocol import UnitOfWork
 from .registry import tenant_query
@@ -26,7 +27,7 @@ from .research_changes import ResearchChanges
 
 _FIELDS = "id,scope_id,bot_id,run_id,tool,proposal,created_at,status,version,decided_at"
 _LIVE = """
-    SELECT 1 FROM public.bots b
+    SELECT t.id FROM public.bots b
     JOIN public.scopes s ON s.owner_id=b.owner_id AND s.owner_kind=b.owner_kind
     JOIN public.tasks t ON t.owner_id=b.owner_id AND t.bot_id=b.id
     JOIN public.scopes ts ON ts.owner_id=b.owner_id AND ts.id=t.scope_id
@@ -57,6 +58,23 @@ _DECIDE = (
 )
 
 
+async def require_research_run(
+    conn: Connection,
+    ctx: TenantContext,
+    bot_id: UUID,
+    version: int,
+    project: str,
+    run_id: UUID,
+    epoch: int,
+    now: datetime,
+) -> UUID:
+    """Lock the active project and task and return the actual task bound to this lease."""
+    task_id = await conn.fetchval(_LIVE, ctx.user_id, bot_id, version, project, run_id, epoch, now)
+    if not isinstance(task_id, UUID):
+        raise CandidateNotFound
+    return task_id
+
+
 def _candidate(row: asyncpg.Record) -> Candidate:
     values = dict(row)
     if isinstance(values["proposal"], str):
@@ -82,17 +100,16 @@ class PostgresCandidateStore(ResearchChanges):
             conn = unit.connection_for(self._db, ctx)
             # A stale model completion cannot write after cancellation, a lease
             # hand-off, project archival or removal of the bot's project access.
-            if not await conn.fetchval(
-                _LIVE,
-                ctx.user_id,
+            await require_research_run(
+                conn,
+                ctx,
                 draft.bot_id,
                 bot_version,
                 draft.scope_id,
                 draft.run_id,
                 lease_epoch,
                 draft.created_at,
-            ):
-                raise CandidateNotFound
+            )
             try:
                 row = await conn.fetchrow(
                     _INSERT,

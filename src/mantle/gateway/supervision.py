@@ -94,6 +94,7 @@ from .model_router import RouterCaller, process_router, query_embedding
 from .quarantine import allowed_preload, isolate_selected, isolated_reader
 from .readiness import DatabaseProvider
 from .report_jobs import ReportWake, follow_reports
+from .research_tools import project_tools
 from .routes.daily import build_inbox
 from .routes.learning import bot_callables as learning_callables
 from .routes.learning_content import content_callables
@@ -236,6 +237,9 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 suggest_edit=edit_suggester(database, clock, ids),
                 write_visual=visual_writer(database, clock, ids),
                 explain_from_known=learning_explain,
+            ),
+            *project_tools(
+                database, clock, ids, events, bot_store, tasks, proposals=permissions is not None
             ),
             *build_experiment_tools(
                 PostgresExperimentStore(database),

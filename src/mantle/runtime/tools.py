@@ -134,6 +134,9 @@ class ToolContext:
     invocation: JsonObject | None = field(default=None, repr=False)
     check_run: Callable[[], Awaitable[None]] | None = field(default=None, repr=False)
 
+    # Set by the native dispatcher only after the permission gate returned no pending action.
+    permission_checked: bool = field(default=False, repr=False)
+
     def readable(self, scope_id: str) -> bool:
         """The bot's knowledge boundary: its own scope, its projects and the user root."""
         if scope_id == f"user:{self.tenant.user_id}":
