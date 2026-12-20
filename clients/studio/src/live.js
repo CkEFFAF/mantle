@@ -11,7 +11,9 @@ const API = {
     if (LIVE.csrf) return LIVE.csrf;
     const r = await fetch('/v1/auth/session', { credentials: 'same-origin', headers: { Accept: 'application/json' } });
     if (r.status === 401) { location.replace('/login'); throw new Error('auth') }
-    const s = await r.json(); LIVE.csrf = s.csrf_token; LIVE.uid = s.user_id; return LIVE.csrf;
+    const s = await r.json();
+    if (LIVE.uid && s.user_id !== LIVE.uid) { location.reload(); throw new Error('auth') }
+    LIVE.csrf = s.csrf_token; LIVE.uid = s.user_id; return LIVE.csrf;
   },
   async req(method, path, body) {
     const h = { Accept: 'application/json' };
@@ -869,7 +871,7 @@ document.addEventListener('click', e => {
  * 学习空间 → 课程；知识点按已懂 / 主干 / 其余分组；已接受的联系画在网上，AI 候选进「挂接」。
  * 资料由学习教练抽取（群聊任务），候选按你的接入设置自动接入或等你确认。没有学习空间时保留原型示例。
  */
-const LEARN = { on: false, spaces: [], graphs: new Map(), sources: new Map() };
+const LEARN = { on: false, refresh: 0, spaces: [], graphs: new Map(), sources: new Map() };
 const LT_CODE = { 前置: 'pre', 因果: 'cause', 组成: 'part', 类比: 'ana', 对立: 'con', 举例: 'ex' };
 const LT_NAME = { pre: '前置', cause: '因果', part: '组成', ana: '类比', con: '对立', ex: '举例', undecided: '待定' };
 const LEARN_SAMPLE = Object.assign({}, COURSES);
@@ -914,23 +916,32 @@ async function dutyHistory(assigned) {
   return tasks.filter(Boolean);
 }
 async function liveDuties() {
-  const version = ++DUTY.refresh;
+  const version = ++DUTY.refresh, owner = LIVE.uid;
   try {
     const [assigned, books] = await Promise.all([API.get('/v1/duties'), API.get('/v1/learning/shelf')]);
     // Load potentially sensitive drafts only when the collaboration log is open.
     const showLog = !!document.querySelector('.forge');
     const tasks = showLog ? await dutyHistory(assigned) : [];
-    if (version !== DUTY.refresh) return;
-    Object.assign(DUTY, { assigned, books: books.filter(b => b.status !== 'archived').map(dutyBook), tasks, failed: false });
+    await learningOwner(owner);
+    if (version !== DUTY.refresh || owner !== LIVE.uid) return;
+    Object.assign(DUTY, { assigned, books: books.filter(b => b.status !== 'archived' && readerId(b.id)).map(dutyBook), tasks, failed: false });
+    if (reader && !DUTY.books.some(b => b.id === reader.book.id && b.space_id === reader.book.space_id)) closeReader();
     if (!DUTY.books.some(b => b.id === S.bk.job)) S.bk.job = DUTY.books[0]?.id || null;
     if (showLog) await dutyDetail(S.bk.job);
-  } catch (_) { if (version === DUTY.refresh) DUTY.failed = true }
+  } catch (_) {
+    if (version !== DUTY.refresh || owner !== LIVE.uid) return;
+    Object.assign(DUTY, { failed: true, books: [], tasks: [], detail: null });
+    closeReader();
+  }
 }
 async function dutyDetail(id) {
   if (DUTY.detail?.book.id !== id) DUTY.detail = null;
   if (!id) return;
-  const detail = await API.get('/v1/learning/books/' + id);
-  if (S.bk.job === id && detail.book.id === id) DUTY.detail = detail;
+  const {refresh} = DUTY, owner = LIVE.uid;
+  const detail = await API.get('/v1/learning/books/' + encodeURIComponent(id));
+  await learningOwner(owner);
+  if (refresh === DUTY.refresh && owner === LIVE.uid && S.bk.job === id && detail.book.id === id &&
+      DUTY.books.some(b => b.id === id && b.space_id === detail.book.space_id)) DUTY.detail = detail;
 }
 async function assignDuties(team, original) {
   if (!DUTY.assigned || DUTY.failed) throw Error();
@@ -1008,7 +1019,7 @@ function dutyLog(t) {
 function dutyOutline(c) {
   const pending = DUTY.tasks.some(t => t.subject.chapter_id === c.id && t.duty === 'learning.outline' &&
     ['running','waiting','paused','queued'].includes(t.status));
-  const parts = c.outline.parts.map(p => esc(p.heading) + ' · ' + esc(p.labels.join('、'))).join('<br>');
+  const parts = (c.outline.parts || []).map(p => esc(p.heading) + ' · ' + esc(p.labels.join('、'))).join('<br>');
   const writer = DUTY.assigned['learning.write'];
   return `<div class="fgact"><div><b>${c.idx + 1}. ${esc(c.title)}</b><p class="small">${parts}</p>
     ${c.outline.missing?.length ? `<p class="small muted">缺少：${esc(c.outline.missing.join('、'))}</p>` : ''}
@@ -1021,7 +1032,8 @@ function dutyForge() {
   const team = dutyTeam();
   return `<div class="forge"><div class="fgtabs">${DUTY.books.map(book =>
     `<button aria-pressed="${book.id === b?.id}" data-act="fgJob" data-id="${book.id}">${esc(book.title)} <span class="small muted">${DUTY_STATE[book.status] || '—'}</span></button>`).join('')}</div>
-    ${b ? `<div class="fghead">${coverSvg(b,70)}<div><b class="fgt">${esc(b.title)}</b><p class="small muted">${DUTY_STATE[b.status] || '—'}</p></div></div>` : ''}
+    ${b ? `<div class="fghead">${coverSvg(b,70)}<div><b class="fgt">${esc(b.title)}</b><p class="small muted">${DUTY_STATE[b.status] || '—'}</p></div>
+      ${chapters.some(readableChapter) ? `<button class="btn primary sm2" data-act="bkOpen" data-id="${esc(b.id)}" data-read>阅读已生成章节</button>` : ''}</div>` : ''}
     <ol class="lanes">${ROLES.map(([r,n,d]) => {
       const task = DUTY.tasks.find(t => t.duty === DUTY_ROLES[r] && ((b && t.subject.space_id === b.space_id) ||
         chapters.some(c => c.id === t.subject.chapter_id)));
@@ -1087,6 +1099,7 @@ document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]');
   if (!b) return;
   const { act, id, version, decision } = b.dataset;
+  if (act === 'bkBack') { void liveDuties().then(render); return }
   if (nw?.real && DUTY.busy && act.startsWith('nw')) { e.stopImmediatePropagation(); return }
   if (act === 'lNew') { e.stopImmediatePropagation(); openDutyWizard(); return }
   if (nw?.real && (act === 'nwGoal' || act === 'nwDepth')) nw.topic = document.getElementById('nwT').value;
@@ -1104,6 +1117,9 @@ document.addEventListener('click', e => {
     e.stopImmediatePropagation();
     const book = DUTY.books.find(b => b.id === id) || DUTY.books.find(b => b.status === id);
     if (book) { S.bk.job = book.id; if (COURSES[book.space_id]?._real) S.lc = book.space_id }
+    if (act === 'bkOpen' && book && (book.status === 'done' || b.hasAttribute('data-read'))) {
+      void openLiveBook(book); return;
+    }
     S.ws = 'learning'; openPanel('forge'); render();
     dutyAction(); return;
   }
@@ -1132,13 +1148,14 @@ setInterval(async () => {
 
 function learnBots() { return LIVE.spaces?.learning || null }
 async function liveLearning() {
-  const spaces = await API.get('/v1/learning/spaces').catch(() => null);
-  if (!spaces) return;
-  LEARN.on = true; LEARN.spaces = spaces;
-  await liveDuties();
-  if (!spaces.length) return;   // 还没有学习空间：保留示例教程
+  const refresh = ++LEARN.refresh, owner = LIVE.uid;
+  const [spaces] = await Promise.all([API.get('/v1/learning/spaces').catch(() => []), liveDuties()]);
+  if (refresh !== LEARN.refresh || owner !== LIVE.uid) return;
   const graphs = await Promise.all(spaces.map(s => API.get('/v1/learning/graph?space=' + s.id).catch(() => null)));
   const sources = await Promise.all(spaces.map(s => API.get('/v1/learning/sources?space=' + s.id).catch(() => [])));
+  if (refresh !== LEARN.refresh || owner !== LIVE.uid) return;
+  LEARN.on = true; LEARN.spaces = spaces;
+  LEARN.graphs.clear(); LEARN.sources.clear();
   for (const key of Object.keys(COURSES)) delete COURSES[key];
   spaces.forEach((s, i) => {
     const g = graphs[i]; if (!g) return;
@@ -1172,6 +1189,9 @@ async function liveLearning() {
     S.lc = prev;
     void name;
   });
+  // The shell always calls km(), even outside Learning. Never fall back to a sample course.
+  if (!Object.keys(COURSES).length) COURSES.empty = { id:'empty', title:'学习', total:0,
+    known:[], trunk:[], more:[], links0:[], chapters:[], notes:[], materials:[], feyn:[] };
   if (!COURSES[S.lc]) S.lc = Object.keys(COURSES)[0];
 }
 function realCourse() { const c = COURSES[S.lc]; return c && c._real ? c : null }

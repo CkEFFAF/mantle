@@ -1691,7 +1691,7 @@ function impModal(){document.getElementById('limp')?.remove();if(!imp)return;con
     <div class="kfilter">${s.known.map(([id,n],i)=>{const st=imp.known[i]||0;return `<button aria-pressed="${st===0}" data-act="impKnown" data-i="${i}">${['✓ 已懂','？不太懂','≠ 同名不是一回事'][st]} · ${n}</button>`}).join('')}</div>
     <div class="kbox ok2" style="margin:0"><b>找到 ${imp.nodes.length*2-1} 条候选联系</b><span class="small muted"> 每条附原文片段；高把握的结构类联系会按接入设置自动接入（虚线待验证）</span></div>`;
   if(imp.step===3)body=`<label class="vopt"><input type="radio" name="ip" data-act="impPur" value="new" ${imp.pur==='new'?'checked':''}><span><b>开始一个新的学习</b><span class="small muted">建学习空间，主干进章节，候选联系进入挂接</span>${imp.pur==='new'?`<input class="field" style="margin-top:6px" data-act="impName" value="${esc(imp.name)}" aria-label="学习空间名称">`:''}</span></label>
-    <label class="vopt"><input type="radio" name="ip" data-act="impPur" value="ref" ${imp.pur==='ref'?'checked':''}><span><b>作为参考加入现有空间</b><span class="small muted">新概念进入挂接，已有节点追加出处；随时可以移除（按带来的节点和联系撤回）</span>${imp.pur==='ref'?`<select class="field" style="margin-top:6px" data-act="impTo">${Object.values(COURSES).map(c=>`<option value="${c.id}" ${imp.to===c.id?'selected':''}>${c.title}</option>`).join('')}</select>`:''}</span></label>`;
+    <label class="vopt"><input type="radio" name="ip" data-act="impPur" value="ref" ${imp.pur==='ref'?'checked':''}><span><b>作为参考加入现有空间</b><span class="small muted">新概念进入挂接，已有节点追加出处；随时可以移除（按带来的节点和联系撤回）</span>${imp.pur==='ref'?`<select class="field" style="margin-top:6px" data-act="impTo">${Object.values(COURSES).map(c=>`<option value="${esc(c.id)}" ${imp.to===c.id?'selected':''}>${esc(c.title)}</option>`).join('')}</select>`:''}</span></label>`;
   d.innerHTML=`<div class="lmbox" style="max-width:640px"><div class="lmh"><h3>导入材料</h3><button class="iconbtn sm" data-act="impClose" aria-label="关闭">${ic('x',16)}</button></div>
    <ol class="impsteps">${steps.map((t,i)=>`<li class="${imp.step===i+1?'on':imp.step>i+1?'done':''}">${i+1}. ${t}</li>`).join('')}</ol>${body}
    <div class="impbtns">${imp.step>1?`<button class="btn sm2" data-act="impBack">上一步</button>`:''}${imp.step<3?`<button class="btn primary sm2" data-act="impNext" ${imp.loading?'disabled':''}>${imp.step===1?'抽取知识点和联系':'下一步'}</button>`:`<button class="btn primary sm2" data-act="impCommit">${imp.pur==='new'?'创建学习空间':'加入'}</button>`}</div></div>`;document.body.appendChild(d)}
@@ -1949,7 +1949,7 @@ function coverSvg(b,w=150){const h=Math.round(w*1.28),c=b.color,ink=b.ink;const 
   loop:`<g stroke="${ink}" stroke-width="1.8" fill="none" opacity=".8"><path d="M82 100a26 26 0 1 1 8 19"/><path d="m84 112 6 7 8-4"/><circle cx="108" cy="100" r="5" fill="${ink}"/></g>`}[b.motif]||'';
   return `<svg class="cover" viewBox="0 0 160 205" width="${w}" height="${h}" role="img" aria-label="封面：${esc(b.title)}"><rect width="160" height="205" rx="8" fill="${c}"/><rect width="12" height="205" rx="3" fill="${ink}" opacity=".12"/>
    ${[150,160,170,180].map(y=>`<path d="M24 ${y}h120" stroke="${ink}" opacity=".14"/>`).join('')}
-   <text x="24" y="22" font-size="6.5" fill="${ink}" opacity=".7" letter-spacing=".5">MANTLE 学习 · ${b.date.replace('-','.')}</text>
+   <text x="24" y="22" font-size="6.5" fill="${ink}" opacity=".7" letter-spacing=".5">MANTLE 学习 · ${esc(b.date.replace('-','.'))}</text>
    <text x="24" y="46" font-size="17" font-family="Georgia,'Songti SC',serif" font-style="italic" fill="${ink}">${esc(b.cv[0])}</text>
    <text x="24" y="64" font-size="10.5" font-weight="700" fill="${ink}">${esc(b.cv[1])}</text>${mot}
    <rect x="96" y="186" width="50" height="11" rx="2" fill="none" stroke="${ink}" opacity=".5"/><text x="121" y="194" font-size="5.5" fill="${ink}" text-anchor="middle" opacity=".8">${esc(b.cvs)}</text></svg>`}
@@ -1971,7 +1971,7 @@ PANEL_EXTRA.shelf=()=>{const f=S.bk.filter,q=S.bk.q.trim();const shelf=LIVE.on?D
      const st=b.status==='gen'?`<span class="sbadge gen"><span class="dotpulse"></span>${b.badge} ${jobPct(b.id)}%</span>`:b.status==='approve'?`<span class="sbadge appr">${b.badge}</span>`:`<span class="sbadge">${b.badge}</span>`;
      return mon+`<li class="tli"><span class="tld">${b.date}</span><button class="tlc" data-act="bkOpen" data-id="${b.id}" aria-label="打开 ${esc(b.title)}">${coverSvg(b,128)}<span class="tlt"><span class="tlk"><b class="kind k-${b.kind}">${b.kind}</b>${st}</span><span class="tlh">${esc(b.title)}</span><span class="tlx">${esc(b.desc)}</span>
        <span class="tlf">${b.status==='done'||b.status==='gen'?`<span class="small muted">${(CONTENT[b.id]||[]).length} 章 · 读 ${p.r}/${p.all} 节${b.listen?' · 听完约 '+b.listen+' 分钟':''}</span>${ls.length?`<span class="mbar sm">${[0,1,2,3,4].map(l=>{const v=ls.filter(x=>x===l).length;return v?`<span class="lv${l}" style="flex:${v}">${LV[l][0]}</span>`:''}).join('')}</span>`:''}`:`<span class="small muted">大纲 ${COURSES[b.course].trunk.length} 章 · 资料 ${SRCS[b.id].length} 份</span>`}
-       <span class="agrow">${[...new Set(Object.values(b.team))].slice(0,4).map(a=>agentChip(a,1)).join('')}</span></span></span></button></li>`}).join('')||'<li class="empty">没有符合的内容</li>'}</ol></div>`};
+       <span class="agrow">${[...new Set(Object.values(b.team))].slice(0,4).map(a=>agentChip(a,1)).join('')}</span></span></span></button></li>`}).join('')||`<li class="empty">${LIVE.on&&DUTY.failed?'书架加载失败，请重新打开':LIVE.on&&!DUTY.assigned?'正在读取书架…':'没有符合的内容'}</li>`}</ol></div>`};
 
 /* 学习内容阅读器 */
 let curSrc=[];
@@ -2123,10 +2123,10 @@ learnNav=function(){const k=km(),s=kstats();const shelf=LIVE.on?DUTY.books:BOOKS
   const gen=shelf.filter(b=>['gen','generating'].includes(b.status)).length,ap=LIVE.on?shelf.filter(b=>b.status==='awaiting_approval').length:BOOKS.filter(b=>b.status==='approve').length+Object.values(JOBS).filter(j=>Object.values(j.stage).includes('approve')&&!j.newflow).length;
   return `<div style="padding:12px 16px 0"><button class="btn primary" style="width:100%" data-act="lNew">${ic('plus',15)}学一个新东西</button></div>
    <div class="sec-label"><span>今天</span><button data-act="lOverview">学习总览</button></div><div class="ltoday">
-    <button data-act="kmMode" data-m="review">${ic('repeat',15)}<span>复习到期</span><em>${Math.max(1,s.iso.length)}</em></button>
+    <button data-act="kmMode" data-m="review">${ic('repeat',15)}<span>复习到期</span><em>${LIVE.on?'—':Math.max(1,s.iso.length)}</em></button>
     <button data-act="goForge" data-id="${LIVE.on?'awaiting_approval':(BOOKS.find(b=>b.status==='approve')||{}).id||'tf'}">${ic('check2',15)}<span>等你批准</span><em class="${ap?'warn':''}">${ap}</em></button>
     <button data-act="goForge" data-id="${LIVE.on?'generating':(BOOKS.find(b=>b.status==='gen')||{}).id||'tf'}">${ic('wand',15)}<span>生成中</span><em>${gen}</em></button>
-    <button data-act="kmIso">${ic('target',15)}<span>孤立的点</span><em class="${s.iso.length?'warn':''}">${s.iso.length}</em></button></div>
+    <button data-act="kmIso">${ic('target',15)}<span>孤立的点</span><em class="${s.iso.length?'warn':''}">${LIVE.on&&!realCourse()?'—':s.iso.length}</em></button></div>
    <div class="sec-label"><span>学习收纳</span><button data-act="bkBack">全部</button></div><div class="navbooks">${shelf.slice(0,5).map(b=>{const p=LIVE.on?null:bookProg(b);return `<button class="nb${S.bk.id===b.id?' on':''}" data-act="bkOpen" data-id="${b.id}">${coverSvg(b,26)}<span><b>${esc(b.title)}</b><small class="muted">${LIVE.on?DUTY_STATE[b.status]:b.status==='done'?`读 ${p.r}/${p.all} 节`:b.badge}</small></span></button>`}).join('')}</div>`};
 learnTop=function(){return `<button class="chip primary-chip" data-act="lNew">${ic('plus',14)}学一个新东西</button><button class="iconbtn" data-act="bkBack" aria-label="学习收纳" title="学习收纳">${ic('books',16)}</button><button class="iconbtn" data-act="kmMode" data-m="review" aria-label="复习" title="复习">${ic('repeat',16)}</button>
   <button class="iconbtn" data-act="lVoice" aria-label="配音设置" title="配音设置">${ic('speaker',16)}</button><button class="iconbtn" data-act="lMobile" aria-label="手机端预览" title="手机端预览">${ic('phone',16)}</button>`};
@@ -2829,7 +2829,7 @@ document.addEventListener('dragstart',e=>{const li=e.target.closest&&e.target.cl
 document.addEventListener('dragover',e=>{const li=e.target.closest&&e.target.closest('.qorder li');if(li&&qzdrag){e.preventDefault();document.querySelectorAll('.qorder li.over').forEach(x=>x.classList.remove('over'));li.classList.add('over')}});
 document.addEventListener('drop',e=>{const li=e.target.closest&&e.target.closest('.qorder li');if(!li||!qzdrag)return;e.preventDefault();const s=QZ.sess[qzdrag.s];const v=qst(s,qzdrag.q).draft.v;const [it]=v.splice(qzdrag.pos,1);v.splice(+li.dataset.pos,0,it);qzdrag=null;renderMain()});
 document.addEventListener('dragend',()=>{qzdrag=null;document.querySelectorAll('.qorder li.dragging,.qorder li.over').forEach(x=>x.classList.remove('dragging','over'))});
-const _ln8=learnNav;learnNav=function(){return _ln8().replace('<button data-act="kmIso">',`<button data-act="qzTab" data-t="per">${ic('medal',15)}<span>本周小测</span><em>6 题</em></button><button data-act="kmIso">`)};
+const _ln8=learnNav;learnNav=function(){if(LIVE.on)return _ln8();return _ln8().replace('<button data-act="kmIso">',`<button data-act="qzTab" data-t="per">${ic('medal',15)}<span>本周小测</span><em>6 题</em></button><button data-act="kmIso">`)};
 
 /* ---------- 个人日常：日历、目标、待办、信息库、AI 热点、设备代办、每日汇报 ---------- */
 P.trophy='<path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3"/>';
