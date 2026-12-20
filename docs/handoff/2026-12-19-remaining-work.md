@@ -2,7 +2,11 @@
 
 本文件是 `studio/prototype-live` 分支（截至 `02cfc8c`）的交接说明：哪些已经做完、怎么做的、偏离了规格的地方、还剩什么、每一项的设计与验收要求。接手者先读 `AGENTS.md`，再读本文件，然后按 §5 的顺序开发。
 
-> **状态说明**：§2 列出的代码全部已提交到本分支，但**没有运行测试**（所有者要求「先开发完，统一测试」），也**没有部署**（线上停在 studio-0059 / 迁移 0056）。`docs/roadmap.md` 里的状态列尚未同步，以本文件为准；合并后再更新路线图。
+> **分支验收进度（截至 `ce8a026`）** 本轮未合并 main，未部署，未更改线上界面。上次交接记录的线上版本为 studio-0059 / 0056，开发分支迁移到 0071。合并后再更新路线图。
+>
+> Windows 本地执行 `uv sync --locked`、Ruff 检查及格式、mypy、6 条 import-linter 契约均通过。单元测试 1,271 项通过，4 项由原有平台条件跳过。PostgreSQL 集成套件通过 744 项，之后新增 5 项 outbox 测试并重跑 9 项 WebSocket 测试，14 项均通过。升级恢复演练使用本地测试数据，覆盖 0050a 和 0056 至 0071。Linux 验证、真机、性能与线上验收另计。
+>
+> **下一项** 按 §3.1、§5 做无会话职能任务和本地 Agent，再接通实验员诊断。
 
 ## 1. 基本约定（必须遵守，详见 AGENTS.md）
 
@@ -17,7 +21,7 @@
 - **内置 AI 原则**（`docs/specs/0007`、记忆 builtin-vs-external-ai）：固定工作交给专职 bot，bot 写入一律是建议 / 草稿 / 候选，由用户确认。
 - **科研原则（所有者 2026-12-19 明确要求）**：实验中的每一步都必须是确定性的 SDK 调用或 `python -m mantle_sdk …` 命令 / 服务器规则，**不能依赖 Agent 去完成**。bot 只读和提建议。
 
-## 2. 已完成但未测试、未部署
+## 2. 原交接时已完成的实现（本轮验证见页首）
 
 ### 2.1 实际迁移编号
 
@@ -78,16 +82,16 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 
 ## 3. 已知缺口（已做部分里需要补的）
 
-- **契约测试缺失**：科研的 9 个存储（research、research_runs、research_events、research_findings、research_queue、research_rules、research_auto，以及学习的 sites、visuals）只登记了跨租户用例，没有 `tests/integration/test_*_store.py` 契约测试文件（fake + postgres 参数化）。单元测试只有 `tests/unit/test_research_events.py`（分类与指纹）。科研服务和路由都没有单元 / 路由测试。
-- **SDK 测试缺失**：快照（临时 git 仓库、伪造 `nvidia-smi`）、脱敏、止损四种规则、声明式核验、测试集流程（批准 / 拒绝 / 超时）、队列 CLI、worker 的 `sample()/changed()`、监管器。
-- ✅ 已由 `acc08be` 完成。~~**SDK worker 未拉取停止信号**~~：服务器已有 `GET /v1/research/queue/devices/{id}/signals` 与 `POST /stops/{id}/delivered`，`_worker.py` 需要在每轮循环里取信号，对本 worker 启动的子进程发 SIGTERM，然后回执 `delivered`（`Worker` 需要记录 item → Popen 映射，`supervise` 需要把 Popen 交给调用者）。
-- **`escalate_to_bot` 未接 bot**：`Engine` 的 `escalate` 回调为空，触发时记录 `no bot connected`。需要在 `routes/research_auto.py` 的 `build_engine` 里注入：按工作面找到「实验员」bot 与其对话，调用 `routes/daily_tasks.py` 的 `hand_to_bot(...)`，把事件包作为 brief；bot 回复必须是结构化 `{diagnosis, confidence, proposed_actions}`，否则记失败、不重试（m32 §4.15.6）。
-- ✅ 已由 `c677563` 完成。~~**通知没有进收件箱**~~：`notify` 只写入触发记录，`GET /v1/research/auto/notifications` 列出。收件箱 `Notice` 需要 task/approval/message 等目标；方案二选一：给 `NoticeSource` 增加研究触发 id（需要迁移与 m22 规格修改），或把通知挂到一个「研究动态」任务上。
+- ✅ `68efba5`、`e7d2ecc`、`f3d85e6` 补齐学习 sites、visuals 和 7 个科研存储的内存 / PostgreSQL 双实现契约测试，以及科研服务、路由测试。`561f81a` 增加规则触发预占与中断保护。
+- ✅ `d537013`、`acc08be` 补充 SDK 离线测试，覆盖脱敏、止损、核验、评测、队列、GPU 采样、监管与停止回执。
+- ✅ `acc08be` Worker 只终止本进程启动且仍存活的匹配子进程。回执失败在进程内重试，重启后不保留。模拟进程验证通过，待真机验证。
+- **`escalate_to_bot` 待接入**。按 §3.1 通过职能任务提交受限事件包。原提议的 `hand_to_bot` 会写可见用户消息，不符合无会话要求。实验员仅输出结构化 `{diagnosis, confidence, proposed_actions}` 建议，无权执行实验。格式不符记失败且不重试，执行去重与预算限制（m32 §4.15.6）。
+- ✅ `c677563` 科研通知随触发记录结算入队，投递前复核归属与结果。复用现有收件箱来源，无新增迁移。
 - **队列 ETA**（m32 §4.5 最后一条）没做。
-- **`research.*` 事件没进 outbox / WebSocket 频道 `research:<scope>`**（m32 §3.3），前端目前只能轮询。
+- ✅ `ce8a026` 现有科研事件接入事务 outbox 和 `research:<scope>`。快照过期、周报就绪分别随 R-09、R-10 实现，前端订阅和重取随 R-13 接入。
 - **研究文档 revision 去抖**：`bump_revision` 已有，但还没有从资料库协同文档更新事件调用它。
-- **bench/budgets.json**：反向链接、看板刷新、想法树三个性能预算未加。
-- SDK `README.md` 未更新到 0.3。
+- ✅ `a4e701e` 已登记三项科研性能预算并支持离线报告检查。实际负载测量待做。
+- ✅ `acc08be` SDK 0.3 文档已更新。
 
 ### 3.1 与 0007 设计未对齐（影响所有 Bot 相关开发，优先处理）
 
@@ -152,7 +156,7 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 
 1. **补测试让 CI 变绿**（不改功能）：`uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run lint-imports && uv run pytest tests/unit`，再跑 `tests/integration`。修复类型与逻辑问题；为 §3 列出的存储补契约测试，为科研服务 / 路由 / SDK 补单元测试。
 2. §3.1：职能任务 + 专职 Bot 可用本地 Agent 执行（之后的 R-12、学习前端、P 系列都依赖它）。
-3. §3 的其余缺口：`escalate_to_bot` 接 bot、outbox 事件（停止信号与收件箱通知已完成）。
+3. §3 的其余缺口。接入实验员、队列 ETA、研究文档修订去抖。
 4. R-09 → R-10 → R-11 → R-12（含 escalate）→ R-13 / R-14。
 5. 学习前端（L-05、L-10、L-11、L-14、L-12）→ L-15。
 6. W-01 → W-02 → W-03 → W-06（含 L-13）→ W-07 → W-08 → W-04/05 → W-09。
