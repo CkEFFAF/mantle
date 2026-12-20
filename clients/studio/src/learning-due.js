@@ -82,11 +82,13 @@ function duePanel(el) {
 async function saveDue(p,s,path,body,check) {
   const r=p.review, graph=!body.rating;
   const valid=()=>practiceActive(p,'review') && document.getElementById('main') && dueSelection(p).id===s.id;
+  let sent=false;
   r.busy=true;
   paintPractice(p);
   try {
     await learningOwner(p.owner);
     if (!valid()) return;
+    sent=true;
     const reply=await API.post('/v1/learning/'+path,body);
     await learningOwner(p.owner);
     if (!valid()) return;
@@ -106,6 +108,12 @@ async function saveDue(p,s,path,body,check) {
     // A lost response may still have committed. Read the queue, never retry the POST.
     try {
       if (practiceActive(p,'review') && document.getElementById('main')) await reloadPractice(p,graph);
+      else if (sent) {
+        // The old space may be restored from cache after the request completes.
+        p.loaded=false;
+        if (graph) p.retryGraph=true;
+        else if (!practiceCurrent(p) && p.node===s.id) p.node=null;
+      }
     } finally {
       r.busy=false;
       if (practiceActive(p,'review') && document.getElementById('main')) paintPractice(p);
@@ -137,7 +145,7 @@ document.addEventListener('click',e=>{
   else if (due==='rate' && s.row) {
     const rating=Number(b.dataset.rating);
     if (!Number.isInteger(rating) || !dueRatings[rating-1]) return;
-    return void saveDue(p,s,'review/'+s.id,{rating},v=>v?.node_id===s.id &&
+    return void saveDue(p,s,'review/'+s.id,{rating,expected_reps:s.row.reps},v=>v?.node_id===s.id &&
       v.reps===s.row.reps+1 && Number.isFinite(v.stability) && v.stability>0 && Number.isFinite(Date.parse(v.due_at)));
   } else if (due==='angle' && LT.includes(type)) s.draft.type=type;
   else if (due==='suggest' && s.suggest) {

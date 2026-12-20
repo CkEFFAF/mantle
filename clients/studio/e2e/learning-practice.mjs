@@ -12,6 +12,7 @@ try {
   page.on('pageerror',err=>{errors.push(err.message);console.error(err.stack)})
   const raw='</textarea><img src=x onerror="throw Error(123)">'
   const privateText='本次练习的私有回答'+raw
+  const outline='原因 → 过程 → 结论'+raw
   const files={'/':'index.html','/studio/app.css':'app.css','/studio/app.js':'app.js'}
   const data={
     '/v1/auth/session':{user_id:'owner',csrf_token:'fixture'},
@@ -49,7 +50,7 @@ try {
       nodes:list,links:[],suggestions:[],memberships:list.map(n=>({node_id:n.id,space_id:space,role:'trunk',state:'joined'})),
     }})
     if (p==='mastery') return route.fulfill({json:list.map(n=>({node_id:n.id,level:0,confirmed_links:0,angles:0,checks:[]}))})
-    if (path!==prefix+p || !/^(feynman|interviews)(\/|$)/.test(p)) {
+    if (path!==prefix+p || !/^(feynman|interviews)(\/|$)/.test(p) && !p.endsWith('/enqueue')) {
       if (method!=='GET' && path!=='/v1/workspaces/bootstrap') unknown.push(path)
       return route.fulfill({json:data[path]??[]})
     }
@@ -64,6 +65,9 @@ try {
       const complete=question.attempts>4
       return route.fulfill({json:{feynman:question,covered:complete?[0,1]:[0],complete}})
     }
+    if (p.endsWith('/enqueue')) {
+      return route.fulfill({json:{node_id:invalid?'wrong':p.split('/')[1],reps:0,due_at:'2026-12-21T10:15:00Z'}})
+    }
     if (p==='interviews') {
       const q='面试题 '+(++round)+raw
       interview={id:'int'+round,node_id:body.node_id,question:q,turns:[{q}],version:1,
@@ -77,8 +81,12 @@ try {
       else {
         i.turns.push({a:body.text})
         const n=i.turns.filter(t=>t.follow_up).length
-        i.finished=n===4 || (n===1 && round===1)
-        i.passed=i.finished?round===1:null
+        i.finished=n===4 || (n===1 && round===1) || round===3
+        i.passed=i.finished?round!==2:null
+        if (i.finished && round!==3) {
+          i.summary=outline
+          i.gaps=i.passed?[]:['source','elsewhere']
+        }
         i.covered=i.passed?[0,1]:[0]
         if (!i.finished) i.turns.push({follow_up:'继续解释第 '+(n+1)+' 处'+raw})
       }
@@ -144,6 +152,17 @@ try {
   assert.equal(await host.locator('img').count(),0)
   await btn('answer').click()
   assert.equal(calls.length,3)
+  assert.equal(calls.some(c=>c.p.endsWith('/enqueue')),false)
+  assert.equal(await btn('enqueue').getAttribute('data-gap'),'target')
+  invalid=true
+  await btn('enqueue').click()
+  await alert.waitFor()
+  assert.doesNotMatch(await host.innerText(),/已加入复习/)
+  invalid=false
+  await double('enqueue','review/target/enqueue')
+  await host.getByText('已加入复习').waitFor()
+  assert.deepEqual(last().body,{})
+  assert.equal(await btn('enqueue').count(),0)
   await write(explanation+'。环节')
   await host.locator('.krs .okc').waitFor()
   assert.equal(await host.locator('.kchain li.ok').count(),2)
@@ -183,6 +202,8 @@ try {
   await host.getByText(/继续解释第 1 处/).waitFor()
   assert.deepEqual(last().body,{text:privateText,expected_version:3})
   assert.equal(await host.locator('.krs b').innerText(),'1/2')
+  assert.equal(await btn('note').count(),0)
+  assert.equal(await btn('enqueue').count(),0)
   assert.equal(await editor.inputValue(),'')
   assert.equal(await host.locator('img').count(),0)
   await write('补上遗漏的部分')
@@ -191,6 +212,19 @@ try {
   assert.equal(await host.locator('.krs b').innerText(),'2/2')
   assert.deepEqual(last().body,{text:'补上遗漏的部分',expected_version:4})
   assert.equal(await page.evaluate(str=>[localStorage,sessionStorage].some(s=>JSON.stringify(s).includes(str)),'本次练习的私有回答'),false)
+  assert.ok((await host.locator('.k30').innerText()).includes(outline))
+  assert.equal(await host.locator('.k30 img').count(),0)
+  assert.equal(await btn('enqueue').count(),0)
+  await btn('note').click()
+  const note=page.locator('[data-live-notes]')
+  await note.locator('[data-note-body]').waitFor()
+  assert.equal(await note.locator('[data-note-space]').inputValue(),'a')
+  assert.equal(await note.locator('[data-note-body]').inputValue(),interview.question+'\n\n30 秒答法 · 参考提纲\n'+outline)
+  assert.match(await note.innerText(),/面试/)
+  assert.match(await note.innerText(),/私有/)
+  assert.deepEqual(unknown,[])
+  await note.locator('[data-note="cancel"]').click()
+  await page.locator('.gtab[data-pid="kmap"]').click()
   await btn('start').click()
   for (let i=0;i<5;i++) {
     await write('答第 '+(i+1)+' 问')
@@ -199,6 +233,20 @@ try {
   await host.locator('.krs .badc').waitFor()
   assert.equal(await editor.count(),0)
   assert.equal(await host.locator('.krs b').innerText(),'1/2')
+  // Only gaps belonging to this learning space are actionable.
+  assert.equal(await btn('enqueue').count(),1)
+  assert.equal(await btn('enqueue').getAttribute('data-gap'),'source')
+  await btn('enqueue').click()
+  await host.getByText('已加入复习').waitFor()
+  assert.equal(last().p,'review/source/enqueue')
+  assert.deepEqual(last().body,{})
+  // Older finished replies have neither a speaking outline nor a gap list.
+  await btn('start').click()
+  await write('旧版面试')
+  await host.locator('.krs .okc').waitFor()
+  assert.equal(await host.locator('.k30').count(),0)
+  assert.equal(await btn('note').count(),0)
+  assert.equal(await btn('enqueue').count(),0)
   const late=hold('interviews')
   await btn('start').click()
   await late.sent
@@ -212,7 +260,7 @@ try {
   late.release()
   await late.received
   await alert.waitFor()
-  assert.doesNotMatch(await host.innerText(),/面试题 3/)
+  assert.doesNotMatch(await host.innerText(),/面试题 4/)
   await page.locator('.km2h [data-act="lcSelect"]').selectOption('b')
   await tab('feynman')
   assert.equal(await editor.count(),0)

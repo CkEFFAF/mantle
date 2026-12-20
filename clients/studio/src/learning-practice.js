@@ -2,7 +2,7 @@
  * Feynman GET may create a question, so even that request needs Start. */
 const drillNodes = p => p.graph.nodes.filter(n=>readerId(n.id) && typeof n.label==='string');
 function newDrill(p,mode,node) {
-  return p.practice[mode]={node,focus:p.node,draft:'',broken:[]};
+  return p.practice[mode]={node,focus:p.node,draft:'',broken:[],queued:new Set()};
 }
 function drillResult(d) {
   const {item,covered,checked}=d;
@@ -27,6 +27,20 @@ function drillTurns(item) {
       ${item.turns.slice(1).map(t=>t.hint?`<p class="small muted">提示：${esc(t.hint)}</p>`:
         t.a?`<div class="mine" style="margin:6px 0 0 auto;width:fit-content;max-width:100%;white-space:pre-wrap">${esc(t.a)}</div>`:
           `<div class="kfollow">${ic('chat',14)}${esc(t.follow_up)}</div>`).join('')}</div>`;
+}
+function drillOutline(d) {
+  const i=d.item;
+  return i?.finished && typeof i.summary==='string' && i.summary.trim();
+}
+function drillExtras(p,d) {
+  if (!d.item || d.stale) return '';
+  const text=drillOutline(d), off=d.busy?'disabled':'';
+  const gaps=drillNodes(p).filter(n=>d.broken.includes(n.id));
+  return (text?`<div class="k30"><b>30 秒答法 · 参考提纲</b><p>${esc(text)}</p>
+    <button class="link" data-drill="note" ${off}>存为面试笔记</button></div>`:'')+
+    gaps.map(n=>`<div class="row" style="gap:8px;margin-top:6px">
+      <span class="small">${esc(n.label)}</span>${d.queued.has(n.id)?'<span class="small okc">已加入复习</span>':
+        `<button class="btn sm2" data-drill="enqueue" data-gap="${n.id}" ${off}>把断口加入复习</button>`}</div>`).join('');
 }
 function livePracticeHtml(p,mode) {
   const nodes=drillNodes(p), f=mode==='feynman';
@@ -53,7 +67,7 @@ function livePracticeHtml(p,mode) {
       ${!f && item.turns.filter(t=>t.hint).length<2?button('hint','要提示'):''}</div>`}`:''}
     ${busy?'<p role="status" class="small muted">正在同步…</p>':''}
     ${d.error?`<p role="alert" class="small badc">${esc(d.error)}</p>`:''}
-    ${f && item?drillResult(d):''}
+    ${f && item?drillResult(d):''}${drillExtras(p,d)}
     <p class="small muted">${f && item?.note?esc(item.note):'关键词辅助检查，请自己核对。'}</p></div>`;
 }
 function drillCoverage(indices,rings) {
@@ -96,7 +110,9 @@ function drillReply(p,d,f,act,text,reply) {
             added[0]?.a!==text || added.length!==(finished?1:2) || (!finished && !added[1].follow_up))) throw Error();
       if (!hint) d.draft='';
     }
+    d.broken=finished && Array.isArray(item.gaps)?item.gaps.filter(readerId):[];
   }
+  if (start) d.queued.clear();
   d.item=item;
   d.stale=false;
 }
@@ -151,6 +167,35 @@ async function submitDrill(p,mode,d,act,panel) {
   if (saved && act==='answer' && alive()) await reloadPractice(p);
   else if (f && practiceActive(p,mode)) refreshPracticeGraph(p);
 }
+async function useDrillResult({p,mode,d},btn) {
+  const panel=btn.closest('[data-study-mode]'), id=btn.dataset.gap;
+  const alive=()=>panel?.isConnected && practiceActive(p,mode) && p.practice[mode]===d;
+  const note=btn.dataset.drill==='note', text=drillOutline(d);
+  if (!alive() || d.busy || d.stale || !d.item ||
+      (note?!text:!d.broken.includes(id) || d.queued.has(id) || !drillNodes(p).some(n=>n.id===id))) return;
+  d.busy=true; d.error='';
+  paintPractice(p);
+  try {
+    await learningOwner(p.owner);
+    if (!alive()) return;
+    if (note) return openLiveNote(p.space, d.item.question+'\n\n30 秒答法 · 参考提纲\n'+text,'interview');
+    const saved=await API.post('/v1/learning/review/'+id+'/enqueue',{});
+    if (!alive()) return;
+    await learningOwner(p.owner);
+    if (!alive()) return;
+    if (saved?.node_id!==id || !Number.isInteger(saved.reps) || saved.reps<0 ||
+        typeof saved.due_at!=='string' || !Number.isFinite(Date.parse(saved.due_at))) throw Error();
+    d.queued.add(id);
+    await reloadPractice(p);
+  } catch (err) {
+    if (!alive()) return;
+    if ([401,403,404].includes(err.status)) newDrill(p,mode,d.node).error='该知识点不可用，请重新选择';
+    else d.error=note?'无法打开笔记，请重试':'未确认加入结果，请核对复习列表';
+  } finally {
+    d.busy=false;
+    if (practiceActive(p,mode)) paintPractice(p);
+  }
+}
 function drillEvent(target) {
   const host=target.closest('[data-live-drill]');
   if (!host) return;
@@ -180,5 +225,7 @@ document.addEventListener('click',e=>{
   const btn=e.target.closest('[data-drill]');
   if (!btn) return;
   const ctx=drillEvent(btn);
-  if (ctx) void submitDrill(ctx.p,ctx.mode,ctx.d,btn.dataset.drill,btn.closest('[data-study-mode]'));
+  if (!ctx) return;
+  if (['note','enqueue'].includes(btn.dataset.drill)) return void useDrillResult(ctx,btn);
+  void submitDrill(ctx.p,ctx.mode,ctx.d,btn.dataset.drill,btn.closest('[data-study-mode]'));
 });

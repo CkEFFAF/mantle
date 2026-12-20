@@ -27,7 +27,10 @@ try {
     origin:'ai',status:'accepted',verified:false,evidence:[]}
   const suggestion={...pending,id:'s1',type:'con',src:'alpha1',dst:'alpha0',status:'suggested',note:'',reason:'材料建议'+raw,
     evidence:[{source_id:'source',quote:'原文资料'+raw}]}
-  graphs.alpha.links=[pending]
+  graphs.alpha.links=[pending,
+    {...pending,id:'l2',src:'alpha2',dst:'alpha0',type:'pre'},
+    {...pending,id:'l3',src:'alpha1',dst:'alpha0',type:'part'},
+    {...pending,id:'l4',src:'alpha0',dst:'alpha1'}]
   graphs.alpha.suggestions=[suggestion]
   const card=(node,reps)=>({node_id:node.id,label:node.label,gist:node.gist,reps,
     angles:reps?['举例']:[],add_next:'对立',retrievability:reps?0.615:null,
@@ -130,15 +133,24 @@ try {
   await button('pick').first().click()
   assert.equal(writes.length,0)
   fail=409
-  await button('withdraw').click()
+  assert.equal(await button('withdraw').count(),3) // ask_batch from settings, four eligible
+  await button('withdraw').first().click()
   await panel.locator('[role=alert]').waitFor()
   assert.equal(writes.length,1)
   assert.ok(!(await panel.innerText()).includes('private-error'))
-  await button('verify').click()
-  await button('verify').waitFor({state:'detached'})
+  await button('verify').first().click()
+  await panel.getByText('已核实联系',{exact:true}).waitFor()
+  assert.equal(await panel.locator('[data-due-link="l1"]').count(),0)
+  // Typing exactly the same reason is not the same as accepting a proposal.
+  fail=409
+  await panel.locator('[data-due-to]').selectOption('alpha1')
+  await note.fill(suggestion.reason)
+  await button('connect').click()
+  await panel.locator('[role=alert]').waitFor()
+  assert.equal(await note.inputValue(),suggestion.reason)
   await button('suggest').click()
   assert.equal(await note.inputValue(),suggestion.reason)
-  assert.equal(writes.length,2)
+  assert.equal(writes.length,3)
   await button('connect').click()
   await button('suggest').waitFor({state:'detached'})
   await panel.locator('[data-due-to]').selectOption('alpha2')
@@ -151,13 +163,14 @@ try {
   assert.deepEqual(writes,[
     ['links/l1/verify',{correct:false,version:5}],
     ['links/l1/verify',{correct:true,version:5}],
+    ['links',{src:'alpha0',dst:'alpha1',note:suggestion.reason,type:'con'}],
     ['links/decide',{items:[{id:'s1',action:'accept',type:'con'}]}],
     ['links',{src:'alpha0',dst:'alpha2',note:'复习时新建的联系',type:'cause'}],
   ])
   fail=503
   await grade(2).click()
   await panel.locator('[role=alert]').waitFor()
-  assert.equal(writes.length,5)
+  assert.equal(writes.length,6)
   assert.equal(await button('rate').count(),4)
   const rate=hold('review/alpha0')
   await grade(3).click()
@@ -168,7 +181,7 @@ try {
   await rate.response
   await button('next').waitFor()
   assert.match(await panel.innerText(),/已复习 4 次.*4.21 天/)
-  assert.deepEqual(writes.slice(4),[['review/alpha0',{rating:2}],['review/alpha0',{rating:3}]])
+  assert.deepEqual(writes.slice(5),[['review/alpha0',{rating:2,expected_reps:3}],['review/alpha0',{rating:3,expected_reps:3}]])
   await button('next').click()
   await panel.getByText('扫描',{exact:true}).first().waitFor()
   const late=hold('review/alpha1')
@@ -181,12 +194,21 @@ try {
   await open('empty')
   await panel.getByText(/暂无待复习/).waitFor()
   assert.equal(await button('rate').count(),0)
+  await open('alpha')
+  await panel.getByText(/暂无待复习/).waitFor()
+  assert.equal(await button('rate').count(),0)
+  assert.deepEqual(writes[7],['review/alpha1',{rating:1,expected_reps:0}])
   await open('beta')
+  fail=409
+  await grade(4).click()
+  await panel.getByText(/内容已变化/).waitFor()
+  assert.deepEqual(writes[8],['review/beta0',{rating:4,expected_reps:0}])
+  assert.equal(await button('rate').count(),4)
   session.user_id='another-account'
   const reloaded=page.waitForEvent('framenavigated',frame=>frame===page.mainFrame())
   await grade(4).click()
   await reloaded
-  assert.equal(writes.length,7)
+  assert.equal(writes.length,9)
   assert.deepEqual(errors,[])
   assert.deepEqual(outside,[])
   console.log('Learning review queue, explicit ratings, link decisions, late responses and owner checks passed')
