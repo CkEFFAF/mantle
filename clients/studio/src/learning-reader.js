@@ -6,6 +6,7 @@ const readerId = id => typeof id === 'string' && /^[a-z0-9-]{1,64}$/i.test(id);
 const readerBack = `<button class="btn sm2" data-act="bkBack">${ic('left',14)}返回收纳</button>`;
 const readerUnavailable = text => `<div class="empty">${text} ${readerBack}</div>`;
 function closeReader() {
+  closeReaderMarks();
   reader = null; S.bk.id = null;
   document.getElementById('citepop')?.remove();
 }
@@ -28,7 +29,10 @@ function readerFailure(r) {
   toast('学习内容不可用，请重新打开');
 }
 function leaveReview() {
-  if (!activeReader(reader) || !reader.edit) return true;
+  if (!activeReader(reader)) return true;
+  if (reader.marks?.busy) { toast('标注正在保存，请稍后再试'); return false }
+  if (reader.marks?.form?.text && !confirm('批注还未保存。要放弃当前输入吗？')) return false;
+  if (!reader.edit) return true;
   const {id,text} = reader.edit;
   const saved = reader.sections.find(s=>s.id===id)?.feedback || '';
   return text===saved || confirm('本节反馈还未保存。要放弃当前输入吗？');
@@ -58,6 +62,7 @@ async function openLiveBook(book) {
 async function openLiveChapter(i,editing=null) {
   if (!activeReader(reader) || !reader.chapters[i]) return;
   if (!editing && !leaveReview()) { renderMain(); return }
+  closeReaderMarks();
   const chapter = reader.chapters[i];
   document.getElementById('citepop')?.remove();
   // Use a new identity even on A → B → A, so old requests cannot win.
@@ -81,6 +86,12 @@ async function openLiveChapter(i,editing=null) {
     r.sections = readableChapter(current) ? sections.sort((a,b) => a.idx - b.idx) : [];
     if (editing && current.status==='draft' && r.sections.some(s=>s.id===editing.id && s.revision===editing.revision))
       r.edit = editing;
+    initReaderMarks(r);
+    if (r.sections.some(s=>s.blocks.some(b=>b.t==='fig'))) {
+      // A large gallery or a stalled response must never block the chapter.
+      // showApprovedFigures hydrates just the matching placeholders when ready.
+      void loadLearningVisuals(r.book.space_id).catch(()=>{});
+    }
     renderMain();
   } catch { readerFailure(r) }
 }
@@ -177,10 +188,10 @@ function reviewAction(r,b,i) {
   if (r.edit) document.querySelector('[data-live-book] [data-feedback]')?.focus();
 }
 const readerText = text => esc(String(text).replace(/\[\[[\da-f-]{36}\|([^\]]+)\]\]/gi,'$1'));
-function readerBlock(b,r) {
+function readerBlock(b,r,k,j) {
   switch (b.t) {
-    case 'p': return `<p>${b.s.map(({text,cite}) => {
-      const label = readerText(text);
+    case 'p': return `<p>${b.s.map(({text,cite},n) => {
+      const label = readerSentence(r,k,j,n,text);
       if (!cite || cite.kind === 'unsourced') return `${label}<span class="nocite-tag">无出处</span>`;
       const i = r.cites.push(cite);
       return `${label}<sup class="cite"><button data-act="readerCite" data-i="${i-1}" aria-label="出处 ${i}">${i}</button></sup>`;
@@ -194,7 +205,12 @@ function readerBlock(b,r) {
       const side = s => ({h:esc(s.h),steps:s.steps.map(esc),end:esc(s.end)});
       return blockHtml(['cmp',{t:esc(b.title),start:esc(b.start),a:side(b.a),b:side(b.b)}]);
     }
-    case 'fig': return `<figure class="bfig"><figcaption>${esc(b.caption)} · 暂不支持显示图解</figcaption></figure>`;
+    case 'fig': {
+      const rows = getLearningVisuals(r.book.space_id);
+      const v = rows.find(x=>x.id===b.visual_id) || rows.find(x=>x.key===b.visual_id);
+      if (!v || v.status!=='approved') return `<figure class="bfig" data-pending-figure="${k}-${j}"><figcaption>${esc(b.caption || '图解')} · 暂无可用图解</figcaption></figure>`;
+      return visualCard(v,{section:r.sections[k], block:j, caption:b.caption});
+    }
     default: return '<p class="small muted">暂不支持显示此内容</p>';
   }
 }
@@ -213,7 +229,7 @@ function showReaderCite(r,button) {
 }
 function liveReaderHtml() {
   const r = reader;
-  if (!activeReader(r)) return readerUnavailable('请从学习收纳打开一本书。');
+  if (S.ws!=='learning' || !activeReader(r)) return readerUnavailable('请从学习收纳打开一本书。');
   const {book:b, chapters, chapter:ch, sections} = r, i = S.bk.ch;
   const forge = `<button class="btn sm2" data-act="goForge" data-id="${b.id}">${ic('wand',14)}生成工坊</button>`;
   if (!ch) return sections ? `<div class="empty">暂无可阅读的章节 ${forge} ${readerBack}</div>` : readerUnavailable('正在读取书籍…');
@@ -227,7 +243,7 @@ function liveReaderHtml() {
     <span class="bkcrumb small muted">${esc(b.title)} / 第 ${i+1} 章</span>
     <select class="bkchsel" data-act="bkChSel" aria-label="跳到章节">${chapters.map((c,j)=>`<option value="${j}" ${i===j?'selected':''}>${j+1}. ${esc(c.title)}</option>`).join('')}</select>
     <span class="bktools"><button class="tool" data-act="bkFs" data-d="-1" aria-label="缩小字号">A−</button>
-      <button class="tool" data-act="bkFs" data-d="1" aria-label="放大字号">A+</button><button class="tool" data-act="lReader" aria-pressed="${!!S.readerView}">读者视图</button><button class="tool" data-act="bookNotes">学习笔记</button></span></div>
+      <button class="tool" data-act="bkFs" data-d="1" aria-label="放大字号">A+</button><button class="tool" data-act="lReader" aria-pressed="${!!S.readerView}">读者视图</button>${readerMarkButton(r)}<button class="tool" data-act="bookNotes">学习笔记</button></span></div>
     <div class="bkgrid"><nav class="bktoc" aria-label="目录"><b class="small muted">目录</b><ol>
     ${chapters.map((c,j)=>`<li class="${i===j?'on':''}"><button data-act="bkCh" data-i="${j}" ${i===j?'aria-current="true"':''}>
       <span class="tci">${j+1}</span><span>${esc(c.title)}</span>${i===j&&count&&count===parts.length?ic('check',13):''}</button>
@@ -240,20 +256,20 @@ function liveReaderHtml() {
         <div class="bsh${draft?' dsech':''}"><h2>${esc(s.title)}</h2>
         ${draft ? `<span class="pill2 ${s.review==='ok'?'run':s.review==='wrong'?'bad2':''}">${({ok:'已采纳',wrong:'有误',pending:'待审核'})[s.review]}</span>
           ${s.rewrites?'<span class="pill2 f-open">已按反馈重写</span>':''}` : ''}</div>
-        ${s.blocks.map(block=>readerBlock(block,r)).join('')}
+        ${s.blocks.map((block,j)=>readerBlock(block,r,k,j)).join('')}
         <div class="bprov"><span class="small muted">${(s.authors||[]).filter(a=>a.role==='write').map(a=>'写作 · '+esc(a.executor)).join('、')}
           ${draft ? '' : ({ok:'已采纳',wrong:'有误',pending:'未审核'})[s.review]}</span>
-          <label class="chk small" style="margin-left:auto"><input type="checkbox" data-act="secRead" data-i="${k}" ${s.read_at?'checked disabled':r.saving?'disabled':''}> ${r.marking===s.id?'保存中…':'读完了'}</label></div>
+          ${readerSectionMarks(r,k)}<label class="chk small" style="margin-left:auto"><input type="checkbox" data-act="secRead" data-i="${k}" ${s.read_at?'checked disabled':r.saving?'disabled':''}> ${r.marking===s.id?'保存中…':'读完了'}</label></div>
         ${draft ? reviewControls(r,s,k) : ''}</section>`).join('') ||
         `<div class="genph">${sections ? '本章暂无正文' : '正在读取章节…'} ${forge}</div>`}</div>
       ${draft ? reviewFooter(r) : ''}<section class="bend"><div class="bnav">${move(i-1)}${move(i+1)}</div></section></article>
-    <aside class="bkrail"><div class="rcard"><b>本章知识点</b><ul class="rnodes">${nodes.map(n=>`<li>${esc(n.label)}</li>`).join('')||'<li>暂无知识点</li>'}</ul></div>
+    <aside class="bkrail">${readerMarkRail(r)}<div class="rcard"><b>本章知识点</b><ul class="rnodes">${nodes.map(n=>`<li>${esc(n.label)}</li>`).join('')||'<li>暂无知识点</li>'}</ul></div>
       <div class="rcard"><b>学习空间资料 ${sources.length}</b><ul class="rsrc">${sources.map(s=>`<li>${esc(s.title)}</li>`).join('')}</ul></div>
       ${forge}</aside></div></div>`;
 }
 const sampleBook = PANEL_EXTRA.book;
 PANEL_EXTRA.book = () => LIVE.on ? liveReaderHtml() : sampleBook();
-for (const id of ['course','visuals','exam','lover','topics','lnote','review','cards','kmap']) {
+for (const id of ['course','exam','lover','topics','review','cards','kmap']) {
   const example = PANEL_EXTRA[id];
   PANEL_EXTRA[id] = () => !LIVE.on || (id === 'kmap' && realCourse()) ? example() :
     readerUnavailable(id === 'kmap' ? '暂无可用的知识网。' : '此面板尚未接入学习数据。');

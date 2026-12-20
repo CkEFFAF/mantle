@@ -21,16 +21,19 @@ const code = [
   'const inspectVisual = (()=>{',strip(library('check')),';return check})();',
   'const contactSheet = (()=>{',strip(sheet),';return sheetSvg})();',
   'function startPlayer(SPEC,EXP,bridge){let LOOP=true;',
+  read('./src/visual-anchors.js'),
   play.replace('>发送</button>', '>放入提问草稿</button>')
       .replace('已发给学习教练，回答会出现在旁边。','请在工作面确认草稿，尚未发送。')
       .replace('>保存</button>', '>添加批注</button>')
       .replace(/^const post = .*$/m, 'const post = (type,payload)=>bridge.postMessage({type,payload});')
       .replace('notes.push(n); ', '')
+      .replace('drawNotes(); drawPins();', 'drawNotes();')
+      .replace('  placeSel();', '  placeSel(); syncPins();')
       .replace('navigator.clipboard && navigator.clipboard.writeText(ref); ', ''),
   '}',
   read('./src/visual-frame.js'),
 ].join('\n')
-if (code.includes('已发给学习教练') || !code.includes('bridge.postMessage')) throw Error('Unexpected player actions')
+if (code.includes('已发给学习教练') || !code.includes('bridge.postMessage') || !code.includes('placeSel(); syncPins();')) throw Error('Unexpected player actions')
 const tag = createHash('sha256').update(code).digest('hex').slice(0,12)
 const html = start
   .replace("script-src 'unsafe-inline'", "script-src 'self'; base-uri 'none'; form-action 'none'; connect-src 'none'")

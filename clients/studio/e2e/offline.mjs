@@ -6,7 +6,8 @@ import { resolve } from 'node:path'
 
 const studio=fileURLToPath(new URL('../',import.meta.url))
 const checks=[
-  'research','research-queue','research-library','research-baseline','duties','learning-reader','learning-review','learning-notes',
+  'research','research-queue','research-library','research-baseline','duties','learning-reader','learning-review',
+  'learning-player','learning-visuals','learning-notes','learning-marks',
   'research-auto','research-stops','research-notices','research-audit','research-knowledge',
   'research-permissions','research-record-edit','research-subscription','research-tabs',
   'research-evaluations','research-resources','research-gpu','research-reminders',
@@ -22,6 +23,7 @@ function run(...args) {
   }
 }
 run('--check',resolve(studio,'dist/app.js'))
+run('--check',resolve(studio,'dist/visual-player.js'))
 run('--test',resolve(studio,'test/research-report.test.mjs'))
 for (const name of checks) run(resolve(studio,'e2e',name+'.mjs'))
 console.log('Studio offline browser suites passed',checks.length)
