@@ -2349,8 +2349,8 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-act="ansTo
 
 /* 选区工具条 */
 let bsel=null;
-document.addEventListener('mouseup',e=>{if(!e.target.closest('.bkbody')||e.target.closest('.ptools,.bfstage,textarea,button'))return;setTimeout(()=>{document.getElementById('bksel')?.remove();const sel=getSelection();const t=String(sel).replace(/无出处|\s+/g,' ').trim();if(!sel.rangeCount||t.length<2)return;
-  const node=sel.anchorNode&&(sel.anchorNode.nodeType===1?sel.anchorNode:sel.anchorNode.parentElement);const sn=node&&node.closest('[data-sk]');const para=node&&node.closest('.bpara');if(!para)return;
+document.addEventListener('mouseup',e=>{if(e.target.closest('[data-live-book]')||!e.target.closest('.bkbody')||e.target.closest('.ptools,.bfstage,textarea,button'))return;setTimeout(()=>{document.getElementById('bksel')?.remove();const sel=getSelection();const t=String(sel).replace(/无出处|\s+/g,' ').trim();if(!sel.rangeCount||t.length<2)return;
+  const node=sel.anchorNode&&(sel.anchorNode.nodeType===1?sel.anchorNode:sel.anchorNode.parentElement);const sn=node&&node.closest('[data-sk]');const para=node&&node.closest('.bpara');if(!para||para.closest('[data-live-book]'))return;
   let q=t.replace(/\d+$/,'').trim();if(sn){const st=plainOf((sentOf(sn.dataset.sk)||[sn.innerText])[0]);if(!st.includes(q)){let k=q.length;while(k>1&&!st.includes(q.slice(0,k)))k--;q=q.slice(0,k)}}
   const r=sel.getRangeAt(0).getBoundingClientRect();bsel={sk:sn?sn.dataset.sk:para.dataset.pk+':0',pk:para.dataset.pk,q,rect:r};
   const d=document.createElement('div');d.id='bksel';d.className='bksel';d.setAttribute('role','toolbar');d.setAttribute('aria-label','选中文字的操作');

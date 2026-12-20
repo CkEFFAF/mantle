@@ -211,12 +211,14 @@ function readerMarkRail(r) {
     <div class="cmside">${markComposer(m)}${rows || `<span class="small muted">${m.loading?'正在读取标注…':m.error?'无法读取标注，请刷新':'选中一句里的文字，添加批注或勾画。'}</span>`}</div></div>`;
 }
 function mayAddMark(m) {
+  if (reader?.edits?.busy || reader?.edits?.form) { toast('请先处理当前修改或补充'); return false }
   if (!m || m.busy || S.readerView) return false;
   if (m.loading) { toast('正在读取标注，请稍后再试'); return false }
   if (m.error || m.total>=2000) { toast(m.error?'请先刷新标注':'本书标注已达读取上限'); return false }
   return true;
 }
 function markForm(m,anchor,text='',reply=null) {
+  if (reader?.edits?.busy || reader?.edits?.form) return toast('请先处理当前修改或补充');
   if (m.busy || (m.form?.text && !confirm('放弃尚未保存的批注内容？'))) return;
   m.form={anchor,text,reply};
   updateMarkViews(reader); scrollMark('[data-mform]');
@@ -236,6 +238,7 @@ function sameAnchor(a,b) {
 }
 async function writeReaderMark(r,m,{anchor,text='',color,reply,remove}) {
   if (!markCurrent(r,m) || m.busy || m.loading || m.error || S.readerView) return;
+  if (r.edits?.busy || r.edits?.form) return toast('请先处理当前修改或补充');
   if (r.saving) { toast('正在保存本章，请稍后再试'); return }
   const s=r.sections.find(s=>s.id===anchor.section_id);
   if (!s || r.chapter.id!==anchor.chapter_id) return;
@@ -319,14 +322,21 @@ function pickReaderText() {
   const bar=document.createElement('div'), rect=range.getBoundingClientRect();
   bar.id='live-selection'; bar.className='bksel';
   bar.setAttribute('role','toolbar'); bar.setAttribute('aria-label','选中文字的操作');
-  bar.innerHTML=`<button data-pick="comment">${ic('comment',14)}批注</button><span class="bsep"></span>
+  bar.style.maxWidth='calc(100vw - 16px)'; bar.style.flexWrap='wrap';
+  bar.innerHTML=`<button data-pick="ask">${ic('ask',14)}问</button><button data-pick="comment">${ic('comment',14)}批注</button><span class="bsep"></span>
     <button data-pick="yellow" aria-label="黄色勾画"><i class="sw y"></i></button>
     <button data-pick="green" aria-label="绿色勾画"><i class="sw g"></i></button>
-    <button data-pick="wavy"><u>划线</u></button>`;
+    <button data-pick="wavy"><u>划线</u></button>
+    ${r.chapter.status==='draft'?'<button data-pick="edit">修改</button><button data-pick="ai">AI 改</button>':''}
+    <button data-pick="add">补充</button>`;
   bar.onclick=e=>{
     const pick=e.target.closest('[data-pick]')?.dataset.pick;
-    if (!pick || !markCurrent(r,m) || !span.isConnected || !mayAddMark(m)) return;
+    if (!pick || !markCurrent(r,m) || !span.isConnected) return;
     bar.remove(); sel.removeAllRanges();
+    if (pick==='ask') return openReaderQuestion(r,k,j,rect,anchor);
+    if (pick==='ai') return openReaderRewrite(r,k,j,rect);
+    if (pick==='edit'||pick==='add') return openReaderEdit(r,k,j,pick);
+    if (!mayAddMark(m)) return;
     if (pick==='comment') markForm(m,anchor);
     else void writeReaderMark(r,m,{anchor,color:pick});
   };

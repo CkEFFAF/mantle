@@ -38,6 +38,7 @@ if (parent !== window) {
         }
         main.appendChild(panel)
       }
+      port.port1.canAsk = data.canAsk === true
       startPlayer(spec,explanation,port.port1)
     } catch { fail() }
   }

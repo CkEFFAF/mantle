@@ -44,6 +44,8 @@ def main() -> None:
         "learning-player.js",
         "learning-notes.js",
         "learning-marks.js",
+        "learning-edits.js",
+        "learning-inquiry.js",
         "research-notices.js",
         "research-queue.js",
         "research-auto.js",

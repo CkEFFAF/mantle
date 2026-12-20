@@ -6,6 +6,7 @@ const readerId = id => typeof id === 'string' && /^[a-z0-9-]{1,64}$/i.test(id);
 const readerBack = `<button class="btn sm2" data-act="bkBack">${ic('left',14)}返回收纳</button>`;
 const readerUnavailable = text => `<div class="empty">${text} ${readerBack}</div>`;
 function closeReader() {
+  closeReaderPop();
   closeReaderMarks();
   reader = null; S.bk.id = null;
   document.getElementById('citepop')?.remove();
@@ -30,6 +31,7 @@ function readerFailure(r) {
 }
 function leaveReview() {
   if (!activeReader(reader)) return true;
+  if (!leaveReaderEdit(reader)) return false;
   if (reader.marks?.busy) { toast('标注正在保存，请稍后再试'); return false }
   if (reader.marks?.form?.text && !confirm('批注还未保存。要放弃当前输入吗？')) return false;
   if (!reader.edit) return true;
@@ -62,6 +64,7 @@ async function openLiveBook(book) {
 async function openLiveChapter(i,editing=null) {
   if (!activeReader(reader) || !reader.chapters[i]) return;
   if (!editing && !leaveReview()) { renderMain(); return }
+  closeReaderPop();
   closeReaderMarks();
   const chapter = reader.chapters[i];
   document.getElementById('citepop')?.remove();
@@ -87,6 +90,7 @@ async function openLiveChapter(i,editing=null) {
     if (editing && current.status==='draft' && r.sections.some(s=>s.id===editing.id && s.revision===editing.revision))
       r.edit = editing;
     initReaderMarks(r);
+    void initReaderEdits(r);
     if (r.sections.some(s=>s.blocks.some(b=>b.t==='fig'))) {
       // A large gallery or a stalled response must never block the chapter.
       // showApprovedFigures hydrates just the matching placeholders when ready.
@@ -120,6 +124,7 @@ function refreshReader(r) {
   return openLiveChapter(S.bk.ch,r.edit);
 }
 async function saveReader(r,action,i) {
+  if (r?.edits?.busy || r?.edits?.form) { renderMain(); return toast('请先处理当前修改或补充') }
   if (!activeReader(r) || !r.sections?.length || r.saving) return;
   const ch = r.chapter, section = r.sections[i];
   const read = action==='read', final = action==='final';
@@ -170,6 +175,7 @@ async function saveReader(r,action,i) {
   renderMain();
 }
 function reviewAction(r,b,i) {
+  if (r.edits?.busy || r.edits?.form) return toast('请先处理当前修改或补充');
   if (r.saving || r.chapter.status!=='draft' || !r.sections?.length) return;
   const s = r.sections[i], {act,v,f} = b.dataset;
   if (act==='dFinal' && !r.edit) {
@@ -217,14 +223,15 @@ function readerBlock(b,r,k,j) {
 function showReaderCite(r,button) {
   const cite = r.cites[button.dataset.i];
   if (!cite) return;
-  const source = LEARN.sources.get(r.book.space_id)?.find(s=>s.id===cite.source_id);
+  const ref=cite.kind==='edited' && cite.orig_cite ? cite.orig_cite : cite;
+  const source = LEARN.sources.get(r.book.space_id)?.find(s=>s.id===ref.source_id);
   const kind = {source:'资料',link:'联系',feynman:'费曼练习',chapter:'章节',visual:'图解',research:'科研',
     paper:'论文',calc:'计算',edited:'修改'}[cite.kind];
   const pop = document.createElement('div'), rect = button.getBoundingClientRect();
   document.getElementById('citepop')?.remove();
   pop.id = 'citepop'; pop.className = 'ctxmenu';
   pop.style.cssText = `width:320px;padding:12px;left:${rect.left}px;top:${rect.bottom+6}px`;
-  pop.innerHTML = `<b>${esc(source?.title || kind || '出处')}</b><blockquote class="ansq">${esc(cite.quote || cite.expr || '未提供摘录')}</blockquote>`;
+  pop.innerHTML = `<b>${esc(source?.title || kind || '出处')}</b>${cite.kind==='edited'?' · 经你确认，原出处仅供参考':''}<blockquote class="ansq">${esc(ref.quote || ref.expr || '未提供摘录')}</blockquote>`;
   document.body.appendChild(pop);
 }
 function liveReaderHtml() {
@@ -256,10 +263,10 @@ function liveReaderHtml() {
         <div class="bsh${draft?' dsech':''}"><h2>${esc(s.title)}</h2>
         ${draft ? `<span class="pill2 ${s.review==='ok'?'run':s.review==='wrong'?'bad2':''}">${({ok:'已采纳',wrong:'有误',pending:'待审核'})[s.review]}</span>
           ${s.rewrites?'<span class="pill2 f-open">已按反馈重写</span>':''}` : ''}</div>
-        ${s.blocks.map((block,j)=>readerBlock(block,r,k,j)).join('')}
+        ${s.blocks.map((block,j)=>readerEditBlock(r,k,j,readerBlock(block,r,k,j))).join('')}
         <div class="bprov"><span class="small muted">${(s.authors||[]).filter(a=>a.role==='write').map(a=>'写作 · '+esc(a.executor)).join('、')}
           ${draft ? '' : ({ok:'已采纳',wrong:'有误',pending:'未审核'})[s.review]}</span>
-          ${readerSectionMarks(r,k)}<label class="chk small" style="margin-left:auto"><input type="checkbox" data-act="secRead" data-i="${k}" ${s.read_at?'checked disabled':r.saving?'disabled':''}> ${r.marking===s.id?'保存中…':'读完了'}</label></div>
+          ${readerSectionMarks(r,k)}${readerEditStatus(r,k)}<label class="chk small" style="margin-left:auto"><input type="checkbox" data-act="secRead" data-i="${k}" ${s.read_at?'checked disabled':r.saving?'disabled':''}> ${r.marking===s.id?'保存中…':'读完了'}</label></div>
         ${draft ? reviewControls(r,s,k) : ''}</section>`).join('') ||
         `<div class="genph">${sections ? '本章暂无正文' : '正在读取章节…'} ${forge}</div>`}</div>
       ${draft ? reviewFooter(r) : ''}<section class="bend"><div class="bnav">${move(i-1)}${move(i+1)}</div></section></article>

@@ -7,7 +7,7 @@ import { resolve } from 'node:path'
 const studio=fileURLToPath(new URL('../',import.meta.url))
 const checks=[
   'research','research-queue','research-library','research-baseline','duties','learning-reader','learning-review',
-  'learning-player','learning-visuals','learning-notes','learning-marks',
+  'learning-player','learning-visuals','learning-notes','learning-marks','learning-edits','learning-inquiry',
   'research-auto','research-stops','research-notices','research-audit','research-knowledge',
   'research-permissions','research-record-edit','research-subscription','research-tabs',
   'research-evaluations','research-resources','research-gpu','research-reminders',

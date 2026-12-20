@@ -1,6 +1,16 @@
 // Included inside startPlayer. Pin numbers are scoped to this frame and
 // this chapter. Neither note text nor annotation identifiers enter the frame.
 let savedPins = [], pinStep = -1;
+if (bridge.canAsk) {
+  const ask = document.createElement('button');
+  ask.className='tool'; ask.id='askhere'; ask.textContent='就地问';
+  ask.onclick=()=>{
+    if (!last) return;
+    stop();
+    bridge.postMessage({askHere:last.step});
+  };
+  document.getElementById('askfig').after(ask);
+}
 function syncPins() {
   if (!last || last.step === pinStep) return;
   pinStep = last.step;

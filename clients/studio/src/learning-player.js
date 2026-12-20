@@ -114,6 +114,14 @@ window.addEventListener('message',event=>{
   port.onmessage=({data})=>{
     if (!frame.isConnected || owner!==LIVE.uid) { port.close(); return }
     if (mode==='thumb') return;
+    if (item.section && Number.isInteger(data?.askHere) && currentFigure(frame) && !S.readerView &&
+        data.askHere>=0 && data.askHere<v.spec.steps.length) {
+      const k=reader.sections.indexOf(item.section);
+      if (k>=0) openReaderQuestion(reader,k,item.index,frame,{chapter_id:reader.chapter.id,
+        section_id:item.section.id,block_idx:item.index,kind:'visual',visual_id:item.block.visual_id,
+        figure_id:v.id,step:data.askHere,elements:[]});
+      return;
+    }
     if (Number.isSafeInteger(data?.pin)) {
       const x = marksForFigure(frame).find(m=>m.num===data.pin);
       if (x) scrollMark(`[data-mcard="${x.i}"]`);
@@ -122,7 +130,7 @@ window.addEventListener('message',event=>{
     if (Number.isFinite(data?.height)) frame.style.height=Math.max(80,Math.min(1800,data.height+2))+'px';
     else if (data?.type) void handleFigure(frame,owner,data).catch(()=>toast('图解操作未完成，请重新打开'));
   };
-  port.postMessage({spec,explanation:v.explanation,mode});
+  port.postMessage({spec,explanation:v.explanation,mode,canAsk:!!item.section});
   if (item.section) {
     figurePorts.set(frame,port);
     syncFigurePins(frame);
