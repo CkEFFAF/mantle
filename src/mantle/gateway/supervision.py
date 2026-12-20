@@ -83,6 +83,7 @@ from .readiness import DatabaseProvider
 from .routes.daily import build_inbox
 from .routes.learning import bot_callables as learning_callables
 from .routes.learning_content import content_callables
+from .routes.learning_exams import question_writer
 from .wake import PrepareWake
 
 HISTORY = 20
@@ -213,6 +214,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 graph_text=learning_graph,
                 chapter_text=learning_chapter,
                 write_section=learning_write,
+                write_question=question_writer(database, clock, ids),
             ),
             *build_experiment_tools(
                 PostgresExperimentStore(database),

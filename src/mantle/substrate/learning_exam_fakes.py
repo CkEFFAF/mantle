@@ -1,0 +1,120 @@
+"""In-memory exam store with the same behaviour as ``PostgresExamStore``."""
+
+from dataclasses import replace
+from datetime import datetime
+from uuid import UUID
+
+from mantle.core.tenancy import TenantContext
+
+from .learning_exam_protocol import Attempt, ExamSession, Question, QuestionStatus
+from .learning_protocol import LearningConflict, LearningNotFound
+
+
+class InMemoryExamStore:
+    def __init__(self, books: set[tuple[UUID, UUID]] | None = None) -> None:
+        self.books = books if books is not None else set()
+        self._questions: dict[tuple[UUID, UUID], Question] = {}
+        self._sessions: dict[tuple[UUID, UUID], ExamSession] = {}
+        self._attempts: dict[tuple[UUID, UUID, UUID, int], Attempt] = {}
+
+    async def questions(
+        self,
+        ctx: TenantContext,
+        book_id: UUID,
+        *,
+        statuses: tuple[QuestionStatus, ...] = ("approved",),
+        chapter_idx: int | None = None,
+    ) -> list[Question]:
+        if (ctx.user_id, book_id) not in self.books:
+            raise LearningNotFound
+        return [
+            q
+            for (owner, _), q in self._questions.items()
+            if owner == ctx.user_id
+            and q.book_id == book_id
+            and q.status in statuses
+            and (chapter_idx is None or q.chapter_idx == chapter_idx)
+        ]
+
+    async def get_question(self, ctx: TenantContext, question_id: UUID) -> Question:
+        found = self._questions.get((ctx.user_id, question_id))
+        if found is None:
+            raise LearningNotFound
+        return found
+
+    async def save_question(
+        self, ctx: TenantContext, question: Question, now: datetime, *, expected: int | None = None
+    ) -> Question:
+        if (ctx.user_id, question.book_id) not in self.books:
+            raise LearningNotFound
+        key = (ctx.user_id, question.id)
+        current = self._questions.get(key)
+        if expected is None:
+            if current is not None:
+                raise LearningConflict(1)
+            saved = replace(question, version=1)
+        else:
+            if current is None:
+                raise LearningNotFound
+            if current.version != expected:
+                raise LearningConflict(current.version)
+            saved = replace(question, version=expected + 1)
+        self._questions[key] = saved
+        return saved
+
+    async def get_session(self, ctx: TenantContext, session_id: UUID) -> ExamSession:
+        found = self._sessions.get((ctx.user_id, session_id))
+        if found is None:
+            raise LearningNotFound
+        return found
+
+    async def sessions(self, ctx: TenantContext, *, limit: int = 50) -> list[ExamSession]:
+        found = [s for (owner, _), s in self._sessions.items() if owner == ctx.user_id]
+        found.sort(
+            key=lambda s: (s.started_at.timestamp() if s.started_at else 0.0, str(s.id)),
+            reverse=True,
+        )
+        return found[:limit]
+
+    async def save_session(
+        self,
+        ctx: TenantContext,
+        session: ExamSession,
+        now: datetime,
+        *,
+        expected: int | None = None,
+    ) -> ExamSession:
+        if session.book_id is not None and (ctx.user_id, session.book_id) not in self.books:
+            raise LearningNotFound
+        key = (ctx.user_id, session.id)
+        current = self._sessions.get(key)
+        if expected is None:
+            if current is not None:
+                raise LearningConflict(1)
+            for qid in session.question_ids:
+                await self.get_question(ctx, qid)
+            saved = replace(session, version=1, started_at=now)
+        else:
+            if current is None:
+                raise LearningNotFound
+            if current.version != expected:
+                raise LearningConflict(current.version)
+            saved = replace(session, version=expected + 1, started_at=current.started_at)
+        self._sessions[key] = saved
+        return saved
+
+    async def attempts(self, ctx: TenantContext, session_id: UUID) -> list[Attempt]:
+        await self.get_session(ctx, session_id)
+        return [
+            a
+            for (owner, sid, _, _), a in self._attempts.items()
+            if owner == ctx.user_id and sid == session_id
+        ]
+
+    async def save_attempt(self, ctx: TenantContext, attempt: Attempt) -> Attempt:
+        await self.get_session(ctx, attempt.session_id)
+        await self.get_question(ctx, attempt.question_id)
+        self._attempts[(ctx.user_id, attempt.session_id, attempt.question_id, attempt.sub_idx)] = (
+            attempt
+        )
+        return attempt

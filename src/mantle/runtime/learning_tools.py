@@ -29,6 +29,7 @@ type GraphText = Callable[[TenantContext, UUID | None, str | None], Awaitable[st
 type ChapterText = Callable[[TenantContext, UUID], Awaitable[str]]
 type WriteSection = Callable[[TenantContext, UUID, int, str, JsonValue, str], Awaitable[str]]
 """(ctx, chapter_id, idx, title, blocks, author) → a one-line confirmation."""
+type WriteQuestion = Callable[[TenantContext, dict[str, JsonValue], str], Awaitable[str]]
 
 
 def _uuid(value: JsonValue | None) -> UUID | None:
@@ -46,7 +47,17 @@ def build_learning_tools(
     graph_text: GraphText,
     chapter_text: ChapterText | None = None,
     write_section: WriteSection | None = None,
+    write_question: WriteQuestion | None = None,
 ) -> list[Tool]:
+    async def question(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        assert write_question is not None
+        try:
+            return ToolResult(await write_question(call.tenant, dict(args), call.bot.name))
+        except InvalidLearning as error:
+            raise ToolError(f"Invalid question: {error}") from None
+        except LearningNotFound:
+            raise ToolError("No such book or point") from None
+
     async def chapter(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         assert chapter_text is not None
         key = _uuid(args.get("chapter_id"))
@@ -205,6 +216,38 @@ def build_learning_tools(
                 ),
             ]
             if chapter_text is not None and write_section is not None
+            else []
+        ),
+        *(
+            [
+                Tool(
+                    "learning.question.write",
+                    "Draft an exam question for a chapter (types: hot, blank, order, match, grid, tf,"
+                    " single, multi, crash, short, case; shapes as in m31a §7). Drafts wait for the user.",
+                    {
+                        "type": "object",
+                        "properties": {
+                            "book_id": {"type": "string", "maxLength": 36},
+                            "chapter_idx": {"type": "integer", "minimum": -1, "maximum": 49},
+                            "node_id": {"type": "string", "maxLength": 36},
+                            "type": {"type": "string", "maxLength": 8},
+                            "body": {"type": "object"},
+                            "answer": {},
+                            "hints": {
+                                "type": "array",
+                                "items": {"type": "string", "maxLength": 200},
+                                "maxItems": 3,
+                            },
+                            "explain": {"type": "string", "maxLength": 800},
+                        },
+                        "required": ["book_id", "chapter_idx", "type", "body"],
+                        "additionalProperties": False,
+                    },
+                    "record.write",
+                    question,
+                )
+            ]
+            if write_question is not None
             else []
         ),
     ]

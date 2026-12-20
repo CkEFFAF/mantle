@@ -1,0 +1,363 @@
+"""Learning exams over HTTP (m31 §3.2, §4.12; L-11). Answers leave the server only with grades."""
+
+from datetime import datetime
+from typing import Annotated, Literal, NoReturn
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
+
+from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
+from mantle.core.protocol import Clock, IdSource, JsonObject
+from mantle.core.tenancy import TenantContext
+from mantle.learning.exams import Exams, public_body
+from mantle.learning.practice import Practice
+from mantle.substrate.database import Database
+from mantle.substrate.learning import PostgresLearningStore
+from mantle.substrate.learning_content import PostgresContentStore
+from mantle.substrate.learning_exam import PostgresExamStore
+from mantle.substrate.learning_exam_protocol import ExamSession, Question
+from mantle.substrate.learning_practice import PostgresPracticeStore
+from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
+
+from ..authentication import BrowserPrincipal, identity_database
+
+router = APIRouter(prefix="/v1/learning", tags=["learning"])
+_ERRORS: dict[int | str, dict[str, object]] = {
+    401: {"model": ErrorEnvelope, "description": "Authentication required"},
+    403: {"model": ErrorEnvelope, "description": "CSRF verification failed"},
+    404: {"model": ErrorEnvelope, "description": "Item unavailable"},
+    409: {
+        "model": ErrorEnvelope,
+        "description": "Finished, already answered, or hints not allowed",
+    },
+    422: {"model": ErrorEnvelope, "description": "Invalid value"},
+}
+_READ = {"x-mantle-idempotent": False}
+_WRITE = {"x-mantle-idempotent": False}
+
+
+class _Body(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class QuestionReply(_Body):
+    id: UUID
+    book_id: UUID
+    chapter_idx: int
+    node_id: UUID | None
+    type: str
+    body: JsonObject
+    status: str
+    version: int
+    answer: JsonValue | None = None
+    """Only in the question bank (drafts and approvals), never in a running exam."""
+    explain: str | None = None
+    hints: list[str] | None = None
+
+
+class QuestionBody(_Body):
+    book_id: UUID
+    chapter_idx: int = Field(ge=-1, le=49)
+    node_id: UUID | None = None
+    type: Literal[
+        "hot", "blank", "order", "match", "grid", "tf", "single", "multi", "crash", "short", "case"
+    ]
+    body: JsonObject
+    answer: JsonValue = None
+    hints: list[str] = Field(default_factory=list, max_length=3)
+    explain: str = Field(default="", max_length=800)
+
+
+class StatusBody(_Body):
+    version: int = Field(ge=1)
+    approved: bool
+
+
+class StartBody(_Body):
+    kind: Literal["chapter", "comprehensive", "retry"]
+    book_id: UUID | None = None
+    chapter_idx: int | None = Field(default=None, ge=0, le=49)
+    count: int = Field(default=8, ge=4, le=16)
+    allow_hints: bool = True
+    retry_of: UUID | None = None
+
+
+class SessionReply(_Body):
+    id: UUID
+    kind: str
+    book_id: UUID | None
+    state: str
+    config: JsonObject
+    score: float | None
+    report: JsonObject | None
+    started_at: datetime | None
+    finished_at: datetime | None
+    version: int
+    questions: list[QuestionReply] = Field(default_factory=list)
+
+
+class AnswerBody(_Body):
+    question_id: UUID
+    response: JsonValue = None
+    sub_idx: int = Field(default=0, ge=0, le=3)
+    give_up: bool = False
+
+
+class HintBody(_Body):
+    question_id: UUID
+    sub_idx: int = Field(default=0, ge=0, le=3)
+
+
+class ResultReply(_Body):
+    part: float
+    score: float
+    correct: bool
+    final: bool
+    feedback: str
+    hints_used: int
+    reveal: JsonObject | None
+
+
+class HintReply(_Body):
+    hint: str
+    hints_used: int
+
+
+class FinishBody(_Body):
+    version: int = Field(ge=1)
+
+
+def _question(q: Question, *, with_answer: bool) -> QuestionReply:
+    return QuestionReply(
+        id=q.id,
+        book_id=q.book_id,
+        chapter_idx=q.chapter_idx,
+        node_id=q.node_id,
+        type=q.type,
+        body=public_body(q) if not with_answer else dict(q.body),
+        status=q.status,
+        version=q.version,
+        answer=q.answer if with_answer else None,
+        explain=q.explain if with_answer else None,
+        hints=list(q.hints) if with_answer else None,
+    )
+
+
+def _session(s: ExamSession, questions: list[Question] | None = None) -> SessionReply:
+    return SessionReply(
+        id=s.id,
+        kind=s.kind,
+        book_id=s.book_id,
+        state=s.state,
+        config=s.config,
+        score=s.score,
+        report=s.report,
+        started_at=s.started_at,
+        finished_at=s.finished_at,
+        version=s.version,
+        questions=[_question(q, with_answer=False) for q in questions or []],
+    )
+
+
+def _fail(error: Exception) -> NoReturn:
+    if isinstance(error, LearningConflict):
+        raise MantleError(
+            ErrorCode.STATE_CONFLICT,
+            "Finished, already answered, or hints not allowed",
+            status_code=409,
+        ) from None
+    if isinstance(error, InvalidLearning):
+        raise MantleError(
+            ErrorCode.VALIDATION_FAILED, f"Invalid {error}", status_code=422
+        ) from None
+    raise MantleError(ErrorCode.NOT_FOUND, "Item unavailable", status_code=404) from None
+
+
+_HANDLED = (LearningNotFound, LearningConflict, InvalidLearning)
+
+
+def build_exams(database: Database, clock: Clock, ids: IdSource) -> Exams:
+    web = PostgresLearningStore(database)
+    practice = Practice(PostgresPracticeStore(database), web, ids, clock.now)
+    return Exams(
+        PostgresExamStore(database), PostgresContentStore(database), practice, ids, clock.now
+    )
+
+
+async def exams(request: Request) -> Exams:
+    clock: Clock = request.app.state.learning_clock
+    return build_exams(await identity_database(request), clock, request.app.state.learning_ids)
+
+
+Service = Annotated[Exams, Depends(exams)]
+
+
+@router.get("/questions", openapi_extra=_READ, responses=_ERRORS)
+async def list_questions(
+    response: Response,
+    principal: BrowserPrincipal,
+    service: Service,
+    book: UUID,
+    status: Literal["draft", "approved", "retired"] = "approved",
+) -> list[QuestionReply]:
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        found = await service.store.questions(principal.tenant(), book, statuses=(status,))
+    except _HANDLED as error:
+        _fail(error)
+    return [_question(q, with_answer=True) for q in found]
+
+
+@router.post("/questions", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
+async def create_question(
+    body: QuestionBody, principal: BrowserPrincipal, service: Service
+) -> QuestionReply:
+    try:
+        made = await service.add_question(
+            principal.tenant(),
+            body.book_id,
+            body.chapter_idx,
+            body.type,
+            body.body,
+            body.answer,
+            node_id=body.node_id,
+            hints=tuple(body.hints),
+            explain=body.explain,
+            source={"by": "user"},
+        )
+    except _HANDLED as error:
+        _fail(error)
+    return _question(made, with_answer=True)
+
+
+@router.post("/questions/{question_id}/status", openapi_extra=_WRITE, responses=_ERRORS)
+async def question_status(
+    question_id: UUID, body: StatusBody, principal: BrowserPrincipal, service: Service
+) -> QuestionReply:
+    try:
+        return _question(
+            await service.set_status(principal.tenant(), question_id, body.approved, body.version),
+            with_answer=True,
+        )
+    except _HANDLED as error:
+        _fail(error)
+
+
+@router.post("/exam/sessions", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
+async def start_session(
+    body: StartBody, principal: BrowserPrincipal, service: Service
+) -> SessionReply:
+    ctx = principal.tenant()
+    try:
+        made = await service.start(
+            ctx,
+            body.kind,
+            book_id=body.book_id,
+            chapter_idx=body.chapter_idx,
+            count=body.count,
+            allow_hints=body.allow_hints,
+            retry_of=body.retry_of,
+        )
+        questions = [await service.store.get_question(ctx, q) for q in made.question_ids]
+    except _HANDLED as error:
+        _fail(error)
+    return _session(made, questions)
+
+
+@router.get("/exam/sessions", openapi_extra=_READ, responses=_ERRORS)
+async def list_sessions(
+    response: Response, principal: BrowserPrincipal, service: Service
+) -> list[SessionReply]:
+    response.headers["Cache-Control"] = "no-store"
+    return [_session(s) for s in await service.store.sessions(principal.tenant())]
+
+
+@router.get("/exam/sessions/{session_id}", openapi_extra=_READ, responses=_ERRORS)
+async def get_session(
+    session_id: UUID, response: Response, principal: BrowserPrincipal, service: Service
+) -> SessionReply:
+    response.headers["Cache-Control"] = "no-store"
+    ctx = principal.tenant()
+    try:
+        found = await service.store.get_session(ctx, session_id)
+        questions = [await service.store.get_question(ctx, q) for q in found.question_ids]
+    except _HANDLED as error:
+        _fail(error)
+    return _session(found, questions)
+
+
+@router.post("/exam/sessions/{session_id}/answers", openapi_extra=_WRITE, responses=_ERRORS)
+async def answer(
+    session_id: UUID, body: AnswerBody, principal: BrowserPrincipal, service: Service
+) -> ResultReply:
+    try:
+        done = await service.answer(
+            principal.tenant(),
+            session_id,
+            body.question_id,
+            body.response,
+            sub_idx=body.sub_idx,
+            give_up=body.give_up,
+        )
+    except _HANDLED as error:
+        _fail(error)
+    return ResultReply(
+        part=done.part,
+        score=done.score,
+        correct=done.correct,
+        final=done.final,
+        feedback=done.feedback,
+        hints_used=done.hints_used,
+        reveal=done.reveal,
+    )
+
+
+@router.post("/exam/sessions/{session_id}/hints", openapi_extra=_WRITE, responses=_ERRORS)
+async def hint(
+    session_id: UUID, body: HintBody, principal: BrowserPrincipal, service: Service
+) -> HintReply:
+    try:
+        text, used = await service.hint(
+            principal.tenant(), session_id, body.question_id, body.sub_idx
+        )
+    except _HANDLED as error:
+        _fail(error)
+    return HintReply(hint=text, hints_used=used)
+
+
+@router.post("/exam/sessions/{session_id}/finish", openapi_extra=_WRITE, responses=_ERRORS)
+async def finish(
+    session_id: UUID, body: FinishBody, principal: BrowserPrincipal, service: Service
+) -> SessionReply:
+    try:
+        return _session(await service.finish(principal.tenant(), session_id, body.version))
+    except _HANDLED as error:
+        _fail(error)
+
+
+def question_writer(database: Database, clock: Clock, ids: IdSource):  # type: ignore[no-untyped-def]
+    """The callable behind ``learning.question.write``: drafts only."""
+    service = build_exams(database, clock, ids)
+
+    async def write(ctx: TenantContext, args: JsonObject, author: str) -> str:
+        try:
+            book_id = UUID(str(args.get("book_id")))
+            node = args.get("node_id")
+            made = await service.add_question(
+                ctx,
+                book_id,
+                int(str(args.get("chapter_idx", 0))),
+                str(args.get("type")),
+                args.get("body") if isinstance(args.get("body"), dict) else {},  # type: ignore[arg-type]
+                args.get("answer"),
+                node_id=UUID(str(node)) if node else None,
+                hints=tuple(str(h) for h in (args.get("hints") or []))[:3],  # type: ignore[union-attr]
+                explain=str(args.get("explain", ""))[:800],
+                source={"by": author[:80]},
+            )
+        except ValueError:
+            raise InvalidLearning("question") from None
+        return f"已存为草稿题（{made.type}），等用户在考核中心采用。"
+
+    return write
