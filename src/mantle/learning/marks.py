@@ -1,20 +1,15 @@
 """Annotations, edit suggestions and additions (m31 §4.7; L-06).
 
-Suggestions from the user, an agent or the reviewer wait until the user keeps them. Keeping
-replaces the block (a paragraph becomes one sentence citing the edit, with the old citation kept
-as ``orig_cite``) and stores the original so revert can put it back. An addition is a draft until
-the user files it as body text (a new unsourced paragraph, their own words) or as a note.
+Only a user's decision may advance a draft. The store compares the reviewed
+revision and applies the decision with the new body or private note atomically.
 """
 
 import re
-import secrets
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
-
-from pydantic import JsonValue
 
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
@@ -23,32 +18,6 @@ from mantle.substrate.learning_marks_protocol import Addition, Annotation, Edit,
 from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
 
 INSTRUCTIONS = ("plain", "short", "example", "fix", "comments")
-
-
-def _edited_block(original: JsonObject, text: str, edit_id: UUID) -> JsonObject:
-    kind = original.get("t")
-    if kind == "p":
-        sentences = original.get("s") or []
-        first = sentences[0] if isinstance(sentences, list) and sentences else {}
-        orig_cite = first.get("cite") if isinstance(first, dict) else None
-        return {
-            "t": "p",
-            "s": [
-                {
-                    "sid": "s_" + secrets.token_hex(4),
-                    "text": text[:300],
-                    "cite": {"kind": "edited", "edit_id": str(edit_id), "orig_cite": orig_cite},
-                }
-            ],
-        }
-    if kind in ("sum", "note", "ans30"):
-        return {"t": kind, "text": text[: {"sum": 120, "note": 200, "ans30": 300}[str(kind)]]}
-    if kind == "list":
-        items = [line.strip() for line in text.splitlines() if line.strip()][:8]
-        if len(items) < 2:
-            raise InvalidLearning("edited")
-        return {"t": "list", "items": list[JsonValue](items)}
-    raise InvalidLearning("block_idx")
 
 
 def _check_anchor(section: Section, anchor: JsonObject, kind: MarkKind) -> None:
@@ -173,98 +142,118 @@ class Marks:
         block_idx: int,
         edited: str,
         *,
+        expected_revision: int | None = None,
+        expected_version: int | None = None,
         source: str = "user",
         instruction: str | None = None,
         reason: str = "",
         auto: bool = False,
     ) -> Edit:
         section = await self.content.get_section(ctx, section_id)
-        if not 0 <= block_idx < len(section.blocks):
+        if expected_version is not None and section.version != expected_version:
+            raise LearningConflict(section.version)
+        if expected_revision is not None and section.revision != expected_revision:
+            raise LearningConflict(section.revision)
+        if type(block_idx) is not int or not 0 <= block_idx < len(section.blocks):
             raise InvalidLearning("block_idx")
-        if not edited.strip() or len(edited) > 4000 or len(reason) > 300:
+        if (
+            not edited.strip()
+            or len(edited) > 4000
+            or len(reason) > 300
+            or "\x00" in edited + reason + source
+            or len(source) > 80
+            or (source != "user" and not (source.startswith("agent:") and source[6:].strip()))
+        ):
             raise InvalidLearning("edited")
         if (
             instruction is not None
             and instruction not in INSTRUCTIONS
-            and not (instruction.startswith("custom:") and len(instruction) <= 207)
+            and not (
+                instruction.startswith("custom:")
+                and instruction[7:].strip()
+                and len(instruction) <= 207
+                and "\x00" not in instruction
+            )
         ):
             raise InvalidLearning("instruction")
-        _edited_block(
-            section.blocks[block_idx], edited, UUID(int=0)
-        )  # the block kind can be edited
-        return await self.store.save_edit(
-            ctx,
-            Edit(
-                self._ids(),
-                section_id,
-                block_idx,
-                dict(section.blocks[block_idx]),
-                edited.strip(),
-                source[:80],
-                instruction,
-                reason,
-                auto,
-            ),
-            self._now(),
+        edit = Edit(
+            self._ids(),
+            section_id,
+            block_idx,
+            dict(section.blocks[block_idx]),
+            edited.strip(),
+            source,
+            instruction,
+            reason,
+            auto,
+            section_revision=section.revision,
         )
+        # Check that the entire proposal fits, without touching the original.
+        edit.apply(section, "kept")
+        return await self.store.save_edit(ctx, edit, self._now())
 
     async def decide(
-        self, ctx: TenantContext, edit_id: UUID, action: Literal["keep", "revert", "dismiss"]
+        self,
+        ctx: TenantContext,
+        edit_id: UUID,
+        action: Literal["keep", "revert", "dismiss"],
+        *,
+        expected_revision: int,
     ) -> Edit:
         edit = await self.store.get_edit(ctx, edit_id)
-        section = await self.content.get_section(ctx, edit.section_id)
-        chapter = await self.content.get_chapter(ctx, section.chapter_id)
-        now = self._now()
-        blocks = list(section.blocks)
-        if action == "keep":
-            if edit.state != "pending":
-                raise LearningConflict(1)
-            if chapter.status == "final" and edit.source != "user":
-                raise LearningConflict(1)
-            if edit.block_idx >= len(blocks) or blocks[edit.block_idx] != edit.original:
-                raise LearningConflict(section.version)  # the text moved on since the suggestion
-            blocks[edit.block_idx] = _edited_block(edit.original, edit.edited, edit.id)
-            await self.content.save_section(
-                ctx,
-                replace(section, blocks=tuple(blocks)),
-                now,
-                expected=section.version,
-                source=f"edit:{edit.id}",
-            )
-            return await self.store.save_edit(ctx, replace(edit, state="kept", decided_at=now), now)
-        if action == "revert":
-            if edit.state != "kept":
-                raise LearningConflict(1)
-            if edit.block_idx < len(blocks):
-                blocks[edit.block_idx] = dict(edit.original)
-                await self.content.save_section(
-                    ctx,
-                    replace(section, blocks=tuple(blocks)),
-                    now,
-                    expected=section.version,
-                    source=f"revert:{edit.id}",
-                )
-            return await self.store.save_edit(
-                ctx, replace(edit, state="reverted", decided_at=now), now
-            )
-        if edit.state != "pending":
+        if action not in ("keep", "revert", "dismiss"):
+            raise InvalidLearning("action")
+        if edit.state != ("kept" if action == "revert" else "pending"):
             raise LearningConflict(1)
+        if action != "dismiss" and edit.section_revision != expected_revision:
+            raise LearningConflict(expected_revision)
+        now = self._now()
         return await self.store.save_edit(
-            ctx, replace(edit, state="dismissed", decided_at=now), now
+            ctx,
+            replace(
+                edit,
+                state="kept"
+                if action == "keep"
+                else "dismissed"
+                if action == "dismiss"
+                else "reverted",
+                decided_at=now,
+            ),
+            now,
+            expected_revision=expected_revision,
         )
 
     async def add(
-        self, ctx: TenantContext, section_id: UUID, after_block_idx: int, text: str
+        self,
+        ctx: TenantContext,
+        section_id: UUID,
+        after_block_idx: int,
+        text: str,
+        *,
+        expected_revision: int,
     ) -> Addition:
         section = await self.content.get_section(ctx, section_id)
+        if section.revision != expected_revision:
+            raise LearningConflict(section.revision)
         if (
-            not -1 <= after_block_idx < max(1, len(section.blocks))
+            type(after_block_idx) is not int
+            or not -1 <= after_block_idx < len(section.blocks)
             or not text.strip()
             or len(text) > 2000
+            or "\x00" in text
+            or "[[" in text
         ):
             raise InvalidLearning("addition")
         return await self.store.save_addition(
-            ctx, Addition(self._ids(), section_id, after_block_idx, text.strip()), self._now()
+            ctx,
+            Addition(
+                self._ids(),
+                section_id,
+                after_block_idx,
+                text.strip(),
+                section_revision=section.revision,
+            ),
+            self._now(),
         )
 
     async def file(
@@ -273,35 +262,16 @@ class Marks:
         section_id: UUID,
         addition_id: UUID,
         state: Literal["body", "note"],
+        *,
+        expected_revision: int,
     ) -> Addition:
-        found = next(
-            (a for a in await self.store.additions(ctx, section_id) if a.id == addition_id), None
+        if state not in ("body", "note"):
+            raise InvalidLearning("state")
+        return await self.store.file_addition(
+            ctx,
+            section_id,
+            addition_id,
+            self._now(),
+            expected_revision=expected_revision,
+            note_id=self._ids() if state == "note" else None,
         )
-        if found is None:
-            raise LearningNotFound
-        if found.state != "draft":
-            raise LearningConflict(1)
-        if state == "body":
-            section = await self.content.get_section(ctx, section_id)
-            blocks = list(section.blocks)
-            para: JsonObject = {
-                "t": "p",
-                "s": [
-                    {
-                        "sid": "s_" + secrets.token_hex(4),
-                        "text": found.text[:300],
-                        "cite": {"kind": "unsourced"},
-                    }
-                ],
-            }
-            blocks.insert(min(found.after_block_idx + 1, len(blocks)), para)
-            if len(blocks) > 64:
-                raise InvalidLearning("blocks")
-            await self.content.save_section(
-                ctx,
-                replace(section, blocks=tuple(blocks)),
-                self._now(),
-                expected=section.version,
-                source="user",
-            )
-        return await self.store.save_addition(ctx, replace(found, state=state), self._now())

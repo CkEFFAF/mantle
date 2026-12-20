@@ -9,8 +9,19 @@ import asyncpg
 
 from mantle.core.tenancy import TenantContext
 
-from .database import Database
-from .learning_marks_protocol import Addition, Annotation, Edit
+from .database import Connection, Database
+from .learning_content import _NOTE_NEW, _REVISION_NEW, _SECTION_GET, _section
+from .learning_content_protocol import Note, Section
+from .learning_marks_protocol import (
+    CHANGE_LIMIT,
+    Addition,
+    Annotation,
+    Edit,
+    SectionChanges,
+    draft_addition,
+    filed_addition,
+    review_edit,
+)
 from .learning_protocol import LearningConflict, LearningNotFound
 from .registry import tenant_query
 
@@ -41,33 +52,98 @@ _ANCHOR_REVISION = (
     " ON c.owner_id=s.owner_id AND c.owner_kind=s.owner_kind AND c.id=s.chapter_id"
     " WHERE s.owner_id=$1 AND s.id=$2 AND c.book_id=$3 FOR SHARE OF s"
 )
-_E = "id,section_id,block_idx,original,edited,source,instruction,reason,auto,state,decided_at,created_at"
 _SECTION = "SELECT id FROM public.learn_sections WHERE owner_id=$1 AND id=$2"
+# Same lock as save_section/finalize: serialize all body and decision writes per
+# chapter. Fetch section and decision in fresh statements after taking the lock.
+_CHANGE_LOCK = (
+    "SELECT c.status,b.space_id FROM public.learn_chapters c"
+    " JOIN public.learn_sections s ON s.owner_id=c.owner_id AND s.owner_kind=c.owner_kind AND s.chapter_id=c.id"
+    " JOIN public.learn_books b ON b.owner_id=c.owner_id AND b.owner_kind=c.owner_kind AND b.id=c.book_id"
+    " WHERE c.owner_id=$1 AND s.id=$2 FOR NO KEY UPDATE OF c"
+)
+_CHANGE_WRITE = (
+    "UPDATE public.learn_sections SET blocks=$3,revision=revision+1,version=version+1,"
+    "review='pending',feedback='',read_at=NULL,updated_at=$4"
+    " WHERE owner_id=$1 AND id=$2 AND revision=$5 AND version=$6 RETURNING revision"
+)
+_READ_CHAPTER = "SELECT id FROM public.learn_chapters WHERE owner_id=$1 AND id=$2 FOR SHARE"
+_CHANGES = (
+    "SELECT id,revision FROM public.learn_sections WHERE owner_id=$1 AND chapter_id=$2 ORDER BY idx"
+)
+_E = "id,section_id,block_idx,original,edited,source,instruction,reason,auto,state,decided_at,created_at,section_revision"
 _E_LIST = (
-    "SELECT "
-    + _E
-    + " FROM public.learn_edits WHERE owner_id=$1 AND section_id=$2 ORDER BY created_at, id LIMIT 500"
+    "SELECT " + _E + " FROM public.learn_edits WHERE owner_id=$1 AND section_id=$2"
+    " ORDER BY (state='pending') DESC,created_at DESC,id DESC LIMIT 500"
 )
 _E_GET = "SELECT " + _E + " FROM public.learn_edits WHERE owner_id=$1 AND id=$2"
-_E_SET = (
+_E_COUNT = "SELECT count(*) FROM public.learn_edits WHERE owner_id=$1 AND section_id=$2 AND state='pending'"
+_E_NEW = (
     "INSERT INTO public.learn_edits(owner_kind,owner_id,id,section_id,block_idx,original,edited,source,instruction,"
-    "reason,auto,state,decided_at,created_at) VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)"
-    " ON CONFLICT (owner_id,owner_kind,id) DO UPDATE SET edited=EXCLUDED.edited,state=EXCLUDED.state,"
-    "decided_at=EXCLUDED.decided_at,reason=EXCLUDED.reason RETURNING " + _E
+    "reason,auto,created_at,section_revision,state) VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'pending')"
 )
-_D = "id,section_id,after_block_idx,text,state,created_at"
+_E_SET = (
+    "UPDATE public.learn_edits SET state=$3,decided_at=$4,section_revision=$5"
+    " WHERE owner_id=$1 AND id=$2 AND state=$6 RETURNING id"
+)
+_E_RECENT = (
+    "SELECT picked.* FROM public.learn_sections s CROSS JOIN LATERAL ("
+    "SELECT "
+    + _E
+    + " FROM public.learn_edits e WHERE e.owner_id=s.owner_id AND e.owner_kind=s.owner_kind"
+    " AND e.section_id=s.id ORDER BY (e.state='pending') DESC,"
+    " (e.state='kept' AND e.section_revision=s.revision) DESC NULLS LAST,"
+    " e.created_at DESC,e.id DESC LIMIT $3) picked"
+    " WHERE s.owner_id=$1 AND s.chapter_id=$2"
+    " ORDER BY s.idx,picked.created_at DESC,picked.id DESC"
+)
+_D = "id,section_id,after_block_idx,text,state,created_at,section_revision,note_id"
 _D_LIST = (
+    "SELECT " + _D + " FROM public.learn_additions WHERE owner_id=$1 AND section_id=$2"
+    " ORDER BY (state='draft') DESC,created_at DESC,id DESC LIMIT 500"
+)
+_D_RECENT = (
+    "SELECT picked.* FROM public.learn_sections s CROSS JOIN LATERAL ("
     "SELECT "
     + _D
-    + " FROM public.learn_additions WHERE owner_id=$1 AND section_id=$2 ORDER BY created_at, id LIMIT 500"
+    + " FROM public.learn_additions a WHERE a.owner_id=s.owner_id AND a.owner_kind=s.owner_kind"
+    " AND a.section_id=s.id ORDER BY (a.state='draft') DESC,a.created_at DESC,a.id DESC LIMIT $3) picked"
+    " WHERE s.owner_id=$1 AND s.chapter_id=$2 ORDER BY s.idx,picked.created_at DESC,picked.id DESC"
 )
+_D_COUNT = "SELECT count(*) FROM public.learn_additions WHERE owner_id=$1 AND section_id=$2 AND state='draft'"
+_D_NEW = (
+    "INSERT INTO public.learn_additions(owner_kind,owner_id,id,section_id,after_block_idx,text,created_at,section_revision,state)"
+    " VALUES ('user',$1,$2,$3,$4,$5,$6,$7,'draft')"
+)
+_D_GET = "SELECT " + _D + " FROM public.learn_additions WHERE owner_id=$1 AND id=$2 FOR UPDATE"
 _D_SET = (
-    "INSERT INTO public.learn_additions(owner_kind,owner_id,id,section_id,after_block_idx,text,state,created_at)"
-    " VALUES ('user',$1,$2,$3,$4,$5,$6,$7) ON CONFLICT (owner_id,owner_kind,id) DO UPDATE SET"
-    " text=EXCLUDED.text,state=EXCLUDED.state,after_block_idx=EXCLUDED.after_block_idx RETURNING "
-    + _D
+    "UPDATE public.learn_additions SET state=$3,note_id=$4,section_revision=$5"
+    " WHERE owner_id=$1 AND id=$2 AND state='draft' RETURNING id"
 )
-_D_DEL = "DELETE FROM public.learn_additions WHERE owner_id=$1 AND id=$2 RETURNING id"
+_D_DEL = (
+    "DELETE FROM public.learn_additions WHERE owner_id=$1 AND id=$2 AND state='draft' RETURNING id"
+)
+
+
+async def _locked(conn: Connection, owner: UUID, section_id: UUID) -> tuple[Section, bool, UUID]:
+    lock = await conn.fetchrow(_CHANGE_LOCK, owner, section_id)
+    if lock is None:
+        raise LearningNotFound
+    row = await conn.fetchrow(_SECTION_GET, owner, section_id)
+    if row is None:
+        raise LearningNotFound
+    return _section(row), lock["status"] == "final", lock["space_id"]
+
+
+async def _write(
+    conn: Connection, owner: UUID, section: Section, source: str, now: datetime
+) -> None:
+    blocks = list(section.blocks)
+    revision = await conn.fetchval(
+        _CHANGE_WRITE, owner, section.id, blocks, now, section.revision, section.version
+    )
+    if revision is None:
+        raise LearningConflict(section.revision)
+    await conn.execute(_REVISION_NEW, owner, section.id, revision, blocks, source, now)
 
 
 def _json(value: Any) -> Any:
@@ -105,12 +181,20 @@ def _edit(r: asyncpg.Record) -> Edit:
         r["state"],
         r["decided_at"],
         r["created_at"],
+        r["section_revision"],
     )
 
 
 def _addition(r: asyncpg.Record) -> Addition:
     return Addition(
-        r["id"], r["section_id"], r["after_block_idx"], r["text"], r["state"], r["created_at"]
+        r["id"],
+        r["section_id"],
+        r["after_block_idx"],
+        r["text"],
+        r["state"],
+        r["created_at"],
+        section_revision=r["section_revision"],
+        note_id=r["note_id"],
     )
 
 
@@ -196,29 +280,54 @@ class PostgresMarkStore:
         return _edit(row)
 
     @tenant_query
-    async def save_edit(self, ctx: TenantContext, item: Edit, now: datetime) -> Edit:
+    async def save_edit(
+        self, ctx: TenantContext, item: Edit, now: datetime, *, expected_revision: int | None = None
+    ) -> Edit:
+        owner = ctx.user_id
         async with self._db.tenant_transaction(ctx) as conn:
-            try:
-                row = await conn.fetchrow(
-                    _E_SET,
-                    ctx.user_id,
-                    item.id,
-                    item.section_id,
-                    item.block_idx,
-                    dict(item.original),
-                    item.edited,
-                    item.source,
-                    item.instruction,
-                    item.reason,
-                    item.auto,
-                    item.state,
-                    item.decided_at,
-                    item.created_at or now,
-                )
-            except asyncpg.ForeignKeyViolationError:
-                raise LearningNotFound from None
-        assert row is not None
-        return _edit(row)
+            section, final, _ = await _locked(conn, owner, item.section_id)
+            row = await conn.fetchrow(_E_GET, owner, item.id)
+            old = _edit(row) if row else None
+            current, updated = review_edit(section, final, item, old, now, expected_revision)
+            if old is None:
+                if await conn.fetchval(_E_COUNT, owner, section.id) >= CHANGE_LIMIT - 1:
+                    raise LearningConflict(section.revision)
+                try:
+                    await conn.execute(
+                        _E_NEW,
+                        owner,
+                        current.id,
+                        section.id,
+                        current.block_idx,
+                        current.original,
+                        current.edited,
+                        current.source,
+                        current.instruction,
+                        current.reason,
+                        current.auto,
+                        now,
+                        current.section_revision,
+                    )
+                except asyncpg.UniqueViolationError:
+                    raise LearningConflict(section.revision) from None
+            else:
+                if updated is not None:
+                    source = "edit" if current.state == "kept" else "revert"
+                    await _write(conn, owner, updated, f"{source}:{current.id}", now)
+                if (
+                    await conn.fetchval(
+                        _E_SET,
+                        owner,
+                        current.id,
+                        current.state,
+                        now,
+                        current.section_revision,
+                        old.state,
+                    )
+                    is None
+                ):
+                    raise LearningConflict(section.revision)
+            return current
 
     @tenant_query
     async def additions(self, ctx: TenantContext, section_id: UUID) -> list[Addition]:
@@ -229,25 +338,100 @@ class PostgresMarkStore:
 
     @tenant_query
     async def save_addition(self, ctx: TenantContext, item: Addition, now: datetime) -> Addition:
+        owner = ctx.user_id
         async with self._db.tenant_transaction(ctx) as conn:
+            section, _, _ = await _locked(conn, owner, item.section_id)
+            draft = draft_addition(section, item, now)
+            if await conn.fetchval(_D_COUNT, owner, section.id) >= CHANGE_LIMIT:
+                raise LearningConflict(section.revision)
             try:
-                row = await conn.fetchrow(
-                    _D_SET,
-                    ctx.user_id,
-                    item.id,
-                    item.section_id,
-                    item.after_block_idx,
-                    item.text,
-                    item.state,
-                    item.created_at or now,
+                await conn.execute(
+                    _D_NEW,
+                    owner,
+                    draft.id,
+                    section.id,
+                    draft.after_block_idx,
+                    draft.text,
+                    now,
+                    section.revision,
                 )
-            except asyncpg.ForeignKeyViolationError:
-                raise LearningNotFound from None
-        assert row is not None
-        return _addition(row)
+            except asyncpg.UniqueViolationError:
+                raise LearningConflict(section.revision) from None
+            return draft
+
+    @tenant_query
+    async def file_addition(
+        self,
+        ctx: TenantContext,
+        section_id: UUID,
+        addition_id: UUID,
+        now: datetime,
+        *,
+        expected_revision: int,
+        note_id: UUID | None,
+    ) -> Addition:
+        owner = ctx.user_id
+        async with self._db.tenant_transaction(ctx) as conn:
+            section, final, space_id = await _locked(conn, owner, section_id)
+            row = await conn.fetchrow(_D_GET, owner, addition_id)
+            if row is None:
+                raise LearningNotFound
+            saved, target = filed_addition(
+                section, final, _addition(row), expected_revision, space_id, note_id
+            )
+            if isinstance(target, Note):
+                try:
+                    await conn.execute(
+                        _NOTE_NEW,
+                        owner,
+                        target.id,
+                        target.space_id,
+                        target.title,
+                        target.body,
+                        target.origin,
+                        False,
+                        now,
+                    )
+                except asyncpg.UniqueViolationError:
+                    raise LearningConflict(section.revision) from None
+            else:
+                await _write(conn, owner, target, f"addition:{addition_id}", now)
+            if (
+                await conn.fetchval(
+                    _D_SET, owner, saved.id, saved.state, saved.note_id, saved.section_revision
+                )
+                is None
+            ):
+                raise LearningConflict(section.revision)
+            return saved
 
     @tenant_query
     async def delete_addition(self, ctx: TenantContext, addition_id: UUID) -> None:
         async with self._db.tenant_transaction(ctx) as conn:
             if await conn.fetchval(_D_DEL, ctx.user_id, addition_id) is None:
+                if await conn.fetchrow(_D_GET, ctx.user_id, addition_id) is None:
+                    raise LearningNotFound
+                raise LearningConflict(1)
+
+    @tenant_query
+    async def changes(self, ctx: TenantContext, chapter_id: UUID) -> list[SectionChanges]:
+        owner = ctx.user_id
+        async with self._db.tenant_transaction(ctx) as conn:
+            if await conn.fetchval(_READ_CHAPTER, owner, chapter_id) is None:
                 raise LearningNotFound
+            sections = await conn.fetch(_CHANGES, owner, chapter_id)
+            edits: dict[UUID, list[Edit]] = {}
+            additions: dict[UUID, list[Addition]] = {}
+            for row in await conn.fetch(_E_RECENT, owner, chapter_id, CHANGE_LIMIT):
+                edits.setdefault(row["section_id"], []).append(_edit(row))
+            for row in await conn.fetch(_D_RECENT, owner, chapter_id, CHANGE_LIMIT):
+                additions.setdefault(row["section_id"], []).append(_addition(row))
+            return [
+                SectionChanges(
+                    row["id"],
+                    row["revision"],
+                    tuple(edits.get(row["id"], ())),
+                    tuple(additions.get(row["id"], ())),
+                )
+                for row in sections
+            ]

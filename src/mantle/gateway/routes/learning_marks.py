@@ -66,6 +66,7 @@ class ReplyBody(_Body):
 class EditReply(_Body):
     id: UUID
     section_id: UUID
+    section_revision: int | None
     block_idx: int
     original: JsonObject
     edited: str
@@ -77,31 +78,49 @@ class EditReply(_Body):
     decided_at: datetime | None
 
 
-class EditBody(_Body):
-    block_idx: int = Field(ge=0, le=63)
+class RevisionBody(_Body):
+    expected_revision: int = Field(ge=1, le=2147483647, strict=True)
+
+
+class EditBody(RevisionBody):
+    block_idx: int = Field(ge=0, le=63, strict=True)
     edited: str = Field(min_length=1, max_length=4000)
     reason: str = Field(default="", max_length=300)
+    instruction: str | None = Field(default=None, max_length=207)
 
 
-class DecideBody(_Body):
+class DecideBody(RevisionBody):
     action: Literal["keep", "revert", "dismiss"]
 
 
 class AdditionReply(_Body):
     id: UUID
     section_id: UUID
+    section_revision: int | None
+    note_id: UUID | None
     after_block_idx: int
     text: str
     state: str
     created_at: datetime | None
 
 
-class AdditionBody(_Body):
-    after_block_idx: int = Field(ge=-1, le=63)
+class SectionChangesReply(_Body):
+    section_id: UUID
+    section_revision: int
+    edits: list[EditReply]
+    additions: list[AdditionReply]
+
+
+class ChapterChangesReply(_Body):
+    sections: list[SectionChangesReply]
+
+
+class AdditionBody(RevisionBody):
+    after_block_idx: int = Field(ge=-1, le=63, strict=True)
     text: str = Field(min_length=1, max_length=2000)
 
 
-class FileBody(_Body):
+class FileBody(RevisionBody):
     state: Literal["body", "note"]
 
 
@@ -126,6 +145,7 @@ def _edit(e: Edit) -> EditReply:
     return EditReply(
         id=e.id,
         section_id=e.section_id,
+        section_revision=e.section_revision,
         block_idx=e.block_idx,
         original=e.original,
         edited=e.edited,
@@ -142,6 +162,8 @@ def _addition(a: Addition) -> AdditionReply:
     return AdditionReply(
         id=a.id,
         section_id=a.section_id,
+        section_revision=a.section_revision,
+        note_id=a.note_id,
         after_block_idx=a.after_block_idx,
         text=a.text,
         state=a.state,
@@ -243,6 +265,28 @@ async def delete_annotation(
     return Response(status_code=204)
 
 
+@router.get("/chapters/{chapter_id}/changes", openapi_extra=_RW, responses=_ERRORS)
+async def chapter_changes(
+    chapter_id: UUID, response: Response, principal: BrowserPrincipal, service: Service
+) -> ChapterChangesReply:
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        rows = await service.store.changes(principal.tenant(), chapter_id)
+    except _HANDLED as error:
+        _fail(error)
+    return ChapterChangesReply(
+        sections=[
+            SectionChangesReply(
+                section_id=row.section_id,
+                section_revision=row.section_revision,
+                edits=[_edit(e) for e in row.edits],
+                additions=[_addition(a) for a in row.additions],
+            )
+            for row in rows
+        ]
+    )
+
+
 @router.get("/sections/{section_id}/edits", openapi_extra=_RW, responses=_ERRORS)
 async def list_edits(
     section_id: UUID, response: Response, principal: BrowserPrincipal, service: Service
@@ -261,7 +305,13 @@ async def suggest_edit(
     try:
         return _edit(
             await service.suggest(
-                principal.tenant(), section_id, body.block_idx, body.edited, reason=body.reason
+                principal.tenant(),
+                section_id,
+                body.block_idx,
+                body.edited,
+                reason=body.reason,
+                instruction=body.instruction,
+                expected_revision=body.expected_revision,
             )
         )
     except _HANDLED as error:
@@ -273,7 +323,11 @@ async def decide_edit(
     edit_id: UUID, body: DecideBody, principal: BrowserPrincipal, service: Service
 ) -> EditReply:
     try:
-        return _edit(await service.decide(principal.tenant(), edit_id, body.action))
+        return _edit(
+            await service.decide(
+                principal.tenant(), edit_id, body.action, expected_revision=body.expected_revision
+            )
+        )
     except _HANDLED as error:
         _fail(error)
 
@@ -297,7 +351,13 @@ async def add(
 ) -> AdditionReply:
     try:
         return _addition(
-            await service.add(principal.tenant(), section_id, body.after_block_idx, body.text)
+            await service.add(
+                principal.tenant(),
+                section_id,
+                body.after_block_idx,
+                body.text,
+                expected_revision=body.expected_revision,
+            )
         )
     except _HANDLED as error:
         _fail(error)
@@ -315,7 +375,13 @@ async def file_addition(
 ) -> AdditionReply:
     try:
         return _addition(
-            await service.file(principal.tenant(), section_id, addition_id, body.state)
+            await service.file(
+                principal.tenant(),
+                section_id,
+                addition_id,
+                body.state,
+                expected_revision=body.expected_revision,
+            )
         )
     except _HANDLED as error:
         _fail(error)

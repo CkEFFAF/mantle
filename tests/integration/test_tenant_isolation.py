@@ -741,6 +741,8 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "save_edit",
                 "additions",
                 "save_addition",
+                "file_addition",
+                "changes",
                 "delete_addition",
             )
         }
