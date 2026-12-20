@@ -16,6 +16,7 @@ from mantle.substrate.learning_protocol import (
     LearningStore,
 )
 from mantle.substrate.learning_visuals_protocol import VisualStore
+from mantle.substrate.workspaces_protocol import WorkspaceStore, bot_workspace_domains
 
 from .marks import _check_anchor
 
@@ -50,14 +51,14 @@ class Inquiry:
     visuals: VisualStore
     bots: BotStore
     answer: Answer
+    workspaces: WorkspaceStore | None = None
 
     async def _bot(self, ctx: TenantContext, bot_id: UUID) -> Bot:
         bot = await self.bots.get(ctx, bot_id)
-        domain = f"user:{ctx.user_id}/domain:learning"
         if (
             bot is None
             or bot.slug not in RESPONDERS
-            or not any(p == domain or p.startswith(domain + "/") for p in bot.projects)
+            or "learning" not in await bot_workspace_domains(self.workspaces, ctx, bot)
         ):
             raise LearningNotFound
         if bot.status != "active" or bot.runtime.get("kind") != "native":

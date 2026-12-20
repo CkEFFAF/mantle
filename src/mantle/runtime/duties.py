@@ -14,6 +14,7 @@ from mantle.substrate.duties_protocol import DutyConflict, DutyNotFound, DutySto
 from mantle.substrate.memory_protocol import MemoryStore
 from mantle.substrate.reminders_protocol import REMIND
 from mantle.substrate.skills_protocol import Skill
+from mantle.substrate.workspaces_protocol import WorkspaceStore, bot_workspace_domains
 
 from .model import Message, ModelCall, ModelCaller, ModelUnavailable, UsageLimitHit
 from .protocol import DeviceOffline
@@ -61,10 +62,13 @@ class DutyRunner:
         ids: IdSource,
         model: ModelCaller,
         device: DeviceCall,
+        *,
+        workspaces: WorkspaceStore | None = None,
     ) -> None:
         self.tasks, self.bots, self.memory = tasks, bots, memory
         self.clock, self.ids = clock, ids
         self.model, self.device = model, device
+        self.workspaces = workspaces
 
     async def _context(self, ctx: TenantContext, bot: Bot, task: DutyTask) -> str:
         items = await self.memory.list_items(
@@ -121,12 +125,11 @@ class DutyRunner:
                 # A pinned paragraph may queue while its writer is moved or
                 # reconfigured. Check before every native or device dispatch.
                 request = task.input.get("request")
-                domain = f"user:{ctx.user_id}/domain:learning"
                 if (
                     not isinstance(request, dict)
                     or request.get("bot_id") != str(bot.id)
                     or task.input.get("bot_version") != bot.version
-                    or not any(p == domain or p.startswith(domain + "/") for p in bot.projects)
+                    or "learning" not in await bot_workspace_domains(self.workspaces, ctx, bot)
                 ):
                     raise PermissionError
             if plan.project is not None and (

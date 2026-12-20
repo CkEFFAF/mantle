@@ -12,13 +12,15 @@ from pydantic import JsonValue
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId, TrustLevel
-from mantle.substrate.bots_protocol import Bot
+from mantle.substrate.bots_protocol import Bot, bot_scope
 from mantle.substrate.context_protocol import RecallSelection
 from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.tasks_protocol import Run, Task
+from mantle.substrate.workspaces_protocol import WorkspaceStore, bot_workspace_domains
 
 from .model import ToolDef
 from .research_policy import (
+    RESEARCH_READS,
     is_research_tool,
     offered_research_tools,
     research_category,
@@ -86,9 +88,8 @@ WORKSPACE_TOOLS = frozenset(
         "learning.explain_from_known",
     }
 )
-"""Offered to the dedicated bots of the research, learning and daily workspaces (0007 §3), whose
-projects live under a ``/domain:`` scope. Other bots keep a read-only default, which matters for
-how untrusted context is isolated from runs that can write."""
+"""Defaults for members of the corresponding domain. Membership never grants access to
+a project. Explicit tool grants still go through the normal permission engine."""
 EXPERIMENT_ANALYSIS = frozenset({"experiments.compare", "experiments.best", "experiments.curve"})
 """Offered to bots with the experiments panel (or that list them), so other bots' prompts
 do not pay for their schemas."""
@@ -242,7 +243,10 @@ def check_arguments(schema: Mapping[str, JsonValue], value: object, path: str = 
 
 
 class ToolRegistry:
-    def __init__(self, tools: list[Tool] | None = None) -> None:
+    def __init__(
+        self, tools: list[Tool] | None = None, *, workspaces: WorkspaceStore | None = None
+    ) -> None:
+        self._workspaces = workspaces
         self._tools: dict[str, Tool] = {}
         self._has_research = False
         for tool in tools or []:
@@ -258,6 +262,33 @@ class ToolRegistry:
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)
 
+    async def available_for(
+        self,
+        ctx: TenantContext,
+        bot: Bot,
+        *,
+        context: ToolContext | None = None,
+        now: datetime | None = None,
+        permissions: bool = False,
+    ) -> list[Tool]:
+        """Resolve defaults from the tenant's current memberships for each run and preview."""
+        if bot.scope_id != bot_scope(ctx.user_id, bot.slug) or (
+            context is not None and context.tenant.user_id != ctx.user_id
+        ):
+            return []
+        domains = await bot_workspace_domains(self._workspaces, ctx, bot)
+        return self.for_bot(bot, context=context, now=now, permissions=permissions, domains=domains)
+
+    async def has_domain(self, ctx: TenantContext, bot: Bot, domain: str) -> bool:
+        return domain in await bot_workspace_domains(self._workspaces, ctx, bot)
+
+    async def verify_default(self, ctx: TenantContext, bot: Bot, name: str) -> None:
+        """A membership can be removed while the model is generating an invocation."""
+        if name in bot.tools or (name not in WORKSPACE_TOOLS and name not in RESEARCH_READS):
+            return
+        if not await self.has_domain(ctx, bot, name.partition(".")[0]):
+            raise ToolError("The workspace tool is no longer available.")
+
     def for_bot(
         self,
         bot: Bot,
@@ -265,13 +296,20 @@ class ToolRegistry:
         context: ToolContext | None = None,
         now: datetime | None = None,
         permissions: bool = False,
+        domains: frozenset[str] | None = None,
     ) -> list[Tool]:
-        """The bot's tools that its permission class allows, in a stable order."""
+        """Static tool selection after resolving membership. Fail closed without a lookup."""
+        if domains is None:
+            # Only standalone (non-persistent) registries support the legacy sync interface.
+            domains = (
+                frozenset({"daily", "learning", "research"})
+                if self._workspaces is None and any("/domain:" in p for p in bot.projects)
+                else frozenset()
+            )
         wanted = set(bot.tools) | ALWAYS_AVAILABLE
         if "experiments" in bot.sidebar:
             wanted |= EXPERIMENT_ANALYSIS
-        if any("/domain:" in project for project in bot.projects):
-            wanted |= WORKSPACE_TOOLS
+        wanted.update(name for name in WORKSPACE_TOOLS if name.partition(".")[0] in domains)
         research = set[str]()
         if (
             self._has_research
@@ -285,6 +323,8 @@ class ToolRegistry:
         ):
             project = research_project(bot, context.task.scope_id, context.tenant.user_id)
             research = offered_research_tools(bot, project, now, permissions=permissions)
+            if "research" not in domains:
+                research.intersection_update(bot.tools)
         return [
             tool
             for name, tool in sorted(self._tools.items())

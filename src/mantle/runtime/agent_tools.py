@@ -253,8 +253,11 @@ class AgentToolCalls:
                 context.bot.id, context.run.id, "read", project, read_roots=((project, True),)
             )
             if evaluate(context.bot, request, self._clock.now()).result == "allow":
+                member = await self._registry.has_domain(context.tenant, context.bot, "research")
                 for name in sorted(RESEARCH_READS):
-                    if research_granted(context.bot, project, name):
+                    if (member or name in context.bot.tools) and research_granted(
+                        context.bot, project, name
+                    ):
                         tool = self._registry.get(name)
                         if tool and tool.action_class == "read" and not tool.resolves_device:
                             tools["mantle." + name] = tool
@@ -276,6 +279,11 @@ class AgentToolCalls:
     async def _verify_reads(self, reads: AgentReads, *, opening: bool = False) -> None:
         await reads.verify()
         ctx = reads.context
+        if any(
+            tool.name in RESEARCH_READS and tool.name not in ctx.bot.tools
+            for tool in reads.tools.values()
+        ) and not await self._registry.has_domain(ctx.tenant, ctx.bot, "research"):
+            raise ToolError("The workspace tool is no longer available.")
         task = await self._tasks.get(ctx.tenant, ctx.task.id)
         bot = await self._bots.get(ctx.tenant, ctx.bot.id)
         run = await self._tasks.get_run(ctx.tenant, ctx.run.id)

@@ -30,6 +30,8 @@ from mantle.substrate.learning_practice import PostgresPracticeStore
 from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
 from mantle.substrate.learning_visuals import PostgresVisualStore
 from mantle.substrate.learning_visuals_protocol import VisualKind
+from mantle.substrate.workspaces import PostgresWorkspaceStore
+from mantle.substrate.workspaces_protocol import WorkspaceStore, bot_workspace_domains
 
 
 @dataclass
@@ -40,13 +42,13 @@ class LearningDrafts:
     visuals: Visuals
     bots: BotStore | None = None
     assignments: DutyStore | None = None
+    workspaces: WorkspaceStore | None = None
 
     async def _rewrite_bot(self, ctx: TenantContext, bot_id: UUID) -> int:
         if not self.bots or not self.assignments:
             raise LearningNotFound
         bot = await self.bots.get(ctx, bot_id)
-        domain = f"user:{ctx.user_id}/domain:learning"
-        if not bot or not any(p == domain or p.startswith(domain + "/") for p in bot.projects):
+        if not bot or "learning" not in await bot_workspace_domains(self.workspaces, ctx, bot):
             raise LearningNotFound
         assigned = (await self.assignments.assignments(ctx)).get("learning.rewrite")
         if bot.status != "active" or assigned != bot.id:
@@ -284,4 +286,5 @@ class LearningDuties(LearningDrafts):
             Visuals(PostgresVisualStore(database), web, ids, clock.now),
             PostgresBotStore(database, PostgresEventLog(database, clock)),
             PostgresDutyStore(database),
+            PostgresWorkspaceStore(database),
         )

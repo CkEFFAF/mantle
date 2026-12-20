@@ -32,6 +32,8 @@ from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.duties import PostgresDutyStore
 from mantle.substrate.duties_protocol import DutyTask
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.workspaces import PostgresWorkspaceStore
+from mantle.substrate.workspaces_protocol import bot_workspace_domains
 
 from .routes.agents import Discovery
 
@@ -177,6 +179,12 @@ async def run_acp(
             or not may_launch(current.runtime, device, current.home_device, current.allowed_devices)
             or evaluate(current, action, clock.now()).result != "allow"
             or (await duties.assignments(ctx)).get(task.duty) != bot.id
+            or (
+                task.duty == "learning.rewrite"
+                and "block" in task.input
+                and "learning"
+                not in await bot_workspace_domains(PostgresWorkspaceStore(database), ctx, current)
+            )
             or await access.use(ctx, device, "agent", cwd, bot.id, consume=False) != root
         ):
             raise PermissionError

@@ -76,6 +76,7 @@ from mantle.substrate.tasks_protocol import DEVICE_RECHECK, Task, TaskFilter
 from mantle.substrate.triggers import PostgresTriggerStore
 from mantle.substrate.usage import PostgresUsageStore
 from mantle.substrate.workflows import PostgresWorkflowStore
+from mantle.substrate.workspaces import PostgresWorkspaceStore
 
 from .agent_briefs import AgentBriefs
 from .authentication import identity_database
@@ -115,10 +116,12 @@ async def supervisor(request: Request) -> Supervisor:
     return _supervisor(request.app, await identity_database(request))
 
 
-def context_tool_definitions(app: FastAPI, database: Database, bot: Bot) -> tuple[ToolDef, ...]:
+async def context_tool_definitions(
+    app: FastAPI, database: Database, ctx: TenantContext, bot: Bot
+) -> tuple[ToolDef, ...]:
     _supervisor(app, database)
     registry: ToolRegistry = app.state.supervision_tools
-    return tuple(tool.definition() for tool in registry.for_bot(bot))
+    return tuple(tool.definition() for tool in await registry.available_for(ctx, bot))
 
 
 def _supervisor(app: FastAPI, database: Database) -> Supervisor:
@@ -245,7 +248,8 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 PostgresExperimentStore(database),
                 analysis=getattr(app.state, "experiment_analysis", False),
             ),
-        ]
+        ],
+        workspaces=PostgresWorkspaceStore(database),
     )
 
     caller = RouterCaller(router)

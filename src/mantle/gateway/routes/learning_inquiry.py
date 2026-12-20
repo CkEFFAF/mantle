@@ -21,6 +21,7 @@ from mantle.substrate.learning import PostgresLearningStore
 from mantle.substrate.learning_content import PostgresContentStore
 from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
 from mantle.substrate.learning_visuals import PostgresVisualStore
+from mantle.substrate.workspaces import PostgresWorkspaceStore
 
 from ..authentication import BrowserPrincipal, identity_database
 from ..model_router import RouterCaller, model_router
@@ -126,6 +127,7 @@ async def ask(
         PostgresVisualStore(db),
         PostgresBotStore(db, PostgresEventLog(db, clock)),
         complete,
+        PostgresWorkspaceStore(db),
     )
     try:
         passage, text = await service.ask(

@@ -317,11 +317,16 @@ class AgentRuntime:
         )
         try:
             if self._permissions is not None:
+                await self._registry.verify_default(handle.tenant, handle.bot, call.name)
                 pending = await self._permissions.before(context, tool, args)
                 if pending is not None:
                     return pending
                 context = replace(context, permission_checked=True)
-            return await asyncio.wait_for(tool.handler(context, args), tool.timeout_s)
+            await self._registry.verify_default(handle.tenant, handle.bot, call.name)
+            result = await asyncio.wait_for(tool.handler(context, args), tool.timeout_s)
+            if tool.action_class == "read":
+                await self._registry.verify_default(handle.tenant, handle.bot, call.name)
+            return result
         except TimeoutError:
             return ToolResult(f"{call.name} timed out.", ok=False)
         except ToolError as error:
@@ -348,7 +353,8 @@ class AgentRuntime:
     async def _execute(self, handle: RunHandle) -> AsyncGenerator[RunEvent, None]:
         ctx, bot, task, run = handle.tenant, handle.bot, handle.task, handle.run
         limits = self._limits
-        available = self._registry.for_bot(
+        available = await self._registry.available_for(
+            ctx,
             bot,
             context=ToolContext(ctx, bot, task, run),
             now=self._clock.now(),

@@ -34,6 +34,7 @@ from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.reminders import PostgresReminderStore
 from mantle.substrate.reminders_protocol import REMIND, REMINDER_TOKENS, REMINDER_WAKE
 from mantle.substrate.research_audit import research_actor
+from mantle.substrate.workspaces import PostgresWorkspaceStore
 
 from .learning_duties import LearningDuties
 from .model_router import RouterCaller, process_router
@@ -144,6 +145,7 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
                     ids,
                     RouterCaller(process_router(app, database)),
                     device,
+                    workspaces=PostgresWorkspaceStore(database),
                 )
                 async with asyncio.timeout(600):
                     result = await runner.execute(ctx, task, plan)

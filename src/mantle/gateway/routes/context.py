@@ -91,7 +91,7 @@ async def preview_context(
         clock=clock,
     )
     model_router = process_router(request.app, database)
-    tools = context_tool_definitions(request.app, database, bot)
+    tools = await context_tool_definitions(request.app, database, ctx, bot)
     windows, bytes_per_token = await model_router.context_budget(
         ctx, bot.model_profiles, tools=bool(tools), profile=native_profile(bot)
     )
