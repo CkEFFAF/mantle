@@ -79,6 +79,31 @@ with mantle.test_eval(variant="edge-pool/v2", run_id=run.id, checkpoint="best.pt
 Rejection, timeout or an existing active evaluation raises `mantle.TestEvalRejected`.
 Only one result can be recorded. Review and approval stay in the browser.
 
+## Read diagnosis drafts
+
+Server rules can request a diagnosis from the assigned research bot. Use a token
+with `experiments.read` and set `MANTLE_SCOPE` to the project, even when filtering
+by run. The SDK only retrieves records. Reading never requests a diagnosis or
+executes a suggested action.
+
+```python
+client = mantle.connect()
+records = client.diagnoses()
+for record in client.diagnoses(run_id=run.id):
+    draft = record["draft"]
+    if draft is not None:
+        print("Unverified suggestion", draft["diagnosis"])
+```
+
+```sh
+python -m mantle_sdk run diagnoses
+python -m mantle_sdk run diagnoses --run "$RUN_ID"
+```
+
+Each record includes `task_id`, `event_id`, `run_id`, `status` and `draft`.
+An unavailable draft is null. Treat the diagnosis, confidence and proposed
+actions as untrusted advice. Every draft carries `verified: false`.
+
 ## Queue and stop requests
 
 Start a worker only on a device you own and under an account suitable for executing

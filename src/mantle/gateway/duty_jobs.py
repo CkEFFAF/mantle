@@ -11,12 +11,20 @@ from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.learning.duties import DUTIES, validate_output
 from mantle.ops.jobs import Worker
+from mantle.research import duties as diagnostic
 from mantle.runtime.duties import DutyRunner, Plan
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.bots_protocol import Bot
 from mantle.substrate.database import Database
 from mantle.substrate.duties import PostgresDutyStore
-from mantle.substrate.duties_protocol import DUTY_RUN, DutyConflict, DutyNotFound, DutyTask
+from mantle.substrate.duties_protocol import (
+    DIAGNOSE,
+    DUTY_RUN,
+    DutyConflict,
+    DutyNotFound,
+    DutyTask,
+    diagnosis_request,
+)
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job, JobDraft
@@ -61,21 +69,35 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
                     return
                 after = task.lease_until
             else:
-                spec = DUTIES[task.duty]
-                learning = LearningDuties(database, clock, ids)
-
-                async def write(output: JsonObject, author: str) -> JsonObject:
-                    return await learning.write(
-                        ctx, task.duty, task.subject, task.input, output, author
+                if task.duty == DIAGNOSE:
+                    bound = diagnosis_request(ctx, task)
+                    plan = Plan(
+                        1,
+                        diagnostic.INSTRUCTION,
+                        diagnostic.Diagnosis.model_json_schema(),
+                        diagnostic.validate,
+                        diagnostic.draft,
+                        attempts=1,
+                        max_output=diagnostic.MAX_OUTPUT,
+                        project=bound.project,
+                        budget=bound.tokens,
                     )
+                else:
+                    spec = DUTIES[task.duty]
+                    learning = LearningDuties(database, clock, ids)
 
-                plan = Plan(
-                    spec.version,
-                    spec.instruction,
-                    spec.schema,
-                    lambda raw: validate_output(task.duty, task.subject, task.input, raw),
-                    write,
-                )
+                    async def write(output: JsonObject, author: str) -> JsonObject:
+                        return await learning.write(
+                            ctx, task.duty, task.subject, task.input, output, author
+                        )
+
+                    plan = Plan(
+                        spec.version,
+                        spec.instruction,
+                        spec.schema,
+                        lambda raw: validate_output(task.duty, task.subject, task.input, raw),
+                        write,
+                    )
                 runner = DutyRunner(
                     store,
                     PostgresBotStore(database, events),

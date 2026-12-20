@@ -18,7 +18,7 @@ from mantle.substrate.bots_protocol import Bot
 from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.database import Database
 from mantle.substrate.duties import PostgresDutyStore
-from mantle.substrate.duties_protocol import DutyConflict, DutyNotFound, DutyTask
+from mantle.substrate.duties_protocol import DIAGNOSE, DutyConflict, DutyNotFound, DutyTask
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
 from mantle.substrate.memory import PostgresMemoryStore
@@ -195,7 +195,7 @@ async def assignments(
 ) -> dict[str, UUID | None]:
     response.headers["Cache-Control"] = "no-store"
     assigned = await (await services(request)).tasks.assignments(principal.tenant())
-    return {name: assigned.get(name) for name in DUTIES}
+    return {name: assigned.get(name) for name in (*DUTIES, DIAGNOSE)}
 
 
 @router.put("/assignments/{duty}", openapi_extra=_META)
@@ -205,7 +205,7 @@ async def assign(
     api = await services(request)
     ctx = principal.tenant()
     with _errors():
-        if duty not in DUTIES:
+        if duty not in DUTIES and duty != DIAGNOSE:
             raise DutyNotFound
         if body.bot_id is not None:
             bot = await api.bots.get(ctx, body.bot_id)

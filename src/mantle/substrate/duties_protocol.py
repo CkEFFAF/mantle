@@ -10,6 +10,8 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .protocol import UnitOfWork
+from .research_events_protocol import FINGERPRINT
+from .research_protocol import InvalidResearch, check_scope
 
 type DutyStatus = Literal["queued", "running", "waiting", "failed", "cancelled", "done"]
 type DutyResult = Literal["done", "failed", "waiting"]
@@ -23,6 +25,54 @@ class DutyNotFound(LookupError):
 
 class DutyConflict(ValueError):
     pass
+
+
+class DutyBudgetExceeded(DutyConflict):
+    """The rolling research project allowance has been exhausted."""
+
+
+class DutyDuplicate(DutyConflict):
+    """This event or fingerprint has already caused a diagnostic task."""
+
+
+DIAGNOSE = "research.diagnose"
+DIAGNOSIS_COOLDOWN = timedelta(hours=1)
+DIAGNOSIS_WINDOW = timedelta(days=1)
+
+
+@dataclass(frozen=True, slots=True)
+class DiagnosisRequest:
+    project: str
+    event_id: UUID
+    run_id: UUID | None
+    fingerprint: str | None
+    tokens: int
+
+
+def check_project(ctx: TenantContext, scope: str) -> None:
+    try:
+        check_scope(ctx, scope)
+    except InvalidResearch:
+        raise DutyNotFound from None
+
+
+def _target(key: object) -> UUID:
+    if not isinstance(key, str):
+        raise DutyNotFound
+    try:
+        value = UUID(key)
+    except ValueError:
+        raise DutyNotFound from None
+    if str(value) != key:
+        raise DutyNotFound
+    return value
+
+
+def check_reservation(request: DiagnosisRequest, *, duplicate: bool, count: int, used: int) -> None:
+    if duplicate:
+        raise DutyDuplicate
+    if count >= 10 or used + request.tokens > 50_000:
+        raise DutyBudgetExceeded
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +91,26 @@ class DutyTask:
     feedback: JsonObject | None = field(default=None, repr=False)
     attempt: int = 0
     description: str = ""
+
+
+def diagnosis_request(ctx: TenantContext, task: DutyTask) -> DiagnosisRequest:
+    subject = task.subject
+    if set(subject) != {"event_id", "project", "run_id", "fingerprint"}:
+        raise DutyNotFound
+    scope = subject["project"]
+    fp = subject["fingerprint"]
+    if not isinstance(scope, str) or (
+        fp is not None and (not isinstance(fp, str) or not FINGERPRINT.fullmatch(fp))
+    ):
+        raise DutyNotFound
+    check_project(ctx, scope)
+    tokens = task.input.get("reserved_tokens")
+    if type(tokens) is not int or not 1 <= tokens <= 8000:
+        raise DutyConflict
+    run = subject["run_id"]
+    return DiagnosisRequest(
+        scope, _target(subject["event_id"]), None if run is None else _target(run), fp, tokens
+    )
 
 
 def check_duty(duty: str) -> None:
@@ -131,6 +201,9 @@ class DutyStore(Protocol):
     ) -> None: ...
     async def assignments(self, ctx: TenantContext) -> dict[str, UUID]: ...
     async def create(self, ctx: TenantContext, task: DutyTask) -> DutyTask: ...
+    async def diagnoses(
+        self, ctx: TenantContext, scope: str, run_id: UUID | None = None
+    ) -> list[DutyTask]: ...
     async def get(self, ctx: TenantContext, task_id: UUID) -> DutyTask: ...
     async def claim(
         self, ctx: TenantContext, task_id: UUID, lease_id: UUID, now: datetime

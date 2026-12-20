@@ -5,7 +5,7 @@
     idea list|show|create      variant show|derive|resolve
     finding list|add|status    claim list|add|check
     baseline list|reported|reproduced
-    run show|mark|summary|events      link add|back      error-class add
+    run show|mark|summary|events|diagnoses      link add|back      error-class add
     snapshot --print
 
 ``MANTLE_URL``, ``MANTLE_TOKEN`` and ``MANTLE_SCOPE`` configure the server and project. Output is
@@ -181,6 +181,9 @@ def _parser() -> argparse.ArgumentParser:
     rs.add_argument("run_id")
     rs.add_argument("--metric")
     rs.add_argument("--direction", default="max", choices=("max", "min"))
+    ru.add_parser("diagnoses", help="read unverified suggestions from server rules").add_argument(
+        "--run"
+    )
     re_ = ru.add_parser("events")
     re_.add_argument("run_id")
     re_.add_argument("--kind")
@@ -309,6 +312,8 @@ def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911
             )
         if a == "summary":
             return client.summary(args.run_id, metric=args.metric, direction=args.direction)
+        if a == "diagnoses":
+            return client.diagnoses(args.run)
         return client.events(run_id=args.run_id, kind=args.kind)
     if g == "link":
         if a == "add":

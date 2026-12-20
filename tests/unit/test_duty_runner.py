@@ -131,3 +131,19 @@ async def test_no_retry_after_domain_write_attempt(duty):
     plan.write.side_effect = ValueError("changed")
     assert (await runner.execute(ME, pending, plan)).status == "failed"
     plan.write.assert_awaited_once()
+
+
+@pytest.mark.parametrize("response,status", [("{}", "failed"), ('{"value":"ok"}', "done")])
+async def test_read_only_diagnosis_is_single_shot_and_project_bound(duty, response, status):
+    runner, bot, pending, plan, model, device = duty
+    project = f"user:{ME.user_id}/project:lab"
+    runner.bots = AsyncMock(get=AsyncMock(return_value=replace(bot, projects=[project])))
+    model.outputs = [response]
+    result = await runner.execute(
+        ME, pending, replace(plan, project=project, budget=5000, attempts=1, max_output=1024)
+    )
+    assert result.status == status
+    assert len(model.calls) == 1 and model.calls[0].scope_id == project
+    assert not model.calls[0].tools and model.calls[0].max_output_tokens == 1024
+    runner.memory.list_items.assert_not_awaited()
+    device.assert_not_awaited()

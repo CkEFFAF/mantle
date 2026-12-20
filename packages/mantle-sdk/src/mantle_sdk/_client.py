@@ -13,6 +13,7 @@ import os
 from collections.abc import Mapping
 from typing import Any
 from urllib.parse import quote, urlencode
+from uuid import UUID
 
 from ._run import MantleError, Transport, _message, http_transport
 
@@ -42,6 +43,55 @@ class StopRequested(Exception):  # noqa: N818 - public name from the spec
 def _q(**params: Any) -> str:
     clean = {k: v for k, v in params.items() if v is not None}
     return ("?" + urlencode(clean)) if clean else ""
+
+
+_SUGGESTIONS = frozenset({"notify", "requeue", "mark_outcome", "stop_run", "draft_finding"})
+
+
+def _diagnosis_id(value: object) -> str:
+    if isinstance(value, str):
+        try:
+            return str(UUID(value))
+        except ValueError:
+            pass
+    raise MantleError("Expected a UUID for the research diagnosis")
+
+
+def _check_diagnosis(row: dict[str, Any], run_id: str | None) -> None:
+    if set(row) != {"task_id", "event_id", "run_id", "status", "draft"}:
+        raise MantleError("Invalid diagnosis record")
+    _diagnosis_id(row["task_id"])
+    _diagnosis_id(row["event_id"])
+    linked = _diagnosis_id(row["run_id"]) if row["run_id"] is not None else None
+    if run_id is not None and linked != run_id:
+        raise MantleError("Unexpected diagnosis run")
+    if row["status"] not in ("queued", "running", "waiting", "failed", "cancelled", "done"):
+        raise MantleError("Invalid diagnosis status")
+    draft = row["draft"]
+    if draft is None:
+        return
+    if not isinstance(draft, dict) or set(draft) != {
+        "diagnosis",
+        "confidence",
+        "proposed_actions",
+        "verified",
+    }:
+        raise MantleError("Invalid diagnosis draft")
+    text, score, actions = draft["diagnosis"], draft["confidence"], draft["proposed_actions"]
+    if (
+        row["status"] != "done"
+        or draft["verified"] is not False
+        or not isinstance(text, str)
+        or not text.strip()
+        or len(text) > 300
+        or type(score) not in (int, float)
+        or not 0 <= score <= 1
+        or not isinstance(actions, list)
+        or len(actions) > len(_SUGGESTIONS)
+        or any(not isinstance(a, str) or a not in _SUGGESTIONS for a in actions)
+        or len(set(actions)) != len(actions)
+    ):
+        raise MantleError("Invalid diagnosis draft")
 
 
 class Client:
@@ -191,6 +241,18 @@ class Client:
             "GET",
             f"/v1/research/runs/{quote(run_id)}/summary" + _q(metric=metric, direction=direction),
         )
+
+    def diagnoses(
+        self, run_id: str | None = None, *, scope: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Read rule-triggered, unverified suggestions. Never start work or execute actions."""
+        target = _diagnosis_id(run_id) if run_id is not None else None
+        rows = self._objects(
+            "GET", "/v1/research/auto/diagnoses" + _q(scope=self._scope(scope), run_id=target)
+        )
+        for row in rows:
+            _check_diagnosis(row, target)
+        return rows
 
     def events(
         self,

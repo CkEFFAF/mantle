@@ -12,6 +12,9 @@ from mantle.core.tenancy import TenantContext
 
 from .database import Connection, Database
 from .duties_protocol import (
+    DIAGNOSE,
+    DIAGNOSIS_COOLDOWN,
+    DIAGNOSIS_WINDOW,
     DUTY_RUN,
     DutyConflict,
     DutyNotFound,
@@ -19,7 +22,10 @@ from .duties_protocol import (
     DutyTask,
     check_duty,
     check_new,
+    check_project,
+    check_reservation,
     claimed,
+    diagnosis_request,
     finished,
     reviewed,
     verify_lease,
@@ -46,12 +52,36 @@ _CREATE = """
         description, subject, input, scope_id, created_by, created_at, updated_at)
     VALUES ('user',$1,$2,$3,'duty',$4,$4,$5,$6,$7,$8,'{"kind":"system","source":"duty"}',$9,$9)
 """
-_GET = """
+_ROWS = """
     SELECT id,bot_id,duty,subject,input,created_at,scope_id,status,output,duty_lease_id,
            duty_lease_until,duty_feedback,duty_attempt,description
-    FROM public.tasks WHERE owner_id=$1 AND id=$2 AND kind='duty'
+    FROM public.tasks WHERE owner_id=$1 AND kind='duty'
 """
+_GET = _ROWS + " AND id=$2"
 _LOCK = _GET + " FOR NO KEY UPDATE"
+_DIAGNOSES = (
+    _ROWS
+    + """
+    AND duty='research.diagnose' AND subject->>'project'=$2
+    AND ($3::text IS NULL OR subject->>'run_id'=$3)
+    ORDER BY created_at DESC, id DESC LIMIT 100
+"""
+)
+_EVENT = """
+    SELECT id FROM public.research_events
+    WHERE owner_id=$1 AND id=$2 AND scope_id=$3
+      AND run_id IS NOT DISTINCT FROM $4::uuid
+      AND fingerprint IS NOT DISTINCT FROM $5::text
+    FOR KEY SHARE
+"""
+_RESERVATIONS = """
+    SELECT coalesce(bool_or(subject->>'event_id'=$3
+            OR (created_at>$4 AND subject->>'fingerprint'=$5)),false) AS duplicate,
+        count(*) FILTER (WHERE created_at>$6) AS count,
+        coalesce(sum((input->>'reserved_tokens')::integer) FILTER (WHERE created_at>$6),0) AS used
+    FROM public.tasks
+    WHERE owner_id=$1 AND kind='duty' AND duty='research.diagnose' AND subject->>'project'=$2
+"""
 _SAVE = """
     UPDATE public.tasks SET status=$3,duty_lease_id=$4,duty_lease_until=$5,output=$6,
         duty_attempt=$7,updated_at=$8,version=version+1,transition_version=version+1,
@@ -71,6 +101,10 @@ async def _read(
     row = await conn.fetchrow(_LOCK if lock else _GET, ctx.user_id, task_id)
     if row is None:
         raise DutyNotFound
+    return _task(row)
+
+
+def _task(row: asyncpg.Record) -> DutyTask:
     return DutyTask(
         id=row["id"],
         bot_id=row["bot_id"],
@@ -165,6 +199,34 @@ class PostgresDutyStore:
             conn = unit.connection_for(self._db, ctx)
             if await conn.fetchval(_BINDING, ctx.user_id, task.duty) != task.bot_id:
                 raise DutyNotFound
+            if task.duty == DIAGNOSE:
+                # The assignment lock serializes all reservations, including bot replacements.
+                request = diagnosis_request(ctx, task)
+                if (
+                    await conn.fetchval(
+                        _EVENT,
+                        ctx.user_id,
+                        request.event_id,
+                        request.project,
+                        request.run_id,
+                        request.fingerprint,
+                    )
+                    is None
+                ):
+                    raise DutyNotFound
+                prior = await conn.fetchrow(
+                    _RESERVATIONS,
+                    ctx.user_id,
+                    request.project,
+                    str(request.event_id),
+                    task.created_at - DIAGNOSIS_COOLDOWN,
+                    request.fingerprint,
+                    task.created_at - DIAGNOSIS_WINDOW,
+                )
+                assert prior is not None
+                check_reservation(
+                    request, duplicate=prior["duplicate"], count=prior["count"], used=prior["used"]
+                )
             try:
                 await conn.execute(
                     _CREATE,
@@ -195,6 +257,15 @@ class PostgresDutyStore:
                 work=unit,
             )
         return task
+
+    @tenant_query
+    async def diagnoses(
+        self, ctx: TenantContext, scope: str, run_id: UUID | None = None
+    ) -> list[DutyTask]:
+        check_project(ctx, scope)
+        async with self._db.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(_DIAGNOSES, ctx.user_id, scope, str(run_id) if run_id else None)
+        return [_task(row) for row in rows]
 
     @tenant_query
     async def get(self, ctx: TenantContext, task_id: UUID) -> DutyTask:

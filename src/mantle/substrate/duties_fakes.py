@@ -9,23 +9,31 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .duties_protocol import (
+    DIAGNOSE,
+    DIAGNOSIS_COOLDOWN,
+    DIAGNOSIS_WINDOW,
     DutyConflict,
     DutyNotFound,
     DutyResult,
     DutyTask,
     check_duty,
     check_new,
+    check_project,
+    check_reservation,
     claimed,
+    diagnosis_request,
     finished,
     reviewed,
     verify_lease,
 )
 from .protocol import UnitOfWork
+from .research_events_protocol import Event
 
 
 class InMemoryDutyStore:
     def __init__(self, bots: dict[UUID, set[UUID]]) -> None:
         self._bots = bots
+        self.events: dict[tuple[UUID, UUID], Event] = {}
         self._bindings: dict[tuple[UUID, str], UUID] = {}
         self._tasks: dict[UUID, tuple[UUID, DutyTask]] = {}
 
@@ -74,9 +82,53 @@ class InMemoryDutyStore:
         check_new(task)
         if self._bindings.get((ctx.user_id, task.duty)) != task.bot_id:
             raise DutyNotFound
+        if task.duty == DIAGNOSE:
+            request = diagnosis_request(ctx, task)
+            event = self.events.get((ctx.user_id, request.event_id))
+            if event is None or (event.scope_id, event.run_id, event.fingerprint) != (
+                request.project,
+                request.run_id,
+                request.fingerprint,
+            ):
+                raise DutyNotFound
+            prior = self._diagnoses(ctx, request.project)
+            duplicate = any(
+                t.subject["event_id"] == str(request.event_id)
+                or (
+                    request.fingerprint is not None
+                    and t.subject["fingerprint"] == request.fingerprint
+                    and t.created_at > task.created_at - DIAGNOSIS_COOLDOWN
+                )
+                for t in prior
+            )
+            recent = [t for t in prior if t.created_at > task.created_at - DIAGNOSIS_WINDOW]
+            check_reservation(
+                request,
+                duplicate=duplicate,
+                count=len(recent),
+                used=sum(int(str(t.input["reserved_tokens"])) for t in recent),
+            )
         if task.id in self._tasks:
             raise DutyConflict
         return self._save(ctx, task)
+
+    def _diagnoses(self, ctx: TenantContext, scope: str) -> list[DutyTask]:
+        return [
+            t
+            for owner, t in self._tasks.values()
+            if owner == ctx.user_id and t.duty == DIAGNOSE and t.subject["project"] == scope
+        ]
+
+    async def diagnoses(
+        self, ctx: TenantContext, scope: str, run_id: UUID | None = None
+    ) -> list[DutyTask]:
+        check_project(ctx, scope)
+        rows = [
+            t
+            for t in self._diagnoses(ctx, scope)
+            if run_id is None or t.subject["run_id"] == str(run_id)
+        ]
+        return deepcopy(sorted(rows, key=lambda t: (t.created_at, t.id), reverse=True)[:100])
 
     async def get(self, ctx: TenantContext, task_id: UUID) -> DutyTask:
         found = self._tasks.get(task_id)

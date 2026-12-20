@@ -10,9 +10,10 @@ from test_group_store import OWNER, STRANGER
 from test_group_store import group_db as group_db
 from test_library import ROOT
 from test_library import library_db as library_db
-from test_research_rules_store import ENTRY, ME, NOW, SCOPE, THEM, uid
+from test_research_rules_store import ENTRY
 from test_research_rules_store import docs_db as docs_db
 from test_research_rules_store import rules as rules
+from test_research_store import ME, NOW, SCOPE, THEM, uid
 
 from mantle.core.clock import SystemClock
 from mantle.core.fakes import FakeClock

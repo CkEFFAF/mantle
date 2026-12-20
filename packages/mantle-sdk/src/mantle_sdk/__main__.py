@@ -24,7 +24,11 @@ def main(argv: list[str] | None = None) -> int:
     from ._cli import main as research
 
     first = argv[0] if argv else ""
-    if first == "run" and argv[1:2] and argv[1] in ("show", "mark", "summary", "events"):
+    if (
+        first == "run"
+        and argv[1:2]
+        and argv[1] in ("show", "mark", "summary", "events", "diagnoses")
+    ):
         return research(argv)
     if first == "run":
         from ._supervise import main as supervise

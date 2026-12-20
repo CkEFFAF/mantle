@@ -342,3 +342,48 @@ async def test_signals_match_device_scope_and_current_run_and_require_approval(a
     assert (await api.client.post(path, json={"version": stop["version"]})).status_code == 200
     assert (await api.client.get(signals)).json() == []
     assert (await api.client.post(path, json={"version": stop["version"]})).status_code == 409
+
+
+async def test_diagnosis_history_hides_inputs_and_rejects_writes_and_foreign_scopes(
+    api, monkeypatch
+):
+    from mantle.substrate.duties_protocol import DutyTask
+
+    task = DutyTask(
+        api.lab.next_id(),
+        api.lab.next_id(),
+        "research.diagnose",
+        {
+            "event_id": str(api.lab.next_id()),
+            "run_id": str(RUN),
+            "project": SCOPE,
+            "fingerprint": None,
+        },
+        {"secret": "never include"},
+        api.lab.clock.now(),
+    )
+    store = AsyncMock()
+    store.diagnoses.return_value = [task]
+    monkeypatch.setattr(research_auto, "identity_database", AsyncMock())
+    monkeypatch.setattr(research_auto, "PostgresDutyStore", lambda db: store)
+    path = "auto/diagnoses"
+    params = {"scope": SCOPE, "run_id": str(RUN)}
+    api.token("experiments.write")
+    assert (await api.client.get(path, params=params)).status_code == 403
+    api.token("experiments.read")
+    assert (await api.client.get(path, params={"scope": "bad"})).status_code == 422
+    assert (
+        await api.client.get(path, params={"scope": f"user:{OTHER.user_id}/project:other"})
+    ).status_code == 404
+    store.diagnoses.assert_not_called()
+    response = await api.client.get(path, params=params)
+    assert response.status_code == 200 and "never include" not in response.text
+    assert response.json() == [
+        {
+            "task_id": str(task.id),
+            "event_id": task.subject["event_id"],
+            "run_id": str(RUN),
+            "status": "queued",
+            "draft": None,
+        }
+    ]

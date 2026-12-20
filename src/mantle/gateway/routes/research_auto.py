@@ -17,9 +17,12 @@ from mantle.core.principal import Principal
 from mantle.core.protocol import Clock, IdSource
 from mantle.research.archive import Archive
 from mantle.research.auto import TEMPLATES, Context, Engine
+from mantle.research.duties import Experimenter
 from mantle.research.findings import Findings
 from mantle.research.queue import Queues
 from mantle.research.runs import Runs
+from mantle.substrate.bots import PostgresBotStore
+from mantle.substrate.duties import PostgresDutyStore
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.experiments import PostgresExperimentStore
 from mantle.substrate.research import PostgresResearchStore
@@ -159,7 +162,18 @@ def build_engine(database: Any, clock: Clock, ids: IdSource) -> Engine:
         ids,
         clock.now,
     )
-    return Engine(PostgresAutoStore(database, log), queues, runs, findings, ids, clock.now)
+    experimenter = Experimenter(
+        PostgresDutyStore(database), PostgresBotStore(database, log), clock, ids
+    )
+    return Engine(
+        PostgresAutoStore(database, log),
+        queues,
+        runs,
+        findings,
+        ids,
+        clock.now,
+        escalate=experimenter.enqueue,
+    )
 
 
 async def engine(request: Request) -> Engine:
@@ -339,6 +353,31 @@ async def firings(
         for f in await service.store.firings(
             principal.tenant(), rule_id=rule_id, run_id=run_id, limit=limit
         )
+    ]
+
+
+@router.get("/auto/diagnoses", responses=_ERRORS)
+async def diagnoses(
+    request: Request, principal: SdkReader, scope: Scope, run_id: UUID | None = None
+) -> list[dict[str, Any]]:
+    check_scope_owner(principal, scope)
+    ctx = principal.tenant()
+    try:
+        check_scope(ctx, scope)
+        tasks = await PostgresDutyStore(await identity_database(request)).diagnoses(
+            ctx, scope, run_id
+        )
+    except _HANDLED as error:
+        _fail(error)
+    return [
+        {
+            "task_id": str(t.id),
+            "event_id": t.subject["event_id"],
+            "run_id": t.subject["run_id"],
+            "status": t.status,
+            "draft": t.output,
+        }
+        for t in tasks
     ]
 
 

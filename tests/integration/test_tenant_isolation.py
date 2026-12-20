@@ -816,12 +816,13 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "reads",
             )
         }
-        | {  # test_duty_store.py
+        | {  # test_duty_store.py, test_diagnosis_store.py
             f"PostgresDutyStore.{op}"
             for op in (
                 "assign",
                 "assignments",
                 "create",
+                "diagnoses",
                 "get",
                 "claim",
                 "check_lease",
