@@ -1340,13 +1340,13 @@ function kmGraph(){const c=COURSES[S.lc],k=km();const W=640,H=330;
     return `<g class="${cls}${br?' broken':''}${k.sel===id?' sel':''}" data-act="kmNode" data-id="${id}" role="button" tabindex="0" aria-label="知识点 ${n}"><rect x="${x-w/2}" y="${y-12}" width="${w}" height="24" rx="12"/><text x="${x}" y="${y+4}" text-anchor="middle">${n}</text></g>`}).join('');
   return `<svg viewBox="0 0 ${W} ${H}" class="kgsvg" style="transform:scale(${k.zoom})" role="img" aria-label="知识网"><defs><marker id="ka" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 6 3 0 6z" fill="var(--faint)"/></marker></defs>
     <rect x="28" y="12" width="250" height="${H-24}" rx="14" class="kold"/><text x="44" y="30" class="koldt">你已经懂的</text>${edges}${nodes}</svg>`}
-function hexSvg(id){const a=angles(id);const pts=LT.map((t,i)=>{const r=44,an=-Math.PI/2+i*Math.PI/3;return [60+r*Math.cos(an),56+r*Math.sin(an),t]});
+function hexSvg(id,a=angles(id)){const pts=LT.map((t,i)=>{const r=44,an=-Math.PI/2+i*Math.PI/3;return [60+r*Math.cos(an),56+r*Math.sin(an),t]});
   return `<svg viewBox="-18 0 156 112" class="hexsvg" role="img" aria-label="角度 ${a.length}/6：${a.join('、')||'无'}"><polygon points="${pts.map(p=>p[0]+','+p[1]).join(' ')}" class="hexo"/>${a.length?`<polygon points="${pts.map(p=>{const on=a.includes(p[2]);const f=on?1:.18;return (60+(p[0]-60)*f)+','+(56+(p[1]-56)*f)}).join(' ')}" class="hexi"/>`:''}${pts.map(([x,y,t])=>`<text x="${x+(x>60?6:x<60?-6:0)}" y="${y+(y<56?-4:y>56?11:4)}" text-anchor="${x>61?'start':x<59?'end':'middle'}" class="hext${a.includes(t)?' on':''}">${t}</text>`).join('')}</svg>`}
 function nodeCard(id){const k=km();const ls=k.links.filter(l=>l.a===id||l.b===id);const a=angles(id);const c=COURSES[S.lc];const tr=c.trunk.find(t=>t[0]===id);
-  return `<div class="kcardn"><div class="kch2"><b>${nodeName(id)}</b>${isKnown(id)?'<span class="pill2">旧知识</span>':isTrunk(id)?'<span class="pill2 queue">主干</span>':''}${k.joined.includes(id)&&!ls.length?'<span class="pill2 f-open">孤立</span>':''}<button class="iconbtn sm" style="margin-left:auto" data-act="kmNodeClose" aria-label="关闭">${ic('x',13)}</button></div>
-   ${tr?`<p class="small muted" style="margin:0">${tr[2]}</p>`:''}
-   <div class="kcbody">${hexSvg(id)}<div style="flex:1;min-width:0">${ls.length?ls.map(l=>`<div class="kl"><span class="pill2" style="color:var(${LTC[l.t]})">${l.t}</span>${l.a===id?'→':'←'} ${nodeName(l.a===id?l.b:l.a)}<span class="small muted"> · ${l.x}${l.s==='pending'?'（待验证）':''}</span></div>`).join(''):'<p class="small muted" style="margin:0">还没有联系，只能死记。补一条联系就能「救活」它。</p>'}
-     <div class="kacts" style="margin-top:6px"><button data-act="kmReviewNode" data-id="${id}">${ic('repeat',13)}给它补一个角度</button><button data-act="kmMode" data-m="feynman">${ic('mic',13)}讲一遍</button>${c.id==='mysql'&&['bpt','k3','k4','k1','k2'].includes(id)?`<button data-act="lChap" data-i="0">${ic('book',13)}在第 1 章里看</button>`:''}</div></div></div></div>`}
+  return `<div class="kcardn"><div class="kch2"><b>${esc(nodeName(id))}</b>${isKnown(id)?'<span class="pill2">旧知识</span>':isTrunk(id)?'<span class="pill2 queue">主干</span>':''}${k.joined.includes(id)&&!ls.length?'<span class="pill2 f-open">孤立</span>':''}<button class="iconbtn sm" style="margin-left:auto" data-act="kmNodeClose" aria-label="关闭">${ic('x',13)}</button></div>
+   ${tr?`<p class="small muted" style="margin:0">${esc(tr[2])}</p>`:''}
+   <div class="kcbody">${hexSvg(id)}<div style="flex:1;min-width:0">${ls.length?ls.map(l=>`<div class="kl"><span class="pill2" style="color:var(${LTC[l.t]})">${l.t}</span>${l.a===id?'→':'←'} ${esc(nodeName(l.a===id?l.b:l.a))}<span class="small muted"> · ${esc(l.x)}${l.s==='pending'?'（待验证）':''}</span></div>`).join(''):'<p class="small muted" style="margin:0">还没有联系，只能死记。补一条联系就能「救活」它。</p>'}
+     <div class="kacts" style="margin-top:6px"><button data-act="kmReviewNode" data-id="${id}">${ic('repeat',13)}给它补一个角度</button><button data-act="kmMode" data-id="${id}" data-m="feynman">${ic('mic',13)}讲一遍</button>${c.id==='mysql'&&['bpt','k3','k4','k1','k2'].includes(id)?`<button data-act="lChap" data-i="0">${ic('book',13)}在第 1 章里看</button>`:''}</div></div></div></div>`}
 function kmModeHtml(){const c=COURSES[S.lc],k=km();
   if(k.mode==='preview')return `<h3 class="kmh">先立主干</h3><p class="muted">预习不抠细节：先把这一章的骨架接到你已懂的东西上。之后读到的每个细节都有地方挂，一听就懂。</p>
     <div class="kbox"><div class="row"><b>${ic('check',14)} 开始前，确认你已经懂的</b><span class="small muted">${c.known.length-k.unknown.length}/${c.known.length} 个</span></div><p class="small muted" style="margin:4px 0 8px">新知识要先有锚点。「见过」不等于「懂」：点一下不太懂的，它就变成要学的点，不再当作锚点。</p>
@@ -1476,10 +1476,10 @@ S.pub={where:'instance',map:'partial',published:false,confirm:false,domain:'lear
 const LV=[['L0','孤立','只能机械记忆'],['L1','接入','有 1 条以上确认过的联系'],['L2','理解','3 种以上角度，费曼因果链完整'],['L3','掌握','复习 2 次以上记得率 ≥ 90%，面试追问通过'],['L4','熟练','6 种角度齐全，两次面试通过']];
 function kx(){const k=km();if(!k.x){k.x={confirmed:[],diag:null,local:false,pan:[0,0],q:'',mem:{},feynPass:[],intPass:[],note:null,outline:{},rev:{},draft:{},calib:false,fu:0,fuAns:[]};
   if(S.lc==='mysql'){k.x.mem={bpt:{S:.8,due:'今天',reps:1,ret:1}}}if(S.lc==='sg'){k.x.mem={task:{S:9,due:'12/27',reps:3,ret:1},mp:{S:4,due:'12/21',reps:2,ret:.95},mrk:{S:3,due:'12/20',reps:2,ret:.92},tail:{S:1.2,due:'今天',reps:1,ret:1},gate:{S:2,due:'12/19',reps:2,ret:.9}};k.x.feynPass=['mp'];k.x.intPass=[]}}return k.x}
-function mastery(id){const k=km(),x=kx();const conf=k.links.filter(l=>(l.a===id||l.b===id)&&l.s!=='pending').length;const a=angles(id).length;const m=x.mem[id]||{reps:0,ret:0};const ints=x.intPass.filter(n=>n===id).length;
+function mastery(id){if(realCourse())return liveMastery(id);const k=km(),x=kx();const conf=k.links.filter(l=>(l.a===id||l.b===id)&&l.s!=='pending').length;const a=angles(id).length;const m=x.mem[id]||{reps:0,ret:0};const ints=x.intPass.filter(n=>n===id).length;
   const chk=[[1,'至少 1 条确认过的联系',conf>=1],[2,'3 种以上角度',a>=3],[2,'费曼因果链完整',x.feynPass.includes(id)],[3,'复习 2 次以上且记得率 ≥ 90%',m.reps>=2&&m.ret>=.9],[3,'面试追问通过',ints>=1],[4,'6 种角度齐全',a>=6],[4,'两次面试通过',ints>=2]];
   let lv=0;for(let L=1;L<=4;L++){if(chk.filter(c=>c[0]===L).every(c=>c[2]))lv=L;else break}return {lv,chk}}
-const lvPill=l=>`<span class="lvp lv${l}">${LV[l][0]} ${LV[l][1]}</span>`;
+const lvPill=l=>l==null?'—':`<span class="lvp lv${l}">${LV[l][0]} ${LV[l][1]}</span>`;
 /* 课程补充数据：章节正文（逐句出处）与草稿 */
 const CITE_SRC='MySQL 面试题整理.md';
 const CH={
@@ -1567,11 +1567,11 @@ PANEL_EXTRA.kmap=()=>kmapHtml();
 /* 节点卡：考核与「用我懂的讲一遍」 */
 const _card=nodeCard;
 nodeCard=function(id){const k=km(),x=kx(),m=mastery(id);let h=_card(id);
-  const known=k.links.filter(l=>(l.a===id&&isKnown(l.b))||(l.b===id&&isKnown(l.a))).map(l=>nodeName(l.a===id?l.b:l.a));
+  const known=k.links.filter(l=>(l.a===id&&isKnown(l.b))||(l.b===id&&isKnown(l.a))).map(l=>esc(nodeName(l.a===id?l.b:l.a)));
   const mm=x.mem[id];
   const exam=`<div class="exam"><div class="row"><b>${ic('medal',14)} 掌握度 ${lvPill(m.lv)}</b>${mm?`<span class="small muted">记忆强度 ${mm.S} 天 · 下次复习 ${mm.due}</span>`:''}</div>
     <ul class="examl">${m.chk.map(([L,t,ok])=>`<li class="${ok?'ok':''}"><span class="lvp lv${L}">${LV[L][0]}</span>${ok?ic('check',13,2):'○'} ${t}${ok?'':L<=m.lv+1?` <button class="link" data-act="${t.includes('费曼')?'kmMode':t.includes('面试')?'kmMode':t.includes('复习')?'kmReviewNode':'kmReviewNode'}" data-m="${t.includes('费曼')?'feynman':'interview'}" data-id="${id}">去考核</button>`:''}</li>`).join('')}</ul></div>
-   <div class="explain"><button class="btn sm2" data-act="kmExplain" data-id="${id}">${ic('wand',13)}用我懂的讲一遍</button>${x.explain===id?`<p>${known.length?`从你懂的「${known.join('」「')}」说起：`:'你懂的点里还没有和它相连的，先补一条联系效果更好。'}${(COURSES[S.lc].trunk.find(t=>t[0]===id)||[,,'这个知识点'])[2]}。${k.links.filter(l=>l.a===id||l.b===id).map(l=>`它和「${nodeName(l.a===id?l.b:l.a)}」是${l.t}关系：${l.x}。`).join('')}</p><span class="small muted">由你确认过的联系组织，不引入新事实</span>`:''}</div>`;
+   <div class="explain"><button class="btn sm2" data-act="kmExplain" data-id="${id}">${ic('wand',13)}用我懂的讲一遍</button>${x.explain===id?`<p>${known.length?`从你懂的「${known.join('」「')}」说起：`:'你懂的点里还没有和它相连的，先补一条联系效果更好。'}${esc((COURSES[S.lc].trunk.find(t=>t[0]===id)||[,,'这个知识点'])[2])}。${k.links.filter(l=>l.a===id||l.b===id).map(l=>`它和「${esc(nodeName(l.a===id?l.b:l.a))}」是${l.t}关系：${esc(l.x)}。`).join('')}</p><span class="small muted">由你确认过的联系组织，不引入新事实</span>`:''}</div>`;
   return h.replace('</div></div></div>',`</div></div>${exam}</div>`)};
 /* 预习：冷启动诊断 */
 const DIAGQ={mysql:[['k1','有序数组上能二分查找的前提是？',['数组有序','数组很短','元素不重复'],0],['k4','为什么读一页数据比内存比较慢得多？',['CPU 太慢','要一次磁盘 IO','页太大放不进内存'],1],['k6','「日志先行」指的是？',['先写日志再改数据页','先改数据页再写日志','只写日志不改数据'],0]],
@@ -2123,7 +2123,7 @@ learnNav=function(){const k=km(),s=kstats();const shelf=LIVE.on?DUTY.books:BOOKS
   const gen=shelf.filter(b=>['gen','generating'].includes(b.status)).length,ap=LIVE.on?shelf.filter(b=>b.status==='awaiting_approval').length:BOOKS.filter(b=>b.status==='approve').length+Object.values(JOBS).filter(j=>Object.values(j.stage).includes('approve')&&!j.newflow).length;
   return `<div style="padding:12px 16px 0"><button class="btn primary" style="width:100%" data-act="lNew">${ic('plus',15)}学一个新东西</button></div>
    <div class="sec-label"><span>今天</span><button data-act="lOverview">学习总览</button></div><div class="ltoday">
-    <button data-act="kmMode" data-m="review">${ic('repeat',15)}<span>复习到期</span><em>${LIVE.on?'—':Math.max(1,s.iso.length)}</em></button>
+    <button data-act="kmMode" data-m="review">${ic('repeat',15)}<span>复习到期</span><em>${LIVE.on?practiceCount():Math.max(1,s.iso.length)}</em></button>
     <button data-act="goForge" data-id="${LIVE.on?'awaiting_approval':(BOOKS.find(b=>b.status==='approve')||{}).id||'tf'}">${ic('check2',15)}<span>等你批准</span><em class="${ap?'warn':''}">${ap}</em></button>
     <button data-act="goForge" data-id="${LIVE.on?'generating':(BOOKS.find(b=>b.status==='gen')||{}).id||'tf'}">${ic('wand',15)}<span>生成中</span><em>${gen}</em></button>
     <button data-act="kmIso">${ic('target',15)}<span>孤立的点</span><em class="${s.iso.length?'warn':''}">${LIVE.on&&!realCourse()?'—':s.iso.length}</em></button></div>
@@ -2419,7 +2419,8 @@ function gdata(){const all=S.g2scope==='all';const cids=all?Object.keys(COURSES)
     c.trunk.forEach(([id,n,d])=>{if(!N[id]||N[id].st==='todo')N[id]={id,n,def:d,cid,st:k.joined.includes(id)?'joined':k.trunkSet||cid!==prev?'trunk':'todo',trunk:true}});
     c.more.forEach(([id,n])=>{if(!N[id])N[id]={id,n,cid,def:'',st:k.joined.includes(id)?'joined':'todo'}});
     k.joined.forEach(id=>{if(N[id]&&N[id].st!=='old'&&N[id].st!=='unk')N[id].st='joined'});
-    k.broken.forEach(id=>{if(N[id])N[id].broken=true});
+    const broken=c._real?currentPractice()?.practice.feynman?.broken||[]:k.broken;
+    broken.forEach(id=>{if(N[id])N[id].broken=true});
     Object.values(N).forEach(n=>{if(n.cid===cid&&n.st==='joined')n.lv=mastery(n.id).lv});
     k.links.forEach((l,i)=>{const key=l.a+'|'+l.b+'|'+l.t;if(seen.has(key))return;seen.add(key);L.push({...l,cid,li:i})})});
   S.lc=prev;
@@ -2493,8 +2494,8 @@ function bookOfNode(id){for(const b of BOOKS){const cs=CONTENT[b.id]||[];const i
 kmGraph=g2html;
 /* 知识网面板：图在上、模式在下 */
 kmapHtml=function(){const k=km(),s=kstats(),c=COURSES[S.lc];const modes=[['preview','预习','book'],['hook','挂接','link2'],['feynman','费曼','mic'],['review','复习','repeat'],['interview','面试','chat']];const ls=k.joined.map(id=>mastery(id).lv);
-  return `<div class="pad kmap kmap2"><div class="km2h"><div><b class="km2t">${esc(c.title)}</b><span class="small muted"> 的知识网</span></div>
-    <div class="km2s"><span><b class="num">${s.j}</b>/${s.total} 已接入</span><span><b class="num">${s.linkN}</b> 条联系</span><span><b class="num">${ls.filter(v=>v>=2).length}</b> 个考核通过</span>${s.iso.length?`<button class="warnc" data-act="kmIso"><b class="num">${s.iso.length}</b> 个孤立 →</button>`:''}</div>
+  return `<div class="pad kmap kmap2"><div class="km2h"><div>${c._real?practiceTitle(c):'<b class="km2t">'+esc(c.title)+'</b>'}<span class="small muted"> 的知识网</span></div>
+    <div class="km2s"><span><b class="num">${s.j}</b>/${s.total} 已接入</span><span><b class="num">${s.linkN}</b> 条联系</span><span><b class="num" data-pass-count>${c._real?practicePass():ls.filter(v=>v>=2).length}</b> 个考核通过</span>${s.iso.length?`<button class="warnc" data-act="kmIso"><b class="num">${s.iso.length}</b> 个孤立 →</button>`:''}</div>
     <label class="ksearch">${ic('searchS',13)}<span class="sr-only">搜索知识点</span><input id="kmQ" value="${esc(kx().q)}" placeholder="搜知识点，回车定位" autocomplete="off"></label></div>
    <div class="kgraph kgraph2">${kmGraph()}</div>
    <div class="kmodes" role="tablist">${modes.map(([m,l,i])=>`<button role="tab" aria-selected="${k.mode===m}" data-act="kmMode" data-m="${m}">${ic(i,14)}${l}</button>`).join('')}</div>

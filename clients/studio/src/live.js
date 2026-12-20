@@ -1159,47 +1159,47 @@ async function liveLearning() {
   for (const key of Object.keys(COURSES)) delete COURSES[key];
   spaces.forEach((s, i) => {
     const g = graphs[i]; if (!g) return;
-    LEARN.graphs.set(s.id, g); LEARN.sources.set(s.id, sources[i]);
-    const role = new Map(g.memberships.map(m => [m.node_id, m]));
-    const known = g.nodes.filter(n => n.known_state === 'confirmed' || n.known_state === 'inferred');
-    const knownIds = new Set(known.map(n => n.id));
-    const trunk = g.nodes.filter(n => !knownIds.has(n.id) && role.get(n.id)?.role === 'trunk');
-    const trunkIds = new Set(trunk.map(n => n.id));
-    const more = g.nodes.filter(n => !knownIds.has(n.id) && !trunkIds.has(n.id));
-    const name = id => g.nodes.find(n => n.id === id)?.label || '';
-    const latest = sources[i][0];
-    COURSES[s.id] = {
-      id: s.id, title: s.title, cover: s.title, desc: { interview: '面试准备', research: '科研入门', work: '工作上手', hobby: '兴趣' }[s.kind] || '',
-      total: g.nodes.length, _real: true,
-      known: known.map(n => [n.id, n.label]), trunk: trunk.map(n => [n.id, n.label, n.gist || '']), more: more.map(n => [n.id, n.label]),
-      links0: [], chapters: [], notes: [], materials: sources[i].map(x => ['md', x.title]), feyn: [],
-      hook: { src: latest ? latest.title : '', text: '', auto: g.unverified,
-        sugg: g.suggestions.map(l => [l.src, l.dst, LT_NAME[l.type] || '待定', l.reason || (l.evidence[0]?.quote ? '原文：' + l.evidence[0].quote : '')]),
-        ask: g.nodes.length >= 2 ? [g.nodes[0].id, (known[0] || g.nodes[1]).id, '对立', `「${g.nodes[0].label}」和「${(known[0] || g.nodes[1]).label}」最大的不同是什么？用你自己的话写一句。`] : null },
-      revSugg: null,
-    };
-    const prev = S.lc; S.lc = s.id;
-    const k = km();
-    k.joined = g.memberships.filter(m => m.state === 'joined').map(m => m.node_id);
-    k.links = g.links.map(l => ({ a: l.src, b: l.dst, t: LT_NAME[l.type] || '待定', x: l.note || l.reason || '', s: l.verified ? 'ok' : 'pending', mine: l.origin === 'user', _id: l.id, _v: l.version }));
-    k.hookDec = {}; k.trunkSet = trunk.length > 0 && trunk.every(n => role.get(n.id)?.state === 'joined');
-    k.unknown = g.nodes.filter(n => n.known_state === 'unsure').map(n => n.id);
-    if (!k._seen) { k.mode = g.suggestions.length ? 'hook' : 'preview'; k._seen = true }
-    kx().confirmed = g.nodes.filter(n => n.known_state === 'confirmed').map(n => n.id);
-    S.lc = prev;
-    void name;
+    installLearningGraph(s,g,sources[i]);
   });
   // The shell always calls km(), even outside Learning. Never fall back to a sample course.
   if (!Object.keys(COURSES).length) COURSES.empty = { id:'empty', title:'学习', total:0,
     known:[], trunk:[], more:[], links0:[], chapters:[], notes:[], materials:[], feyn:[] };
   if (!COURSES[S.lc]) S.lc = Object.keys(COURSES)[0];
 }
+function installLearningGraph(s,g,materials) {
+  LEARN.graphs.set(s.id, g); LEARN.sources.set(s.id, materials);
+  const role = new Map(g.memberships.map(m => [m.node_id, m]));
+  const known = g.nodes.filter(n => n.known_state === 'confirmed' || n.known_state === 'inferred');
+  const knownIds = new Set(known.map(n => n.id));
+  const trunk = g.nodes.filter(n => !knownIds.has(n.id) && role.get(n.id)?.role === 'trunk');
+  const trunkIds = new Set(trunk.map(n => n.id));
+  const more = g.nodes.filter(n => !knownIds.has(n.id) && !trunkIds.has(n.id));
+  const latest = materials[0];
+  COURSES[s.id] = {
+    id: s.id, title: s.title, cover: s.title, desc: { interview: '面试准备', research: '科研入门', work: '工作上手', hobby: '兴趣' }[s.kind] || '',
+    total: g.nodes.length, _real: true,
+    known: known.map(n => [n.id, n.label]), trunk: trunk.map(n => [n.id, n.label, n.gist || '']), more: more.map(n => [n.id, n.label]),
+    links0: [], chapters: [], notes: [], materials: materials.map(x => ['md', x.title]), feyn: [],
+    hook: { src: latest ? latest.title : '', text: '', auto: g.unverified,
+      sugg: g.suggestions.map(l => [l.src, l.dst, LT_NAME[l.type] || '待定', l.reason || (l.evidence[0]?.quote ? '原文：' + l.evidence[0].quote : '')]),
+      ask: g.nodes.length >= 2 ? [g.nodes[0].id, (known[0] || g.nodes[1]).id, '对立', `「${g.nodes[0].label}」和「${(known[0] || g.nodes[1]).label}」最大的不同是什么？用你自己的话写一句。`] : null },
+    revSugg: null,
+  };
+  const prev = S.lc; S.lc = s.id;
+  const k = km();
+  k.joined = g.memberships.filter(m => m.state === 'joined').map(m => m.node_id);
+  k.links = g.links.map(l => ({ a: l.src, b: l.dst, t: LT_NAME[l.type] || '待定', x: l.note || l.reason || '', s: l.verified ? 'ok' : 'pending', mine: l.origin === 'user', _id: l.id, _v: l.version }));
+  k.hookDec = {}; k.trunkSet = trunk.length > 0 && trunk.every(n => role.get(n.id)?.state === 'joined');
+  k.unknown = g.nodes.filter(n => n.known_state === 'unsure').map(n => n.id);
+  if (!k._seen) { k.mode = g.suggestions.length ? 'hook' : 'preview'; k._seen = true }
+  kx().confirmed = g.nodes.filter(n => n.known_state === 'confirmed').map(n => n.id);
+  S.lc = prev;
+}
 function realCourse() { const c = COURSES[S.lc]; return c && c._real ? c : null }
 const _kmModeHtmlLive = kmModeHtml;
 kmModeHtml = function () {
   const c = realCourse(), k = km();
-  if (c && ['feynman', 'review', 'interview'].includes(k.mode) && !c.feyn.length)
-    return `<div class="kempty"><p>${{ feynman: '费曼练习', review: '复习', interview: '面试追问' }[k.mode]}要等这门课的学习内容（章节和题目）生成后才有。</p><p class="small muted">现在可以先在「挂接」里确认候选联系，或在「预习」里标出哪些已经懂。</p></div>`;
+  if (c && practiceModes.includes(k.mode)) return practicePanel(k.mode);
   if (c && k.mode === 'hook' && !c.hook.sugg.length)
     return `<div class="kempty"><p>没有等你确认的候选联系。</p><p class="small muted">分配资料整理 Bot 后，导入资料时会抽出知识点和联系：把握大的简单联系自动接入（网上画虚线，复习时顺带核对），其余放在这里等你确认。</p><button class="btn sm2" data-act="lImport">导入资料</button></div>`;
   return _kmModeHtmlLive();
