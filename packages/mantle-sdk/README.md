@@ -62,6 +62,8 @@ except mantle.StopRequested:
     # The rule already finished the run. Save any local state before returning.
     save_local_state()
 else:
+    # Register the actual checkpoint written by your training code.
+    run.checkpoint("best.pt", step=best_step, kind="best_val")
     run.finish()
 ```
 
@@ -69,7 +71,10 @@ Snapshots include the Git revision, visible GPUs, dependency and split hashes wh
 The SDK masks credential keys in nested configuration and omits command arguments. Keep
 free text and paths free of secrets. The default stop rules are evaluated locally on
 `log()`. Use `run.stage()`, `run.checkpoint()` and `run.event()` to add milestones.
-For a locked test split, wait for browser approval before evaluating.
+For a locked test split, register the checkpoint before finishing the run.
+Use the same checkpoint path, rule and step in your request. Studio can resolve
+an omitted step for `best_val` or `last` only if exactly one checkpoint matches
+that run, rule and path. Wait for browser approval before evaluating.
 
 ```python
 with mantle.test_eval(variant="edge-pool/v2", run_id=run.id, checkpoint="best.pt") as ev:
@@ -78,6 +83,33 @@ with mantle.test_eval(variant="edge-pool/v2", run_id=run.id, checkpoint="best.pt
 
 Rejection, timeout or an existing active evaluation raises `mantle.TestEvalRejected`.
 Only one result can be recorded. Review and approval stay in the browser.
+
+## Record edits and rule notifications
+
+Set `MANTLE_SCOPE` to your project. Use resource UUIDs for individual templates.
+The project, idea and variant each have their own template. The variant template
+shares a version with its notes. Read the local overrides before editing them.
+
+```python
+import mantle_sdk as mantle
+
+client = mantle.connect()
+record = client.record_template(variant_id=variant_id)
+guard = {"create_only": True} if record["version"] is None else {"version": record["version"]}
+client.record_notes(variant_id, {"analysis": "Compare with the previous seed."}, **guard)
+notices = client.research_notifications(days=7)
+```
+
+```sh
+python -m mantle_sdk record template --variant-id "$VARIANT_ID"
+python -m mantle_sdk record notes "$VARIANT_ID" notes.json --create-only
+python -m mantle_sdk run notices --days 7
+```
+
+For an existing record, use `--version` with the positive version returned by the
+server. On HTTP 409, read the latest record and review the differences before
+saving. The notices command reads up to 1,000 successful rule notifications
+from the past 1 to 30 days. Reading them leaves the inbox unread state unchanged.
 
 ## Boards, comparison snapshots and table exports
 

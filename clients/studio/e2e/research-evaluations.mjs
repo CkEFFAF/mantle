@@ -22,7 +22,9 @@ const idea={id:id(2),scope_id:hub,slug:'vision',title:'分类模型',status:'act
 const base='/v1/research', ideaPath=base+'/ideas/'+idea.id, variantPath=base+'/variants/'+variant.id
 const run_id=id(4), cp={kind:'periodic',path:'checkpoint.bin',step:12}
 const runs=[{experiment_id:run_id,variant_id:variant.id,end_reason:'finished',snapshot:{
-  checkpoints:[cp,{...cp,kind:'resume_from'},{...cp,kind:'last',step:-1}]}},
+  checkpoints:[cp,{kind:'best_val',step:13,path:'best.bin'},
+    {kind:'last',step:14,path:'last.bin'},{kind:'last',step:15,path:'last.bin'},
+    {...cp,kind:'resume_from'},{...cp,kind:'last',step:-1}]}},
   {experiment_id:id(5),variant_id:variant.id,end_reason:null,snapshot:{checkpoints:[cp]}}]
 const evaluation={id:id(6),run_id,variant_id:variant.id,state:'requested',version:1,superseded_by:null,
   checkpoint:{rule:'step_n',step:12,path:cp.path},metrics:{}}
@@ -80,7 +82,8 @@ try {
   const point=review.locator('[data-eval-point]')
   await review.locator('summary').click()
   await point.waitFor()
-  assert.equal(await point.locator('option').count(),2)
+  assert.equal(await point.locator('option').count(),5)
+  assert.equal(await point.getByText(/指定步/).count(),1)
   assert.equal(await op('request').isEnabled(),false)
   assert.doesNotMatch(await review.innerText(),/checkpoint.bin/)
   await point.selectOption('0')
@@ -121,6 +124,18 @@ try {
   await op('reload').click()
   await review.getByText(/无法核对/).waitFor()
   assert.equal(await op('approve').count(),0)
+  rows=[{...evaluation,checkpoint:{rule:'best_val',path:'best.bin'}}]
+  await op('reload').click()
+  await review.getByText(/验证集最佳 · 第 13 步/).waitFor()
+  assert.equal(await op('approve').isEnabled(),true)
+  for (const checkpoint of [{rule:'last',path:'last.bin'},{rule:'step_n',path:cp.path}]) {
+    rows=[{...evaluation,checkpoint}]
+    const ready=page.waitForResponse(r=>new URL(r.url()).pathname===base+'/test-evals')
+    await op('reload').click()
+    await (await ready).finished()
+    await review.getByText(/无法核实检查点/).waitFor()
+    assert.equal(await op('approve').isEnabled(),false)
+  }
   rows=[{...evaluation,checkpoint:{...evaluation.checkpoint,path:'unknown'}}]
   await op('reload').click()
   await review.getByText(/无法核实检查点/).waitFor()

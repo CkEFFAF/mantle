@@ -23,6 +23,16 @@ function testPointMatches(a,b) {
   return a.run_id===b.run_id && a.checkpoint.rule===b.checkpoint?.rule &&
     a.checkpoint.step===b.checkpoint?.step && a.checkpoint.path===b.checkpoint?.path;
 }
+function testRequestPoint(points,row) {
+  // SDK best_val/last requests may omit the step. Never choose between
+  // different checkpoints or infer the step of an explicit step_n request.
+  const cp=row.checkpoint;
+  if (!cp || !['best_val','last'].includes(cp.rule) || Object.hasOwn(cp,'step'))
+    return points.find(p=>testPointMatches(p,row));
+  const matches=points.filter(p=>p.run_id===row.run_id && p.checkpoint.rule===cp.rule &&
+    p.checkpoint.path===cp.path);
+  return matches.length===1 ? matches[0] : null;
+}
 function testPointLabel(row) {
   return `运行 ${row.run_id.slice(0,8)} · ${testReviewLabels.get(row.checkpoint.rule)} · 第 ${row.checkpoint.step} 步`;
 }
@@ -49,7 +59,7 @@ function testReviewMarkup(s) {
       ${s.points.map((point,i)=>`<option value="${i}">${i+1}. ${testPointLabel(point)}</option>`).join('')}</select>
     <button class="btn sm2" data-eval-op="request" disabled>申请测试集评测</button></div>`;
   const status={requested:'待批准',approved:'已批准，等待 SDK 回填',done:'已评测'}[r.state];
-  const match=s.points.find(p=>testPointMatches(p,r));
+  const match=testRequestPoint(s.points,r);
   const values=r.state==='done' && r.metrics && typeof r.metrics==='object' ?
     Object.entries(r.metrics).filter(([,v])=>Number.isFinite(v)).map(([k,v])=>esc(k)+' '+v).join(' · ') : '';
   return `<div class="rtline" style="flex-wrap:wrap"><span class="rst ${r.state==='requested'?'warn':'ok'}">${status}</span>
@@ -143,7 +153,7 @@ document.addEventListener('click',e=>{
     s.point=s.points[Number(index)];
     s.intent=op;
   } else if (['approve','reject'].includes(op) && s.row?.state==='requested') {
-    s.point=s.points.find(p=>testPointMatches(p,s.row));
+    s.point=testRequestPoint(s.points,s.row);
     if (!s.point && op==='approve') return;
     s.intent=op;
   } else return;
