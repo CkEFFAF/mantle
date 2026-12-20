@@ -32,6 +32,7 @@ from mantle.substrate.memory import PostgresMemoryStore
 
 from .learning_duties import LearningDuties
 from .model_router import RouterCaller, process_router
+from .skills import duty_guidance
 
 
 def duty_worker(app: FastAPI, database: Database) -> Worker:
@@ -81,6 +82,7 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
                         max_output=diagnostic.MAX_OUTPUT,
                         project=bound.project,
                         budget=bound.tokens,
+                        guidance=duty_guidance(task.duty),
                     )
                 else:
                     spec = DUTIES[task.duty]
@@ -97,6 +99,7 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
                         spec.schema,
                         lambda raw: validate_output(task.duty, task.subject, task.input, raw),
                         write,
+                        guidance=duty_guidance(task.duty),
                     )
                 runner = DutyRunner(
                     store,

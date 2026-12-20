@@ -1,5 +1,6 @@
 """Duties never generate a normal conversation or fall back across runtimes."""
 
+import json
 from dataclasses import replace
 from datetime import timedelta
 from unittest.mock import AsyncMock
@@ -9,6 +10,7 @@ import pytest
 
 from mantle.core.fakes import FakeClock
 from mantle.core.tenancy import TenantContext
+from mantle.gateway.skills import duty_guidance
 from mantle.runtime.duties import DutyRunner, Plan
 from mantle.runtime.model import ModelPiece, ModelReply
 from mantle.runtime.protocol import DeviceOffline
@@ -146,4 +148,30 @@ async def test_read_only_diagnosis_is_single_shot_and_project_bound(duty, respon
     assert len(model.calls) == 1 and model.calls[0].scope_id == project
     assert not model.calls[0].tools and model.calls[0].max_output_tokens == 1024
     runner.memory.list_items.assert_not_awaited()
+    device.assert_not_awaited()
+
+
+async def test_duty_guidance_is_scoped_untrusted_and_not_a_tool_grant(duty):
+    runner, _bot, pending, plan, model, device = duty
+    model.outputs = ['{"value":"ok"}']
+    guidance = duty_guidance(pending.duty)
+    result = await runner.execute(ME, pending, replace(plan, guidance=guidance))
+    assert result.status == "done"
+    [call] = model.calls
+    system, data = call.messages
+    assert not call.tools and data.trust == "untrusted"
+    [item] = json.loads(data.content)["guidance"]
+    assert item["name"] == "mantle-learning"
+    assert item["body"] == guidance[0].body and item["body"] not in system.content
+    assert [item.name for item in duty_guidance("research.diagnose")] == ["mantle-research"]
+    assert not duty_guidance("unknown")
+    device.assert_not_awaited()
+
+
+async def test_duty_guidance_cannot_import_personal_files(duty):
+    runner, _bot, pending, plan, model, device = duty
+    skill = replace(duty_guidance(pending.duty)[0], files=(UUID(int=1),))
+    result = await runner.execute(ME, pending, replace(plan, guidance=(skill,)))
+    assert result.status == "failed"
+    assert not model.calls
     device.assert_not_awaited()

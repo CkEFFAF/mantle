@@ -12,3 +12,8 @@ DUTY_SKILLS: dict[str, tuple[str, ...]] = {
     **{duty: (LEARNING.name,) for duty in DUTIES},
     DIAGNOSE: (RESEARCH.name,),
 }
+
+
+def duty_guidance(duty: str) -> tuple[Skill, ...]:
+    """Assignment-scoped defaults never attach instructions to unrelated tasks."""
+    return tuple(BUILTINS[slug] for slug in DUTY_SKILLS.get(duty, ()))
