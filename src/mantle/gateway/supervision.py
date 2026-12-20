@@ -19,6 +19,7 @@ from mantle.core.protocol import Clock, IdSource
 from mantle.core.settings import Settings
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId, TrustLevel, external_sources, external_text
+from mantle.files.objects import LocalBlobs, object_key
 from mantle.ops.jobs import Worker
 from mantle.runtime.agent import (
     AgentRuntime,
@@ -38,6 +39,7 @@ from mantle.runtime.external import ExternalRuntime, RuntimeSelector
 from mantle.runtime.learning_tools import build_learning_tools
 from mantle.runtime.model import Message, ToolDef
 from mantle.runtime.permissions import PermissionEngine
+from mantle.runtime.skill_tools import SkillRuntime
 from mantle.runtime.supervisor import Supervisor, conversation_history, model_message
 from mantle.runtime.tasks import TaskService
 from mantle.runtime.tool_permissions import ToolPermissions
@@ -61,11 +63,14 @@ from mantle.substrate.experiments import PostgresExperimentStore
 from mantle.substrate.inbox import PostgresInboxStore
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job, JobDraft
+from mantle.substrate.library import PostgresLibraryStore
+from mantle.substrate.library_protocol import Blob, Missing
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_protocol import Embedding
 from mantle.substrate.records import PostgresRecordStore
 from mantle.substrate.refs import PostgresRefStore
 from mantle.substrate.scopes import PostgresScopeStore
+from mantle.substrate.skills import PostgresSkillStore
 from mantle.substrate.tasks import PostgresSupervisionWork, PostgresTaskStore
 from mantle.substrate.tasks_protocol import DEVICE_RECHECK, Task, TaskFilter
 from mantle.substrate.triggers import PostgresTriggerStore
@@ -95,6 +100,7 @@ from .routes.learning_content import content_callables
 from .routes.learning_exams import question_writer
 from .routes.learning_marks import edit_suggester
 from .routes.learning_visuals import visual_writer
+from .skills import BUILTINS
 from .wake import PrepareWake
 
 HISTORY = 20
@@ -121,7 +127,8 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
     clock: Clock = app.state.supervision_clock
     ids: IdSource = app.state.supervision_ids
     events = PostgresEventLog(database, clock)
-    bot_store = PostgresBotStore(database, events)
+    skill_store = PostgresSkillStore(database, BUILTINS)
+    bot_store = PostgresBotStore(database, events, skills=skill_store)
     tasks = PostgresTaskStore(database, events, close_episodes=app.state.local_background_models)
     conversations = PostgresConversationStore(database, events)
     templates = PostgresTemplateStore(database)
@@ -350,6 +357,8 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         estimator = TokenEstimator(bytes_per_token)
         compiler = ContextCompiler(estimator)
         tool_tokens = tool_token_cost(estimator, tools)
+        if handle.skill_note:
+            tool_tokens += estimator.count(handle.skill_note.content)
         embedding = None
         if app.state.embedder is not None and query.strip():
             embedding = await embed_query(ctx, query[:2000])
@@ -583,7 +592,27 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
             window,
         )
 
+    async def read_skill_file(ctx: TenantContext, blob: Blob) -> bytes:
+        objects = getattr(app.state, "library_objects", None)
+        if not isinstance(objects, LocalBlobs) or blob.storage_key != object_key(
+            ctx.user_id, blob.sha256
+        ):
+            raise Missing
+        stream = await objects.open(ctx.user_id, blob.sha256, 0, blob.size)
+        return b"".join([part async for part in stream])
+
     runtime = AgentRuntime(
+        skills=SkillRuntime(
+            skill_store,
+            bot_store,
+            tasks,
+            PostgresLibraryStore(database, clock),
+            clock,
+            read_skill_file,
+            reader.read,
+        )
+        if reader
+        else None,
         model=caller,
         permissions=permissions,
         read_external=reader.read if reader else None,

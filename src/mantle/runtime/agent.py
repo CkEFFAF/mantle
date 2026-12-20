@@ -42,6 +42,7 @@ from .model import (
     ToolDef,
     UsageLimitHit,
 )
+from .skill_tools import SkillRuntime
 from .tasks import TaskService
 from .tool_permissions import ToolPermissions
 from .tools import Tool, ToolContext, ToolError, ToolRegistry, ToolResult, check_arguments
@@ -94,6 +95,7 @@ class RunHandle:
     instructions: str = ""
     """The role template's instructions; the bot's own are added after them."""
     wake: WakePacket | None = None
+    skill_note: Message | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,9 +191,11 @@ class AgentRuntime:
         limits: Limits | None = None,
         permissions: ToolPermissions | None = None,
         read_external: ReadExternal | None = None,
+        skills: SkillRuntime | None = None,
     ) -> None:
         self._permissions = permissions
         self._read_external = read_external
+        self._skills = skills
         self._model = model
         self._tasks = tasks
         self._service = service
@@ -296,6 +300,8 @@ class AgentRuntime:
         if problem := check_arguments(tool.parameters, args):
             if tool.name.startswith("research."):
                 return ToolResult("Invalid research arguments.", ok=False)
+            if tool.name.startswith("skill."):
+                return ToolResult("Invalid skill arguments.", ok=False)
             return ToolResult(f"Invalid arguments: {problem}.", ok=False)
         context = ToolContext(
             handle.tenant,
@@ -346,12 +352,28 @@ class AgentRuntime:
             now=self._clock.now(),
             permissions=self._permissions is not None,
         )
+        # Skills are scoped to this run, never the shared registry or the system prompt.
+        skills = None
+        if self._skills and self._permissions:
+            try:
+                skills = await self._skills.prepare(ToolContext(ctx, bot, task, run))
+                if skills:
+                    handle = replace(handle, skill_note=await skills.prompt())
+                    available.extend(skills.tools())
+            except ToolError:
+                yield RunEvent(
+                    "error", "Skill context unavailable", {"code": "context_unavailable"}
+                )
+                await self._end(handle, Transition("failed", error_code="context_unavailable"))
+                return
         tools = {tool.name: tool for tool in available}
         definitions = tuple(tool.definition() for tool in tools.values())
         request = task.title if not task.description else f"{task.title}\n\n{task.description}"
         run_ref = f"run:{run.id}"
         provenance = origin("bot", run_ref, bot_id=bot.id)
         tainted = set(run.tainted_by)
+        if handle.skill_note:
+            tainted.update(handle.skill_note.references)
         task_ref = f"task:{task.id}"
         if task.untrusted_handoff:
             tainted.add(task_ref)
@@ -506,6 +528,19 @@ class AgentRuntime:
                     )
                     await self._end(handle, Transition("failed", error_code="context_unavailable"))
                     return
+            if skills and handle.skill_note:
+                try:
+                    await skills.verify()
+                except ToolError:
+                    yield RunEvent(
+                        "error", "Skill context changed", {"code": "context_unavailable"}
+                    )
+                    await self._end(handle, Transition("failed", error_code="context_unavailable"))
+                    return
+                first = next(
+                    (i for i, m in enumerate(outgoing) if m.role != "system"), len(outgoing)
+                )
+                outgoing = (*outgoing[:first], handle.skill_note, *outgoing[first:])
             call = ModelCall(
                 profile=native_profile(bot),
                 messages=outgoing,
@@ -606,7 +641,9 @@ class AgentRuntime:
                     ref.name,
                     {
                         "id": ref.id,
-                        "arguments": "{}" if ref.name.startswith("research.") else ref.arguments,
+                        "arguments": "{}"
+                        if ref.name.startswith(("research.", "skill."))
+                        else ref.arguments,
                     },
                     trust,
                     provenance,
@@ -627,7 +664,7 @@ class AgentRuntime:
                         result.isolation_sources(),
                         "Extract facts relevant to the requested tool operation.",
                     )
-                if summaries_only or ref.name.startswith("research."):
+                if summaries_only or ref.name.startswith(("research.", "skill.")):
                     outcome = "completed" if result.ok else "failed"
                 else:
                     outcome = (
@@ -649,7 +686,7 @@ class AgentRuntime:
                 observation = Message(
                     "tool",
                     content
-                    if not summaries_only
+                    if not summaries_only and not ref.name.startswith("skill.")
                     else external_text(content, result.trust, refs[0] if refs else run_ref),
                     tool_call_id=ref.id,
                     trust=result.trust,
@@ -662,7 +699,7 @@ class AgentRuntime:
                 result_trust = derive((trust, result.trust))
                 yield RunEvent(
                     "tool_result",
-                    outcome if ref.name.startswith("research.") else content,
+                    outcome if ref.name.startswith(("research.", "skill.")) else content,
                     {"id": ref.id, "ok": result.ok, "trust": result_trust},
                     result_trust,
                     tool_source,
