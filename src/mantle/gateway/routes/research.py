@@ -530,3 +530,6 @@ def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
     from .research_queue import router as queue_router
 
     app.include_router(queue_router)
+    from .research_rules import router as rules_router
+
+    app.include_router(rules_router)

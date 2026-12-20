@@ -1,0 +1,239 @@
+"""Stop rules, research documents and bot reads store (0070). Fixed statements only."""
+
+import json
+from datetime import datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+import asyncpg
+
+from mantle.core.tenancy import TenantContext
+
+from .database import Database
+from .registry import tenant_query
+from .research_rules_protocol import (
+    BotRead,
+    InvalidRule,
+    ResearchDoc,
+    RuleConflict,
+    RuleNotFound,
+    StopRule,
+    check_rule,
+)
+
+_R = "id,scope_id,code,rule,applies_to,enabled,doc_id,version,updated_at"
+_R_LIST = (
+    "SELECT "
+    + _R
+    + " FROM public.research_stop_rules WHERE owner_id=$1 AND scope_id=$2 ORDER BY code LIMIT 200"
+)
+_R_NEW = (
+    "INSERT INTO public.research_stop_rules(owner_kind,owner_id,id,scope_id,code,rule,applies_to,enabled,doc_id,"
+    "created_at,updated_at) VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$9) RETURNING " + _R
+)
+_R_SET = (
+    "UPDATE public.research_stop_rules SET rule=$3,applies_to=$4,enabled=$5,doc_id=$6,updated_at=$7,"
+    "version=version+1 WHERE owner_id=$1 AND id=$2 AND version=$8 RETURNING " + _R
+)
+_R_VER = "SELECT version FROM public.research_stop_rules WHERE owner_id=$1 AND id=$2"
+_R_DEL = "DELETE FROM public.research_stop_rules WHERE owner_id=$1 AND id=$2 RETURNING id"
+
+_D = "id,scope_id,entry_id,code,kind,bot_onboarding,priority,revision,summary,version,revised_at"
+_D_LIST = (
+    "SELECT " + _D + " FROM public.research_docs WHERE owner_id=$1 AND scope_id=$2"
+    " ORDER BY bot_onboarding DESC, priority, code LIMIT 200"
+)
+_D_GET = "SELECT " + _D + " FROM public.research_docs WHERE owner_id=$1 AND id=$2"
+_D_NEW = (
+    "INSERT INTO public.research_docs(owner_kind,owner_id,id,scope_id,entry_id,code,kind,bot_onboarding,priority,"
+    "summary,revised_at,created_at) VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10) RETURNING "
+    + _D
+)
+_D_SET = (
+    "UPDATE public.research_docs SET bot_onboarding=$3,priority=$4,summary=$5,version=version+1"
+    " WHERE owner_id=$1 AND id=$2 AND version=$6 RETURNING " + _D
+)
+_D_VER = "SELECT version FROM public.research_docs WHERE owner_id=$1 AND id=$2"
+_D_BUMP = (
+    "UPDATE public.research_docs SET revision=revision+1, revised_at=$3"
+    " WHERE owner_id=$1 AND entry_id=$2 AND revised_at<=$4 RETURNING " + _D
+)
+
+_B = "bot_id,doc_id,revision_read,read_at,run_id"
+_B_PUT = (
+    "INSERT INTO public.research_bot_reads(owner_kind,owner_id,bot_id,doc_id,revision_read,read_at,run_id)"
+    " VALUES ('user',$1,$2,$3,$4,$5,$6) ON CONFLICT (owner_id,owner_kind,bot_id,doc_id)"
+    " DO UPDATE SET revision_read=$4,read_at=$5,run_id=$6 RETURNING " + _B
+)
+_B_LIST = (
+    "SELECT " + _B + " FROM public.research_bot_reads WHERE owner_id=$1 AND bot_id=$2 LIMIT 500"
+)
+
+
+def _json(value: Any) -> Any:
+    return json.loads(value) if isinstance(value, str) else value
+
+
+def _rule(r: asyncpg.Record) -> StopRule:
+    return StopRule(
+        r["id"],
+        r["scope_id"],
+        r["code"],
+        _json(r["rule"]) or {},
+        _json(r["applies_to"]) or {},
+        r["enabled"],
+        r["doc_id"],
+        r["version"],
+        r["updated_at"],
+    )
+
+
+def _doc(r: asyncpg.Record) -> ResearchDoc:
+    return ResearchDoc(
+        r["id"],
+        r["scope_id"],
+        r["entry_id"],
+        r["code"],
+        r["kind"],
+        r["bot_onboarding"],
+        r["priority"],
+        r["revision"],
+        r["summary"],
+        r["version"],
+        r["revised_at"],
+    )
+
+
+def _read(r: asyncpg.Record) -> BotRead:
+    return BotRead(r["bot_id"], r["doc_id"], r["revision_read"], r["read_at"], r["run_id"])
+
+
+async def _conflict(conn: Any, sql: str, owner: UUID, key: UUID) -> Exception:
+    current = await conn.fetchval(sql, owner, key)
+    return RuleNotFound() if current is None else RuleConflict(current)
+
+
+class PostgresRuleStore:
+    def __init__(self, database: Database) -> None:
+        self._db = database
+
+    @tenant_query
+    async def rules(self, ctx: TenantContext, scope_id: str) -> list[StopRule]:
+        async with self._db.tenant_transaction(ctx) as conn:
+            return [_rule(r) for r in await conn.fetch(_R_LIST, ctx.user_id, scope_id)]
+
+    @tenant_query
+    async def save_rule(
+        self, ctx: TenantContext, rule: StopRule, now: datetime, *, expected: int | None = None
+    ) -> StopRule:
+        check_rule(rule)
+        values = (dict(rule.rule), dict(rule.applies_to), rule.enabled, rule.doc_id)
+        async with self._db.tenant_transaction(ctx) as conn:
+            try:
+                if expected is None:
+                    row = await conn.fetchrow(
+                        _R_NEW, ctx.user_id, rule.id, rule.scope_id, rule.code, *values, now
+                    )
+                else:
+                    row = await conn.fetchrow(_R_SET, ctx.user_id, rule.id, *values, now, expected)
+                    if row is None:
+                        raise await _conflict(conn, _R_VER, ctx.user_id, rule.id)
+            except asyncpg.UniqueViolationError:
+                raise RuleConflict(0) from None
+            except asyncpg.ForeignKeyViolationError:
+                raise InvalidRule("doc_id") from None
+        assert row is not None
+        return _rule(row)
+
+    @tenant_query
+    async def delete_rule(self, ctx: TenantContext, rule_id: UUID) -> None:
+        async with self._db.tenant_transaction(ctx) as conn:
+            if await conn.fetchval(_R_DEL, ctx.user_id, rule_id) is None:
+                raise RuleNotFound
+
+    @tenant_query
+    async def docs(self, ctx: TenantContext, scope_id: str) -> list[ResearchDoc]:
+        async with self._db.tenant_transaction(ctx) as conn:
+            return [_doc(r) for r in await conn.fetch(_D_LIST, ctx.user_id, scope_id)]
+
+    @tenant_query
+    async def get_doc(self, ctx: TenantContext, doc_id: UUID) -> ResearchDoc:
+        async with self._db.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(_D_GET, ctx.user_id, doc_id)
+        if row is None:
+            raise RuleNotFound
+        return _doc(row)
+
+    @tenant_query
+    async def save_doc(
+        self, ctx: TenantContext, doc: ResearchDoc, now: datetime, *, expected: int | None = None
+    ) -> ResearchDoc:
+        if len(doc.summary) > 1000:
+            raise InvalidRule("summary")
+        async with self._db.tenant_transaction(ctx) as conn:
+            try:
+                if expected is None:
+                    row = await conn.fetchrow(
+                        _D_NEW,
+                        ctx.user_id,
+                        doc.id,
+                        doc.scope_id,
+                        doc.entry_id,
+                        doc.code,
+                        doc.kind,
+                        doc.bot_onboarding,
+                        doc.priority,
+                        doc.summary,
+                        now,
+                    )
+                else:
+                    row = await conn.fetchrow(
+                        _D_SET,
+                        ctx.user_id,
+                        doc.id,
+                        doc.bot_onboarding,
+                        doc.priority,
+                        doc.summary,
+                        expected,
+                    )
+                    if row is None:
+                        raise await _conflict(conn, _D_VER, ctx.user_id, doc.id)
+            except asyncpg.UniqueViolationError:
+                raise RuleConflict(0) from None
+            except asyncpg.ForeignKeyViolationError:
+                raise RuleNotFound from None
+        assert row is not None
+        return _doc(row)
+
+    @tenant_query
+    async def bump_revision(
+        self, ctx: TenantContext, entry_id: UUID, now: datetime, debounce_s: int = 30
+    ) -> list[ResearchDoc]:
+        async with self._db.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(
+                _D_BUMP, ctx.user_id, entry_id, now, now - timedelta(seconds=debounce_s)
+            )
+        return [_doc(r) for r in rows]
+
+    @tenant_query
+    async def mark_read(self, ctx: TenantContext, read: BotRead) -> BotRead:
+        async with self._db.tenant_transaction(ctx) as conn:
+            try:
+                row = await conn.fetchrow(
+                    _B_PUT,
+                    ctx.user_id,
+                    read.bot_id,
+                    read.doc_id,
+                    read.revision_read,
+                    read.read_at,
+                    read.run_id,
+                )
+            except asyncpg.ForeignKeyViolationError:
+                raise RuleNotFound from None
+        assert row is not None
+        return _read(row)
+
+    @tenant_query
+    async def reads(self, ctx: TenantContext, bot_id: UUID) -> list[BotRead]:
+        async with self._db.tenant_transaction(ctx) as conn:
+            return [_read(r) for r in await conn.fetch(_B_LIST, ctx.user_id, bot_id)]

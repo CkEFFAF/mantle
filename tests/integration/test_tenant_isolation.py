@@ -62,6 +62,7 @@ from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_events import PostgresEventStore
 from mantle.substrate.research_findings import PostgresFindingStore
 from mantle.substrate.research_queue import PostgresQueueStore
+from mantle.substrate.research_rules import PostgresRuleStore
 from mantle.substrate.research_runs import PostgresRunInfoStore
 from mantle.substrate.library import PostgresLibraryStore, PostgresLibraryUnit
 from mantle.substrate.memory import PostgresMemoryStore
@@ -530,6 +531,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresEventStore,
             PostgresFindingStore,
             PostgresQueueStore,
+            PostgresRuleStore,
             PostgresCollectionStore,
             PostgresContinuityStore,
             PostgresLibraryStore,
@@ -792,6 +794,20 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "transition",
                 "gpus",
                 "report_gpus",
+            )
+        }
+        | {  # test_research_rules_store.py
+            f"PostgresRuleStore.{op}"
+            for op in (
+                "rules",
+                "save_rule",
+                "delete_rule",
+                "docs",
+                "get_doc",
+                "save_doc",
+                "bump_revision",
+                "mark_read",
+                "reads",
             )
         }
         | {  # test_calendar_feed_store.py

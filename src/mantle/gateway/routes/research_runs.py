@@ -108,7 +108,9 @@ async def runs(request: Request) -> Runs:
 Service = Annotated[Runs, Depends(runs)]
 
 
-async def _link_queue_item(request: Request, principal: Principal, item_id: UUID, run_id: UUID) -> None:
+async def _link_queue_item(
+    request: Request, principal: Principal, item_id: UUID, run_id: UUID
+) -> None:
     from mantle.substrate.research_queue import PostgresQueueStore
     from mantle.substrate.research_queue_protocol import QueueChanged, QueueNotFound
 
@@ -116,7 +118,12 @@ async def _link_queue_item(request: Request, principal: Principal, item_id: UUID
     clock: Clock = request.app.state.research_clock
     try:
         await store.transition(
-            principal.tenant(), item_id, ("dispatching", "running"), "running", clock.now(), run_id=run_id
+            principal.tenant(),
+            item_id,
+            ("dispatching", "running"),
+            "running",
+            clock.now(),
+            run_id=run_id,
         )
     except (QueueNotFound, QueueChanged):
         return
@@ -154,7 +161,10 @@ async def variant_runs(variant_id: UUID, principal: SdkReader, service: Service)
 @router.put("/{experiment_id}", openapi_extra=_WRITE, responses=_ERRORS)
 async def register_run(
     request: Request,
-    experiment_id: UUID, body: RegisterBody, principal: SdkWriter, service: Service
+    experiment_id: UUID,
+    body: RegisterBody,
+    principal: SdkWriter,
+    service: Service,
 ) -> RunReply:
     try:
         info = await service.register(
