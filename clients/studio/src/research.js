@@ -27,6 +27,8 @@ function researchReset() {
   researchCurrent = null;
   S.xq.exp = ''; S.xf = 'all'; S.xopen = {}; S.browse.exp = false;
   WS.research.title = '科研';
+  liveNoticesReset();
+  liveRulesReset();
   liveQueueReset(); liveReportReset(); liveLibraryReset(); liveDraftReset(); liveBoardReset(); liveBaselineReset();
 }
 async function liveResearchStart() {
@@ -239,6 +241,7 @@ PANEL_EXTRA.draft = liveDraftPanel;
 PANEL_EXTRA.exp = liveBoardPanel;
 PANEL_EXTRA.base = liveBaselinePanel;
 PANEL_EXTRA.queue = liveQueuePanel;
+PANEL_EXTRA.bots = liveRulesPanel;
 PANEL_EXTRA.report = liveReportPanel;
 expTree = researchTree;
 const researchTopBase = renderTop;
@@ -261,6 +264,8 @@ renderTop = function () {
 const researchMainBase = renderMain;
 renderMain = function () {
   researchMainBase();
+  liveNoticesBind();
+  liveRulesBind();
   liveReportBind();
   liveLibraryBind();
   liveDraftBind();

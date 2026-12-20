@@ -5,6 +5,7 @@
  * 工作面群聊 = kind=project、scope_id=domain 作用域的会话；首条消息时创建。
  */
 const LIVE = { on: false, spaces: null, hub: {}, uid: null, me: null, csrf: null, bots: [], keyOf: {}, idOf: {}, scope: {}, group: {}, direct: {}, loaded: {}, polling: null };
+S.pending = []; S.tasks = [];
 const API = {
   async session() {
     if (LIVE.csrf) return LIVE.csrf;
@@ -101,18 +102,7 @@ function spaceOfScope(scope) {
   for (const ws of Object.keys(DOMAIN)) if (scope && LIVE.scope[ws] && (scope === LIVE.scope[ws] || scope.startsWith(LIVE.scope[ws] + '/'))) return ws;
   return S.ws;
 }
-async function livePending() {
-  const [appr, notes] = await Promise.all([
-    API.get('/v1/approvals?status=pending&limit=50').catch(() => []),
-    API.get('/v1/notifications?view=unread&limit=20').catch(() => ({ items: [] })),
-  ]);
-  S.pending = [
-    ...appr.map(a => ({ id: 'a:' + a.id, real: a.id, type: 'approval', kind: 'appr', k: '审批', by: LIVE.keyOf[a.bot_id] || 'g', ws: S.ws,
-      title: a.summary || a.op, body: [a.op_class, a.path].filter(Boolean).join(' · '), acts: [['允许一次', 'primary', '已允许'], ['拒绝', '', '已拒绝']] })),
-    ...(notes.items || []).map(n => ({ id: 'n:' + n.id, real: n.id, type: 'notice', kind: 'info', k: '通知', by: LIVE.keyOf[n.source?.bot_id] || 'g', ws: S.ws,
-      title: n.title, body: n.body || '', acts: [['知道了', '', '已标为已读']] })),
-  ];
-}
+async function livePending() { return liveNoticesLoad() }
 
 // 会话消息：按需加载，发送后短时轮询直到 Bot 回复完成。
 function convId(ws, cid) { return cid === 'g' ? LIVE.group[ws] : LIVE.direct[LIVE.idOf[cid]] }
@@ -165,13 +155,9 @@ document.addEventListener('click', e => {
   if (b.dataset.act === 'conv') { setTimeout(() => loadMessages(S.ws, S.conv[S.ws]), 0); return }
   if (b.dataset.act === 'ws') { setTimeout(() => loadMessages(S.ws, S.conv[S.ws]), 0); return }
   if (b.dataset.act !== 'resolve') return;
-  const p = S.pending.find(x => x.id === b.dataset.id); if (!p || !p.real) return;
   e.stopImmediatePropagation();
-  const i = +b.dataset.i;
-  const work = p.type === 'notice' ? API.post('/v1/notifications/read', { ids: [p.real] })
-    : i === 0 ? API.post('/v1/approvals/' + p.real + '/approve', { remember: false }) : API.post('/v1/approvals/' + p.real + '/deny');
-  work.then(() => { S.pending.splice(S.pending.indexOf(p), 1); render(); toast(p.acts[i][2]) })
-    .catch(err => toast(err.code === 'step_up_required' ? '需要先确认身份：请在「设置 · 安全」里完成二次验证后再批准' : '没处理成功：' + (err.code || err.message)));
+  const p = S.pending.find(x => x.id === b.dataset.id);
+  if (p?.real) void liveNoticesResolve(p, +b.dataset.i);
 }, true);
 
 // 顶栏账户首字母。
@@ -180,7 +166,7 @@ renderTop = function () {
   _renderTopLive();
   if (LIVE.me) { const b = document.querySelector('#top .me'); if (b) { b.textContent = [...LIVE.me.username][0].toUpperCase(); b.setAttribute('aria-label', '账户 ' + LIVE.me.username) } }
 };
-setInterval(() => { if (LIVE.on && document.visibilityState === 'visible') livePending().then(() => { if (S.atab === 'pending') renderAsst() }) }, 30000);
+setInterval(() => { if (LIVE.on && document.visibilityState === 'visible') void livePending() }, 30000);
 liveShell();
 
 /* ---------- 真实数据层 · 第 2 期：个人日常（日历、待办、目标、日标记、一句话添加） ----------
@@ -495,12 +481,16 @@ function rowModal(c, row) {
 }
 async function stepUp() {
   return new Promise(resolve => {
-    vModal('再确认一次密码', `<p class="small muted" style="margin:0">查看私密字段需要最近确认过密码；5 分钟内不用再输。</p><div class="exf"><label class="small" for="vsu" style="width:60px">密码</label><input id="vsu" class="field" name="pw" type="password" autocomplete="current-password" required></div>`, '确认', async form => {
+    document.getElementById('vstep')?.querySelector('[data-vclose]')?.click();
+    const dialog = vModal('再确认一次密码', `<p class="small muted" style="margin:0">这项操作需要最近确认过密码，5 分钟内不用再输。</p><div class="exf"><label class="small" for="vsu" style="width:60px">密码</label><input id="vsu" class="field" name="pw" type="password" autocomplete="current-password" required></div>`, '确认', async form => {
       const r = await fetch('/v1/auth/step-up', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': await API.session() }, body: JSON.stringify({ password: form.elements.pw.value }) });
+      if (!dialog.isConnected) return;
       if (r.status !== 204) throw new Error('密码不对');
       LIVE.csrf = r.headers.get('X-CSRF-Token') || null; resolve(true);
     }, 'vstep');
-    document.querySelectorAll('#vstep [data-vclose]').forEach(b => b.addEventListener('click', () => resolve(false)));
+    dialog.addEventListener('click', e => {
+      if (e.target === dialog || e.target.closest('[data-vclose]')) resolve(false);
+    });
   });
 }
 async function reveal(c, row) {

@@ -143,7 +143,7 @@ async function rqProgress(q, row) {
 
 function liveQueuePanel() {
   const q = rqCurrent(rq) ? rq : null;
-  const shell = html => `<div class="qwrap" data-live-queue><div class="qhead"><b>实验队列</b>
+  const shell = html => `<div class="qwrap" data-live-queue><div class="qhead"><b>实验队列</b><button class="btn sm2" data-open-rules="auto">自动处理</button>
     <span class="small muted">拖动排队项调整优先级，提交后生效；点一行打开变体档案</span>
     ${q ? `<button class="iconbtn sm" data-rq="refresh" aria-label="刷新队列" ${q.saving?'disabled':''}>${ic('refresh',14)}</button>` : ''}</div>
     ${q?.error ? `<div class="qgrp" role="alert">${esc(q.error)}</div>` : ''}${html}</div>`;

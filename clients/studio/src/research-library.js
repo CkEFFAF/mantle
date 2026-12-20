@@ -251,7 +251,8 @@ function libraryDetail(state) {
   const document = libraryDoc(row);
   const body = !document ? row.text : row.unavailable ? '无法读取已保存的文档快照。' : row.text ?? '正在读取快照…';
   return `<div class="xdoc" style="overflow-wrap:anywhere"><div class="xcrumb small muted">研究库 / ${group} / ${esc(row.code)}</div>
-    <div class="xhead"><h2>${esc(row.title)}</h2>${libraryBadge(row)}<span class="xhact">${refresh}</span></div>${notice}
+    <div class="xhead"><h2>${esc(row.title)}</h2>${libraryBadge(row)}<span class="xhact">
+    ${row.group==='manual' && row.code==='M-04' ? '<button class="btn sm2" data-open-rules="stop">止损规则</button><button class="btn sm2" data-open-rules="auto">自动处理</button>' : ''}${refresh}</span></div>${notice}
     ${document && row.verified ? `<div class="small muted">${row.stale?'已保存快照 · 有更新尚未生成快照':'已保存快照'}${row.summary?' · '+esc(row.summary):''}</div>` : ''}
     ${row.anchor?`<p class="small muted">论文位置 · ${esc(row.anchor)}</p>`:''}
     <div class="xbody" style="white-space:pre-wrap">${esc(body || (document?'空白文档':'暂无说明'))}</div>
