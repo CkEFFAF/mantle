@@ -29,7 +29,7 @@ _ERRORS: dict[int | str, dict[str, object]] = {
     404: {"model": ErrorEnvelope, "description": "Item unavailable"},
     409: {
         "model": ErrorEnvelope,
-        "description": "Finished, already answered, or hints not allowed",
+        "description": "Exam state changed, time expired, already answered, or hints not allowed",
     },
     422: {"model": ErrorEnvelope, "description": "Invalid value"},
 }
@@ -81,6 +81,7 @@ class StartBody(_Body):
     chapter_idx: int | None = Field(default=None, ge=0, le=49)
     count: int = Field(default=8, ge=4, le=16)
     allow_hints: bool = True
+    timed: bool = Field(default=False, strict=True)
     retry_of: UUID | None = None
     preferred_types: list[str] = Field(default_factory=list, max_length=11)
 
@@ -104,6 +105,7 @@ class SessionReply(_Body):
     report: JsonObject | None
     started_at: datetime | None
     finished_at: datetime | None
+    remaining_seconds: int | None
     version: int
     question_count: int
     progress: list[ProgressReply] = Field(default_factory=list)
@@ -159,9 +161,14 @@ def _question(q: Question, *, with_answer: bool) -> QuestionReply:
 
 
 def _session(
-    s: ExamSession, questions: list[Question] | None = None, attempts: list[Attempt] | None = None
+    s: ExamSession,
+    questions: list[Question] | None = None,
+    attempts: list[Attempt] | None = None,
+    *,
+    now: datetime,
 ) -> SessionReply:
     by_slot = {(a.question_id, a.sub_idx): a for a in attempts or []}
+    remaining = s.remaining_seconds(now)
     progress = []
     for question in questions or []:
         for index in range(question.parts):
@@ -173,7 +180,7 @@ def _session(
                     tries=attempt.submitted if attempt else 0,
                     hints_used=attempt.hints_used if attempt else 0,
                     final=attempt.final if attempt else False,
-                    score=attempt.score if attempt else 0.0,
+                    score=attempt.score if attempt and (attempt.final or remaining != 0) else 0.0,
                 )
             )
     return SessionReply(
@@ -186,6 +193,7 @@ def _session(
         report=s.report,
         started_at=s.started_at,
         finished_at=s.finished_at,
+        remaining_seconds=remaining,
         version=s.version,
         question_count=len(s.question_ids),
         progress=progress,
@@ -197,7 +205,7 @@ def _fail(error: Exception) -> NoReturn:
     if isinstance(error, LearningConflict):
         raise MantleError(
             ErrorCode.STATE_CONFLICT,
-            "Finished, already answered, or hints not allowed",
+            "Exam state changed, time expired, already answered, or hints not allowed",
             status_code=409,
         ) from None
     if isinstance(error, InvalidLearning):
@@ -297,13 +305,14 @@ async def start_session(
             chapter_idx=body.chapter_idx,
             count=body.count,
             allow_hints=body.allow_hints,
+            timed=body.timed,
             retry_of=body.retry_of,
             preferred_types=tuple(body.preferred_types),
         )
         questions = [await service.store.get_question(ctx, q) for q in made.question_ids]
     except _HANDLED as error:
         _fail(error)
-    return _session(made, questions)
+    return _session(made, questions, now=service.now())
 
 
 @router.get("/exam/sessions", openapi_extra=_READ, responses=_ERRORS)
@@ -311,7 +320,9 @@ async def list_sessions(
     response: Response, principal: BrowserPrincipal, service: Service
 ) -> list[SessionReply]:
     response.headers["Cache-Control"] = "no-store"
-    return [_session(s) for s in await service.store.sessions(principal.tenant())]
+    sessions = await service.store.sessions(principal.tenant())
+    now = service.now()
+    return [_session(s, now=now) for s in sessions]
 
 
 @router.get("/exam/sessions/{session_id}", openapi_extra=_READ, responses=_ERRORS)
@@ -326,7 +337,7 @@ async def get_session(
         attempts = await service.store.attempts(ctx, session_id)
     except _HANDLED as error:
         _fail(error)
-    return _session(found, questions, attempts)
+    return _session(found, questions, attempts, now=service.now())
 
 
 @router.post("/exam/sessions/{session_id}/answers", openapi_extra=_WRITE, responses=_ERRORS)
@@ -395,7 +406,9 @@ async def finish(
 ) -> SessionReply:
     response.headers["Cache-Control"] = "no-store"
     try:
-        return _session(await service.finish(principal.tenant(), session_id, body.version))
+        return _session(
+            await service.finish(principal.tenant(), session_id, body.version), now=service.now()
+        )
     except _HANDLED as error:
         _fail(error)
 

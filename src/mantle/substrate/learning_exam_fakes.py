@@ -1,5 +1,6 @@
 """In-memory exam store with the same behaviour as ``PostgresExamStore``."""
 
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
 from uuid import UUID
@@ -116,6 +117,7 @@ class InMemoryExamStore:
                 raise LearningConflict(current.version)
             saved = replace(session, version=expected + 1, started_at=current.started_at)
             if settlement is not None:
+                settlement.check_attempts(await self.attempts(ctx, session.id), current.version)
                 practice = settlement.practice
                 if not isinstance(practice, InMemoryPracticeStore):
                     raise TypeError("in-memory practice required")
@@ -143,14 +145,16 @@ class InMemoryExamStore:
             if owner == ctx.user_id and sid == session_id
         ]
 
-    async def save_attempt(self, ctx: TenantContext, attempt: Attempt) -> Attempt:
+    async def save_attempt(
+        self, ctx: TenantContext, attempt: Attempt, *, clock: Callable[[], datetime] | None = None
+    ) -> Attempt:
         session = await self.get_session(ctx, attempt.session_id)
         if attempt.question_id not in session.question_ids:
             raise LearningNotFound
         question = await self.get_question(ctx, attempt.question_id)
         key = (ctx.user_id, attempt.session_id, attempt.question_id, attempt.sub_idx)
         previous = self._attempts.get(key)
-        check_attempt(session, question, previous, attempt)
+        check_attempt(session, question, previous, attempt, clock)
         if previous:
             attempt = replace(attempt, id=previous.id, created_at=previous.created_at)
         elif any(

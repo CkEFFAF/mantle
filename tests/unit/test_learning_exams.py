@@ -1,11 +1,12 @@
 """Exams: drafts need approval, two tries, hints cost, answers only with grades, evidence (L-11)."""
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import pytest
 
+from mantle.core.fakes import FakeClock
 from mantle.core.tenancy import TenantContext
 from mantle.learning.exams import Exams, public_body
 from mantle.learning.practice import Practice, interview_recap, level_of
@@ -20,6 +21,7 @@ from mantle.substrate.learning_protocol import (
     LearningConflict,
     LearningNotFound,
     Link,
+    LinkType,
     Node,
     Space,
 )
@@ -28,18 +30,22 @@ ME, THEM = TenantContext(UUID(int=6201)), TenantContext(UUID(int=6202))
 NOW = datetime(2026, 12, 20, 2, tzinfo=UTC)
 
 
-async def world() -> tuple[Exams, Book, Node]:
+async def world(clock: FakeClock | None = None) -> tuple[Exams, Book, Node]:
     counter = iter(range(1, 10_000))
-    ids = lambda: UUID(int=0x6200_0000 + next(counter))  # noqa: E731
+
+    def ids() -> UUID:
+        return UUID(int=0x6200_0000 + next(counter))
+
     web = InMemoryLearningStore()
     content = InMemoryContentStore()
     practice_store = InMemoryPracticeStore()
+    now = (clock or FakeClock(NOW)).now
     exams = Exams(
         InMemoryExamStore(),
         content,
-        Practice(practice_store, web, ids, lambda: NOW),
+        Practice(practice_store, web, ids, now),
         ids,
-        lambda: NOW,
+        now,
     )
     space = await web.save_space(ME, Space(ids(), "MySQL", "interview"), NOW)
     content.spaces.add((ME.user_id, space.id))
@@ -48,6 +54,123 @@ async def world() -> tuple[Exams, Book, Node]:
     node = await web.save_node(ME, Node(ids(), "B+ 树"), NOW)
     practice_store.nodes.add((ME.user_id, node.id))
     return exams, book, node
+
+
+async def test_limit_is_opt_in_for_comprehensive_only_and_freezes_on_submission() -> None:
+    clock = FakeClock(NOW)
+    exams, book, _ = await world(clock)
+    q = await exams.add_question(
+        ME, book.id, 0, "tf", {"q": "?", "statement": "s"}, {"value": True}, hints=("h",)
+    )
+    await exams.set_status(ME, q.id, True, 1)
+    for kind in ("chapter", "retry", "periodic"):
+        with pytest.raises(InvalidLearning, match="timed"):
+            await exams.start(ME, kind, book_id=book.id, chapter_idx=0, timed=True)
+    untimed = await exams.start(ME, "comprehensive", book_id=book.id)
+    assert "time_limit_seconds" not in untimed.config
+    timed = await exams.start(ME, "comprehensive", book_id=book.id, timed=True)
+    assert timed.config["time_limit_seconds"] == 1200
+    assert timed.remaining_seconds(clock.now()) == 1200
+    clock.advance(timedelta(seconds=120, microseconds=1))
+    await exams.answer(ME, timed.id, q.id, {"value": True})
+    completed = await exams.finish(ME, timed.id, timed.version)
+    assert completed.report and completed.report["timed_out"] is False
+    assert completed.report["minutes"] == 2 and completed.score == 1
+    clock.advance(timedelta(days=1))
+    assert completed.remaining_seconds(clock.now()) == 1080
+    assert untimed.remaining_seconds(clock.now()) is None
+    with pytest.raises(LearningConflict):
+        await exams.finish(ME, untimed.id, 1)
+    assert await exams.hint(ME, untimed.id, q.id) == ("h", 1)
+    await exams.answer(ME, untimed.id, q.id, {"value": True})
+    normal = await exams.finish(ME, untimed.id, 1)
+    assert normal.report and normal.report["timed_out"] is False
+
+
+async def test_deadline_requires_explicit_finish_and_retries_incomplete_questions() -> None:
+    clock = FakeClock(NOW)
+    exams, book, node = await world(clock)
+    missed = await exams.add_question(
+        ME,
+        book.id,
+        0,
+        "tf",
+        {"q": "?", "statement": "s"},
+        {"value": True},
+        node_id=node.id,
+        hints=("h",),
+    )
+    hinted = await exams.add_question(
+        ME, book.id, 1, "tf", {"q": "?", "statement": "s"}, {"value": True}, hints=("h", "h2")
+    )
+    partial = await exams.add_question(
+        ME, book.id, 2, "multi", {"q": "?", "options": ["a", "b", "c"]}, {"indices": [0, 1]}
+    )
+    solved = await exams.add_question(
+        ME, book.id, 3, "tf", {"q": "?", "statement": "s"}, {"value": True}
+    )
+    case = await exams.add_question(
+        ME,
+        book.id,
+        4,
+        "case",
+        {
+            "q": "?",
+            "scenario": "s",
+            "subs": [
+                {"type": "tf", "q": "1", "statement": "a"},
+                {"type": "tf", "q": "2", "statement": "b"},
+            ],
+        },
+        [{"value": True}, {"value": False}],
+    )
+    for q in (missed, hinted, partial, solved, case):
+        await exams.set_status(ME, q.id, True, q.version)
+    run = await exams.start(ME, "comprehensive", book_id=book.id, timed=True)
+    assert await exams.hint(ME, run.id, hinted.id) == ("h", 1)
+    result = await exams.answer(ME, run.id, partial.id, {"indices": [0]})
+    assert result.score == 0.5 and not result.final
+    await exams.answer(ME, run.id, case.id, {"value": True}, sub_idx=0)
+    clock.advance(timedelta(minutes=20) - timedelta(microseconds=1))
+    assert run.remaining_seconds(clock.now()) == 1
+    assert (await exams.answer(ME, run.id, solved.id, {"value": True})).score == 1
+    with pytest.raises(LearningConflict):
+        await exams.finish(ME, run.id, run.version)
+    snapshot = await exams.store.attempts(ME, run.id)
+    clock.advance(timedelta(microseconds=1))
+    assert run.remaining_seconds(clock.now()) == 0
+    for write in (
+        exams.answer(ME, run.id, missed.id, {"value": True}),
+        exams.answer(ME, run.id, case.id, None, sub_idx=1, give_up=True),
+        exams.answer(ME, run.id, partial.id, {"indices": [0, 1]}),
+        exams.hint(ME, run.id, hinted.id),
+        exams.hint(ME, run.id, missed.id),
+    ):
+        with pytest.raises(LearningConflict):
+            await write
+    with pytest.raises(LearningNotFound):
+        await exams.finish(THEM, run.id, run.version)
+    assert await exams.store.get_session(ME, run.id) == run
+    assert await exams.practice.store.evidence(ME) == []
+    clock.advance(timedelta(hours=1))
+    done = await exams.finish(ME, run.id, run.version)
+    assert done.finished_at == clock.now() and done.score == 0.3
+    assert done.report and done.report["timed_out"] is True
+    assert done.report["hints"] == 1 and done.report["minutes"] == 20
+    assert done.report["by_node"] == {str(node.id): [0.0, 1]}
+    assert done.report["by_type"] == {"tf": [1.0, 3], "multi": [0.0, 1], "case": [0.5, 1]}
+    assert done.report["weak"] == [str(node.id)]
+    assert await exams.store.attempts(ME, run.id) == snapshot
+    assert sorted(e.kind for e in await exams.practice.store.evidence(ME)) == [
+        "exam_fail",
+        "review",
+    ]
+    assert (await exams.practice.store.reviews(ME))[0].due_at == clock.now() + timedelta(days=1)
+    with pytest.raises(LearningConflict):
+        await exams.finish(ME, run.id, run.version)
+    retry = await exams.start(ME, "retry", retry_of=run.id)
+    assert retry.remaining_seconds(clock.now()) is None
+    assert set(retry.question_ids) == {missed.id, hinted.id, partial.id, case.id}
 
 
 async def test_session_flow() -> None:
@@ -119,9 +242,9 @@ async def test_chapter_and_comprehensive_passes_replace_different_checks() -> No
     assert len(results) == 2
     chapter = next(e for e in results if e.ref.get("exam_kind") == "chapter")
     comp = next(e for e in results if e.ref.get("exam_kind") == "comprehensive")
+    link_types: tuple[LinkType, ...] = ("pre", "cause", "part", "ana", "con", "ex")
     links = [
-        Link(UUID(int=10 + i), node.id, UUID(int=50 + i), kind)
-        for i, kind in enumerate(("pre", "cause", "part", "ana", "con", "ex"))
+        Link(UUID(int=10 + i), node.id, UUID(int=50 + i), kind) for i, kind in enumerate(link_types)
     ]
     review = ReviewState(node.id, stability=5, last_review_at=NOW, reps=2)
     talk = Evidence(UUID(int=800), node.id, "interview_pass")
@@ -257,7 +380,7 @@ async def test_case_hints_and_reveals_are_isolated_and_every_subquestion_counts(
                     "q": "?",
                     "type": "crash",
                     "steps": ["A", "B"],
-                    "outcomes": outcomes,
+                    "outcomes": [*outcomes],
                     "explain": "private-crash",
                     "hints": ["private-hint"],
                 },

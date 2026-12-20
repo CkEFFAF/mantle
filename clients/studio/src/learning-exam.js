@@ -19,7 +19,31 @@ function newExamState(book,tab='ch') {
 function examBtn(action,title,value='',cls='btn sm2',disabled=false) {
   return `<button class="${cls}" data-exam="${action}" data-value="${esc(value)}" ${disabled?'disabled':''}>${title}</button>`;
 }
+let examClock;
+function examRemaining(m) {
+  // Only the server sets a limit and enforces it. Reopening a session resynchronizes it.
+  return m.deadline==null || m.run?.state!=='running'?null:
+    Math.max(0,Math.ceil((m.deadline-performance.now())/1000));
+}
+function remainingText(seconds) {
+  return '剩余 '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
+}
+function tickExam(m) {
+  if (!examCurrent(m) || !examHost() || m.loading || m.paused) return;
+  const seconds=examRemaining(m);
+  if (seconds===null) return;
+  if (!seconds) { if (!m.busy) paintLiveExam(m);return }
+  const field=examHost().querySelector('[data-exam-time]');
+  if (field) field.textContent=remainingText(seconds);
+  examClock=setTimeout(()=>tickExam(m),500);
+}
 function examTime(m) {
+  const seconds=examRemaining(m);
+  if (seconds!==null) {
+    clearTimeout(examClock);
+    examClock=setTimeout(()=>tickExam(m),500);
+    return `<span class="small muted" role="timer" data-exam-time style="margin-left:auto;font-variant-numeric:tabular-nums">${remainingText(seconds)}</span>`;
+  }
   const s=m.run;
   if (!s || s.state!=='running' || !s.started_at) return '';
   return `<span class="small muted" style="margin-left:auto">开始于 ${esc(new Date(s.started_at).toLocaleTimeString('zh-CN'))}</span>`;
@@ -63,6 +87,12 @@ function installRun(m,s,expected) {
     }
     if (parts.length!==s.progress.length) throw Error();
   } else if (!s.report || !Number.isFinite(s.score)) throw Error();
+  m.deadline=null;
+  if (s.state==='running' && s.config.time_limit_seconds!=null) {
+    if (s.kind!=='comprehensive' || s.config.time_limit_seconds!==1200 ||
+        !Number.isInteger(s.remaining_seconds) || s.remaining_seconds<0 || s.remaining_seconds>1200) throw Error();
+    m.deadline=performance.now()+s.remaining_seconds*1000;
+  }
   m.history=[s,...m.history.filter(h=>h.id!==s.id)];
   m.run=s; m.parts=parts; m.pos=parts.findIndex(p=>!p.progress.final);
   if (m.pos<0) m.pos=parts.length-1;
@@ -99,7 +129,7 @@ async function loadExamData(m,sessionId=null) {
 }
 function currentExamQuestion() {
   const m=liveExam, part=m?.parts?.[m.pos];
-  if (!examCurrent(m) || !examHost() || m.run?.state!=='running' || !part) return null;
+  if (!examCurrent(m) || !examHost() || m.run?.state!=='running' || examRemaining(m)===0 || !part) return null;
   return {q:part.q,form:part.form,disabled:m.busy || m.loading || m.paused || part.progress.final};
 }
 function paintLiveQuestion() {
@@ -107,6 +137,12 @@ function paintLiveQuestion() {
   if (ctx && host) host.innerHTML=liveQuestionHtml(ctx.q,ctx.form,ctx.disabled);
 }
 function runCard(m) {
+  if (examRemaining(m)===0) {
+    const left=m.parts.filter(p=>!p.progress.final).length;
+    return `<div class="qcard"><b role="status">答题时间已到</b>
+      <p class="small muted">${left?'还有 '+left+' 道题或小题未完成，交卷时按零分计入。':'已完成全部题目。'}</p>
+      ${examBtn('finish','交卷并查看结果','','btn primary sm2',m.busy)}</div>`;
+  }
   const {parts,pos}=m, part=parts[pos], {q,root,form,progress,result}=part;
   const done=progress.final, complete=parts.every(p=>p.progress.final), off=m.paused||done||m.busy;
   const hint=m.run.config.allow_hints!==false && q.hint_count>0;
@@ -146,7 +182,7 @@ function liveExamReport(m) {
     <svg viewBox="0 0 80 80" class="ringsc" aria-label="得分 ${pct}%"><circle cx="40" cy="40" r="32" class="rbg"/>
     <circle cx="40" cy="40" r="32" class="rfg ${pct>=80?'good':pct>=60?'mid':'low'}" pathLength="100" stroke-dasharray="${pct} 100" transform="rotate(-90 40 40)"/>
     <text x="40" y="46" text-anchor="middle">${pct}</text></svg><div><b>${esc(examTitle(m,s))}</b>
-    <p class="small muted">${s.question_count} 题 · ${esc(r.minutes)} 分钟 · 提示 ${esc(r.hints)} 次</p>
+    <p class="small muted">${s.question_count} 题 · ${esc(r.minutes)} 分钟 · 提示 ${esc(r.hints)} 次${r.timed_out?' · 限时结束':''}</p>
     ${weak.length?'薄弱点 '+weak.map(id=>examBtn('node',esc(examNode(m,id).label),id,'link')).join('、'):''}</div></div>
     <div class="rgrid">${groups.map(([title,rows,label])=>`<div><b class="small">${title}</b>${examBars(rows,label)}</div>`).join('')}</div>
     <div class="qfoot">${s.score<1?examBtn('retry','只重做错题'):''}
@@ -187,6 +223,7 @@ function examComprehensive(m) {
     <div class="exf">题量 <div class="seg2">${[8,12,16].map(n=>`<button data-exam="count" data-value="${n}" aria-pressed="${n===m.count}">${n} 题</button>`).join('')}</div></div>
     <div class="exf">偏好题型 <div class="seg2" style="flex-wrap:wrap">${Object.keys(QT).filter(t=>t!=='case').map(t=>
       `<button data-exam="type" data-value="${t}" aria-pressed="${m.types.has(t)}">${examLabel(t)}</button>`).join('')}</div></div>
+    <label class="chk"><input type="checkbox" data-ex-field="timed" ${m.timed?'checked':''}>限时 20 分钟，到时未完成的题目计 0 分</label>
     <label class="chk"><input type="checkbox" data-ex-field="hints" ${m.hints?'checked':''}>允许提示，每次扣本题 15%</label>
     <div class="qfoot">${examBtn('comprehensive','开始综合考核','','btn primary sm2',!m.questions.length)}</div></div>`;
 }
@@ -243,12 +280,46 @@ PANEL_EXTRA.exam=()=>{
   }
   return `<div class="pad exam" data-live-exam style="overflow-wrap:anywhere" ${liveExam.busy?'inert':''}>${examContent(liveExam)}</div>`;
 };
-function openLiveExam(bookId,sessionId=null) {
+async function showChapterQuiz(r,host) {
+  const current=()=>host.isConnected && activeReader(r) && LIVE.on && S.ws==='learning';
+  const bookId=r.book.id, ch=r.chapter;
+  host.textContent='正在读取本章考核…';
+  try {
+    const [bank,history]=await Promise.all([
+      API.get('/v1/learning/questions?book='+bookId+'&status=approved'),API.get(realExamsUrl)]);
+    if (!current()) return;
+    await learningOwner(r.owner);
+    if (!current()) return;
+    if (!bank.every(q=>checkExamQuestion(q,{bookId},'approved'))) throw Error();
+    const pool=bank.filter(q=>q.chapter_idx===ch.idx).slice(0,5);
+    const previous=history.find(s=>isExamSession(s,{bookId}) && s.kind==='chapter' &&
+      s.config.chapter_idx===ch.idx && s.state==='running');
+    if (!pool.length && !previous) {
+      host.textContent='本章还没有已采用的题目，可在考核中心出题并审阅草稿。';
+      return;
+    }
+    const minutes=pool.reduce((n,q)=>n+(q.type==='case'?q.body.subs.length:1),0)*2;
+    const types=[...new Set(pool.map(q=>examLabel(q.type)))].join('、');
+    host.innerHTML=`<p class="small muted">${previous?'有未完成的考核 · '+previous.question_count+' 题':
+      pool.length+' 题 · 约 '+minutes+' 分钟 · '+esc(types)}。每次提示扣本题 15%，看答案记 0 分。</p>
+      <button class="btn sm2 primary" data-start-chapter>${previous?'继续考核':'开始考核'}</button>`;
+    host.querySelector('[data-start-chapter]').onclick=()=>{
+      if (current()) void openLiveExam(bookId,previous?.id,previous?null:ch);
+    };
+  } catch {
+    if (current()) host.innerHTML='<button class="link" data-reader-quiz>无法读取，重试</button>';
+  }
+}
+async function openLiveExam(bookId,sessionId=null,startChapter=null) {
   const b=examBooks().find(x=>x.id===bookId);
   if (!b || (sessionId && !readerId(sessionId))) return toast('教材不可用，请重新打开');
   if (liveExam?.busy || !leaveReview()) return;
   const m=newExamState(b); S.ws='learning'; S.fs=null;
-  openPanel('exam'); render(); void loadExamData(m,sessionId);
+  openPanel('exam'); render(); await loadExamData(m,sessionId);
+  if (startChapter && examCurrent(m) && m.seq===1 && !m.loading && !m.paused && !m.busy &&
+      m.tab==='ch' && !m.run && examHost() && examChapter(m,startChapter.idx)?.id===startChapter.id &&
+      m.questions.some(q=>q.chapter_idx===startChapter.idx))
+    await examWrite(m,'start',startChapter.idx);
 }
 function examStartBody(m,act,value) {
   if (act==='retry') return {kind:'retry',retry_of:m.run.id};
@@ -260,9 +331,9 @@ function examStartBody(m,act,value) {
     if (kind==='chapter') return {...base,kind,chapter_idx:c.chapter_idx};
     if (kind==='periodic') return {...base,kind};
     return {...base,kind,count:Math.max(4,Math.min(16,c.requested_count||c.count||8)),
-      preferred_types:c.preferred_types||[],allow_hints:c.allow_hints!==false};
+      preferred_types:c.preferred_types||[],allow_hints:c.allow_hints!==false,timed:c.time_limit_seconds===1200};
   }
-  return {...base,kind:'comprehensive',count:act==='monthly'?16:m.count,allow_hints:m.hints,preferred_types:[...m.types]};
+  return {...base,kind:'comprehensive',count:act==='monthly'?16:m.count,timed:act!=='monthly' && !!m.timed,allow_hints:m.hints,preferred_types:[...m.types]};
 }
 async function examStep(m,act) {
   const s=m.run,part=m.parts[m.pos], a=part.progress;
@@ -296,7 +367,10 @@ async function examWrite(m,act,value) {
   try {
     await learningOwner(m.owner);
     if (!valid()) return;
-    if (['answer','hint','give'].includes(act)) return await examStep(m,act);
+    if (['answer','hint','give'].includes(act)) {
+      if (examRemaining(m)===0) return;
+      return await examStep(m,act);
+    }
     if (act==='bank') {
       const rows=await API.get('/v1/learning/questions?book='+m.bookId+'&status=draft');
       await learningOwner(m.owner);
@@ -380,12 +454,14 @@ document.addEventListener('change',e=>{
   if (key==='book') {
     const book=examBooks().find(x=>x.id===el.value);
     if (book) void loadExamData(newExamState(book,m.tab));
-  } else if (key==='hints') m.hints=el.checked;
+  } else if (key==='hints'||key==='timed') m[key]=el.checked;
   else if (key==='minutes') m.minutes=+el.value;
   else if (['writer','plan','when'].includes(key)) m[key]=el.value;
 });
 document.addEventListener('click',e=>{
   if (!LIVE.on || S.ws!=='learning') return;
+  const summary=e.target.closest('[data-reader-quiz]');
+  if (summary && activeReader(reader)) return void showChapterQuiz(reader,summary.closest('[data-chapter-quiz]'));
   const open=e.target.closest('[data-reader-exam]');
   if (open && activeReader(reader)) return openLiveExam(reader.book.id);
   const b=e.target.closest('[data-live-exam] [data-exam]'), m=liveExam;

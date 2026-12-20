@@ -35,11 +35,15 @@ try {
     const body=req.postDataJSON(),ok=json=>route.fulfill({json})
     if (req.method()==='GET'||path==='/v1/workspaces/bootstrap') {
       reads.push(path+'?'+q)
-      if (part.startsWith('books/')) {
+      if (/^books\/[ab]$/.test(part)) {
         const id=part.split('/')[1]
         if (hold && id==='a') await hold
         return ok({book:shelf.find(x=>x.id===id),chapters:[{id:'c'+id,title:'导论'+id,idx:0,status:'final',book_id:id}]})
       }
+      if (part==='chapters/ca') return ok({
+        chapter:{id:'ca',book_id:'a',status:'final',title:'导论a',idx:0,node_ids:[],version:1,outline:{}},
+        sections:[{id:'sa',chapter_id:'ca',idx:0,title:'小节',blocks:[{t:'sum',text:'复习材料'}],
+          authors:[],review:'ok',version:1,revision:1}]})
       if (part==='questions') return ok(q.get('book')==='a'?(q.get('status')==='draft'?[draft]:qs):[])
       if (part==='exam/sessions') return ok(history)
       if (part==='exam/sessions/'+run?.id) return ok(run)
@@ -52,6 +56,10 @@ try {
       run={id:'test'+history.length,book_id:'a',version:1,kind:body.kind,state:'running',question_count:1,
         config:{chapter_idx:body.chapter_idx,allow_hints:body.allow_hints!==false},questions:qs,progress:[0,1].map(sub_idx=>({
           question_id:'q',sub_idx,hints_used:0,tries:0,score:0,final:false}))}
+      if (body.timed) {
+        run.config.time_limit_seconds=1200
+        run.remaining_seconds=1200
+      }
       history.unshift(run)
       return ok(run)
     }
@@ -112,6 +120,21 @@ try {
   await click('comprehensive');await has('第一问')
   assert.equal(writes.at(-1).body.preferred_types.length,1)
   assert.equal(await act('hint').count(),0)
+  await tab('comp')
+  await panel.locator('[data-ex-field=timed]').check()
+  await click('comprehensive')
+  await panel.locator('[data-exam-time]').waitFor()
+  assert.equal(writes.at(-1).body.timed,true)
+  assert.match(await panel.innerText(),/剩余 (20:00|19:59)/)
+  const before=writes.length
+  run.remaining_seconds=1
+  await click('reload')
+  await has('答题时间已到')
+  assert.equal(await act('answer').count(),0)
+  assert.equal(writes.length,before)
+  await click('finish')
+  await panel.locator('.qresult').waitFor()
+  assert.ok(writes.at(-1).part.endsWith('/finish'))
   await tab('per')
   await panel.locator('[data-ex-field=when]').fill('2030-06-19T20:00')
   await click('schedule');await has('已在个人日历')
@@ -127,8 +150,31 @@ try {
   release()
   assert.doesNotMatch(await panel.innerText(),/导论a|草稿<img|仅供审核|第一问|第二问|43%/)
   assert.ok(writes.every(w=>w.csrf==='fixture'))
-  const count=writes.length
   await select.selectOption('a');await has('导论a')
+  await click('start');await has('第一问')
+  await click('give');await has('服务端解释0')
+  const readCount=writes.length
+  await click('read')
+  await page.locator('[data-reader-quiz]').click()
+  const resume=page.locator('[data-start-chapter]')
+  await resume.waitFor()
+  assert.equal(await resume.innerText(),'继续考核')
+  await resume.click()
+  await has('第二问')
+  assert.equal(writes.length,readCount)
+  await click('give');await has('服务端解释1')
+  await click('finish');await panel.locator('.qresult').waitFor()
+  await tab('ch');await has('导论a')
+  // A newly completed chapter now offers a fresh start instead of resuming the old run.
+  await page.evaluate(()=>location.hash='learning/book')
+  await page.locator('[data-reader-quiz]').click()
+  await resume.waitFor()
+  assert.equal(await resume.innerText(),'开始考核')
+  await resume.click()
+  await has('第一问')
+  assert.deepEqual(writes.at(-1).body,{book_id:'a',kind:'chapter',chapter_idx:0})
+  await tab('ch');await has('导论a')
+  const count=writes.length
   auth.user_id='other'
   const reload=page.waitForEvent('load')
   await click('start');await reload

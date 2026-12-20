@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import psycopg
@@ -12,6 +12,7 @@ from conftest import DatabaseUrls, psycopg_url
 from test_group_store import OWNER, STRANGER
 from test_group_store import group_db as group_db
 
+from mantle.core.fakes import FakeClock
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.database import Database
 from mantle.substrate.learning import PostgresLearningStore
@@ -175,6 +176,7 @@ async def test_slot_and_settlement_races_are_atomic(
     assert sum(isinstance(a, LearningConflict) for a in answers) == 1
     assert sum(isinstance(a, Attempt) for a in answers) == 1
     assert len(await store.attempts(ME, session.id)) == 1
+    snapshot = tuple(await store.attempts(ME, session.id))
     done = replace(session, state="finished", score=1.0, report={"score": 1}, finished_at=NOW)
     review = ReviewState(node_id, 2.5, 5.0, NOW, NOW, 1, 0, ({"rating": 3},))
     rating = Evidence(uid(15), node_id, "review", {"rating": 3}, NOW)
@@ -186,11 +188,15 @@ async def test_slot_and_settlement_races_are_atomic(
     clash = replace(entry, outcome=replace(outcome, id=rating.id))
     with pytest.raises(LearningConflict):
         await store.save_session(
-            ME, done, NOW, expected=session.version, settlement=Settlement(practice, (clash,))
+            ME,
+            done,
+            NOW,
+            expected=session.version,
+            settlement=Settlement(practice, (clash,), snapshot),
         )
     assert await store.get_session(ME, session.id) == session
     assert await practice.reviews(ME) == [] and await practice.evidence(ME) == []
-    settlement = Settlement(practice, (entry,))
+    settlement = Settlement(practice, (entry,), snapshot)
     with pytest.raises(LearningNotFound):
         await store.save_session(THEM, done, NOW, expected=1, settlement=settlement)
     results = await asyncio.gather(
@@ -206,3 +212,78 @@ async def test_slot_and_settlement_races_are_atomic(
         await store.save_attempt(ME, replace(attempt, tries=2))
     with pytest.raises(LearningConflict):
         await store.save_session(ME, done, NOW, expected=2)
+
+
+async def test_time_bound_writes_and_settlement_recheck_slots_under_session_lock(
+    stores: tuple[object, object, ExamStore], request: pytest.FixtureRequest
+) -> None:
+    store, book_id = await _book(stores)
+    practice: PracticeStore
+    if isinstance(store, InMemoryExamStore):
+        practice = InMemoryPracticeStore()
+    else:
+        practice = PostgresPracticeStore(request.getfixturevalue("exam_db"))
+    q = await store.save_question(
+        ME,
+        Question(
+            uid(20),
+            book_id,
+            0,
+            None,
+            "tf",
+            {"q": "?", "statement": "s"},
+            {"value": True},
+            ("h",),
+            status="approved",
+        ),
+        NOW,
+    )
+    clock = FakeClock(NOW)
+    session = await store.save_session(
+        ME,
+        ExamSession(uid(21), "comprehensive", (q.id,), book_id, {"time_limit_seconds": 1200}),
+        NOW,
+    )
+    # The same slot changed without changing the version or row count. A stale
+    # report must not erase the final valid answer that just won the write lock.
+    first = await store.save_attempt(
+        ME,
+        Attempt(uid(22), session.id, q.id, response={"value": False}, created_at=NOW),
+        clock=clock.now,
+    )
+    clock.advance(timedelta(minutes=20) - timedelta(microseconds=1))
+    final = await store.save_attempt(
+        ME,
+        replace(first, tries=2, response={"value": True}, part=1, score=1),
+        clock=clock.now,
+    )
+    clock.advance(timedelta(microseconds=1))
+    done = replace(session, state="finished", score=0, report={"score": 0}, finished_at=clock.now())
+    for stale in ((), (first,)):
+        with pytest.raises(LearningConflict):
+            await store.save_session(
+                ME, done, clock.now(), expected=1, settlement=Settlement(practice, (), stale)
+            )
+        assert await store.get_session(ME, session.id) == session
+        assert await store.attempts(ME, session.id) == [final]
+    saved = await store.save_session(
+        ME,
+        replace(done, score=1, report={"score": 1}),
+        clock.now(),
+        expected=1,
+        settlement=Settlement(practice, (), (final,)),
+    )
+    assert saved.state == "finished" and saved.score == 1
+
+    # Even a request carrying a pre-deadline creation time cannot write a new
+    # slot once the injected clock reaches the deadline under the session lock.
+    late = await store.save_session(ME, replace(session, id=uid(23)), NOW)
+    for slot in (
+        Attempt(uid(24), late.id, q.id, response={"value": True}, part=1, score=1, created_at=NOW),
+        Attempt(uid(25), late.id, q.id, hints_used=1, created_at=NOW),
+    ):
+        with pytest.raises(LearningConflict):
+            await store.save_attempt(ME, slot, clock=clock.now)
+        with pytest.raises(LearningConflict):
+            await store.save_attempt(ME, slot)
+    assert await store.attempts(ME, late.id) == []

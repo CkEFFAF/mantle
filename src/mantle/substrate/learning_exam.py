@@ -1,6 +1,7 @@
 """PostgreSQL exam store (0061). Every statement is fixed; values are parameters."""
 
 import json
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -260,6 +261,10 @@ class PostgresExamStore:
                         raise LearningNotFound if current is None else LearningConflict(current)
                     if settlement is not None:
                         # The session CAS and every rating commit or roll back together.
+                        # The UPDATE now excludes competing slot writes. A prior writer
+                        # may have committed an answer since the report was calculated.
+                        slots = await conn.fetch(_A_LIST, ctx.user_id, session.id)
+                        settlement.check_attempts([_attempt(r) for r in slots], expected)
                         # Use one node lock order even for overlapping exams.
                         for entry in sorted(settlement.reviews, key=lambda r: r.state.node_id):
                             await _save_review(
@@ -280,7 +285,9 @@ class PostgresExamStore:
             return [_attempt(r) for r in await conn.fetch(_A_LIST, ctx.user_id, session_id)]
 
     @tenant_query
-    async def save_attempt(self, ctx: TenantContext, attempt: Attempt) -> Attempt:
+    async def save_attempt(
+        self, ctx: TenantContext, attempt: Attempt, *, clock: Callable[[], datetime] | None = None
+    ) -> Attempt:
         async with self._db.tenant_transaction(ctx) as conn:
             session = await conn.fetchrow(_S_LOCK, ctx.user_id, attempt.session_id)
             if session is None or attempt.question_id not in session["question_ids"]:
@@ -296,6 +303,7 @@ class PostgresExamStore:
                 _question(question),
                 _attempt(before) if before else None,
                 attempt,
+                clock,
             )
             try:
                 row = await conn.fetchrow(

@@ -4,8 +4,10 @@ Sessions never hand out answers; grading happens in the service. Rows of other a
 ``LearningNotFound``.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
+from math import ceil
 from typing import Literal, Protocol
 from uuid import UUID
 
@@ -20,6 +22,8 @@ from .learning_protocol import InvalidLearning, LearningConflict
 type QuestionStatus = Literal["draft", "approved", "retired"]
 type SessionKind = Literal["chapter", "comprehensive", "periodic", "retry"]
 type SessionState = Literal["running", "finished", "abandoned"]
+
+TIME_LIMIT_SECONDS = 20 * 60
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +65,15 @@ class ExamSession:
     finished_at: datetime | None = None
     version: int = 1
 
+    def remaining_seconds(self, now: datetime) -> int | None:
+        """Round up until the exact deadline. A submitted exam freezes its clock."""
+        if "time_limit_seconds" not in self.config:
+            return None
+        if self.started_at is None or self.config["time_limit_seconds"] != TIME_LIMIT_SECONDS:
+            return 0
+        elapsed = ((self.finished_at or now) - self.started_at).total_seconds()
+        return max(0, ceil(TIME_LIMIT_SECONDS - max(0, elapsed)))
+
 
 @dataclass(frozen=True, slots=True)
 class Attempt:
@@ -87,12 +100,21 @@ class Attempt:
 
 
 def check_attempt(
-    session: ExamSession, question: Question, previous: Attempt | None, new: Attempt
+    session: ExamSession,
+    question: Question,
+    previous: Attempt | None,
+    new: Attempt,
+    clock: Callable[[], datetime] | None,
 ) -> None:
     """Validate the slot transition under the session lock in both stores."""
     if not 0 <= new.sub_idx < question.parts:
         raise InvalidLearning("sub_idx")
     if session.state != "running" or (previous and previous.final):
+        raise LearningConflict(session.version)
+    # A request admitted before the deadline may have waited on the session lock.
+    if "time_limit_seconds" in session.config and (
+        clock is None or session.remaining_seconds(clock()) == 0
+    ):
         raise LearningConflict(session.version)
     tries = previous.submitted if previous else 0
     hints = previous.hints_used if previous else 0
@@ -122,6 +144,13 @@ class Settlement:
 
     practice: PracticeStore
     reviews: tuple[ExamReview, ...]
+    expected_attempts: tuple[Attempt, ...]
+
+    def check_attempts(self, current: list[Attempt], version: int) -> None:
+        """Check under the session lock that no slot changed during grading."""
+        expected = {(a.question_id, a.sub_idx): a for a in self.expected_attempts}
+        if expected != {(a.question_id, a.sub_idx): a for a in current}:
+            raise LearningConflict(version)
 
 
 class ExamStore(Protocol):
@@ -156,6 +185,8 @@ class ExamStore(Protocol):
 
     async def attempts(self, ctx: TenantContext, session_id: UUID) -> list[Attempt]: ...
 
-    async def save_attempt(self, ctx: TenantContext, attempt: Attempt) -> Attempt:
+    async def save_attempt(
+        self, ctx: TenantContext, attempt: Attempt, *, clock: Callable[[], datetime] | None = None
+    ) -> Attempt:
         """Advance by one hint or answer in the active slot, rejecting stale writes."""
         ...

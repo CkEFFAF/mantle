@@ -7,6 +7,7 @@ Finishing writes the report and the evidence: nodes at ≥ 80 % pass, < 70 % fai
 review tomorrow, ≥ 70 % count as a good review.
 """
 
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -19,6 +20,7 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.learning_content_protocol import ContentStore
 from mantle.substrate.learning_exam_protocol import (
+    TIME_LIMIT_SECONDS,
     Attempt,
     ExamReview,
     ExamSession,
@@ -209,9 +211,12 @@ class Exams:
         chapter_idx: int | None = None,
         count: int = 8,
         allow_hints: bool = True,
+        timed: bool = False,
         retry_of: UUID | None = None,
         preferred_types: tuple[str, ...] = (),
     ) -> ExamSession:
+        if timed and kind != "comprehensive":
+            raise InvalidLearning("timed")
         if any(t not in TYPES for t in preferred_types):
             raise InvalidLearning("preferred_types")
         if kind == "retry":
@@ -220,12 +225,17 @@ class Exams:
             previous = await self.store.get_session(ctx, retry_of)
             if previous.state != "finished":
                 raise LearningConflict(previous.version)
-            wrong = {a.question_id for a in await self.store.attempts(ctx, retry_of) if a.score < 1}
-            chosen = [
-                qid
-                for qid in previous.question_ids
-                if qid in wrong and (await self.store.get_question(ctx, qid)).status == "approved"
-            ]
+            # A timeout can leave an entire question or part of a case unattempted.
+            full_marks = Counter(
+                a.question_id
+                for a in await self.store.attempts(ctx, retry_of)
+                if a.final and a.score == 1
+            )
+            chosen = []
+            for qid in previous.question_ids:
+                question = await self.store.get_question(ctx, qid)
+                if question.status == "approved" and full_marks[qid] < question.parts:
+                    chosen.append(qid)
             book_id = previous.book_id
         else:
             if book_id is None:
@@ -270,6 +280,8 @@ class Exams:
             config["chapter_idx"] = chapter_idx
         if kind == "comprehensive":
             config["requested_count"] = count
+            if timed:
+                config["time_limit_seconds"] = TIME_LIMIT_SECONDS
         if kind == "comprehensive" and preferred_types:
             config["preferred_types"] = list[JsonValue](dict.fromkeys(preferred_types))
         if kind == "retry":
@@ -290,7 +302,7 @@ class Exams:
         session = await self.store.get_session(ctx, session_id)
         if question_id not in session.question_ids:
             raise LearningNotFound
-        if session.state != "running":
+        if session.state != "running" or session.remaining_seconds(self._now()) == 0:
             raise LearningConflict(session.version)
         question = _part(await self.store.get_question(ctx, question_id), sub_idx)
         current = next(
@@ -340,6 +352,7 @@ class Exams:
             or Attempt(
                 self._ids(), session_id, question_id, sub_idx, None, 1, used, created_at=self._now()
             ),
+            clock=self._now,
         )
         return question.hints[used - 1], used
 
@@ -384,6 +397,7 @@ class Exams:
                 points_score,
                 self._now(),
             ),
+            clock=self._now,
         )
         reveal: JsonObject | None = None
         if final:
@@ -398,6 +412,8 @@ class Exams:
         session = await self.store.get_session(ctx, session_id)
         if session.state != "running" or session.version != expected:
             raise LearningConflict(session.version)
+        now = self._now()
+        timed_out = session.remaining_seconds(now) == 0
         attempts = {
             (a.question_id, a.sub_idx): a for a in await self.store.attempts(ctx, session_id)
         }
@@ -411,10 +427,12 @@ class Exams:
             earned_total = 0.0
             for index in range(question.parts):
                 attempt = attempts.get((qid, index))
-                if attempt is None or not attempt.final:
+                if attempt is not None:
+                    hints += attempt.hints_used
+                if attempt is not None and attempt.final:
+                    earned_total += attempt.score
+                elif not timed_out:
                     raise LearningConflict(session.version)
-                earned_total += attempt.score
-                hints += attempt.hints_used
             value = earned_total / question.parts
             total += value
             for bucket, key in ((by_type, question.type), (by_chapter, str(question.chapter_idx))):
@@ -427,7 +445,6 @@ class Exams:
                 pair[1] += 1
         overall = round(total / len(session.question_ids), 4)
         weak = [node for node, (earned, n) in by_node.items() if earned / n < 0.7]
-        now = self._now()
         node_ids = tuple(UUID(node) for node in by_node)
         history = (
             {item.node_id: item for item in await self.practice.store.reviews(ctx, node_ids)}
@@ -468,7 +485,10 @@ class Exams:
             )
         report: JsonObject = {
             "score": overall,
-            "minutes": max(0, round((now - (session.started_at or now)).total_seconds() / 60)),
+            "minutes": TIME_LIMIT_SECONDS // 60
+            if timed_out
+            else max(0, round((now - (session.started_at or now)).total_seconds() / 60)),
+            "timed_out": timed_out,
             "hints": hints,
             "by_node": {k: [round(v[0], 3), int(v[1])] for k, v in by_node.items()},
             "by_type": {k: [round(v[0], 3), int(v[1])] for k, v in by_type.items()},
@@ -481,5 +501,5 @@ class Exams:
             replace(session, state="finished", score=overall, report=report, finished_at=now),
             now,
             expected=expected,
-            settlement=Settlement(self.practice.store, tuple(reviews)),
+            settlement=Settlement(self.practice.store, tuple(reviews), tuple(attempts.values())),
         )

@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from pathlib import Path
 from uuid import UUID
 
@@ -392,10 +393,10 @@ async def test_learning_web_http(
                 f"/v1/learning/review/{nodes['回表']}", json={"rating": 3}, headers=mine
             )
             assert rated.status_code == 200 and rated.json()["reps"] == 1
-            for stale, status in ((0, 409), (-1, 422), (True, 422)):
+            for stale_reps, status in ((0, 409), (-1, 422), (True, 422)):
                 assert (
                     await owner.post(
-                        review_path, json={"rating": 2, "expected_reps": stale}, headers=mine
+                        review_path, json={"rating": 2, "expected_reps": stale_reps}, headers=mine
                     )
                 ).status_code == status
             requeued = await owner.post(enqueue_path, headers=mine)
@@ -554,6 +555,7 @@ async def test_learning_web_http(
                 headers=mine,
             )
             assert run.status_code == 201 and run.json()["questions"][0]["answer"] is None
+            assert run.json()["remaining_seconds"] is None
             sid = run.json()["id"]
             assert (await stranger.get(f"/v1/learning/exam/sessions/{sid}")).status_code == 404
             graded = await owner.post(
@@ -575,6 +577,7 @@ async def test_learning_web_http(
                 headers=mine,
             )
             assert finished.status_code == 200 and finished.json()["score"] == 1
+            assert finished.json()["report"]["timed_out"] is False
             assert finished.json()["question_count"] == 1
             overview = await owner.get("/v1/learning/overview")
             assert overview.headers["cache-control"] == "no-store"
@@ -724,6 +727,57 @@ async def test_learning_web_http(
                 await owner.post(path + "/finish", json={"version": 1}, headers=mine)
             ).status_code == 200
             assert "private-" not in (await owner.get(path)).text
+
+            original_clock = app.state.learning_clock
+            clock = FakeClock(original_clock.now())
+            app.state.learning_clock = clock
+            try:
+                sessions = "/v1/learning/exam/sessions"
+                config = {"kind": "comprehensive", "book_id": book_id, "timed": True}
+                for invalid in (
+                    {**config, "kind": "chapter", "chapter_idx": 0},
+                    {**config, "timed": 1},
+                    {**config, "time_limit_seconds": 7200},
+                ):
+                    assert (
+                        await owner.post(sessions, json=invalid, headers=mine)
+                    ).status_code == 422
+                timed = await owner.post(sessions, json=config, headers=mine)
+                assert timed.status_code == 201
+                assert timed.json()["config"]["time_limit_seconds"] == 1200
+                assert timed.json()["remaining_seconds"] == 1200
+                timed_path = sessions + "/" + timed.json()["id"]
+                clock.advance(timedelta(seconds=1199, microseconds=999999))
+                assert (await owner.get(timed_path)).json()["remaining_seconds"] == 1
+                assert (
+                    await owner.post(timed_path + "/finish", json={"version": 1}, headers=mine)
+                ).status_code == 409
+                clock.advance(timedelta(microseconds=1))
+                expired = await owner.get(timed_path)
+                assert expired.json()["remaining_seconds"] == 0
+                assert expired.json()["state"] == "running" and expired.json()["report"] is None
+                for action, payload in (
+                    ("/hints", slot),
+                    ("/answers", {**slot, "response": {"value": True}}),
+                ):
+                    rejected = await owner.post(timed_path + action, json=payload, headers=mine)
+                    assert rejected.status_code == 409 and "private-" not in rejected.text
+                assert (
+                    await stranger.post(timed_path + "/finish", json={"version": 1}, headers=theirs)
+                ).status_code == 404
+                timed_done = await owner.post(
+                    timed_path + "/finish", json={"version": 1}, headers=mine
+                )
+                assert timed_done.status_code == 200 and timed_done.json()["score"] == 0
+                assert timed_done.json()["report"]["timed_out"] is True
+                assert timed_done.json()["report"]["by_type"] == {"single": [0, 1], "case": [0, 1]}
+                retry = await owner.post(
+                    sessions, json={"kind": "retry", "retry_of": timed.json()["id"]}, headers=mine
+                )
+                assert retry.status_code == 201 and retry.json()["remaining_seconds"] is None
+                assert retry.json()["question_count"] == 2 and "private-" not in retry.text
+            finally:
+                app.state.learning_clock = original_clock
 
             library = Library(
                 PostgresContentStore(db),
