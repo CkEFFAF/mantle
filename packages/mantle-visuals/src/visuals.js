@@ -341,7 +341,7 @@ const COMPONENTS = {
         const kw = pw / Math.max(1, keys.length);
         keys.forEach((k, j) => {
           const kid = l === L - 1 ? `${c.id}.keys[${keyIndex++}]` : `${id}.k${j}`;
-          out.push(el(kid, "text", [x + j * kw, y, kw, ph], (st) => `<text class="${roleClass(st).trim()}" x="${r1(x + j * kw + kw / 2)}" y="${r1(y + ph / 2)}" text-anchor="middle" style="font-size:${r1(Math.min(13, kw * 0.6))}px">${esc(k)}</text>`, { text: String(k) }));
+          out.push(el(kid, "text", [x + j * kw, y, kw, ph], (st) => `<text class="${roleClass(st).trim()}" x="${r1(x + j * kw + kw / 2)}" y="${r1(y + ph / 2)}" text-anchor="middle" style="font-size:${r1(Math.min(13, kw * 0.6))}px">${esc(k)}</text>`, { text: String(k), owner: id }));
         });
       });
     });
@@ -582,6 +582,13 @@ export function render(spec, opts = {}) {
       for (const e of elements) if (covers(one, e.id) && !firstShow.has(e.id)) firstShow.set(e.id, k);
     }
   });
+
+  // parts named outside their owner's prefix (leaf keys) appear with their owner
+  for (const e of elements) if (!firstShow.has(e.id) && e.owner && firstShow.has(e.owner)) firstShow.set(e.id, firstShow.get(e.owner));
+  for (const e of elements) if (!firstShow.has(e.id) && e.owner) {
+    const ownerShow = [...firstShow.entries()].find(([id]) => covers(id, e.owner));
+    if (ownerShow) firstShow.set(e.id, ownerShow[1]);
+  }
 
   // state per element at (step, local)
   const roles = new Map(), dims = new Set(), grows = new Map();

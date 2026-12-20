@@ -1,0 +1,18 @@
+{
+  "name": "@mantle/visuals",
+  "version": "0.1.0",
+  "description": "Mantle's chalkboarding toolkit: a pure renderer, checks, recipes and a CLI for teaching visuals",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/visuals.js",
+    "./check": "./src/check.js",
+    "./recipes": "./src/recipes.js",
+    "./sheet": "./src/sheet.js",
+    "./trace": "./src/trace.js"
+  },
+  "bin": { "mantle-visuals": "./bin/mantle-visuals.js" },
+  "engines": { "node": ">=18" },
+  "scripts": { "test": "node --test test/" },
+  "files": ["src", "bin", "skill", "examples"]
+}
