@@ -57,6 +57,7 @@ from mantle.substrate.learning_content import PostgresContentStore
 from mantle.substrate.learning_exam import PostgresExamStore
 from mantle.substrate.learning_marks import PostgresMarkStore
 from mantle.substrate.learning_practice import PostgresPracticeStore
+from mantle.substrate.learning_research import PostgresLearningResearchStore
 from mantle.substrate.learning_sites import PostgresSiteStore
 from mantle.substrate.learning_visuals import PostgresVisualStore
 from mantle.substrate.library import PostgresLibraryStore, PostgresLibraryUnit
@@ -529,6 +530,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresCaptureStore,
             PostgresFeedStore,
             PostgresLearningStore,
+            PostgresLearningResearchStore,
             PostgresContentStore,
             PostgresPracticeStore,
             PostgresExamStore,
@@ -730,6 +732,10 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "attempts",
                 "save_attempt",
             )
+        }
+        | {  # test_learning_research_store.py
+            f"PostgresLearningResearchStore.{op}"
+            for op in ("materials", "import_source", "origins")
         }
         | {  # test_learning_marks_store.py
             f"PostgresMarkStore.{op}"

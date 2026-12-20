@@ -960,8 +960,7 @@ async function assignDuties(team, original) {
   return true;
 }
 function dutyWizardStep() {
-  if (nw.step === 2) return `<ul class="nwsrc">${nw.src.map(s =>
-    `<li>${ic('book',15)}<b>${esc(s.title)}</b></li>`).join('') || '<li class="muted small">当前学习空间暂无资料</li>'}</ul>
+  if (nw.step === 2) return `${learningMaterials(nw.spaceId,nw.src)}
     <p class="small muted">按当前学习空间的主干生成章节。批准大纲后，写作 Bot 可读取此空间最近六份资料的摘录。</p>`;
   if (nw.step === 3) return `<table class="ptab rtab"><thead><tr><th>分工</th><th>交给谁</th><th>要你批准</th></tr></thead>
     <tbody>${ROLES.map(([r,n,d]) => `<tr><th scope="row"><b>${n}</b><small class="muted">${d}</small></th>
@@ -1180,7 +1179,7 @@ function installLearningGraph(s,g,materials) {
     total: g.nodes.length, _real: true,
     known: known.map(n => [n.id, n.label]), trunk: trunk.map(n => [n.id, n.label, n.gist || '']), more: more.map(n => [n.id, n.label]),
     links0: [], chapters: [], notes: [], materials: materials.map(x => ['md', x.title]), feyn: [],
-    hook: { src: latest ? latest.title : '', text: '', auto: g.unverified,
+    hook: { src: latest?.kind === 'research' ? '已有资料' : latest?.title || '', text: '', auto: g.unverified,
       sugg: g.suggestions.map(l => [l.src, l.dst, LT_NAME[l.type] || '待定', l.reason || (l.evidence[0]?.quote ? '原文：' + l.evidence[0].quote : '')]),
       ask: g.nodes.length >= 2 ? [g.nodes[0].id, (known[0] || g.nodes[1]).id, '对立', `「${g.nodes[0].label}」和「${(known[0] || g.nodes[1]).label}」最大的不同是什么？用你自己的话写一句。`] : null },
     revSugg: null,
