@@ -154,6 +154,7 @@ function workspaceMembers(w) {
 SEC.wsov=()=>{
   const row=LIVE.spaces?.[S.mg.ws];
   if (!row?.id) return LIVE.on && !LIVE.spaces ? mgH('工作面','加载失败，请刷新页面后重试。') : originalSpaceOverview();
+  queueMicrotask(()=>loadWorkspaceDefaults(row));
   const icon=Object.entries(workspaceIcons).map(([key,[glyph,label]])=>
     `<button type="button" class="iconbtn" data-workspace-icon="${key}" title="${label}" aria-label="${label}" aria-pressed="${row.icon===key}">${ic(glyph,16)}</button>`).join('');
   const refresh='<button data-workspace-refresh class="btn sm2">刷新</button>';
@@ -166,7 +167,7 @@ SEC.wsov=()=>{
         srow('显示在左栏','至少保留一个可见工作面',`<label class="switch"><input type="checkbox" name="visible" aria-label="显示在左栏"
         ${row.hidden?'':'checked'} ${!row.hidden && Object.values(WS).filter(v=>!v.hidden).length===1?'disabled':''}><span></span></label>`)+
         srow('','',`<button class="btn primary sm2" type="submit">保存设置</button>`))}
-    </form>`+workspaceMembers(row)+
+    </form><div data-workspace-defaults="${row.id}"></div>`+workspaceMembers(row)+
     (builtins.includes(row.key)?'':sgroup('',srow('删除工作面','保留 Bot 和项目资料','<button class="btn danger sm2" data-workspace-delete>删除</button>')));
 };
 SEC.bots=()=>{
@@ -224,6 +225,102 @@ function editWorkspaceMembers(row) {
     paint();
   };
 }
+
+// Keep the form tied to its original workspace and revision, including on slow responses.
+async function loadWorkspaceDefaults(row) {
+  const box=document.querySelector('#mgmt [data-workspace-defaults]');
+  if (!box || box.dataset.workspaceDefaults!==row.id) return;
+  const current=()=>box.isConnected && S.mg.ws===row.key && LIVE.spaces?.[row.key]===row;
+  try {
+    const [result,routes,channels]=await Promise.all([
+      API.get('/v1/settings/effective?workspace='+row.id),
+      API.get('/v1/routing').catch(()=>[]),
+      API.get('/v1/notification-channels').catch(()=>null),
+    ]);
+    if (!current()) return;
+    if (result.workspace!==row.id || result.version!==row.version || !result.settings) throw Error();
+    const records=result.settings, data=row.settings, readers='memory.read_scopes', writer='memory.write_scope',
+      pause='automation.paused', daily='budget.daily_cents', profile='routing.profile',
+      notify='notify.channels', quiet='notify.quiet_hours';
+    const form=document.createElement('form');
+    const field=(k,label,control,help='')=>{
+      const r=records[k];
+      const from=!r.available?'原设置已失效，请重新选择':
+        ({instance:'实例默认',user:'沿用个人设置',workspace:'本工作面覆盖'})[r.source];
+      return srow(label,from+(help?' · '+help:''),control);
+    };
+    const select=(k,label,options,value,desc='')=>{
+      if (!options.some(([v])=>v===value)) options.push([value,'保留原设置']);
+      return field(k,label,'<select class="field" name="'+k+'" aria-label="'+label+'">'+options.map(([v,t])=>
+        '<option value="'+esc(v)+'" '+(value===v?'selected':'')+'>'+esc(t)+'</option>').join('')+'</select>',desc);
+    };
+    const inherit=['','沿用全局'];
+    const profiles=[...new Set(['chat','fast','reasoning','vision','long-context',...routes.map(r=>r.profile)])];
+    const names=new Map([['chat','通用聊天'],['fast','快速'],['reasoning','推理'],['vision','视觉'],['long-context','长上下文']]);
+    const known=channels?.items?.filter(c=>c.enabled && c.verified_at) || [];
+    const q=records[quiet].value || {start:'22:00',end:'08:00',tz:'UTC'};
+    const selected=(k,v)=>Object.hasOwn(data,k)?v:'';
+    const memory=selected(readers,!data[readers]?.length?'root':
+      data[readers]?.length===1 && data[readers][0]===row.scope_id?'here':'other');
+    const time=(name,label)=>'<input class="field" aria-label="'+label+'" name="'+name+'" type="time" required value="'+esc(q[name])+'">';
+    form.innerHTML=sgroup('模型与记忆',
+      select(profile,'默认模型档案',[inherit,...profiles.map(p=>[p,names.get(p)||p])],data[profile]||'','Bot 单独指定的档案优先')+
+      select(readers,'默认召回范围',[inherit,['here','本工作面和个人偏好'],['root','仅个人偏好']],memory,'仅限 Bot 已有权限')+
+      select(writer,'默认记忆写入',[['','Bot 自己'],[row.hub_id,'工作面群聊项目']],data[writer]||'','写入项目仍需权限'))+
+      sgroup('通知与消耗',
+      select(notify,'外发通知',[inherit,['none','仅收件箱'],...(known.length?[['pick','指定通道']]:[])],
+        selected(notify,data[notify]?.length?(data[notify].every(id=>known.some(c=>id===c.id))?'pick':'other'):'none'))+
+      '<div class="wrap" data-channel-list>'+known.map(c=>'<label><input type="checkbox" name="targets" value="'+esc(c.id)+'" '+
+        (data[notify]?.includes(c.id)?'checked':'')+'>'+esc(c.name)+'</label>').join('')+'</div>'+
+      select(quiet,'免打扰',[inherit,['set','单独设置']],selected(quiet,'set'),'紧急消息除外')+
+      '<div class="wrap" data-quiet-hours>'+time('start','开始时间')+' 至 '+time('end','结束时间')+
+      '<input class="field" aria-label="时区" name="tz" value="'+esc(q.tz)+'" required maxlength="80"></div>'+
+      select(pause,'自动触发',[inherit,['pause','暂停'],['run','启用']],selected(pause,data[pause]?'pause':'run'),'不影响手动运行')+
+      field(daily,'每日预算（美分）','<input class="field" name="'+daily+'" aria-label="每日预算（美分）" type="number" min="0" max="2147483647" step="1" placeholder="沿用全局" value="'+(data[daily]??'')+'">','按 UTC 统计，超限暂停后台触发')+
+      srow('','', '<button class="btn primary sm2" disabled type="submit">保存默认值</button>'));
+    const btn=form.querySelector('button[type=submit]');
+    const item=k=>form.elements.namedItem(k).value;
+    let initial;
+    function changed() {
+      form.querySelector('[data-channel-list]').hidden=item(notify)!=='pick';
+      const hours=form.querySelector('[data-quiet-hours]');
+      hours.hidden=item(quiet)!=='set';
+      for (const input of hours.querySelectorAll('input')) input.disabled=hours.hidden;
+      const updated={
+        [profile]:item(profile)||null,
+        [readers]:({'':null,here:[row.scope_id],root:[],other:data[readers]})[item(readers)],
+        [writer]:item(writer)||null,
+        [notify]:({'':null,none:[],pick:new FormData(form).getAll('targets'),other:data[notify]})[item(notify)],
+        [quiet]:item(quiet)?{start:item('start'),end:item('end'),tz:item('tz').trim()}:null,
+        [pause]:item(pause)?item(pause)==='pause':null,
+        [daily]:item(daily)===''?null:Number(item(daily)),
+      };
+      initial ??= updated;
+      const diff={};
+      for (const key of Object.keys(updated)) {
+        if (JSON.stringify(updated[key])!==JSON.stringify(initial[key])) diff[key]=updated[key];
+      }
+      btn.disabled=!Object.keys(diff).length || (item(notify)==='pick' && !updated[notify].length);
+      return diff;
+    }
+    form.oninput=changed;
+    form.onchange=changed;
+    form.onsubmit=async e=>{
+      e.preventDefault();
+      if (!current() || workspaceBusy) return;
+      const settings=changed();
+      if (btn.disabled) return;
+      btn.disabled=true;
+      try { await workspaceSave('PATCH','/'+row.id,{if_version:row.version,settings}) }
+      catch(err) { if (current()) changed(); toast(err.message) }
+    };
+    box.replaceChildren(form);
+    changed();
+  } catch {
+    if (current()) box.textContent='默认设置暂不可用，请刷新后重试。';
+  }
+}
+
 function createWorkspace() {
   vModal('新工作面',`<label>名称<input class="field" name="title" required maxlength="20"></label>
     <label>标识<input class="field" name="slug" required pattern="[a-z0-9\\-]{0,23}[a-z0-9]" placeholder="如 team-1" maxlength="24"></label>

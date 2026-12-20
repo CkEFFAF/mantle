@@ -56,6 +56,22 @@ try {
       }
       return reply([])
     }
+    if (path==='/v1/settings/effective') {
+      const row=rows.find(w=>w.id===url.searchParams.get('workspace'))
+      if (!row) return reply({},404)
+      const defaults={'routing.profile':'chat','memory.read_scopes':[], 'memory.write_scope':null,
+        'notify.channels':[], 'notify.quiet_hours':null, 'budget.daily_cents':null, 'automation.paused':false}
+      const settings=Object.fromEntries(Object.keys(defaults).map(k=>[k,{
+        available:true,source:Object.hasOwn(row.settings,k)?'workspace':'instance',
+        value:row.settings[k]??defaults[k],
+      }]))
+      return reply({workspace:row.id,version:row.version,settings})
+    }
+    if (path==='/v1/notification-channels') return reply({items:[
+      {name:'团队 <img>',id:id(85),verified_at:'verified',enabled:true},
+      {name:'未验证通道',id:id(86),verified_at:null,enabled:true},
+    ]})
+    if (path==='/v1/routing') return reply([{profile:'academic'}])
     if (verb==='GET') return reply([])
     const body=req.postDataJSON()
     writes.push({path,verb,body})
@@ -75,7 +91,12 @@ try {
     if (body.if_version!==row.version) return reply({error:{code:'version_conflict'}},409)
     if (verb==='PATCH') {
       const {if_version,...patch}=body
-      Object.assign(row,patch)
+      if (patch.settings) {
+        for (const [key,value] of Object.entries(patch.settings)) {
+          if (value===null) delete row.settings[key]
+          else row.settings[key]=value
+        }
+      } else Object.assign(row,patch)
     } else if (verb==='PUT') {
       row.bots=body.bots.map((m,i)=>({...m,idx:i,pending:0,running:0,automations:0}))
       row.bot_ids=row.bots.map(m=>m.bot_id)
@@ -182,6 +203,42 @@ try {
   assert.equal(await config.getByLabel('名称').inputValue(),lab.title)
   assert.equal(await menu.locator('[data-workspace-delete]').count(),0)
 
+  // Real settings are versioned per domain. Save only changed keys and preserve zero limits.
+  const defaults=menu.locator('[data-workspace-defaults]')
+  const select=(name,value)=>defaults.getByLabel(name,{exact:true}).selectOption(value)
+  const submit=defaults.getByRole('button',{name:'保存默认值'})
+  const savedVersion=lab.version
+  await select('默认模型档案','academic')
+  await select('默认召回范围','here')
+  await select('默认记忆写入',lab.hub_id)
+  await select('外发通知','pick')
+  await defaults.getByLabel('团队 <img>').check()
+  assert.doesNotMatch(await defaults.innerText(),/未验证通道/)
+  assert.equal(await defaults.locator('img').count(),0)
+  await select('免打扰','set')
+  await defaults.getByLabel('时区').fill('Asia/Shanghai')
+  await select('自动触发','pause')
+  await defaults.getByLabel('每日预算（美分）').fill('0')
+  await submit.click()
+  await defaults.getByText(/本工作面覆盖/).first().waitFor()
+  assert.deepEqual(writes.at(-1).body,{if_version:savedVersion,settings:{
+    'routing.profile':'academic','memory.read_scopes':[lab.scope_id],'memory.write_scope':lab.hub_id,
+    'notify.channels':[id(85)],'notify.quiet_hours':{start:'22:00',end:'08:00',tz:'Asia/Shanghai'},
+    'automation.paused':true,'budget.daily_cents':0,
+  }})
+  assert.ok(await submit.isDisabled())
+  await tab('daily').click()
+  assert.equal(await defaults.getByLabel('默认模型档案').inputValue(),'')
+  assert.equal(await defaults.getByLabel('每日预算（美分）').inputValue(),'')
+  await tab('research').click()
+  assert.equal(await defaults.getByLabel('默认模型档案').inputValue(),'academic')
+  await select('默认模型档案','')
+  await select('外发通知','none')
+  await submit.click()
+  await defaults.getByText(/实例默认/).first().waitFor()
+  assert.deepEqual(writes.at(-1).body,{if_version:savedVersion+1,settings:{'routing.profile':null,'notify.channels':[]}})
+  assert.equal(lab.settings['budget.daily_cents'],0)
+  assert.deepEqual(daily.settings,{})
   // Custom workspaces start empty. The browser remembers only the owned workspace ID.
   await menu.getByRole('button',{name:'新工作面'}).click()
   const create=page.locator('#workspace-new')
