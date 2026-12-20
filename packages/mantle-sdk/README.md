@@ -153,6 +153,34 @@ replaces the selected library document's research references with those in the
 submitted text. This requires read and write access. It leaves the document
 body unchanged. Check the complete draft before replacing references.
 
+## Project audit
+
+Set `MANTLE_SCOPE` to a single project and use a token with `experiments.read`.
+Filter by `user`, `sdk`, `bot`, `rule` or `system`, or omit `actor` to include
+all five. Results contain the newest actions first. The page size defaults to 40
+and can be set from 1 to 100.
+
+```sh
+python -m mantle_sdk audit list --actor bot --limit 20
+python -m mantle_sdk audit list --actor bot --limit 20 --cursor "$NEXT_CURSOR"
+```
+
+```python
+client = mantle.connect()
+page = client.actions(actor="bot", limit=20)
+while True:
+    for action in page["items"]:
+        print(action["action"], action["id"], action["undoable"])
+    if not page["next_cursor"]:
+        break
+    page = client.actions(actor="bot", limit=20, cursor=page["next_cursor"])
+```
+
+`undoable` means you can request a reversal from the browser's action history.
+The server checks the current target and any dependent records at confirmation.
+The SDK and CLI only read summaries. A personal access token cannot authorize
+`POST /v1/actions/{id}/undo`.
+
 ## Read diagnosis drafts
 
 Server rules can request a diagnosis from the assigned research bot. Use a token

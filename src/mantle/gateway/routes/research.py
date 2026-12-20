@@ -4,6 +4,7 @@ Browser sessions only, except ``/resolve`` which SDK tokens with ``experiments.r
 (more conservative than the dedicated ``research.*`` grants m32 proposes).
 """
 
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import datetime
 from typing import Annotated, Any, Literal, NoReturn
@@ -14,11 +15,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.grants import GrantOperation
-from mantle.core.principal import Principal
+from mantle.core.principal import Principal, PrincipalKind
 from mantle.core.protocol import Clock, IdSource
 from mantle.research.archive import Archive, Tree
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.research import PostgresResearchStore
+from mantle.substrate.research_audit import research_actor
 from mantle.substrate.research_protocol import (
     IdeaStatus,
     InvalidResearch,
@@ -30,7 +32,7 @@ from mantle.substrate.research_protocol import (
     VariantStatus,
 )
 
-from ..authentication import identity_database, require_grant
+from ..authentication import CurrentPrincipal, identity_database, require_grant
 
 router = APIRouter(prefix="/v1/research", tags=["research"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -536,31 +538,44 @@ async def delete_link(link_id: UUID, principal: SdkWriter, service: Service) -> 
     return Response(status_code=204)
 
 
+async def audit_actor(request: Request, principal: CurrentPrincipal) -> AsyncIterator[None]:
+    kind: Literal["user", "sdk"] = "user" if principal.kind is PrincipalKind.SESSION else "sdk"
+    with research_actor(request.app.state.research_clock, kind):
+        yield
+
+
 def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
     app.state.research_clock = clock
     app.state.research_ids = ids
-    app.include_router(router)
+
+    def include(routes: APIRouter) -> None:
+        app.include_router(routes, dependencies=[Depends(audit_actor)])
+
+    include(router)
     from .research_runs import router as runs_router
 
-    app.include_router(runs_router)
+    include(runs_router)
     from .research_events import router as events_router
 
-    app.include_router(events_router)
+    include(events_router)
     from .research_findings import router as findings_router
 
-    app.include_router(findings_router)
+    include(findings_router)
     from .research_queue import router as queue_router
 
-    app.include_router(queue_router)
+    include(queue_router)
     from .research_rules import router as rules_router
 
-    app.include_router(rules_router)
+    include(rules_router)
     from .research_auto import router as auto_router
 
-    app.include_router(auto_router)
+    include(auto_router)
     from .research_boards import router as boards_router
 
-    app.include_router(boards_router)
+    include(boards_router)
     from .research_reports import router as reports_router
 
-    app.include_router(reports_router)
+    include(reports_router)
+    from .research_audit import router as audit_router
+
+    include(audit_router)

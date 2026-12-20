@@ -45,6 +45,25 @@ def _q(**params: Any) -> str:
     return ("?" + urlencode(clean)) if clean else ""
 
 
+_AUDIT_ACTORS = ("user", "bot", "sdk", "rule", "system")
+_AUDIT_FIELDS = frozenset(
+    {
+        "id",
+        "scope_id",
+        "target_owner_id",
+        "action",
+        "target_id",
+        "actor",
+        "actor_id",
+        "run_id",
+        "before_version",
+        "after_version",
+        "undoable",
+        "sensitive",
+        "created_at",
+        "undone_at",
+    }
+)
 _SUGGESTIONS = frozenset({"notify", "requeue", "mark_outcome", "stop_run", "draft_finding"})
 
 
@@ -92,6 +111,32 @@ def _check_diagnosis(row: dict[str, Any], run_id: str | None) -> None:
         or len(set(actions)) != len(actions)
     ):
         raise MantleError("Invalid diagnosis draft")
+
+
+def _check_action(row: Any, scope: str, actor: str | None) -> None:
+    if (
+        not isinstance(row, dict)
+        or set(row) != _AUDIT_FIELDS
+        or row["scope_id"] != scope
+        or "user:" + _research_id(row["target_owner_id"]) != scope.partition("/")[0]
+        or row["actor"] not in _AUDIT_ACTORS
+        or (actor is not None and row["actor"] != actor)
+        or not isinstance(row["action"], str)
+        or not row["action"].startswith("research.")
+        or not isinstance(row["undoable"], bool)
+        or not isinstance(row["sensitive"], bool)
+        or not isinstance(row["created_at"], str)
+        or (
+            row["undone_at"] is not None
+            and (not isinstance(row["undone_at"], str) or row["undoable"])
+        )
+        or type(row["before_version"]) is not int
+        or type(row["after_version"]) is not int
+    ):
+        raise MantleError("Invalid research action")
+    for field in ("id", "target_id", "actor_id", "run_id"):
+        if field in ("id", "target_id") or row[field] is not None:
+            _research_id(row[field])
 
 
 class Client:
@@ -529,6 +574,38 @@ class Client:
         ):
             raise MantleError("Invalid comparison table response")
         return {"text": result["text"], "warnings": warnings}
+
+    def actions(
+        self,
+        *,
+        actor: str | None = None,
+        cursor: str | None = None,
+        limit: int = 40,
+        scope: str | None = None,
+    ) -> dict[str, Any]:
+        """Read a project audit page. Undoable actions require confirmation in the browser."""
+        project = self._scope(scope)
+        if actor is not None and actor not in _AUDIT_ACTORS:
+            raise MantleError("Invalid research actor")
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise MantleError("Expected a page size from 1 to 100")
+        if cursor is not None and (not isinstance(cursor, str) or not 1 <= len(cursor) <= 96):
+            raise MantleError("Invalid research cursor")
+        result = self._object(
+            "GET",
+            "/v1/research/actions" + _q(scope=project, actor=actor, cursor=cursor, limit=limit),
+        )
+        items, after = result.get("items"), result.get("next_cursor")
+        if (
+            set(result) != {"items", "next_cursor"}
+            or not isinstance(items, list)
+            or len(items) > limit
+            or (after is not None and (not isinstance(after, str) or not 1 <= len(after) <= 96))
+        ):
+            raise MantleError("Invalid research audit page")
+        for row in items:
+            _check_action(row, project, actor)
+        return result
 
     # --- weekly reports and manuscript checks -----------------------------------------------
     def reports(

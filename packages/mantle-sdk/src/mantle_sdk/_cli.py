@@ -7,7 +7,7 @@
     baseline list|reported|reproduced
     run show|mark|summary|events|diagnoses      link add|back      error-class add
     board list|show|create|update|refresh     report list|generate      draft check
-    snapshot --print|list|show|create|status|version    export table
+    snapshot --print|list|show|create|status|version    export table    audit list
 
 ``MANTLE_URL``, ``MANTLE_TOKEN`` and ``MANTLE_SCOPE`` configure the server and project. Output is
 JSON so scripts and schedulers can use it.
@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ._client import Client, connect
+from ._client import _AUDIT_ACTORS, Client, connect
 from ._run import MantleError
 
 GROUPS = (
@@ -34,6 +34,7 @@ GROUPS = (
     "link",
     "error-class",
     "board",
+    "audit",
     "report",
     "draft",
     "snapshot",
@@ -210,6 +211,17 @@ def _parser() -> argparse.ArgumentParser:
     ea.add_argument("pattern")
     ea.add_argument("--field", default="message", choices=("exc_type", "message", "stderr"))
 
+    audit = (
+        g.add_parser("audit")
+        .add_subparsers(dest="action", required=True)
+        .add_parser(
+            "list", description="List project changes. Confirm any eligible undo in the browser."
+        )
+    )
+    audit.add_argument("--actor", choices=_AUDIT_ACTORS)
+    audit.add_argument("--cursor", help="Previous page's next_cursor")
+    audit.add_argument("--limit", type=int, default=40, help="Page size (1 to 100)")
+
     report = g.add_parser("report").add_subparsers(dest="action", required=True)
     report.add_parser("list").add_argument("--period", choices=("this", "last"))
     generate = report.add_parser("generate")
@@ -276,6 +288,8 @@ def _json_file(path: Path) -> dict[str, Any]:
 
 def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911, PLR0912
     g, a = args.group, getattr(args, "action", None)
+    if g == "audit":
+        return client.actions(actor=args.actor, cursor=args.cursor, limit=args.limit)
     if g == "report":
         if a == "list":
             return client.reports(args.period)
