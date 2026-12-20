@@ -147,6 +147,7 @@ class _PermissionPayload(_DevicePayload):
         "irreversible",
         "inactive",
         "invalid_mode",
+        "locked_action",
         "user_only",
         "device_limit",
         "unknown_cost",

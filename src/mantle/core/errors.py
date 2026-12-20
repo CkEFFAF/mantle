@@ -26,6 +26,7 @@ class ErrorCode(StrEnum):
     PROVIDER_UNAVAILABLE = "provider_unavailable"
     DEVICE_UNAVAILABLE = "device_unavailable"
     LOCKED = "locked"
+    LOCKED_ACTION = "locked_action"
     METHOD_NOT_ALLOWED = "method_not_allowed"
     HTTP_ERROR = "http_error"
     SERVICE_UNAVAILABLE = "service_unavailable"

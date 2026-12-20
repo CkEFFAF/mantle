@@ -11,7 +11,14 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.grants import GrantOperation
-from mantle.core.permissions import ActionClass, Policy, Unit, Verdict
+from mantle.core.permissions import (
+    RESEARCH_ACTIONS,
+    ActionClass,
+    Policy,
+    ResearchAction,
+    Unit,
+    Verdict,
+)
 from mantle.core.principal import Principal
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
@@ -424,7 +431,7 @@ async def preview_permission(
     request: Request,
     response: Response,
     bot_id: UUID,
-    action: ActionClass,
+    action: ActionClass | ResearchAction,
     principal: BrowserPrincipal,
     found: Found,
     scope: ProjectId | None = None,
@@ -455,7 +462,15 @@ async def preview_permission(
     decision = evaluate(
         bot,
         ActionRequest(
-            bot_id, run_id, action, scope or bot.scope_id, device, charge, sources, irreversible
+            bot_id,
+            run_id,
+            RESEARCH_ACTIONS[action] if isinstance(action, ResearchAction) else action,
+            scope or bot.scope_id,
+            device,
+            charge,
+            sources,
+            irreversible,
+            action=action if isinstance(action, ResearchAction) else None,
         ),
         found.clock.now(),
     )

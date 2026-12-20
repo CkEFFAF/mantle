@@ -250,8 +250,18 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, error: RequestValidationError) -> JSONResponse:
+        issues = error.errors()
+        if any(issue["type"] == "locked_action" for issue in issues):
+            return _error_response(
+                request,
+                MantleError(
+                    ErrorCode.LOCKED_ACTION,
+                    "This action requires confirmation",
+                    status_code=422,
+                ),
+            )
         fields: list[JsonValue] = [
-            {"location": list(issue["loc"]), "type": issue["type"]} for issue in error.errors()
+            {"location": list(issue["loc"]), "type": issue["type"]} for issue in issues
         ]
         return _error_response(
             request,
