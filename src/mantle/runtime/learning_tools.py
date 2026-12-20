@@ -11,7 +11,12 @@ from uuid import UUID
 from pydantic import JsonValue
 
 from mantle.core.tenancy import TenantContext
-from mantle.substrate.learning_protocol import LINK_TYPES, InvalidLearning, LearningNotFound
+from mantle.substrate.learning_protocol import (
+    LINK_TYPES,
+    InvalidLearning,
+    LearningConflict,
+    LearningNotFound,
+)
 
 from .tools import Tool, ToolContext, ToolError, ToolResult
 
@@ -21,6 +26,9 @@ type Suggest = Callable[
 ]
 """(ctx, source_id, space_id, nodes, links, trust) → a one-line summary for the bot."""
 type GraphText = Callable[[TenantContext, UUID | None, str | None], Awaitable[str]]
+type ChapterText = Callable[[TenantContext, UUID], Awaitable[str]]
+type WriteSection = Callable[[TenantContext, UUID, int, str, JsonValue, str], Awaitable[str]]
+"""(ctx, chapter_id, idx, title, blocks, author) → a one-line confirmation."""
 
 
 def _uuid(value: JsonValue | None) -> UUID | None:
@@ -32,7 +40,45 @@ def _uuid(value: JsonValue | None) -> UUID | None:
         raise ToolError("Expected an id") from None
 
 
-def build_learning_tools(*, suggest: Suggest, graph_text: GraphText) -> list[Tool]:
+def build_learning_tools(
+    *,
+    suggest: Suggest,
+    graph_text: GraphText,
+    chapter_text: ChapterText | None = None,
+    write_section: WriteSection | None = None,
+) -> list[Tool]:
+    async def chapter(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        assert chapter_text is not None
+        key = _uuid(args.get("chapter_id"))
+        if key is None:
+            raise ToolError("chapter_id is required")
+        try:
+            return ToolResult(await chapter_text(call.tenant, key))
+        except LearningNotFound:
+            raise ToolError("No such chapter") from None
+
+    async def write(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        assert write_section is not None
+        key = _uuid(args.get("chapter_id"))
+        if key is None:
+            raise ToolError("chapter_id is required")
+        try:
+            done = await write_section(
+                call.tenant,
+                key,
+                int(cast(int, args.get("idx", 0))),
+                str(args.get("title", "")),
+                args.get("blocks"),
+                call.bot.name,
+            )
+        except InvalidLearning as error:
+            raise ToolError(f"Invalid section: {error}") from None
+        except LearningNotFound:
+            raise ToolError("No such chapter") from None
+        except LearningConflict:
+            raise ToolError("The chapter's outline is not approved yet, or it is final") from None
+        return ToolResult(done)
+
     async def read(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         try:
             text = await graph_text(
@@ -123,5 +169,42 @@ def build_learning_tools(*, suggest: Suggest, graph_text: GraphText) -> list[Too
             },
             "record.write",
             propose,
+        ),
+        *(
+            [
+                Tool(
+                    "learning.chapter",
+                    "Read the writing brief of a chapter: outline, points, links and source excerpts.",
+                    {
+                        "type": "object",
+                        "properties": {"chapter_id": {"type": "string", "maxLength": 36}},
+                        "required": ["chapter_id"],
+                        "additionalProperties": False,
+                    },
+                    "read",
+                    chapter,
+                ),
+                Tool(
+                    "learning.section.write",
+                    "Write (or rewrite) one section of an approved chapter. Every sentence needs a"
+                    " cite: {kind:'source', source_id, quote} | {kind:'link', link_id, quote} |"
+                    " {kind:'calc', expr} | {kind:'unsourced'}.",
+                    {
+                        "type": "object",
+                        "properties": {
+                            "chapter_id": {"type": "string", "maxLength": 36},
+                            "idx": {"type": "integer", "minimum": 0, "maximum": 19},
+                            "title": {"type": "string", "minLength": 1, "maxLength": 80},
+                            "blocks": {"type": "array", "maxItems": 64},
+                        },
+                        "required": ["chapter_id", "idx", "title", "blocks"],
+                        "additionalProperties": False,
+                    },
+                    "record.write",
+                    write,
+                ),
+            ]
+            if chapter_text is not None and write_section is not None
+            else []
         ),
     ]
