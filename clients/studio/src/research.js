@@ -24,6 +24,7 @@ function liveResearchOpenVariant(id) {
   void researchLoadRuns(state, id);
 }
 function researchReset() {
+  liveResearchSubscriptionReset();
   researchCurrent = null;
   S.xq.exp = ''; S.xf = 'all'; S.xopen = {}; S.browse.exp = false;
   WS.research.title = '科研';
@@ -88,7 +89,7 @@ async function researchSelect(scope) {
   void liveQueueLoad(scope);
   await researchLoadArchive(state);
 }
-async function researchLoadArchive(state) {
+async function researchLoadArchive(state, paint = renderMain) {
   const revision = state.revision = (state.revision || 0) + 1;
   state.loading = true; state.error = false; state.code = null; state.codeOrigin = null;
   liveCodePaint();
@@ -116,7 +117,7 @@ async function researchLoadArchive(state) {
     state.error = true; state.ideas.clear(); state.variants.clear(); state.variant = null;
   }
   state.runs.clear(); state.summaries.clear(); state.loading = false;
-  if (S.ws === 'research') renderMain();
+  if (S.ws === 'research') paint();
   if (state.variant) void researchLoadRuns(state,state.variant);
 }
 async function researchLoadRuns(state,id) {
@@ -266,6 +267,7 @@ renderMain = function () {
   researchMainBase();
   liveNoticesBind();
   liveRulesBind();
+  liveResearchSubscriptionBind();
   liveReportBind();
   liveLibraryBind();
   liveDraftBind();
