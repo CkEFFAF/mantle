@@ -387,16 +387,11 @@ async def stop_run(
     ctx = principal.tenant()
     try:
         check_scope(ctx, body.scope)
-        item = body.queue_item_id
-        if item is None:
-            try:
-                item = (await service.runs.store.get(ctx, run_id)).queue_item_id
-            except LookupError:
-                item = None
-        stop = StopRequest(
-            service.new_id(), body.scope, run_id, item, body.reason, {"kind": "user"}, "approved"
+        return _stop(
+            await service.request_user_stop(
+                ctx, body.scope, run_id, body.queue_item_id, body.reason
+            )
         )
-        return _stop(await service.store.request_stop(ctx, stop, service.now()))
     except _HANDLED as error:
         _fail(error)
 
@@ -421,18 +416,7 @@ async def decide_stop(
 @router.get("/queue/devices/{device_id}/signals", responses=_ERRORS)
 async def signals(device_id: UUID, principal: SdkWriter, service: Service) -> list[StopReply]:
     """Approved stops for queue items running on this device (the worker sends SIGTERM)."""
-    ctx = principal.tenant()
-    out = []
-    for stop in await service.store.stops(ctx, states=("approved",)):
-        if stop.queue_item_id is None:
-            continue
-        try:
-            item = await service.queues.store.get_item(ctx, stop.queue_item_id)
-        except LookupError:
-            continue
-        if item.device_id == device_id and item.state in ("running", "dispatching"):
-            out.append(_stop(stop))
-    return out
+    return [_stop(stop) for stop in await service.signals(principal.tenant(), device_id)]
 
 
 @router.post("/stops/{stop_id}/delivered", openapi_extra=_WRITE, responses=_ERRORS)

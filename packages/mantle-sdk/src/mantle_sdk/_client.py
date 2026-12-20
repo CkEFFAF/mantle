@@ -450,6 +450,20 @@ class Client:
             },
         )
 
+    def queue_signals(self, device_id: str, *, scope: str | None = None) -> list[dict[str, Any]]:
+        """List approved stop requests on this device in the current project (no side effects)."""
+        scope = self._scope(scope)
+        replies = self._objects(
+            "GET", f"/v1/research/queue/devices/{quote(device_id, safe='')}/signals"
+        )
+        return [s for s in replies if s.get("scope_id") == scope and s.get("state") == "approved"]
+
+    def queue_worker(self, device_id: str, *, once: bool = False, show_users: bool = False) -> int:
+        """Run the device worker, including stop polling while a single claimed job runs."""
+        from ._worker import Worker
+
+        return Worker(self, device_id, once=once, show_users=show_users).loop()
+
     def gpus(self, *, scope: str | None = None) -> list[dict[str, Any]]:
         return self._objects("GET", "/v1/research/gpus" + _q(scope=scope or self.scope))
 

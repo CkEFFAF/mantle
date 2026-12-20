@@ -18,6 +18,7 @@ from uuid import UUID
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.research_auto_protocol import (
+    AutoNotFound,
     AutoRule,
     AutoStore,
     Firing,
@@ -356,6 +357,53 @@ class Engine:
             return f"{idea.slug}/{variant.slug}"
         except LookupError:
             return "运行"
+
+    async def request_user_stop(
+        self, ctx: TenantContext, scope: str, run_id: UUID, item_id: UUID | None, reason: str
+    ) -> StopRequest:
+        if item_id is None:
+            item_id = (await self.runs.store.get(ctx, run_id)).queue_item_id
+        if item_id is None:
+            raise AutoNotFound
+        item = await self.queues.store.get_item(ctx, item_id)
+        if item.scope_id != scope or item.run_id != run_id or item.state != "running":
+            raise AutoNotFound
+        return await self.store.request_stop(
+            ctx,
+            StopRequest(
+                self.new_id(),
+                scope,
+                run_id,
+                item.id,
+                reason,
+                {"kind": "user"},
+                "approved",
+                item.device_id,
+            ),
+            self.now(),
+        )
+
+    async def signals(self, ctx: TenantContext, device_id: UUID) -> list[StopRequest]:
+        out = []
+        for stop in await self.store.stops(ctx, states=("approved",)):
+            if stop.queue_item_id is None or stop.device_id not in (None, device_id):
+                continue
+            try:
+                item = await self.queues.store.get_item(ctx, stop.queue_item_id)
+            except LookupError:
+                continue
+            # A retry reuses the item id, but never the run or start time.
+            if (
+                item.state == "running"
+                and item.device_id == device_id
+                and item.scope_id == stop.scope_id
+                and stop.run_id in (None, item.run_id)
+                and item.started_at is not None
+                and stop.created_at is not None
+                and item.started_at <= stop.created_at
+            ):
+                out.append(stop)
+        return out
 
     async def _queue_item(self, ctx: TenantContext, c: Context) -> UUID | None:
         if c.event.queue_item_id:

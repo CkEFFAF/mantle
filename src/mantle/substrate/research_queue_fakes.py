@@ -140,13 +140,15 @@ class InMemoryQueueStore:
             old,
             state=state,
             rank=rank,
-            device_id=device_id or old.device_id,
+            device_id=None if state == "queued" else device_id or old.device_id,
             lease_until=lease_until,
-            run_id=run_id or old.run_id,
+            run_id=None if state == "queued" else run_id or old.run_id,
             note=note if note is not None else old.note,
             resources=resources if resources is not None else old.resources,
             env=env if env is not None else old.env,
-            started_at=old.started_at or (now if state == "running" else None),
+            started_at=None
+            if state == "queued"
+            else old.started_at or (now if state == "running" else None),
             ended_at=now if state in ("done", "cancelled", "failed_to_start") else None,
             version=old.version + 1,
         )

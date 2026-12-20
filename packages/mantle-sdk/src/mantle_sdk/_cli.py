@@ -1,6 +1,6 @@
 """Research commands (m32 §7): ``python -m mantle_sdk <group> <action> …``.
 
-    queue submit|list|cancel|order|settings|worker
+    queue submit|list|cancel|order|settings|signals|worker
     test-eval request|status|record
     idea list|show|create      variant show|derive|resolve
     finding list|add|status    claim list|add|check
@@ -81,6 +81,9 @@ def _parser() -> argparse.ArgumentParser:
     st = q.add_parser("settings")
     st.add_argument("--backfill", action="store_true")
     st.add_argument("--device", action="append", default=[])
+    q.add_parser("signals", help="list approved stops for this project").add_argument(
+        "--device", required=True
+    )
     w = q.add_parser("worker")
     w.add_argument("--device", required=True)
     w.add_argument("--show-users", action="store_true")
@@ -224,9 +227,9 @@ def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911
             return client.queue_order(args.item_ids, revision=args.revision)
         if a == "settings":
             return client.queue_settings(backfill=args.backfill, allowed_devices=args.device)
-        from ._worker import Worker
-
-        return Worker(client, args.device, show_users=args.show_users, once=args.once).loop()
+        if a == "signals":
+            return client.queue_signals(args.device)
+        return client.queue_worker(args.device, show_users=args.show_users, once=args.once)
     if g == "test-eval":
         if a == "request":
             return client.test_eval_request(

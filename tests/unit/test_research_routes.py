@@ -23,7 +23,7 @@ from mantle.gateway.routes import (
     research_rules,
     research_runs,
 )
-from tests.unit.test_research_services import ME, OTHER, RUN, SCOPE, Lab
+from tests.unit.test_research_services import DEVICE, ME, OTHER, RUN, SCOPE, Lab
 
 
 class Gateway:
@@ -310,3 +310,35 @@ async def test_scope_filters_and_writes_hide_foreign_owner_without_partial_inges
         "ideas", json={"scope": "malformed", "title": "missing", "slug": "test"}
     )
     assert response.status_code == 422
+
+
+async def test_signals_match_device_scope_and_current_run_and_require_approval(api):
+    lab = api.lab
+    v = await lab.variant()
+    item, _ = await lab.queue.submit(ME, SCOPE, v.id, "train", "/lab")
+    await lab.idle()
+    await lab.queue.claim(ME, SCOPE, DEVICE)
+    lab.queue_store.experiments.add((ME.user_id, RUN))
+    lab.auto_store.experiments.add((ME.user_id, RUN))
+    lab.auto_store.items.add((ME.user_id, item.id))
+    await lab.queue.started(ME, item.id, RUN)
+    signals = f"queue/devices/{DEVICE}/signals"
+    path = f"runs/{RUN}/stop"
+    body = {"scope": SCOPE, "queue_item_id": str(item.id), "reason": "stop"}
+    api.browser(OTHER)
+    assert (await api.client.post(path, json=body)).status_code == 404
+    api.browser()
+    assert (await api.client.post(path, json={**body, "scope": SCOPE + "2"})).status_code == 404
+    assert (await api.client.post(f"runs/{lab.next_id()}/stop", json=body)).status_code == 404
+    created = await api.client.post(path, json=body)
+    assert created.status_code == 201
+    stop = created.json()
+    api.token("experiments.read")
+    assert (await api.client.get(signals)).status_code == 403
+    api.token("experiments.write")
+    assert (await api.client.get(f"queue/devices/{lab.next_id()}/signals")).json() == []
+    assert (await api.client.get(signals)).json() == [stop]
+    path = f"stops/{stop['id']}/delivered"
+    assert (await api.client.post(path, json={"version": stop["version"]})).status_code == 200
+    assert (await api.client.get(signals)).json() == []
+    assert (await api.client.post(path, json={"version": stop["version"]})).status_code == 409

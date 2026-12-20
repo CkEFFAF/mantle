@@ -40,6 +40,7 @@ def supervise(
     clock: Callable[[], float] = time.monotonic,
     env: dict[str, str] | None = None,
     cwd: str | None = None,
+    on_start: Callable[[subprocess.Popen[str]], None] | None = None,
 ) -> int:
     env = dict(os.environ if env is None else env)
     env["MANTLE_SUPERVISED"] = "1"
@@ -47,6 +48,8 @@ def supervise(
     process = subprocess.Popen(
         command, stderr=subprocess.PIPE, text=True, errors="replace", env=env, cwd=cwd
     )  # noqa: S603
+    if on_start is not None:
+        on_start(process)
     events.emit("exp.run.started", {"pid": process.pid}, source="supervisor")
     tail: collections.deque[str] = collections.deque(maxlen=TAIL_LINES)
     last_output = [clock()]

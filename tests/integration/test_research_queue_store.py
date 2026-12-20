@@ -121,3 +121,15 @@ async def test_gpu_reports_replace_snapshot_and_count_consecutive_idle_samples(
     assert await store.gpus(ME) == [replace(first, sampled_at=LATER, idle_samples=2)]
     [busy] = await store.report_gpus(ME, DEVICE, [replace(first, util_pct=5)], LATER)
     assert busy.idle_samples == 0
+
+
+async def test_requeue_drops_the_previous_process_identity(store: QueueStore) -> None:
+    row, _ = await store.submit(ME, item(90), NOW)
+    await store.transition(ME, row.id, ("queued",), "dispatching", NOW, device_id=DEVICE)
+    await store.transition(ME, row.id, ("dispatching",), "running", NOW, run_id=RUN)
+    await store.transition(ME, row.id, ("running",), "done", LATER)
+    retry = await store.transition(ME, row.id, ("done",), "queued", LATER)
+    assert retry.started_at is None and retry.run_id is None and retry.device_id is None
+    await store.transition(ME, row.id, ("queued",), "dispatching", LATER, device_id=DEVICE)
+    current = await store.transition(ME, row.id, ("dispatching",), "running", LATER)
+    assert current.started_at == LATER and current.run_id is None

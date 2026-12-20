@@ -43,6 +43,8 @@ class MantleError(RuntimeError):
 
 
 def http_transport(url: str, token: str, timeout_s: float = 15.0) -> Transport:
+    from . import __version__
+
     base = url.rstrip("/")
 
     def send(method: str, path: str, body: dict[str, Any] | None) -> tuple[int, Any]:
@@ -55,7 +57,7 @@ def http_transport(url: str, token: str, timeout_s: float = 15.0) -> Transport:
                 "Authorization": f"Bearer {token}",
                 "Content-Type": "application/json",
                 "Accept": "application/json",
-                "User-Agent": "mantle-sdk/0.1",
+                "User-Agent": f"mantle-sdk/{__version__}",
             },
         )
         try:

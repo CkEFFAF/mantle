@@ -676,3 +676,5 @@ run.event("data_reloaded", {"shard": 3})  # 自定义事件（类型自动加前
 执行有副作用的规则之前，先按原去重键原子登记一次触发。复用 0071 的结果字段，暂记为 `failed` 和 `[{"interrupted":true}]`，执行后仅原租户可以一次性更新结果。中断时保留此记录供人工核实，不自动重复通知、重排或停止。此约定只保证同一个去重键的动作至多执行一次，不保证外部操作一定成功。
 
 停止请求只能从 requested 转为 approved 或 rejected，只有 approved 可以转为 delivered。无权访问的请求返回 404，同一租户的过期版本或非法转换返回 409。
+
+`Client.queue_signals(device_id)` 和 `python -m mantle_sdk queue signals --device …` 只读。用 `Client.queue_worker(device_id)` 或 `python -m mantle_sdk queue worker --device …` 执行。停止需有可核对的运行中队列项，跨用户、项目或运行不匹配返回 404。重新排队清除上一轮运行、设备和启动时间，上一轮的请求不再下发。只向本机本工作进程创建且仍在运行的子进程发送终止信号（POSIX SIGTERM，Windows TerminateProcess），成功发信号后才允许 worker 回执，不提供单独的回执命令。回执失败在进程内重试，不跨重启保存。

@@ -10,6 +10,8 @@ unchanged ``mantle.init()`` links the run. Other users' processes are reported a
 ``--show-users`` is given; command lines, environments and folders are never sent.
 """
 
+from __future__ import annotations
+
 import os
 import shlex
 import subprocess
@@ -17,8 +19,10 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from ._client import Client
 from ._research import Events
@@ -118,6 +122,12 @@ def changed(old: list[dict[str, Any]] | None, new: list[dict[str, Any]]) -> bool
     return False
 
 
+@dataclass
+class _Child:
+    process: subprocess.Popen[str]
+    signalled: bool = False
+
+
 class Worker:
     def __init__(
         self,
@@ -137,18 +147,76 @@ class Worker:
         self.scope = client._scope(scope)
         self._last: list[dict[str, Any]] | None = None
         self._last_sent = 0.0
-        self._running: dict[int, str] = {}
+        self._running: dict[str, _Child] = {}
+        # Receipts are sent by the polling thread, independently of child lifetime.
+        self._receipts: dict[str, int] = {}
         self._lock = threading.Lock()
 
     def report(self) -> None:
         with self._lock:
-            mine = dict(self._running)
+            mine = {
+                child.process.pid: item
+                for item, child in self._running.items()
+                if child.process.poll() is None
+            }
         now = sample(show_users=self.show_users, mine=mine)
         if changed(self._last, now) or time.monotonic() - self._last_sent >= HEARTBEAT_S:
             self.client.call(
                 "POST", f"/v1/research/queue/devices/{self.device_id}/gpus", {"gpus": now}
             )
             self._last, self._last_sent = now, time.monotonic()
+
+    def _flush_receipts(self) -> None:
+        for stop_id, version in list(self._receipts.items()):
+            try:
+                # A lost reply can leave an already delivered stop at a newer version.
+                self.client.call(
+                    "POST",
+                    f"/v1/research/stops/{quote(stop_id, safe='')}/delivered",
+                    {"version": version},
+                    ok=(200, 404, 409),
+                )
+            except Exception:  # noqa: BLE001 - keep the receipt for the next poll
+                print("mantle: stop acknowledgment unavailable", file=sys.stderr)
+            else:
+                del self._receipts[stop_id]
+
+    def poll_stops(self) -> None:
+        """Act only on approved requests for a child owned throughout this poll."""
+        with self._lock:
+            children = dict(self._running)
+        try:
+            stops = self.client.queue_signals(self.device_id, scope=self.scope)
+        except Exception:  # noqa: BLE001 - transient transport or decoding failure
+            print("mantle: stop requests unavailable", file=sys.stderr)
+            stops = []
+        for stop in stops:
+            item, stop_id, version = stop.get("queue_item_id"), stop.get("id"), stop.get("version")
+            if (
+                not isinstance(item, str)
+                or not isinstance(stop_id, str)
+                or not stop_id
+                or type(version) is not int
+                or version < 1
+                or stop_id in self._receipts
+            ):
+                continue
+            child = children.get(item)
+            with self._lock:
+                if not child or self._running.get(item) is not child or child.signalled:
+                    continue
+                try:
+                    if child.process.poll() is not None:
+                        continue
+                    # Use the exact Popen handle, never a PID supplied by the server.
+                    # POSIX sends SIGTERM, Windows calls TerminateProcess.
+                    child.process.terminate()
+                except OSError:
+                    print("mantle: could not stop child process", file=sys.stderr)
+                    continue
+                child.signalled = True
+                self._receipts[stop_id] = version
+        self._flush_receipts()
 
     def claim(self) -> dict[str, Any] | None:
         reply = self.client.call(
@@ -163,31 +231,37 @@ class Worker:
             command = shlex.split(item["command"])
             if not workdir.is_dir() or not command:
                 raise ValueError("workdir or command unusable")
-        except ValueError as error:
+        except ValueError:
             self.client.call(
-                "POST", f"/v1/research/queue/items/{item['id']}/failed", {"note": str(error)[:500]}
+                "POST",
+                f"/v1/research/queue/items/{item['id']}/failed",
+                {"note": "invalid command or workdir"},
             )
             raise
         env = dict(os.environ)
         env.update(claim.get("env", {}))
         events = Events(self.client._send, self.scope, None, queue_item=item["id"])
 
+        def register(process: subprocess.Popen[str]) -> None:
+            with self._lock:
+                self._running[item["id"]] = _Child(process)
+
         def body() -> None:
             started = False
             try:
                 self.client.call("POST", f"/v1/research/queue/items/{item['id']}/started", {})
                 started = True
-                code = supervise(command, events, env=env, cwd=str(workdir))
+                try:
+                    code = supervise(command, events, env=env, cwd=str(workdir), on_start=register)
+                finally:
+                    with self._lock:
+                        self._running.pop(item["id"], None)
                 self.client.call(
                     "POST", f"/v1/research/queue/items/{item['id']}/finished", {"exit_code": code}
                 )
-            except Exception as error:  # noqa: BLE001
+            except Exception:  # noqa: BLE001
                 path = "finished" if started else "failed"
-                payload = (
-                    {"exit_code": 127}
-                    if started
-                    else {"note": f"could not start: {type(error).__name__}"}
-                )
+                payload = {"exit_code": 127} if started else {"note": "could not start"}
                 try:
                     self.client.call(
                         "POST", f"/v1/research/queue/items/{item['id']}/{path}", payload
@@ -200,22 +274,27 @@ class Worker:
         return thread
 
     def loop(self) -> int:
-        threads: list[threading.Thread] = []
         while True:
+            self.poll_stops()
+            thread = None
             try:
                 self.report()
                 claim = self.claim()
                 if claim is not None:
-                    print(
-                        f"mantle: starting queue item {claim['item']['id']} on GPU {claim.get('gpus')}",
-                        file=sys.stderr,
-                    )
-                    threads.append(self.launch(claim))
-            except Exception as error:  # noqa: BLE001 - keep the worker alive
-                print(f"mantle: {error}", file=sys.stderr)
-            threads = [t for t in threads if t.is_alive()]
+                    thread = self.launch(claim)
+            except Exception:  # noqa: BLE001 - keep the worker alive
+                print("mantle: queue operation failed", file=sys.stderr)
+                if self.once:
+                    return 1
             if self.once:
-                for t in threads:
-                    t.join()
-                return 0
+                # Only claim once, but keep polling while the child is alive.
+                while thread is not None and thread.is_alive():
+                    thread.join(timeout=SAMPLE_EVERY_S)
+                    if thread.is_alive():
+                        self.poll_stops()
+                for _ in range(2):
+                    if not self._receipts:
+                        break
+                    self._flush_receipts()
+                return int(bool(self._receipts))
             time.sleep(SAMPLE_EVERY_S)

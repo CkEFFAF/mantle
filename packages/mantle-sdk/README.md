@@ -1,11 +1,12 @@
-# mantle-sdk
+# mantle-sdk 0.3.0
 
-Log experiments from training scripts to Mantle. Standard library only.
+Track training runs, evaluate checkpoints and operate an experiment queue. Python 3.10+
+and the standard library are sufficient. Set `MANTLE_TOKEN` through your environment or
+secret manager. The research calls below use `experiments.read` and `experiments.write`.
 
 ```sh
 pip install ./packages/mantle-sdk
 export MANTLE_URL=https://mantle.example.com
-export MANTLE_TOKEN=mtl_...   # personal access token with experiments.write
 ```
 
 ```python
@@ -26,7 +27,91 @@ mantle.finish()
 - An uncaught exception marks the run `failed`; a normal exit marks it `finished`. A run not
   heard from for 10 minutes is shown as `crashed`.
 - `with mantle.init(...) as run:` closes the run at the end of the block.
-- `MANTLE_MODE=disabled` turns every call into a no-op.
+- `MANTLE_MODE=disabled` disables the training logger. Queue and research commands still
+  use the configured server.
+
+## Research runs
+
+Set `MANTLE_SCOPE` to the project scope shown in Mantle, or pass `scope=` to the Python
+client. Use the project’s idea and variant slugs when attaching a run.
+
+```sh
+python -m mantle_sdk idea list
+python -m mantle_sdk variant resolve edge-pool/v2
+python -m mantle_sdk snapshot --print --config config.json
+```
+
+```python
+import os
+import mantle_sdk as mantle
+
+run = mantle.init(
+    project="vision",
+    name="edge-pool-v2",
+    scope=os.environ["MANTLE_SCOPE"],
+    variant="edge-pool/v2",
+    config={"lr": 0.01},
+    seed=42,
+    split={"name": "train", "paths": ["folds/train.txt"]},
+)
+run.expect("val/acc", at_step=15, ref="parent", margin=-0.01)
+try:
+    for step, scores in enumerate(train()):
+        run.log(scores, step=step)
+except mantle.StopRequested:
+    # The rule already finished the run. Save any local state before returning.
+    save_local_state()
+else:
+    run.finish()
+```
+
+Snapshots include the Git revision, visible GPUs, dependency and split hashes when available.
+The SDK masks credential keys in nested configuration and omits command arguments. Keep
+free text and paths free of secrets. The default stop rules are evaluated locally on
+`log()`. Use `run.stage()`, `run.checkpoint()` and `run.event()` to add milestones.
+For a locked test split, wait for browser approval before evaluating.
+
+```python
+with mantle.test_eval(variant="edge-pool/v2", run_id=run.id, checkpoint="best.pt") as ev:
+    ev.record(evaluate("best.pt"))
+```
+
+Rejection, timeout or an existing active evaluation raises `mantle.TestEvalRejected`.
+Only one result can be recorded. Review and approval stay in the browser.
+
+## Queue and stop requests
+
+Start a worker only on a device you own and under an account suitable for executing
+the project's training commands. The worker inherits its local environment. Do not put
+credentials into queue commands, environment overrides or CLI arguments.
+
+```sh
+python -m mantle_sdk queue submit edge-pool/v2 --cmd "python train.py" --workdir ./vision --gpus 1
+python -m mantle_sdk queue list
+python -m mantle_sdk queue signals --device "$MANTLE_DEVICE_ID"
+python -m mantle_sdk queue worker --device "$MANTLE_DEVICE_ID" --once
+```
+
+```python
+client = mantle.connect()
+device = os.environ["MANTLE_DEVICE_ID"]
+pending = client.queue_signals(device)
+exit_code = client.queue_worker(device, once=True)
+```
+
+The worker reports GPU availability and polls approved stop requests about every ten
+seconds. `--once` makes one claim and continues polling until that child exits. Omit
+it to keep claiming jobs. The read-only `signals` command lists approved requests for
+the device and current project. It never stops a process.
+
+Only the worker that launched the matching queue item can signal its live child.
+It uses the local process handle (SIGTERM on POSIX, TerminateProcess on Windows).
+A receipt means the termination request was sent. It does not guarantee exit,
+checkpoint saving or descendant cleanup. Receipt failures are retried in memory
+without sending another termination request. In single-claim mode two final receipt
+attempts are made before exit. Unsent receipts do not survive a restart. Running
+`python -m mantle_sdk run -- python train.py` separately reports diagnostics but
+does not consume queue stop requests.
 
 ## Import a training log
 

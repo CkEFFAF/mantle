@@ -81,9 +81,10 @@ _I_LOCK = (
 )
 _I_MOVE = (
     "UPDATE public.research_queue_items SET state=$3,"
-    " device_id=coalesce($4,device_id), lease_until=$5, run_id=coalesce($6,run_id),"
+    " device_id=CASE WHEN $3='queued' THEN NULL ELSE coalesce($4,device_id) END, lease_until=$5,"
+    " run_id=CASE WHEN $3='queued' THEN NULL ELSE coalesce($6,run_id) END,"
     " note=coalesce($7,note), resources=coalesce($8,resources), env=coalesce($11,env),"
-    " started_at=CASE WHEN $3='running' AND started_at IS NULL THEN $9 ELSE started_at END,"
+    " started_at=CASE WHEN $3='queued' THEN NULL WHEN $3='running' AND started_at IS NULL THEN $9 ELSE started_at END,"
     " ended_at=CASE WHEN $3 IN ('done','cancelled','failed_to_start') THEN $9 ELSE NULL END,"
     " rank=CASE WHEN $3='queued' THEN $10 ELSE rank END, version=version+1"
     " WHERE owner_id=$1 AND id=$2 RETURNING " + _I
