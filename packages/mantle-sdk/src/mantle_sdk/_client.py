@@ -48,21 +48,21 @@ def _q(**params: Any) -> str:
 _SUGGESTIONS = frozenset({"notify", "requeue", "mark_outcome", "stop_run", "draft_finding"})
 
 
-def _diagnosis_id(value: object) -> str:
+def _research_id(value: object) -> str:
     if isinstance(value, str):
         try:
             return str(UUID(value))
         except ValueError:
             pass
-    raise MantleError("Expected a UUID for the research diagnosis")
+    raise MantleError("Expected a UUID for the research resource")
 
 
 def _check_diagnosis(row: dict[str, Any], run_id: str | None) -> None:
     if set(row) != {"task_id", "event_id", "run_id", "status", "draft"}:
         raise MantleError("Invalid diagnosis record")
-    _diagnosis_id(row["task_id"])
-    _diagnosis_id(row["event_id"])
-    linked = _diagnosis_id(row["run_id"]) if row["run_id"] is not None else None
+    _research_id(row["task_id"])
+    _research_id(row["event_id"])
+    linked = _research_id(row["run_id"]) if row["run_id"] is not None else None
     if run_id is not None and linked != run_id:
         raise MantleError("Unexpected diagnosis run")
     if row["status"] not in ("queued", "running", "waiting", "failed", "cancelled", "done"):
@@ -246,7 +246,7 @@ class Client:
         self, run_id: str | None = None, *, scope: str | None = None
     ) -> list[dict[str, Any]]:
         """Read rule-triggered, unverified suggestions. Never start work or execute actions."""
-        target = _diagnosis_id(run_id) if run_id is not None else None
+        target = _research_id(run_id) if run_id is not None else None
         rows = self._objects(
             "GET", "/v1/research/auto/diagnoses" + _q(scope=self._scope(scope), run_id=target)
         )
@@ -417,6 +417,118 @@ class Client:
                 "test_eval_id": test_eval_id,
             },
         )
+
+    # --- boards, frozen tables and figures --------------------------------------------------
+    def boards(self, *, scope: str | None = None) -> list[dict[str, Any]]:
+        return self._objects("GET", "/v1/research/boards" + _q(scope=self._scope(scope)))
+
+    def board(self, board_id: str) -> dict[str, Any]:
+        return self._object("GET", f"/v1/research/boards/{_research_id(board_id)}")
+
+    def board_create(
+        self,
+        name: str,
+        definition: Mapping[str, Any],
+        *,
+        baseline_id: str | None = None,
+        scope: str | None = None,
+    ) -> dict[str, Any]:
+        return self._object(
+            "POST",
+            "/v1/research/boards",
+            {
+                "scope": self._scope(scope),
+                "name": name,
+                "definition": dict(definition),
+                "baseline_id": _research_id(baseline_id) if baseline_id is not None else None,
+            },
+        )
+
+    def board_update(
+        self,
+        board_id: str,
+        version: int,
+        name: str,
+        definition: Mapping[str, Any],
+        *,
+        baseline_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Replace a board at the version you read. Omitting baseline_id clears the baseline."""
+        if type(version) is not int or version < 1:
+            raise MantleError("Expected a positive board version")
+        return self._object(
+            "PUT",
+            f"/v1/research/boards/{_research_id(board_id)}",
+            {
+                "version": version,
+                "name": name,
+                "definition": dict(definition),
+                "baseline_id": _research_id(baseline_id) if baseline_id is not None else None,
+            },
+        )
+
+    def board_refresh(self, board_id: str) -> dict[str, Any]:
+        return self._object("POST", f"/v1/research/boards/{_research_id(board_id)}/refresh", {})
+
+    def snapshots(self, *, scope: str | None = None) -> list[dict[str, Any]]:
+        return self._objects("GET", "/v1/research/snapshots" + _q(scope=self._scope(scope)))
+
+    def snapshot_create(
+        self, spec: Mapping[str, Any], *, kind: str = "table", scope: str | None = None
+    ) -> dict[str, Any]:
+        """Resolve sources on the server and freeze a table or figure."""
+        if kind not in ("table", "figure"):
+            raise MantleError("Expected a table or figure")
+        return self._object(
+            "POST",
+            "/v1/research/snapshots",
+            {
+                "scope": self._scope(scope),
+                "kind": kind,
+                "spec": dict(spec),
+            },
+        )
+
+    def snapshot(self, snapshot_id: str) -> dict[str, Any]:
+        return self._object("GET", f"/v1/research/snapshots/{_research_id(snapshot_id)}")
+
+    def snapshot_status(self, snapshot_id: str) -> dict[str, Any]:
+        return self._object("GET", f"/v1/research/snapshots/{_research_id(snapshot_id)}/status")
+
+    def snapshot_version(self, snapshot_id: str) -> dict[str, Any]:
+        """Freeze another version without overwriting an earlier snapshot."""
+        return self._object(
+            "POST", f"/v1/research/snapshots/{_research_id(snapshot_id)}/versions", {}
+        )
+
+    def export_table(
+        self,
+        spec: Mapping[str, Any],
+        *,
+        format: str = "markdown",
+        options: Mapping[str, Any] | None = None,
+        scope: str | None = None,
+    ) -> dict[str, Any]:
+        if format not in ("latex", "markdown", "csv"):
+            raise MantleError("Expected latex, markdown or csv")
+        result = self._object(
+            "POST",
+            "/v1/research/exports/table",
+            {
+                "scope": self._scope(scope),
+                "spec": dict(spec),
+                "format": format,
+                "options": dict(options or {}),
+            },
+        )
+        warnings = result.get("warnings")
+        if (
+            not isinstance(result.get("text"), str)
+            or not isinstance(warnings, list)
+            or not all(isinstance(w, str) for w in warnings)
+        ):
+            raise MantleError("Invalid comparison table response")
+        return {"text": result["text"], "warnings": warnings}
 
     # --- links ------------------------------------------------------------------------------
     def link(

@@ -79,6 +79,53 @@ with mantle.test_eval(variant="edge-pool/v2", run_id=run.id, checkpoint="best.pt
 Rejection, timeout or an existing active evaluation raises `mantle.TestEvalRejected`.
 Only one result can be recorded. Review and approval stay in the browser.
 
+## Boards, comparison snapshots and table exports
+
+Use `MANTLE_SCOPE` or pass `--scope` before the command. The board definition below
+uses a project variant. Snapshot rows use UUIDs. Supply only selectors and labels.
+Mantle resolves the numbers from the project and reports warnings with the export.
+
+```python
+import json
+from pathlib import Path
+import mantle_sdk as mantle
+
+client = mantle.connect()
+definition = {
+    "widgets": [{"type": "tile", "metric": "val/acc", "run": {"variant": "edge-pool/v2"}}]
+}
+board = client.board_create("Accuracy", definition)
+data = client.board_refresh(board["id"])
+spec = {
+    "rows": [{"kind": "run", "id": str(run.id), "label": "v2", "pick": "latest"}],
+    "metrics": [{"key": "val/acc", "label": "Accuracy", "goal": "max"}],
+    "eval_set": "val",
+}
+Path("spec.json").write_text(json.dumps(spec), encoding="utf-8")
+frozen = client.snapshot_create(spec)
+changes = client.snapshot_status(frozen["id"])
+table = client.export_table(spec, format="latex", options={"decimals": 3})
+print(table["warnings"])
+print(table["text"])
+```
+
+```sh
+python -m mantle_sdk board list
+python -m mantle_sdk board refresh "$BOARD_ID"
+python -m mantle_sdk snapshot create --spec spec.json --kind table
+python -m mantle_sdk snapshot status "$SNAPSHOT_ID"
+python -m mantle_sdk snapshot version "$SNAPSHOT_ID"
+python -m mantle_sdk export table --spec spec.json --format latex --text > comparison.tex
+```
+
+Use `snapshot version` to freeze a new version while retaining the original.
+`snapshot --print` still previews the local training environment offline.
+`export table` resolves the spec again and returns JSON by default. With `--text`,
+the table goes to standard output and warnings go to standard error. Supported
+formats are `markdown`, `latex` (requires booktabs) and `csv`. Set `--decimals`
+from 0 to 8. Use `--no-bold-best`, `--no-underline-second` or `--no-sources`
+to disable rank styling or LaTeX source comments.
+
 ## Read diagnosis drafts
 
 Server rules can request a diagnosis from the assigned research bot. Use a token

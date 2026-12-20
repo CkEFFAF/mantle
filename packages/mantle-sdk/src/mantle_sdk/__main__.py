@@ -35,7 +35,7 @@ def main(argv: list[str] | None = None) -> int:
 
         rest = argv[1:]
         return supervise(rest[1:] if rest[:1] == ["--"] else rest)
-    if first in GROUPS or first == "--scope":
+    if first in GROUPS or first == "--scope" or first.startswith("--scope="):
         return research(argv)
     parser = argparse.ArgumentParser(prog="python -m mantle_sdk")
     commands = parser.add_subparsers(dest="command", required=True)

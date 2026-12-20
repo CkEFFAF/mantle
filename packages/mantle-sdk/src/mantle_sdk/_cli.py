@@ -6,7 +6,8 @@
     finding list|add|status    claim list|add|check
     baseline list|reported|reproduced
     run show|mark|summary|events|diagnoses      link add|back      error-class add
-    snapshot --print
+    board list|show|create|update|refresh
+    snapshot --print|list|show|create|status|version    export table
 
 ``MANTLE_URL``, ``MANTLE_TOKEN`` and ``MANTLE_SCOPE`` configure the server and project. Output is
 JSON so scripts and schedulers can use it.
@@ -15,6 +16,7 @@ JSON so scripts and schedulers can use it.
 import argparse
 import json
 import sys
+from pathlib import Path
 from typing import Any
 
 from ._client import Client, connect
@@ -31,7 +33,9 @@ GROUPS = (
     "run",
     "link",
     "error-class",
+    "board",
     "snapshot",
+    "export",
 )
 
 
@@ -204,16 +208,91 @@ def _parser() -> argparse.ArgumentParser:
     ea.add_argument("pattern")
     ea.add_argument("--field", default="message", choices=("exc_type", "message", "stderr"))
 
+    board = g.add_parser("board").add_subparsers(dest="action", required=True)
+    board.add_parser("list")
+    for action in ("show", "refresh"):
+        board.add_parser(action).add_argument("board_id")
+    for action in ("create", "update"):
+        edit = board.add_parser(action)
+        if action == "update":
+            edit.add_argument("board_id")
+            edit.add_argument("--version", type=int, required=True)
+        edit.add_argument("--name", required=True)
+        edit.add_argument("--definition", type=Path, required=True, help="Board JSON file")
+        edit.add_argument("--baseline", help="Baseline UUID (omitting clears it on update)")
+
     sn = g.add_parser("snapshot")
-    sn.add_argument("--print", action="store_true", dest="show", required=True)
+    sn.add_argument(
+        "--print",
+        action="store_true",
+        dest="show",
+        help="Preview a local training snapshot offline",
+    )
     sn.add_argument("--config", help="JSON file")
     sn.add_argument("--split-name")
     sn.add_argument("--split-path", action="append", default=[])
+    snapshots = sn.add_subparsers(dest="action")
+    snapshots.add_parser("list")
+    for action in ("show", "status", "version"):
+        snapshots.add_parser(action).add_argument("snapshot_id")
+    freeze = snapshots.add_parser("create")
+    freeze.add_argument("--kind", default="table", choices=("table", "figure"))
+    freeze.add_argument("--spec", type=Path, required=True, help="Snapshot spec JSON file")
+
+    export = g.add_parser("export").add_subparsers(dest="action", required=True).add_parser("table")
+    export.add_argument("--spec", type=Path, required=True, help="Table spec JSON file")
+    export.add_argument("--format", default="markdown", choices=("markdown", "csv", "latex"))
+    export.add_argument("--decimals", type=int, choices=range(9))
+    for name in ("bold-best", "underline-second", "sources"):
+        export.add_argument("--" + name, action=argparse.BooleanOptionalAction)
+    export.add_argument(
+        "--text", action="store_true", help="Write raw table to stdout and warnings to stderr"
+    )
     return p
+
+
+def _json_file(path: Path) -> dict[str, Any]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (ValueError, OSError, RecursionError):
+        raise MantleError("Could not read the JSON file") from None
+    if not isinstance(value, dict):
+        raise MantleError("Expected a JSON object in the file")
+    return value
 
 
 def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911, PLR0912
     g, a = args.group, getattr(args, "action", None)
+    if g == "board":
+        if a == "list":
+            return client.boards()
+        if a == "show":
+            return client.board(args.board_id)
+        if a == "refresh":
+            return client.board_refresh(args.board_id)
+        definition = _json_file(args.definition)
+        if a == "create":
+            return client.board_create(args.name, definition, baseline_id=args.baseline)
+        return client.board_update(
+            args.board_id, args.version, args.name, definition, baseline_id=args.baseline
+        )
+    if g == "snapshot":
+        if a == "list":
+            return client.snapshots()
+        if a == "create":
+            return client.snapshot_create(_json_file(args.spec), kind=args.kind)
+        if a == "show":
+            return client.snapshot(args.snapshot_id)
+        if a == "status":
+            return client.snapshot_status(args.snapshot_id)
+        return client.snapshot_version(args.snapshot_id)
+    if g == "export":
+        options = {
+            k: getattr(args, k)
+            for k in ("decimals", "bold_best", "underline_second", "sources")
+            if getattr(args, k) is not None
+        }
+        return client.export_table(_json_file(args.spec), format=args.format, options=options)
     if g == "queue":
         if a == "submit":
             return client.queue_submit(
@@ -336,11 +415,24 @@ def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911
 
 
 def main(argv: list[str]) -> int:
-    args = _parser().parse_args(argv)
-    if args.group == "snapshot":
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if (
+        args.group == "snapshot"
+        and args.action
+        and (args.show or args.config is not None or args.split_name is not None or args.split_path)
+    ):
+        parser.error("Local snapshot preview options cannot be combined with a server action")
+    if args.group == "snapshot" and not args.action:
+        if not args.show:
+            parser.error("snapshot requires --print or a server action")
         from ._research import snapshot
 
-        config = json.loads(open(args.config).read()) if args.config else None  # noqa: SIM115, PTH123
+        try:
+            config = _json_file(Path(args.config)) if args.config else None
+        except MantleError as error:
+            print(f"mantle: {error}", file=sys.stderr)
+            return 1
         split = (
             {"name": args.split_name or "", "paths": args.split_path} if args.split_path else None
         )
@@ -352,6 +444,11 @@ def main(argv: list[str]) -> int:
     except MantleError as error:
         print(f"mantle: {error}", file=sys.stderr)
         return 1
+    if args.group == "export" and args.text:
+        for warning in result["warnings"]:
+            print(f"mantle: {warning}", file=sys.stderr)
+        sys.stdout.write(result["text"])
+        return 0
     if isinstance(result, int) and not isinstance(result, bool):
         return result
     print(json.dumps(result, indent=2, ensure_ascii=False, default=str))
