@@ -73,6 +73,20 @@ class Client:
             raise VariantNotFound(message)
         raise MantleError(message)
 
+    def _object(
+        self, method: str, path: str, body: Mapping[str, Any] | None = None
+    ) -> dict[str, Any]:
+        reply = self.call(method, path, body)
+        if not isinstance(reply, dict):
+            raise MantleError("Expected a JSON object from Mantle")
+        return reply
+
+    def _objects(self, method: str, path: str) -> list[dict[str, Any]]:
+        reply = self.call(method, path)
+        if not isinstance(reply, list) or not all(isinstance(item, dict) for item in reply):
+            raise MantleError("Expected a list of JSON objects from Mantle")
+        return reply
+
     def _scope(self, scope: str | None) -> str:
         found = scope or self.scope or os.environ.get("MANTLE_SCOPE")
         if not found:
@@ -83,12 +97,12 @@ class Client:
     def ideas(
         self, *, q: str | None = None, status: str | None = None, scope: str | None = None
     ) -> list[dict[str, Any]]:
-        return self.call(
+        return self._objects(
             "GET", "/v1/research/ideas" + _q(scope=self._scope(scope), q=q, status=status)
         )
 
     def idea(self, idea_id: str) -> dict[str, Any]:
-        return self.call("GET", f"/v1/research/ideas/{quote(idea_id)}")
+        return self._object("GET", f"/v1/research/ideas/{quote(idea_id)}")
 
     def idea_create(
         self,
@@ -99,7 +113,7 @@ class Client:
         tags: list[str] | None = None,
         scope: str | None = None,
     ) -> dict[str, Any]:
-        return self.call(
+        return self._object(
             "POST",
             "/v1/research/ideas",
             {
@@ -112,19 +126,19 @@ class Client:
         )
 
     def idea_update(self, idea_id: str, version: int, **changes: Any) -> dict[str, Any]:
-        return self.call(
+        return self._object(
             "PATCH", f"/v1/research/ideas/{quote(idea_id)}", {"version": version, **changes}
         )
 
     def resolve(self, ref: str, *, scope: str | None = None) -> dict[str, Any]:
-        return self.call(
+        return self._object(
             "GET",
             "/v1/research/resolve"
             + _q(ref=ref, scope=scope or self.scope or os.environ.get("MANTLE_SCOPE")),
         )
 
     def variant(self, variant_id: str) -> dict[str, Any]:
-        return self.call("GET", f"/v1/research/variants/{quote(variant_id)}")
+        return self._object("GET", f"/v1/research/variants/{quote(variant_id)}")
 
     def variant_derive(
         self,
@@ -152,27 +166,27 @@ class Client:
             body["config"] = dict(config)
         if code_refs is not None:
             body["code_refs"] = [dict(r) for r in code_refs]
-        return self.call("POST", "/v1/research/variants", body)
+        return self._object("POST", "/v1/research/variants", body)
 
     def variant_update(self, variant_id: str, version: int, **changes: Any) -> dict[str, Any]:
-        return self.call(
+        return self._object(
             "PATCH", f"/v1/research/variants/{quote(variant_id)}", {"version": version, **changes}
         )
 
     # --- runs and events --------------------------------------------------------------------
     def run(self, run_id: str) -> dict[str, Any]:
-        return self.call("GET", f"/v1/research/runs/{quote(run_id)}")
+        return self._object("GET", f"/v1/research/runs/{quote(run_id)}")
 
     def mark_run(self, run_id: str, outcome: str | None, note: str = "") -> dict[str, Any]:
         """``outcome``: ``poor``, ``invalid`` or None to clear."""
-        return self.call(
+        return self._object(
             "POST", f"/v1/research/runs/{quote(run_id)}/outcome", {"outcome": outcome, "note": note}
         )
 
     def summary(
         self, run_id: str, *, metric: str | None = None, direction: str = "max"
     ) -> dict[str, Any]:
-        return self.call(
+        return self._object(
             "GET",
             f"/v1/research/runs/{quote(run_id)}/summary" + _q(metric=metric, direction=direction),
         )
@@ -185,7 +199,7 @@ class Client:
         limit: int = 200,
         scope: str | None = None,
     ) -> list[dict[str, Any]]:
-        return self.call(
+        return self._objects(
             "GET",
             "/v1/research/events"
             + _q(
@@ -194,15 +208,23 @@ class Client:
         )
 
     def reference(self, variant_id: str, metric: str, step: int) -> float | None:
-        return self.call(
+        reply = self._object(
             "GET",
             f"/v1/research/variants/{quote(variant_id)}/reference" + _q(metric=metric, step=step),
-        )["value"]
+        )
+        if "value" not in reply:
+            raise MantleError("Missing reference value from Mantle")
+        value = reply["value"]
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise MantleError("Invalid reference value from Mantle")
+        return float(value)
 
     def error_class_add(
         self, err_class: str, pattern: str, field: str = "message", *, scope: str | None = None
     ) -> dict[str, Any]:
-        return self.call(
+        return self._object(
             "POST",
             "/v1/research/error-classes",
             {
@@ -215,7 +237,7 @@ class Client:
 
     # --- findings, claims, baselines --------------------------------------------------------
     def findings(self, *, scope: str | None = None) -> list[dict[str, Any]]:
-        return self.call("GET", "/v1/research/findings" + _q(scope=self._scope(scope)))
+        return self._objects("GET", "/v1/research/findings" + _q(scope=self._scope(scope)))
 
     def finding_add(
         self,
@@ -226,7 +248,7 @@ class Client:
         evidence: list[tuple[str, str]] | None = None,
         scope: str | None = None,
     ) -> dict[str, Any]:
-        return self.call(
+        return self._object(
             "POST",
             "/v1/research/findings",
             {
@@ -239,12 +261,12 @@ class Client:
         )
 
     def finding_update(self, finding_id: str, version: int, **changes: Any) -> dict[str, Any]:
-        return self.call(
+        return self._object(
             "PATCH", f"/v1/research/findings/{quote(finding_id)}", {"version": version, **changes}
         )
 
     def claims(self, *, scope: str | None = None) -> list[dict[str, Any]]:
-        return self.call("GET", "/v1/research/claims" + _q(scope=self._scope(scope)))
+        return self._objects("GET", "/v1/research/claims" + _q(scope=self._scope(scope)))
 
     def claim_add(
         self,
@@ -255,7 +277,7 @@ class Client:
         paper_kind: str = "record",
         scope: str | None = None,
     ) -> dict[str, Any]:
-        return self.call(
+        return self._object(
             "POST",
             "/v1/research/claims",
             {
@@ -270,14 +292,14 @@ class Client:
     def claim_check(
         self, claim_id: str, version: int, status: str, note: str = ""
     ) -> dict[str, Any]:
-        return self.call(
+        return self._object(
             "PATCH",
             f"/v1/research/claims/{quote(claim_id)}",
             {"version": version, "status": status, "note": note},
         )
 
     def baselines(self, *, scope: str | None = None) -> list[dict[str, Any]]:
-        return self.call("GET", "/v1/research/baselines" + _q(scope=self._scope(scope)))
+        return self._objects("GET", "/v1/research/baselines" + _q(scope=self._scope(scope)))
 
     def baseline_reported(
         self,
@@ -289,7 +311,7 @@ class Client:
         eval_set: str = "test",
         scope: str | None = None,
     ) -> dict[str, Any]:
-        return self.call(
+        return self._object(
             "POST",
             "/v1/research/baselines",
             {
@@ -316,7 +338,7 @@ class Client:
         scope: str | None = None,
     ) -> dict[str, Any]:
         """Numbers come from the run (val) or a completed test evaluation (test), never from you."""
-        return self.call(
+        return self._object(
             "POST",
             "/v1/research/baselines",
             {
@@ -344,7 +366,7 @@ class Client:
         dst_id: str | None = None,
         dst_key: str | None = None,
     ) -> dict[str, Any]:
-        return self.call(
+        return self._object(
             "POST",
             "/v1/research/links",
             {
@@ -358,11 +380,11 @@ class Client:
         )
 
     def backlinks(self, *, id: str | None = None, key: str | None = None) -> dict[str, Any]:  # noqa: A002
-        return self.call("GET", "/v1/research/links/backlinks" + _q(id=id, key=key))
+        return self._object("GET", "/v1/research/links/backlinks" + _q(id=id, key=key))
 
     # --- queue ------------------------------------------------------------------------------
     def queue(self, *, scope: str | None = None) -> dict[str, Any]:
-        return self.call("GET", "/v1/research/queue" + _q(scope=self._scope(scope)))
+        return self._object("GET", "/v1/research/queue" + _q(scope=self._scope(scope)))
 
     def queue_submit(
         self,
@@ -380,7 +402,7 @@ class Client:
         variant_id = self.resolve(variant, scope=scope)["variant_id"]
         if not variant_id:
             raise VariantNotFound(f"{variant!r} names an idea, not a variant")
-        return self.call(
+        return self._object(
             "POST",
             "/v1/research/queue/items",
             {
@@ -404,7 +426,7 @@ class Client:
         scope = self._scope(scope)
         if revision is None:
             revision = self.queue(scope=scope)["revision"]
-        return self.call(
+        return self._object(
             "PUT",
             "/v1/research/queue/order",
             {"scope": scope, "revision": revision, "item_ids": item_ids},
@@ -417,7 +439,7 @@ class Client:
         allowed_devices: list[str] | None = None,
         scope: str | None = None,
     ) -> dict[str, Any]:
-        return self.call(
+        return self._object(
             "PATCH",
             "/v1/research/queue",
             {
@@ -428,7 +450,7 @@ class Client:
         )
 
     def gpus(self, *, scope: str | None = None) -> list[dict[str, Any]]:
-        return self.call("GET", "/v1/research/gpus" + _q(scope=scope or self.scope))
+        return self._objects("GET", "/v1/research/gpus" + _q(scope=scope or self.scope))
 
     # --- test-set evaluations ---------------------------------------------------------------
     def test_eval_request(
@@ -447,7 +469,7 @@ class Client:
         if step is not None:
             point["step"] = step
         try:
-            return self.call(
+            return self._object(
                 "POST",
                 f"/v1/research/variants/{variant_id}/test-evals",
                 {"run_id": run_id, "checkpoint": point, "supersede_reason": supersede_reason},
@@ -458,12 +480,12 @@ class Client:
             raise
 
     def test_eval(self, eval_id: str) -> dict[str, Any]:
-        return self.call("GET", f"/v1/research/test-evals/{quote(eval_id)}")
+        return self._object("GET", f"/v1/research/test-evals/{quote(eval_id)}")
 
     def test_eval_record(
         self, eval_id: str, metrics: Mapping[str, float], split_hash: str = ""
     ) -> dict[str, Any]:
-        return self.call(
+        return self._object(
             "POST",
             f"/v1/research/test-evals/{quote(eval_id)}/result",
             {"metrics": dict(metrics), "split_hash": split_hash},

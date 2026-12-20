@@ -11,7 +11,6 @@ unchanged ``mantle.init()`` links the run. Other users' processes are reported a
 """
 
 import os
-import pwd
 import shlex
 import subprocess
 import sys
@@ -46,6 +45,10 @@ def _smi(args: list[str]) -> list[list[str]]:
 
 
 def _owner(pid: str) -> str | None:
+    if sys.platform == "win32":
+        return None
+    import pwd
+
     try:
         return pwd.getpwuid(os.stat(f"/proc/{pid}").st_uid).pw_name
     except (OSError, KeyError, ValueError):
@@ -59,7 +62,7 @@ def sample(
     run: Callable[[list[str]], list[list[str]]] = _smi,
 ) -> list[dict[str, Any]]:
     """Current GPU samples; ``mine`` maps PIDs this worker started to their queue item."""
-    me = pwd.getpwuid(os.getuid()).pw_name if hasattr(os, "getuid") else None
+    me = _owner("self")
     gpus: dict[str, dict[str, Any]] = {}
     for row in run(
         ["--query-gpu=index,name,uuid,utilization.gpu,memory.used,memory.total,temperature.gpu"]

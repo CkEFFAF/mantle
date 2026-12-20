@@ -17,7 +17,8 @@ import json
 import sys
 from typing import Any
 
-from ._client import Client, MantleError, connect
+from ._client import Client, connect
+from ._run import MantleError
 
 GROUPS = (
     "queue",

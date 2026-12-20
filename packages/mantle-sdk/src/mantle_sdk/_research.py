@@ -1,7 +1,7 @@
 """Research workbench helpers (m32 §7): snapshots, events with an offline buffer, variants.
 
 Standard library only. Nothing here reads environment variables wholesale, uploads command lines
-from the supervisor, or imports torch (versions come from modules the script already imported).
+from the supervisor, or requires torch to be installed.
 """
 
 import hashlib
@@ -185,7 +185,7 @@ def env_info() -> dict[str, Any]:
         and os.environ.get("MANTLE_SNAPSHOT_TORCH", "1") == "1"
     ):
         try:
-            import torch  # noqa: F401
+            importlib.import_module("torch")
         except Exception:  # noqa: BLE001, S110
             pass
     torch = sys.modules.get("torch")
@@ -196,7 +196,8 @@ def env_info() -> dict[str, Any]:
             env["cuda"] = str(version.cuda)[:20]
         backends = getattr(torch, "backends", None)
         try:
-            env["cudnn"] = str(backends.cudnn.version())[:20]  # type: ignore[union-attr]
+            if backends is not None:
+                env["cudnn"] = str(backends.cudnn.version())[:20]
         except Exception:  # noqa: BLE001, S110
             pass
     found = driver()
