@@ -320,6 +320,7 @@ class AgentToolCalls:
             or context.work is None
             or checkpoint.get("acp_active_version") != context.bot.version
             or args.get("project") not in (None, context.task.scope_id)
+            or context.memory_target not in (None, context.bot.scope_id, context.task.scope_id)
         ):
             return context
         try:
@@ -536,12 +537,15 @@ class AgentToolCalls:
             async with asyncio.timeout(
                 min(SHARE_TIMEOUT_S, tool.timeout_s) if name == "files.share" else tool.timeout_s
             ):
+                context = await tool.prepare(context, args)
                 pending = None
                 if self._permissions is not None:
                     pending = await self._permissions.before(
                         context, tool, args, interactive=channel is not None
                     )
                     await check_live()
+                    if name == "memory.remember" and pending is None:
+                        context = replace(context, permission_checked=True)
                 if pending is not None:
                     result = pending
                 elif name in {"memory.remember", "records.put", "tasks.update"}:

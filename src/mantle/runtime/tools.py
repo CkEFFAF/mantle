@@ -140,6 +140,10 @@ class ToolContext:
     invocation: JsonObject | None = field(default=None, repr=False)
     check_run: Callable[[], Awaitable[None]] | None = field(default=None, repr=False)
 
+    # Pinned by the server before permission checks. Model arguments cannot populate these.
+    memory_roots: tuple[str, ...] | None = field(default=None, repr=False)
+    memory_target: str | None = field(default=None, repr=False)
+
     # Set by the native dispatcher only after the permission gate returned no pending action.
     permission_checked: bool = field(default=False, repr=False)
 
@@ -166,6 +170,12 @@ class Tool:
     handler: Handler = field(repr=False)
     timeout_s: float = 60.0
     resolves_device: bool = False
+    prepare_context: (
+        Callable[[ToolContext, Mapping[str, JsonValue]], Awaitable[ToolContext]] | None
+    ) = field(default=None, repr=False)
+
+    async def prepare(self, context: ToolContext, args: Mapping[str, JsonValue]) -> ToolContext:
+        return await self.prepare_context(context, args) if self.prepare_context else context
 
     def definition(self) -> ToolDef:
         return ToolDef(self.name, self.description, self.parameters)

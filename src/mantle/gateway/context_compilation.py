@@ -11,6 +11,7 @@ from mantle.context.service import TokenEstimator
 from mantle.core.protocol import Clock
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId, TrustLevel, content_trust, external_sources
+from mantle.runtime.memory_defaults import read_roots
 from mantle.runtime.model import ToolDef
 from mantle.substrate.bots_protocol import Bot
 from mantle.substrate.context_protocol import ContextPiece, ContextSearch, ContextSource
@@ -19,6 +20,7 @@ from mantle.substrate.memory_protocol import Embedding, MemoryItem, MemoryNotFou
 from mantle.substrate.records_protocol import RecordStore
 from mantle.substrate.refs_protocol import Ref, RefNotFound, RefStore
 from mantle.substrate.scopes_protocol import ScopeStore
+from mantle.substrate.workspaces_protocol import WorkspaceStore
 
 _RECENT_MESSAGES = 32
 CONTEXT_OUTPUT_TOKENS = 1024
@@ -74,6 +76,7 @@ class ContextCompilation:
         records: RecordStore,
         scopes: ScopeStore,
         clock: Clock,
+        workspaces: WorkspaceStore | None = None,
     ) -> None:
         self._source = source
         self._conversations = conversations
@@ -82,6 +85,7 @@ class ContextCompilation:
         self._records = records
         self._scopes = scopes
         self._clock = clock
+        self._workspaces = workspaces
 
     async def prepare(
         self,
@@ -105,7 +109,16 @@ class ContextCompilation:
     ) -> CompileRequest:
         now = self._clock.now()
         personal = f"user:{ctx.user_id}"
-        boundary = KnowledgeBoundary(ctx.user_id, bot.scope_id, tuple(bot.projects), task_scope)
+        selected = conversation.scope_id if conversation is not None else scope_id or task_scope
+        settings = (
+            await self._workspaces.settings_for_bot(ctx, bot.id, selected)
+            if self._workspaces is not None
+            else {}
+        )
+        roots = read_roots(ctx, bot, settings)
+        boundary = KnowledgeBoundary(
+            ctx.user_id, bot.scope_id, tuple(bot.projects), task_scope, roots
+        )
         scope = (scope_id or bot.scope_id) if conversation is None else conversation.scope_id
         profiles: tuple[ContextPiece, ...] = ()
         try:
@@ -126,8 +139,12 @@ class ContextCompilation:
                 ctx, conversation, before_at or now, task_id, before_message
             )
         candidates = await self._source.candidates(
-            ctx, ContextSearch(boundary.roots(), query[:2000], now, embedding)
+            ctx,
+            ContextSearch(
+                boundary.roots() if roots is None else roots, query[:2000], now, embedding
+            ),
         )
+        candidates = tuple(c for c in candidates if boundary.allows_default_memory(c.scope_id))
         return CompileRequest(
             boundary=boundary,
             now=now,

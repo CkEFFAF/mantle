@@ -32,7 +32,9 @@ from mantle.substrate.records_protocol import (
 )
 from mantle.substrate.refs_protocol import RefStore
 from mantle.substrate.tasks_protocol import TaskChanges, TaskConflict, TaskStore
+from mantle.substrate.workspaces_protocol import WorkspaceStore
 
+from .memory_defaults import bind_memory, verify_memory
 from .tools import Tool, ToolContext, ToolError, ToolResult
 
 _UUID: dict[str, JsonValue] = {"type": "string", "minLength": 36, "maxLength": 36}
@@ -59,23 +61,63 @@ def build_core_tools(
     tasks: TaskStore,
     clock: Clock,
     ids: IdSource,
+    workspaces: WorkspaceStore | None = None,
     embed_query: Callable[[TenantContext, str], Awaitable[Embedding | None]] | None = None,
     context_recall: Callable[[ToolContext, Mapping[str, JsonValue]], Awaitable[ToolResult]]
     | None = None,
 ) -> list[Tool]:
+    async def prepare_recall(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolContext:
+        return await bind_memory(workspaces, call, args, write=False)
+
+    async def prepare_remember(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolContext:
+        return await bind_memory(workspaces, call, args, write=True)
+
     async def recall(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         if context_recall is not None:
-            return await context_recall(call, args)
-        scopes = (call.bot.scope_id, *call.bot.projects, f"user:{call.tenant.user_id}")
+            result = await context_recall(call, args)
+            await verify_memory(workspaces, call, args, write=False)
+            return result
+        personal = f"user:{call.tenant.user_id}"
+        scopes = (call.bot.scope_id, *call.bot.projects, personal)
         limit = int(cast(int, args.get("limit", 5)))
         try:
             lookup = RecallQuery(scopes[:16], str(args["query"]), limit=limit)
             if embed_query is not None:
                 lookup = replace(lookup, embedding=await embed_query(call.tenant, lookup.text))
-            found = await memory.recall(call.tenant, lookup, clock.now())
+            now = clock.now()
+            if call.memory_roots is None:
+                found = await memory.recall(call.tenant, lookup, now)
+            else:
+                # RecallQuery's descendant flag applies to every path. Keep the
+                # personal root exact or sibling projects could enter ranking.
+                found = await memory.recall(
+                    call.tenant, replace(lookup, scopes=(personal,), descendants=False), now
+                )
+                roots = call.memory_roots
+                for i in range(0, len(roots), 16):
+                    found.extend(
+                        await memory.recall(
+                            call.tenant, replace(lookup, scopes=roots[i : i + 16]), now
+                        )
+                    )
+                found.sort(key=lambda row: (-row.score, row.item.id))
+                found = found[:limit]
         except InvalidMemory:
             raise ToolError("The query is empty or too long") from None
-        visible = [entry.item for entry in found if call.readable(entry.item.scope_id)]
+        await verify_memory(workspaces, call, args, write=False)
+        visible = [
+            entry.item
+            for entry in found
+            if call.readable(entry.item.scope_id)
+            and (
+                call.memory_roots is None
+                or entry.item.scope_id == personal
+                or any(
+                    entry.item.scope_id == root or entry.item.scope_id.startswith(root + "/")
+                    for root in call.memory_roots
+                )
+            )
+        ]
         lines = [f"- [{item.kind}] {item.content} (id {item.id})" for item in visible]
         sources = tuple(
             f"memory:{item.id}"
@@ -92,7 +134,10 @@ def build_core_tools(
         )
 
     async def remember(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
-        scope = str(args.get("project") or call.bot.scope_id)
+        await verify_memory(workspaces, call, args, write=True)
+        scope = str(args.get("project") or call.memory_target or call.bot.scope_id)
+        if call.memory_target and scope != call.bot.scope_id and not call.permission_checked:
+            raise ToolError("Project memory defaults require a permission check")
         if not call.writable(scope):
             raise ToolError("The bot cannot write to that scope")
         draft = MemoryDraft(
@@ -289,6 +334,7 @@ def build_core_tools(
             },
             "read",
             recall,
+            prepare_context=prepare_recall,
         ),
         Tool(
             "memory.remember",
@@ -305,6 +351,7 @@ def build_core_tools(
             },
             "memory.write",
             remember,
+            prepare_context=prepare_remember,
         ),
         Tool(
             "records.query",

@@ -82,6 +82,7 @@ class ContextRecall:
                 piece
                 for piece in selection.pieces
                 if boundary.proximity(piece.scope_id)
+                and (selection.explicit_scope or boundary.allows_default_memory(piece.scope_id))
                 and by_source.get(piece.source)
                 == replace(piece, text_rank=None, vector_rank=None, similarity=None)
             ),
@@ -97,9 +98,12 @@ class ContextRecall:
             raise ToolError("The bot is unavailable")
         if "memory.recall" not in bot.tools:
             raise ToolError("The bot does not have this recall tool")
-        boundary = KnowledgeBoundary(tenant.user_id, bot.scope_id, tuple(bot.projects))
+        boundary = KnowledgeBoundary(
+            tenant.user_id, bot.scope_id, tuple(bot.projects), memory_roots=call.memory_roots
+        )
         personal = f"user:{tenant.user_id}"
-        roots, include_personal = boundary.roots(), True
+        roots = boundary.roots() if call.memory_roots is None else call.memory_roots
+        include_personal = True
         scope = args.get("scope")
         if isinstance(scope, str):
             if not boundary.proximity(scope):
@@ -125,10 +129,20 @@ class ContextRecall:
                 until,
             ),
         )
+        if isinstance(scope, str):
+            candidates = tuple(
+                c
+                for c in candidates
+                if c.scope_id == scope or (scope != personal and c.scope_id.startswith(scope + "/"))
+            )
+        else:
+            candidates = tuple(c for c in candidates if boundary.allows_default_memory(c.scope_id))
         ranked = mmr(rank_candidates(query, candidates, boundary, now, explicit=True))
         limit = int(cast(int, args.get("limit", 5)))
         return render_recall(
             RecallSelection(
-                tuple(row.piece for row in ranked[:limit]), args.get("include_archived") is True
+                tuple(row.piece for row in ranked[:limit]),
+                args.get("include_archived") is True,
+                explicit_scope=isinstance(scope, str),
             )
         )

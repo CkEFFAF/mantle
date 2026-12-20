@@ -26,7 +26,7 @@ from mantle.runtime.agent import (
     RunHandle,
     RunPrompt,
     RunPromptUnavailable,
-    native_profile,
+    workspace_profile,
 )
 from mantle.runtime.agent_questions import AgentQuestions
 from mantle.runtime.agent_tools import AgentToolCalls
@@ -148,6 +148,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
     records = PostgresRecordStore(database, events)
     refs = PostgresRefStore(database, events)
     memory = PostgresMemoryStore(database, events, embedding_model=app.state.embedding_model)
+    memory_settings = PostgresWorkspaceStore(database)
     permissions = (
         ToolPermissions(
             PermissionEngine(bot_store, events, clock),
@@ -158,6 +159,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
             records,
             refs,
             memory,
+            workspaces=memory_settings,
         )
         if app.state.action_permissions
         else None
@@ -210,6 +212,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 ids=ids,
                 embed_query=None if app.state.embedder is None else embed_query,
                 context_recall=context_recall,
+                workspaces=memory_settings,
             ),
             *build_device_tools(
                 bridge=devices,
@@ -329,6 +332,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         refs=refs,
         records=records,
         scopes=PostgresScopeStore(database, events),
+        workspaces=memory_settings,
         clock=clock,
     )
     traces = PostgresContextTraceStore(database)
@@ -383,8 +387,14 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 f"message:{current_message.id}",
             )
             before_at = current_message.created_at
+        routing_profile = await workspace_profile(
+            ctx,
+            bot,
+            conversation.scope_id if conversation else task.scope_id,
+            PostgresWorkspaceStore(database),
+        )
         windows, bytes_per_token = await router.context_budget(
-            ctx, bot.model_profiles, tools=bool(tools), profile=native_profile(bot)
+            ctx, bot.model_profiles, tools=bool(tools), profile=routing_profile
         )
         estimator = TokenEstimator(bytes_per_token)
         compiler = ContextCompiler(estimator)
@@ -622,6 +632,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
             report,
             refit,
             window,
+            routing_profile=routing_profile,
         )
 
     runtime = AgentRuntime(

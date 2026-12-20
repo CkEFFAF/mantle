@@ -50,6 +50,7 @@ class ContextSearch:
 class RecallSelection:
     pieces: tuple[ContextPiece, ...]
     include_archived: bool
+    explicit_scope: bool = False
 
 
 @dataclass(frozen=True, slots=True)

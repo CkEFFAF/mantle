@@ -10,7 +10,7 @@ from mantle.context.protocol import CompiledContext, ContextBudgetExceeded, Know
 from mantle.context.service import ContextCompiler, TokenEstimator
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock
-from mantle.runtime.agent import native_profile
+from mantle.runtime.agent import workspace_profile
 from mantle.substrate.bots import PostgresBotStore, PostgresTemplateStore
 from mantle.substrate.bots_protocol import TemplateNotFound
 from mantle.substrate.context_protocol import ContextTrace
@@ -23,6 +23,7 @@ from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.records import PostgresRecordStore
 from mantle.substrate.refs import PostgresRefStore
 from mantle.substrate.scopes import PostgresScopeStore
+from mantle.substrate.workspaces import PostgresWorkspaceStore
 
 from ..authentication import BrowserPrincipal, identity_database
 from ..context_compilation import (
@@ -88,12 +89,16 @@ async def preview_context(
         refs=PostgresRefStore(database, events),
         records=PostgresRecordStore(database, events),
         scopes=PostgresScopeStore(database, events),
+        workspaces=PostgresWorkspaceStore(database),
         clock=clock,
     )
     model_router = process_router(request.app, database)
     tools = await context_tool_definitions(request.app, database, ctx, bot)
+    routing_profile = await workspace_profile(
+        ctx, bot, conversation.scope_id if conversation else None, PostgresWorkspaceStore(database)
+    )
     windows, bytes_per_token = await model_router.context_budget(
-        ctx, bot.model_profiles, tools=bool(tools), profile=native_profile(bot)
+        ctx, bot.model_profiles, tools=bool(tools), profile=routing_profile
     )
     estimator = TokenEstimator(bytes_per_token)
     embedding = (

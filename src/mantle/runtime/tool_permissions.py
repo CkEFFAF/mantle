@@ -20,7 +20,9 @@ from mantle.substrate.device_access_protocol import (
 from mantle.substrate.memory_protocol import MemoryStore
 from mantle.substrate.records_protocol import RecordStore
 from mantle.substrate.refs_protocol import RefStore
+from mantle.substrate.workspaces_protocol import WorkspaceStore
 
+from .memory_defaults import bind_memory
 from .model import CallRef
 from .permissions import ActionRequest, PermissionEngine
 from .research_policy import RESEARCH_WRITES, is_research_tool, research_category
@@ -59,6 +61,12 @@ def _identifier(raw: object) -> UUID:
         raise ToolError("Expected an id") from None
 
 
+def _memory_binding(call: ToolContext) -> JsonValue:
+    if call.memory_roots is not None:
+        return list(call.memory_roots)
+    return call.memory_target
+
+
 class ToolPermissions:
     def __init__(
         self,
@@ -70,6 +78,8 @@ class ToolPermissions:
         records: RecordStore | None = None,
         refs: RefStore | None = None,
         memory: MemoryStore | None = None,
+        *,
+        workspaces: WorkspaceStore | None = None,
     ) -> None:
         self._engine = engine
         self._access = access
@@ -79,6 +89,7 @@ class ToolPermissions:
         self._records = records
         self._refs = refs
         self._memory = memory
+        self._workspaces = workspaces
 
     async def resume(self, call: ToolContext, approval_id: UUID) -> CallRef | None:
         private = await self._access.take_invocation(
@@ -89,6 +100,18 @@ class ToolPermissions:
         name, arguments = private.get("name"), private.get("arguments")
         if not isinstance(name, str) or not isinstance(arguments, str):
             return None
+        if self._workspaces is not None and name in ("memory.recall", "memory.remember"):
+            try:
+                args = json.loads(arguments)
+                if not isinstance(args, dict):
+                    return None
+                bound = await bind_memory(
+                    self._workspaces, call, args, write=name == "memory.remember"
+                )
+            except (ValueError, RecursionError, ToolError):
+                return None
+            if private.get("workspace_memory") != _memory_binding(bound):
+                return None
         return CallRef(f"resume_{approval_id.hex}", name, arguments)
 
     async def _check(
@@ -294,13 +317,15 @@ class ToolPermissions:
             requested = args.get("scope" if tool.name == "memory.recall" else "project")
             personal = f"user:{call.tenant.user_id}"
             if requested is None:
-                roots = (
-                    (personal, False),
-                    (call.bot.scope_id, True),
-                    *((p, True) for p in sorted(call.bot.projects)),
+                defaults = call.memory_roots if tool.name == "memory.recall" else None
+                selected = (
+                    (call.bot.scope_id, *sorted(call.bot.projects))
+                    if defaults is None
+                    else defaults
                 )
-                scope = call.bot.scope_id
-                summary_parts.append(f"All {len(roots)} accessible scopes")
+                roots = ((personal, False), *((p, True) for p in selected))
+                scope = personal if defaults is not None else call.bot.scope_id
+                summary_parts.append(f"{len(roots)} selected scopes")
             else:
                 scope = str(requested)
                 if not call.readable(scope):
@@ -340,7 +365,7 @@ class ToolPermissions:
                 roots = ((scope, False), (target_scope, False))
                 summary_parts.extend((scope, target_scope))
         elif tool.name in ("memory.remember", "records.put", "records.get"):
-            scope = str(args.get("project") or call.bot.scope_id)
+            scope = str(args.get("project") or call.memory_target or call.bot.scope_id)
             if tool.name in ("records.get", "records.put") and args.get("id") is not None:
                 if self._records is None:
                     raise ToolError("No such record")
@@ -375,6 +400,9 @@ class ToolPermissions:
             raise ToolError("This agent action needs an interactive approval.")
         if await self._access.consume_review(call.tenant, call.bot.id, check.use):
             return None
+        invocation = call.invocation
+        if invocation is not None and tool.name in ("memory.recall", "memory.remember"):
+            invocation = {**invocation, "workspace_memory": _memory_binding(call)}
         approval = await self._access.request(
             call.tenant,
             ApprovalDraft(
@@ -387,7 +415,7 @@ class ToolPermissions:
                 call.run.id,
                 {"fingerprint": check.use.fingerprint, "lease_epoch": call.run.lease_epoch},
                 check.review,
-                call.invocation,
+                invocation,
             ),
             self._clock.now(),
         )

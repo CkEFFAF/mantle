@@ -235,3 +235,38 @@ async def test_rewrite_revoked_while_queued_never_dispatches(
     assert (await runner.execute(me, pinned, plan)).status == "failed"
     assert not model.calls
     device.assert_not_awaited()
+
+
+async def test_native_profile_uses_matching_domain_and_pins_budget_selection_for_this_run():
+    from test_agent_runtime import _reply, _run, _world
+
+    from mantle.runtime.agent import RunPrompt, workspace_profile
+    from mantle.runtime.model import Message
+
+    world = await _world([_reply("Done.")])
+    ctx, bot = world.handle.tenant, world.handle.bot
+    store = await _store(ctx, bot.id, "research")
+    research, learning, _ = await store.list_workspaces(ctx)
+    first = await store.update(ctx, replace(research, settings={"routing.profile": "fast"}), NOW)
+    await store.update(ctx, replace(learning, settings={"routing.profile": "vision"}), NOW)
+    assert await workspace_profile(ctx, bot, learning.scope_id, store) == "chat"
+    await store.replace_bots(ctx, learning.id, 2, (WorkspaceBot(bot.id),), NOW)
+    assert await workspace_profile(ctx, bot, learning.scope_id + "/project:hub", store) == "vision"
+    assert await workspace_profile(ctx, bot, None, store) == "fast"
+    assert await workspace_profile(ctx, bot, f"user:{ctx.user_id}/project:other", store) == "chat"
+    for runtime, expected in [
+        ({"kind": "native", "profile": "specific"}, "specific"),
+        ({"kind": "acp"}, "chat"),
+        ({"kind": "local_agent"}, "chat"),
+    ]:
+        assert await workspace_profile(ctx, replace(bot, runtime=runtime), None, store) == expected
+
+    async def prepare(handle, query, tools):
+        profile = await workspace_profile(ctx, bot, research.scope_id, store)
+        await store.update(ctx, replace(first, settings={"routing.profile": "chat"}), NOW)
+        return RunPrompt((Message("user", "Go"),), routing_profile=profile)
+
+    world.runtime._prepare_prompt = prepare
+    assert (await _run(world))[-1].kind == "done"
+    assert world.model.calls[0].profile == "fast"
+    assert await workspace_profile(ctx, bot, None, store) == "chat"

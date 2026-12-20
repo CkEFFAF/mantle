@@ -31,6 +31,7 @@ from mantle.substrate.tasks_protocol import (
     Transition,
 )
 from mantle.substrate.wake_protocol import WakePacket
+from mantle.substrate.workspaces_protocol import WorkspaceStore
 
 from .model import (
     CallRef,
@@ -107,6 +108,7 @@ class RunPrompt:
     report_use: Callable[[str], Awaitable[None]] | None = None
     refit: RefitRunPrompt | None = None
     minimum_context_tokens: int | None = None
+    routing_profile: str | None = None
 
 
 class RunPromptUnavailable(ValueError):
@@ -174,6 +176,21 @@ def native_profile(bot: Bot) -> str:
     if not isinstance(profile, str) or not profile:
         raise ValueError("Invalid native executor profile")
     return profile
+
+
+async def workspace_profile(
+    ctx: TenantContext,
+    bot: Bot,
+    scope_id: str | None,
+    workspaces: WorkspaceStore,
+) -> str:
+    """Pick the default once for both the model window and the actual call."""
+    baseline = native_profile(bot)
+    if bot.runtime.get("kind") != "native" or "profile" in bot.runtime:
+        return baseline
+    values = await workspaces.settings_for_bot(ctx, bot.id, scope_id)
+    profile = values.get("routing.profile")
+    return profile if isinstance(profile, str) and profile else baseline
 
 
 class AgentRuntime:
@@ -316,6 +333,7 @@ class AgentRuntime:
             else None,
         )
         try:
+            context = await tool.prepare(context, args)
             if self._permissions is not None:
                 await self._registry.verify_default(handle.tenant, handle.bot, call.name)
                 pending = await self._permissions.before(context, tool, args)
@@ -388,6 +406,7 @@ class AgentRuntime:
         output_tokens = None
         minimum_context_tokens = None
         report_use = None
+        routing_profile = native_profile(bot)
         refit = None
         if self._prepare_prompt is None:
             history = await self._history(ctx, task)
@@ -458,6 +477,7 @@ class AgentRuntime:
                 )
                 await self._end(handle, Transition("failed", error_code="context_unavailable"))
                 return
+            routing_profile = prompt.routing_profile or routing_profile
             messages = list(prompt.messages)
             tainted.update(prompt.tainted_by)
             output_tokens = prompt.max_output_tokens
@@ -550,7 +570,7 @@ class AgentRuntime:
                 )
                 outgoing = (*outgoing[:first], handle.skill_note, *outgoing[first:])
             call = ModelCall(
-                profile=native_profile(bot),
+                profile=routing_profile,
                 messages=outgoing,
                 tools=definitions,
                 bot_profiles=bot.model_profiles,
