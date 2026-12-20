@@ -1,3 +1,5 @@
+// Manual browser check (needs Playwright + Chrome): node e2e/player-click.mjs <player.html> <out.png>
+// Clicks an element, opens 问这个, sends a quick question, screenshots, prints page errors.
 import { chromium } from "playwright";
 const file = process.argv[2], out = process.argv[3];
 const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] });

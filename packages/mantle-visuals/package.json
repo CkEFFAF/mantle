@@ -13,6 +13,6 @@
   },
   "bin": { "mantle-visuals": "./bin/mantle-visuals.js" },
   "engines": { "node": ">=18" },
-  "scripts": { "test": "node --test test/" },
+  "scripts": { "test": "node --test test/*.test.js" },
   "files": ["src", "bin", "skill", "examples"]
 }
