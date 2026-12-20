@@ -23,7 +23,7 @@ export const FIELDS = {
   svg: { required: ["markup"], optional: ["parts", "labels", "at"], note: "Agent 手写的 SVG（可含 SMIL 动画），清洗后显示；内部带 id 的元素成为可寻址的部件 <组件>.<id>，parts 给出它们在 SVG 坐标里的框" },
   image: { required: [], optional: ["src", "prompt", "style", "image_size", "hotspots", "labels", "alt", "at"], note: "图片：src 为 asset:<id>；只有 prompt 时是待生成的图片；hotspots 让图上区域参与步骤、记号与点选提问" },
 };
-const STEP_KEYS = new Set(["say", "caption", "show", "hi", "path", "scan", "grow", "o", "x", "dim", "move", "pause", "ask"]);
+const STEP_KEYS = new Set(["say", "caption", "show", "hi", "path", "scan", "grow", "o", "x", "dim", "move", "pause", "ask", "narrate", "cues"]);
 const ROLES = new Set(["q", "k", "v", "o", "hi", "x", "mut", "fg", "teal", "note"]);
 const ID = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/;
 const EMOJI = /\p{Extended_Pictographic}/gu;
@@ -126,6 +126,15 @@ export function check(spec, explanation = null) {
     if (!Array.isArray(s.ask.answer) || !s.ask.answer.length) out.push(issue("error", `steps[${k}].ask.answer`, "ask_answer", "图中提问要给出答案元素 id", "学习者点中这些元素即为答对"));
     else s.ask.answer.forEach((a, j) => { if (!exists(a)) out.push(issue("error", `steps[${k}].ask.answer[${j}]`, "missing_id", `答案「${a}」不存在`, "用 ids 命令列出元素")); });
     if (!s.ask.explain) out.push(issue("warn", `steps[${k}].ask.explain`, "ask_explain", "图中提问没有解释", "答对 / 看答案后显示一句为什么"));
+  });
+  // narration: cues must name a word that is actually spoken, and things that exist
+  steps.forEach((s, k) => {
+    const spoken = String(s.narrate || s.say || s.caption || "");
+    if ([...spoken].length > 140) out.push(issue("warn", `steps[${k}].narrate`, "long_narration", `这一步要读 ${[...spoken].length} 字`, "一步一两句；细节放进讲解"));
+    (s.cues || []).forEach((c, j) => {
+      if (!c.word || !spoken.includes(c.word)) out.push(issue("error", `steps[${k}].cues[${j}].word`, "cue_word", `提示词「${c.word || ""}」不在这一步的配音里`, "cue 在读到这个词时触发，必须是配音原文里的词"));
+      for (const key of ["show", "hi", "o", "x"]) for (const [m, sel] of (c[key] || []).entries()) if (!exists(String(sel).replace(/\{[^}]*\}/g, "0"))) out.push(issue("error", `steps[${k}].cues[${j}].${key}[${m}]`, "missing_id", `「${sel}」不存在`, "用 ids 命令列出元素"));
+    });
   });
   for (const id of Object.keys(spec.tips || {})) if (!exists(id)) out.push(issue("warn", `tips.${id}`, "tip_missing", `提示指向的「${id}」不存在`));
 

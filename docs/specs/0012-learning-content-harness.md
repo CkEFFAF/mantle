@@ -141,6 +141,19 @@
 - **生成图片**（`image` 组件）：有 `src`（`asset:<id>`）就直接用；只有 `prompt`（+ `style`、`image_size`）时是**待生成的图**，渲染为占位并列入 `render().generate` / `needs` 命令——本地 Agent 用自己的图像工具生成后上传，或由 Mantle 的图像模型生成（经 m27 网关与预算）。`hotspots` 把图上的区域变成部件，参与步骤、记号和点选提问。
 - **HTML 动画 / 视频**：整张提交（§3a），沙箱播放。
 
+### 4d. 配音讲解（2026-12-20 所有者：「配合语音 API 讲解」；细化 m31 §4.9）
+
+- **每一步一句配音**：`step.narrate`（缺省用 `say`；`narrate_from_explanation: true` 时用讲解的逐步文字）。读前自动转成读法：`√dₖ` → 根号 d k、`QKᵀ` → Q K 转置、`→` → 然后、`×` → 乘、`[[id|文字]]` → 文字等（`speakable`）。
+- **画面等语音读完再进下一步**：配音时间线 `voiceTimeline`——每一步持续 max(无声步长, 这句的时长 + 0.35 秒)；过长的句子先最多加速 12%，再顺延；句子之间不重叠。
+- **说到哪儿圈到哪儿**：`step.cues: [{word: "对角线", hi: [...], o: [...], x: [...], show: [...]}]`——读到这个词时触发（浏览器语音用 `onboundary` 字符位置；API 音频用返回的词级时间戳 `marks`，没有就按播放进度估算；无声播放时提示词在这一步内均匀触发）。`check`：提示词必须出现在配音原文里、目标元素必须存在。
+- **图中提问**：配音读完这一步，再读出问题，然后停下等学习者点选。
+- **引擎**（与 m31 §4.9 一致）：
+  1. **浏览器语音**（`speechSynthesis`，默认，免费离线）；不可用或不开口时按估算时长继续，不卡住。
+  2. **Mantle 语音 API**：播放器发 `postMessage {type: "mantle.visual.tts", payload: {key, text, rate, step, lang}}`，宿主（阅读器）回 `{type: "mantle.visual.tts.result", payload: {key, url, marks?}}`；宿主先发 `mantle.visual.tts.ready` 表示支持。宿主经 m27 网关调用在线 TTS，按 `key`（`audioKey(文本, 音色, 语速)`）缓存在 `learn_audio`，文本不变就复用；2.5 秒内没有回音则回退浏览器语音。
+  3. **本地语音模型**（设备上，经设备作业；克隆音色的录音只留在该设备）：同样走宿主桥接。
+- **预生成**：`mantle-visuals narration spec.json` 输出每一步要读的文字、缓存键、起点与语速，服务器可在定稿时批量生成整章音频。
+- **播放器**：「🔊 讲解」开关与语速（0.8–1.4×）；暂停 / 继续同时暂停 / 继续语音；跳步、重来会停掉当前句。
+
 ## 5. 作者工具：看得到、查得出、改得快
 
 同一组操作，三种入口共用一个实现：native Bot 的工具 `learning.visual.*`、本地 Agent 的设备侧 MCP `mantle.learning.visual.*`（由设备客户端本地渲染，不占服务器）、人用的 CLI `npx @mantle/visuals …`。
