@@ -108,6 +108,29 @@ function libraryPlain(node,depth = 0) {
   return node.content.map(child => libraryPlain(child,depth+1)).join('') + '\n';
 }
 
+async function researchDocumentText(doc,entry,current) {
+    const max = 1024 * 1024;
+    const url = '/v1/library/' + entry + '/content?version=' + doc.snapshot_version_id;
+    const options = {credentials:'same-origin',redirect:'error'};
+    let response = await fetch(url,{...options,headers:{Range:'bytes=0-' + max}});
+    // Empty Markdown snapshots have no satisfiable byte range.
+    if (response.status === 416 && doc.format === 'markdown' && current()) response = await fetch(url,options);
+    if (!current()) throw new Error('stale');
+    const size = Number(response.headers.get('Content-Length'));
+    if (!response.ok || !Number.isSafeInteger(size) || size > max || !response.headers.has('Content-Length'))
+      throw new Error('snapshot');
+    const bytes = await response.arrayBuffer();
+    if (bytes.byteLength !== size) throw new Error('snapshot');
+    const text = new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+    if (!current()) throw new Error('stale');
+    if (doc.format === 'markdown') return text;
+    else {
+      const json = JSON.parse(text);
+      if (json.format !== 'mantle.richtext.v1' || json.body?.type !== 'doc') throw new Error('format');
+      return libraryPlain(json.body);
+    }
+}
+
 async function librarySnapshot(state,row) {
   try {
     const doc = await API.get('/v1/documents/' + row.entry);
@@ -118,26 +141,7 @@ async function librarySnapshot(state,row) {
     row.title = doc.name;
     row.verified = true;
     if (state.selected !== libraryKey(row)) { row.reading = false; return }
-    const max = 1024 * 1024;
-    const url = '/v1/library/' + row.entry + '/content?version=' + doc.snapshot_version_id;
-    const options = {credentials:'same-origin',redirect:'error'};
-    let response = await fetch(url,{...options,headers:{Range:'bytes=0-' + max}});
-    // Empty Markdown snapshots have no satisfiable byte range.
-    if (response.status === 416 && doc.format === 'markdown' && libraryCurrent(state)) response = await fetch(url,options);
-    if (!libraryCurrent(state)) return;
-    const size = Number(response.headers.get('Content-Length'));
-    if (!response.ok || !Number.isSafeInteger(size) || size > max || !response.headers.has('Content-Length'))
-      throw new Error('snapshot');
-    const bytes = await response.arrayBuffer();
-    if (bytes.byteLength !== size) throw new Error('snapshot');
-    const text = new TextDecoder('utf-8',{fatal:true}).decode(bytes);
-    if (!libraryCurrent(state)) return;
-    if (doc.format === 'markdown') row.text = text;
-    else {
-      const json = JSON.parse(text);
-      if (json.format !== 'mantle.richtext.v1' || json.body?.type !== 'doc') throw new Error('format');
-      row.text = libraryPlain(json.body);
-    }
+    row.text = await researchDocumentText(doc,row.entry,() => libraryCurrent(state));
     row.stale = doc.snapshot_seq !== doc.seq;
   } catch { row.unavailable = true }
   if (libraryCurrent(state)) libraryPaint();

@@ -82,6 +82,13 @@ try {
   const point = {row:0,col:0,metric:'score',step:9,value:.82,source:{kind:'run'},citation:'<img src=x>'}
   const graphPath = '/v1/research/boards/'+graph.id
   let rejectNext = false
+  const documentId = id(23)
+  const draftText = '# 研究结果\n<img src=x> \\input{private} {{table:T-1}}'
+  const draftDoc = {id:documentId, name:'光谱研究草稿',scope_id:hub,format:'markdown',
+    library_item_id:documentId, snapshot_version_id:id(24),seq:1,snapshot_seq:1}
+  let snap = {id:id(25),scope_id:hub,code:'T-1',version_no:1,kind:'table',
+    cells:[{metric:'score',value:.82,citation:'r-03@9'}]}
+  const next = {metric:'score',value:.94,citation:'r-03@12'}
   page.on('pageerror', error => {errors.push(error.message); console.error(error.stack)})
   await page.addInitScript(() => {
     window.copied = []
@@ -138,6 +145,23 @@ try {
       if (rejectNext) return route.fulfill({status:409,json:{error:{code:'conflict'}}})
       graph.version++; graph.revision++; graph.baseline_id = request.postDataJSON().baseline_id
       return reply(graph)
+    }
+    if (path === '/v1/documents') return reply({items:url.searchParams.get('scope_id')===hub?[draftDoc]:[],next_cursor:null})
+    if (path === '/v1/documents/'+documentId) return reply(draftDoc)
+    if (path === '/v1/library/'+documentId+'/content' && url.searchParams.get('version')===id(24)) {
+      return route.fulfill({body:draftText,status:206,headers:{'Content-Length':String(Buffer.byteLength(draftText))}})
+    }
+    if (method === 'POST' && path === '/v1/research/drafts/check') {
+      const body = request.postDataJSON()
+      if (body.scope === hub && body.text === draftText && !('doc_id' in body))
+        return reply({materials:[{kind:'table',code:snap.code,id:snap.id,status:snap.version_no===1?'stale':'current'}],
+          warnings:snap.version_no===1?[{kind:'table',code:snap.code,reason:'stale_snapshot'}]:[]})
+    }
+    if (path === '/v1/research/snapshots' && scope===hub) return reply([snap])
+    if (path === '/v1/research/snapshots/'+id(25)+'/status') return reply({stale:true,changes:[{old:snap.cells[0],new:next}]})
+    if (method==='POST' && path==='/v1/research/snapshots/'+id(25)+'/versions') {
+      snap={...snap,id:id(26),version_no:2,cells:[next]}
+      return reply(snap)
     }
     if (path.startsWith('/v1/research/')) unexpected.push(method + ' ' + url.pathname + url.search)
     return reply([])
@@ -243,7 +267,28 @@ try {
   assert.doesNotMatch(await board.innerText(),/收敛曲线|初始对照/)
   assert.deepEqual(unexpected,[])
   assert.deepEqual(errors,[])
-  console.log('PASS packaged Studio: first paint, projects, archive, summary, queue, report and late responses')
+  await tab('draft').click()
+  const draft = page.locator('[data-live-draft]')
+  await draft.locator('[data-draft-select]').selectOption(documentId)
+  await draft.getByText('T-1 · 快照已过期').waitFor()
+  assert.equal(await draft.locator('img').count(),0)
+  await draft.locator('[data-draft-diff]').click()
+  await draft.getByText('score · 0.82 → 0.94 · r-03@12',{exact:true}).waitFor()
+  await draft.locator('[data-draft-update]').click()
+  await draft.getByText('对比表 · v2').waitFor()
+  await draft.getByText('最新',{exact:true}).waitFor()
+  const download = page.waitForEvent('download')
+  await draft.locator('[data-draft-tex]').click()
+  const artifact = await download
+  const content = readFileSync(await artifact.path(),'utf8')
+  assert.match(content,/0\.94 .*% r-03@12/)
+  assert.ok(!content.includes('\\input{private}'))
+  await selector.selectOption(other)
+  await draft.getByText('该项目暂无已保存的文档').waitFor()
+  assert.doesNotMatch(await draft.innerText(),/光谱研究草稿|r-03/)
+  assert.deepEqual(unexpected,[])
+  assert.deepEqual(errors,[])
+  console.log('PASS Studio projects, archive, queue, reports, boards, draft, snapshots and LaTeX export')
 } finally {
   session.release()
   delayed.release()
