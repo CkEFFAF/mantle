@@ -12,6 +12,7 @@ from mantle.core.tenancy import TenantContext
 from .database import Connection, Database
 from .learning_protocol import (
     Evidence,
+    KnownRelation,
     LearningConflict,
     LearningNotFound,
     Link,
@@ -91,6 +92,46 @@ _LINKS = (
     " AND ($3::uuid[] IS NULL OR src=ANY($3::uuid[]) OR dst=ANY($3::uuid[]))"
     " ORDER BY created_at, id LIMIT 10000"
 )
+# Resolve ambiguity across the entire owner's graph before checking membership.
+# A shared point may be joined in multiple spaces. EXISTS keeps each endpoint once.
+_KNOWN_RELATIONS = """
+    WITH terms AS MATERIALIZED (
+        SELECT n.id, btrim(t.name) AS matched, t.ord
+        FROM public.learn_nodes n
+        CROSS JOIN LATERAL unnest(array_prepend(n.label, n.aliases))
+            WITH ORDINALITY AS t(name, ord)
+        WHERE n.owner_id = $1 AND btrim(t.name) <> ''
+          AND strpos(lower($2::text), lower(btrim(t.name))) > 0
+    ), targets AS (
+        SELECT DISTINCT ON (t.id) t.id, t.matched
+        FROM terms t
+        WHERE NOT EXISTS (
+            SELECT 1 FROM terms other
+            WHERE other.id <> t.id AND lower(other.matched) = lower(t.matched)
+        )
+        ORDER BY t.id, char_length(t.matched) DESC, t.ord
+    )
+    SELECT l.id, src.label AS src, dst.label AS dst, l.type, t.matched
+    FROM targets t
+    JOIN public.learn_links l ON l.owner_id = $1 AND (l.src = t.id OR l.dst = t.id)
+    JOIN public.learn_nodes src ON (src.owner_id, src.owner_kind, src.id) =
+        (l.owner_id, l.owner_kind, l.src)
+    JOIN public.learn_nodes dst ON (dst.owner_id, dst.owner_kind, dst.id) =
+        (l.owner_id, l.owner_kind, l.dst)
+    WHERE l.status = 'accepted' AND l.verified AND l.type <> 'undecided'
+      AND (CASE WHEN t.id = l.src THEN dst.known_state ELSE src.known_state END) = 'confirmed'
+      AND EXISTS (
+          SELECT 1 FROM public.learn_memberships m
+          JOIN public.learn_memberships peer
+            ON (peer.owner_id, peer.owner_kind, peer.space_id) =
+               (m.owner_id, m.owner_kind, m.space_id)
+          WHERE m.owner_id = l.owner_id AND m.owner_kind = l.owner_kind
+            AND m.node_id = t.id AND m.state = 'joined'
+            AND peer.node_id = CASE WHEN t.id = l.src THEN l.dst ELSE l.src END
+      )
+    ORDER BY char_length(t.matched) DESC, l.id, t.id
+    LIMIT 50
+"""
 _LINK_GET = "SELECT " + _LINK + " FROM public.learn_links WHERE owner_id=$1 AND id=$2"
 _LINK_NEW = (
     "INSERT INTO public.learn_links(owner_kind,owner_id,id,src,dst,type,note,reason,confidence,"
@@ -373,6 +414,14 @@ class PostgresLearningStore:
                 list(node_ids) if node_ids is not None else None,
             )
         return [_link(r) for r in rows]
+
+    @tenant_query
+    async def known_relations(self, ctx: TenantContext, text: str) -> list[KnownRelation]:
+        if not text.strip() or "\x00" in text:
+            return []
+        async with self._db.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(_KNOWN_RELATIONS, ctx.user_id, text)
+        return [KnownRelation(r["id"], r["src"], r["dst"], r["type"], r["matched"]) for r in rows]
 
     @tenant_query
     async def get_link(self, ctx: TenantContext, link_id: UUID) -> Link:

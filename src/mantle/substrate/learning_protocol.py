@@ -105,6 +105,17 @@ class Link:
 
 
 @dataclass(frozen=True, slots=True)
+class KnownRelation:
+    """Minimal directional evidence for learning.known, without notes or source text."""
+
+    id: UUID
+    src: str
+    dst: str
+    type: LinkType
+    matched: str
+
+
+@dataclass(frozen=True, slots=True)
 class Settings:
     auto_threshold: float = 0.85
     auto_types: tuple[LinkType, ...] = ("part", "ex", "pre")
@@ -228,6 +239,14 @@ class LearningStore(Protocol):
         statuses: tuple[LinkStatus, ...] = ("accepted",),
         node_ids: tuple[UUID, ...] | None = None,
     ) -> list[Link]: ...
+
+    async def known_relations(self, ctx: TenantContext, text: str) -> list[KnownRelation]:
+        """Up to 50 verified links from joined points to confirmed neighbours in the same space.
+
+        Match only unambiguous labels or aliases across the owner's web. Keep the longest
+        matching name per endpoint, so a link can occur twice if both endpoints match.
+        """
+        ...
 
     async def get_link(self, ctx: TenantContext, link_id: UUID) -> Link: ...
 

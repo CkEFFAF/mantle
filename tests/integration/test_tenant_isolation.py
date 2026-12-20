@@ -678,6 +678,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "set_membership",
                 "remove_membership",
                 "links",
+                "known_relations",
                 "get_link",
                 "save_link",
                 "delete_link",

@@ -1,5 +1,6 @@
 """In-memory knowledge web with the same behaviour as ``PostgresLearningStore``."""
 
+from collections import defaultdict
 from dataclasses import replace
 from datetime import datetime
 from uuid import UUID
@@ -7,6 +8,7 @@ from uuid import UUID
 from mantle.core.tenancy import TenantContext
 
 from .learning_protocol import (
+    KnownRelation,
     LearningConflict,
     LearningNotFound,
     Link,
@@ -175,6 +177,53 @@ class InMemoryLearningStore:
             and (node_ids is None or link.src in node_ids or link.dst in node_ids)
         ]
         return sorted(found, key=lambda link: (_stamp(link.created_at), str(link.id)))
+
+    async def known_relations(self, ctx: TenantContext, text: str) -> list[KnownRelation]:
+        if not text.strip() or "\x00" in text:
+            return []
+        text = text.lower()
+        nodes = {key: n for (owner, key), n in self._nodes.items() if owner == ctx.user_id}
+        names: dict[str, set[UUID]] = defaultdict(set)
+        for node in nodes.values():
+            for name in (node.label, *node.aliases):
+                term = name.strip().lower()
+                if term and term in text:
+                    names[term].add(node.id)
+
+        joined: dict[UUID, set[UUID]] = defaultdict(set)
+        memberships: dict[UUID, set[UUID]] = defaultdict(set)
+        for m in await self.memberships(ctx):
+            memberships[m.node_id].add(m.space_id)
+            if m.state == "joined":
+                joined[m.node_id].add(m.space_id)
+        targets = {}
+        for key in joined:
+            node = nodes[key]
+            matches = [
+                name.strip()
+                for name in (node.label, *node.aliases)
+                if names.get(name.strip().lower()) == {key}
+            ]
+            if matches:
+                targets[key] = max(matches, key=len)
+
+        found = []
+        for link in await self.links(ctx):
+            if not link.verified or link.type == "undecided":
+                continue
+            src, dst = nodes[link.src], nodes[link.dst]
+            for target, other in ((src, dst), (dst, src)):
+                if (
+                    target.id in targets
+                    and other.known_state == "confirmed"
+                    and joined[target.id] & memberships[other.id]
+                ):
+                    row = KnownRelation(
+                        link.id, src.label, dst.label, link.type, targets[target.id]
+                    )
+                    found.append((row, target.id))
+        found.sort(key=lambda item: (-len(item[0].matched), item[0].id, item[1]))
+        return [row for row, _ in found[:50]]
 
     async def get_link(self, ctx: TenantContext, link_id: UUID) -> Link:
         found = self._links.get((ctx.user_id, link_id))

@@ -19,6 +19,7 @@ from mantle.substrate.learning_fakes import InMemoryLearningStore
 from mantle.substrate.learning_protocol import (
     Evidence,
     InvalidLearning,
+    KnownRelation,
     LearningConflict,
     LearningNotFound,
     LearningStore,
@@ -169,6 +170,113 @@ async def test_links_statuses_uniqueness_and_cascade(store: LearningStore) -> No
     # Deleting a point removes its links.
     await store.delete_node(ME, b.id)
     assert await store.links(ME, statuses=("accepted", "suggested", "ignored")) == []
+
+
+async def test_known_relations_are_minimal_tenant_scoped_and_unambiguous(
+    store: LearningStore,
+) -> None:
+    space = await store.save_space(ME, Space(uid(1), "Math"), NOW)
+    target = Node(
+        uid(2), "Field", "Private sense", "Private gist", ("  Algebra  ", "ALGEBRA", "a_%")
+    )
+    anchor = Node(uid(3), "Ring", known_state="confirmed")
+    for node in (target, anchor):
+        await store.save_node(ME, node, NOW)
+        await store.set_membership(ME, Membership(space.id, node.id, state="joined"), NOW)
+    link = Link(
+        uid(4),
+        anchor.id,
+        target.id,
+        "pre",
+        note="Private note",
+        reason="Private reason",
+        evidence=(Evidence("Private evidence"),),
+    )
+    await store.save_link(ME, link, NOW)
+    expected = KnownRelation(link.id, "Ring", "Field", "pre", "Algebra")
+    query = "Examples of FIELD in algebra?"
+    assert await store.known_relations(ME, query) == [expected]
+    assert await store.known_relations(ME, "Private") == []
+    assert await store.known_relations(ME, "aXY") == []
+    assert await store.known_relations(ME, "a_%") == [replace(expected, matched="a_%")]
+    assert await store.known_relations(ME, "Ring") == []  # the other end is not confirmed
+    assert await store.known_relations(ME, " ") == []
+    assert await store.known_relations(ME, "Field\x00") == []
+    assert await store.known_relations(THEM, query) == []
+
+    # Colliding tenant-local ids must not supply a peer, steal a hit or create ambiguity.
+    await store.save_space(THEM, space, NOW)
+    for node in (target, replace(anchor, label="Foreign")):
+        await store.save_node(THEM, node, NOW)
+        await store.set_membership(THEM, Membership(space.id, node.id, state="joined"), NOW)
+    await store.save_link(THEM, link, NOW)
+    assert await store.known_relations(THEM, query) == [replace(expected, src="Foreign")]
+    assert await store.known_relations(ME, query) == [expected]
+
+    # A second sense need not be joined to make a term ambiguous. A uniquely
+    # matched alias is still usable until another point also claims it.
+    await store.save_node(ME, Node(uid(5), "field", "Physics"), NOW)
+    assert await store.known_relations(ME, "FIELD") == []
+    assert await store.known_relations(ME, query) == [expected]
+    await store.save_node(ME, Node(uid(6), "Another", aliases=("algebra",)), NOW)
+    assert await store.known_relations(ME, query) == []
+    assert await store.known_relations(THEM, query) == [replace(expected, src="Foreign")]
+
+
+async def test_known_relations_need_a_joined_shared_space_and_verified_link(
+    store: LearningStore,
+) -> None:
+    here = await store.save_space(ME, Space(uid(1), "Here"), NOW)
+    there = await store.save_space(ME, Space(uid(2), "There"), NOW)
+    target = await store.save_node(ME, Node(uid(3), "Graph", known_state="confirmed"), NOW)
+    anchor = await store.save_node(ME, Node(uid(4), "Edge", known_state="confirmed"), NOW)
+    await store.set_membership(ME, Membership(here.id, target.id, state="joined"), NOW)
+    await store.set_membership(ME, Membership(there.id, target.id), NOW)
+    await store.set_membership(ME, Membership(there.id, anchor.id), NOW)
+    link = await store.save_link(ME, Link(uid(5), target.id, anchor.id, "part"), NOW)
+    query = "Graph edge"
+    assert await store.known_relations(ME, query) == []
+    await store.set_membership(ME, Membership(here.id, anchor.id), NOW)
+    forward = KnownRelation(link.id, "Graph", "Edge", "part", "Graph")
+    assert await store.known_relations(ME, query) == [forward]
+    for node in (target, anchor):
+        await store.set_membership(ME, Membership(there.id, node.id, state="joined"), NOW)
+    # Both ends can match. Shared spaces do not multiply the number of hits.
+    assert await store.known_relations(ME, query) == [forward, replace(forward, matched="Edge")]
+    await store.save_node(ME, replace(anchor, known_state="inferred"), NOW, expected=1)
+    assert await store.known_relations(ME, "Graph") == []
+    await store.save_node(ME, anchor, NOW, expected=2)
+    for status, verified in (("accepted", False), ("suggested", True), ("ignored", True)):
+        link = await store.save_link(
+            ME, replace(link, status=status, verified=verified), NOW, expected=link.version
+        )
+        assert await store.known_relations(ME, query) == []
+    await store.save_link(
+        ME, replace(link, status="accepted", verified=True), NOW, expected=link.version
+    )
+    await store.delete_space(ME, there.id)
+    assert await store.known_relations(ME, query) == [forward]
+    await store.remove_membership(ME, here.id, target.id)
+    assert await store.known_relations(ME, query) == []
+
+
+async def test_known_relations_bound_sorted_candidates_after_matching(store: LearningStore) -> None:
+    space = await store.save_space(ME, Space(uid(1), "Math"), NOW)
+    short = await store.save_node(ME, Node(uid(2), "Tree"), NOW)
+    long = await store.save_node(ME, Node(uid(3), "Binary tree"), NOW)
+    for target in (short, long):
+        await store.set_membership(ME, Membership(space.id, target.id, state="joined"), NOW)
+    for i in reversed(range(9)):
+        peer = await store.save_node(
+            ME, Node(uid(10 + i), f"Anchor {i}", known_state="confirmed"), NOW
+        )
+        await store.set_membership(ME, Membership(space.id, peer.id), NOW)
+        if i == 0:
+            await store.save_link(ME, Link(uid(999), long.id, peer.id, "part"), NOW)
+        for j, kind in enumerate(("pre", "cause", "part", "ana", "con", "ex")):
+            await store.save_link(ME, Link(uid(100 + 6 * i + j), short.id, peer.id, kind), NOW)
+    rows = await store.known_relations(ME, "binary TREE")
+    assert [r.id for r in rows] == [uid(999), *(uid(i) for i in range(100, 149))]
 
 
 async def test_settings(store: LearningStore) -> None:
