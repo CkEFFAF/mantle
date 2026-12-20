@@ -1,0 +1,191 @@
+"""Learning knowledge web over HTTP: auth, CSRF, cross-account, validation, success (L-01)."""
+
+import asyncio
+from pathlib import Path
+from uuid import UUID
+
+import psycopg
+import pytest
+from conftest import DatabaseUrls, psycopg_url
+from httpx2 import ASGITransport, AsyncClient
+from pydantic import SecretStr
+from test_group_store import OWNER, STRANGER
+from test_group_store import group_db as group_db
+
+from mantle.auth.sessions import CSRF_HEADER
+from mantle.core.clock import SystemClock
+from mantle.core.device_pki import init_device_ca
+from mantle.core.fakes import FakeClock
+from mantle.core.secrets import init_secrets
+from mantle.core.settings import PasswordKdfSettings, Settings
+from mantle.gateway.app import create_app
+from mantle.substrate.auth import PostgresAuthStore
+from mantle.substrate.database import Database
+
+PASSWORD = "synthetic cherry sky and sandy fields"
+
+
+@pytest.mark.integration
+async def test_learning_web_http(
+    migrated_database: DatabaseUrls, group_db: Database, tmp_path: Path
+) -> None:
+    origin = "https://mantle.example.test"
+    secrets = tmp_path / "secrets"
+    init_secrets(secrets)
+    init_device_ca(secrets, FakeClock(SystemClock().now()))
+    app = create_app(
+        Settings(
+            database_url=SecretStr(migrated_database.app),
+            database_pool_min_size=1,
+            database_pool_max_size=2,
+            secrets_dir=secrets,
+            features=frozenset({"m1", "m2"}),
+            public_url=origin,
+            password_kdf=PasswordKdfSettings(time_cost=1, memory_cost_kib=8),
+        )
+    )
+    transport = ASGITransport(app=app, client=("192.0.2.127", 12345))
+    try:
+        async with (
+            app.router.lifespan_context(app),
+            AsyncClient(base_url=origin, transport=transport) as owner,
+            AsyncClient(base_url=origin, transport=transport) as stranger,
+            asyncio.timeout(30),
+        ):
+            while (db := await app.state.databases.get()) is None:
+                await asyncio.sleep(0.01)
+            auth = PostgresAuthStore(db)
+
+            async def login(
+                client: AsyncClient, user_id: UUID, *, step_up: bool = True
+            ) -> dict[str, str]:
+                user = await auth.user_by_id(user_id)
+                assert user is not None
+                digest = await app.state.password_hasher.hash_new(
+                    PASSWORD, username=user.username, email=user.email
+                )
+                await auth.update_user(user.id, {"password_hash": digest})
+                reply = await client.post(
+                    "/v1/auth/login", json={"login": user.username, "password": PASSWORD}
+                )
+                assert reply.status_code == 200
+                if not step_up:
+                    return {CSRF_HEADER: reply.json()["csrf_token"]}
+                stepped = await client.post(
+                    "/v1/auth/step-up",
+                    json={"password": PASSWORD},
+                    headers={CSRF_HEADER: reply.json()["csrf_token"]},
+                )
+                assert stepped.status_code == 204
+                return {CSRF_HEADER: stepped.headers[CSRF_HEADER]}
+
+            assert (await owner.get("/v1/learning/graph")).status_code == 401
+            mine = await login(owner, OWNER, step_up=False)
+            theirs = await login(stranger, STRANGER, step_up=False)
+            assert (
+                await owner.post("/v1/learning/spaces", json={"title": "MySQL"})
+            ).status_code == 403  # no CSRF header
+            space = (
+                await owner.post(
+                    "/v1/learning/spaces",
+                    json={"title": "MySQL", "kind": "interview"},
+                    headers=mine,
+                )
+            ).json()
+            nodes = {}
+            for label in ("索引", "B+ 树", "回表"):
+                made = await owner.post(
+                    "/v1/learning/nodes",
+                    json={"label": label, "space_id": space["id"]},
+                    headers=mine,
+                )
+                assert made.status_code == 201, made.text
+                nodes[label] = made.json()["id"]
+            dup = await owner.post("/v1/learning/nodes", json={"label": "索引"}, headers=mine)
+            assert dup.status_code == 409
+            bad = await owner.post("/v1/learning/nodes", json={"label": ""}, headers=mine)
+            assert bad.status_code == 422
+            link = await owner.post(
+                "/v1/learning/links",
+                json={"src": nodes["B+ 树"], "dst": nodes["索引"], "type": "part"},
+                headers=mine,
+            )
+            assert link.status_code == 201 and link.json()["verified"]
+            await owner.post(
+                "/v1/learning/links",
+                json={"src": nodes["回表"], "dst": nodes["索引"], "type": "pre"},
+                headers=mine,
+            )
+            graph = (await owner.get(f"/v1/learning/graph?space={space['id']}")).json()
+            assert len(graph["nodes"]) == 3 and len(graph["links"]) == 2
+            path = (
+                await owner.get(f"/v1/learning/graph/path?from={nodes['B+ 树']}&to={nodes['回表']}")
+            ).json()
+            assert path["hops"] == 2
+            # Another account: nothing visible, nothing changeable.
+            assert (await stranger.get("/v1/learning/graph")).json()["nodes"] == []
+            assert (
+                await stranger.get(f"/v1/learning/graph?space={space['id']}")
+            ).status_code == 404
+            assert (
+                await stranger.get(
+                    f"/v1/learning/graph/path?from={nodes['B+ 树']}&to={nodes['回表']}"
+                )
+            ).status_code == 404
+            for method, path_ in (
+                ("DELETE", f"/v1/learning/links/{link.json()['id']}"),
+                ("DELETE", f"/v1/learning/nodes/{nodes['索引']}"),
+                ("DELETE", f"/v1/learning/spaces/{space['id']}"),
+            ):
+                assert (await stranger.request(method, path_, headers=theirs)).status_code == 404
+            their_node = (
+                await stranger.post("/v1/learning/nodes", json={"label": "我的点"}, headers=theirs)
+            ).json()
+            assert (
+                await stranger.post(
+                    "/v1/learning/links",
+                    json={"src": their_node["id"], "dst": nodes["索引"], "type": "ex"},
+                    headers=theirs,
+                )
+            ).status_code == 404
+            assert (
+                await stranger.put(
+                    f"/v1/learning/spaces/{space['id']}/nodes/{their_node['id']}",
+                    json={},
+                    headers=theirs,
+                )
+            ).status_code == 404
+            # Decisions and settings.
+            decided = await owner.post(
+                "/v1/learning/links/decide",
+                json={"items": [{"id": link.json()["id"], "action": "ignore"}]},
+                headers=mine,
+            )
+            assert decided.json() == [{"id": link.json()["id"], "result": "ok"}]
+            settings = (await owner.get("/v1/learning/settings")).json()
+            assert settings["version"] == 0 and settings["auto_threshold"] == pytest.approx(0.85)
+            saved = await owner.put(
+                "/v1/learning/settings",
+                json={"version": 0, "auto_threshold": 0.9, "auto_types": ["part"], "ask_batch": 4},
+                headers=mine,
+            )
+            assert saved.status_code == 200 and saved.json()["version"] == 1
+            assert (
+                await owner.put(
+                    "/v1/learning/settings",
+                    json={"version": 1, "auto_threshold": 0.5, "auto_types": [], "ask_batch": 4},
+                    headers=mine,
+                )
+            ).status_code == 422
+    finally:
+        with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+            owners = ([OWNER, STRANGER],)
+            for sql in (
+                "DELETE FROM public.learn_links WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.learn_memberships WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.learn_nodes WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.learn_spaces WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.learn_settings WHERE owner_id = ANY(%s::uuid[])",
+                "DELETE FROM public.events WHERE owner_id = ANY(%s::uuid[])",
+            ):
+                conn.execute(sql, owners)

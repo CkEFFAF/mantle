@@ -51,6 +51,7 @@ from mantle.substrate.idempotency_protocol import IdempotencyScope, StoredRespon
 from mantle.substrate.imports import PostgresImportStore
 from mantle.substrate.inbox import PostgresInboxStore
 from mantle.substrate.layouts import PostgresLayoutStore
+from mantle.substrate.learning import PostgresLearningStore
 from mantle.substrate.library import PostgresLibraryStore, PostgresLibraryUnit
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_audit import PostgresMemoryAudit
@@ -505,6 +506,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresPlannerStore,
             PostgresCaptureStore,
             PostgresFeedStore,
+            PostgresLearningStore,
             PostgresCollectionStore,
             PostgresContinuityStore,
             PostgresLibraryStore,
@@ -612,6 +614,26 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "save_rule",
                 "delete_rule",
                 "hit_rule",
+            )
+        }
+        | {  # test_learning_store.py
+            f"PostgresLearningStore.{op}"
+            for op in (
+                "spaces",
+                "save_space",
+                "delete_space",
+                "nodes",
+                "save_node",
+                "delete_node",
+                "memberships",
+                "set_membership",
+                "remove_membership",
+                "links",
+                "get_link",
+                "save_link",
+                "delete_link",
+                "settings",
+                "save_settings",
             )
         }
         | {  # test_calendar_feed_store.py
