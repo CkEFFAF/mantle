@@ -1,0 +1,126 @@
+// Build first with python clients/studio/build.py. Chromium runs offline, no login or server.
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { readFileSync } from 'node:fs'
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || 'playwright-core')
+const browser = await chromium.launch({ executablePath: process.env.CHROME, headless: true })
+try {
+  const context = await browser.newContext({ offline: true, serviceWorkers: 'block', viewport: { width: 1600, height: 950 } })
+  const page = await context.newPage()
+  page.setDefaultTimeout(3500)
+  const errors = [], writes = []
+  page.on('pageerror', e => { errors.push(e.message); console.error(e.stack) })
+  const bots = [
+    { id: 'native', name: '教练', status: 'active', runtime: { kind: 'native' }, model_profiles: { chat: [{ model: 'local' }] } },
+    { id: 'device', name: '本地搭档', status: 'active', runtime: { kind: 'acp', agent: 'opencode' } },
+    { id: 'foreign', name: '其他工作面', status: 'active', runtime: { kind: 'native' } },
+  ]
+  const assigned = Object.fromEntries(['extract','outline','write','visual','check','voice'].map(n => ['learning.' + n, null]))
+  const task = { id: 'real', bot_id: 'device', duty: 'learning.write', subject: { chapter_id: 'ch' },
+    status: 'done', draft: { text: '<script>untrusted</script>' }, feedback: null }
+  const chapter = { id: 'ch', title: '第一章', idx: 0, status: 'outline', version: 3,
+    outline: { parts: [{ heading: '基础', labels: ['原理'] }] } }
+  const books = []
+  let referenceId = 'native'
+  const staticFiles = new Map([['/', 'index.html'], ['/studio/app.css','app.css'], ['/studio/app.js','app.js']])
+  const mocks = {
+    '/v1/auth/session': { user_id: 'owner', csrf_token: 'fixture' },
+    '/v1/bots': bots, '/v1/me': { username: 'fixture' }, '/v1/daily/calendar': {events:[], marks:[]},
+    '/v1/workspaces/bootstrap': ['research','daily','learning'].map(key => ({
+      key, bot_ids: key === 'learning' ? ['native','device'] : [], scope_id: key, hub_id: key,
+    })),
+    '/v1/tasks': ['real','regular'].map(id => ({id, bot_id:'device', title: 'learning.write', status:'done', created_at:'2026-01-01T10:15:00Z'})),
+    '/v1/duties': assigned,
+    '/v1/duties/tasks/real': task,
+    '/v1/learning/spaces': [{ id: 'space', title: '真实空间', kind: 'research' }],
+    '/v1/learning/graph': { nodes: [{ id: 'id', label:'原理' }], memberships:[{ node_id:'id',role:'trunk',state:'joined' }], links:[], suggestions:[] },
+    '/v1/learning/sources': [{id:'source', title:'真实资料'}],
+    '/v1/learning/shelf': books,
+  }
+  await page.route('**/*', async route => {
+    const req = route.request(), { origin,pathname: path } = new URL(req.url())
+    if (origin !== 'https://mantle.invalid') return route.abort()
+    if (staticFiles.has(path)) return route.fulfill({ body: readFileSync(new URL('../dist/' + staticFiles.get(path), import.meta.url)),
+      contentType: path === '/' ? 'text/html; charset=utf-8' : path.endsWith('css') ? 'text/css' : 'application/javascript' })
+    if (path === '/studio/boot.js') return route.fulfill({ body: '', contentType: 'application/javascript' })
+    const method = req.method(), body = req.postDataJSON()
+    if (method !== 'GET') writes.push({ path, method, body })
+    if (path.startsWith('/v1/duties/assignments/')) {
+      assigned[path.split('/').at(-1)] = body.bot_id
+      return route.fulfill({ json: body })
+    }
+    if (path === '/v1/learning/books') books.push({ ...body, id:'book', desc:'', status:'awaiting_approval' })
+    if (['/v1/learning/books','/v1/learning/books/book'].includes(path)) return route.fulfill({ json: { book: books[0], chapters:[chapter] } })
+    if (path === '/v1/duties/tasks/real/reference') return route.fulfill({ json: { bot_id: referenceId, text: '私聊引用' } })
+    if (path === '/v1/duties/tasks/real/feedback') task.feedback = body
+    if (path === '/v1/learning/chapters/ch/outline/approve') chapter.status = 'writing'
+    if (path === '/v1/duties/tasks/regular') return route.fulfill({ status:404, json:{} })
+    return route.fulfill({ json: mocks[path] ?? [] })
+  })
+  const ready = page.waitForResponse(r => r.url().includes('/learning/sources'))
+  await page.goto('https://mantle.invalid/')
+  await ready
+  const act = a => page.locator('[data-act="' + a + '"]:visible').first()
+  await page.locator('[data-act="ws"][data-ws="learning"]').first().click()
+  await act('lNew').click()
+  assert.equal(await page.locator('#nwT').inputValue(),'真实空间')
+  await page.locator('#nwT').fill('测试标题')
+  await act('nwGoal').click()
+  assert.equal(await page.locator('#nwT').inputValue(),'测试标题')
+  await act('nwNext').click()
+  assert.match(await page.locator('#lnew').innerText(),/真实资料/)
+  await act('nwNext').click()
+  const choose = r => page.locator('[data-act="nwAg"][data-r="' + r + '"]')
+  assert.match(await choose('outline').textContent(), /本机 Agent · opencode/)
+  assert.match(await choose('outline').textContent(), /内置模型 · local/)
+  assert.doesNotMatch(await choose('outline').textContent(), /其他工作面/)
+  await choose('outline').selectOption('device')
+  await choose('write').selectOption('native')
+  await act('nwNext').click()
+  await act('nwGo').click()
+  await act('dutyApprove').waitFor()
+  assert.equal(assigned['learning.outline'],'device')
+  assert.equal(assigned['learning.write'],'native')
+  assert.deepEqual(writes.find(w => w.path === '/v1/duties/tasks').body, {duty:'learning.outline',target_id:'ch'})
+  assert.equal(await page.locator('.fglog li').count(),1)
+  assert.equal(await page.locator('.fglog script').count(),0)
+  await act('dutyApprove').click()
+  await act('dutyApprove').waitFor({state:'hidden'})
+  assert.deepEqual(writes.find(w => w.path.endsWith('/outline/approve')).body,{version:3,writer:'native'})
+  await page.locator('[data-act="dutyFeedback"][data-decision="reject"]').click()
+  await act('dutyFeedback').waitFor({state:'hidden'})
+  assert.deepEqual(task.feedback,{decision:'reject',note:''})
+  const ask = page.locator('#ask')
+  await ask.fill('群聊草稿')
+  await act('dutyReference').click()
+  await page.getByText('无法引用到此 Bot 的私聊').waitFor()
+  assert.equal(await ask.inputValue(),'群聊草稿')
+  referenceId = 'device'
+  await act('dutyReference').click()
+  await page.waitForFunction(() => document.getElementById('ask').value === '私聊引用')
+  await page.locator('[data-act="conv"][data-id="g"]').first().click()
+  assert.equal(await ask.inputValue(),'群聊草稿')
+  await page.locator('[data-act="conv"][data-id="bdevice"]').first().click()
+  assert.equal(await ask.inputValue(),'私聊引用')
+  assert.equal(writes.some(w => w.path.includes('/conversations')),false)
+  await act('bkBack').click()
+  await page.locator('.shelf .tlc').waitFor()
+  assert.match(await page.locator('.shelf .tlc').innerText(), /本地搭档 · 本机 Agent · opencode/)
+  await page.locator('.shelf .tlc').click()
+  const agent = page.locator('[data-act="fgAgent"][data-r="write"]')
+  await agent.waitFor()
+  await act('dutyReference').waitFor()
+  page.once('dialog', dialog => dialog.dismiss())
+  await agent.selectOption('device')
+  await page.waitForFunction(() => document.querySelector('[data-act="fgAgent"][data-r="write"]').value === 'native')
+  assert.equal(assigned['learning.write'],'native')
+  page.once('dialog', dialog => dialog.accept())
+  const updated = page.waitForResponse(r => r.url().includes('/assignments/learning.write'))
+  await agent.selectOption('device')
+  await updated
+  assert.equal(assigned['learning.write'],'device')
+  assert.deepEqual(errors,[])
+  console.log('Studio duties offline OK')
+} finally {
+  await browser.close()
+}

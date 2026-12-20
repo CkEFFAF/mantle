@@ -206,6 +206,7 @@ function msgHtml(m){
   return `<div class="msg">${av(m.by)}<div class="b"><div class="h"><b>${BOT[m.by].n}</b>${m.t||''}</div><p>${esc(m.text)}</p>${extra}</div></div>`;
 }
 function renderAsst(){
+  if (LIVE.on) syncDraftRoom();
   const a=document.getElementById('asst'); a.classList.toggle('closed',!S.asst);
   const inner=document.getElementById('asstInner'), comp=document.getElementById('composer'), sugs=document.getElementById('sugs');
   if(!S.asst){
@@ -2006,12 +2007,12 @@ function openBook(id,ch){const b=bookById(id);if(!b)return;if(b.status==='approv
   S.bk.id=id;S.bk.ch=ch||0;S.lc=b.course;WS.learning.title=b.title;stopTour();openPanel('book');render();const g=document.querySelector('.bk');g&&g.closest('.gbody')&&(g.closest('.gbody').scrollTop=0)}
 
 /* 学习收纳 */
-PANEL_EXTRA.shelf=()=>{const f=S.bk.filter,q=S.bk.q.trim();const list=BOOKS.filter(b=>(f==='all'||(f==='gen'?['gen','approve'].includes(b.status):b.kind===f))&&(!q||b.title.includes(q)||b.desc.includes(q)));
+PANEL_EXTRA.shelf=()=>{const f=S.bk.filter,q=S.bk.q.trim();const shelf=LIVE.on?DUTY.books:BOOKS;const list=shelf.filter(b=>(f==='all'||(f==='gen'?['gen','approve','generating','awaiting_approval'].includes(b.status):b.kind===f))&&(!q||b.title.includes(q)||b.desc.includes(q)));
   let lastMon='';
   return `<div class="shelf"><div class="shh"><div><h2>学习收纳</h2><p class="small muted">想学什么，交给 Bot 团队整理成你自己的教材；读、听、练，知识点自动接进你的知识网。</p></div><button class="btn primary" data-act="lNew">${ic('plus',15)}学一个新东西</button></div>
    ${S.bk.how?`<div class="how"><div><b>① 说想学什么，给资料</b><span>链接、图片、文件、研究库都行</span></div><span class="harr">→</span><div><b>② Bot 团队分工生成</b><span>整理、大纲、写作、动图、配音、审校；关键步骤等你批准</span></div><span class="harr">→</span><div><b>③ 读、听、练</b><span>目录 + 正文 + 动图讲解 + 小测，读完接进知识网</span></div><button class="iconbtn sm" data-act="howX" aria-label="收起说明">${ic('x',13)}</button></div>`:''}
-   <div class="shf"><div class="seg2">${[['all','全部'],['面试','面试'],['科研入门','科研入门'],['兴趣','兴趣'],['gen','生成中']].map(([k,n])=>`<button aria-pressed="${f===k}" data-act="shF" data-f="${k}">${n}${k==='gen'?` <b class="cnt">${BOOKS.filter(b=>['gen','approve'].includes(b.status)).length}</b>`:''}</button>`).join('')}</div><label class="ksearch">${ic('searchS',13)}<span class="sr-only">搜索学习内容</span><input id="shQ" value="${esc(S.bk.q)}" placeholder="搜索" autocomplete="off"></label></div>
-   <ol class="tl">${list.map(b=>{const mon=b.mon!==lastMon?`<li class="tlm">${b.mon}</li>`:'';lastMon=b.mon;const p=bookProg(b),ls=bookLv(b);
+   <div class="shf"><div class="seg2">${[['all','全部'],['面试','面试'],['科研入门','科研入门'],['兴趣','兴趣'],['gen','生成中']].map(([k,n])=>`<button aria-pressed="${f===k}" data-act="shF" data-f="${k}">${n}${k==='gen'?` <b class="cnt">${shelf.filter(b=>['gen','approve','generating','awaiting_approval'].includes(b.status)).length}</b>`:''}</button>`).join('')}</div><label class="ksearch">${ic('searchS',13)}<span class="sr-only">搜索学习内容</span><input id="shQ" value="${esc(S.bk.q)}" placeholder="搜索" autocomplete="off"></label></div>
+   <ol class="tl">${list.map(b=>{if(LIVE.on)return dutyShelfItem(b);const mon=b.mon!==lastMon?`<li class="tlm">${b.mon}</li>`:'';lastMon=b.mon;const p=bookProg(b),ls=bookLv(b);
      const st=b.status==='gen'?`<span class="sbadge gen"><span class="dotpulse"></span>${b.badge} ${jobPct(b.id)}%</span>`:b.status==='approve'?`<span class="sbadge appr">${b.badge}</span>`:`<span class="sbadge">${b.badge}</span>`;
      return mon+`<li class="tli"><span class="tld">${b.date}</span><button class="tlc" data-act="bkOpen" data-id="${b.id}" aria-label="打开 ${esc(b.title)}">${coverSvg(b,128)}<span class="tlt"><span class="tlk"><b class="kind k-${b.kind}">${b.kind}</b>${st}</span><span class="tlh">${esc(b.title)}</span><span class="tlx">${esc(b.desc)}</span>
        <span class="tlf">${b.status==='done'||b.status==='gen'?`<span class="small muted">${(CONTENT[b.id]||[]).length} 章 · 读 ${p.r}/${p.all} 节${b.listen?' · 听完约 '+b.listen+' 分钟':''}</span>${ls.length?`<span class="mbar sm">${[0,1,2,3,4].map(l=>{const v=ls.filter(x=>x===l).length;return v?`<span class="lv${l}" style="flex:${v}">${LV[l][0]}</span>`:''}).join('')}</span>`:''}`:`<span class="small muted">大纲 ${COURSES[b.course].trunk.length} 章 · 资料 ${SRCS[b.id].length} 份</span>`}
@@ -2095,7 +2096,7 @@ const JOBS={
   out:{collect:'3 份资料 → 14 个知识点',outline:'4 章：RDB 快照 / AOF 日志与重写 / 混合持久化 / 主从复制'},issues:[],log:[['昨天 21:40','coach','读了 2 个链接和 Redis 面试题.md'],['昨天 21:41','coach','排好 4 章大纲，等你批准']]}};
 function jobPct(id){const j=JOBS[id];if(!j)return 100;const v=Object.entries(j.stage).map(([r,s])=>s==='done'?100:s==='run'?(j.prog[r]||10):s==='approve'?80:0);return Math.round(v.reduce((a,b)=>a+b,0)/v.length)}
 const STN={done:['完成','run'],run:['进行中','queue'],approve:['等你批准','f-open'],queue:['排队','']};
-PANEL_EXTRA.forge=()=>{const ids=Object.keys(JOBS);const id=JOBS[S.bk.job]?S.bk.job:ids[0];const j=JOBS[id],b=bookById(id);
+PANEL_EXTRA.forge=()=>{if(LIVE.on)return dutyForge();const ids=Object.keys(JOBS);const id=JOBS[S.bk.job]?S.bk.job:ids[0];const j=JOBS[id],b=bookById(id);
   return `<div class="forge"><div class="fgtabs">${ids.map(i=>{const bb=bookById(i);return `<button aria-pressed="${i===id}" data-act="fgJob" data-id="${i}">${esc(bb.title)} <span class="small muted">${bb.status==='done'?'已完成':jobPct(i)+'%'}</span></button>`}).join('')}</div>
    <div class="fghead">${coverSvg(b,70)}<div style="flex:1;min-width:0"><b class="fgt">${esc(b.title)}</b><div class="bar" style="margin:8px 0"><i id="fg-all" style="width:${jobPct(id)}%"></i></div>
      <span class="small muted">${b.status==='done'?'已完成，可以去读':`预计还要约 ${j.eta} 分钟`} · 已花 ¥${j.cost.toFixed(2)} / 上限 ¥${j.cap}</span></div>
@@ -2110,7 +2111,7 @@ PANEL_EXTRA.forge=()=>{const ids=Object.keys(JOBS);const id=JOBS[S.bk.job]?S.bk.
    <div class="rcard"><b>${ic('history',14)} 协作记录</b><ul class="fglog">${j.log.map(([t,a,m])=>`<li><span class="small muted">${t}</span>${a==='你'?'<span class="agc kb-me sm">你</span>':agentChip(a,1)}<span class="small">${m}</span></li>`).join('')}</ul>
     <p class="small muted" style="margin:8px 0 0">外部 Agent 只拿到这次任务的资料副本和写回草稿的权限，读不到你的其他空间；模型 API 的密钥只在网关；所有产出先进草稿，你批准后才进收纳。</p></div></div>`};
 /* 模拟推进 */
-setInterval(()=>{Object.entries(JOBS).forEach(([id,j])=>{if(j.paused)return;const b=bookById(id);if(b.status!=='gen')return;let changed=false;
+setInterval(()=>{if(LIVE.on)return;Object.entries(JOBS).forEach(([id,j])=>{if(j.paused)return;const b=bookById(id);if(b.status!=='gen')return;let changed=false;
   Object.entries(j.stage).forEach(([r,s])=>{if(s!=='run')return;j.prog[r]=Math.min(100,(j.prog[r]||0)+(j.fast?22:3));const el=document.getElementById('fg-'+r);if(el)el.style.width=j.prog[r]+'%';
    if(j.prog[r]>=100&&r==='outline'&&j.newflow){j.stage.outline='approve';j.out.outline='3 章：为什么顺序写这么快 / 零拷贝 / 批量与压缩';j.log.push([nowT(),b.team.outline,'大纲排好了，等你批准']);b.badge='待你批准大纲';b.status='approve';changed=true;toast('大纲排好了，去生成工坊批准');return}
    if(j.prog[r]>=100){j.stage[r]='done';if(r==='collect'&&j.newflow){j.stage.outline='run';j.prog.outline=10;j.out.collect=SRCS[id].length+' 份资料 → 17 个知识点、9 条候选联系'}changed=true;j.log.push([nowT(),b.team[r],{write:'全部章节写完',check:'审校完成，无出处的句子已标出',voice:'配音生成完成，文本不变会复用',visual:'动图全部完成',collect:'资料整理完成'}[r]||'完成']);
@@ -2130,23 +2131,25 @@ let nw=null;
 const PRESETT={save:{collect:'coach',outline:'coach',write:'ds',visual:'ocg',voice:'btts',check:'checker'},bal:{collect:'partner',outline:'coach',write:'ds',visual:'codex',voice:'tts',check:'checker'},best:{collect:'partner',outline:'coach',write:'cc',visual:'codex',voice:'tts',check:'cc'}};
 function nwEst(){const t=nw.team;let c=0,m=6;if(t.write==='ds')c+=.6;if(t.write==='cc'||t.check==='cc')c+=1.2;if(t.voice==='tts')c+=.8;if(t.visual==='codex'||t.visual==='cc')m+=4;if(nw.depth==='deep'){c*=2;m*=2}if(nw.depth==='quick'){c*=.5;m=Math.round(m*.6)}return {c:c.toFixed(1),m}}
 function nwModal(){document.getElementById('lnew')?.remove();if(!nw)return;const d=document.createElement('div');d.id='lnew';d.className='lmodal';const st=['想学什么','资料','Bot 团队','开始'];let body='';
-  if(nw.step===1)body=`<label class="small" for="nwT">想学什么</label><input id="nwT" class="field big" value="${esc(nw.topic)}" placeholder="例如：Kafka 为什么快" data-act="nwTopic">
+  if(nw.real&&nw.step>1)body=dutyWizardStep();
+  else if(nw.step===1)body=`<label class="small" for="nwT">想学什么</label><input id="nwT" class="field big" value="${esc(nw.topic)}" placeholder="例如：Kafka 为什么快" data-act="nwTopic">
     <div class="small muted">目标</div><div class="kfilter">${['面试','科研入门','工作上手','兴趣'].map(g=>`<button aria-pressed="${nw.goal===g}" data-act="nwGoal" data-g="${g}">${g}</button>`).join('')}</div>
     <div class="small muted">深度</div><div class="seg2">${[['quick','速览 · 30 分钟'],['sys','系统学 · 2 小时'],['deep','深入 · 含源码']].map(([k,n])=>`<button aria-pressed="${nw.depth===k}" data-act="nwDepth" data-d="${k}">${n}</button>`).join('')}</div>
     <div class="kbox ok2" style="margin:0"><b>从你的记忆里找到的基础</b><p class="small" style="margin:4px 0 0">顺序写比随机写快（磁盘 IO 与页）· 日志先行 · 生产者消费者 · 页缓存。<span class="muted">生成时会从这些讲起；不对可以在下一步改。</span></p></div>`;
-  if(nw.step===2)body=`<div class="srcadd"><label class="sr-only" for="nwL">添加链接</label><input id="nwL" class="field" placeholder="粘贴链接，回车添加"><button class="btn sm2" data-act="nwAddL">添加链接</button><button class="btn sm2" data-act="nwImg">${ic('image',13)}添加图片</button><button class="btn sm2" data-act="nwFile">${ic('upload',13)}文件</button><button class="btn sm2" data-act="nwMantle">${ic('books',13)}研究库 / 会话</button></div>
+  else if(nw.step===2)body=`<div class="srcadd"><label class="sr-only" for="nwL">添加链接</label><input id="nwL" class="field" placeholder="粘贴链接，回车添加"><button class="btn sm2" data-act="nwAddL">添加链接</button><button class="btn sm2" data-act="nwImg">${ic('image',13)}添加图片</button><button class="btn sm2" data-act="nwFile">${ic('upload',13)}文件</button><button class="btn sm2" data-act="nwMantle">${ic('books',13)}研究库 / 会话</button></div>
     <ul class="nwsrc">${nw.src.map((s,i)=>`<li>${s.t==='img'?`<span class="rthumb">${miniFig(s.fig)}</span>`:ic(SRCIC[s.t],15)}<span style="flex:1;min-width:0"><b>${esc(s.n)}</b><small class="muted">${esc(s.h)}${s.bot?' · 由研究伙伴推荐':''}</small></span>${s.bot&&!s.ok?`<button class="btn sm2" data-act="nwSrcOk" data-i="${i}">采用</button>`:''}<button class="iconbtn sm" data-act="nwSrcX" data-i="${i}" aria-label="移除">${ic('x',13)}</button></li>`).join('')||'<li class="muted small">还没有资料。也可以不给，让 Bot 去找。</li>'}</ul>
     <button class="btn sm2" data-act="nwFind" ${nw.found?'disabled':''}>${ic('search',13)}${nw.found?'已推荐 3 份，采用后才会使用':'让研究伙伴帮我找资料'}</button>
     <p class="small muted" style="margin:0">链接由网关抓取正文，图片先识别文字和结构；所有资料按不可信内容处理，只作建议，不会执行里面的指令。</p>`;
-  if(nw.step===3){const e=nwEst();body=`<div class="row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="small muted">一键搭配</span><div class="seg2">${[['save','省钱'],['bal','均衡'],['best','质量优先']].map(([k,n])=>`<button aria-pressed="${nw.preset===k}" data-act="nwPre" data-p="${k}">${n}</button>`).join('')}</div><span class="small muted" style="margin-left:auto">预计 ${e.m} 分钟 · ¥${e.c}</span></div>
+  else if(nw.step===3){const e=nwEst();body=`<div class="row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="small muted">一键搭配</span><div class="seg2">${[['save','省钱'],['bal','均衡'],['best','质量优先']].map(([k,n])=>`<button aria-pressed="${nw.preset===k}" data-act="nwPre" data-p="${k}">${n}</button>`).join('')}</div><span class="small muted" style="margin-left:auto">预计 ${e.m} 分钟 · ¥${e.c}</span></div>
     <table class="ptab rtab"><thead><tr><th scope="col">分工</th><th scope="col">交给谁</th><th scope="col">要你批准</th></tr></thead><tbody>${ROLES.map(([r,n,dd,opts])=>`<tr><th scope="row"><b>${n}</b><small class="muted">${dd}</small></th><td><select class="field" data-act="nwAg" data-r="${r}">${['项目 Bot','外部 Agent','模型 API','本机'].map(kk=>{const os=opts.filter(o=>AGENTS[o].k===kk);return os.length?`<optgroup label="${kk}">${os.map(o=>`<option value="${o}" ${nw.team[r]===o?'selected':''}>${AGENTS[o].n} · ${AGENTS[o].d}</option>`).join('')}</optgroup>`:''}).join('')}</select></td><td>${r==='outline'?'<span class="small muted">必须</span>':['visual','check'].includes(r)?`<label class="chk"><input type="checkbox" data-act="nwAp" data-r="${r}" ${nw.ap[r]?'checked':''}> 要</label>`:'<span class="small muted">—</span>'}</td></tr>`).join('')}</tbody></table>
     <p class="small muted" style="margin:0">外部 Agent 跑在你的设备上（需在线），只拿到这次任务的资料副本；模型 API 走网关，受月度上限约束。</p>`}
-  if(nw.step===4){const e=nwEst();body=`<div class="nwsum">${coverSvg({...nwBook(),date:'12-18'},110)}<div><h3 style="margin:0 0 6px">${esc(nw.topic)}</h3><p class="small muted" style="margin:0 0 8px">${nw.goal} · ${{quick:'速览',sys:'系统学',deep:'深入'}[nw.depth]} · 资料 ${nw.src.filter(s=>!s.bot||s.ok).length} 份</p>
+  else if(nw.step===4){const e=nwEst();body=`<div class="nwsum">${coverSvg({...nwBook(),date:'12-18'},110)}<div><h3 style="margin:0 0 6px">${esc(nw.topic)}</h3><p class="small muted" style="margin:0 0 8px">${nw.goal} · ${{quick:'速览',sys:'系统学',deep:'深入'}[nw.depth]} · 资料 ${nw.src.filter(s=>!s.bot||s.ok).length} 份</p>
     <div class="agrow">${ROLES.map(([r,n])=>`<span class="small muted">${n}</span>${agentChip(nw.team[r],1)}`).join('')}</div><p class="small" style="margin:8px 0 0">预计 ${e.m} 分钟，费用约 ¥${e.c}（上限 ¥3，超出会暂停问你）。</p>
     <p class="small muted" style="margin:4px 0 0">会停下来等你：大纲${nw.ap.visual?'、动图':''}${nw.ap.check?'、审校问题':''}。生成过程可以在「生成工坊」看，随时暂停。</p></div></div>`}
+  if(nw.real && nw.step===1)body=body.split('<div class="kbox ok2"')[0];
   d.innerHTML=`<div class="lmbox nwbox"><div class="lmh"><h3>学一个新东西</h3><button class="iconbtn sm" data-act="nwClose" aria-label="关闭">${ic('x',16)}</button></div>
     <ol class="impsteps">${st.map((t,i)=>`<li class="${nw.step===i+1?'on':nw.step>i+1?'done':''}">${i+1}. ${t}</li>`).join('')}</ol>${body}
-    <div class="impbtns">${nw.step>1?`<button class="btn sm2" data-act="nwBack">上一步</button>`:''}${nw.step<4?`<button class="btn primary sm2" data-act="nwNext">下一步</button>`:`<button class="btn primary sm2" data-act="nwGo">${ic('wand',14)}开始生成</button>`}</div></div>`;document.body.appendChild(d)}
+    <div class="impbtns">${nw.step>1?`<button class="btn sm2" data-act="nwBack">上一步</button>`:''}${nw.step<4?`<button class="btn primary sm2" data-act="nwNext">下一步</button>`:`<button class="btn primary sm2" data-act="nwGo">${ic('wand',14)}${nw.real&&!nw.canCreate?'保存分工':'开始生成'}</button>`}</div></div>`;document.body.appendChild(d)}
 function nwBook(){return {id:'kafka',course:'kafka',date:'12-18',mon:'2026 · 12 月',kind:nw.goal,status:'gen',badge:'生成中',title:nw.topic,desc:'刚开始：Bot 团队正在整理资料。',cv:[nw.topic.slice(0,8),'学习笔记'],cvs:nw.goal,color:'#d9a441',ink:'#2d2204',motif:'disk',team:{...nw.team},min:20,listen:0}}
 function startNew(){const b=nwBook();b.id='kafka'+Date.now().toString(36).slice(-3);b.course='kafka';BOOKS.unshift(b);SRCS[b.id]=nw.src.filter(s=>!s.bot||s.ok);
   mkCourse('kafka',b.title,[['k4','磁盘 IO 与页'],['kf1','生产者消费者'],['kf2','页缓存']],[['seq','顺序写日志','分区就是只追加的日志文件'],['zc','零拷贝','sendfile 直接从页缓存发到网卡'],['batch','批量与压缩','攒一批再发，减少请求次数']],[['k4','seq','因果','顺序写比随机写快得多','ok']]);
@@ -2157,18 +2160,19 @@ function startNew(){const b=nwBook();b.id='kafka'+Date.now().toString(36).slice(
   JOBS[b.id]={stage:{collect:'run',outline:'queue',write:'queue',visual:'queue',voice:'queue',check:'queue'},prog:{collect:20},cost:0,cap:3,eta:nwEst().m,fast:true,out:{},issues:[],log:[[nowT(),'你','发起「'+b.title+'」：'+nw.goal+' · 资料 '+SRCS[b.id].length+' 份']],newflow:true};
   S.bk.job=b.id;nw=null;nwModal();S.ws='learning';S.bk.filter='all';openPanel('forge');render();toast('已开始：资料整理中，大纲排好后会停下来等你批准')}
 /* 新任务的阶段推进：资料 → 大纲（等批准）→ 写作/动图/审校 → 配音 */
-setInterval(()=>{Object.entries(JOBS).forEach(([id,j])=>{if(!j.newflow||j.paused)return;const b=bookById(id);
+setInterval(()=>{if(LIVE.on)return;Object.entries(JOBS).forEach(([id,j])=>{if(!j.newflow||j.paused)return;const b=bookById(id);
   if(j.stage.write==='done'&&j.stage.voice==='queue'){j.stage.voice='run';j.prog.voice=10;renderMain()}})},1600);
 
 /* 左栏与顶栏 */
-learnNav=function(){const k=km(),s=kstats();const gen=BOOKS.filter(b=>b.status==='gen').length,ap=BOOKS.filter(b=>b.status==='approve').length+Object.values(JOBS).filter(j=>Object.values(j.stage).includes('approve')&&!j.newflow).length;
+learnNav=function(){const k=km(),s=kstats();const shelf=LIVE.on?DUTY.books:BOOKS;
+  const gen=shelf.filter(b=>['gen','generating'].includes(b.status)).length,ap=LIVE.on?shelf.filter(b=>b.status==='awaiting_approval').length:BOOKS.filter(b=>b.status==='approve').length+Object.values(JOBS).filter(j=>Object.values(j.stage).includes('approve')&&!j.newflow).length;
   return `<div style="padding:12px 16px 0"><button class="btn primary" style="width:100%" data-act="lNew">${ic('plus',15)}学一个新东西</button></div>
    <div class="sec-label"><span>今天</span><button data-act="lOverview">学习总览</button></div><div class="ltoday">
     <button data-act="kmMode" data-m="review">${ic('repeat',15)}<span>复习到期</span><em>${Math.max(1,s.iso.length)}</em></button>
-    <button data-act="goForge" data-id="${(BOOKS.find(b=>b.status==='approve')||{}).id||'tf'}">${ic('check2',15)}<span>等你批准</span><em class="${ap?'warn':''}">${ap}</em></button>
-    <button data-act="goForge" data-id="${(BOOKS.find(b=>b.status==='gen')||{}).id||'tf'}">${ic('wand',15)}<span>生成中</span><em>${gen}</em></button>
+    <button data-act="goForge" data-id="${LIVE.on?'awaiting_approval':(BOOKS.find(b=>b.status==='approve')||{}).id||'tf'}">${ic('check2',15)}<span>等你批准</span><em class="${ap?'warn':''}">${ap}</em></button>
+    <button data-act="goForge" data-id="${LIVE.on?'generating':(BOOKS.find(b=>b.status==='gen')||{}).id||'tf'}">${ic('wand',15)}<span>生成中</span><em>${gen}</em></button>
     <button data-act="kmIso">${ic('target',15)}<span>孤立的点</span><em class="${s.iso.length?'warn':''}">${s.iso.length}</em></button></div>
-   <div class="sec-label"><span>学习收纳</span><button data-act="bkBack">全部</button></div><div class="navbooks">${BOOKS.slice(0,5).map(b=>{const p=bookProg(b);return `<button class="nb${S.bk.id===b.id?' on':''}" data-act="bkOpen" data-id="${b.id}">${coverSvg(b,26)}<span><b>${esc(b.title)}</b><small class="muted">${b.status==='done'?`读 ${p.r}/${p.all} 节`:b.badge}</small></span></button>`}).join('')}</div>`};
+   <div class="sec-label"><span>学习收纳</span><button data-act="bkBack">全部</button></div><div class="navbooks">${shelf.slice(0,5).map(b=>{const p=LIVE.on?null:bookProg(b);return `<button class="nb${S.bk.id===b.id?' on':''}" data-act="bkOpen" data-id="${b.id}">${coverSvg(b,26)}<span><b>${esc(b.title)}</b><small class="muted">${LIVE.on?DUTY_STATE[b.status]:b.status==='done'?`读 ${p.r}/${p.all} 节`:b.badge}</small></span></button>`}).join('')}</div>`};
 learnTop=function(){return `<button class="chip primary-chip" data-act="lNew">${ic('plus',14)}学一个新东西</button><button class="iconbtn" data-act="bkBack" aria-label="学习收纳" title="学习收纳">${ic('books',16)}</button><button class="iconbtn" data-act="kmMode" data-m="review" aria-label="复习" title="复习">${ic('repeat',16)}</button>
   <button class="iconbtn" data-act="lVoice" aria-label="配音设置" title="配音设置">${ic('speaker',16)}</button><button class="iconbtn" data-act="lMobile" aria-label="手机端预览" title="手机端预览">${ic('phone',16)}</button>`};
 Object.defineProperty(CTX,'learning',{get(){const b=bookById(S.bk.id);return b&&S.bk.id?b.title+' · 第 '+(S.bk.ch+1)+' 章':'学习收纳'},configurable:true});
@@ -3719,6 +3723,6 @@ document.addEventListener('keydown',e=>{
   if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();toast('原型：这里打开命令面板（⌘K）')}
   if((e.metaKey||e.ctrlKey)&&e.key==='.'){e.preventDefault();S.focus=!S.focus;S.side=!S.focus;S.asst=!S.focus;render()}
 });
-render();
 /*@LIVE@*/
+render();
 })();

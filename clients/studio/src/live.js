@@ -881,11 +881,269 @@ const LEARN = { on: false, spaces: [], graphs: new Map(), sources: new Map() };
 const LT_CODE = { 前置: 'pre', 因果: 'cause', 组成: 'part', 类比: 'ana', 对立: 'con', 举例: 'ex' };
 const LT_NAME = { pre: '前置', cause: '因果', part: '组成', ana: '类比', con: '对立', ex: '举例', undecided: '待定' };
 const LEARN_SAMPLE = Object.assign({}, COURSES);
+
+// 专职分工只绑定已配置的 Bot。普通会话、设备进程和模拟团队均不是职能任务。
+const DUTY_ROLES = { collect: 'learning.extract', outline: 'learning.outline', write: 'learning.write',
+  visual: 'learning.visual', voice: 'learning.voice', check: 'learning.check' };
+const DUTY_GOALS = { interview: '面试', research: '科研入门', work: '工作上手', hobby: '兴趣' };
+const DUTY_STATE = { queued: '排队', running: '进行中', waiting: '等待', paused: '已暂停',
+  failed: '失败', cancelled: '已取消', done: '已完成', awaiting_approval: '等你批准', generating: '生成中' };
+const DUTY = { assigned: null, books: [], tasks: [], detail: null, busy: false, refresh: 0, failed: false };
+const dutyBot = id => LIVE.bots.find(b => b.id === id && learnBots()?.bot_ids.includes(id));
+const dutyLabel = id => {
+  const b = dutyBot(id);
+  if (!b) return id ? '当前工作面不可用' : '未分配';
+  const primary = b.model_profiles?.chat?.[0]?.model;
+  const route = b.runtime?.kind === 'acp' ? '本机 Agent · ' + b.runtime.agent : '内置模型 · ' + (primary || '默认');
+  return b.name + ' · ' + route + (b.status === 'active' ? '' : '（不可用）');
+};
+function dutyOptions(id) {
+  const options = LIVE.bots.filter(b => dutyBot(b.id) && (b.status === 'active' || b.id === id));
+  return `<option value="">未分配</option>${id && !dutyBot(id) ? `<option selected disabled value="${esc(id)}">当前工作面不可用</option>` : ''}
+    ${options.map(b => `<option value="${esc(b.id)}" ${b.id === id ? 'selected' : ''} ${b.status !== 'active' ? 'disabled' : ''}>${esc(dutyLabel(b.id))}</option>`).join('')}`;
+}
+const dutyTeam = () => Object.fromEntries(ROLES.map(([role]) => [role, DUTY.assigned?.[DUTY_ROLES[role]] || '']));
+const dutyChips = team => [...new Set(Object.values(team).filter(Boolean))].map(id =>
+  `<span class="agc kb-bot sm">${esc(dutyLabel(id))}</span>`).join('');
+const dutyBook = b => ({ ...b, date: b.created_at?.slice(5,10) || '', kind: DUTY_GOALS[b.goal],
+  cv: [b.title.slice(0,8), '学习笔记'], cvs: DUTY_GOALS[b.goal], color: '#d9a441', ink: '#2d2204', motif: 'disk' });
+async function dutyHistory(assigned) {
+  const records = await API.get('/v1/tasks?limit=100');
+  // The tasks index lacks kind. Titles can only nominate candidates; the typed endpoint verifies each one.
+  const candidates = records.filter(t => !t.conversation_id && Object.hasOwn(assigned, t.title) && t.title.startsWith('learning.')).slice(0, 24);
+  const tasks = await Promise.all(candidates.map(async row => {
+    try {
+      const task = await API.get('/v1/duties/tasks/' + row.id);
+      if (task.id === row.id && task.duty === row.title && task.bot_id === row.bot_id)
+        return { ...task, created_at: row.created_at };
+    } catch (err) { if (err.status !== 404) throw err }
+    return null;
+  }));
+  return tasks.filter(Boolean);
+}
+async function liveDuties() {
+  const version = ++DUTY.refresh;
+  try {
+    const [assigned, books] = await Promise.all([API.get('/v1/duties'), API.get('/v1/learning/shelf')]);
+    // Load potentially sensitive drafts only when the collaboration log is open.
+    const showLog = !!document.querySelector('.forge');
+    const tasks = showLog ? await dutyHistory(assigned) : [];
+    if (version !== DUTY.refresh) return;
+    Object.assign(DUTY, { assigned, books: books.filter(b => b.status !== 'archived').map(dutyBook), tasks, failed: false });
+    if (!DUTY.books.some(b => b.id === S.bk.job)) S.bk.job = DUTY.books[0]?.id || null;
+    if (showLog) await dutyDetail(S.bk.job);
+  } catch (_) { if (version === DUTY.refresh) DUTY.failed = true }
+}
+async function dutyDetail(id) {
+  if (DUTY.detail?.book.id !== id) DUTY.detail = null;
+  if (!id) return;
+  const detail = await API.get('/v1/learning/books/' + id);
+  if (S.bk.job === id && detail.book.id === id) DUTY.detail = detail;
+}
+async function assignDuties(team, original) {
+  if (!DUTY.assigned || DUTY.failed) throw Error();
+  const changed = Object.keys(team).filter(r => team[r] !== original[r]);
+  if (!changed.length && !team.outline) return true;
+  if (!changed.every(r => Object.hasOwn(DUTY_ROLES,r) && (!team[r] || dutyBot(team[r])?.status === 'active'))) throw Error();
+  if (changed.some(r => original[r]) && !confirm('替换或移除专职 Bot 会影响所有学习空间，并取消原 Bot 的待执行职能任务。确定更改？')) return false;
+  const current = await API.get('/v1/duties');
+  if (Object.keys(team).some(r => (current[DUTY_ROLES[r]] || '') !== original[r])) throw Error();
+  for (const r of changed) {
+    const name = DUTY_ROLES[r], id = team[r] || null;
+    await API.req('PUT', '/v1/duties/assignments/' + name, { bot_id: id });
+    DUTY.assigned[name] = id;
+    original[r] = team[r];
+  }
+  return true;
+}
+function dutyWizardStep() {
+  if (nw.step === 2) return `<ul class="nwsrc">${nw.src.map(s =>
+    `<li>${ic('book',15)}<b>${esc(s.title)}</b></li>`).join('') || '<li class="muted small">当前学习空间暂无资料</li>'}</ul>
+    <p class="small muted">按当前学习空间的主干生成章节。批准大纲后，写作 Bot 可读取此空间最近六份资料的摘录。</p>`;
+  if (nw.step === 3) return `<table class="ptab rtab"><thead><tr><th>分工</th><th>交给谁</th><th>要你批准</th></tr></thead>
+    <tbody>${ROLES.map(([r,n,d]) => `<tr><th scope="row"><b>${n}</b><small class="muted">${d}</small></th>
+    <td><select class="field" data-act="nwAg" data-r="${r}">${dutyOptions(nw.team[r])}</select></td>
+    <td>${r === 'outline' ? '必须' : '—'}</td></tr>`).join('')}</tbody></table>
+    <p class="small muted">分工对所有学习空间生效。运行方式由所选 Bot 的配置决定，本机 Agent 离线时等待设备上线。</p>`;
+  return `<div class="nwsum">${coverSvg(dutyBook({ title: nw.topic, goal: nw.goalKey }),110)}<div><h3>${esc(nw.topic)}</h3>
+    <p class="small muted">${nw.goal} · ${{quick:'速览',sys:'系统学',deep:'深入'}[nw.depth]} · 资料 ${nw.src.length} 份</p>
+    <div class="agrow">${ROLES.map(([r,n]) => `<span class="small muted">${n}</span><span class="agc kb-bot sm">${esc(dutyLabel(nw.team[r]))}</span>`).join('')}</div>
+    <p class="small muted">${nw.canCreate ? '先创建章节大纲。若已指定大纲 Bot，将为每章提交草稿任务，写作须逐章批准。' : '先保存分工。导入资料并设置知识网主干后可生成章节。'}</p></div></div>`;
+}
+function openDutyWizard() {
+  if (!DUTY.assigned || DUTY.failed) return toast('无法加载专职分工，请稍后重试');
+  const space = LEARN.spaces.find(s => s.id === S.lc);
+  const graph = LEARN.graphs.get(S.lc);
+  const canCreate = !!space && !!graph?.memberships.some(m => m.role === 'trunk' || space.trunk_order?.includes(m.node_id));
+  nw = { real: true, step: 1, spaceId: space?.id, canCreate, topic: space?.title || '',
+    goal: DUTY_GOALS[space?.kind] || '兴趣', depth: 'sys', team: dutyTeam(), original: dutyTeam(),
+    src: LEARN.sources.get(space?.id) || [] };
+  nwModal();
+}
+async function startDutyBook(form) {
+  if (!await assignDuties(form.team, form.original)) return;
+  if (!form.canCreate) { nw = null; nwModal(); toast('已保存分工，导入资料并设置主干后再生成'); return }
+  const detail = await API.post('/v1/learning/books', { space_id: form.spaceId, title: form.topic,
+    goal: form.goalKey, depth: form.depth === 'sys' ? 'system' : form.depth });
+  nw = null; nwModal();
+  S.bk.job = detail.book.id; S.ws = 'learning'; DUTY.detail = detail; openPanel('forge');
+  if (form.team.outline) {
+    for (const chapter of detail.chapters)
+      await API.post('/v1/duties/tasks', { duty: 'learning.outline', target_id: chapter.id });
+  }
+  toast('已创建章节，大纲需要你逐章批准');
+}
+
+function dutyShelfItem(b) {
+  return `<li class="tli"><span class="tld">${esc(b.date)}</span><button class="tlc" data-act="bkOpen" data-id="${b.id}">
+    ${coverSvg(b,128)}<span class="tlt"><span class="tlk"><b class="kind">${b.kind}</b><span class="sbadge">${DUTY_STATE[b.status] || '—'}</span></span>
+    <span class="tlh">${esc(b.title)}</span><span class="tlx">${esc(b.desc)}</span>
+    <span class="tlf"><span class="small muted">当前分工</span><span class="agrow">${dutyChips(dutyTeam()) || '未分配'}</span></span></span></button></li>`;
+}
+function dutyLog(t) {
+  const ref = t.status === 'done' && dutyBot(t.bot_id);
+  const role = ROLES.find(([r]) => DUTY_ROLES[r] === t.duty)?.[1] ||
+    ({ 'learning.rewrite':'改写', 'learning.questions':'出题' })[t.duty];
+  const label = esc(dutyLabel(t.bot_id));
+  const actions = t.status === 'done' && !t.feedback ? `<div class="fgact">${[['adopt','采纳'],['modify','提修改意见'],['reject','驳回']].map(([decision,name]) =>
+    `<button class="btn sm2" data-act="dutyFeedback" data-id="${t.id}" data-decision="${decision}">${name}</button>`).join('')}</div>` : '';
+  return `<li><span class="small muted">${esc(t.created_at.slice(5,16).replace('T',' '))}</span>
+    ${ref ? `<button class="agc kb-bot sm" data-act="dutyReference" data-id="${t.id}" title="转到对话，仅填入私聊草稿">${label} ${ic('chat',11)}</button>` : `<span class="agc kb-bot sm">${label}</span>`}
+    <div class="small">${esc(role || t.duty)} · ${DUTY_STATE[t.status] || '—'}
+    ${t.draft ? `<details><summary>查看草稿</summary><p style="overflow-wrap:anywhere">${esc(JSON.stringify(t.draft))}</p></details>` : ''}
+    ${t.feedback ? esc(({adopt:'已采纳',modify:'已提修改意见',reject:'已驳回'})[t.feedback.decision] || '已反馈') : actions}</div></li>`;
+}
+function dutyOutline(c) {
+  const pending = DUTY.tasks.some(t => t.subject.chapter_id === c.id && t.duty === 'learning.outline' &&
+    ['running','waiting','paused','queued'].includes(t.status));
+  const parts = c.outline.parts.map(p => esc(p.heading) + ' · ' + esc(p.labels.join('、'))).join('<br>');
+  const writer = DUTY.assigned['learning.write'];
+  return `<div class="fgact"><div><b>${c.idx + 1}. ${esc(c.title)}</b><p class="small">${parts}</p>
+    ${c.outline.missing?.length ? `<p class="small muted">缺少：${esc(c.outline.missing.join('、'))}</p>` : ''}
+    <button class="btn primary sm2" data-act="dutyApprove" data-id="${c.id}" data-version="${c.version}" ${pending ? 'disabled' : ''}>${pending ? '等待 Bot 提交大纲' : writer ? '批准大纲，开始写' : '批准大纲'}</button></div></div>`;
+}
+function dutyForge() {
+  if (!DUTY.assigned || DUTY.failed) return `<div class="empty">${DUTY.failed ? '加载分工失败，请重新打开' : '正在加载分工'}</div>`;
+  const b = DUTY.books.find(book => book.id === S.bk.job);
+  const chapters = DUTY.detail?.book.id === b?.id ? DUTY.detail?.chapters || [] : [];
+  const team = dutyTeam();
+  return `<div class="forge"><div class="fgtabs">${DUTY.books.map(book =>
+    `<button aria-pressed="${book.id === b?.id}" data-act="fgJob" data-id="${book.id}">${esc(book.title)} <span class="small muted">${DUTY_STATE[book.status] || '—'}</span></button>`).join('')}</div>
+    ${b ? `<div class="fghead">${coverSvg(b,70)}<div><b class="fgt">${esc(b.title)}</b><p class="small muted">${DUTY_STATE[b.status] || '—'}</p></div></div>` : ''}
+    <ol class="lanes">${ROLES.map(([r,n,d]) => {
+      const task = DUTY.tasks.find(t => t.duty === DUTY_ROLES[r] && ((b && t.subject.space_id === b.space_id) ||
+        chapters.some(c => c.id === t.subject.chapter_id)));
+      const state = task?.status === 'running' ? 'run' : task?.status === 'done' ? 'done' : 'queue';
+      return `<li class="lane ${state}"><span class="lnum">${state === 'done' ? ic('check',14) : state === 'run' ? '<span class="dotpulse"></span>' : ''}</span>
+        <div class="lmain"><div class="row"><b>${n}</b><span class="pill2">${DUTY_STATE[task?.status] || (team[r] ? '已分配' : '未分配')}</span>
+        <label class="agsel"><span class="sr-only">${n}由谁做</span><select data-act="fgAgent" data-r="${r}">${dutyOptions(team[r])}</select></label></div>
+        <p class="small muted">${d}</p>${r === 'outline' ? chapters.filter(c => c.status === 'outline').map(dutyOutline).join('') : ''}</div></li>`;
+    }).join('')}</ol>
+    <div class="rcard"><b>${ic('history',14)} 协作记录 · 全部学习空间</b><ul class="fglog">${DUTY.tasks.map(dutyLog).join('') || '<li>暂无协作记录</li>'}</ul>
+    <p class="small muted">点击 Bot 可引用到私聊草稿。反馈只记录到该 Bot 的记忆，批准大纲需单独操作。</p></div></div>`;
+}
+// The prototype shares one composer. Keep unsent text isolated across rooms and workspaces.
+const roomDrafts = new Map();
+let draftRoom = null;
+function syncDraftRoom() {
+  const input = document.getElementById('ask');
+  const key = S.ws + ':' + S.conv[S.ws];
+  if (!input || key === draftRoom) return;
+  if (draftRoom !== null) {
+    if (input.value) roomDrafts.set(draftRoom, input.value);
+    else roomDrafts.delete(draftRoom);
+    input.value = roomDrafts.get(key) || '';
+  }
+  draftRoom = key;
+}
+async function dutyReference(task) {
+  const ref = await API.get('/v1/duties/tasks/' + task.id + '/reference');
+  const cid = LIVE.keyOf[task.bot_id];
+  if (!dutyBot(task.bot_id) || task.status !== 'done' || ref.bot_id !== task.bot_id || !cid || cid === 'g' ||
+      LIVE.idOf[cid] !== task.bot_id || !WS.learning.convs.some(c => c.id === cid)) throw Error();
+  syncDraftRoom();
+  S.ws = 'learning'; S.conv.learning = cid; S.asst = true; S.atab = 'chat'; S.fs = null;
+  render();
+  const input = document.getElementById('ask');
+  input.value = (input.value ? input.value + '\n' : '') + ref.text;
+  input.focus();
+  await loadMessages('learning',cid);
+}
+async function dutyFeedback(task, decision) {
+  if (!task || task.status !== 'done' || task.feedback) return;
+  const note = decision === 'modify' ? prompt('修改意见会记入这个 Bot 的记忆（最多 500 字）') : '';
+  if (note === null) return;
+  if (decision === 'modify' && (!note.trim() || note.length > 500)) return toast('请填写 1 至 500 字的修改意见');
+  await API.post('/v1/duties/tasks/' + task.id + '/feedback', { decision, note });
+  toast('反馈已记录，未发布草稿');
+}
+async function dutyAction(work) {
+  if (DUTY.busy) return;
+  DUTY.busy = true;
+  try { await work?.() }
+  catch (_) { toast('操作未全部完成，请核对最新分工和协作记录') }
+  finally { await liveDuties(); DUTY.busy = false; render() }
+}
+document.addEventListener('change', e => {
+  if (!LIVE.on || e.target.dataset.act !== 'fgAgent') return;
+  e.stopImmediatePropagation();
+  const r = e.target.dataset.r;
+  dutyAction(() => assignDuties({ [r]: e.target.value }, dutyTeam()));
+}, true);
+document.addEventListener('click', e => {
+  if (!LIVE.on) return;
+  const b = e.target.closest('[data-act]');
+  if (!b) return;
+  const { act, id, version, decision } = b.dataset;
+  if (nw?.real && DUTY.busy && act.startsWith('nw')) { e.stopImmediatePropagation(); return }
+  if (act === 'lNew') { e.stopImmediatePropagation(); openDutyWizard(); return }
+  if (nw?.real && (act === 'nwGoal' || act === 'nwDepth')) nw.topic = document.getElementById('nwT').value;
+  if (nw?.real && act === 'nwNext') {
+    e.stopImmediatePropagation();
+    if (nw.step === 1) {
+      nw.topic = document.getElementById('nwT').value.trim();
+      if (nw.canCreate && (!nw.topic || nw.topic.length > 80)) return toast('请输入 1 至 80 字的标题');
+      nw.goalKey = Object.keys(DUTY_GOALS).find(key => DUTY_GOALS[key] === nw.goal);
+    }
+    nw.step++; nwModal(); return;
+  }
+  if (nw?.real && act === 'nwGo') { e.stopImmediatePropagation(); dutyAction(() => startDutyBook(nw)); return }
+  if (['bkOpen','goForge','fgJob'].includes(act)) {
+    e.stopImmediatePropagation();
+    const book = DUTY.books.find(b => b.id === id) || DUTY.books.find(b => b.status === id);
+    if (book) { S.bk.job = book.id; if (COURSES[book.space_id]?._real) S.lc = book.space_id }
+    S.ws = 'learning'; openPanel('forge'); render();
+    dutyAction(); return;
+  }
+  if (!['dutyReference','dutyFeedback','dutyApprove'].includes(act)) return;
+  e.stopImmediatePropagation();
+  const task = DUTY.tasks.find(t => t.id === id);
+  if (act === 'dutyReference') {
+    if (task) dutyReference(task).catch(() => toast('无法引用到此 Bot 的私聊'));
+    return;
+  }
+  if (act === 'dutyFeedback') { dutyAction(() => dutyFeedback(task, decision)); return }
+  dutyAction(async () => {
+    const writer = DUTY.assigned['learning.write'];
+    if (writer && dutyBot(writer)?.status !== 'active') return toast('请选择可用的写作 Bot');
+    await API.post('/v1/learning/chapters/' + id + '/outline/approve', { version: Number(version), writer });
+    toast(writer ? '已批准大纲，写作任务已提交' : '已批准大纲');
+  });
+}, true);
+setInterval(async () => {
+  if (!LIVE.on || DUTY.busy || document.visibilityState !== 'visible' || !document.querySelector('.forge') ||
+      document.activeElement?.closest('.forge') || !DUTY.tasks.some(t => ['queued','running','waiting'].includes(t.status))) return;
+  await liveDuties();
+  if (!DUTY.busy && document.querySelector('.forge') && !document.activeElement?.closest('.forge')) renderMain();
+}, 12000);
+// End learning duties.
+
 function learnBots() { return LIVE.spaces?.learning || null }
 async function liveLearning() {
   const spaces = await API.get('/v1/learning/spaces').catch(() => null);
   if (!spaces) return;
   LEARN.on = true; LEARN.spaces = spaces;
+  await liveDuties();
   if (!spaces.length) return;   // 还没有学习空间：保留示例教程
   const graphs = await Promise.all(spaces.map(s => API.get('/v1/learning/graph?space=' + s.id).catch(() => null)));
   const sources = await Promise.all(spaces.map(s => API.get('/v1/learning/sources?space=' + s.id).catch(() => [])));
@@ -931,7 +1189,7 @@ kmModeHtml = function () {
   if (c && ['feynman', 'review', 'interview'].includes(k.mode) && !c.feyn.length)
     return `<div class="kempty"><p>${{ feynman: '费曼练习', review: '复习', interview: '面试追问' }[k.mode]}要等这门课的学习内容（章节和题目）生成后才有。</p><p class="small muted">现在可以先在「挂接」里确认候选联系，或在「预习」里标出哪些已经懂。</p></div>`;
   if (c && k.mode === 'hook' && !c.hook.sugg.length)
-    return `<div class="kempty"><p>没有等你确认的候选联系。</p><p class="small muted">导入资料后，学习教练会抽出知识点和联系：把握大的简单联系自动接入（网上画虚线，复习时顺带核对），其余放在这里等你确认。</p><button class="btn sm2" data-act="lImport">导入资料</button></div>`;
+    return `<div class="kempty"><p>没有等你确认的候选联系。</p><p class="small muted">分配资料整理 Bot 后，导入资料时会抽出知识点和联系：把握大的简单联系自动接入（网上画虚线，复习时顺带核对），其余放在这里等你确认。</p><button class="btn sm2" data-act="lImport">导入资料</button></div>`;
   return _kmModeHtmlLive();
 };
 async function learnThen(work, okText) {
@@ -941,7 +1199,7 @@ async function learnThen(work, okText) {
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
   const act = b.dataset.act;
-  // 导入资料：真实流程（选「粘贴」→ 用途 → 交给学习教练）
+  // 导入资料：仅向已分配的专职 Bot 提交无会话抽取任务。
   if (imp && LEARN.on && ['impNext', 'impCommit'].includes(act)) {
     if (act === 'impNext' && imp.step === 1) {
       e.stopImmediatePropagation();
@@ -952,7 +1210,8 @@ document.addEventListener('click', e => {
     }
     if (act === 'impCommit' && imp.real) {
       e.stopImmediatePropagation();
-      const bots = learnBots(); const coach = bots?.bot_ids?.[0];
+      const assigned = DUTY.assigned?.['learning.extract'];
+      const coach = !DUTY.failed && dutyBot(assigned)?.status === 'active' ? assigned : null;
       const pur = imp.pur, name = (imp.name || '').trim().slice(0, 80) || '新的学习', to = imp.to, text = imp.text;
       imp = null; impModal();
       learnThen((async () => {
@@ -960,9 +1219,9 @@ document.addEventListener('click', e => {
         if (!spaceId) spaceId = (await API.post('/v1/learning/spaces', { title: name, kind: 'interview' })).id;
         S.lc = spaceId;
         const r = await API.post('/v1/learning/sources', { title: (text.split('\n')[0] || name).slice(0, 80), text: text.slice(0, 200000), space_id: spaceId,
-          ...(coach && bots.group_id ? { extract_with: coach, chat: bots.group_id } : {}) });
+          ...(coach ? { extract_with: coach } : {}) });
         return r;
-      })(), coach ? '已交给学习教练抽取：候选会进入「挂接」，过程在学习群聊里' : '资料已保存');
+      })(), coach ? '已提交专职抽取任务，候选会进入「挂接」' : '资料已保存');
       return;
     }
   }
