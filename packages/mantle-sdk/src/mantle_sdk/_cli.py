@@ -7,7 +7,8 @@
     baseline list|reported|reproduced
     run show|mark|summary|events|diagnoses      link add|back      error-class add
     board list|show|create|update|refresh     report list|generate      draft check
-    snapshot --print|list|show|create|status|version    export table    audit list
+    snapshot --print|list|show|create|status|version    export table
+    audit list    candidate list|show
 
 ``MANTLE_URL``, ``MANTLE_TOKEN`` and ``MANTLE_SCOPE`` configure the server and project. Output is
 JSON so scripts and schedulers can use it.
@@ -19,7 +20,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ._client import _AUDIT_ACTORS, Client, connect
+from ._client import _AUDIT_ACTORS, _CANDIDATE_STATES, Client, connect
 from ._run import MantleError
 
 GROUPS = (
@@ -35,6 +36,7 @@ GROUPS = (
     "error-class",
     "board",
     "audit",
+    "candidate",
     "report",
     "draft",
     "snapshot",
@@ -211,6 +213,12 @@ def _parser() -> argparse.ArgumentParser:
     ea.add_argument("pattern")
     ea.add_argument("--field", default="message", choices=("exc_type", "message", "stderr"))
 
+    candidate = g.add_parser(
+        "candidate", description="Read summaries. Only the owner can decide in the browser."
+    ).add_subparsers(dest="action", required=True)
+    candidate.add_parser("list").add_argument("--status", choices=_CANDIDATE_STATES)
+    candidate.add_parser("show").add_argument("candidate_id")
+
     audit = (
         g.add_parser("audit")
         .add_subparsers(dest="action", required=True)
@@ -288,6 +296,10 @@ def _json_file(path: Path) -> dict[str, Any]:
 
 def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911, PLR0912
     g, a = args.group, getattr(args, "action", None)
+    if g == "candidate":
+        if a == "list":
+            return client.candidates(status=args.status)
+        return client.candidate(args.candidate_id)
     if g == "audit":
         return client.actions(actor=args.actor, cursor=args.cursor, limit=args.limit)
     if g == "report":

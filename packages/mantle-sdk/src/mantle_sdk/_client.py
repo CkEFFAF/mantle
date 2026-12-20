@@ -45,6 +45,20 @@ def _q(**params: Any) -> str:
     return ("?" + urlencode(clean)) if clean else ""
 
 
+_CANDIDATE_STATES = ("pending", "accepted", "rejected")
+_CANDIDATE_FIELDS = frozenset(
+    {
+        "id",
+        "scope_id",
+        "bot_id",
+        "run_id",
+        "tool",
+        "created_at",
+        "status",
+        "version",
+        "decided_at",
+    }
+)
 _AUDIT_ACTORS = ("user", "bot", "sdk", "rule", "system")
 _AUDIT_FIELDS = frozenset(
     {
@@ -137,6 +151,35 @@ def _check_action(row: Any, scope: str, actor: str | None) -> None:
     for field in ("id", "target_id", "actor_id", "run_id"):
         if field in ("id", "target_id") or row[field] is not None:
             _research_id(row[field])
+
+
+def _check_candidate(
+    row: dict[str, Any],
+    scope: str,
+    *,
+    candidate_id: str | None = None,
+    status: str | None = None,
+) -> None:
+    if (
+        set(row) != _CANDIDATE_FIELDS
+        or row["scope_id"] != scope
+        or (candidate_id is not None and row["id"] != candidate_id)
+        or row["status"] not in _CANDIDATE_STATES
+        or (status is not None and row["status"] != status)
+        or not isinstance(row["tool"], str)
+        or not row["tool"].startswith("research.")
+        or not isinstance(row["created_at"], str)
+        or type(row["version"]) is not int
+        or row["version"] < 1
+    ):
+        raise MantleError("Invalid research candidate summary")
+    for field in ("id", "bot_id", "run_id"):
+        _research_id(row[field])
+    if row["status"] == "pending":
+        if row["decided_at"] is not None:
+            raise MantleError("Invalid pending candidate")
+    elif not isinstance(row["decided_at"], str):
+        raise MantleError("Invalid candidate decision")
 
 
 class Client:
@@ -574,6 +617,28 @@ class Client:
         ):
             raise MantleError("Invalid comparison table response")
         return {"text": result["text"], "warnings": warnings}
+
+    def candidates(
+        self, *, status: str | None = None, scope: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Read up to 100 project candidate summaries. Review proposals in the browser."""
+        if status is not None and status not in _CANDIDATE_STATES:
+            raise MantleError("Invalid candidate status")
+        project = self._scope(scope)
+        rows = self._objects("GET", "/v1/research/candidates" + _q(scope=project, status=status))
+        if len(rows) > 100:
+            raise MantleError("Invalid research candidate list")
+        for row in rows:
+            _check_candidate(row, project, status=status)
+        return rows
+
+    def candidate(self, candidate_id: str, *, scope: str | None = None) -> dict[str, Any]:
+        """Return a summary. Acceptance designates a draft and never executes its tool."""
+        key = _research_id(candidate_id)
+        project = self._scope(scope)
+        row = self._object("GET", f"/v1/research/candidates/{key}" + _q(scope=project))
+        _check_candidate(row, project, candidate_id=key)
+        return row
 
     def actions(
         self,

@@ -153,6 +153,28 @@ replaces the selected library document's research references with those in the
 submitted text. This requires read and write access. It leaves the document
 body unchanged. Check the complete draft before replacing references.
 
+## Research candidates
+
+Use `experiments.read` with `MANTLE_SCOPE` set to a project. The list includes
+the 100 most recent matching suggestions. Omit `--status` to include pending,
+accepted and rejected items.
+
+```sh
+python -m mantle_sdk candidate list --status pending
+python -m mantle_sdk candidate show "$CANDIDATE_ID"
+```
+
+```python
+client = mantle.connect()
+for summary in client.candidates(status="pending"):
+    current = client.candidate(summary["id"])
+    print(current["tool"], current["status"], current["version"])
+```
+
+The SDK and CLI return metadata only. Viewing the proposal and accepting or
+rejecting it require the owner's browser session. An accepted proposal remains
+a draft. It never executes a tool, stops a run or grants approval for an evaluation.
+
 ## Project audit
 
 Set `MANTLE_SCOPE` to a single project and use a token with `experiments.read`.
