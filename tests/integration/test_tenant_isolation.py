@@ -77,6 +77,7 @@ from mantle.substrate.repository import PostgresScopeRepository
 from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_auto import PostgresAutoStore
 from mantle.substrate.research_boards import PostgresBoardStore
+from mantle.substrate.research_candidates import PostgresCandidateStore
 from mantle.substrate.research_events import PostgresEventStore
 from mantle.substrate.research_findings import PostgresFindingStore
 from mantle.substrate.research_queue import PostgresQueueStore
@@ -540,6 +541,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresAutoStore,
             PostgresBoardStore,
             PostgresReportStore,
+            PostgresCandidateStore,
             PostgresCollectionStore,
             PostgresContinuityStore,
             PostgresLibraryStore,
@@ -846,6 +848,9 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "latest_run",
                 "metric_values",
             )
+        }
+        | {  # test_research_candidates_store.py
+            f"PostgresCandidateStore.{op}" for op in ("propose", "candidates", "get", "decide")
         }
         | {  # test_research_reports_store.py
             f"PostgresReportStore.{op}"

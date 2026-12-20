@@ -512,6 +512,7 @@ _EVENT_MODELS: Mapping[str, type[BaseModel]] = MappingProxyType(
         "research.run.changed": _ResearchPayload,
         "research.claim.changed": _ResearchPayload,
         "research.board.changed": _ResearchPayload,
+        "research.candidate.changed": _ResearchPayload,
         "research.snapshot.stale": _ResearchPayload,
         "summary.created": _SummaryPayload,
     }
