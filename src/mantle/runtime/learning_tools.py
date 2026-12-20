@@ -49,7 +49,19 @@ def build_learning_tools(
     write_section: WriteSection | None = None,
     write_question: WriteQuestion | None = None,
     suggest_edit: WriteQuestion | None = None,
+    write_visual: WriteQuestion | None = None,
 ) -> list[Tool]:
+    async def visual(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        assert write_visual is not None
+        try:
+            return ToolResult(await write_visual(call.tenant, dict(args), call.bot.name))
+        except InvalidLearning as error:
+            raise ToolError(f"Invalid visual: {error}") from None
+        except LearningNotFound:
+            raise ToolError("No such learning space or point") from None
+        except LearningConflict:
+            raise ToolError("A visual with this key already exists in the space") from None
+
     async def edit(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         assert suggest_edit is not None
         try:
@@ -283,6 +295,43 @@ def build_learning_tools(
                 )
             ]
             if suggest_edit is not None
+            else []
+        ),
+        *(
+            [
+                Tool(
+                    "learning.visual.write",
+                    "Propose a diagram for the user's library: a component spec (m31a §3: components of"
+                    " types tokens/vector/matrix/heatmap/pagetree/chain/lanes/numberline/bars/flowbox/box/"
+                    "arrow/label, steps with captions, legend variables only) and its explanation (what,"
+                    " legend, steps — one per spec step, ≥ 2 myths, remember, quiz {q, a}). It waits as a"
+                    " candidate until the user approves.",
+                    {
+                        "type": "object",
+                        "properties": {
+                            "space_id": {"type": "string", "maxLength": 36},
+                            "key": {"type": "string", "maxLength": 40},
+                            "title": {"type": "string", "minLength": 1, "maxLength": 80},
+                            "kind": {
+                                "type": "string",
+                                "enum": ["flow", "lab", "structure", "sequence"],
+                            },
+                            "spec": {"type": "object"},
+                            "explanation": {"type": "object"},
+                            "node_ids": {
+                                "type": "array",
+                                "items": {"type": "string", "maxLength": 36},
+                                "maxItems": 12,
+                            },
+                        },
+                        "required": ["space_id", "key", "title", "kind", "spec", "explanation"],
+                        "additionalProperties": False,
+                    },
+                    "record.write",
+                    visual,
+                )
+            ]
+            if write_visual is not None
             else []
         ),
     ]

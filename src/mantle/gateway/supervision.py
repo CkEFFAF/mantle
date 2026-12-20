@@ -85,6 +85,7 @@ from .routes.learning import bot_callables as learning_callables
 from .routes.learning_content import content_callables
 from .routes.learning_exams import question_writer
 from .routes.learning_marks import edit_suggester
+from .routes.learning_visuals import visual_writer
 from .wake import PrepareWake
 
 HISTORY = 20
@@ -217,6 +218,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 write_section=learning_write,
                 write_question=question_writer(database, clock, ids),
                 suggest_edit=edit_suggester(database, clock, ids),
+                write_visual=visual_writer(database, clock, ids),
             ),
             *build_experiment_tools(
                 PostgresExperimentStore(database),

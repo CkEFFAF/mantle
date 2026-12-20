@@ -73,6 +73,7 @@ WORKSPACE_TOOLS = frozenset(
         "learning.section.write",
         "learning.question.write",
         "learning.edit.suggest",
+        "learning.visual.write",
     }
 )
 """Offered to the dedicated bots of the research, learning and daily workspaces (0007 §3), whose
