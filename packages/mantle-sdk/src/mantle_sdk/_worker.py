@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from ._client import Client
+from ._client import Client, _research_id
 from ._research import Events
 from ._supervise import supervise
 
@@ -154,6 +154,7 @@ class Worker:
         # Receipts are sent by the polling thread, independently of child lifetime.
         self._receipts: dict[str, int] = {}
         self._lock = threading.Lock()
+        self._dispatch_failed = threading.Event()
 
     def report(self) -> None:
         with self._lock:
@@ -238,14 +239,17 @@ class Worker:
         return reply if reply and reply.get("item") else None
 
     def open_run(self, item: dict[str, Any], claim: dict[str, Any]) -> str | None:
-        """Create the run before the process starts, linked to the variant and the queue item, so
-        events from the supervisor (even without the SDK in the script) and the script's own
-        metrics land on the same run. Best effort: without it the item still runs."""
+        """Return an acknowledged queue link before the supervisor may spawn the command."""
         import re
 
+        item_id = self._project_item(item)
+        if item_id is None:
+            return None
+        run_id = None
         match = re.search(r"project:([A-Za-z0-9][A-Za-z0-9_.-]{0,99})", self.scope)
         variant = str(claim.get("env", {}).get("MANTLE_VARIANT", "queue"))
         try:
+            variant_id = _research_id(item.get("variant_id"))
             reply = self.client.call(
                 "POST",
                 "/v1/experiments",
@@ -259,27 +263,62 @@ class Worker:
                 },
                 ok=(201,),
             )
-            run_id = str(reply["id"])
-            self.client.call(
+            run_id = _research_id(reply["id"])
+            link = self.client.call(
                 "PUT",
                 f"/v1/research/runs/{run_id}",
                 {
-                    "variant_id": item.get("variant_id"),
-                    "queue_item_id": item["id"],
+                    "variant_id": variant_id,
+                    "queue_item_id": item_id,
                     "snapshot": {},
                     "launched_by": {"kind": "user", "via": "queue"},
                 },
             )
+            if (
+                link.get("experiment_id") != run_id
+                or link.get("variant_id") != variant_id
+                or link.get("queue_item_id") != item_id
+                or link.get("end_reason") is not None
+            ):
+                raise ValueError("Unexpected queue link")
             return run_id
-        except Exception:  # noqa: BLE001
-            print(
-                "mantle: could not create the run for this queue item; it will run unlinked",
-                file=sys.stderr,
-            )
+        except Exception:  # noqa: BLE001 - never forward remote errors or run an untracked command
+            if run_id:
+                try:
+                    self.client.call("PATCH", f"/v1/experiments/{run_id}", {"status": "failed"})
+                except Exception:  # noqa: BLE001 - stale heartbeat reconciliation will close it
+                    print("mantle: could not close the unstarted run", file=sys.stderr)
+            try:
+                self.client.call(
+                    "POST",
+                    f"/v1/research/queue/items/{item_id}/failed",
+                    {"note": "could not register the run"},
+                )
+            except Exception:  # noqa: BLE001
+                print("mantle: could not report the item state", file=sys.stderr)
+            raise ValueError("Queue registration failed") from None
+
+    def _project_item(self, item: dict[str, Any]) -> str | None:
+        # Compatibility for unscoped legacy claims only. Missing data from a
+        # project queue must never cause execution without an archive entry.
+        if (
+            not self.scope.startswith("user:")
+            and "scope_id" not in item
+            and "variant_id" not in item
+        ):
             return None
+        key = _research_id(item.get("id"))
+        if (
+            key != item["id"]
+            or item.get("scope_id") != self.scope
+            or item.get("device_id") != self.device_id
+        ):
+            raise ValueError("Unexpected queue placement")
+        return key
 
     def launch(self, claim: dict[str, Any]) -> threading.Thread:
         item = claim["item"]
+        self._project_item(item)
         workdir = Path(os.path.expanduser(item["workdir"]))
         try:
             command = shlex.split(item["command"])
@@ -317,11 +356,20 @@ class Worker:
             started = False
             code = 127
             try:
-                self.client.call(
+                ack = self.client.call(
                     "POST",
                     f"/v1/research/queue/items/{item['id']}/started",
                     {"run_id": run_id} if run_id else {},
                 )
+                if run_id and (
+                    ack.get("run_id") != run_id
+                    or ack.get("state") != "running"
+                    or ack.get("variant_id") != item["variant_id"]
+                    or ack.get("id") != item["id"]
+                    or ack.get("scope_id") != self.scope
+                    or ack.get("device_id") != self.device_id
+                ):
+                    raise ValueError("Unexpected start receipt")
                 started = True
                 try:
                     code = supervise(command, events, env=env, cwd=str(workdir), on_start=register)
@@ -339,6 +387,7 @@ class Worker:
                     {"exit_code": code, **({"run_id": run_id} if run_id else {})},
                 )
             except Exception:  # noqa: BLE001
+                self._dispatch_failed.set()
                 path = "finished" if started else "failed"
                 payload = (
                     {"exit_code": code, **({"run_id": run_id} if run_id else {})}
@@ -379,5 +428,5 @@ class Worker:
                     if not self._receipts:
                         break
                     self._flush_receipts()
-                return int(bool(self._receipts))
+                return int(bool(self._receipts) or self._dispatch_failed.is_set())
             time.sleep(SAMPLE_EVERY_S)

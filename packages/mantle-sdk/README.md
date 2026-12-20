@@ -268,6 +268,12 @@ Start a worker only on a device you own and under an account suitable for execut
 the project's training commands. The worker inherits its local environment. Do not put
 credentials into queue commands, environment overrides or CLI arguments.
 
+For project queues, the worker registers the experiment before launching the command.
+It verifies the project, device, queue item, variant and run on the start receipt.
+A missing or mismatched receipt prevents execution. If registration or acknowledgement
+fails, check the queue and experiment state before retrying. The worker attempts
+to report the failure and returns a nonzero status in single-claim mode.
+
 ```sh
 python -m mantle_sdk queue submit edge-pool/v2 --cmd "python train.py" --workdir ./vision --gpus 1
 python -m mantle_sdk queue list
