@@ -63,6 +63,7 @@ from mantle.substrate.experiments import PostgresExperimentStore
 from mantle.substrate.inbox import PostgresInboxStore
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job, JobDraft
+from mantle.substrate.learning import PostgresLearningStore
 from mantle.substrate.library import PostgresLibraryStore
 from mantle.substrate.library_protocol import Blob, Missing
 from mantle.substrate.memory import PostgresMemoryStore
@@ -333,6 +334,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         records=records,
         scopes=PostgresScopeStore(database, events),
         workspaces=memory_settings,
+        learning=PostgresLearningStore(database),
         clock=clock,
     )
     traces = PostgresContextTraceStore(database)
@@ -430,6 +432,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 embedding=embedding,
                 query_trust=trust,
                 query_source=source,
+                include_learning=any(t.name == "learning.explain_from_known" for t in tools),
             )
             assembled = replace(assembled, wake=handle.wake)
             if permissions is None:

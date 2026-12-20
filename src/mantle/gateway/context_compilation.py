@@ -16,11 +16,14 @@ from mantle.runtime.model import ToolDef
 from mantle.substrate.bots_protocol import Bot
 from mantle.substrate.context_protocol import ContextPiece, ContextSearch, ContextSource
 from mantle.substrate.conversations_protocol import Conversation, ConversationStore
+from mantle.substrate.learning_protocol import LearningStore
 from mantle.substrate.memory_protocol import Embedding, MemoryItem, MemoryNotFound, MemoryStore
 from mantle.substrate.records_protocol import RecordStore
 from mantle.substrate.refs_protocol import Ref, RefNotFound, RefStore
 from mantle.substrate.scopes_protocol import ScopeStore
 from mantle.substrate.workspaces_protocol import WorkspaceStore
+
+from .learning_context import learning_known
 
 _RECENT_MESSAGES = 32
 CONTEXT_OUTPUT_TOKENS = 1024
@@ -77,6 +80,7 @@ class ContextCompilation:
         scopes: ScopeStore,
         clock: Clock,
         workspaces: WorkspaceStore | None = None,
+        learning: LearningStore | None = None,
     ) -> None:
         self._source = source
         self._conversations = conversations
@@ -86,6 +90,7 @@ class ContextCompilation:
         self._scopes = scopes
         self._clock = clock
         self._workspaces = workspaces
+        self._learning = learning
 
     async def prepare(
         self,
@@ -106,6 +111,7 @@ class ContextCompilation:
         query_trust: TrustLevel = "trusted",
         query_source: RefId = "message:current",
         embedding: Embedding | None = None,
+        include_learning: bool = False,
     ) -> CompileRequest:
         now = self._clock.now()
         personal = f"user:{ctx.user_id}"
@@ -145,6 +151,24 @@ class ContextCompilation:
             ),
         )
         candidates = tuple(c for c in candidates if boundary.allows_default_memory(c.scope_id))
+        if (
+            include_learning
+            and conversation is not None
+            and self._learning is not None
+            and self._workspaces is not None
+        ):
+            candidates += await learning_known(
+                self._learning,
+                self._workspaces,
+                self._scopes,
+                ctx,
+                bot,
+                conversation,
+                boundary,
+                query[:2000],
+                query_trust,
+                now,
+            )
         return CompileRequest(
             boundary=boundary,
             now=now,

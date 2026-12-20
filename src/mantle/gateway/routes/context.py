@@ -19,6 +19,7 @@ from mantle.substrate.context_traces import PostgresContextTraceStore
 from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.conversations_protocol import MAX_TEXT
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.learning import PostgresLearningStore
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.records import PostgresRecordStore
 from mantle.substrate.refs import PostgresRefStore
@@ -90,6 +91,7 @@ async def preview_context(
         records=PostgresRecordStore(database, events),
         scopes=PostgresScopeStore(database, events),
         workspaces=PostgresWorkspaceStore(database),
+        learning=PostgresLearningStore(database),
         clock=clock,
     )
     model_router = process_router(request.app, database)
@@ -116,6 +118,7 @@ async def preview_context(
         output_tokens=CONTEXT_OUTPUT_TOKENS,
         tool_tokens=tool_token_cost(estimator, tools),
         embedding=embedding,
+        include_learning=any(t.name == "learning.explain_from_known" for t in tools),
     )
     try:
         result, _ = ContextCompiler(estimator).fit(prepared, windows)
