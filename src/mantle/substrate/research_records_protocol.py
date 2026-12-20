@@ -16,6 +16,8 @@ from uuid import UUID
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
+from .research_protocol import InvalidResearch, check_scope
+
 type Subject = Literal["project", "idea", "variant"]
 SPEC_KEYS = frozenset(
     {"metrics", "primary", "baselines", "figures", "params", "remove", "eval_set"}
@@ -47,6 +49,20 @@ class ExpRecord:
     notes: JsonObject = field(default_factory=dict)
     """Why the variant exists and what came of it: rationale, decided_from, hypothesis, analysis."""
     updated_at: datetime | None = None
+
+
+def subject_key(
+    ctx: TenantContext, scope_id: str, subject: Subject, subject_id: UUID | None
+) -> str:
+    try:
+        check_scope(ctx, scope_id)
+    except InvalidResearch:
+        raise ExpRecordNotFound from None
+    if subject == "project" and subject_id is None:
+        return "project"
+    if subject in ("idea", "variant") and isinstance(subject_id, UUID):
+        return str(subject_id)
+    raise InvalidExpRecord("subject")
 
 
 def check_spec(spec: JsonObject) -> None:
@@ -95,6 +111,8 @@ EXPECT = ("up", "down", "flat")
 
 
 def check_notes(notes: JsonObject) -> None:
+    if len(json.dumps(notes, ensure_ascii=False).encode()) > 16384:
+        raise InvalidExpRecord("notes")
     if set(notes) - {"rationale", "hypothesis", "analysis", "decided_from", "expect"}:
         raise InvalidExpRecord("notes")
     for key, limit in NOTE_LIMITS.items():
@@ -124,7 +142,9 @@ def check_notes(notes: JsonObject) -> None:
 class ExpRecordStore(Protocol):
     async def get(
         self, ctx: TenantContext, scope_id: str, subject: Subject, subject_id: UUID | None
-    ) -> ExpRecord | None: ...
+    ) -> ExpRecord | None:
+        """None means no template. Missing project or mismatched subject raises ExpRecordNotFound."""
+        ...
 
     async def save(
         self, ctx: TenantContext, record: ExpRecord, now: datetime, *, expected: int | None = None

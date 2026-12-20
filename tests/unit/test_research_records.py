@@ -89,7 +89,7 @@ async def test_inheriting_variants_store_only_their_changes() -> None:
     ctx, scope = _ctx()
     ids = iter(UUID(int=i) for i in range(1, 1000))
     archive = Archive(InMemoryResearchStore(), lambda: next(ids), lambda: NOW)
-    records = Records(InMemoryExpRecordStore(), archive, None, lambda: NOW)  # type: ignore[arg-type]
+    records = Records(InMemoryExpRecordStore(archive.store, {scope}), archive, None, lambda: NOW)  # type: ignore[arg-type]
     idea = await archive.create_idea(ctx, scope, "edge-pool", "Edge pooling")
     v1 = await archive.derive(
         ctx, idea.id, "v1", "baseline", config={"lr": 0.001, "model": {"pool": "mean", "layers": 4}}
