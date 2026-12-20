@@ -1,5 +1,6 @@
 """Exam store contract: fake and PostgreSQL (0061)."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -19,9 +20,25 @@ from mantle.substrate.learning_content_fakes import InMemoryContentStore
 from mantle.substrate.learning_content_protocol import Book
 from mantle.substrate.learning_exam import PostgresExamStore
 from mantle.substrate.learning_exam_fakes import InMemoryExamStore
-from mantle.substrate.learning_exam_protocol import Attempt, ExamSession, ExamStore, Question
+from mantle.substrate.learning_exam_protocol import (
+    Attempt,
+    ExamReview,
+    ExamSession,
+    ExamStore,
+    Question,
+    Settlement,
+)
 from mantle.substrate.learning_fakes import InMemoryLearningStore
-from mantle.substrate.learning_protocol import LearningConflict, LearningNotFound, Space
+from mantle.substrate.learning_practice import PostgresPracticeStore
+from mantle.substrate.learning_practice_fakes import InMemoryPracticeStore
+from mantle.substrate.learning_practice_protocol import Evidence, PracticeStore, ReviewState
+from mantle.substrate.learning_protocol import (
+    InvalidLearning,
+    LearningConflict,
+    LearningNotFound,
+    Node,
+    Space,
+)
 
 ME, THEM = TenantContext(OWNER), TenantContext(STRANGER)
 NOW = datetime(2026, 12, 20, 2, tzinfo=UTC)
@@ -40,6 +57,9 @@ async def exam_db(group_db: Database, migrated_database: DatabaseUrls) -> AsyncI
             conn.execute(
                 "DELETE FROM public.learn_spaces WHERE owner_id=ANY(%s::uuid[])",
                 ([OWNER, STRANGER],),
+            )
+            conn.execute(
+                "DELETE FROM public.learn_nodes WHERE owner_id=%s AND id=%s", (OWNER, uid(10))
             )
 
 
@@ -116,3 +136,73 @@ async def test_questions_sessions_attempts_and_isolation(
     ):
         with pytest.raises(LearningNotFound):
             await attempt
+
+
+async def test_slot_and_settlement_races_are_atomic(
+    stores: tuple[object, object, ExamStore], request: pytest.FixtureRequest
+) -> None:
+    store, book_id = await _book(stores)
+    node_id = uid(10)
+    await stores[0].save_node(ME, Node(node_id, "索引"), NOW)  # type: ignore[attr-defined]
+    practice: PracticeStore
+    if isinstance(store, InMemoryExamStore):
+        practice = InMemoryPracticeStore({(ME.user_id, node_id)})
+    else:
+        practice = PostgresPracticeStore(request.getfixturevalue("exam_db"))
+    q = await store.save_question(
+        ME,
+        Question(
+            uid(11),
+            book_id,
+            0,
+            node_id,
+            "tf",
+            {"q": "?", "statement": "s"},
+            {"value": True},
+            status="approved",
+        ),
+        NOW,
+    )
+    session = await store.save_session(ME, ExamSession(uid(12), "chapter", (q.id,), book_id), NOW)
+    attempt = Attempt(uid(13), session.id, q.id, 0, {"value": True}, 1, 0, False, 1, 1, NOW)
+    with pytest.raises(InvalidLearning):
+        await store.save_attempt(ME, replace(attempt, sub_idx=1))
+    answers = await asyncio.gather(
+        store.save_attempt(ME, attempt),
+        store.save_attempt(ME, replace(attempt, id=uid(14))),
+        return_exceptions=True,
+    )
+    assert sum(isinstance(a, LearningConflict) for a in answers) == 1
+    assert sum(isinstance(a, Attempt) for a in answers) == 1
+    assert len(await store.attempts(ME, session.id)) == 1
+    done = replace(session, state="finished", score=1.0, report={"score": 1}, finished_at=NOW)
+    review = ReviewState(node_id, 2.5, 5.0, NOW, NOW, 1, 0, ({"rating": 3},))
+    rating = Evidence(uid(15), node_id, "review", {"rating": 3}, NOW)
+    outcome = Evidence(
+        uid(16), node_id, "exam_pass", {"session_id": str(session.id), "exam_kind": "chapter"}, NOW
+    )
+    entry = ExamReview(None, review, rating, outcome)
+    # A duplicate key on the last insert must roll the session and review back too.
+    clash = replace(entry, outcome=replace(outcome, id=rating.id))
+    with pytest.raises(LearningConflict):
+        await store.save_session(
+            ME, done, NOW, expected=session.version, settlement=Settlement(practice, (clash,))
+        )
+    assert await store.get_session(ME, session.id) == session
+    assert await practice.reviews(ME) == [] and await practice.evidence(ME) == []
+    settlement = Settlement(practice, (entry,))
+    with pytest.raises(LearningNotFound):
+        await store.save_session(THEM, done, NOW, expected=1, settlement=settlement)
+    results = await asyncio.gather(
+        *[store.save_session(ME, done, NOW, expected=1, settlement=settlement) for _ in range(2)],
+        return_exceptions=True,
+    )
+    assert sum(isinstance(r, LearningConflict) for r in results) == 1
+    assert sum(isinstance(r, ExamSession) for r in results) == 1
+    assert await practice.reviews(ME) == [review]
+    assert await practice.evidence(ME) == [rating, outcome]
+    assert await practice.evidence(THEM) == [] and await practice.reviews(THEM) == []
+    with pytest.raises(LearningConflict):
+        await store.save_attempt(ME, replace(attempt, tries=2))
+    with pytest.raises(LearningConflict):
+        await store.save_session(ME, done, NOW, expected=2)

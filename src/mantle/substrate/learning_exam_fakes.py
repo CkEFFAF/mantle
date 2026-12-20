@@ -6,7 +6,15 @@ from uuid import UUID
 
 from mantle.core.tenancy import TenantContext
 
-from .learning_exam_protocol import Attempt, ExamSession, Question, QuestionStatus
+from .learning_exam_protocol import (
+    Attempt,
+    ExamSession,
+    Question,
+    QuestionStatus,
+    Settlement,
+    check_attempt,
+)
+from .learning_practice_fakes import InMemoryPracticeStore
 from .learning_protocol import LearningConflict, LearningNotFound
 
 
@@ -83,6 +91,7 @@ class InMemoryExamStore:
         now: datetime,
         *,
         expected: int | None = None,
+        settlement: Settlement | None = None,
     ) -> ExamSession:
         if session.book_id is not None and (ctx.user_id, session.book_id) not in self.books:
             raise LearningNotFound
@@ -91,15 +100,38 @@ class InMemoryExamStore:
         if expected is None:
             if current is not None:
                 raise LearningConflict(1)
+            if len(session.question_ids) != len(set(session.question_ids)):
+                raise LearningNotFound
             for qid in session.question_ids:
-                await self.get_question(ctx, qid)
+                item = await self.get_question(ctx, qid)
+                if item.status != "approved" or (
+                    session.book_id is not None and item.book_id != session.book_id
+                ):
+                    raise LearningNotFound
             saved = replace(session, version=1, started_at=now)
         else:
             if current is None:
                 raise LearningNotFound
-            if current.version != expected:
+            if current.version != expected or current.state != "running":
                 raise LearningConflict(current.version)
             saved = replace(session, version=expected + 1, started_at=current.started_at)
+            if settlement is not None:
+                practice = settlement.practice
+                if not isinstance(practice, InMemoryPracticeStore):
+                    raise TypeError("in-memory practice required")
+                staged = InMemoryPracticeStore(practice.nodes)
+                staged._reviews = practice._reviews.copy()
+                staged._evidence = practice._evidence.copy()
+                for entry in sorted(settlement.reviews, key=lambda r: r.state.node_id):
+                    await staged.save_review(
+                        ctx, entry.state, expected=entry.previous, evidence=entry.rating
+                    )
+                    if entry.outcome is not None:
+                        if (ctx.user_id, entry.outcome.id) in staged._evidence:
+                            raise LearningConflict(current.version)
+                        await staged.add_evidence(ctx, entry.outcome)
+                practice._reviews = staged._reviews
+                practice._evidence = staged._evidence
         self._sessions[key] = saved
         return saved
 
@@ -115,8 +147,15 @@ class InMemoryExamStore:
         session = await self.get_session(ctx, attempt.session_id)
         if attempt.question_id not in session.question_ids:
             raise LearningNotFound
-        await self.get_question(ctx, attempt.question_id)
-        self._attempts[(ctx.user_id, attempt.session_id, attempt.question_id, attempt.sub_idx)] = (
-            attempt
-        )
+        question = await self.get_question(ctx, attempt.question_id)
+        key = (ctx.user_id, attempt.session_id, attempt.question_id, attempt.sub_idx)
+        previous = self._attempts.get(key)
+        check_attempt(session, question, previous, attempt)
+        if previous:
+            attempt = replace(attempt, id=previous.id, created_at=previous.created_at)
+        elif any(
+            owner == ctx.user_id and a.id == attempt.id for (owner, *_), a in self._attempts.items()
+        ):
+            raise LearningConflict(session.version)
+        self._attempts[key] = attempt
         return attempt

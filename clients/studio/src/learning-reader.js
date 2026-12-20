@@ -39,7 +39,7 @@ function leaveReview() {
   const saved = reader.sections.find(s=>s.id===id)?.feedback || '';
   return text===saved || confirm('本节反馈还未保存。要放弃当前输入吗？');
 }
-async function openLiveBook(book) {
+async function openLiveBook(book,chapterIdx=null) {
   if (!readerId(book.id) || !LIVE.uid || !leaveReview()) return;
   closeReader();
   const r = reader = {owner:LIVE.uid, book, chapters:[], sections:null};
@@ -55,7 +55,7 @@ async function openLiveBook(book) {
     if (!activeReader(r)) return;
     r.book = dutyBook(detail.book);
     r.chapters = detail.chapters.sort((a,b) => a.idx - b.idx);
-    const index = r.chapters.findIndex(readableChapter);
+    const index = r.chapters.findIndex(c=>readableChapter(c) && (chapterIdx===null || c.idx===chapterIdx));
     if (index >= 0) return openLiveChapter(index);
     r.sections = [];
     renderMain();
@@ -269,14 +269,14 @@ function liveReaderHtml() {
           ${readerSectionMarks(r,k)}${readerEditStatus(r,k)}<label class="chk small" style="margin-left:auto"><input type="checkbox" data-act="secRead" data-i="${k}" ${s.read_at?'checked disabled':r.saving?'disabled':''}> ${r.marking===s.id?'保存中…':'读完了'}</label></div>
         ${draft ? reviewControls(r,s,k) : ''}</section>`).join('') ||
         `<div class="genph">${sections ? '本章暂无正文' : '正在读取章节…'} ${forge}</div>`}</div>
-      ${draft ? reviewFooter(r) : ''}<section class="bend"><div class="bnav">${move(i-1)}${nodes.length?'<button class="btn sm2" data-reader-review>进入复习</button>':''}${move(i+1)}</div></section></article>
+      ${draft ? reviewFooter(r) : ''}<section class="bend"><div class="qbox"><div class="qboxh"><h2>${ic('medal',18)} 本章考核</h2><button class="link small" data-reader-exam>考核中心 →</button></div></div><div class="bnav">${move(i-1)}${nodes.length?'<button class="btn sm2" data-reader-review>进入复习</button>':''}${move(i+1)}</div></section></article>
     <aside class="bkrail">${readerMarkRail(r)}<div class="rcard"><b>本章知识点</b><ul class="rnodes">${nodes.map(n=>`<li>${esc(n.label)}</li>`).join('')||'<li>暂无知识点</li>'}</ul></div>
       <div class="rcard"><b>学习空间资料 ${sources.length}</b><ul class="rsrc">${sources.map(s=>`<li>${esc(s.title)}</li>`).join('')}</ul></div>
       ${forge}</aside></div></div>`;
 }
 const sampleBook = PANEL_EXTRA.book;
 PANEL_EXTRA.book = () => LIVE.on ? liveReaderHtml() : sampleBook();
-for (const id of ['course','exam','lover','topics','cards','kmap']) {
+for (const id of ['course','lover','topics','cards','kmap']) {
   const example = PANEL_EXTRA[id];
   PANEL_EXTRA[id] = () => !LIVE.on || (id === 'kmap' && realCourse()) ? example() :
     readerUnavailable(id === 'kmap' ? '暂无可用的知识网。' : '此面板尚未接入学习数据。');

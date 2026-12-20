@@ -16,7 +16,7 @@ from mantle.substrate.database import Database
 from mantle.substrate.learning import PostgresLearningStore
 from mantle.substrate.learning_content import PostgresContentStore
 from mantle.substrate.learning_exam import PostgresExamStore
-from mantle.substrate.learning_exam_protocol import ExamSession, Question
+from mantle.substrate.learning_exam_protocol import Attempt, ExamSession, Question
 from mantle.substrate.learning_practice import PostgresPracticeStore
 from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
 
@@ -50,8 +50,9 @@ class QuestionReply(_Body):
     body: JsonObject
     status: str
     version: int
+    hint_count: int
     answer: JsonValue | None = None
-    """Only in the question bank (drafts and approvals), never in a running exam."""
+    """Only in unapproved drafts, never in a running exam."""
     explain: str | None = None
     hints: list[str] | None = None
 
@@ -70,17 +71,27 @@ class QuestionBody(_Body):
 
 
 class StatusBody(_Body):
-    version: int = Field(ge=1)
+    version: int = Field(ge=1, le=2147483647, strict=True)
     approved: bool
 
 
 class StartBody(_Body):
-    kind: Literal["chapter", "comprehensive", "retry"]
+    kind: Literal["chapter", "comprehensive", "retry", "periodic"]
     book_id: UUID | None = None
     chapter_idx: int | None = Field(default=None, ge=0, le=49)
     count: int = Field(default=8, ge=4, le=16)
     allow_hints: bool = True
     retry_of: UUID | None = None
+    preferred_types: list[str] = Field(default_factory=list, max_length=11)
+
+
+class ProgressReply(_Body):
+    question_id: UUID
+    sub_idx: int
+    tries: int
+    hints_used: int
+    final: bool
+    score: float
 
 
 class SessionReply(_Body):
@@ -94,19 +105,21 @@ class SessionReply(_Body):
     started_at: datetime | None
     finished_at: datetime | None
     version: int
+    question_count: int
+    progress: list[ProgressReply] = Field(default_factory=list)
     questions: list[QuestionReply] = Field(default_factory=list)
-
-
-class AnswerBody(_Body):
-    question_id: UUID
-    response: JsonValue = None
-    sub_idx: int = Field(default=0, ge=0, le=3)
-    give_up: bool = False
 
 
 class HintBody(_Body):
     question_id: UUID
-    sub_idx: int = Field(default=0, ge=0, le=3)
+    sub_idx: int = Field(default=0, ge=0, le=3, strict=True)
+    expected_tries: int | None = Field(default=None, ge=0, le=2, strict=True)
+    expected_hints_used: int | None = Field(default=None, ge=0, le=3, strict=True)
+
+
+class AnswerBody(HintBody):
+    response: JsonValue = None
+    give_up: bool = Field(default=False, strict=True)
 
 
 class ResultReply(_Body):
@@ -125,7 +138,7 @@ class HintReply(_Body):
 
 
 class FinishBody(_Body):
-    version: int = Field(ge=1)
+    version: int = Field(ge=1, le=2147483647, strict=True)
 
 
 def _question(q: Question, *, with_answer: bool) -> QuestionReply:
@@ -138,13 +151,31 @@ def _question(q: Question, *, with_answer: bool) -> QuestionReply:
         body=public_body(q) if not with_answer else dict(q.body),
         status=q.status,
         version=q.version,
+        hint_count=len(q.hints),
         answer=q.answer if with_answer else None,
         explain=q.explain if with_answer else None,
         hints=list(q.hints) if with_answer else None,
     )
 
 
-def _session(s: ExamSession, questions: list[Question] | None = None) -> SessionReply:
+def _session(
+    s: ExamSession, questions: list[Question] | None = None, attempts: list[Attempt] | None = None
+) -> SessionReply:
+    by_slot = {(a.question_id, a.sub_idx): a for a in attempts or []}
+    progress = []
+    for question in questions or []:
+        for index in range(question.parts):
+            attempt = by_slot.get((question.id, index))
+            progress.append(
+                ProgressReply(
+                    question_id=question.id,
+                    sub_idx=index,
+                    tries=attempt.submitted if attempt else 0,
+                    hints_used=attempt.hints_used if attempt else 0,
+                    final=attempt.final if attempt else False,
+                    score=attempt.score if attempt else 0.0,
+                )
+            )
     return SessionReply(
         id=s.id,
         kind=s.kind,
@@ -156,6 +187,8 @@ def _session(s: ExamSession, questions: list[Question] | None = None) -> Session
         started_at=s.started_at,
         finished_at=s.finished_at,
         version=s.version,
+        question_count=len(s.question_ids),
+        progress=progress,
         questions=[_question(q, with_answer=False) for q in questions or []],
     )
 
@@ -206,13 +239,14 @@ async def list_questions(
         found = await service.store.questions(principal.tenant(), book, statuses=(status,))
     except _HANDLED as error:
         _fail(error)
-    return [_question(q, with_answer=True) for q in found]
+    return [_question(q, with_answer=status == "draft") for q in found]
 
 
 @router.post("/questions", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
 async def create_question(
-    body: QuestionBody, principal: BrowserPrincipal, service: Service
+    body: QuestionBody, principal: BrowserPrincipal, service: Service, response: Response
 ) -> QuestionReply:
+    response.headers["Cache-Control"] = "no-store"
     try:
         made = await service.add_question(
             principal.tenant(),
@@ -233,12 +267,17 @@ async def create_question(
 
 @router.post("/questions/{question_id}/status", openapi_extra=_WRITE, responses=_ERRORS)
 async def question_status(
-    question_id: UUID, body: StatusBody, principal: BrowserPrincipal, service: Service
+    question_id: UUID,
+    body: StatusBody,
+    principal: BrowserPrincipal,
+    service: Service,
+    response: Response,
 ) -> QuestionReply:
+    response.headers["Cache-Control"] = "no-store"
     try:
         return _question(
             await service.set_status(principal.tenant(), question_id, body.approved, body.version),
-            with_answer=True,
+            with_answer=False,
         )
     except _HANDLED as error:
         _fail(error)
@@ -246,8 +285,9 @@ async def question_status(
 
 @router.post("/exam/sessions", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
 async def start_session(
-    body: StartBody, principal: BrowserPrincipal, service: Service
+    body: StartBody, principal: BrowserPrincipal, service: Service, response: Response
 ) -> SessionReply:
+    response.headers["Cache-Control"] = "no-store"
     ctx = principal.tenant()
     try:
         made = await service.start(
@@ -258,6 +298,7 @@ async def start_session(
             count=body.count,
             allow_hints=body.allow_hints,
             retry_of=body.retry_of,
+            preferred_types=tuple(body.preferred_types),
         )
         questions = [await service.store.get_question(ctx, q) for q in made.question_ids]
     except _HANDLED as error:
@@ -282,15 +323,21 @@ async def get_session(
     try:
         found = await service.store.get_session(ctx, session_id)
         questions = [await service.store.get_question(ctx, q) for q in found.question_ids]
+        attempts = await service.store.attempts(ctx, session_id)
     except _HANDLED as error:
         _fail(error)
-    return _session(found, questions)
+    return _session(found, questions, attempts)
 
 
 @router.post("/exam/sessions/{session_id}/answers", openapi_extra=_WRITE, responses=_ERRORS)
 async def answer(
-    session_id: UUID, body: AnswerBody, principal: BrowserPrincipal, service: Service
+    session_id: UUID,
+    body: AnswerBody,
+    principal: BrowserPrincipal,
+    service: Service,
+    response: Response,
 ) -> ResultReply:
+    response.headers["Cache-Control"] = "no-store"
     try:
         done = await service.answer(
             principal.tenant(),
@@ -299,6 +346,8 @@ async def answer(
             body.response,
             sub_idx=body.sub_idx,
             give_up=body.give_up,
+            expected_tries=body.expected_tries,
+            expected_hints_used=body.expected_hints_used,
         )
     except _HANDLED as error:
         _fail(error)
@@ -315,11 +364,21 @@ async def answer(
 
 @router.post("/exam/sessions/{session_id}/hints", openapi_extra=_WRITE, responses=_ERRORS)
 async def hint(
-    session_id: UUID, body: HintBody, principal: BrowserPrincipal, service: Service
+    session_id: UUID,
+    body: HintBody,
+    principal: BrowserPrincipal,
+    service: Service,
+    response: Response,
 ) -> HintReply:
+    response.headers["Cache-Control"] = "no-store"
     try:
         text, used = await service.hint(
-            principal.tenant(), session_id, body.question_id, body.sub_idx
+            principal.tenant(),
+            session_id,
+            body.question_id,
+            body.sub_idx,
+            expected_tries=body.expected_tries,
+            expected_hints_used=body.expected_hints_used,
         )
     except _HANDLED as error:
         _fail(error)
@@ -328,8 +387,13 @@ async def hint(
 
 @router.post("/exam/sessions/{session_id}/finish", openapi_extra=_WRITE, responses=_ERRORS)
 async def finish(
-    session_id: UUID, body: FinishBody, principal: BrowserPrincipal, service: Service
+    session_id: UUID,
+    body: FinishBody,
+    principal: BrowserPrincipal,
+    service: Service,
+    response: Response,
 ) -> SessionReply:
+    response.headers["Cache-Control"] = "no-store"
     try:
         return _session(await service.finish(principal.tenant(), session_id, body.version))
     except _HANDLED as error:

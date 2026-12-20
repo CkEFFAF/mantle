@@ -9,7 +9,7 @@ review tomorrow, ≥ 70 % count as a good review.
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
@@ -18,12 +18,19 @@ from pydantic import JsonValue
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.learning_content_protocol import ContentStore
-from mantle.substrate.learning_exam_protocol import Attempt, ExamSession, ExamStore, Question
-from mantle.substrate.learning_practice_protocol import Evidence
+from mantle.substrate.learning_exam_protocol import (
+    Attempt,
+    ExamReview,
+    ExamSession,
+    ExamStore,
+    Question,
+    Settlement,
+)
+from mantle.substrate.learning_practice_protocol import Evidence, ReviewState
 from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
 
-from .grading import check_question, grade, score
-from .practice import Practice
+from .grading import TYPES, check_question, grade, score
+from .practice import Practice, Rating, angles_of, schedule
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,12 +44,86 @@ class Result:
     reveal: JsonObject | None
 
 
+_PUBLIC_FIELDS = {
+    "hot": ("figure", "selectable"),
+    "blank": ("text",),
+    "order": ("items",),
+    "match": ("left", "right"),
+    "grid": ("rows", "cols"),
+    "tf": ("statement", "reasons"),
+    "single": ("options",),
+    "multi": ("options",),
+    "crash": ("steps",),
+    "short": (),
+    "case": ("scenario",),
+}
+
+
+def _public_value(value: JsonValue) -> JsonValue:
+    """Also strip private metadata nested in diagram descriptions."""
+    if isinstance(value, dict):
+        return {
+            key: _public_value(child)
+            for key, child in value.items()
+            if key.casefold()
+            not in {
+                "answer",
+                "answers",
+                "points_answer",
+                "points",
+                "rubric",
+                "hints",
+                "hint",
+                "explain",
+                "explanation",
+                "outcomes",
+                "solution",
+                "correct",
+                "response",
+            }
+        }
+    if isinstance(value, list):
+        return [_public_value(item) for item in value]
+    return value
+
+
+def _part(question: Question, sub_idx: int) -> Question:
+    if not 0 <= sub_idx < question.parts:
+        raise InvalidLearning("sub_idx")
+    if question.type != "case":
+        return question
+    subs, answers = question.body.get("subs"), question.answer
+    if not isinstance(subs, list) or not isinstance(answers, list) or len(answers) != len(subs):
+        raise InvalidLearning("subs")
+    sub = subs[sub_idx]
+    if not isinstance(sub, dict) or sub.get("type") not in TYPES or sub["type"] == "case":
+        raise InvalidLearning("subs")
+    hints = sub.get("hints", list(question.hints))
+    if not isinstance(hints, list) or len(hints) > 3 or any(not isinstance(h, str) for h in hints):
+        raise InvalidLearning("hints")
+    return replace(
+        question,
+        type=str(sub["type"]),
+        body=sub,
+        answer=answers[sub_idx],
+        hints=tuple(str(h) for h in hints),
+        explain=str(sub.get("explain") or ""),
+    )
+
+
 def public_body(question: Question) -> JsonObject:
-    """What a learner sees: the body without anything that gives the answer away."""
-    return {
-        "type": question.type,
-        **{k: v for k, v in question.body.items() if k not in ("answer", "points_answer")},
-    }
+    """Only fields needed to render this question. Rubrics and outcomes are private."""
+    body: JsonObject = {"type": question.type}
+    for key in ("q", *_PUBLIC_FIELDS[question.type]):
+        if key in question.body:
+            body[key] = _public_value(question.body[key])
+    if question.type == "case":
+        subs: list[JsonValue] = []
+        for index in range(question.parts):
+            sub = _part(question, index)
+            subs.append({**public_body(sub), "hint_count": len(sub.hints)})
+        body["subs"] = subs
+    return body
 
 
 class Exams:
@@ -81,7 +162,14 @@ class Exams:
     ) -> Question:
         await self.content.get_book(ctx, book_id)
         check_question(kind, body, answer)
-        if len(hints) > 3 or any(len(h) > 200 for h in hints) or len(explain) > 800:
+        if not -1 <= chapter_idx <= 49:
+            raise InvalidLearning("chapter_idx")
+        if (
+            len(hints) > 3
+            or any(not h.strip() or len(h) > 200 or "\x00" in h for h in hints)
+            or len(explain) > 800
+            or "\x00" in explain
+        ):
             raise InvalidLearning("hints")
         if node_id is not None and not await self.practice.web.nodes(ctx, ids=(node_id,)):
             raise LearningNotFound
@@ -115,20 +203,29 @@ class Exams:
     async def start(
         self,
         ctx: TenantContext,
-        kind: Literal["chapter", "comprehensive", "retry"],
+        kind: Literal["chapter", "comprehensive", "retry", "periodic"],
         *,
         book_id: UUID | None = None,
         chapter_idx: int | None = None,
         count: int = 8,
         allow_hints: bool = True,
         retry_of: UUID | None = None,
+        preferred_types: tuple[str, ...] = (),
     ) -> ExamSession:
+        if any(t not in TYPES for t in preferred_types):
+            raise InvalidLearning("preferred_types")
         if kind == "retry":
             if retry_of is None:
                 raise InvalidLearning("retry_of")
             previous = await self.store.get_session(ctx, retry_of)
+            if previous.state != "finished":
+                raise LearningConflict(previous.version)
             wrong = {a.question_id for a in await self.store.attempts(ctx, retry_of) if a.score < 1}
-            chosen = [qid for qid in previous.question_ids if qid in wrong]
+            chosen = [
+                qid
+                for qid in previous.question_ids
+                if qid in wrong and (await self.store.get_question(ctx, qid)).status == "approved"
+            ]
             book_id = previous.book_id
         else:
             if book_id is None:
@@ -137,12 +234,30 @@ class Exams:
                 ctx, book_id, chapter_idx=chapter_idx if kind == "chapter" else None
             )
             if kind == "chapter":
+                if chapter_idx is None:
+                    raise InvalidLearning("chapter_idx")
                 chosen = [q.id for q in pool][:5]
+            elif kind == "periodic":
+                # Manual periodic exams draw only existing due cards for this book.
+                due = {
+                    n.id: i
+                    for i, (n, card, _) in enumerate(await self.practice.due(ctx, None, 5000))
+                    if card is not None
+                }
+                eligible = [q for q in pool if q.node_id in due]
+                eligible.sort(key=lambda q: due[q.node_id] if q.node_id is not None else len(due))
+                chosen = [q.id for q in eligible[:6]]
+                if not chosen:
+                    raise InvalidLearning("due_questions")
             else:
                 levels = {m.node_id: m.level for m in await self.practice.mastery(ctx, None)}
                 plain = sorted(
                     (q for q in pool if q.type != "case"),
-                    key=lambda q: (levels.get(q.node_id, 0) if q.node_id else 5, str(q.id)),
+                    key=lambda q: (
+                        q.type not in preferred_types,
+                        levels.get(q.node_id, 0) if q.node_id else 5,
+                        str(q.id),
+                    ),
                 )
                 cases = [q for q in pool if q.type == "case"]
                 chosen = [q.id for q in plain][: max(1, count - (1 if cases else 0))] + [
@@ -151,33 +266,69 @@ class Exams:
         if not chosen:
             raise InvalidLearning("questions")
         config: JsonObject = {"allow_hints": allow_hints, "count": len(chosen)}
-        if chapter_idx is not None:
+        if chapter_idx is not None and kind == "chapter":
             config["chapter_idx"] = chapter_idx
+        if kind == "comprehensive":
+            config["requested_count"] = count
+        if kind == "comprehensive" and preferred_types:
+            config["preferred_types"] = list[JsonValue](dict.fromkeys(preferred_types))
+        if kind == "retry":
+            config["retry_of"] = str(retry_of)
         return await self.store.save_session(
             ctx, ExamSession(self._ids(), kind, tuple(chosen[:30]), book_id, config), self._now()
         )
 
     async def _running(
-        self, ctx: TenantContext, session_id: UUID, question_id: UUID
-    ) -> tuple[ExamSession, Question]:
+        self,
+        ctx: TenantContext,
+        session_id: UUID,
+        question_id: UUID,
+        sub_idx: int,
+        expected_tries: int | None,
+        expected_hints_used: int | None,
+    ) -> tuple[ExamSession, Question, Attempt | None]:
         session = await self.store.get_session(ctx, session_id)
-        if session.state != "running":
-            raise LearningConflict(session.version)
         if question_id not in session.question_ids:
             raise LearningNotFound
-        return session, await self.store.get_question(ctx, question_id)
+        if session.state != "running":
+            raise LearningConflict(session.version)
+        question = _part(await self.store.get_question(ctx, question_id), sub_idx)
+        current = next(
+            (
+                a
+                for a in await self.store.attempts(ctx, session_id)
+                if a.question_id == question_id and a.sub_idx == sub_idx
+            ),
+            None,
+        )
+        if (
+            (current and current.final)
+            or (
+                expected_tries is not None
+                and expected_tries != (current.submitted if current else 0)
+            )
+            or (
+                expected_hints_used is not None
+                and expected_hints_used != (current.hints_used if current else 0)
+            )
+        ):
+            raise LearningConflict(session.version)
+        return session, question, current
 
     async def hint(
-        self, ctx: TenantContext, session_id: UUID, question_id: UUID, sub_idx: int = 0
+        self,
+        ctx: TenantContext,
+        session_id: UUID,
+        question_id: UUID,
+        sub_idx: int = 0,
+        *,
+        expected_tries: int | None = None,
+        expected_hints_used: int | None = None,
     ) -> tuple[str, int]:
-        session, question = await self._running(ctx, session_id, question_id)
+        session, question, current = await self._running(
+            ctx, session_id, question_id, sub_idx, expected_tries, expected_hints_used
+        )
         if not session.config.get("allow_hints", True):
-            raise LearningConflict(session.version)
-        attempts = {
-            (a.question_id, a.sub_idx): a for a in await self.store.attempts(ctx, session_id)
-        }
-        current = attempts.get((question_id, sub_idx))
-        if current is not None and (current.score >= 1 or current.tries >= 2 or current.gave_up):
             raise LearningConflict(session.version)
         used = (current.hints_used if current else 0) + 1
         if used > len(question.hints):
@@ -201,27 +352,19 @@ class Exams:
         *,
         sub_idx: int = 0,
         give_up: bool = False,
+        expected_tries: int | None = None,
+        expected_hints_used: int | None = None,
     ) -> Result:
-        _, question = await self._running(ctx, session_id, question_id)
-        attempts = {
-            (a.question_id, a.sub_idx): a for a in await self.store.attempts(ctx, session_id)
-        }
-        current = attempts.get((question_id, sub_idx))
-        if (
-            current is not None
-            and current.response is not None
-            and (current.score >= 1 or current.tries >= 2 or current.gave_up)
-        ):
-            raise LearningConflict(1)
+        _, question, current = await self._running(
+            ctx, session_id, question_id, sub_idx, expected_tries, expected_hints_used
+        )
         hints_used = current.hints_used if current else 0
-        tries = (current.tries + 1) if current is not None and current.response is not None else 1
+        tries = current.submitted + 1 if current else 1
         if give_up:
+            response = None
             part, feedback, points = 0.0, "看了答案，这题记 0 分", None
         else:
-            wrapped: JsonValue = (
-                {"sub_idx": sub_idx, "response": response} if question.type == "case" else response
-            )
-            graded = grade(question.type, question.body, question.answer, wrapped)
+            graded = grade(question.type, question.body, question.answer, response)
             part, feedback, points = graded.part, graded.feedback, graded.points
         correct = part >= 1
         final = correct or give_up or tries >= 2
@@ -245,29 +388,34 @@ class Exams:
         reveal: JsonObject | None = None
         if final:
             reveal = {"answer": question.answer, "explain": question.explain}
+            if question.type == "crash" and isinstance(question.body.get("outcomes"), list):
+                reveal["outcomes"] = question.body["outcomes"]
             if points is not None:
                 reveal["points"] = list[JsonValue](points)
         return Result(round(part, 4), points_score, correct, final, feedback, hints_used, reveal)
 
     async def finish(self, ctx: TenantContext, session_id: UUID, expected: int) -> ExamSession:
         session = await self.store.get_session(ctx, session_id)
-        if session.state != "running":
+        if session.state != "running" or session.version != expected:
             raise LearningConflict(session.version)
-        attempts = await self.store.attempts(ctx, session_id)
-        by_question: dict[UUID, list[float]] = {}
+        attempts = {
+            (a.question_id, a.sub_idx): a for a in await self.store.attempts(ctx, session_id)
+        }
         hints = 0
-        for attempt in attempts:
-            by_question.setdefault(attempt.question_id, []).append(attempt.score)
-            hints += attempt.hints_used
         by_node: dict[str, list[float]] = {}
         by_type: dict[str, list[float]] = {}
         by_chapter: dict[str, list[float]] = {}
         total = 0.0
         for qid in session.question_ids:
             question = await self.store.get_question(ctx, qid)
-            got = by_question.get(qid, [])
-            subs = len(question.body.get("subs", []) or []) if question.type == "case" else 1  # type: ignore[arg-type]
-            value = sum(got) / max(1, subs)
+            earned_total = 0.0
+            for index in range(question.parts):
+                attempt = attempts.get((qid, index))
+                if attempt is None or not attempt.final:
+                    raise LearningConflict(session.version)
+                earned_total += attempt.score
+                hints += attempt.hints_used
+            value = earned_total / question.parts
             total += value
             for bucket, key in ((by_type, question.type), (by_chapter, str(question.chapter_idx))):
                 bucket.setdefault(key, [0.0, 0.0])
@@ -280,31 +428,44 @@ class Exams:
         overall = round(total / len(session.question_ids), 4)
         weak = [node for node, (earned, n) in by_node.items() if earned / n < 0.7]
         now = self._now()
+        node_ids = tuple(UUID(node) for node in by_node)
+        history = (
+            {item.node_id: item for item in await self.practice.store.reviews(ctx, node_ids)}
+            if node_ids
+            else {}
+        )
+        links = await self.practice.web.links(ctx, node_ids=node_ids) if node_ids else []
+        reviews: list[ExamReview] = []
+        scheduled: list[JsonValue] = []
         for node, (earned, n) in by_node.items():
             share = earned / n
             node_id = UUID(node)
-            if share >= 0.8:
-                await self.practice.store.add_evidence(
-                    ctx,
-                    Evidence(
-                        self._ids(),
-                        node_id,
-                        "exam_pass",
-                        {"session_id": str(session.id), "exam_kind": session.kind},
-                        now,
-                    ),
+            outcome = None
+            if share >= 0.8 or share < 0.7:
+                outcome = Evidence(
+                    self._ids(),
+                    node_id,
+                    "exam_pass" if share >= 0.8 else "exam_fail",
+                    {"session_id": str(session.id), "exam_kind": session.kind},
+                    now,
                 )
-            elif share < 0.7:
-                await self.practice.store.add_evidence(
-                    ctx,
-                    Evidence(
-                        self._ids(), node_id, "exam_fail", {"session_id": str(session.id)}, now
-                    ),
+            rating: Rating = 3 if share >= 0.7 else 1
+            previous = history.get(node_id)
+            state = schedule(
+                previous or ReviewState(node_id), rating, now, len(angles_of(node_id, links))
+            )
+            if share < 0.7:
+                state = replace(state, due_at=now + timedelta(days=1))
+            if state.due_at is not None:
+                scheduled.append({"node_id": node, "due": state.due_at.date().isoformat()})
+            reviews.append(
+                ExamReview(
+                    previous,
+                    state,
+                    Evidence(self._ids(), node_id, "review", {"rating": rating}, now),
+                    outcome,
                 )
-            try:
-                await self.practice.review(ctx, node_id, 3 if share >= 0.7 else 1)
-            except LearningNotFound:
-                continue
+            )
         report: JsonObject = {
             "score": overall,
             "minutes": max(0, round((now - (session.started_at or now)).total_seconds() / 60)),
@@ -313,10 +474,12 @@ class Exams:
             "by_type": {k: [round(v[0], 3), int(v[1])] for k, v in by_type.items()},
             "by_chapter": {k: [round(v[0], 3), int(v[1])] for k, v in by_chapter.items()},
             "weak": list[JsonValue](weak),
+            "scheduled": scheduled,
         }
         return await self.store.save_session(
             ctx,
             replace(session, state="finished", score=overall, report=report, finished_at=now),
             now,
             expected=expected,
+            settlement=Settlement(self.practice.store, tuple(reviews)),
         )

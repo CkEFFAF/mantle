@@ -10,7 +10,15 @@ import asyncpg
 from mantle.core.tenancy import TenantContext
 
 from .database import Database
-from .learning_exam_protocol import Attempt, ExamSession, Question, QuestionStatus
+from .learning_exam_protocol import (
+    Attempt,
+    ExamSession,
+    Question,
+    QuestionStatus,
+    Settlement,
+    check_attempt,
+)
+from .learning_practice import _save_review
 from .learning_protocol import LearningConflict, LearningNotFound
 from .registry import tenant_query
 
@@ -34,6 +42,7 @@ _Q_VERSION = "SELECT version FROM public.learn_questions WHERE owner_id=$1 AND i
 _BOOK = "SELECT id FROM public.learn_books WHERE owner_id=$1 AND id=$2"
 _S = "id,kind,question_ids,book_id,config,state,score,report,started_at,finished_at,version"
 _S_GET = "SELECT " + _S + " FROM public.learn_sessions WHERE owner_id=$1 AND id=$2"
+_S_LOCK = _S_GET + " FOR NO KEY UPDATE"
 _S_LIST = (
     "SELECT "
     + _S
@@ -41,6 +50,7 @@ _S_LIST = (
 )
 _S_OWN_QUESTIONS = (
     "SELECT count(*) FROM public.learn_questions WHERE owner_id=$1 AND id=ANY($2::uuid[])"
+    " AND status='approved' AND ($3::uuid IS NULL OR book_id=$3)"
 )
 _S_NEW = (
     "INSERT INTO public.learn_sessions(owner_kind,owner_id,id,kind,question_ids,book_id,config,state,"
@@ -49,12 +59,16 @@ _S_NEW = (
 )
 _S_SET = (
     "UPDATE public.learn_sessions SET state=$3,score=$4,report=$5,finished_at=$6,version=version+1"
-    " WHERE owner_id=$1 AND id=$2 AND version=$7 RETURNING " + _S
+    " WHERE owner_id=$1 AND id=$2 AND version=$7 AND state='running' RETURNING " + _S
 )
 _S_VERSION = "SELECT version FROM public.learn_sessions WHERE owner_id=$1 AND id=$2"
 _A = "id,session_id,question_id,sub_idx,response,tries,hints_used,gave_up,part,score,created_at"
 _A_LIST = (
     "SELECT " + _A + " FROM public.learn_attempts WHERE owner_id=$1 AND session_id=$2 LIMIT 200"
+)
+_A_GET = (
+    "SELECT " + _A + " FROM public.learn_attempts WHERE owner_id=$1 AND session_id=$2"
+    " AND question_id=$3 AND sub_idx=$4"
 )
 _A_SET = (
     "INSERT INTO public.learn_attempts(owner_kind,owner_id,id,session_id,question_id,sub_idx,response,"
@@ -206,14 +220,15 @@ class PostgresExamStore:
         now: datetime,
         *,
         expected: int | None = None,
+        settlement: Settlement | None = None,
     ) -> ExamSession:
         async with self._db.tenant_transaction(ctx) as conn:
             try:
                 if expected is None:
                     owned = await conn.fetchval(
-                        _S_OWN_QUESTIONS, ctx.user_id, list(session.question_ids)
+                        _S_OWN_QUESTIONS, ctx.user_id, list(session.question_ids), session.book_id
                     )
-                    if owned != len(set(session.question_ids)):
+                    if owned != len(session.question_ids):
                         raise LearningNotFound
                     row = await conn.fetchrow(
                         _S_NEW,
@@ -243,6 +258,13 @@ class PostgresExamStore:
                     if row is None:
                         current = await conn.fetchval(_S_VERSION, ctx.user_id, session.id)
                         raise LearningNotFound if current is None else LearningConflict(current)
+                    if settlement is not None:
+                        # The session CAS and every rating commit or roll back together.
+                        # Use one node lock order even for overlapping exams.
+                        for entry in sorted(settlement.reviews, key=lambda r: r.state.node_id):
+                            await _save_review(
+                                conn, ctx, entry.state, entry.previous, entry.rating, entry.outcome
+                            )
             except asyncpg.UniqueViolationError:
                 raise LearningConflict(1) from None
             except asyncpg.ForeignKeyViolationError:
@@ -260,6 +282,21 @@ class PostgresExamStore:
     @tenant_query
     async def save_attempt(self, ctx: TenantContext, attempt: Attempt) -> Attempt:
         async with self._db.tenant_transaction(ctx) as conn:
+            session = await conn.fetchrow(_S_LOCK, ctx.user_id, attempt.session_id)
+            if session is None or attempt.question_id not in session["question_ids"]:
+                raise LearningNotFound
+            question = await conn.fetchrow(_Q_GET, ctx.user_id, attempt.question_id)
+            if question is None:
+                raise LearningNotFound
+            before = await conn.fetchrow(
+                _A_GET, ctx.user_id, attempt.session_id, attempt.question_id, attempt.sub_idx
+            )
+            check_attempt(
+                _session(session),
+                _question(question),
+                _attempt(before) if before else None,
+                attempt,
+            )
             try:
                 row = await conn.fetchrow(
                     _A_SET,
@@ -276,6 +313,8 @@ class PostgresExamStore:
                     attempt.score,
                     attempt.created_at,
                 )
+            except asyncpg.UniqueViolationError:
+                raise LearningConflict(session["version"]) from None
             except asyncpg.ForeignKeyViolationError:
                 raise LearningNotFound from None
         if row is None:

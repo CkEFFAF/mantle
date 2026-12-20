@@ -9,7 +9,7 @@ import asyncpg
 
 from mantle.core.tenancy import TenantContext
 
-from .database import Database
+from .database import Connection, Database
 from .learning_practice_protocol import Evidence, Feynman, Interview, ReviewState, check_review
 from .learning_protocol import LearningConflict, LearningNotFound
 from .registry import tenant_query
@@ -115,6 +115,54 @@ def _evidence(r: asyncpg.Record) -> Evidence:
     return Evidence(r["id"], r["node_id"], r["kind"], _json(r["ref"]) or {}, r["at"])
 
 
+async def _save_review(
+    conn: Connection,
+    ctx: TenantContext,
+    state: ReviewState,
+    expected: ReviewState | None,
+    evidence: Evidence | None,
+    outcome: Evidence | None = None,
+) -> ReviewState:
+    # A fresh card has no review row to lock. Serialize both operations
+    # on the owned node, then read the schedule in a fresh statement.
+    if await conn.fetchval(_REVIEW_LOCK, ctx.user_id, state.node_id) is None:
+        raise LearningNotFound
+    before = await conn.fetchrow(_REVIEWS, ctx.user_id, [state.node_id])
+    current = _review(before) if before else None
+    check_review(current, state, expected, evidence)
+    try:
+        row = await conn.fetchrow(
+            _REVIEW_SET,
+            ctx.user_id,
+            state.node_id,
+            state.stability,
+            state.difficulty,
+            state.last_review_at,
+            state.due_at,
+            state.reps,
+            state.lapses,
+            [dict(h) for h in state.history[-50:]],
+        )
+        for item in (evidence, outcome):
+            if item is None:
+                continue
+            await conn.execute(
+                _EVIDENCE_NEW,
+                ctx.user_id,
+                item.id,
+                state.node_id,
+                item.kind,
+                dict(item.ref),
+                item.at,
+            )
+    except asyncpg.UniqueViolationError:
+        raise LearningConflict(current.reps if current else 0) from None
+    except asyncpg.ForeignKeyViolationError:
+        raise LearningNotFound from None
+    assert row is not None
+    return _review(row)
+
+
 class PostgresPracticeStore:
     def __init__(self, database: Database) -> None:
         self._db = database
@@ -139,42 +187,7 @@ class PostgresPracticeStore:
         evidence: Evidence | None = None,
     ) -> ReviewState:
         async with self._db.tenant_transaction(ctx) as conn:
-            # A fresh card has no review row to lock. Serialize both operations
-            # on the owned node, then read the schedule in a fresh statement.
-            if await conn.fetchval(_REVIEW_LOCK, ctx.user_id, state.node_id) is None:
-                raise LearningNotFound
-            before = await conn.fetchrow(_REVIEWS, ctx.user_id, [state.node_id])
-            current = _review(before) if before else None
-            check_review(current, state, expected, evidence)
-            try:
-                row = await conn.fetchrow(
-                    _REVIEW_SET,
-                    ctx.user_id,
-                    state.node_id,
-                    state.stability,
-                    state.difficulty,
-                    state.last_review_at,
-                    state.due_at,
-                    state.reps,
-                    state.lapses,
-                    [dict(h) for h in state.history[-50:]],
-                )
-                if evidence is not None:
-                    await conn.execute(
-                        _EVIDENCE_NEW,
-                        ctx.user_id,
-                        evidence.id,
-                        state.node_id,
-                        evidence.kind,
-                        dict(evidence.ref),
-                        evidence.at,
-                    )
-            except asyncpg.UniqueViolationError:
-                raise LearningConflict(current.reps if current else 0) from None
-            except asyncpg.ForeignKeyViolationError:
-                raise LearningNotFound from None
-        assert row is not None
-        return _review(row)
+            return await _save_review(conn, ctx, state, expected, evidence)
 
     @tenant_query
     async def enqueue(self, ctx: TenantContext, node_id: UUID, now: datetime) -> ReviewState:

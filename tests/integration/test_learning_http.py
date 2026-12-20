@@ -104,6 +104,7 @@ async def test_learning_web_http(
                 return {CSRF_HEADER: stepped.headers[CSRF_HEADER]}
 
             assert (await owner.get("/v1/learning/graph")).status_code == 401
+            assert (await owner.get("/v1/learning/exam/sessions")).status_code == 401
             assert (await owner.post(f"/v1/learning/review/{OWNER}/enqueue")).status_code == 401
             assert (await owner.get("/v1/duties")).status_code == 401
             mine = await login(owner, OWNER, step_up=False)
@@ -573,6 +574,143 @@ async def test_learning_web_http(
                 headers=mine,
             )
             assert finished.status_code == 200 and finished.json()["score"] == 1
+            assert finished.json()["question_count"] == 1
+            assert (
+                await owner.post(
+                    f"/v1/learning/exam/sessions/{sid}/finish", json={"version": 1}, headers=mine
+                )
+            ).status_code == 409
+            case = await owner.post(
+                "/v1/learning/questions",
+                json={
+                    "book_id": book_id,
+                    "chapter_idx": 1,
+                    "type": "case",
+                    "body": {
+                        "q": "案例",
+                        "scenario": "两问",
+                        "answer": "private-answer",
+                        "subs": [
+                            {
+                                "type": "tf",
+                                "q": "第一问",
+                                "statement": "对吗？",
+                                "explain": "private-feedback",
+                                "hints": ["private-hint"],
+                            },
+                            {
+                                "type": "short",
+                                "q": "第二问",
+                                "points": [{"label": "要点", "rubric": ["private-keyword"]}],
+                            },
+                        ],
+                    },
+                    "answer": [{"value": True}, None],
+                    "explain": "private-explanation",
+                },
+                headers=mine,
+            )
+            assert case.status_code == 201
+            case_id = case.json()["id"]
+            bank = f"/v1/learning/questions?book={book_id}"
+            assert (await stranger.get(bank)).status_code == 404
+            draft = (await owner.get(bank + "&status=draft")).json()[0]
+            assert (
+                draft["answer"] == [{"value": True}, None]
+                and draft["explain"] == "private-explanation"
+            )
+            approval = await owner.post(
+                f"/v1/learning/questions/{case_id}/status",
+                json={"version": 1, "approved": True},
+                headers=mine,
+            )
+            assert approval.status_code == 200 and "private-" not in approval.text
+            for suffix in ("", "&status=approved"):
+                approved_bank = await owner.get(bank + suffix)
+                assert approved_bank.status_code == 200 and "private-" not in approved_bank.text
+                assert all(
+                    item["answer"] is None and item["hints"] is None and item["explain"] is None
+                    for item in approved_bank.json()
+                )
+            sess = await owner.post(
+                "/v1/learning/exam/sessions",
+                json={"kind": "chapter", "book_id": book_id, "chapter_idx": 1},
+                headers=mine,
+            )
+            assert sess.status_code == 201 and "private-" not in sess.text
+            assert sess.json()["question_count"] == 1
+            assert sess.json()["questions"][0]["body"]["subs"][0]["hint_count"] == 1
+            path = "/v1/learning/exam/sessions/" + sess.json()["id"]
+            slot = {"question_id": case_id, "sub_idx": 0}
+            initial = {**slot, "tries": 0, "hints_used": 0, "final": False, "score": 0.0}
+            assert sess.json()["progress"] == [initial, {**initial, "sub_idx": 1}]
+            assert (
+                await owner.post(path + "/finish", json={"version": 1}, headers=mine)
+            ).status_code == 409
+            assert (await owner.post(path + "/hints", json=slot)).status_code == 403
+            assert (
+                await stranger.post(path + "/hints", json=slot, headers=theirs)
+            ).status_code == 404
+            assert (
+                await owner.post(path + "/hints", json={**slot, "sub_idx": 2}, headers=mine)
+            ).status_code == 422
+            hint = await owner.post(
+                path + "/hints", json={**slot, "expected_hints_used": 0}, headers=mine
+            )
+            assert hint.status_code == 200 and hint.json()["hint"] == "private-hint"
+            assert (await owner.get(path)).json()["progress"][0] == {**initial, "hints_used": 1}
+            rejected = await owner.post(
+                path + "/answers",
+                json={**slot, "response": {"value": True}, "expected_hints_used": 0},
+                headers=mine,
+            )
+            assert rejected.status_code == 409
+            done = await owner.post(
+                path + "/answers",
+                json={
+                    **slot,
+                    "response": {"value": True},
+                    "expected_hints_used": 1,
+                    "expected_tries": 0,
+                },
+                headers=mine,
+            )
+            assert done.status_code == 200 and done.json()["score"] == 0.85
+            assert done.json()["reveal"] == {
+                "answer": {"value": True},
+                "explain": "private-feedback",
+            }
+            assert (
+                await owner.post(path + "/finish", json={"version": 1}, headers=mine)
+            ).status_code == 409
+            short = {
+                **slot,
+                "sub_idx": 1,
+                "response": {"text": "private-response"},
+                "expected_tries": 0,
+            }
+            first = await owner.post(path + "/answers", json=short, headers=mine)
+            assert first.status_code == 200 and first.json()["reveal"] is None
+            assert (
+                await owner.post(path + "/answers", json=short, headers=mine)
+            ).status_code == 409
+            resumed = await owner.get(path)
+            assert resumed.headers["Cache-Control"] == "no-store" and "private-" not in resumed.text
+            assert resumed.json()["progress"] == [
+                {**initial, "hints_used": 1, "tries": 1, "final": True, "score": 0.85},
+                {**initial, "sub_idx": 1, "tries": 1},
+            ]
+            history = await owner.get("/v1/learning/exam/sessions")
+            assert history.status_code == 200 and "private-" not in history.text
+            assert all(s["question_count"] == 1 and not s["questions"] for s in history.json())
+            give = await owner.post(
+                path + "/answers", json={**slot, "sub_idx": 1, "give_up": True}, headers=mine
+            )
+            assert give.status_code == 200 and give.json()["final"] and give.json()["score"] == 0
+            assert (
+                await owner.post(path + "/finish", json={"version": 1}, headers=mine)
+            ).status_code == 200
+            assert "private-" not in (await owner.get(path)).text
 
             library = Library(
                 PostgresContentStore(db),

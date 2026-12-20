@@ -1,12 +1,13 @@
 """Exams: drafts need approval, two tries, hints cost, answers only with grades, evidence (L-11)."""
 
+import asyncio
 from datetime import UTC, datetime
 from uuid import UUID
 
 import pytest
 
 from mantle.core.tenancy import TenantContext
-from mantle.learning.exams import Exams
+from mantle.learning.exams import Exams, public_body
 from mantle.learning.practice import Practice, interview_recap, level_of
 from mantle.substrate.learning_content_fakes import InMemoryContentStore
 from mantle.substrate.learning_content_protocol import Book
@@ -172,3 +173,179 @@ async def test_no_hints_and_other_accounts() -> None:
         await exams.add_question(
             ME, book.id, 0, "single", {"q": "?", "options": ["a"]}, {"index": 0}
         )
+
+
+async def test_hint_only_slots_wrong_attempt_and_early_or_repeated_submission() -> None:
+    exams, book, node = await world()
+    q = await exams.add_question(
+        ME,
+        book.id,
+        0,
+        "tf",
+        {"q": "?", "statement": "s"},
+        {"value": True},
+        hints=("h1", "h2"),
+        node_id=node.id,
+    )
+    await exams.set_status(ME, q.id, True, 1)
+    run = await exams.start(ME, "chapter", book_id=book.id, chapter_idx=0)
+    for action in (
+        exams.hint(ME, run.id, q.id, 1),
+        exams.answer(ME, run.id, q.id, None, sub_idx=1, give_up=True),
+        exams.answer(ME, run.id, q.id, None),
+        exams.answer(ME, run.id, q.id, {"value": 1}),
+    ):
+        with pytest.raises(InvalidLearning):
+            await action
+    assert await exams.store.attempts(ME, run.id) == []
+    hint = await exams.hint(ME, run.id, q.id, expected_tries=0, expected_hints_used=0)
+    assert hint == ("h1", 1)
+    with pytest.raises(LearningConflict):
+        await exams.hint(ME, run.id, q.id, expected_hints_used=0)
+    (slot,) = await exams.store.attempts(ME, run.id)
+    assert slot.submitted == 0 and not slot.final
+    with pytest.raises(LearningConflict):
+        await exams.finish(ME, run.id, 1)
+    with pytest.raises(LearningConflict):
+        await exams.start(ME, "retry", retry_of=run.id)
+    results = await asyncio.gather(
+        *[
+            exams.answer(
+                ME, run.id, q.id, {"value": False}, expected_tries=0, expected_hints_used=1
+            )
+            for _ in range(2)
+        ],
+        return_exceptions=True,
+    )
+    assert sum(isinstance(r, LearningConflict) for r in results) == 1
+    with pytest.raises(LearningConflict):
+        await exams.finish(ME, run.id, 1)
+    assert await exams.practice.store.evidence(ME) == []
+    graded = await exams.answer(
+        ME, run.id, q.id, {"value": True}, expected_tries=1, expected_hints_used=1
+    )
+    assert graded.score == 0.85 and graded.final
+    with pytest.raises(LearningConflict):
+        await exams.finish(ME, run.id, 2)
+    assert await exams.practice.store.reviews(ME) == []
+    completed = await asyncio.gather(
+        *[exams.finish(ME, run.id, 1) for _ in range(2)], return_exceptions=True
+    )
+    assert sum(isinstance(r, LearningConflict) for r in completed) == 1
+    session = await exams.store.get_session(ME, run.id)
+    assert session.report and session.report["hints"] == 1 and session.score == 0.85
+    assert sorted(e.kind for e in await exams.practice.store.evidence(ME)) == [
+        "exam_pass",
+        "review",
+    ]
+    assert (await exams.practice.store.reviews(ME))[0].reps == 1
+
+
+async def test_case_hints_and_reveals_are_isolated_and_every_subquestion_counts() -> None:
+    exams, book, node = await world()
+    outcomes = ["private-1", "private-2", "private-3"]
+    case = await exams.add_question(
+        ME,
+        book.id,
+        0,
+        "case",
+        {
+            "q": "?",
+            "scenario": "s",
+            "subs": [
+                {
+                    "q": "?",
+                    "type": "crash",
+                    "steps": ["A", "B"],
+                    "outcomes": outcomes,
+                    "explain": "private-crash",
+                    "hints": ["private-hint"],
+                },
+                {
+                    "q": "?",
+                    "type": "short",
+                    "points": [{"label": "private-label", "rubric": ["private-key"]}],
+                },
+            ],
+        },
+        [{"gap": 1}, None],
+        node_id=node.id,
+        hints=("private-general",),
+        explain="private-full",
+    )
+    assert "private-" not in str(public_body(case))
+    await exams.set_status(ME, case.id, True, 1)
+    run = await exams.start(ME, "chapter", book_id=book.id, chapter_idx=0)
+    with pytest.raises(InvalidLearning):
+        await exams.answer(ME, run.id, case.id, None, sub_idx=2, give_up=True)
+    assert await exams.hint(ME, run.id, case.id) == ("private-hint", 1)
+    result = await exams.answer(ME, run.id, case.id, {"gap": 1})
+    assert result.final and result.score == 0.85
+    assert result.reveal == {"answer": {"gap": 1}, "explain": "private-crash", "outcomes": outcomes}
+    for action in (
+        exams.finish(ME, run.id, 1),
+        exams.hint(ME, run.id, case.id),
+        exams.answer(ME, run.id, case.id, {"gap": 1}),
+    ):
+        with pytest.raises(LearningConflict):
+            await action
+    assert await exams.hint(ME, run.id, case.id, 1) == ("private-general", 1)
+    give = await exams.answer(ME, run.id, case.id, None, sub_idx=1, give_up=True)
+    assert give.final and give.score == 0
+    with pytest.raises(LearningConflict):
+        await exams.answer(ME, run.id, case.id, {"text": "private-key"}, sub_idx=1)
+    done = await exams.finish(ME, run.id, 1)
+    assert done.score == 0.425 and done.report and done.report["hints"] == 2
+    assert done.report["by_type"] == {"case": [0.425, 1]}
+
+
+async def test_periodic_requires_due_cards_and_comprehensive_preferences_are_soft() -> None:
+    exams, book, node = await world()
+    for _ in range(7):
+        q = await exams.add_question(
+            ME, book.id, 0, "tf", {"q": "?", "statement": "x"}, {"value": True}, node_id=node.id
+        )
+        await exams.set_status(ME, q.id, True, 1)
+    single = await exams.add_question(
+        ME, book.id, 1, "single", {"q": "?", "options": ["x", "y"]}, {"index": 0}
+    )
+    await exams.set_status(ME, single.id, True, 1)
+    with pytest.raises(LearningNotFound):
+        await exams.start(THEM, "periodic", book_id=book.id)
+    with pytest.raises(InvalidLearning, match="due_questions"):
+        await exams.start(ME, "periodic", book_id=book.id)
+    await exams.practice.enqueue(ME, node.id)
+    weekly = await exams.start(ME, "periodic", book_id=book.id)
+    assert len(weekly.question_ids) == 6 and single.id not in weekly.question_ids
+    comp = await exams.start(
+        ME, "comprehensive", book_id=book.id, count=4, preferred_types=("single",)
+    )
+    assert len(comp.question_ids) == 4 and comp.question_ids[0] == single.id
+    assert comp.config["preferred_types"] == ["single"]
+    with pytest.raises(InvalidLearning, match="preferred_types"):
+        await exams.start(ME, "comprehensive", book_id=book.id, preferred_types=("unknown",))
+
+
+async def test_public_hot_figure_filters_embedded_answers() -> None:
+    exams, book, _ = await world()
+    q = await exams.add_question(
+        ME,
+        book.id,
+        0,
+        "hot",
+        {
+            "q": "?",
+            "figure": {"nodes": [{"id": "x", "answer": "secret"}]},
+            "selectable": ["x", "y"],
+            "points_answer": "secret",
+            "explain": "secret",
+            "hints": ["secret"],
+        },
+        {"ids": ["x"]},
+    )
+    assert public_body(q) == {
+        "q": "?",
+        "type": "hot",
+        "figure": {"nodes": [{"id": "x"}]},
+        "selectable": ["x", "y"],
+    }
