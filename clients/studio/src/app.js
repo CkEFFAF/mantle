@@ -3566,7 +3566,7 @@ function grpHtml(g){
       <button data-act="actTab" data-pid="${p}" data-g="${g.id}">${ic(PN[p][1],14)}<span>${PN[p][0]}</span></button>
       ${S.pinTabs.includes(p)?`<span class="pinmark" title="已固定">${ic('pin',12)}</span>`:`<button class="x" data-act="closeTab" data-pid="${p}" data-g="${g.id}" aria-label="关闭 ${PN[p][0]}">${ic('x',12,2)}</button>`}</div>`).join('');
   const menu=S.addMenu===g.id?`<div class="addmenu" role="menu">${pgroupOrdered().map(([n,ps])=>`<div class="small muted" style="padding:6px 10px 2px">${n}</div>`+ps.map(p=>`<button role="menuitem" data-act="addPanel" data-pid="${p}" data-g="${g.id}">${ic(PN[p][1],15)}<span>${PN[p][0]}</span>${open.some(x=>x.tabs.includes(p))?'<span class="small muted" style="margin-left:auto">已打开</span>':''}</button>`).join('')).join('')}</div>`:'';
-  return `<section class="grp${S.focusG===g.id?' on':''}" data-g="${g.id}"><div class="gtabs" role="tablist">${tabs}
+  return `<section class="grp${S.focusG===g.id?' on':''}" data-g="${g.id}"><div class="gtabs" role="tablist"><div class="gtabstrip">${tabs}</div>
       <div class="gtools"><button class="iconbtn sm" data-act="addMenu" data-g="${g.id}" aria-label="在这个分组添加面板" aria-expanded="${S.addMenu===g.id}">${ic('plus',15)}</button>
       <button class="iconbtn sm" data-act="fsOn" data-pid="${g.act||''}" aria-label="全屏当前标签" title="全屏当前标签（Esc 还原）">${ic('expand',15)}</button>
       <button class="iconbtn sm" data-act="maxG" data-g="${g.id}" aria-label="${S.maxG===g.id?'还原分组':'最大化分组'}" title="${S.maxG===g.id?'还原分组':'在中间区域最大化这个分组'}">${ic(S.maxG===g.id?'min':'square',15)}</button></div>${menu}</div>
@@ -3659,7 +3659,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');
         case 'splitD':moveTab(pid,gid,gid,'bottom');saveLay(true);break;
         case 'max':S.maxG=S.maxG===gid?null:gid;break;
         case 'pin':S.pinTabs=S.pinTabs.includes(pid)?S.pinTabs.filter(x=>x!==pid):[...S.pinTabs,pid];save('pinTabs',S.pinTabs);toast(S.pinTabs.includes(pid)?'已固定：不会被「关闭其他」关掉':'已取消固定');break;
-        case 'link':try{navigator.clipboard.writeText(location.href.split('#')[0]+'#'+pid).then(()=>toast('已复制面板链接'),()=>toast('复制失败，请手动复制地址栏'))}catch(_){toast('复制失败')}break;
+        case 'link':void copyLivePanelLink(pid);break;
         case 'close':removeTab(gid,pid);saveLay(true);break;
         case 'others':g.tabs=g.tabs.filter(x=>x===pid||S.pinTabs.includes(x));g.act=pid;saveLay(true);break;
         case 'right':{const i=g.tabs.indexOf(pid);g.tabs=g.tabs.filter((x,j)=>j<=i||S.pinTabs.includes(x));if(!g.tabs.includes(g.act))g.act=pid;saveLay(true);break}

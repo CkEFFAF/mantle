@@ -265,6 +265,7 @@ renderTop = function () {
 const researchMainBase = renderMain;
 renderMain = function () {
   researchMainBase();
+  liveTabsReveal();
   liveNoticesBind();
   liveRulesBind();
   liveResearchSubscriptionBind();
