@@ -5,7 +5,9 @@ and SVG element whitelists, legend variables only, no references out, six-part e
 one step per spec step) and stored as a candidate until the user approves it.
 """
 
+import json
 import re
+import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
@@ -14,11 +16,22 @@ from uuid import UUID
 
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
-from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningStore
+from mantle.substrate.learning_protocol import (
+    InvalidLearning,
+    LearningConflict,
+    LearningNotFound,
+    LearningStore,
+)
 from mantle.substrate.learning_visuals_protocol import Lesson, Visual, VisualKind, VisualStore
+
+from .visual_checker import Issue, check_frames
 
 COMPONENTS = frozenset(
     {
+        "svg",
+        "image",
+        "bitmap",
+        "pictogram",
         "tokens",
         "vector",
         "matrix",
@@ -34,7 +47,7 @@ COMPONENTS = frozenset(
         "label",
     }
 )
-LEGEND = frozenset({"q", "k", "v", "o", "hi", "x", "mut", "fg", "surface", "line", "teal"})
+LEGEND = frozenset({"q", "k", "v", "o", "hi", "x", "mut", "fg", "surface", "line", "teal", "note"})
 PRIMITIVES = frozenset({"t", "l", "a", "b", "g", "f", "r", "k"})
 _FORBIDDEN = re.compile(
     r"(https?:|javascript:|data:|<\s*script|foreignObject|\bhref\b|\bon[a-z]+\s*=)", re.IGNORECASE
@@ -47,28 +60,143 @@ def _no_escape(value: Any) -> None:
         raise InvalidLearning("spec")
 
 
-def check_visual(spec: JsonObject, about: JsonObject) -> None:
-    explanation: Any = about
+_SVG_TAGS = frozenset(
+    "svg g path circle ellipse line rect polygon polyline text tspan title desc defs "
+    "marker pattern clipPath mask use linearGradient radialGradient stop animate "
+    "animateTransform animateMotion mpath".split()
+)
+_SVG_NAMESPACES = ("{http://www.w3.org/2000/svg}", "{http://www.w3.org/1999/xlink}")
+_CODE = frozenset(
+    {"__proto__", "constructor", "prototype", "module", "module_blob_id", "html", "script", "code"}
+)
+_FRAGMENT = re.compile(r"#[A-Za-z][\w-]{0,40}")
+
+
+def _svg(markup: object) -> None:
+    # sanitizeSvg in the shared renderer runs too. Parse the original attributes here
+    # to catch encoded URLs, malformed markup and animated changes to active attributes.
+    if not isinstance(markup, str) or "<!" in markup or "<?" in markup:
+        raise InvalidLearning("svg")
+    try:
+        root = ET.fromstring(markup)
+    except ET.ParseError:
+        raise InvalidLearning("svg") from None
+    if root.tag.removeprefix(_SVG_NAMESPACES[0]) != "svg":
+        raise InvalidLearning("svg")
+    ids = {node.get("id") for node in root.iter()}
+    for element in root.iter():
+        if element.tag.removeprefix(_SVG_NAMESPACES[0]) not in _SVG_TAGS:
+            raise InvalidLearning("svg")
+        for attr, value in element.items():
+            name = attr.removeprefix(_SVG_NAMESPACES[1]).lower()
+            if name.startswith(("on", "{")) or any(c in value for c in ("\\", "/*", "@")):
+                raise InvalidLearning("svg")
+            if name == "attributename" and (
+                not re.fullmatch("[a-zA-Z][a-zA-Z0-9-]*", value)
+                or value.lower().startswith("on")
+                or value.lower() in ("href", "style", "src", "id")
+            ):
+                raise InvalidLearning("svg")
+            if name == "href" and (not _FRAGMENT.fullmatch(value) or value[1:] not in ids):
+                raise InvalidLearning("svg")
+            if re.search(r"(?:url\s*\(|javascript:|data:|https?:|asset:)", value, re.I):
+                match = re.fullmatch(r"url\((#[A-Za-z][\w-]{0,40})\)", value)
+                if not match or match[1][1:] not in ids:
+                    raise InvalidLearning("svg")
+
+
+def _plain(value: object, depth: int = 0) -> None:
+    if depth > 32:
+        raise InvalidLearning("spec")
+    if isinstance(value, dict):
+        for name, child in value.items():
+            if name.lower() in _CODE or "\0" in name:
+                raise InvalidLearning("spec")
+            _no_escape(name)
+            _plain(child, depth + 1)
+    elif isinstance(value, list):
+        for child in value:
+            _plain(child, depth + 1)
+    elif isinstance(value, str):
+        if "\0" in value or "asset:" in value.lower():
+            raise InvalidLearning("spec")
+        _no_escape(value)
+
+
+def _snapshot(value: JsonObject, limit: int) -> JsonObject:
+    """Detach what will be stored from mutable caller data before awaiting the worker."""
+    try:
+        data = json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
+        if len(data) <= limit:
+            result = json.loads(data)
+            if isinstance(result, dict):
+                return result
+    except (TypeError, ValueError, RecursionError):
+        pass
+    raise InvalidLearning("spec")
+
+
+def check_visual(spec: JsonObject, about: JsonObject) -> tuple[JsonObject, JsonObject]:
+    """Cheap data preflight for staged tool drafts. Every save also renders in a worker."""
+    spec = _snapshot(spec, 65536)
+    explanation = _snapshot(about, 16384)
     components = spec.get("components")
     steps = spec.get("steps")
     if not isinstance(components, list) or not 1 <= len(components) <= 20:
         raise InvalidLearning("components")
-    for component in components:
-        if not isinstance(component, dict) or component.get("type") not in COMPONENTS:
+    free = True
+    legacy = "renderer" not in spec and all(
+        isinstance(c, dict) and "id" not in c and c.get("type") not in ("svg", "image")
+        for c in components
+    )
+    for i, component in enumerate(components):
+        if not isinstance(component, dict):
             raise InvalidLearning("components")
+        kind = component.get("type")
+        if not isinstance(kind, str) or kind not in COMPONENTS:
+            raise InvalidLearning("components")
+        free &= kind in ("svg", "image")
+        # Pre-0012 drafts used anonymous components and caption instead of say.
+        if legacy:
+            component["id"] = f"part{i}"
+        # These fields are used directly in paint and font-size attributes.
+        if kind == "label" and "size" in component and type(component["size"]) not in (int, float):
+            raise InvalidLearning("components")
+        if kind == "box" and "fill" in component and str(component["fill"]) not in LEGEND:
+            raise InvalidLearning("components")
+        if kind == "bars" and isinstance(items := component.get("items"), list):
+            if any(
+                isinstance(it, dict) and "role" in it and str(it["role"]) not in LEGEND
+                for it in items
+            ):
+                raise InvalidLearning("components")
+        if kind == "svg":
+            _svg(component.get("markup"))
+            _plain({k: v for k, v in component.items() if k != "markup"})
+        else:
+            if kind == "image" and "src" in component:
+                # V-09 must first provide a tenant-scoped learning asset lookup. A library
+                # blob hash or a caller-provided identifier alone is not proof of ownership.
+                if str(component["src"]).startswith("asset:"):
+                    raise LearningNotFound
+                raise InvalidLearning("image")
+            _plain(component)
+    if legacy:
+        spec = _snapshot(spec, 65536)
     if not isinstance(steps, list) or not 1 <= len(steps) <= 12:
         raise InvalidLearning("steps")
     for step in steps:
-        if (
-            not isinstance(step, dict)
-            or not isinstance(step.get("caption"), str)
-            or len(str(step["caption"])) > 200
-        ):
+        if not isinstance(step, dict):
+            raise InvalidLearning("steps")
+        caption = step.get("say", step.get("caption"))
+        if not free and (not isinstance(caption, str) or len(caption) > 200):
             raise InvalidLearning("steps")
     legend = spec.get("legend", [])
-    if not isinstance(legend, list) or any(item not in LEGEND for item in legend):
+    if not isinstance(legend, list) or any(
+        not isinstance(item, str) or item not in LEGEND for item in legend
+    ):
         raise InvalidLearning("legend")
-    _no_escape(spec)
+    _plain({k: v for k, v in spec.items() if k != "components"})
     for part in ("what", "legend", "steps", "myths", "remember", "quiz"):
         if not explanation.get(part):
             raise InvalidLearning(f"explanation.{part}")
@@ -76,12 +204,16 @@ def check_visual(spec: JsonObject, about: JsonObject) -> None:
     if not isinstance(told, list) or len(told) != len(steps):
         raise InvalidLearning("explanation.steps")
     myths = explanation.get("myths")
-    if not isinstance(myths, list) or len(myths) < 2:
+    if not isinstance(myths, list) or (not free and len(myths) < 2):
         raise InvalidLearning("explanation.myths")
     quiz = explanation.get("quiz")
     if not isinstance(quiz, dict) or not quiz.get("q") or not quiz.get("a"):
         raise InvalidLearning("explanation.quiz")
-    _no_escape(explanation)
+    texts = [explanation["what"], explanation["remember"], quiz["q"], quiz["a"], *told, *myths]
+    if any(not isinstance(text, str) or not text.strip() for text in texts):
+        raise InvalidLearning("explanation")
+    _plain(explanation)
+    return spec, explanation
 
 
 def check_beats(beats: Any) -> tuple[JsonObject, ...]:
@@ -125,6 +257,26 @@ class Visuals:
     def now(self) -> datetime:
         return self._now()
 
+    async def _inspect(
+        self,
+        ctx: TenantContext,
+        space_id: UUID,
+        node_ids: tuple[UUID, ...],
+        spec: JsonObject,
+        explanation: JsonObject,
+    ) -> tuple[JsonObject, JsonObject, tuple[Issue, ...]]:
+        if not any(space.id == space_id for space in await self.web.spaces(ctx)):
+            raise LearningNotFound
+        if len(node_ids) > 12:
+            raise InvalidLearning("node_ids")
+        if node_ids and not set(node_ids) <= {
+            row.node_id for row in await self.web.memberships(ctx, space_id)
+        }:
+            raise LearningNotFound
+        spec, explanation = check_visual(spec, explanation)
+        issues = await check_frames(spec, explanation)
+        return spec, explanation, issues
+
     async def propose(
         self,
         ctx: TenantContext,
@@ -138,6 +290,7 @@ class Visuals:
         node_ids: tuple[UUID, ...] = (),
         executor: str = "",
         origin: str = "agent",
+        warnings: list[Issue] | None = None,
     ) -> Visual:
         if (
             _KEY.fullmatch(key) is None
@@ -146,9 +299,9 @@ class Visuals:
             or kind not in ("flow", "lab", "structure", "sequence")
         ):
             raise InvalidLearning("visual")
-        check_visual(spec, explanation)
-        if node_ids and len(await self.web.nodes(ctx, ids=node_ids)) != len(set(node_ids)):
-            raise InvalidLearning("node_ids")
+        spec, explanation, issues = await self._inspect(ctx, space_id, node_ids, spec, explanation)
+        if warnings is not None:
+            warnings.extend(issues)
         return await self.store.save_visual(
             ctx,
             Visual(
@@ -176,8 +329,14 @@ class Visuals:
         expected: int,
     ) -> Visual:
         visual = await self.store.get_visual(ctx, visual_id)
-        if visual.status != "candidate":
+        if visual.status != "candidate" or expected != visual.version:
             raise LearningConflict(visual.version)
+        if action == "approve":
+            # Old, still-pending records may only have passed the legacy shape checks.
+            spec, explanation, _ = await self._inspect(
+                ctx, visual.space_id, visual.node_ids, visual.spec, visual.explanation
+            )
+            visual = replace(visual, spec=spec, explanation=explanation)
         return await self.store.save_visual(
             ctx,
             replace(

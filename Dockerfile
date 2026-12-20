@@ -12,6 +12,7 @@ COPY packages/mantle-protocol/ packages/mantle-protocol/
 RUN uv sync --frozen --no-dev --no-install-project
 COPY src/ src/
 COPY packages/mantle-visuals/skill/SKILL.md packages/mantle-visuals/skill/SKILL.md
+COPY packages/mantle-visuals/src/check.js packages/mantle-visuals/src/visuals.js packages/mantle-visuals/src/
 RUN uv sync --frozen --no-dev --no-editable \
     && useradd --system --home-dir /app mantle \
     && install -o mantle -g mantle -d /var/lib/mantle/storage \
@@ -26,6 +27,19 @@ RUN uv sync --frozen --no-dev --no-editable --extra embed
 USER mantle
 ENTRYPOINT ["mantle-embed"]
 
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS visual-runtime
+
 FROM base AS app
+COPY --from=visual-runtime /usr/local/bin/node /usr/local/bin/node
 USER mantle
+# Exercise the packaged renderer with the same runtime and permissions as the service.
+RUN python -I - <<'PY'
+import asyncio
+from mantle.learning.visual_checker import check_frames
+asyncio.run(check_frames(
+    {"components": [{"id": "box", "type": "box"}], "steps": [{"say": "Start"}]},
+    {"what": "Box", "legend": [["q", "Q"]], "steps": ["Start"], "myths": ["A", "B"],
+     "remember": "One", "quiz": {"q": "Count?", "a": "1"}},
+))
+PY
 CMD ["mantle-server"]

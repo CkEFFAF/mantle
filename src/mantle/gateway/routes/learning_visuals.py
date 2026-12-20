@@ -1,5 +1,6 @@
 """Visuals and blackboard lessons over HTTP (m31 §3.2, §4.8; L-07, L-08)."""
 
+from dataclasses import asdict
 from datetime import datetime
 from typing import Annotated, Literal, NoReturn
 from uuid import UUID
@@ -10,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.learning.visual_checker import CheckerUnavailable, InvalidVisual, Issue
 from mantle.learning.visuals import Visuals
 from mantle.substrate.database import Database
 from mantle.substrate.learning import PostgresLearningStore
@@ -26,6 +28,10 @@ _ERRORS: dict[int | str, dict[str, object]] = {
     404: {"model": ErrorEnvelope, "description": "Item unavailable"},
     409: {"model": ErrorEnvelope, "description": "Already decided or key taken"},
     422: {"model": ErrorEnvelope, "description": "Invalid visual or lesson"},
+}
+_CHECKED = {
+    **_ERRORS,
+    503: {"model": ErrorEnvelope, "description": "Visual checker unavailable"},
 }
 _RW = {"x-mantle-idempotent": False}
 
@@ -49,6 +55,10 @@ class VisualReply(_Body):
     reject_reason: str
     version: int
     created_at: datetime | None
+
+
+class SubmissionReply(VisualReply):
+    warnings: list[Issue]
 
 
 class VisualBody(_Body):
@@ -110,6 +120,17 @@ def _fail(error: Exception) -> NoReturn:
         raise MantleError(
             ErrorCode.STATE_CONFLICT, "Already decided or key taken", status_code=409
         ) from None
+    if isinstance(error, CheckerUnavailable):
+        raise MantleError(
+            ErrorCode.SERVICE_UNAVAILABLE, "Visual checker unavailable", status_code=503
+        ) from None
+    if isinstance(error, InvalidVisual):
+        raise MantleError(
+            ErrorCode.VALIDATION_FAILED,
+            "Invalid visual",
+            status_code=422,
+            details={"issues": [asdict(issue) for issue in error.issues]},
+        ) from None
     if isinstance(error, InvalidLearning):
         raise MantleError(
             ErrorCode.VALIDATION_FAILED, f"Invalid {error}", status_code=422
@@ -146,10 +167,11 @@ async def list_visuals(
     ]
 
 
-@router.post("/visuals", status_code=201, openapi_extra=_RW, responses=_ERRORS)
+@router.post("/visuals", status_code=201, openapi_extra=_RW, responses=_CHECKED)
 async def create_visual(
     body: VisualBody, principal: BrowserPrincipal, service: Service
-) -> VisualReply:
+) -> SubmissionReply:
+    warnings: list[Issue] = []
     try:
         made = await service.propose(
             principal.tenant(),
@@ -161,13 +183,14 @@ async def create_visual(
             body.explanation,
             node_ids=tuple(body.node_ids),
             origin="user",
+            warnings=warnings,
         )
     except _HANDLED as error:
         _fail(error)
-    return _visual(made)
+    return SubmissionReply(**_visual(made).model_dump(), warnings=warnings)
 
 
-@router.post("/visuals/{visual_id}/decide", openapi_extra=_RW, responses=_ERRORS)
+@router.post("/visuals/{visual_id}/decide", openapi_extra=_RW, responses=_CHECKED)
 async def decide_visual(
     visual_id: UUID, body: DecideBody, principal: BrowserPrincipal, service: Service
 ) -> VisualReply:

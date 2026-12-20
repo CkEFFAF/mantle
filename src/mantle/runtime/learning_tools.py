@@ -345,7 +345,8 @@ def build_learning_tools(
                     "learning.visual.write",
                     "Propose a diagram for the user's library: a component spec (m31a §3: components of"
                     " types tokens/vector/matrix/heatmap/pagetree/chain/lanes/numberline/bars/flowbox/box/"
-                    "arrow/label, steps with captions, legend variables only) and its explanation (what,"
+                    "arrow/label/bitmap/pictogram/svg/image, unique ids, steps with say or caption,"
+                    " legend variables only, safe SVG or image prompts) and its explanation (what,"
                     " legend, steps — one per spec step, ≥ 2 myths, remember, quiz {q, a}). It waits as a"
                     " candidate until the user approves.",
                     {
