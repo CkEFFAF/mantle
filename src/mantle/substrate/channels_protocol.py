@@ -14,7 +14,7 @@ from pydantic import Field, SecretStr, StrictBool, model_validator
 
 from mantle.core.tenancy import TenantContext
 
-from .inbox_protocol import Model, Notice
+from .inbox_protocol import PRIORITIES, Model, Notice, WorkspaceNotifications
 from .jobs_protocol import Job, JobDraft
 
 SEND = "notification.send"
@@ -161,6 +161,24 @@ class Channel(Model):
     requested_at: datetime
     last_result: Result | None
     last_attempt: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class ExternalRoute:
+    """Intersect the workspace destination IDs with Bot kinds and verified user channels."""
+
+    workspace: WorkspaceNotifications = WorkspaceNotifications()
+    kinds: frozenset[str] | None = None
+
+    def allows(self, channel: Channel, notice: Notice) -> bool:
+        ids = self.workspace.channels
+        return (
+            channel.enabled
+            and channel.verified_at is not None
+            and PRIORITIES.index(notice.priority) >= PRIORITIES.index(channel.minimum)
+            and (self.kinds is None or channel.kind in self.kinds)
+            and (ids is None or str(channel.id) in ids)
+        )
 
 
 class Schedule(Model):

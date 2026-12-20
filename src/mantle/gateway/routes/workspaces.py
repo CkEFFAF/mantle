@@ -8,7 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from mantle.context.workspaces import WorkspaceSettings
+from mantle.context.workspaces import ResolvedSetting, WorkspaceSettings
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.models.routing import PROFILES
@@ -16,7 +16,9 @@ from mantle.substrate.bots import PostgresBotStore, PostgresTemplateStore
 from mantle.substrate.channels import PostgresChannelStore
 from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.conversations_protocol import ConversationNotFound
+from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.inbox import PostgresInboxStore
 from mantle.substrate.routing import PostgresRoutingStore
 from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.scopes_protocol import (
@@ -147,6 +149,15 @@ def _errors() -> Iterator[None]:
         ) from None
 
 
+def _settings(db: Database, events: PostgresEventLog) -> WorkspaceSettings:
+    return WorkspaceSettings(
+        PostgresScopeStore(db, events),
+        PostgresRoutingStore(db),
+        PostgresChannelStore(db, events),
+        PROFILES,
+    )
+
+
 async def manager(request: Request, response: Response) -> WorkspaceManager:
     response.headers["Cache-Control"] = "no-store"
     database = await identity_database(request)
@@ -164,9 +175,7 @@ async def manager(request: Request, response: Response) -> WorkspaceManager:
         clock.now,
         store,
     )
-    settings = WorkspaceSettings(
-        scopes, PostgresRoutingStore(database), PostgresChannelStore(database, events), PROFILES
-    )
+    settings = _settings(database, events)
     return WorkspaceManager(
         store, scopes, bootstrap, clock, ids, database.unit_of_work, settings.validate
     )
@@ -259,6 +268,40 @@ async def delete_workspace(
     with _errors():
         await service.delete(principal.tenant(), workspace_id, if_version)
     return Response(status_code=204)
+
+
+class EffectiveReply(_Body):
+    workspace: UUID | None
+    version: int | None
+    settings: dict[str, ResolvedSetting]
+
+
+@router.get("/v1/settings/effective", openapi_extra=_STANDARD, responses=_ERRORS)
+async def effective_settings(
+    request: Request,
+    principal: BrowserPrincipal,
+    service: Manager,
+    workspace: Annotated[str | None, Query(min_length=1, max_length=36)] = None,
+) -> EffectiveReply:
+    """With no workspace, resolve the personal layer above the instance defaults."""
+    ctx = principal.tenant()
+    db = await identity_database(request)
+    events = PostgresEventLog(db, request.app.state.workspace_clock)
+    item = None
+    with _errors():
+        if workspace is not None:
+            rows = await service.store.list_workspaces(ctx)
+            if not rows and workspace in ("research", "learning", "daily"):
+                rows = [s.workspace for s in await service.bootstrap.ensure(ctx, create=False)]
+            item = next((r for r in rows if workspace in (r.key, str(r.id))), None)
+            if item is None:
+                raise NotFound
+        resolved = await _settings(db, events).effective(ctx, PostgresInboxStore(db, events), item)
+    return EffectiveReply(
+        workspace=item.id if item else None,
+        version=item.version if item else None,
+        settings=resolved,
+    )
 
 
 def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:

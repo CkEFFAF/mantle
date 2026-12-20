@@ -739,6 +739,8 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             f"PostgresWorkspaceStore.{op}"
             for op in (
                 "keys_for_bot",
+                "settings_for_bot",
+                "automation_allowed",
                 "list_workspaces",
                 "ensure",
                 "add_new_bots",
@@ -988,6 +990,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             "PostgresInboxStore.change",
             "PostgresInboxStore.save",
             "PostgresInboxStore.preferences",
+            "PostgresInboxStore.workspace_settings",
             "PostgresInboxStore.resolve",
         }
         | TENANT_IMPORT_QUERIES

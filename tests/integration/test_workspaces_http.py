@@ -81,6 +81,7 @@ async def test_workspace_bootstrap_http(
 
             assert (await owner.get("/v1/workspaces")).status_code == 401
             assert (await owner.post("/v1/workspaces/bootstrap")).status_code == 401
+            assert (await owner.get("/v1/settings/effective")).status_code == 401
             headers = await login(owner, OWNER, step_up=False)
             other_headers = await login(stranger, STRANGER, step_up=False)
             assert (
@@ -197,6 +198,32 @@ async def _check_workspace_configuration(
     saved = changed.json()
     assert saved["version"] == research["version"] + 1 and saved["hidden"]
     assert saved["group_id"] == research["group_id"]
+    effective = "/v1/settings/effective"
+    url = effective + "?workspace=" + saved["id"]
+    config = await owner.get(url)
+    assert config.status_code == 200 and config.headers["cache-control"] == "no-store"
+    assert config.json() == (await owner.get(effective + "?workspace=research")).json()
+    assert (
+        config.json()["workspace"] == saved["id"] and config.json()["version"] == saved["version"]
+    )
+    assert config.json()["settings"]["routing.profile"] == {
+        "value": "fast",
+        "source": "workspace",
+        "available": True,
+    }
+    assert config.json()["settings"]["memory.write_scope"]["value"] == research["scope_id"]
+    assert (await stranger.get(url)).status_code == 404
+    assert (await owner.get(effective + "?workspace=")).status_code == 422
+    for other in [effective, effective + "?workspace=daily"]:
+        defaults = (await owner.get(other)).json()["settings"]
+        assert defaults["routing.profile"] == {
+            "value": "chat",
+            "source": "instance",
+            "available": True,
+        }
+        assert defaults["connectors.enabled"]["value"] == []
+        assert defaults["memory.write_scope"]["value"] is None
+
     assert (await owner.patch(path, json=patch, headers=headers)).status_code == 409
     repeat = (await owner.post(resource + "/bootstrap", headers=headers)).json()
     assert repeat[-1] == {**saved, "created": []}

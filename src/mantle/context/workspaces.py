@@ -1,17 +1,17 @@
 """Validate workspace overrides against the current user's resources (m35 §4.2)."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, ValidationError
 
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.channels_protocol import ChannelStore
-from mantle.substrate.inbox_protocol import QuietHours
+from mantle.substrate.inbox_protocol import InboxStore, QuietHours
 from mantle.substrate.routing_protocol import RoutingStore
-from mantle.substrate.scopes_protocol import ScopeStore, can_read, can_write
-from mantle.substrate.workspaces_protocol import InvalidSetting, NotFound
+from mantle.substrate.scopes_protocol import ScopeStore, can_read, can_write, user_root
+from mantle.substrate.workspaces_protocol import InvalidSetting, NotFound, Workspace
 
 type ScopePath = Annotated[str, Field(min_length=1, max_length=768)]
 type Profile = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
@@ -33,6 +33,13 @@ class _Overrides(BaseModel):
     read: list[ScopePath] | None = Field(None, alias="memory.read_scopes", max_length=32)
     paused: StrictBool | None = Field(None, alias="automation.paused")
     cents: int | None = Field(None, alias="budget.daily_cents", ge=0, le=2**31 - 1)
+
+
+class ResolvedSetting(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    value: JsonValue
+    source: Literal["instance", "user", "workspace"] = "instance"
+    available: bool = True
 
 
 class WorkspaceSettings:
@@ -90,3 +97,72 @@ class WorkspaceSettings:
         if item.channels is not None:
             values["notify.channels"] = [str(v) for v in channels]
         return values
+
+    async def effective(
+        self,
+        ctx: TenantContext,
+        inbox: InboxStore,
+        workspace: Workspace | None = None,
+    ) -> dict[str, ResolvedSetting]:
+        """Return safe display values. A missing reference never widens an explicit selection."""
+        root = user_root(ctx.user_id)
+        if workspace and workspace.scope_id != f"{root}/domain:{workspace.key}":
+            raise NotFound
+        prefs = await inbox.preferences(ctx)
+        profiles = {p.profile for p in await self._routing.profiles(ctx)}
+        channels = await self._channels.list_channels(ctx)
+        enabled: list[JsonValue] = [
+            str(c.id) for c in channels if c.enabled and c.verified_at is not None
+        ]
+        quiet = prefs.quiet_hours
+        result = {
+            "routing.profile": ResolvedSetting(
+                value="chat", source="user" if "chat" in profiles else "instance"
+            ),
+            "notify.channels": ResolvedSetting(
+                value=enabled, source="user" if channels else "instance"
+            ),
+            "notify.quiet_hours": ResolvedSetting(
+                value={"start": quiet.start, "end": quiet.end, "tz": quiet.time_zone}
+                if quiet.enabled
+                else None,
+                source="user" if prefs.version else "instance",
+            ),
+            "memory.write_scope": ResolvedSetting(value=None),
+            "memory.read_scopes": ResolvedSetting(value=[root]),
+            "automation.paused": ResolvedSetting(value=False),
+            "connectors.enabled": ResolvedSetting(value=[]),
+            "budget.daily_cents": ResolvedSetting(value=None),
+        }
+        if workspace is None:
+            return result
+        for key, value in workspace.settings.items():
+            if key not in result or key == "connectors.enabled":
+                continue
+            available = True
+            if key == "notify.channels" and isinstance(value, list):
+                selected: list[JsonValue] = [v for v in value if v in enabled]
+                available = len(selected) == len(value)
+                value = selected
+            elif key == "routing.profile" and isinstance(value, str):
+                available = value in self._profiles or value in profiles
+                if not available:
+                    value = None
+            elif key == "memory.read_scopes" and isinstance(value, list):
+                paths: list[JsonValue] = [root]
+                for path in value:
+                    if path == root:
+                        continue
+                    scope = await self._scopes.get(ctx, path) if isinstance(path, str) else None
+                    if scope and scope.status == "active" and can_read(ctx, scope.owner):
+                        paths.append(scope.id)
+                    else:
+                        available = False
+                value = paths
+            elif key == "memory.write_scope" and isinstance(value, str):
+                scope = await self._scopes.get(ctx, value)
+                if not scope or scope.status != "active" or not can_write(ctx, scope.owner):
+                    available = False
+                    value = None
+            result[key] = ResolvedSetting(value=value, source="workspace", available=available)
+        return result

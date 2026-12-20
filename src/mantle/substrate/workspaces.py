@@ -1,10 +1,12 @@
 """Personal workspace settings, ordered bot memberships and activity snapshots."""
 
 from datetime import datetime
+from decimal import Decimal
 from uuid import UUID
 
 import asyncpg
 
+from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .database import Connection, Database
@@ -20,8 +22,10 @@ from .workspaces_protocol import (
     Workspace,
     WorkspaceBot,
     ordered_bots,
+    utc_day,
     validate_defaults,
     validate_workspace,
+    within_automation_budget,
 )
 
 # The custom limit and primary membership both span multiple workspaces.
@@ -33,6 +37,37 @@ _KEYS = """
     FROM public.workspaces w LEFT JOIN public.workspace_bots b
         ON b.owner_id=w.owner_id AND b.workspace_id=w.id AND b.bot_id=$2
     WHERE w.owner_id=$1 GROUP BY w.owner_id
+"""
+_SETTINGS = """
+    SELECT w.settings FROM public.workspaces w
+    JOIN public.workspace_bots m ON m.owner_id=w.owner_id AND m.workspace_id=w.id
+    JOIN public.bots b ON b.owner_id=m.owner_id AND b.id=m.bot_id
+    WHERE m.owner_id=$1 AND m.bot_id=$2 AND (
+        (m."primary" AND ($3::text IS NULL OR (
+            $3=b.scope_id AND starts_with(b.scope_id,'user:' || b.owner_id::text || '/agent:')
+        )))
+        OR $3=w.scope_id OR starts_with($3,w.scope_id || '/')
+    )
+"""
+# Trigger tasks target a bot, not the event producer's domain. Attribute each call
+# once per relevant budget, even when both bot and scope match. No cross-currency
+# conversion and no pricing unknown calls at zero.
+_AUTOMATION = """
+    SELECT w.settings, costs.total, costs.unknown
+    FROM public.bots b
+    LEFT JOIN public.workspace_bots m ON b.owner_id=m.owner_id AND b.id=m.bot_id
+    LEFT JOIN public.workspaces w ON w.owner_id=m.owner_id AND w.id=m.workspace_id
+    LEFT JOIN LATERAL (
+        SELECT sum(u.cost_estimate) AS total,
+               bool_or(u.cost_estimate IS NULL OR u.currency IS DISTINCT FROM 'usd') AS unknown
+        FROM public.usage_records u
+        WHERE w.settings ? 'budget.daily_cents'
+          AND u.owner_id=$1 AND u.owner_kind='user' AND u.ts>=$3 AND u.ts<$4
+          AND (u.scope_id=w.scope_id OR starts_with(u.scope_id,w.scope_id || '/')
+               OR EXISTS (SELECT 1 FROM public.workspace_bots member
+                  WHERE member.owner_id=$1 AND member.workspace_id=w.id AND member.bot_id=u.bot_id))
+    ) costs ON true
+    WHERE b.owner_id=$1 AND b.id=$2
 """
 _LIST = """
     WITH activity AS (
@@ -214,6 +249,43 @@ class PostgresWorkspaceStore:
         async with self._db.tenant_transaction(ctx) as conn:
             keys = await conn.fetchval(_KEYS, ctx.user_id, bot_id)
         return None if keys is None else tuple(keys)
+
+    @tenant_query
+    async def settings_for_bot(
+        self,
+        ctx: TenantContext,
+        bot_id: UUID,
+        scope_id: str | None = None,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> JsonObject:
+        scope = None if scope_id == f"user:{ctx.user_id}" else scope_id
+        async with self._db.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._db, ctx)
+            row = await conn.fetchrow(_SETTINGS, ctx.user_id, bot_id, scope)
+        settings: JsonObject = row["settings"] if row else {}
+        return settings
+
+    @tenant_query
+    async def automation_allowed(
+        self,
+        ctx: TenantContext,
+        bot_id: UUID,
+        at: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> bool:
+        async with self._db.unit_of_work(ctx, work) as unit:
+            conn = unit.connection_for(self._db, ctx)
+            rows = await conn.fetch(_AUTOMATION, ctx.user_id, bot_id, *utc_day(at))
+        return bool(rows) and all(
+            within_automation_budget(
+                r["settings"] or {},
+                r["total"] if r["total"] is not None else Decimal(0),
+                bool(r["unknown"]),
+            )
+            for r in rows
+        )
 
     @tenant_query
     async def list_workspaces(self, ctx: TenantContext) -> list[Workspace]:

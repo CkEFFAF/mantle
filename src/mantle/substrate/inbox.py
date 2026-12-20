@@ -7,7 +7,7 @@ import asyncpg
 
 from mantle.core.tenancy import TenantContext
 
-from .channel_queue import queue_channels
+from .channel_queue import notification_scope, queue_channels
 from .database import Connection, Database
 from .events_protocol import EventLog
 from .inbox_protocol import (
@@ -16,9 +16,11 @@ from .inbox_protocol import (
     Cursor,
     MissingNotice,
     Notice,
+    NoticeSource,
     Preferences,
     StaleSettings,
     View,
+    WorkspaceNotifications,
     changed,
     merge,
 )
@@ -136,6 +138,14 @@ class PostgresInboxStore:
     def __init__(self, db: Database, events: EventLog):
         self._db = db
         self._events = events
+
+    @tenant_query
+    async def workspace_settings(
+        self, ctx: TenantContext, source: NoticeSource
+    ) -> WorkspaceNotifications:
+        async with self._db.unit_of_work(ctx) as unit:
+            _, settings = await notification_scope(self._db, unit, source)
+            return settings
 
     @tenant_query
     async def preferences(self, ctx: TenantContext) -> Preferences:

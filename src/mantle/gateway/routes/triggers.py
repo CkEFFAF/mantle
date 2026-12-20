@@ -32,6 +32,7 @@ from mantle.substrate.triggers_protocol import (
     TriggerKind,
     TriggerMissing,
 )
+from mantle.substrate.workspaces import PostgresWorkspaceStore
 
 from ..authentication import BrowserPrincipal, RecentPrincipal, identity_database
 from ..idempotency import IdempotentRequest, WriteResponse
@@ -88,6 +89,7 @@ async def _engine(request: Request) -> TriggerEngine:
         state.task_clock,
         state.task_ids,
         keys=state.secrets.token_hmac_key,
+        workspaces=PostgresWorkspaceStore(db),
     )
 
 

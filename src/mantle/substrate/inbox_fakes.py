@@ -12,23 +12,39 @@ from .inbox_protocol import (
     Cursor,
     MissingNotice,
     Notice,
+    NoticeSource,
     Preferences,
     StaleSettings,
     View,
+    WorkspaceNotifications,
     changed,
     merge,
 )
 from .jobs_protocol import Job
 from .protocol import InvalidUnitOfWork, UnitOfWork
+from .workspaces_protocol import WorkspaceStore
 
 
 class InMemoryInboxStore:
-    def __init__(self, events: EventLog) -> None:
+    def __init__(self, events: EventLog, *, workspaces: WorkspaceStore | None = None) -> None:
+        self.workspaces = workspaces
+        self.routes: dict[tuple[UUID, NoticeSource], WorkspaceNotifications] = {}
         self.events = events
         self.prefs: dict[UUID, Preferences] = {}
         self.items: dict[tuple[UUID, UUID], Notice] = {}
         self.completed: set[int] = set()
         self.resolved: set[tuple[UUID, UUID]] = set()
+
+    async def workspace_settings(
+        self, ctx: TenantContext, source: NoticeSource
+    ) -> WorkspaceNotifications:
+        if (ctx.user_id, source) in self.routes:
+            return self.routes[ctx.user_id, source]
+        if self.workspaces and source.bot_id:
+            return WorkspaceNotifications.parse(
+                await self.workspaces.settings_for_bot(ctx, source.bot_id)
+            )
+        return WorkspaceNotifications()
 
     async def preferences(self, ctx: TenantContext) -> Preferences:
         return self.prefs.get(ctx.user_id, Preferences(version=0))

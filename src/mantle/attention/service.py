@@ -97,6 +97,14 @@ class Attention:
         if night_policy == "quiet" or intent.priority != "urgent":
             if delivery.in_app or self.external or night_policy != "normal":
                 until = night_until(now, prefs.quiet_hours, night_policy)
+                if intent.priority != "urgent":
+                    settings = await self.store.workspace_settings(ctx, intent.source)
+                    if settings.quiet_hours is not None:
+                        override = quiet_until(now, settings.quiet_hours)
+                        # An explicit Bot night policy is an extra restriction, even if
+                        # a workspace overrides the user's ordinary quiet hours.
+                        if night_policy == "normal" or not until or (override and override > until):
+                            until = override
         if (
             until
             and night_policy != "normal"

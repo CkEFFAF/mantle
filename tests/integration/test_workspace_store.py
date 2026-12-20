@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from uuid import UUID
 
 import psycopg
@@ -18,9 +19,12 @@ from test_group_store import group_db as group_db
 from mantle.core.fakes import FakeClock
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.database import Database
+from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_fakes import InMemoryEventLog
 from mantle.substrate.protocol import InvalidUnitOfWork
 from mantle.substrate.scopes_fakes import InMemoryScopeStore
+from mantle.substrate.usage import PostgresUsageStore
+from mantle.substrate.usage_protocol import UsageEntry
 from mantle.substrate.workspaces import PostgresWorkspaceStore
 from mantle.substrate.workspaces_fakes import FakeWorkspaceStore
 from mantle.substrate.workspaces_protocol import (
@@ -69,6 +73,7 @@ def custom(i: int) -> Workspace:
     )
 
 
+AGENT_SCOPES = {(u, b): f"user:{u}/agent:bot-{b.hex[-6:]}" for u, b in BOTS}
 SCOPES = {(u, w.scope_id) for u in (OWNER, STRANGER) for w in defaults(u)}
 SCOPES.update((OWNER, custom(i).scope_id) for i in range(9))
 
@@ -93,16 +98,23 @@ async def workspace_db(
                 )
             for user, bot in BOTS:
                 conn.execute(
+                    """INSERT INTO public.scopes(id,owner_kind,owner_id,kind,parent_id)
+                       VALUES (%s,'user',%s,'agent',%s)""",
+                    (AGENT_SCOPES[user, bot], user, f"user:{user}"),
+                )
+                conn.execute(
                     """INSERT INTO public.bots(
                        id,owner_kind,owner_id,slug,name,avatar_color,role,scope_id,
                        permission_mode,created_at,updated_at)
                        VALUES (%s,'user',%s,%s,'Test','#123456','assistant@1',%s,'{}',%s,%s)""",
-                    (bot, user, "bot-" + bot.hex[-6:], f"user:{user}", NOW, NOW),
+                    (bot, user, "bot-" + bot.hex[-6:], AGENT_SCOPES[user, bot], NOW, NOW),
                 )
         yield group_db
     finally:
         with psycopg.connect(url) as conn:
             users = ([OWNER, STRANGER],)
+            conn.execute("DELETE FROM public.usage_records WHERE owner_id=ANY(%s::uuid[])", users)
+            conn.execute("DELETE FROM public.usage_hourly WHERE owner_id=ANY(%s::uuid[])", users)
             conn.execute("DELETE FROM public.tasks WHERE owner_id=ANY(%s::uuid[])", users)
             conn.execute("DELETE FROM public.triggers WHERE owner_id=ANY(%s::uuid[])", users)
             conn.execute("DELETE FROM public.bots WHERE owner_id=ANY(%s::uuid[])", users)
@@ -112,7 +124,9 @@ async def workspace_db(
 def store(request: pytest.FixtureRequest) -> WorkspaceStore:
     if request.param == "postgres":
         return PostgresWorkspaceStore(request.getfixturevalue("workspace_db"))
-    return FakeWorkspaceStore(BOTS.copy(), scopes=SCOPES.copy())
+    result = FakeWorkspaceStore(BOTS.copy(), scopes=SCOPES.copy())
+    result.agent_scopes.update(AGENT_SCOPES)
+    return result
 
 
 async def test_workspace_backfill_is_atomic_idempotent_and_cannot_resurrect(
@@ -399,3 +413,156 @@ def test_workspace_upgrade_preserves_existing_domains_and_downgrade_removes_only
                 "SELECT id FROM public.scopes WHERE id=%s",
                 (space.scope_id,),
             ).fetchall() == [(space.scope_id,)]
+
+
+async def test_workspace_bot_override_scope_does_not_fall_back_to_unrelated_domains(
+    store: WorkspaceStore,
+) -> None:
+    research, learning, daily = defaults()
+    research = replace(research, settings={"routing.profile": "lab"})
+    learning = replace(
+        learning, settings={"routing.profile": "tutor"}, bots=(WorkspaceBot(ONE), WorkspaceBot(TWO))
+    )
+    daily = replace(daily, settings={"notify.channels": []})
+    assert await store.settings_for_bot(ME, ONE) == {}
+    await store.ensure(ME, (research, learning, daily), NOW)
+    await store.ensure(THEM, defaults(STRANGER), NOW)
+    root = f"user:{OWNER}"
+    for path in (
+        None,
+        root,
+        AGENT_SCOPES[OWNER, ONE],
+        research.scope_id,
+        research.scope_id + "/project:lab/task:run",
+    ):
+        selected = await store.settings_for_bot(ME, ONE, path)
+        assert selected == research.settings
+        selected.clear()
+    for path in (learning.scope_id, learning.scope_id + "/project:math"):
+        assert await store.settings_for_bot(ME, ONE, path) == learning.settings
+        assert await store.settings_for_bot(ME, TWO, path) == learning.settings
+    for path in (
+        AGENT_SCOPES[OWNER, TWO],
+        root + "/project:plain",
+        daily.scope_id,
+        research.scope_id + "-extra/project:demo",
+        f"user:{STRANGER}/domain:research",
+        f"group:{OWNER}",
+        "",
+    ):
+        assert await store.settings_for_bot(ME, ONE, path) == {}
+    assert await store.settings_for_bot(ME, TWO) == {}
+    assert await store.settings_for_bot(THEM, ONE, research.scope_id) == {}
+    assert await store.settings_for_bot(ME, OTHER) == {}
+    assert not await store.automation_allowed(THEM, ONE, NOW)
+    assert not await store.automation_allowed(ME, OTHER, NOW)
+    await store.replace_bots(ME, research.id, 1, (), NOW)
+    assert await store.settings_for_bot(ME, ONE) == {}
+    assert await store.settings_for_bot(ME, ONE, research.scope_id) == {}
+    assert await store.settings_for_bot(ME, ONE, learning.scope_id) == learning.settings
+
+
+async def _usage(
+    store: WorkspaceStore,
+    request: pytest.FixtureRequest,
+    entry: UsageEntry,
+    ctx: TenantContext = ME,
+) -> None:
+    if isinstance(store, FakeWorkspaceStore):
+        store.usage.append((ctx.user_id, entry))
+    else:
+        db = request.getfixturevalue("workspace_db")
+        await PostgresUsageStore(db, PostgresEventLog(db, FakeClock(NOW))).record(ctx, entry)
+
+
+async def test_automation_budget_per_workspace_inclusive_utc_and_unrelated_costs(
+    store: WorkspaceStore, request: pytest.FixtureRequest
+) -> None:
+    assert await store.automation_allowed(ME, ONE, NOW)
+    research, learning, daily = defaults()
+    research = replace(
+        research,
+        settings={"budget.daily_cents": 100},
+        bots=(WorkspaceBot(ONE, True), WorkspaceBot(TWO)),
+    )
+    learning = replace(learning, bots=(WorkspaceBot(THREE, True),))
+    await store.ensure(ME, (research, learning, daily), NOW)
+    start = NOW.replace(hour=0)
+    usage = UsageEntry(
+        start,
+        uid(120),
+        "user",
+        "test",
+        "ok",
+        cost=Decimal("0.6"),
+        currency="usd",
+        bot_id=TWO,
+        scope_id=research.scope_id + "/project:vision",
+    )
+    # Prior UTC day and another user cannot exhaust this budget.
+    await _usage(store, request, replace(usage, ts=start - timedelta(microseconds=1)))
+    await _usage(store, request, usage, THEM)
+    await _usage(
+        store, request, replace(usage, bot_id=THREE, scope_id=research.scope_id + "-other")
+    )
+    assert await store.automation_allowed(ME, ONE, NOW)
+    # Same scope and membership counts just once, anonymous scope calls still count.
+    await _usage(store, request, usage)
+    await _usage(store, request, replace(usage, cost=Decimal("0.399999"), bot_id=None))
+    assert await store.automation_allowed(ME, ONE, NOW)
+    await _usage(store, request, replace(usage, cost=Decimal("0.000001"), scope_id=None))
+    assert not await store.automation_allowed(ME, ONE, NOW)
+    assert not await store.automation_allowed(ME, TWO, NOW)
+    assert await store.automation_allowed(ME, THREE, NOW)
+    assert await store.automation_allowed(ME, ONE, start + timedelta(days=1))
+
+
+@pytest.mark.parametrize("currency", [None, "cny"])
+async def test_automation_cost_unknown_or_mixed_is_not_zero(
+    store: WorkspaceStore, request: pytest.FixtureRequest, currency: str | None
+) -> None:
+    research, learning, daily = defaults()
+    learning = replace(
+        learning,
+        bots=(WorkspaceBot(ONE), WorkspaceBot(TWO, True)),
+        hidden=True,
+        settings={"budget.daily_cents": 5},
+    )
+    await store.ensure(ME, (research, learning, daily), NOW)
+    entry = UsageEntry(
+        NOW,
+        uid(120),
+        "user",
+        "test",
+        "ok",
+        bot_id=TWO,
+        currency=currency,
+        cost=None if currency is None else Decimal("0.01"),
+    )
+    await _usage(store, request, entry)
+    assert not await store.automation_allowed(ME, ONE, NOW)
+    saved = await store.update(ME, replace(learning, settings={}), NOW)
+    assert await store.automation_allowed(ME, ONE, NOW)
+    await store.update(ME, replace(saved, settings={"automation.paused": True}), NOW)
+    assert not await store.automation_allowed(ME, ONE, NOW)
+
+
+@pytest.mark.integration
+async def test_workspace_bot_settings_and_automation_use_existing_transaction(
+    workspace_db: Database,
+) -> None:
+    store = PostgresWorkspaceStore(workspace_db)
+    await store.ensure(ME, defaults(), NOW)
+    async with workspace_db.unit_of_work(ME) as unit:
+        conn = unit.connection_for(workspace_db, ME)
+        await conn.execute(
+            "UPDATE public.workspaces SET settings=$1 WHERE owner_id=$2 AND key='research'",
+            {"automation.paused": True},
+            OWNER,
+        )
+        assert await store.settings_for_bot(ME, ONE, work=unit) == {"automation.paused": True}
+        assert not await store.automation_allowed(ME, ONE, NOW, work=unit)
+        with pytest.raises(InvalidUnitOfWork):
+            await store.settings_for_bot(THEM, OTHER, work=unit)
+    with pytest.raises(InvalidUnitOfWork):
+        await store.automation_allowed(ME, ONE, NOW, work=unit)

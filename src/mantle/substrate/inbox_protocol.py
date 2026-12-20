@@ -1,5 +1,6 @@
 """Private inbox records. Notification sources only contain identifiers."""
 
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal, Protocol, Self
 from uuid import UUID
@@ -7,6 +8,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .events_protocol import EventActor, EventDraft
@@ -93,6 +95,37 @@ class NoticeSource(Model):
     workflow_step_id: UUID | None = None
     research_firing_id: UUID | None = None
     event_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceNotifications:
+    """Only the notification keys. An explicit empty channel set forbids all external sends."""
+
+    channels: frozenset[str] | None = None
+    quiet_hours: QuietHours | None = None
+
+    @classmethod
+    def parse(cls, values: JsonObject) -> Self:
+        channels = None
+        if "notify.channels" in values:
+            raw = values["notify.channels"]
+            channels = (
+                frozenset(item for item in raw if isinstance(item, str))
+                if isinstance(raw, list)
+                else frozenset()
+            )
+        quiet = values.get("notify.quiet_hours")
+        hours = None
+        if isinstance(quiet, dict):
+            hours = QuietHours.model_validate(
+                {
+                    "enabled": True,
+                    "start": quiet.get("start"),
+                    "end": quiet.get("end"),
+                    "time_zone": quiet.get("tz"),
+                }
+            )
+        return cls(channels, hours)
 
 
 class Intent(Model):
@@ -187,6 +220,9 @@ def changed(ctx: TenantContext, reason: Literal["received", "updated", "settings
 
 
 class InboxStore(Protocol):
+    async def workspace_settings(
+        self, ctx: TenantContext, source: NoticeSource
+    ) -> WorkspaceNotifications: ...
     async def preferences(self, ctx: TenantContext) -> Preferences: ...
     async def save(
         self, ctx: TenantContext, data: Preferences, *, work: UnitOfWork | None = None

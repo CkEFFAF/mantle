@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -12,6 +13,8 @@ from mantle.substrate.channels_fakes import InMemoryChannelStore
 from mantle.substrate.channels_protocol import ChannelTarget, NewChannel, proof
 from mantle.substrate.conversations_fakes import InMemoryConversationStore
 from mantle.substrate.events_fakes import InMemoryEventLog
+from mantle.substrate.inbox_fakes import InMemoryInboxStore
+from mantle.substrate.inbox_protocol import Preferences, QuietHours
 from mantle.substrate.protocol import Owner
 from mantle.substrate.routing_fakes import InMemoryRoutingStore
 from mantle.substrate.scopes_fakes import InMemoryScopeStore
@@ -234,3 +237,71 @@ async def test_scope_and_profile_visibility_and_verified_channels_only():
     assert await w.settings.validate(USER, patch) == patch
     with pytest.raises(InvalidSetting):
         await w.settings.validate(USER, {"notify.channels": [str(key), key.hex]})
+
+
+async def test_resolver_layers_resets_and_lost_references_never_expand_scope():
+    w = World()
+    inbox = InMemoryInboxStore(w.events)
+    row = (await w.boot.ensure(USER, create=False))[0].workspace
+    read = await w.settings.effective(USER, inbox, row)
+    assert len(read) == 8 and all(r.source == "instance" for r in read.values())
+    assert read["routing.profile"].value == "chat"
+    assert read["memory.read_scopes"].value == [f"user:{USER.user_id}"]
+    assert not read["automation.paused"].value and read["budget.daily_cents"].value is None
+
+    await inbox.save(USER, Preferences(version=0, quiet_hours=QuietHours(enabled=True)))
+    await w.routes.put(USER, "chat", [], None, AT)
+    personal = await w.settings.effective(USER, inbox)
+    assert personal["notify.quiet_hours"].source == "user"
+    assert personal["notify.quiet_hours"].value["start"] == "22:00"
+    assert personal["routing.profile"].source == "user"
+
+    writer = TenantContext(USER.user_id, (GROUP,), (GROUP,))
+    await w.routes.put(USER, "academic", [], None, AT)
+    card = UUID(int=809)
+    await w.channels.create(
+        USER,
+        card,
+        NewChannel(
+            kind="email", name="Mail", destination=ChannelTarget(address="user@example.test")
+        ),
+        AT,
+    )
+    await w.channels.verify(USER, card, proof(w.channels._secret, USER.user_id, card, 1), AT)
+    patch = {
+        "notify.quiet_hours": {"start": "01:00", "end": "08:00", "tz": "UTC"},
+        "notify.channels": [str(card)],
+        "automation.paused": True,
+        "routing.profile": "academic",
+        "budget.daily_cents": 0,
+        "memory.read_scopes": [w.shared.id, row.scope_id],
+        "memory.write_scope": w.shared.id,
+    }
+    row = (await w.service.patch(writer, row.id, 1, settings=patch)).workspace
+    resolved = await w.settings.effective(writer, inbox, row)
+    assert all(resolved[k].source == "workspace" and resolved[k].available for k in patch)
+    assert resolved["memory.read_scopes"].value == [
+        f"user:{USER.user_id}",
+        w.shared.id,
+        row.scope_id,
+    ]
+    assert resolved["notify.quiet_hours"].value == patch["notify.quiet_hours"]
+    assert resolved["budget.daily_cents"].value == 0
+    assert resolved["notify.channels"].value == [str(card)]
+    with pytest.raises(NotFound):
+        await w.settings.effective(OTHER, inbox, row)
+
+    await w.routes.delete(USER, "academic")
+    await w.channels.remove(USER, card, 2)
+    limited = await w.settings.effective(TenantContext(USER.user_id), inbox, row)
+    for key in ("notify.channels", "memory.read_scopes", "memory.write_scope", "routing.profile"):
+        assert not limited[key].available and limited[key].source == "workspace"
+    assert limited["notify.channels"].value == []
+    assert limited["memory.read_scopes"].value == [f"user:{USER.user_id}", row.scope_id]
+    assert limited["memory.write_scope"].value is None
+    reset = (
+        await w.service.patch(USER, row.id, row.version, settings={k: None for k in patch})
+    ).workspace
+    assert await w.settings.effective(USER, inbox, reset) == personal
+    with pytest.raises(NotFound):
+        await w.settings.effective(USER, inbox, replace(reset, scope_id=f"user:{OTHER.user_id}"))

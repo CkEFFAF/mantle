@@ -86,6 +86,7 @@ from mantle.substrate.triggers_protocol import Trigger
 from mantle.substrate.usage import PostgresUsageStore
 from mantle.substrate.workflows import PostgresWorkflowStore
 from mantle.substrate.workflows_protocol import EXHAUSTED, WAKE
+from mantle.substrate.workspaces import PostgresWorkspaceStore
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -469,6 +470,7 @@ async def run_triggers(db: Database, dsn: str, clock: Clock, stop: asyncio.Event
         PostgresBotStore(db, events),
         clock,
         UUID7Source(clock),
+        workspaces=PostgresWorkspaceStore(db),
     )
     # Never consume a connection from the owner's pool to hold a leader lock,
     # even when the application is configured with only one connection.

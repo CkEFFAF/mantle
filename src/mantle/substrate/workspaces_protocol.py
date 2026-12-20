@@ -3,7 +3,8 @@
 import json
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Protocol
 from uuid import UUID
 
@@ -102,9 +103,48 @@ def ordered_bots(bots: tuple[WorkspaceBot, ...]) -> tuple[WorkspaceBot, ...]:
     return tuple(WorkspaceBot(b.bot_id, b.primary, idx) for idx, b in enumerate(bots))
 
 
+def utc_day(at: datetime) -> tuple[datetime, datetime]:
+    start = at.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    return start, start + timedelta(days=1)
+
+
+def within_automation_budget(
+    settings: JsonObject,
+    spent: Decimal,
+    unknown: bool,
+) -> bool:
+    """Only USD estimates can be compared to a USD cent limit, with no rounding."""
+    if settings.get("automation.paused") is True:
+        return False
+    limit = settings.get("budget.daily_cents")
+    return limit is None or (
+        type(limit) is int and not unknown and spent.is_finite() and spent * 100 < limit
+    )
+
+
 class WorkspaceStore(Protocol):
     async def keys_for_bot(self, ctx: TenantContext, bot_id: UUID) -> tuple[str, ...] | None:
         """Primary first. Only an account without persisted workspaces returns None."""
+
+    async def settings_for_bot(
+        self,
+        ctx: TenantContext,
+        bot_id: UUID,
+        scope_id: str | None = None,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> JsonObject:
+        """Read explicit settings only. Unrelated scopes never inherit a primary workspace."""
+
+    async def automation_allowed(
+        self,
+        ctx: TenantContext,
+        bot_id: UUID,
+        at: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> bool:
+        """Check each membership when a background trigger has no target domain."""
 
     async def list_workspaces(self, ctx: TenantContext) -> list[Workspace]: ...
 

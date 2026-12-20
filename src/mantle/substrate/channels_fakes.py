@@ -17,6 +17,7 @@ from .channels_protocol import (
     ChannelLimit,
     ChannelMissing,
     ChannelTarget,
+    ExternalRoute,
     NewChannel,
     Outgoing,
     Result,
@@ -26,7 +27,7 @@ from .channels_protocol import (
     proof,
     send_job,
 )
-from .inbox_protocol import Notice
+from .inbox_protocol import Notice, quiet_until
 from .jobs_protocol import Job, JobDraft
 
 
@@ -43,6 +44,7 @@ class InMemoryChannelStore:
         self._secret = secrets.token_bytes(32)
         self.rows: dict[tuple[UUID, UUID], _Row] = {}
         self.jobs: list[JobDraft] = []
+        self.routes: dict[tuple[UUID, UUID], ExternalRoute] = {}
         self.notices: dict[tuple[UUID, UUID], Notice] = {}
         self.throttle: dict[UUID, tuple[datetime, int]] = {}
         self.activity_at: dict[UUID, tuple[datetime, Schedule, datetime, datetime]] = {}
@@ -164,7 +166,16 @@ class InMemoryChannelStore:
                 or n.delivered.external.get(str(key)) not in ("queued", "retrying")
             ):
                 return None
-            if n.snoozed_until and n.snoozed_until > now:
+            route = self.routes.get((ctx.user_id, n.id), ExternalRoute())
+            if not route.allows(entry.card, n):
+                return None
+            hold = n.snoozed_until
+            if route.workspace.quiet_hours and n.priority != "urgent":
+                quiet = quiet_until(now, route.workspace.quiet_hours)
+                if quiet and (not hold or quiet > hold):
+                    hold = quiet
+            if hold and hold > now:
+                self.jobs.append(send_job(ctx.user_id, entry.card, hold, n.id))
                 return None
             return Outgoing(entry.card, entry.destination, notice=n)
         if (

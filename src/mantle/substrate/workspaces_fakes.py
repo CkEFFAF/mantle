@@ -3,12 +3,15 @@
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime
+from decimal import Decimal
 from uuid import UUID
 
+from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
 from .events_fakes import InMemoryEventLog
 from .protocol import InvalidUnitOfWork, UnitOfWork
+from .usage_protocol import UsageEntry
 from .workspaces_protocol import (
     BUILTINS,
     MAX_CUSTOM,
@@ -19,8 +22,10 @@ from .workspaces_protocol import (
     Workspace,
     WorkspaceBot,
     ordered_bots,
+    utc_day,
     validate_defaults,
     validate_workspace,
+    within_automation_budget,
 )
 
 
@@ -35,6 +40,8 @@ class FakeWorkspaceStore:
         self.bots = bots if bots is not None else set()
         self.scopes = scopes
         self._events = events
+        self.agent_scopes: dict[tuple[UUID, UUID], str] = {}
+        self.usage: list[tuple[UUID, UsageEntry]] = []
         self.activity: dict[tuple[UUID, UUID], tuple[int, int, int]] = {}
         self._rows: dict[tuple[UUID, UUID], Workspace] = {}
 
@@ -87,6 +94,84 @@ class FakeWorkspaceStore:
             return ()
         keys = [(b.primary, row.key) for row in rows for b in row.bots if b.bot_id == bot_id]
         return tuple(key for _, key in sorted(keys, key=lambda p: not p[0]))
+
+    def _check_work(self, ctx: TenantContext, work: UnitOfWork | None) -> None:
+        if work is not None:
+            if self._events is None:
+                raise InvalidUnitOfWork
+            self._events._check_unit(ctx, work)
+
+    async def settings_for_bot(
+        self,
+        ctx: TenantContext,
+        bot_id: UUID,
+        scope_id: str | None = None,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> JsonObject:
+        self._check_work(ctx, work)
+        user = ctx.user_id
+        if (user, bot_id) not in self.bots:
+            return {}
+        root = f"user:{user}"
+        primary = (
+            scope_id is None
+            or scope_id == root
+            or (
+                scope_id.startswith(root + "/agent:")
+                and scope_id == self.agent_scopes.get((user, bot_id))
+            )
+        )
+        for row in self._owned(user):
+            for member in row.bots:
+                if member.bot_id == bot_id and (
+                    (primary and member.primary)
+                    or scope_id == row.scope_id
+                    or (scope_id is not None and scope_id.startswith(row.scope_id + "/"))
+                ):
+                    return deepcopy(row.settings)
+        return {}
+
+    async def automation_allowed(
+        self,
+        ctx: TenantContext,
+        bot_id: UUID,
+        at: datetime,
+        *,
+        work: UnitOfWork | None = None,
+    ) -> bool:
+        self._check_work(ctx, work)
+        user = ctx.user_id
+        if (user, bot_id) not in self.bots:
+            return False
+        start, end = utc_day(at)
+        for row in self._owned(user):
+            ids = {b.bot_id for b in row.bots if (user, b.bot_id) in self.bots}
+            if bot_id not in ids:
+                continue
+            spent, unknown = Decimal(0), False
+            if "budget.daily_cents" in row.settings:
+                for owner, entry in self.usage:
+                    if not (
+                        owner == user
+                        and start <= entry.ts < end
+                        and (
+                            entry.bot_id in ids
+                            or entry.scope_id == row.scope_id
+                            or (
+                                entry.scope_id is not None
+                                and entry.scope_id.startswith(row.scope_id + "/")
+                            )
+                        )
+                    ):
+                        continue
+                    if entry.cost is None or entry.currency != "usd":
+                        unknown = True
+                    else:
+                        spent += entry.cost
+            if not within_automation_budget(row.settings, spent, unknown):
+                return False
+        return True
 
     async def list_workspaces(self, ctx: TenantContext) -> list[Workspace]:
         return [self._read(ctx.user_id, row) for row in self._owned(ctx.user_id)]

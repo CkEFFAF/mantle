@@ -178,6 +178,36 @@ async def test_trigger_crud_realtime_and_hook_secrecy(
         response = await http.get(item, headers=mine)
         assert response.status_code == 404
 
+        # The workspace decision and webhook receipt share the single pooled
+        # connection. Never store a skipped submission as a task or hook input.
+        spaces = (await http.get(base + "/v1/workspaces", headers=mine)).json()
+        workspace = next(s for s in spaces if bot["id"] in s["bot_ids"])
+        updated = await http.patch(
+            base + "/v1/workspaces/" + workspace["id"],
+            headers=mine,
+            json={"if_version": workspace["version"], "settings": {"automation.paused": True}},
+        )
+        assert updated.status_code == 200
+        paused = await http.post(
+            url, json=body, headers={**mine, "Idempotency-Key": str(UUID(int=8893))}
+        )
+        assert paused.status_code == 201
+        paused_id = paused.json()["id"]
+        incoming = base + "/v1/hooks/" + paused_id + "/" + paused.json()["webhook_secret"]
+        assert (await http.post(incoming, json=payload, headers=external)).status_code == 202
+        paused_item = url + "/" + paused_id
+        [skipped] = (await http.get(paused_item + "/fires", headers=mine)).json()
+        assert skipped["outcome"] == "skipped" and skipped["task_id"] is None
+        async with db.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(
+                "SELECT context FROM public.trigger_fires WHERE trigger_id=$1", UUID(paused_id)
+            )
+            assert row and row["context"] is None
+        manual = await http.post(
+            paused_item + "/fire", headers={**mine, "Idempotency-Key": str(UUID(int=8894))}
+        )
+        assert manual.status_code == 201 and manual.json()["task_id"]
+
 
 @pytest.mark.integration
 async def test_due_to_running_via_live_worker_and_gateway(

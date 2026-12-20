@@ -13,7 +13,7 @@ from pydantic import SecretStr
 from mantle.core.tenancy import TenantContext
 
 from .actions import record_action
-from .channel_queue import queue_channels
+from .channel_queue import external_route, queue_channels
 from .channels_protocol import (
     MORNING,
     SEND,
@@ -307,9 +307,15 @@ class PostgresChannelStore:
                     return None
                 if notice.kind == "digest.ready" and not policy["digest"].get("enabled", True):
                     return None
+                route = await external_route(self.db, unit, notice)
+                if not route.allows(item, notice):
+                    return None
                 hold = notice.snoozed_until
                 if notice.priority != "urgent":
-                    quiet = quiet_until(now, QuietHours.model_validate(policy["quiet_hours"]))
+                    hours = route.workspace.quiet_hours or QuietHours.model_validate(
+                        policy["quiet_hours"]
+                    )
+                    quiet = quiet_until(now, hours)
                     if quiet and (not hold or quiet > hold):
                         hold = quiet
                 if hold and hold > now:
