@@ -164,6 +164,21 @@ for line in sys.stdin:
             session,
             {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"},
         )
+        if prompt.startswith("duty|"):
+            text = json.dumps(
+                {
+                    "permission": chosen,
+                    "read_denied": "error" in read,
+                    "write_denied": "error" in written,
+                    "mcp": bool(servers),
+                }
+            )
+            update(
+                session,
+                {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}},
+            )
+            send({"jsonrpc": "2.0", "id": message["id"], "result": {"stopReason": "end_turn"}})
+            continue
         text = (
             f"chose={chosen} read={read['result']['content'].strip()} outside={'error' in outside}"
         )

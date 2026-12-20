@@ -106,6 +106,7 @@ class _Client:
     replaying: bool = False
     ask: Ask | None = None
     permission_wait: float = PERMISSION_WAIT_S
+    duty: bool = False
     _ids: Any = field(default_factory=lambda: count(1))
     _waiting: dict[int, asyncio.Future[Any]] = field(default_factory=dict)
     _writing: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -178,6 +179,8 @@ class _Client:
     async def _serve(self, method: str, params: dict[str, Any]) -> Any:
         if method == "session/request_permission":
             return await self._permission(params)
+        if self.duty:
+            raise AgentError("forbidden", "Duty tasks may only call their assigned tools")
         if method == "fs/read_text_file":
             path = self.inside(params.get("path"))
             lines = path.read_text("utf-8", errors="replace").splitlines(keepends=True)
@@ -313,6 +316,7 @@ async def run_agent(
     mcp_servers: list[dict[str, object]] | None = None,
     ask: Ask | None = None,
     permission_wait: float = PERMISSION_WAIT_S,
+    duty: bool = False,
 ) -> dict[str, object]:
     """Run one prompt turn and return the stop reason, the reply text and the session id."""
     if sys.platform == "win32":
@@ -331,7 +335,9 @@ async def run_agent(
         start_new_session=sys.platform != "win32",
     )
     servers = list(mcp_servers or [])
-    client = _Client(process, inside, emit, ask=ask, permission_wait=permission_wait)
+    client = _Client(
+        process, inside, emit, ask=None if duty else ask, permission_wait=permission_wait, duty=duty
+    )
     reader = asyncio.create_task(client.read())
     session = session_id
     handoff = ExitStack()
@@ -342,7 +348,7 @@ async def run_agent(
                 {
                     "protocolVersion": PROTOCOL_VERSION,
                     "clientCapabilities": {
-                        "fs": {"readTextFile": True, "writeTextFile": True},
+                        "fs": {"readTextFile": not duty, "writeTextFile": not duty},
                         "terminal": False,
                     },
                     "clientInfo": {"name": "mantle", "title": "Mantle", "version": "0.1.0"},

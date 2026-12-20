@@ -411,6 +411,17 @@ async def _invoke(wire: _Wire, operations: Operations, frame: InvokeFrame) -> No
     try:
         if (
             frame.p.op == "agent.run"
+            and frame.p.args.get("duty") is True
+            and (
+                "duty.v1" not in wire.negotiated
+                or not wire.calls_allowed
+                or not frame.p.run_id
+                or frame.p.lease_epoch < 1
+            )
+        ):
+            raise OperationError("forbidden", "Duty tools were not negotiated")
+        if (
+            frame.p.op == "agent.run"
             and ("brief" in frame.p.args or "fallback_brief" in frame.p.args)
             and not wire.briefs_allowed
         ):
@@ -499,7 +510,12 @@ async def _invoke(wire: _Wire, operations: Operations, frame: InvokeFrame) -> No
     except asyncio.CancelledError:
         result = _failure("state_conflict", "The operation was cancelled")
     except OperationError as refused:
-        result = _failure(refused.code, str(refused))
+        result = _failure(
+            refused.code,
+            "Duty operation unavailable"
+            if frame.p.op == "agent.run" and frame.p.args.get("duty") is True
+            else str(refused),
+        )
     except Exception as error:  # noqa: BLE001 - the gateway sees only the type.
         result = _failure("internal_error", f"The operation failed ({type(error).__name__})")
     if journal and report:

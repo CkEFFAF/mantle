@@ -382,7 +382,7 @@ class DeviceLinks:
                 if self.on_call is None or INVOKE_FEATURE not in features:
                     features = features.difference({CALL_FEATURE})
                 if CALL_FEATURE not in features or "acp" not in features:
-                    features = features.difference({BRIEF_FEATURE})
+                    features = features.difference({BRIEF_FEATURE, "duty.v1"})
                 session = _Session(wire, store, link, identity, features=features)
                 previous = self._active.get(device_id)
                 self._active[device_id] = session
@@ -399,6 +399,7 @@ class DeviceLinks:
                             for feature in (
                                 INVOKE_FEATURE,
                                 CALL_FEATURE,
+                                "duty.v1",
                                 BRIEF_FEATURE,
                                 "files.v2",
                                 "transfer.v1",
@@ -693,9 +694,14 @@ class DeviceLinks:
         async def revalidate() -> None:
             # A version or link may be withdrawn while queued behind another frame.
             # Release all database transactions before writing to the socket.
+            required = (
+                {INVOKE_FEATURE, CALL_FEATURE, "acp", "duty.v1"}
+                if op == "agent.run" and args.get("duty") is True
+                else {"files.v2", "transfer.v1"}
+            )
             async with asyncio.timeout(5):
                 if (
-                    not {"files.v2", "transfer.v1"}.issubset(session.features)
+                    not required.issubset(session.features)
                     or not await session.store.current_link(session.link)
                     or self._clock.now() >= session.identity.expires_at
                     or self._active.get(device_id) is not session

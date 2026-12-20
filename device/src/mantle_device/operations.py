@@ -43,6 +43,7 @@ MAX_TIMEOUT = 24 * 3600
 FEATURES = (
     "invoke.v1",
     "call.v1",
+    "duty.v1",
     "brief.v1",
     "files",
     "files.v2",
@@ -196,6 +197,32 @@ class Operations:
         profile = catalog.profile(self.directory, name)
         if args.get("expected_tier", profile.tier) != profile.tier:
             raise OperationError("state_conflict", "Refresh the local agent inventory")
+        duty = args.get("duty") is True
+        if duty:
+            if (
+                not granted_root
+                or not mcp
+                or call is None
+                or profile.tier != "acp"
+                or profile.delivery != "none"
+            ):
+                raise OperationError("state_conflict", "Agent is unavailable for duty tasks")
+            if set(args) - {
+                "agent",
+                "cwd",
+                "prompt",
+                "allowed_root",
+                "duty",
+                "expected_tier",
+                "timeout_s",
+            }:
+                raise OperationError("forbidden", "A duty must use a fresh session")
+
+            async def discard(_level: str, _message: str) -> None:
+                # Only structured draft output is returned to Mantle for validation.
+                return None
+
+            emit = discard
         brief = args.get("brief", "")
         fallback_brief = args.get("fallback_brief")
         if "brief" in args or "fallback_brief" in args:
@@ -216,7 +243,7 @@ class Operations:
         session = args.get("session_id")
         fallback = args.get("fallback_prompt")
         ask = None
-        if call is not None and granted_root:
+        if call is not None and granted_root and not duty:
 
             async def ask(request: str) -> str:
                 ok, content = await call(PERMISSION_TOOL, {"request": request})
@@ -277,8 +304,11 @@ class Operations:
                     brief=brief,
                     fallback_brief=fallback_brief,
                     via_file=not mcp,
-                    ask=ask,
+                    ask=None if duty else ask,
+                    duty=duty,
                 )
+                if duty:
+                    return {"text": reply.get("text"), "stop_reason": reply.get("stop_reason")}
                 if workspace:
                     reply["delivery"] = await workspace.finish()
                     reply.pop("session_id", None)

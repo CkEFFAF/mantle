@@ -1,0 +1,200 @@
+"""One fresh ACP turn per duty attempt. Never falls through to native execution."""
+
+import json
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from uuid import UUID
+
+from fastapi import FastAPI
+from mantle_protocol import CallResultPayload
+
+from mantle.core.protocol import Clock, IdSource, JsonObject
+from mantle.core.tenancy import TenantContext
+from mantle.fabric.links import DeviceLinks, DeviceUnavailable
+from mantle.learning.duties import DUTIES, validate_output
+from mantle.runtime.duty_tools import DutyTools
+from mantle.runtime.permissions import ActionRequest, PermissionEngine, evaluate
+from mantle.runtime.protocol import DeviceOffline
+from mantle.runtime.tools import ToolError
+from mantle.substrate.bots import PostgresBotStore
+from mantle.substrate.bots_protocol import Bot
+from mantle.substrate.database import Database
+from mantle.substrate.device_access import PostgresDeviceAccessStore
+from mantle.substrate.device_access_protocol import normal_path
+from mantle.substrate.duties import PostgresDutyStore
+from mantle.substrate.duties_protocol import DutyTask
+from mantle.substrate.events import PostgresEventLog
+
+
+@dataclass(frozen=True, slots=True)
+class _Turn:
+    owner: UUID
+    device: UUID
+    epoch: int
+    tools: DutyTools
+    verify: Callable[[], Awaitable[None]]
+
+
+def _active(app: FastAPI) -> dict[UUID, _Turn]:
+    if not hasattr(app.state, "duty_turns"):
+        app.state.duty_turns = {}
+    turns: dict[UUID, _Turn] = app.state.duty_turns
+    return turns
+
+
+async def dispatch_duty_call(
+    app: FastAPI, owner: UUID, device: UUID, run_id: UUID, epoch: int, tool: str, args: JsonObject
+) -> CallResultPayload | None:
+    """DeviceLinks derives the binding from the in-flight invoke, never from model arguments."""
+    turns = _active(app)
+    turn = turns.get(run_id)
+    if turn is None:
+        return None
+    denied = CallResultPayload(ok=False, error="Duty tool unavailable")
+    if (owner, device, epoch) != (turn.owner, turn.device, turn.epoch):
+        return denied
+    try:
+        await turn.verify()
+        if turns.get(run_id) is not turn:
+            return denied
+        content = await turn.tools.call(tool, args)
+        return CallResultPayload(ok=True, content=content)
+    except (PermissionError, ValueError, LookupError, ToolError, OverflowError, RecursionError):
+        return denied
+
+
+async def run_acp(
+    app: FastAPI,
+    database: Database,
+    clock: Clock,
+    ctx: TenantContext,
+    bot: Bot,
+    task: DutyTask,
+    prompt: str,
+) -> JsonObject:
+    """Run only on the configured, authorized device. The caller validates and saves the result."""
+    runtime = bot.runtime
+    if (
+        runtime.get("kind") != "acp"
+        or task.bot_id != bot.id
+        or task.lease_id is None
+        or task.lease_until is None
+    ):
+        raise PermissionError
+    lease = task.lease_id
+    device = UUID(str(runtime["device_id"]))
+    cwd = normal_path(str(runtime["cwd"]))
+    if bot.allowed_devices and device not in bot.allowed_devices:
+        raise PermissionError
+    links: DeviceLinks | None = getattr(app.state, "device_links", None)
+    if links is None or not {"acp", "invoke.v1", "call.v1", "duty.v1"}.issubset(
+        links.online(ctx.user_id, device) or ()
+    ):
+        raise DeviceOffline
+    ids: IdSource = app.state.device_ids
+    run_id = ids()
+    duties = PostgresDutyStore(database)
+    access = PostgresDeviceAccessStore(database, clock)
+    events = PostgresEventLog(database, clock)
+    bots = PostgresBotStore(database, events)
+    # The adapter and directory come exclusively from the owner's bot configuration.
+    # The untrusted prompt cannot add arguments, resume a session or invoke other tools.
+    action = ActionRequest(bot.id, run_id, "agent.elevate", task.scope_id or bot.scope_id, device)
+    decision = await PermissionEngine(bots, events, clock).decide(ctx, action, version=bot.version)
+    if decision.result != "allow":
+        raise PermissionError
+    root = await access.use(ctx, device, "agent", cwd, bot.id, consume=False)
+    if root is None:
+        raise PermissionError
+
+    async def verify() -> None:
+        current = await bots.get(ctx, bot.id)
+        if (
+            current is None
+            or current.version != bot.version
+            or current.runtime != runtime
+            or evaluate(current, action, clock.now()).result != "allow"
+            or (await duties.assignments(ctx)).get(task.duty) != bot.id
+            or await access.use(ctx, device, "agent", cwd, bot.id, consume=False) != root
+        ):
+            raise PermissionError
+        live = await duties.check_lease(ctx, task.id, lease, clock.now())
+        if (
+            live.bot_id != bot.id
+            or live.duty != task.duty
+            or live.scope_id != task.scope_id
+            or live.subject != task.subject
+            or live.input != task.input
+            or live.attempt != task.attempt
+        ):
+            raise PermissionError
+
+    async def launch() -> None:
+        await verify()
+        if await access.use(ctx, device, "agent", cwd, bot.id) != root:
+            raise PermissionError
+
+    def validate(draft: JsonObject) -> None:
+        validate_output(task.duty, task.subject, task.input, draft)
+
+    spec = DUTIES.get(task.duty)
+    if spec is None:
+        raise PermissionError
+    tools = DutyTools(ctx, bot, task.input, spec.tools, validate)
+    timeout = min(3600.0, (task.lease_until - clock.now()).total_seconds())
+    if timeout <= 0:
+        raise PermissionError
+    turns = _active(app)
+    if run_id in turns:
+        raise PermissionError
+    epoch = task.attempt
+    turns[run_id] = _Turn(ctx.user_id, device, epoch, tools, verify)
+    try:
+        result = await links.invoke(
+            ctx.user_id,
+            device,
+            "agent.run",
+            {
+                "duty": True,
+                "expected_tier": "acp",
+                "cwd": cwd,
+                "agent": runtime["agent"],
+                "allowed_root": root,
+                "prompt": prompt,
+                "timeout_s": timeout,
+            },
+            run_id=run_id,
+            lease_epoch=epoch,
+            timeout_s=timeout,
+            before_send=launch,
+        )
+    except DeviceUnavailable:
+        raise DeviceOffline from None
+    finally:
+        del turns[run_id]
+    await verify()
+    if not result.ok:
+        if result.error and result.error.code.value in {
+            "not_found",
+            "state_conflict",
+            "device_unavailable",
+            "service_unavailable",
+        }:
+            raise DeviceOffline
+        if result.error and result.error.code.value == "forbidden":
+            raise PermissionError
+        raise ValueError("Agent invocation failed")
+    if not isinstance(result.data, dict) or result.data.get("stop_reason") != "end_turn":
+        raise ValueError("Incomplete duty response")
+    if tools.draft is not None:
+        return tools.draft
+    raw = result.data.get("text")
+    if not isinstance(raw, str) or len(raw) > 131072:
+        raise ValueError("Invalid duty response")
+    try:
+        output = json.loads(raw)
+    except (RecursionError, ValueError):
+        raise ValueError("Invalid duty response") from None
+    if not isinstance(output, dict):
+        raise ValueError("Invalid duty response")
+    return output

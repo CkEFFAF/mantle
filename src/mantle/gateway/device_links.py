@@ -236,6 +236,11 @@ async def run_device_links(app: FastAPI, config: Settings) -> AsyncIterator[None
         tool: str,
         args: dict[str, JsonValue],
     ) -> CallResultPayload:
+        from .duty_acp import dispatch_duty_call
+
+        duty_reply = await dispatch_duty_call(app, owner, device_id, run_id, epoch, tool, args)
+        if duty_reply is not None:
+            return duty_reply
         database = await app.state.databases.get()
         if database is None or getattr(app.state, "supervision_clock", None) is None:
             return CallResultPayload(ok=False, error="Mantle is not ready for tool calls")

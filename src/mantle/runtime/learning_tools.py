@@ -5,12 +5,15 @@ The gateway injects the two callables; suggestions are routed by the user's auto
 """
 
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from typing import cast
 from uuid import UUID
 
 from pydantic import JsonValue
 
 from mantle.core.tenancy import TenantContext
+from mantle.core.trust import TrustLevel
+from mantle.substrate.bots_protocol import Bot
 from mantle.substrate.learning_protocol import (
     LINK_TYPES,
     InvalidLearning,
@@ -18,7 +21,7 @@ from mantle.substrate.learning_protocol import (
     LearningNotFound,
 )
 
-from .tools import Tool, ToolContext, ToolError, ToolResult
+from .tools import ActionClass, Tool, ToolContext, ToolError, ToolResult
 
 type Suggest = Callable[
     [TenantContext, UUID | None, UUID | None, list[JsonValue], list[JsonValue], str],
@@ -41,6 +44,20 @@ def _uuid(value: JsonValue | None) -> UUID | None:
         raise ToolError("Expected an id") from None
 
 
+@dataclass(frozen=True, slots=True)
+class LearningCall:
+    """Duties have an authenticated principal and bot, without a chat or chat run."""
+
+    tenant: TenantContext
+    bot: Bot
+    trust: TrustLevel = "untrusted"
+
+
+type LearningHandler = Callable[
+    [ToolContext | LearningCall, Mapping[str, JsonValue]], Awaitable[ToolResult]
+]
+
+
 def build_learning_tools(
     *,
     suggest: Suggest,
@@ -51,12 +68,26 @@ def build_learning_tools(
     suggest_edit: WriteQuestion | None = None,
     write_visual: WriteQuestion | None = None,
     explain_from_known: GraphText | None = None,
+    duty_handlers: dict[str, LearningHandler] | None = None,
 ) -> list[Tool]:
-    async def from_known(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+    def define(
+        name: str,
+        description: str,
+        schema: dict[str, JsonValue],
+        action: ActionClass,
+        handler: LearningHandler,
+    ) -> Tool:
+        if duty_handlers is not None:
+            duty_handlers[name] = handler
+        return Tool(name, description, schema, action, handler)
+
+    async def from_known(
+        call: ToolContext | LearningCall, args: Mapping[str, JsonValue]
+    ) -> ToolResult:
         assert explain_from_known is not None
         return ToolResult(await explain_from_known(call.tenant, None, str(args.get("concept", ""))))
 
-    async def visual(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+    async def visual(call: ToolContext | LearningCall, args: Mapping[str, JsonValue]) -> ToolResult:
         assert write_visual is not None
         try:
             return ToolResult(await write_visual(call.tenant, dict(args), call.bot.name))
@@ -67,7 +98,7 @@ def build_learning_tools(
         except LearningConflict:
             raise ToolError("A visual with this key already exists in the space") from None
 
-    async def edit(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+    async def edit(call: ToolContext | LearningCall, args: Mapping[str, JsonValue]) -> ToolResult:
         assert suggest_edit is not None
         try:
             return ToolResult(await suggest_edit(call.tenant, dict(args), call.bot.name))
@@ -76,7 +107,9 @@ def build_learning_tools(
         except LearningNotFound:
             raise ToolError("No such section") from None
 
-    async def question(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+    async def question(
+        call: ToolContext | LearningCall, args: Mapping[str, JsonValue]
+    ) -> ToolResult:
         assert write_question is not None
         try:
             return ToolResult(await write_question(call.tenant, dict(args), call.bot.name))
@@ -85,7 +118,9 @@ def build_learning_tools(
         except LearningNotFound:
             raise ToolError("No such book or point") from None
 
-    async def chapter(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+    async def chapter(
+        call: ToolContext | LearningCall, args: Mapping[str, JsonValue]
+    ) -> ToolResult:
         assert chapter_text is not None
         key = _uuid(args.get("chapter_id"))
         if key is None:
@@ -95,7 +130,7 @@ def build_learning_tools(
         except LearningNotFound:
             raise ToolError("No such chapter") from None
 
-    async def write(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+    async def write(call: ToolContext | LearningCall, args: Mapping[str, JsonValue]) -> ToolResult:
         assert write_section is not None
         key = _uuid(args.get("chapter_id"))
         if key is None:
@@ -117,7 +152,7 @@ def build_learning_tools(
             raise ToolError("The chapter's outline is not approved yet, or it is final") from None
         return ToolResult(done)
 
-    async def read(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+    async def read(call: ToolContext | LearningCall, args: Mapping[str, JsonValue]) -> ToolResult:
         try:
             text = await graph_text(
                 call.tenant, _uuid(args.get("space_id")), cast(str | None, args.get("query"))
@@ -126,7 +161,9 @@ def build_learning_tools(
             raise ToolError("No such learning space") from None
         return ToolResult(text)
 
-    async def propose(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+    async def propose(
+        call: ToolContext | LearningCall, args: Mapping[str, JsonValue]
+    ) -> ToolResult:
         nodes = args.get("nodes") or []
         links = args.get("links") or []
         if not isinstance(nodes, list) or not isinstance(links, list):
@@ -175,7 +212,7 @@ def build_learning_tools(
         "additionalProperties": False,
     }
     return [
-        Tool(
+        define(
             "learning.graph",
             "Read the user's knowledge web: points (with what they already know) and links, for one"
             " learning space or everything; optional text filter.",
@@ -190,7 +227,7 @@ def build_learning_tools(
             "read",
             read,
         ),
-        Tool(
+        define(
             "learning.suggest",
             "Suggest knowledge points and typed links for the user's knowledge web, usually from a"
             " source you were asked to read (give its source_id). Confident links of simple types"
@@ -210,7 +247,7 @@ def build_learning_tools(
         ),
         *(
             [
-                Tool(
+                define(
                     "learning.chapter",
                     "Read the writing brief of a chapter: outline, points, links and source excerpts.",
                     {
@@ -222,7 +259,7 @@ def build_learning_tools(
                     "read",
                     chapter,
                 ),
-                Tool(
+                define(
                     "learning.section.write",
                     "Write (or rewrite) one section of an approved chapter. Every sentence needs a"
                     " cite: {kind:'source', source_id, quote} | {kind:'link', link_id, quote} |"
@@ -247,7 +284,7 @@ def build_learning_tools(
         ),
         *(
             [
-                Tool(
+                define(
                     "learning.question.write",
                     "Draft an exam question for a chapter (types: hot, blank, order, match, grid, tf,"
                     " single, multi, crash, short, case; shapes as in m31a §7). Drafts wait for the user.",
@@ -279,7 +316,7 @@ def build_learning_tools(
         ),
         *(
             [
-                Tool(
+                define(
                     "learning.edit.suggest",
                     "Suggest a rewrite of one block of a section (plainer, shorter, an example, a fix)."
                     " It waits for the user; you cannot apply it yourself.",
@@ -304,7 +341,7 @@ def build_learning_tools(
         ),
         *(
             [
-                Tool(
+                define(
                     "learning.visual.write",
                     "Propose a diagram for the user's library: a component spec (m31a §3: components of"
                     " types tokens/vector/matrix/heatmap/pagetree/chain/lanes/numberline/bars/flowbox/box/"
@@ -341,7 +378,7 @@ def build_learning_tools(
         ),
         *(
             [
-                Tool(
+                define(
                     "learning.explain_from_known",
                     "For 「用我懂的讲一遍」: the verified links from a concept to points the user already"
                     " knows (≤ 5). Build the explanation only from these.",

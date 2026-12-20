@@ -1,0 +1,281 @@
+"""A scripted device never gets a general tool session, even with an active duty lease."""
+
+import json
+from dataclasses import replace
+from datetime import timedelta
+from unittest.mock import AsyncMock, Mock
+from uuid import UUID
+
+import pytest
+from fastapi import FastAPI
+from mantle_protocol import CallResultPayload
+
+from mantle.core.fakes import FakeClock
+from mantle.core.protocol import JsonObject
+from mantle.core.tenancy import TenantContext
+from mantle.gateway import duty_acp
+from mantle.learning.duties import DUTIES, validate_output
+from mantle.runtime.protocol import DeviceOffline
+from mantle.substrate.bots_protocol import Bot
+from mantle.substrate.database import Database
+from mantle.substrate.device_access_fakes import InMemoryDeviceAccessStore
+from mantle.substrate.device_access_protocol import FolderGrant
+from mantle.substrate.duties_fakes import InMemoryDutyStore
+from mantle.substrate.duties_protocol import DutyConflict, DutyTask
+from mantle.substrate.events_fakes import InMemoryEventLog
+from sim.duty_agent import DutyAgent
+
+OWNER, DEVICE, BOT, CHAPTER, BOOK, NODE, SECTION, SOURCE, GRANT = (
+    UUID(int=i) for i in range(1, 10)
+)
+ME = TenantContext(OWNER)
+TARGET: JsonObject = {"chapter_id": str(CHAPTER)}
+PARAGRAPH: JsonObject = {
+    "t": "p",
+    "s": [
+        {
+            "sid": "s_ab",
+            "text": "Compare neighbors.",
+            "cite": {"kind": "source", "source_id": str(SOURCE), "quote": "adjacent pairs"},
+        }
+    ],
+}
+SNAPSHOT: JsonObject = {
+    **TARGET,
+    "chapter_idx": 0,
+    "book_id": str(BOOK),
+    "idx": 0,
+    "nodes": [
+        {"id": str(NODE), "label": "sort", "known_state": "none"},
+        {"id": str(UUID(int=10)), "label": "comparison", "known_state": "confirmed"},
+        {"id": str(UUID(int=11)), "label": "unknown", "known_state": "inferred"},
+    ],
+    "links": [
+        {"id": "one", "src": str(NODE), "text": "test", "dst": str(UUID(int=10)), "verified": True},
+        {
+            "id": "two",
+            "src": str(NODE),
+            "text": "test",
+            "dst": str(UUID(int=10)),
+            "verified": False,
+        },
+        {
+            "id": "three",
+            "src": str(NODE),
+            "text": "test",
+            "dst": str(UUID(int=11)),
+            "verified": True,
+        },
+    ],
+    "sources": [{"id": str(SOURCE), "text": "Compare adjacent pairs."}],
+}
+RESULTS: dict[str, JsonObject] = {
+    "learning.outline": {
+        **TARGET,
+        "parts": [{"kind": "pre", "heading": "Sorting", "labels": ["sort"]}],
+    },
+    "learning.write": {**TARGET, "title": "Adjacent pairs", "idx": 0, "blocks": [PARAGRAPH]},
+    "learning.check": {
+        "section_id": str(SECTION),
+        "issues": [
+            {
+                "sid": "s_ab",
+                "kind": "other",
+                "quote": "neighbors",
+                "why": "Ambiguous",
+                "suggestion": "adjacent pairs",
+            }
+        ],
+    },
+    "learning.questions": {
+        "book_id": str(BOOK),
+        "chapter_idx": 0,
+        "type": "single",
+        "body": {"q": "Pick", "options": ["A", "B"]},
+        "answer": {"index": 0},
+    },
+}
+
+
+class Scenario:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.app = FastAPI()
+        self.clock = FakeClock()
+        self.db = Mock(spec=Database)
+        self.tasks = InMemoryDutyStore({OWNER: {BOT}})
+        self.access = InMemoryDeviceAccessStore(lambda ctx, key: ctx == ME and key in {BOT, DEVICE})
+        self.bot = Bot(
+            BOT,
+            "writer",
+            "Writer",
+            "blue",
+            "writer",
+            "",
+            f"user:{OWNER}",
+            [],
+            [],
+            [],
+            {
+                "preset": "custom",
+                "rules": [{"class": "agent.elevate", "decision": "allow", "device": str(DEVICE)}],
+            },
+            {},
+            {},
+            [],
+            1,
+            "normal",
+            "active",
+            1,
+            self.clock.now(),
+            self.clock.now(),
+            runtime={"kind": "acp", "device_id": str(DEVICE), "agent": "codex", "cwd": "/course"},
+        )
+        ids = iter(range(100, 200))
+        self.app.state.device_ids = lambda: UUID(int=next(ids))
+        monkeypatch.setattr(duty_acp, "PostgresDutyStore", lambda db: self.tasks)
+        monkeypatch.setattr(duty_acp, "PostgresDeviceAccessStore", lambda db, clock: self.access)
+        monkeypatch.setattr(duty_acp, "PostgresEventLog", lambda db, clock: InMemoryEventLog(clock))
+        monkeypatch.setattr(
+            duty_acp,
+            "PostgresBotStore",
+            lambda db, events: Mock(get=AsyncMock(side_effect=lambda ctx, key: self.bot)),
+        )
+
+    async def grant(self) -> None:
+        await self.access.grant(
+            ME, FolderGrant(GRANT, DEVICE, "/course", "agent", BOT, None, self.clock.now())
+        )
+
+    async def create(self, name: str = "learning.outline") -> DutyTask:
+        target: JsonObject = {"section_id": str(SECTION)} if name == "learning.check" else TARGET
+        await self.tasks.assign(ME, name, BOT, self.clock.now())
+        task = DutyTask(
+            self.app.state.device_ids(),
+            BOT,
+            name,
+            target,
+            {**SNAPSHOT, **target, "blocks": [PARAGRAPH]},
+            self.clock.now(),
+        )
+        await self.tasks.create(ME, task)
+        return await self.tasks.claim(ME, task.id, self.app.state.device_ids(), self.clock.now())
+
+    async def run(self, task: DutyTask) -> JsonObject:
+        return await duty_acp.run_acp(
+            self.app, self.db, self.clock, ME, self.bot, task, "duty prompt"
+        )
+
+
+async def test_outline_section_review_questions_share_validation_and_only_stage_authorized_drafts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = Scenario(monkeypatch)
+    await s.grant()
+
+    async def script(run: UUID, epoch: int) -> JsonObject:
+        async def call(
+            tool: str,
+            args: JsonObject,
+            owner: UUID = OWNER,
+            device: UUID = DEVICE,
+            number: int = epoch,
+        ) -> CallResultPayload:
+            result = await duty_acp.dispatch_duty_call(
+                s.app, owner, device, run, number, tool, args
+            )
+            assert result is not None
+            return result
+
+        catalog = await call("mantle.tools", {})
+        assert catalog.ok
+        assert {t["name"] for t in json.loads(catalog.content)} == {
+            "mantle." + name for name in DUTIES[task.duty].tools
+        }
+        assert not (await call("mantle.tools", {}, owner=DEVICE)).ok
+        assert not (await call("mantle.tools", {}, device=OWNER)).ok
+        assert not (await call("mantle.tools", {}, number=epoch + 1)).ok
+        assert not (await call("mantle.records.put", {})).ok
+        assert not (await call("agent.permission", {})).ok
+        assert not (await call("mantle.learning.chapter", {"chapter_id": str(SECTION)})).ok
+        assert (await call("mantle.learning.chapter", TARGET)).ok
+        if "learning.graph" in DUTIES[task.duty].tools:
+            assert not (await call("mantle.learning.graph", {"space_id": str(DEVICE)})).ok
+            assert (await call("mantle.learning.graph", {})).ok
+            known = await call("mantle.learning.explain_from_known", {"concept": "sort"})
+            assert [row["link"]["id"] for row in json.loads(known.content)] == ["one"]
+        draft = RESULTS[task.duty]
+        writer = {
+            "learning.write": "mantle.learning.section.write",
+            "learning.questions": "mantle.learning.question.write",
+        }.get(task.duty)
+        if writer:
+            key = "chapter_id" if task.duty == "learning.write" else "book_id"
+            assert not (await call(writer, {**draft, key: str(DEVICE)})).ok
+            assert (await call(writer, draft)).ok
+            assert not (await call(writer, draft)).ok
+            return {}
+        return draft
+
+    device = DutyAgent(script)
+    s.app.state.device_links = device
+    for name, expected in RESULTS.items():
+        task = await s.create(name)
+        result = await s.run(task)
+        assert result == expected
+        validate_output(name, task.subject, task.input, result)
+        assert (
+            await duty_acp.dispatch_duty_call(
+                s.app, OWNER, DEVICE, device.runs[-1], task.attempt, "mantle.tools", {}
+            )
+            is None
+        )
+        assert (await s.tasks.get(ME, task.id)).output is None
+    assert len(set(device.runs)) == 4
+
+
+async def test_no_grant_invalid_policy_or_missing_duty_agent_never_launches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = Scenario(monkeypatch)
+    task = await s.create()
+    device = DutyAgent(AsyncMock())
+    s.app.state.device_links = device
+    with pytest.raises(PermissionError):
+        await s.run(task)
+    await s.grant()
+    for policy in ("ask_every_time", "ask_for_risky"):
+        s.bot = replace(s.bot, permission_mode={"preset": policy})
+        with pytest.raises(PermissionError):
+            await s.run(task)
+    for features in (frozenset(), device.features - {"duty.v1"}, device.features - {"call.v1"}):
+        device.features = features
+        with pytest.raises(DeviceOffline):
+            await s.run(task)
+    assert not device.runs
+
+
+@pytest.mark.parametrize("revoke", ["lease", "grant", "bot"])
+async def test_revocation_blocks_live_calls_and_discards_result(
+    monkeypatch: pytest.MonkeyPatch, revoke: str
+) -> None:
+    s = Scenario(monkeypatch)
+    task = await s.create()
+    await s.grant()
+
+    async def script(run: UUID, epoch: int) -> JsonObject:
+        if revoke == "lease":
+            s.clock.advance(timedelta(days=1))
+        elif revoke == "grant":
+            await s.access.revoke(ME, GRANT)
+        else:
+            s.bot = replace(s.bot, version=2)
+        response = await duty_acp.dispatch_duty_call(
+            s.app, OWNER, DEVICE, run, epoch, "mantle.tools", {}
+        )
+        assert response and not response.ok and response.content == ""
+        return RESULTS["learning.outline"]
+
+    s.app.state.device_links = DutyAgent(script)
+    with pytest.raises((PermissionError, DutyConflict)):
+        await s.run(task)
+    assert not s.app.state.duty_turns
