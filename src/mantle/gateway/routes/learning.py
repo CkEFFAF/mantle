@@ -768,3 +768,6 @@ def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
     from .learning_content import router as content_router
 
     app.include_router(content_router)
+    from .learning_practice import router as practice_router
+
+    app.include_router(practice_router)

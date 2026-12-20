@@ -192,6 +192,7 @@ ignore_imports = [
     "mantle.** -> mantle.substrate.calendar_feeds_protocol",
     "mantle.** -> mantle.substrate.learning_protocol",
     "mantle.** -> mantle.substrate.learning_content_protocol",
+    "mantle.** -> mantle.substrate.learning_practice_protocol",
     "mantle.** -> mantle.substrate.device_access_protocol",
     "mantle.** -> mantle.substrate.experiments_protocol",
     "mantle.** -> mantle.substrate.backup_protocol",
