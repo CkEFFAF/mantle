@@ -156,6 +156,7 @@ async function raPerform(state,op,rule) {
       (op==='install' || op==='toggle') ? '未能确认保存结果，请刷新核对。' : '无法读取结果，请刷新后重试。';
     if (op==='install' || op==='toggle') state.rules = null;
   } finally {
+    if (op==='install' || op==='toggle') automationRefresh();
     state.busy = false;
     raPaint(state);
   }

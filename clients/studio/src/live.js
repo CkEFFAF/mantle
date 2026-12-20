@@ -26,6 +26,7 @@ const API = {
     }
     if (r.headers.get('X-Mantle-CSRF-Refresh') === 'required') { LIVE.csrf = null }
     if (!r.ok) { let code = ''; try { code = (await r.json()).error?.code || '' } catch (e) {} throw Object.assign(new Error(code || ('HTTP ' + r.status)), { status: r.status, code }) }
+    if (method!=='GET' && path.startsWith('/v1/triggers')) automationRefresh();
     return r.status === 204 ? null : r.json();
   },
   get: p => API.req('GET', p), post: (p, b) => API.req('POST', p, b ?? {}), patch: (p, b) => API.req('PATCH', p, b),
@@ -61,6 +62,7 @@ async function liveShell() {
   void liveResearchStart();
   await livePending();
   render();
+  if (S.mg.s==='auto') renderMgmt();
   loadMessages(S.ws, S.conv[S.ws]);
 }
 function spaceOfScope(scope) {
@@ -599,7 +601,7 @@ document.addEventListener('click', e => {
 }, true);
 /* ---------- 真实数据层 · 第 5 期：例程（D-07 / D-08）----------
  * 例程 = M5 定时触发器：时间 + 专职 Bot + 要求，结果发到日常群聊。改动、运行都要近期确认过密码（和触发器一致）。
- * 还没有自己的例程时保留原型示例作为教程；「从模板新建」和「一句话创建」直接建真的。
+ * 有正式工作面后，以总览识别日常例程。原群聊的例程保留查看、停用、删除，避免误发。
  */
 const ROUTINE = { list: [], templates: null, fires: new Map(), real: false };
 const FOOTER_MARK = '\n\n（这是一个定时例程。';
@@ -617,27 +619,64 @@ function cronWords(cron) {
 function dailyBotIds() { return LIVE.spaces?.daily?.bot_ids || [] }
 function botBySlug(slug) { return LIVE.bots.find(b => b.slug === slug && dailyBotIds().includes(b.id)) }
 function shortTime(iso) { const d = new Date(iso); return (ymd(d) === DTODAY ? '今天 ' : (d.getMonth() + 1) + '/' + d.getDate() + ' ') + hm(d) }
+let routineRead=0;
+function resetRoutines() {
+  ++routineRead;
+  ROUTINE.real=false; ROUTINE.list=[]; ROUTINE.fires.clear();
+  ROUTINE.templates=null; RTPL.length=0; ROUT.length=0;
+}
+async function currentRoutines(space,current) {
+  if (!space.bot_ids.length) return [];
+  const state=automationLoad('daily');
+  await state?.ready;
+  if (!current()) return [];
+  const allowed=state?.data && new Map(state.data.items.filter(i=>i.source==='routine').map(i=>[i.id,i.bot_id]));
+  if (allowed?.size===0 || !allowed && !space.group_id) return [];
+  const rows=[];
+  let after='';
+  do {
+    const page=await API.get('/v1/triggers?limit=200'+(after?'&after='+after:''));
+    if (!current()) return [];
+    if (!Array.isArray(page) || page.length>200) throw Error();
+    for (const t of page) {
+      if (!researchId(t?.id) || t.id<=after) throw Error();
+      after=t.id;
+      if (t.kind==='schedule' && space.bot_ids.includes(t.bot_id) && automationBotKey(t.bot_id) &&
+          researchId(t.task_template?.conversation_id) &&
+          (allowed?allowed.get(t.id)===t.bot_id:t.task_template.conversation_id===space.group_id)) rows.push(t);
+    }
+    if (page.length<200 || rows.length===allowed?.size) break;
+  } while (current());
+  return rows;
+}
 async function liveRoutines() {
+  const space=LIVE.spaces?.daily, owner=LIVE.uid, read=++routineRead;
+  const current=()=>read===routineRead && owner===LIVE.uid && space===LIVE.spaces?.daily;
+  if (!space) return;
   if (!ROUTINE.templates) {
-    ROUTINE.templates = await API.get('/v1/daily/routine-templates').catch(() => null);
+    const templates=await API.get('/v1/daily/routine-templates').catch(() => null);
+    if (!current()) return;
+    ROUTINE.templates=templates;
     if (ROUTINE.templates) {
       RTPL.length = 0;
       for (const t of ROUTINE.templates) RTPL.push([t.name, 'clock', `${t.when} · ${BOT[LIVE.keyOf[botBySlug(t.bot_slug)?.id]]?.n || '日程助手'} · ${t.instructions.slice(0, 40)}…`]);
     }
   }
-  const all = await API.get('/v1/triggers?limit=200').catch(() => null);
-  if (!all) return;
-  ROUTINE.list = all.filter(t => t.kind === 'schedule' && dailyBotIds().includes(t.bot_id));
-  ROUTINE.real = ROUTINE.list.length > 0;
+  const rows=await currentRoutines(space,current).catch(()=>null);
+  if (!current()) return;
+  ROUTINE.error=rows===null;
+  ROUTINE.list=rows || [];
+  ROUTINE.real=ROUTINE.list.length>0;
+  if (space.id || ROUTINE.real) ROUT.length=0;
   if (!ROUTINE.real) return;
-  ROUT.length = 0;
   for (const t of ROUTINE.list) {
     const desc = (t.task_template.description || '').split(FOOTER_MARK)[0];
     const st = !t.enabled ? 'off' : t.last_result === 'failed' ? 'fail' : t.last_fired_at ? 'ok' : 'idle';
-    ROUT.push({ id: t.id, n: t.name, tpl: '定时例程', bot: LIVE.keyOf[t.bot_id] || 'sc', trig: ['time', cronWords(t.spec.cron)], mode: 'auto', st,
+    const prior=t.task_template.conversation_id!==space.group_id;
+    ROUT.push({ id: t.id, n: t.name, tpl: prior?'原日常群聊':'定时例程', _prior:prior, bot: LIVE.keyOf[t.bot_id], trig: ['time', cronWords(t.spec.cron)], mode: 'auto', st,
       last: t.last_fired_at ? `${shortTime(t.last_fired_at)} · ${{ queued: '已交给 Bot', done: '完成', failed: '失败', skipped: '跳过', cancelled: '取消' }[t.last_result] || ''}` : '还没运行',
       out: 'none', _real: true, _desc: desc,
-      steps: [['collect', '读取你的日程、待办、收件箱和共享给它的集合'], ['generate', desc.slice(0, 90) + (desc.length > 90 ? '…' : '')], ['send', '结果发到日常群聊；需要你决定的事放进收件箱']] });
+      steps: [['collect', '读取你的日程、待办、收件箱和共享给它的集合'], ['generate', desc.slice(0, 90) + (desc.length > 90 ? '…' : '')], ['send', prior?'收件人为原日常群聊，未切换到当前群聊。':'结果发到日常群聊；需要你决定的事放进收件箱']] });
   }
   if (!ROUT.some(r => r.id === S.life.rt)) S.life.rt = ROUT[0].id;
 }
@@ -664,6 +703,8 @@ async function createRoutine(d) {
 }
 function routineEditHtml(t) {
   const r = ROUT.find(x => x.id === t.id);
+  if (r._prior) return `<div class="bform"><p class="small muted">原日常群聊的例程仅能查看、停用或删除。若要发往当前群聊，请新建例程。</p>
+    <button class="btn sm2" data-act="rtDel" data-id="${t.id}">删除例程</button></div>`;
   const opts = dailyBotIds().map(id => LIVE.bots.find(b => b.id === id)).filter(Boolean).map(b => `<option value="${b.id}" ${b.id === t.bot_id ? 'selected' : ''}>${esc(b.name)}</option>`).join('');
   return `<form class="bform" data-rtform="${t.id}">
     <label class="exf"><span style="width:80px">名称</span><input class="field" name="name" value="${esc(t.name)}" maxlength="60" required style="max-width:320px"></label>
@@ -686,8 +727,8 @@ PANEL_EXTRA.routines = function () {
   const keep = S.life.rt;
   if (!ROUT.some(r => r.id === keep) && ROUT.length) S.life.rt = ROUT[0].id;
   const html = _routinesPanel();
-  S.life.rt = keep;
   const t = ROUTINE.list.find(x => x.id === S.life.rt);
+  S.life.rt = keep;
   if (!t) return html;
   const v = S.life.rtView;
   if (v === 'edit') return html.replace(/<div class="bform">[\s\S]*?<\/div>(?=<\/div><\/div><\/div>$)/, '') .replace(/<\/div><\/div><\/div>$/, routineEditHtml(t) + '</div></div></div>');
@@ -695,7 +736,7 @@ PANEL_EXTRA.routines = function () {
     if (!ROUTINE.fires.has(t.id)) API.get(`/v1/triggers/${t.id}/fires?limit=30`).then(f => { ROUTINE.fires.set(t.id, f); renderMain() }, () => {});
     return html.replace(/<ul class="mlog">[\s\S]*<\/ul>/, routineHistHtml(t.id));
   }
-  return html.replace(/<div class="rtout">[\s\S]*<\/div><\/div><\/div><\/div>$/, `<div class="rtout"><div class="row"><b>${esc(ROUT.find(x => x.id === t.id).last)}</b></div><p class="small muted">下次：${t.next_fire_at ? shortTime(t.next_fire_at) : '已关闭'} · 结果在日常群聊里看；「运行记录」里有每次的情况。</p></div></div></div></div>`);
+  return html.replace(/<div class="rtout">[\s\S]*<\/div><\/div><\/div><\/div>$/, `<div class="rtout"><div class="row"><b>${esc(ROUT.find(x => x.id === t.id).last)}</b></div><p class="small muted">下次：${t.enabled ? (t.next_fire_at ? shortTime(t.next_fire_at) : '待安排') : '已关闭'} · 结果在${t.task_template.conversation_id!==LIVE.group.daily?'原':''}日常群聊里看；「运行记录」里有每次的情况。</p></div></div></div></div>`);
 };
 document.addEventListener('submit', e => {
   const f = e.target.closest && e.target.closest('[data-rtform]'); if (!f) return;
@@ -721,19 +762,27 @@ document.addEventListener('submit', e => {
 document.addEventListener('change', e => {
   const c = e.target.closest && e.target.closest('.rtOn'); if (!c) return;
   const t = ROUTINE.list.find(x => x.id === c.dataset.id); if (!t) return;
+  if (c.checked && t.task_template.conversation_id!==LIVE.group.daily) { c.checked=false; return }
   stepped(() => API.patch('/v1/triggers/' + t.id, { version: t.version, enabled: c.checked }))
     .then(() => { toast(c.checked ? '已开启' : '已关闭，不会再按时运行'); liveDaily() }, x => { if (x.code !== 'cancelled') toast('没改成：' + (x.code || x.message)); liveDaily() });
 }, true);
 document.addEventListener('click', e => {
-  const b = e.target.closest('[data-act]'); if (!b || !DAILY.on) return;
+  const b = e.target.closest('[data-act]'); if (!b) return;
   const act = b.dataset.act;
+  if (LIVE.spaces?.daily?.id && (!DAILY.on || act==='rtTpl' && !ROUTINE.templates) &&
+      ['rtNl','rtTpl','rtRun','rtDel'].includes(act)) {
+    e.stopImmediatePropagation(); toast('例程暂不可用，请稍后重试'); return;
+  }
+  if (!DAILY.on) return;
   if (act === 'rtTpl' && ROUTINE.templates) {
-    const t = ROUTINE.templates.find(x => x.name === b.dataset.n); if (!t) return;
-    e.stopImmediatePropagation(); createRoutine(t); return;
+    e.stopImmediatePropagation();
+    const t = ROUTINE.templates.find(x => x.name === b.dataset.n);
+    if (t) createRoutine(t);
+    return;
   }
   if (act === 'rtNl') {
-    const v = document.getElementById('rtNl')?.value.trim(); if (!v) { toast('先说一句：什么时候、让谁做什么'); return }
     e.stopImmediatePropagation();
+    const v = document.getElementById('rtNl')?.value.trim(); if (!v) { toast('先说一句：什么时候、让谁做什么'); return }
     API.post('/v1/daily/routines/parse', { text: v }).then(d => {
       const bot = botBySlug(d.bot_slug) || botBySlug('scheduler');
       if (confirm(`建这个例程？\n\n${d.when} · ${bot ? bot.name : '日程助手'}\n${d.instructions}\n\n结果会发到日常群聊。`)) createRoutine(d);
@@ -741,9 +790,13 @@ document.addEventListener('click', e => {
     return;
   }
   const t = ROUTINE.list.find(x => x.id === b.dataset.id);
-  if (!t) return;
+  if (!t) {
+    if (LIVE.spaces?.daily?.id && act==='rtRun') e.stopImmediatePropagation();
+    return;
+  }
   if (act === 'rtRun') {
     e.stopImmediatePropagation();
+    if (t.task_template.conversation_id!==LIVE.group.daily) return;
     stepped(() => API.post(`/v1/triggers/${t.id}/fire`)).then(() => { toast('已开始运行，结果会发到日常群聊'); ROUTINE.fires.delete(t.id); liveDaily() }, x => { if (x.code !== 'cancelled') toast('没运行：' + (x.code || x.message)) });
   } else if (act === 'rtDel') {
     e.stopImmediatePropagation();

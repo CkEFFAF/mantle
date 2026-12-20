@@ -40,6 +40,7 @@ def main() -> None:
     layers = (
         "live.js",
         "workspaces.js",
+        "automation.js",
         "learning-reader.js",
         "learning-visuals.js",
         "learning-player.js",

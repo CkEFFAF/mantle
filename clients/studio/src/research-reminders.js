@@ -15,7 +15,7 @@ function projectBotDetail(b,tab,project) {
   const tabs = [['basic','基本'],['ability','能力'],['perm','权限'],['mem','记忆'],['chan','通道'],['auto','自动化'],['runs','运行记录']];
   const heading = `<button class="link small" data-act="botBack">← 全部 Bot</button>
     <div class="bdh">${projectBotAvatar(b)}<div style="flex:1"><h2 style="margin:0">${esc(b.name)}</h2>
-    <span class="small muted">${project} · ${projectBotStatus(b)}</span></div>${reminderRefresh}</div>
+    <span class="small muted">${project} · ${projectBotStatus(b)}</span></div>${automationSlot('research','bot',b.id)}${reminderRefresh}</div>
     <div class="mtabs" role="tablist">${tabs.map(([k,label])=>`<button role="tab" aria-selected="${tab===k}"
       data-act="botTab" data-t="${k}" ${['mem','chan'].includes(k)?'disabled title="尚未接入"':''}>${label}</button>`).join('')}</div>`;
   let body;
@@ -90,14 +90,14 @@ async function liveProjectBots(message='') {
     if (!current()) return;
     if (new Set(bots.map(b=>b.id)).size!==bots.length) throw new Error();
     if (S.mg.s==='wsov') {
-      panel.innerHTML = bots.map(b=>`<button class="bchip" data-act="botSel2" data-b="${b.id}">${projectBotAvatar(b,true)}${esc(b.name)}</button>`).join('') || '暂无项目成员';
+      panel.innerHTML = bots.map(b=>`<button class="bchip" data-act="botSel2" data-b="${b.id}">${projectBotAvatar(b,true)}${esc(b.name)}${automationSlot('research','bot',b.id)}</button>`).join('') || '暂无项目成员';
       return;
     }
     const selected = bots.find(b=>b.id===bot);
     if (!selected) {
       panel.innerHTML = mgH('Bot',project,reminderRefresh)+
         (bots.length?`<div class="botg">${bots.map(b=>`<button class="botc" data-act="botSel" data-b="${b.id}">
-          <div class="row">${projectBotAvatar(b)}<b>${esc(b.name)}</b></div>
+          <div class="row">${projectBotAvatar(b)}<b>${esc(b.name)}</b>${automationSlot('research','bot',b.id)}</div>
           <span class="small muted">${projectBotMode(b)}</span><span class="botst">${projectBotStatus(b)}</span></button>`).join('')}</div>`:
           '<p class="muted">暂无项目成员</p>');
       panel.querySelector('[data-reminder-refresh]').onclick=refresh;
@@ -133,6 +133,7 @@ async function liveProjectBots(message='') {
       } catch (err) {
         notice=err.status===409?'提醒已变化或过期，请核对最新状态。':'未能确认操作结果，请核对最新状态。';
       }
+      automationRefresh();
       if (current()) void liveProjectBots(notice);
     };
   } catch {

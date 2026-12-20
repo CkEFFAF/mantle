@@ -61,6 +61,7 @@ async function installWorkspaces(spaces,tasks) {
       LIVE.direct[c.bot_ids[0]] ??= c.id;
   }
   const prior=LIVE.spaces;
+  if (configured) resetRoutines();
   const ordered=[...spaces].sort((a,b)=>a.idx-b.idx);
   LIVE.spaces=Object.fromEntries(ordered.map(w=>[w.key,w]));
   for (const k of Object.keys(WS)) {
@@ -114,6 +115,7 @@ async function installWorkspaces(spaces,tasks) {
 }
 async function reloadWorkspaces() {
   await installWorkspaces();
+  if (DAILY.on) void liveRoutines().then(render);
   render();
   if (S.mg.s) renderMgmt();
   void loadMessages(S.ws,S.conv[S.ws]);
@@ -146,7 +148,7 @@ const manageMembers='<button class="btn sm2" data-workspace-members>调整成员
 function workspaceMembers(w) {
   const chips=w.bots.map(b=>{
     const id=LIVE.keyOf[b.bot_id];
-    return `<span class="bchip">${av(id,1)}${esc(BOT[id].n)}${b.primary?' · 主':''}</span>`;
+    return `<span class="bchip">${av(id,1)}${esc(BOT[id].n)}${b.primary?' · 主':''}${automationSlot(w.key,'bot',b.bot_id)}</span>`;
   }).join('');
   return '<div data-workspace-roster>'+sgroup('成员',srow('工作面 Bot','群聊成员和显示顺序，项目权限保持不变',`<div class="wrap">${chips || '暂无成员'}${manageMembers}</div>`)+
     (w.key==='research'?srow('项目 Bot','当前科研项目成员','<span class="sc wrap" data-project-bots></span>'):''))+'</div>';
@@ -176,9 +178,9 @@ SEC.bots=()=>{
   const cards=(row ? row.bot_ids.map(id=>LIVE.bots.find(b=>b.id===id)) : LIVE.bots).map(b=>{
     const member=row?.bots.find(x=>x.bot_id===b.id);
     const primary=Object.values(LIVE.spaces).find(w=>w.bots.some(x=>x.bot_id===b.id && x.primary));
-    return `<div class="botc"><div class="row">${av(LIVE.keyOf[b.id])}<b>${esc(b.name)}</b></div>
+    return `<div class="botc"><div class="row">${av(LIVE.keyOf[b.id])}<b>${esc(b.name)}</b>${automationSlot(S.mg.ws,'bot',b.id)}</div>
       <span class="small muted">${primary?'主工作面 · '+esc(primary.title):'未设置主工作面'}</span>
-      ${member?`<span class="small muted">待处理 ${member.pending} · 运行中 ${member.running} · 自动化 ${member.automations}</span>`:''}</div>`;
+      ${member?`<span class="small muted">待处理 ${member.pending} · 运行中 ${member.running}</span>`:''}</div>`;
   }).join('');
   if (row?.key==='research' && S.mg.bot) return originalBots();
   return mgH('Bot',row?'调整当前工作面中的成员和顺序。':'在对应工作面的设置中调整成员和主工作面。',row?manageMembers:'')+

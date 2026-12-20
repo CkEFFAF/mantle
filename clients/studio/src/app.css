@@ -1347,3 +1347,12 @@ ol.mst{margin:0;padding:0;list-style:none;display:grid;gap:0}ol.mst li{display:g
   #mgmt :is([data-workspace-config],[data-workspace-roster]) .srow .sc{max-width:100%}
   #mgmt [data-workspace-roster] .srow .sc>.wrap,[data-workspace-config] .icopick.wrap{justify-content:flex-start}
 }
+
+/* Live automation counters share the prototype's badges. */
+[data-auto-part]:empty{display:none}
+.conv .meta [data-auto-part=bot],.conv .meta [data-auto-part=bot] .abadge{display:inline-flex;vertical-align:middle}
+.conv .meta [data-auto-part=bot]:empty{display:none}
+[data-auto-part=top] button{display:inline-flex;align-items:center}
+[data-auto-part=top] .abadge{margin:0}
+[data-auto-part=overview] .t24{flex:0 0 114px;overflow-wrap:anywhere}
+[data-auto-part=overview] .autot td{overflow-wrap:anywhere}

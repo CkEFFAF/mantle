@@ -106,8 +106,8 @@ function renderTop(){
     <div style="display:flex;align-items:center;gap:8px;font-weight:700;font-size:16px;letter-spacing:-.01em;padding-right:6px">
       <span style="width:24px;height:24px;border-radius:7px;background:var(--accent);color:var(--on-accent);display:inline-flex;align-items:center;justify-content:center;font-size:13px">M</span>Mantle
     </div>
-    <div class="crumb"><h1>${esc(w.title)}</h1><span class="muted small">${esc(w.name)}</span></div>${S.ws==='learning'?learnTop():''}
-    <button class="chip nextchip" data-act="ws" data-ws="daily">${ic('clock',15)}<b style="font-weight:500">14:00 组会</b><span class="muted">40 分钟后</span></button>
+    <div class="crumb"><h1>${esc(w.title)}</h1><span class="muted small">${esc(w.name)}</span>${LIVE.on?automationSlot(S.ws,'top'):''}</div>${S.ws==='learning'?learnTop():''}
+    <button class="chip nextchip" data-act="ws" data-ws="daily" ${LIVE.on?'hidden':''}>${LIVE.on?'':`${ic('clock',15)}<b style="font-weight:500">14:00 组会</b><span class="muted">40 分钟后</span>`}</button>
     <div class="top-right">
       <select id="laySel" class="chip laysel" aria-label="切换布局">${Object.keys(PRESETS[S.ws]).map(n=>`<option ${S.layName[S.ws]===n?'selected':''}>${n}</option>`).join('')}${S.layName[S.ws]==='自定义'?'<option selected>自定义</option>':''}</select>
       <button class="chip" data-act="addPanelTop">${ic('plus',15)}面板</button>
@@ -3015,13 +3015,12 @@ const AUTO=[{bot:'sc',k:'sched',t:'每日简报',when:'每天 08:30',next:'明�
  {bot:'co',k:'sched',t:'今日复习',when:'每天 15:30',next:'今天 15:30',last:'昨天 ✓',on:true},{bot:'co',k:'sched',t:'本周小测',when:'每周日 20:00',next:'12/20 20:00',last:'12/13 · 80%',on:true},
  {bot:'pf',k:'event',t:'聊天中出现获奖 / 经历时记一条待确认',when:'事件：对话中识别到成就',next:'持续',last:'昨天 触发 2 次',on:true},{bot:'rp',k:'event',t:'研究库文档更新时重读',when:'事件：文档修订',next:'持续',last:'12/17',on:true},{bot:'lf',k:'remind',t:'晚上提醒带水',when:'每天 21:30',next:'今天 21:30',last:'昨天 ✓',on:true},{bot:'cd',k:'event',t:'PR 有新评论时回复草稿',when:'事件：GitHub 评论',next:'持续',last:'12/16',on:false}];
 const AK={sched:['定时','clock','--accent'],remind:['提醒','bell','--amber'],event:['事件唤醒','bolt','--teal']};
-function autoBadge(id){const n=LIVE.spaces?.[S.ws]?.bots?.find(b=>b.bot_id===LIVE.idOf[id])?.automations;
-  if(Number.isSafeInteger(n))return n>0?`<span class="abadge" title="${n} 个自动任务"><i style="--ac:var(--accent)">${ic('clock',10,2.2)}${n}</i></span>`:'';
+function autoBadge(id){if(LIVE.on)return automationMemberBadge(id,'bot');
   const a=AUTO.filter(x=>x.bot===id&&x.on);if(!a.length)return '';const c=k=>a.filter(x=>x.k===k).length;
   return `<span class="abadge" title="${a.map(x=>AK[x.k][0]+'：'+x.t+'（'+x.next+'）').join('\n')}">${['sched','remind','event'].filter(k=>c(k)).map(k=>`<i style="--ac:var(${AK[k][2]})">${ic(AK[k][1],10,2.2)}${c(k)}</i>`).join('')}</span>`}
 const _rs=renderSide;
-renderSide=function(){_rs();document.querySelectorAll('#side .conv[data-id]').forEach(el=>{const id=el.dataset.id;if(id==='g'||el.querySelector('.abadge'))return;const h=autoBadge(id);if(h)el.querySelector('.meta b')?.insertAdjacentHTML('afterend',h)});
-  document.querySelectorAll('#side .rail-conv[data-id]').forEach(el=>{const a=LIVE.spaces?.[S.ws]?.bots?.find(b=>b.bot_id===LIVE.idOf[el.dataset.id])?.automations ?? AUTO.filter(x=>x.bot===el.dataset.id&&x.on).length;if(a&&!el.querySelector('.adot'))el.insertAdjacentHTML('beforeend',`<span class="adot" title="${a} 个自动任务">${a}</span>`)});
+renderSide=function(){_rs();document.querySelectorAll('#side .conv[data-id]').forEach(el=>{const id=el.dataset.id;if((!LIVE.on&&id==='g')||el.querySelector('.abadge'))return;const h=autoBadge(id);if(h)el.querySelector('.meta b')?.insertAdjacentHTML('afterend',h)});
+  document.querySelectorAll('#side .rail-conv[data-id]').forEach(el=>{if(LIVE.on){el.insertAdjacentHTML('beforeend',automationMemberBadge(el.dataset.id,'rail'));return}const a=AUTO.filter(x=>x.bot===el.dataset.id&&x.on).length;if(a&&!el.querySelector('.adot'))el.insertAdjacentHTML('beforeend',`<span class="adot" title="${a} 个自动任务">${a}</span>`)});
   const ft=document.querySelector('#side .side-foot');if(ft&&!ft.querySelector('.mlinks2')){ft.querySelector('span.small')?.remove();ft.insertAdjacentHTML('beforeend',`<div class="mlinks2">${[['memory','记忆'],['bots','Bot'],['channels','通道'],['models','模型'],['library','资料库'],['admin','管理']].map(([s,n])=>`<button data-act="mOpen" data-s="${s}">${n}</button>`).join('')}</div>`)}};
 /* 数据 */
 const CHN=[{id:'mail',n:'邮箱',ic:'mail',st:'ok',addr:'e***@***.com · SMTP 已验证',test:'今天 08:00'},{id:'feishu',n:'飞书',ic:'chat',st:'ok',addr:'机器人 · 群「我的通知」',test:'今天 08:00'},{id:'qq',n:'QQ',ic:'chat',st:'ok',addr:'官方机器人 · 私聊',test:'今天 08:01'},{id:'wx',n:'微信',ic:'chat',st:'bad',addr:'企业微信应用 · 回调验证失败',test:'今天 08:00 失败'},{id:'tg',n:'Telegram',ic:'send',st:'off',addr:'未连接'},{id:'push',n:'手机推送',ic:'phone',st:'ok',addr:'Mantle 手机端 · 2 台设备',test:'昨天'}];
@@ -3107,7 +3106,7 @@ function renderMgmt(){let d=document.getElementById('mgmt');if(!S.mg.s){d&&d.rem
 document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(!b)return;const M=S.mg;
   switch(b.dataset.act){
    case 'cmdk':e.stopImmediatePropagation();if(!M.s){M.ws=S.ws;M.s='wsov'}renderMgmt();break;
-   case 'mOpen':{const was=M.s;M.s=b.dataset.s;M.bot=null;if(!was){const wsOk=['bots','memory','connectors','auto','channels','library','usage'].includes(M.s);M.ws=wsOk&&b.dataset.s!=='channels'&&b.dataset.s!=='memory'?S.ws:'all';if(b.dataset.s==='auto')M.ws=S.ws}renderMgmt();break}
+   case 'mOpen':{const was=M.s;M.s=b.dataset.s;M.bot=null;if(!was){const wsOk=['bots','memory','connectors','auto','channels','library','usage'].includes(M.s);M.ws=wsOk&&b.dataset.s!=='channels'&&b.dataset.s!=='memory'?S.ws:'all';}if(b.closest('[data-auto-part=top]'))M.ws=S.ws;renderMgmt();break}
    case 'mClose':M.s=null;renderMgmt();break;
    case 'mTab':M.mem=b.dataset.t;renderMgmt();break;
    case 'memBot':M.memBot=b.dataset.b;renderMgmt();break;
@@ -3122,7 +3121,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(
    case 'admInv':M.inv=[...(M.inv||[['MNTL-7Q2K-****','2 / 5','12/31','¥30 · 5 GB','学弟 A、同学 B']]),['MNTL-'+Math.random().toString(36).slice(2,6).toUpperCase()+'-****','0 / 5','01/31','¥30 · 5 GB','—']];renderMgmt();toast('新邀请码已复制（只显示这一次）');break;
    case 'mcpSel':toast('原型：连接器详情：工具列表、每个工具的权限、最近 50 次调用');break;
   }},true);
-document.addEventListener('change',e=>{if(e.target.dataset&&e.target.dataset.act==='autoTog'){AUTO[+e.target.dataset.i].on=e.target.checked;renderSide();toast(e.target.checked?'已开启':'已关闭')}});
+document.addEventListener('change',e=>{if(!LIVE.on&&e.target.dataset&&e.target.dataset.act==='autoTog'){AUTO[+e.target.dataset.i].on=e.target.checked;renderSide();toast(e.target.checked?'已开启':'已关闭')}});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&S.mg.s&&!document.querySelector('.lmodal')){S.mg.s=null;renderMgmt()}if((e.metaKey||e.ctrlKey)&&e.key==='k'){e.preventDefault();S.mg.s=S.mg.s?null:'memory';renderMgmt()}});
 
 /* ---------- 个人日常 v2：通用的 收件箱 / 集合 / 例程 ---------- */
@@ -3207,10 +3206,11 @@ function rtOut(r){if(r.out==='digest')return PANEL_EXTRA.digest().replace('<div 
   return `<p class="small muted">这个例程没有可预览的输出；运行记录见下方。</p>`}
 PANEL_EXTRA.routines=()=>{const L=S.life;const r=ROUT.find(x=>x.id===L.rt);const v=L.rtView;
   const list=`<div class="rtl"><div class="qadd"><label class="sr-only" for="rtNl">用一句话创建例程</label><input id="rtNl" class="field" placeholder="用一句话：每周五下午把本周工作填进台账 / 成绩出了告诉我"><button class="btn primary sm2" data-act="rtNl">创建</button></div>
-   ${ROUT.map(x=>`<button class="opi" aria-pressed="${x.id===r.id}" data-act="rtOpen" data-id="${x.id}"><span class="rti">${ic(TRIGK[x.trig[0]][1],14)}</span><span style="flex:1;min-width:0"><b>${x.n}</b><small class="muted">${x.trig[1]} · ${BOT[x.bot].n} · ${x.tpl}</small></span><span class="pill2 ${STK[x.st][1]}">${STK[x.st][0]}</span></button>`).join('')}
-   <details class="rttpl"><summary class="small"><b>从模板新建</b></summary>${RTPL.map(([n,i,d])=>`<button class="rtt" data-act="rtTpl" data-n="${n}">${ic(i,14)}<span><b>${n}</b><small class="muted">${d}</small></span></button>`).join('')}</details></div>`;
+   ${ROUT.map(x=>`<button class="opi" aria-pressed="${x.id===r.id}" data-act="rtOpen" data-id="${x.id}"><span class="rti">${ic(TRIGK[x.trig[0]][1],14)}</span><span style="flex:1;min-width:0"><b>${esc(x.n)}</b><small class="muted">${esc(x.trig[1])} · ${esc(BOT[x.bot].n)} · ${esc(x.tpl)}</small></span><span class="pill2 ${STK[x.st][1]}">${STK[x.st][0]}</span></button>`).join('')}
+   <details class="rttpl"><summary class="small"><b>从模板新建</b></summary>${RTPL.map(([n,i,d])=>`<button class="rtt" data-act="rtTpl" data-n="${esc(n)}">${ic(i,14)}<span><b>${esc(n)}</b><small class="muted">${esc(d)}</small></span></button>`).join('')}</details></div>`;
+  if(!r)return `<div class="pad opsw"><div class="ops rtops">${list}<div class="opd small muted">${ROUTINE.error?'例程读取失败，请稍后重试。':'当前日常群聊暂无例程。'}</div></div></div>`;
   const tabs=`<div class="seg2">${[['run','最近运行'],['edit','设置'],['hist','运行记录']].map(([k,n])=>`<button aria-pressed="${v===k}" data-act="rtView" data-v="${k}">${n}</button>`).join('')}</div>`;
-  const flow=`<ol class="rtflow"><li class="trig"><span class="sk" style="--sc:var(--fg)">${ic(TRIGK[r.trig[0]][1],13)} ${TRIGK[r.trig[0]][0]}</span><span>${r.trig[1]}</span></li>${r.steps.map(([k,d],i)=>`<li><span class="sk" style="--sc:var(${STEPK[k][2]})">${ic(STEPK[k][1],13)} ${STEPK[k][0]}</span><span>${d}</span>${v==='edit'?`<span class="rtsa"><button class="iconbtn sm" aria-label="上移">↑</button><button class="iconbtn sm" data-act="toast" data-msg="原型：编辑这一步" aria-label="编辑">${ic('pen',12)}</button></span>`:''}</li>`).join('')}${v==='edit'?`<li class="addst"><span class="small muted">加一步</span>${Object.entries(STEPK).map(([k,[n,i,c]])=>`<button class="sk" style="--sc:var(${c})" data-act="toast" data-msg="原型：加一步「${n}」">${ic(i,12)} ${n}</button>`).join('')}</li>`:''}</ol>`;
+  const flow=`<ol class="rtflow"><li class="trig"><span class="sk" style="--sc:var(--fg)">${ic(TRIGK[r.trig[0]][1],13)} ${TRIGK[r.trig[0]][0]}</span><span>${esc(r.trig[1])}</span></li>${r.steps.map(([k,d],i)=>`<li><span class="sk" style="--sc:var(${STEPK[k][2]})">${ic(STEPK[k][1],13)} ${STEPK[k][0]}</span><span>${esc(d)}</span>${v==='edit'&&!r._real?`<span class="rtsa"><button class="iconbtn sm" aria-label="上移">↑</button><button class="iconbtn sm" data-act="toast" data-msg="原型：编辑这一步" aria-label="编辑">${ic('pen',12)}</button></span>`:''}</li>`).join('')}${v==='edit'&&!r._real?`<li class="addst"><span class="small muted">加一步</span>${Object.entries(STEPK).map(([k,[n,i,c]])=>`<button class="sk" style="--sc:var(${c})" data-act="toast" data-msg="原型：加一步「${n}」">${ic(i,12)} ${n}</button>`).join('')}</li>`:''}</ol>`;
   let body='';
   if(v==='run')body=`${flow}<div class="rtout"><div class="row"><b>${r.last}</b>${r.st==='wait'||r.st==='draft'?'<span class="pill2 f-open">等你</span>':''}</div>${rtOut(r)}</div>`;
   if(v==='edit')body=`${flow}<div class="bform"><label class="exf"><span style="width:80px">执行者</span><select class="field" style="width:auto">${['sc','wk','nw','lf','pf'].map(b=>`<option ${b===r.bot?'selected':''}>${BOT[b].n}</option>`).join('')}</select></label>
@@ -3219,14 +3219,14 @@ PANEL_EXTRA.routines=()=>{const L=S.life;const r=ROUT.find(x=>x.id===L.rt);const
     <label class="exf"><span style="width:80px">失败时</span><select class="field" style="width:auto"><option>重试 1 次，仍失败就通知我</option><option>直接通知我</option></select></label>
     <label class="exf"><span style="width:80px">费用上限</span><input class="field" value="¥0.5 / 次" style="width:120px"></label></div>`;
   if(v==='hist')body=`<ul class="mlog">${[['今天 16:30','停在确认前','4 步完成，截图 4 张','f-open'],['12/11 16:30','完成','5 步 · ¥0.08','run'],['12/04 16:30','完成','5 步 · ¥0.07','run'],['11/27 16:30','失败','在线表格要求重新登录，已通知你','bad2']].map(([t,s,d,c])=>`<li><span class="small muted num">${t}</span><span class="pill2 ${c}">${s}</span><span class="small">${d}</span><button class="link small" data-act="toast" data-msg="原型：查看这次运行的每一步、截图和花费">详情</button></li>`).join('')}</ul>`;
-  return `<div class="pad opsw"><div class="ops rtops">${list}<div class="opd"><div class="row"><b style="font-size:17px">${r.n}</b><span class="small muted">${av(r.bot,1)} ${BOT[r.bot].n} · 模板：${r.tpl}</span><span style="margin-left:auto;display:flex;gap:6px"><button class="btn sm2" data-act="rtRun" data-id="${r.id}">${ic('play',13)}现在运行</button><label class="chk"><input type="checkbox" class="rtOn" data-id="${r.id}" ${r.st!=='off'?'checked':''}> 开启</label></span></div>${tabs}${body}</div></div></div>`};
+  return `<div class="pad opsw"><div class="ops rtops">${list}<div class="opd"><div class="row"><b style="font-size:17px">${esc(r.n)}</b><span class="small muted">${av(r.bot,1)} ${esc(BOT[r.bot].n)} · 模板：${esc(r.tpl)}</span><span style="margin-left:auto;display:flex;gap:6px"><button class="btn sm2" data-act="rtRun" data-id="${r.id}" ${r._prior?'disabled title="原日常群聊，不能直接运行"':''}>${ic('play',13)}现在运行</button><label class="chk"><input type="checkbox" class="rtOn" data-id="${r.id}" ${r.st!=='off'?'checked':r._prior?'disabled':''}> 开启</label></span></div>${tabs}${body}</div></div></div>`};
 /* 左栏 */
 dailyNav=function(){return `<div class="sec-label"><span>今天 · ${+DTODAY.slice(5,7)} 月 ${+DTODAY.slice(8)} 日</span><button data-act="mOpen" data-s="auto">全部自动化</button></div><div class="ltoday">
    <button data-act="dOpen" data-p="cal">${ic('cal',15)}<span>日程</span><em>${EVTS.filter(e=>e.d===DTODAY).length}</em></button>
    <button data-act="dOpen" data-p="todo">${ic('check2',15)}<span>待办</span><em>${TODOS.filter(t=>!t.done&&/今天/.test(t.due)&&!t.pending).length}</em></button>
    <button data-act="dOpen" data-p="inbox">${ic('inbox',15)}<span>收件箱</span><em class="${INBOX.length?'warn':''}">${INBOX.length}</em></button>
    <button data-act="dOpen" data-p="routines">${ic('repeat2',15)}<span>例程等你</span><em class="warn">${ROUT.filter(r=>r.st==='wait'||r.st==='draft').length}</em></button></div>
-   <div class="sec-label"><span>例程</span><button data-act="dOpen" data-p="routines">全部 ${ROUT.length}</button></div><div class="navgoal">${ROUT.slice(0,4).map(r=>`<button data-act="rtOpen" data-id="${r.id}"><span>${ic(TRIGK[r.trig[0]][1],11)} ${r.n}</span><small class="muted">${r.trig[1].slice(0,14)} · ${STK[r.st][0]}</small></button>`).join('')}</div>
+   <div class="sec-label"><span>例程</span><button data-act="dOpen" data-p="routines">全部 ${ROUT.length}</button></div><div class="navgoal">${ROUT.slice(0,4).map(r=>`<button data-act="rtOpen" data-id="${r.id}"><span>${ic(TRIGK[r.trig[0]][1],11)} ${esc(r.n)}</span><small class="muted">${esc(r.trig[1].slice(0,14))} · ${STK[r.st][0]}</small></button>`).join('')}</div>
    <div class="sec-label"><span>目标</span><button data-act="dOpen" data-p="goals">全部</button></div><div class="navgoal">${GOALS.map(g=>{const p=g.ms.reduce((s,m)=>s+m.p,0)/g.ms.length;return `<button data-act="gSel" data-id="${g.id}"><span>${esc(g.title)}</span><i class="bar"><b style="width:${Math.round(p*100)}%;background:${g.color}"></b></i></button>`}).join('')}</div>`};
 /* 待办的「Bot 记下的」并入收件箱 */
 for(let i=TODOS.length-1;i>=0;i--)if(TODOS[i].pending)TODOS.splice(i,1);

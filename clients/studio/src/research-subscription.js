@@ -3,12 +3,12 @@
 let researchSubscription = null;
 const researchChanges = new Map([
   ['research.queue.changed','queue'],['research.queue.dispatched','queue runs'],
-  ['research.auto.fired','notices history'],['research.report.ready','report'],
+  ['research.auto.fired','notices history automation'],['research.report.ready','report'],
   ['research.snapshot.stale','snapshots'],['research.board.changed','board'],
   ['research.baseline.changed','baseline board'],['research.doc.revised','library knowledge'],
   ['research.finding.changed','library'],['research.claim.changed','library'],
   ['research.idea.changed','archive'],['research.variant.changed','archive'],
-  ['research.reminder.changed','reminders'],['research.candidate.changed','audit'],['research.run.changed','runs board'],
+  ['research.reminder.changed','reminders automation'],['research.candidate.changed','audit'],['research.run.changed','runs board'],
   ['research.run.ended','runs board queue'],['research.test_eval.requested','runs'],
   ['research.test_eval.completed','runs board baseline'],
 ]);
@@ -192,6 +192,7 @@ function subscriptionFlush(s) {
       if (panel) void liveProjectBots();
     }
   }
+  if (s.dirty.delete('automation')) automationRefresh();
   if (dialogs.length) return;
   const take = (key,blocked) => !blocked && s.dirty.delete(key);
   const project = s.project, scope = s.scope, socket = s.socket;
