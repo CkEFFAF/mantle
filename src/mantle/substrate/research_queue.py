@@ -14,6 +14,7 @@ from .registry import tenant_query
 from .research_changes import ResearchChanges
 from .research_queue_protocol import (
     LIVE,
+    EpochSamples,
     GpuStatus,
     InvalidQueue,
     ItemState,
@@ -56,6 +57,25 @@ _I_LIST = (
     " AND ($2::text IS NULL OR scope_id=$2) AND state=ANY($3::text[])"
     " ORDER BY state<>'running', state<>'dispatching', rank, submitted_at DESC LIMIT 500"
 )
+_EPOCHS = """
+    SELECT q.id, q.run_id, e.config->>'epochs' AS epochs, m.step, m.value
+    FROM public.research_queue_items q
+    JOIN public.research_variants v ON v.owner_id=q.owner_id AND v.id=q.variant_id
+    JOIN public.research_ideas i ON i.owner_id=q.owner_id AND i.id=v.idea_id
+        AND i.scope_id=q.scope_id
+    JOIN public.research_runs r ON r.owner_id=q.owner_id AND r.queue_item_id=q.id
+        AND r.variant_id=q.variant_id AND r.experiment_id=q.run_id AND r.end_reason IS NULL
+    JOIN public.experiments e ON e.owner_id=q.owner_id AND e.id=q.run_id
+    CROSS JOIN LATERAL (
+        SELECT step,value FROM public.experiment_metrics
+        WHERE owner_id=q.owner_id AND experiment_id=q.run_id AND key='epoch_seconds'
+        ORDER BY step DESC LIMIT 5
+    ) AS m
+    WHERE q.owner_id=$1 AND q.scope_id=$2 AND q.state='running' AND e.status='running'
+      AND jsonb_typeof(e.config->'epochs')='number'
+      AND e.config->>'epochs' ~ '^[1-9][0-9]{0,9}$'
+    ORDER BY q.id,m.step DESC
+"""
 _I_GET = "SELECT " + _I + " FROM public.research_queue_items WHERE owner_id=$1 AND id=$2"
 _I_COUNT = (
     "SELECT count(*) FROM public.research_queue_items WHERE owner_id=$1 AND scope_id=$2"
@@ -209,6 +229,19 @@ class PostgresQueueStore(ResearchChanges):
             return [
                 _item(r) for r in await conn.fetch(_I_LIST, ctx.user_id, scope_id, list(states))
             ]
+
+    @tenant_query
+    async def epoch_samples(self, ctx: TenantContext, scope_id: str) -> dict[UUID, EpochSamples]:
+        async with self._db.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(_EPOCHS, ctx.user_id, scope_id)
+        result: dict[UUID, EpochSamples] = {}
+        for row in rows:
+            prev = result.get(row["id"])
+            points = prev.points if prev is not None else ()
+            result[row["id"]] = EpochSamples(
+                row["run_id"], int(row["epochs"]), (*points, (row["step"], row["value"]))
+            )
+        return result
 
     @tenant_query
     async def get_item(self, ctx: TenantContext, item_id: UUID) -> QueueItem:

@@ -387,6 +387,20 @@ class Client:
     def queue(self, *, scope: str | None = None) -> dict[str, Any]:
         return self._object("GET", "/v1/research/queue" + _q(scope=self._scope(scope)))
 
+    def queue_eta(self, *, scope: str | None = None) -> list[dict[str, Any]]:
+        """Return only identifiers, state and estimated seconds. Missing data stays None."""
+        queue = self.queue(scope=scope)
+        return [
+            {
+                "id": item["id"],
+                "state": item["state"],
+                "remaining_seconds": item.get("remaining_seconds"),
+                "wait_seconds": item.get("wait_seconds"),
+            }
+            for group in ("running", "queued")
+            for item in queue.get(group, [])
+        ]
+
     def queue_submit(
         self,
         variant: str,
@@ -395,6 +409,7 @@ class Client:
         *,
         gpus: int = 1,
         min_mem_gb: float = 0,
+        estimated_seconds: int | None = None,
         device_id: str | None = None,
         env: Mapping[str, str] | None = None,
         scope: str | None = None,
@@ -413,6 +428,11 @@ class Client:
                 "workdir": workdir,
                 "gpus": gpus,
                 "min_mem_gb": min_mem_gb,
+                **(
+                    {"estimated_seconds": estimated_seconds}
+                    if estimated_seconds is not None
+                    else {}
+                ),
                 "device_id": device_id,
                 "env": dict(env or {}),
             },

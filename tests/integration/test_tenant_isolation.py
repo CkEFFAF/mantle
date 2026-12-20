@@ -793,6 +793,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "set_queue",
                 "hold",
                 "items",
+                "epoch_samples",
                 "get_item",
                 "submit",
                 "reorder",

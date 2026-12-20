@@ -1,6 +1,6 @@
 """Research commands (m32 §7): ``python -m mantle_sdk <group> <action> …``.
 
-    queue submit|list|cancel|order|settings|signals|worker
+    queue submit|list|eta|cancel|order|settings|signals|worker
     test-eval request|status|record
     idea list|show|create      variant show|derive|resolve
     finding list|add|status    claim list|add|check
@@ -70,9 +70,13 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--workdir", required=True)
     s.add_argument("--gpus", type=int, default=1)
     s.add_argument("--min-mem-gb", type=float, default=0)
+    s.add_argument(
+        "--estimated-seconds", type=int, help="estimated duration for later items in the queue"
+    )
     s.add_argument("--device")
     s.add_argument("--env", action="append", default=[], help="MANTLE_*/HP_* key=value")
     q.add_parser("list")
+    q.add_parser("eta", help="show remaining and waiting time estimates in seconds")
     c = q.add_parser("cancel")
     c.add_argument("item_id")
     o = q.add_parser("order")
@@ -215,11 +219,14 @@ def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911
                 args.workdir,
                 gpus=args.gpus,
                 min_mem_gb=args.min_mem_gb,
+                estimated_seconds=args.estimated_seconds,
                 device_id=args.device,
                 env=_environment(args.env),
             )
         if a == "list":
             return client.queue()
+        if a == "eta":
+            return client.queue_eta()
         if a == "cancel":
             client.queue_cancel(args.item_id)
             return {"cancelled": args.item_id}

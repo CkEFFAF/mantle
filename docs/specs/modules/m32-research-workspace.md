@@ -297,6 +297,8 @@
   3. 通过设备作业通道（0050，加密作业 0043a）下发：命令、工作目录、`CUDA_VISIBLE_DEVICES`、`MANTLE_PROJECT`、`MANTLE_VARIANT`、`MANTLE_QUEUE_ITEM`、一次性 SDK 令牌（作用域限定该项目、`experiments.write`，24 小时过期）。
   4. 设备回执失败 → `failed_to_start`，通知用户，排队项留在原位但不再自动重试。
 - 预计时间：运行中项按最近 5 个 epoch 的平均耗时 × 剩余 epoch；排队项按前序累计，只作提示。
+  - 轮次口径（沿用 0034、0066、0069，无新增迁移）。训练脚本通过 `config.epochs` 提供总轮数，每轮结束写 `epoch_seconds`，`step` 为从 0 开始的轮次。仅取同用户同项目、队列项和变体均匹配的当前运行。最近五轮连续、耗时均为正且总轮数有效时，`GET /queue` 的 `running[].remaining_seconds` 返回向上取整的剩余秒数。普通训练步、命令行和环境变量都不能作为轮次依据。
+  - `queued[].wait_seconds` 表示按 rank 串行排在前面的工作量，等于当前运行的剩余秒数加上各前序排队项提交时显式提供的 `estimated_seconds`（可选正整数，最大 2147483647，存入 resources）。0 表示前方无剩余工作量，不保证 GPU 可用。队列暂停、允许回填、并行运行、派发中或缺少前序时长时，相应等待估计为 `null`。显示提示不改变调度。SDK 使用 `client.queue_eta()` 和 `python -m mantle_sdk queue eta`。
 
 ### 4.6 GPU 采样（设备端）
 

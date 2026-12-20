@@ -60,6 +60,8 @@ class _Body(BaseModel):
 
 
 class ItemReply(_Body):
+    remaining_seconds: int | None = None
+    wait_seconds: int | None = None
     id: UUID
     scope_id: str
     variant_id: UUID
@@ -96,6 +98,7 @@ class SubmitBody(_Body):
     workdir: str = Field(min_length=1, max_length=1024)
     gpus: int = Field(default=1, ge=0, le=16)
     min_mem_gb: float = Field(default=0, ge=0, le=1024)
+    estimated_seconds: int | None = Field(default=None, strict=True, ge=1, le=2**31 - 1)
     device_id: UUID | None = None
     env: dict[str, str] = Field(default_factory=dict, max_length=32)
 
@@ -190,8 +193,10 @@ async def queues(request: Request) -> Queues:
 Service = Annotated[Queues, Depends(queues)]
 
 
-def _item(i: QueueItem) -> ItemReply:
+def _item(i: QueueItem, estimate: int | None = None) -> ItemReply:
     return ItemReply(
+        remaining_seconds=estimate if i.state == "running" else None,
+        wait_seconds=estimate if i.state == "queued" else None,
         id=i.id,
         scope_id=i.scope_id,
         variant_id=i.variant_id,
@@ -231,6 +236,10 @@ def _gpu(g: GpuStatus) -> GpuReply:
 async def _view(service: Queues, ctx: TenantContext, scope: str) -> QueueReply:
     queue = await service.store.queue(ctx, scope)
     live = await service.store.items(ctx, scope)
+    try:
+        estimates = await service.estimates(ctx, queue, live)
+    except (InvalidResearch, QueueNotFound) as error:
+        _fail(error)
     recent = await service.store.items(ctx, scope, states=("done", "cancelled", "failed_to_start"))
     recent.sort(key=lambda i: i.ended_at or i.submitted_at or datetime.min, reverse=True)
     return QueueReply(
@@ -238,8 +247,10 @@ async def _view(service: Queues, ctx: TenantContext, scope: str) -> QueueReply:
         revision=queue.revision,
         backfill=queue.backfill,
         allowed_devices=list(queue.allowed_devices),
-        running=[_item(i) for i in live if i.state in ("running", "dispatching")],
-        queued=[_item(i) for i in live if i.state == "queued"],
+        running=[
+            _item(i, estimates.get(i.id)) for i in live if i.state in ("running", "dispatching")
+        ],
+        queued=[_item(i, estimates.get(i.id)) for i in live if i.state == "queued"],
         recent=[_item(i) for i in recent[:20]],
     )
 
@@ -292,6 +303,8 @@ async def queue_settings(body: SettingsBody, principal: SdkWriter, service: Serv
 async def submit(body: SubmitBody, principal: SdkWriter, service: Service) -> ItemReply:
     check_scope_owner(principal, body.scope)
     resources: dict[str, Any] = {"gpus": body.gpus, "min_mem_gb": body.min_mem_gb}
+    if body.estimated_seconds is not None:
+        resources["estimated_seconds"] = body.estimated_seconds
     if body.device_id is not None:
         resources["device_id"] = str(body.device_id)
     try:

@@ -6,6 +6,7 @@ A GPU counts as free after two idle samples in a row. The claim carries a lease;
 lease runs out before the worker confirms the start becomes ``failed_to_start`` and is not retried.
 """
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -16,8 +17,10 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.research_protocol import ResearchStore, check_scope
 from mantle.substrate.research_queue_protocol import (
+    EpochSamples,
     GpuStatus,
     InvalidQueue,
+    Queue,
     QueueChanged,
     QueueItem,
     QueueNotFound,
@@ -60,6 +63,21 @@ def choose(
     return None
 
 
+def remaining_seconds(samples: EpochSamples) -> int | None:
+    """Estimate from the last five complete, consecutive zero-based epochs only."""
+    if len(samples.points) != 5:
+        return None
+    last = samples.points[0][0]
+    if not 4 <= last < samples.epochs or any(
+        step != last - index or not math.isfinite(seconds) or seconds <= 0
+        for index, (step, seconds) in enumerate(samples.points)
+    ):
+        return None
+    estimate = sum(seconds for _, seconds in samples.points) / 5 * (samples.epochs - last - 1)
+    # JSON consumers cannot represent larger integers exactly.
+    return math.ceil(estimate) if 0 <= estimate < 2**53 else None
+
+
 class Queues:
     def __init__(
         self,
@@ -72,6 +90,38 @@ class Queues:
     ) -> None:
         self.store, self.archive, self._ids, self._now = store, archive, ids, now
         self._variant_changed = variant_changed
+
+    async def estimates(
+        self, ctx: TenantContext, queue: Queue, live: list[QueueItem]
+    ) -> dict[UUID, int]:
+        """Seconds left for active items, or serial work ahead of queued items."""
+        check_scope(ctx, queue.scope_id)
+        if any(item.scope_id != queue.scope_id for item in live):
+            raise QueueNotFound
+        active = [i for i in live if i.state in ("running", "dispatching")]
+        progress = await self.store.epoch_samples(ctx, queue.scope_id) if active else {}
+        estimates: dict[UUID, int] = {}
+        for item in active:
+            data = progress.get(item.id)
+            if item.state == "running" and data and data.run_id == item.run_id:
+                seconds = remaining_seconds(data)
+                if seconds is not None:
+                    estimates[item.id] = seconds
+        if queue.held or queue.backfill or len(active) > 1:
+            return estimates
+        ahead = estimates.get(active[0].id) if active else 0
+        if ahead is None:
+            return estimates
+        queued = sorted((i for i in live if i.state == "queued"), key=lambda i: i.rank)
+        for index, item in enumerate(queued):
+            if item.rank != index:
+                break
+            estimates[item.id] = ahead
+            duration = item.resources.get("estimated_seconds")
+            if type(duration) is not int or not 1 <= duration <= 2**31 - 1:
+                break
+            ahead += duration
+        return estimates
 
     async def submit(
         self,

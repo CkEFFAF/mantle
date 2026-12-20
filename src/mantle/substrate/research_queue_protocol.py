@@ -67,6 +67,14 @@ class QueueItem:
 
 
 @dataclass(frozen=True, slots=True)
+class EpochSamples:
+    run_id: UUID
+    epochs: int
+    # Newest first. Only explicit per-epoch measurements are eligible.
+    points: tuple[tuple[int, float], ...]
+
+
+@dataclass(frozen=True, slots=True)
 class GpuStatus:
     device_id: UUID
     gpu_index: int
@@ -101,7 +109,12 @@ def check_item(item: QueueItem) -> None:
         or not 0 <= mem <= 1024
     ):
         raise InvalidQueue("resources")
-    if set(item.resources) - {"gpus", "min_mem_gb", "device_id"}:
+    estimate = item.resources.get("estimated_seconds")
+    if "estimated_seconds" in item.resources and (
+        type(estimate) is not int or not 1 <= estimate <= 2**31 - 1
+    ):
+        raise InvalidQueue("estimated_seconds")
+    if set(item.resources) - {"gpus", "min_mem_gb", "device_id", "estimated_seconds"}:
         raise InvalidQueue("resources")
 
 
@@ -127,6 +140,10 @@ class QueueStore(Protocol):
     async def items(
         self, ctx: TenantContext, scope_id: str | None, *, states: tuple[str, ...] = LIVE
     ) -> list[QueueItem]: ...
+
+    async def epoch_samples(
+        self, ctx: TenantContext, scope_id: str
+    ) -> dict[UUID, EpochSamples]: ...
 
     async def get_item(self, ctx: TenantContext, item_id: UUID) -> QueueItem: ...
 

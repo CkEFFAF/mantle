@@ -9,6 +9,7 @@ from mantle.core.tenancy import TenantContext
 
 from .research_queue_protocol import (
     LIVE,
+    EpochSamples,
     GpuStatus,
     InvalidQueue,
     ItemState,
@@ -28,6 +29,7 @@ class InMemoryQueueStore:
         self._gpus: dict[tuple[UUID, UUID], list[GpuStatus]] = {}
         self.variants: set[tuple[UUID, UUID]] = set()
         self.devices: set[tuple[UUID, UUID]] = set()
+        self.samples: dict[tuple[UUID, str, UUID, UUID], EpochSamples] = {}
         self.experiments: set[tuple[UUID, UUID]] = set()
 
     def _q(self, ctx: TenantContext, scope_id: str) -> Queue:
@@ -74,6 +76,14 @@ class InMemoryQueueStore:
             and i.state in states
         ]
         return sorted(rows, key=lambda i: (i.state != "running", i.state != "dispatching", i.rank))
+
+    async def epoch_samples(self, ctx: TenantContext, scope_id: str) -> dict[UUID, EpochSamples]:
+        result: dict[UUID, EpochSamples] = {}
+        for item in await self.items(ctx, scope_id, states=("running",)):
+            data = self.samples.get((ctx.user_id, scope_id, item.id, item.variant_id))
+            if data and data.run_id == item.run_id:
+                result[item.id] = replace(data, points=tuple(sorted(data.points, reverse=True)[:5]))
+        return result
 
     async def get_item(self, ctx: TenantContext, item_id: UUID) -> QueueItem:
         try:

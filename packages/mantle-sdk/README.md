@@ -113,6 +113,23 @@ attempts are made before exit. Unsent receipts do not survive a restart. Running
 `python -m mantle_sdk run -- python train.py` separately reports diagnostics but
 does not consume queue stop requests.
 
+### Queue time estimates
+
+For a training script started by the queue worker, set `config={"epochs": epochs}`
+when calling `mantle.init`. After each completed epoch, log its elapsed seconds
+with a zero-based epoch index, for example
+`run.log({"epoch_seconds": elapsed}, step=epoch)`. After five consecutive samples
+the server multiplies their average by the remaining epoch count. Ordinary
+training steps are never interpreted as epochs.
+
+`client.queue_eta()` and `python -m mantle_sdk queue eta` report item IDs, states,
+`remaining_seconds` for active training and `wait_seconds` for queued items.
+Pass `estimated_seconds=900` to `client.queue_submit` or `--estimated-seconds 900`
+to `queue submit` to include a queued job's estimated duration in the work ahead
+of later jobs. Zero means no work ahead. It does not guarantee GPU availability.
+Unknown timings are null. Paused, backfilling or parallel queues omit wait
+estimates. These hints never affect job order.
+
 ## Import a training log
 
 Jobs that don't call the SDK can still be tracked from the logs they write:
