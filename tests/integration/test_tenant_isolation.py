@@ -88,6 +88,7 @@ from mantle.substrate.routing import PostgresRoutingStore
 from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.search import PostgresDirectory
 from mantle.substrate.shares import PostgresSharingStore
+from mantle.substrate.skills import PostgresSkillStore
 from mantle.substrate.sync import PostgresDeviceSync
 from mantle.substrate.tasks import PostgresTaskStore
 from mantle.substrate.transfers import PostgresTransferStore
@@ -542,6 +543,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresBoardStore,
             PostgresReportStore,
             PostgresCandidateStore,
+            PostgresSkillStore,
             PostgresCollectionStore,
             PostgresContinuityStore,
             PostgresLibraryStore,
@@ -849,6 +851,10 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "latest_run",
                 "metric_values",
             )
+        }
+        | {  # test_skills_store.py
+            f"PostgresSkillStore.{op}"
+            for op in ("skills", "get", "save", "delete", "bindings", "set_bindings", "resolved")
         }
         | {  # test_research_candidates_store.py
             f"PostgresCandidateStore.{op}" for op in ("propose", "candidates", "get", "decide")
