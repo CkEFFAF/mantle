@@ -29,7 +29,7 @@ from mantle.substrate.research_protocol import (
     VariantStatus,
 )
 
-from ..authentication import BrowserPrincipal, identity_database, require_grant
+from ..authentication import identity_database, require_grant
 
 router = APIRouter(prefix="/v1/research", tags=["research"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -42,6 +42,7 @@ _ERRORS: dict[int | str, dict[str, object]] = {
 _READ = {"x-mantle-idempotent": False}
 _WRITE = {"x-mantle-idempotent": False}
 SdkReader = Annotated[Principal, Depends(require_grant(GrantOperation.EXPERIMENTS_READ))]
+SdkWriter = Annotated[Principal, Depends(require_grant(GrantOperation.EXPERIMENTS_WRITE))]
 
 
 class _Body(BaseModel):
@@ -292,7 +293,7 @@ def _repo(r: Repo) -> RepoReply:
 @router.get("/ideas", openapi_extra=_READ, responses=_ERRORS)
 async def list_ideas(
     response: Response,
-    principal: BrowserPrincipal,
+    principal: SdkReader,
     service: Service,
     scope: Annotated[str | None, Query(max_length=1024)] = None,
     q: Annotated[str | None, Query(max_length=200)] = None,
@@ -303,7 +304,7 @@ async def list_ideas(
 
 
 @router.post("/ideas", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
-async def create_idea(body: IdeaBody, principal: BrowserPrincipal, service: Service) -> IdeaReply:
+async def create_idea(body: IdeaBody, principal: SdkWriter, service: Service) -> IdeaReply:
     source = (body.source_kind, body.source_id) if body.source_kind and body.source_id else None
     try:
         idea = await service.create_idea(
@@ -322,7 +323,7 @@ async def create_idea(body: IdeaBody, principal: BrowserPrincipal, service: Serv
 
 @router.get("/ideas/{idea_id}", openapi_extra=_READ, responses=_ERRORS)
 async def get_idea(
-    idea_id: UUID, response: Response, principal: BrowserPrincipal, service: Service
+    idea_id: UUID, response: Response, principal: SdkReader, service: Service
 ) -> IdeaDetail:
     response.headers["Cache-Control"] = "no-store"
     ctx = principal.tenant()
@@ -345,7 +346,7 @@ async def get_idea(
 
 @router.patch("/ideas/{idea_id}", openapi_extra=_WRITE, responses=_ERRORS)
 async def update_idea(
-    idea_id: UUID, body: IdeaPatch, principal: BrowserPrincipal, service: Service
+    idea_id: UUID, body: IdeaPatch, principal: SdkWriter, service: Service
 ) -> IdeaReply:
     ctx = principal.tenant()
     try:
@@ -361,9 +362,7 @@ async def update_idea(
 
 
 @router.post("/variants", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
-async def create_variant(
-    body: VariantBody, principal: BrowserPrincipal, service: Service
-) -> VariantReply:
+async def create_variant(body: VariantBody, principal: SdkWriter, service: Service) -> VariantReply:
     try:
         variant = await service.derive(
             principal.tenant(),
@@ -382,7 +381,7 @@ async def create_variant(
 
 @router.get("/variants/{variant_id}", openapi_extra=_READ, responses=_ERRORS)
 async def get_variant(
-    variant_id: UUID, response: Response, principal: BrowserPrincipal, service: Service
+    variant_id: UUID, response: Response, principal: SdkReader, service: Service
 ) -> VariantReply:
     response.headers["Cache-Control"] = "no-store"
     try:
@@ -393,7 +392,7 @@ async def get_variant(
 
 @router.patch("/variants/{variant_id}", openapi_extra=_WRITE, responses=_ERRORS)
 async def update_variant(
-    variant_id: UUID, body: VariantPatch, principal: BrowserPrincipal, service: Service
+    variant_id: UUID, body: VariantPatch, principal: SdkWriter, service: Service
 ) -> VariantReply:
     ctx = principal.tenant()
     try:
@@ -429,7 +428,7 @@ async def resolve(
 
 @router.get("/repos", openapi_extra=_READ, responses=_ERRORS)
 async def list_repos(
-    principal: BrowserPrincipal,
+    principal: SdkReader,
     service: Service,
     scope: Annotated[str | None, Query(max_length=1024)] = None,
 ) -> list[RepoReply]:
@@ -437,7 +436,7 @@ async def list_repos(
 
 
 @router.post("/repos", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
-async def create_repo(body: RepoBody, principal: BrowserPrincipal, service: Service) -> RepoReply:
+async def create_repo(body: RepoBody, principal: SdkWriter, service: Service) -> RepoReply:
     from mantle.substrate.research_protocol import check_scope
 
     ctx = principal.tenant()
@@ -457,7 +456,7 @@ async def create_repo(body: RepoBody, principal: BrowserPrincipal, service: Serv
 
 @router.patch("/repos/{repo_id}", openapi_extra=_WRITE, responses=_ERRORS)
 async def update_repo(
-    repo_id: UUID, body: RepoPatch, principal: BrowserPrincipal, service: Service
+    repo_id: UUID, body: RepoPatch, principal: SdkWriter, service: Service
 ) -> RepoReply:
     ctx = principal.tenant()
     try:
@@ -475,7 +474,7 @@ async def update_repo(
 
 @router.get("/links/backlinks", openapi_extra=_READ, responses=_ERRORS)
 async def backlinks(
-    principal: BrowserPrincipal,
+    principal: SdkReader,
     service: Service,
     id: UUID | None = None,
     key: Annotated[str | None, Query(max_length=400)] = None,
@@ -490,7 +489,7 @@ async def backlinks(
 
 
 @router.post("/links", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
-async def create_link(body: LinkBody, principal: BrowserPrincipal, service: Service) -> LinkReply:
+async def create_link(body: LinkBody, principal: SdkWriter, service: Service) -> LinkReply:
     try:
         link = await service.link(
             principal.tenant(),
@@ -507,7 +506,7 @@ async def create_link(body: LinkBody, principal: BrowserPrincipal, service: Serv
 
 
 @router.delete("/links/{link_id}", status_code=204, openapi_extra=_WRITE, responses=_ERRORS)
-async def delete_link(link_id: UUID, principal: BrowserPrincipal, service: Service) -> Response:
+async def delete_link(link_id: UUID, principal: SdkWriter, service: Service) -> Response:
     try:
         await service.unlink(principal.tenant(), link_id)
     except _HANDLED as error:

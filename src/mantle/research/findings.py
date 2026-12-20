@@ -352,3 +352,19 @@ class Findings:
             ),
             expected=evaluation.version,
         )
+
+    async def parent_value(
+        self, ctx: TenantContext, variant_id: UUID, metric: str, step: int
+    ) -> float | None:
+        """The metric at ``step`` in the parent variant's latest valid finished run (for ``expect``)."""
+        variant = await self.archive.store.get_variant(ctx, variant_id)
+        if variant.parent_id is None:
+            return None
+        for info in await self.runs.for_variant(ctx, variant.parent_id):
+            if info.outcome == "invalid" or info.end_reason != "finished":
+                continue
+            series = await self.experiments.series(ctx, info.experiment_id, [metric], 1_000_000)
+            hit = next((p for p in series.get(metric, []) if p.step == step), None)
+            if hit is not None:
+                return hit.value
+        return None

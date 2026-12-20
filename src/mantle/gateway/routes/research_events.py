@@ -32,7 +32,7 @@ from mantle.substrate.research_protocol import InvalidResearch, check_scope
 from mantle.substrate.research_runs import PostgresRunInfoStore
 from mantle.substrate.research_runs_protocol import RunNotFound
 
-from ..authentication import BrowserPrincipal, identity_database, require_grant
+from ..authentication import identity_database, require_grant
 
 router = APIRouter(prefix="/v1/research", tags=["research"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -233,7 +233,7 @@ async def list_events(
 @router.get("/runs/{run_id}/summary", responses=_ERRORS)
 async def run_summary(
     run_id: UUID,
-    principal: BrowserPrincipal,
+    principal: SdkReader,
     service: Service,
     metric: Annotated[str | None, Query(max_length=128)] = None,
     direction: Literal["max", "min"] = "max",
@@ -250,7 +250,7 @@ async def run_summary(
 
 @router.get("/error-classes", responses=_ERRORS)
 async def list_rules(
-    principal: BrowserPrincipal,
+    principal: SdkReader,
     service: Service,
     scope: Annotated[str, Query(min_length=1, max_length=1024)],
 ) -> list[RuleReply]:
@@ -268,7 +268,7 @@ async def list_rules(
 
 
 @router.post("/error-classes", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
-async def add_rule(body: RuleBody, principal: BrowserPrincipal, service: Service) -> RuleReply:
+async def add_rule(body: RuleBody, principal: SdkWriter, service: Service) -> RuleReply:
     ctx = principal.tenant()
     try:
         check_scope(ctx, body.scope)
@@ -290,7 +290,7 @@ async def add_rule(body: RuleBody, principal: BrowserPrincipal, service: Service
 
 
 @router.delete("/error-classes/{rule_id}", status_code=204, openapi_extra=_WRITE, responses=_ERRORS)
-async def delete_rule(rule_id: UUID, principal: BrowserPrincipal, service: Service) -> Response:
+async def delete_rule(rule_id: UUID, principal: SdkWriter, service: Service) -> Response:
     try:
         await service.store.delete_rule(principal.tenant(), rule_id)
     except _HANDLED as error:

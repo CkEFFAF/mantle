@@ -38,7 +38,7 @@ from mantle.substrate.research_queue_protocol import (
 )
 from mantle.substrate.research_runs import PostgresRunInfoStore
 
-from ..authentication import BrowserPrincipal, identity_database, require_grant
+from ..authentication import identity_database, require_grant
 
 router = APIRouter(prefix="/v1/research", tags=["research"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -49,6 +49,7 @@ _ERRORS: dict[int | str, dict[str, object]] = {
     422: {"model": ErrorEnvelope, "description": "Invalid value"},
 }
 _WRITE = {"x-mantle-idempotent": False}
+SdkReader = Annotated[Principal, Depends(require_grant(GrantOperation.EXPERIMENTS_READ))]
 SdkWriter = Annotated[Principal, Depends(require_grant(GrantOperation.EXPERIMENTS_WRITE))]
 
 
@@ -260,7 +261,7 @@ _HANDLED = (QueueNotFound, QueueChanged, InvalidQueue, InvalidResearch, Research
 
 @router.get("/queue", responses=_ERRORS)
 async def get_queue(
-    principal: BrowserPrincipal,
+    principal: SdkReader,
     service: Service,
     response: Response,
     scope: Annotated[str, Query(min_length=1, max_length=1024)],
@@ -270,9 +271,7 @@ async def get_queue(
 
 
 @router.patch("/queue", openapi_extra=_WRITE, responses=_ERRORS)
-async def queue_settings(
-    body: SettingsBody, principal: BrowserPrincipal, service: Service
-) -> QueueReply:
+async def queue_settings(body: SettingsBody, principal: SdkWriter, service: Service) -> QueueReply:
     ctx = principal.tenant()
     try:
         check_scope(ctx, body.scope)
@@ -305,7 +304,7 @@ async def submit(body: SubmitBody, principal: SdkWriter, service: Service) -> It
 
 
 @router.put("/queue/order", openapi_extra=_WRITE, responses=_ERRORS)
-async def reorder(body: OrderBody, principal: BrowserPrincipal, service: Service) -> QueueReply:
+async def reorder(body: OrderBody, principal: SdkWriter, service: Service) -> QueueReply:
     ctx = principal.tenant()
     try:
         check_scope(ctx, body.scope)
@@ -338,7 +337,7 @@ async def cancel(item_id: UUID, principal: SdkWriter, service: Service) -> Respo
 
 @router.get("/gpus", responses=_ERRORS)
 async def gpus(
-    principal: BrowserPrincipal,
+    principal: SdkReader,
     service: Service,
     scope: Annotated[str | None, Query(max_length=1024)] = None,
 ) -> list[GpuReply]:

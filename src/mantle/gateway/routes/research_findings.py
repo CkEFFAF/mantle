@@ -39,7 +39,7 @@ from mantle.substrate.research_findings_protocol import (
 from mantle.substrate.research_protocol import InvalidResearch, ResearchConflict, ResearchNotFound
 from mantle.substrate.research_runs import PostgresRunInfoStore
 
-from ..authentication import BrowserPrincipal, RecentPrincipal, identity_database, require_grant
+from ..authentication import RecentPrincipal, identity_database, require_grant
 
 router = APIRouter(prefix="/v1/research", tags=["research"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -50,6 +50,7 @@ _ERRORS: dict[int | str, dict[str, object]] = {
     422: {"model": ErrorEnvelope, "description": "Invalid value"},
 }
 _WRITE = {"x-mantle-idempotent": False}
+SdkReader = Annotated[Principal, Depends(require_grant(GrantOperation.EXPERIMENTS_READ))]
 SdkWriter = Annotated[Principal, Depends(require_grant(GrantOperation.EXPERIMENTS_WRITE))]
 
 
@@ -327,15 +328,13 @@ Scope = Annotated[str | None, Query(max_length=1024)]
 
 @router.get("/findings", responses=_ERRORS)
 async def list_findings(
-    principal: BrowserPrincipal, service: Service, scope: Scope = None
+    principal: SdkReader, service: Service, scope: Scope = None
 ) -> list[FindingReply]:
     return [_f(x) for x in await service.store.findings(principal.tenant(), scope)]
 
 
 @router.post("/findings", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
-async def add_finding(
-    body: FindingBody, principal: BrowserPrincipal, service: Service
-) -> FindingReply:
+async def add_finding(body: FindingBody, principal: SdkWriter, service: Service) -> FindingReply:
     try:
         return _f(
             await service.add_finding(
@@ -352,9 +351,7 @@ async def add_finding(
 
 
 @router.get("/findings/{finding_id}", responses=_ERRORS)
-async def get_finding(
-    finding_id: UUID, principal: BrowserPrincipal, service: Service
-) -> FindingReply:
+async def get_finding(finding_id: UUID, principal: SdkReader, service: Service) -> FindingReply:
     try:
         return _f(await service.store.get_finding(principal.tenant(), finding_id))
     except _HANDLED as error:
@@ -363,7 +360,7 @@ async def get_finding(
 
 @router.patch("/findings/{finding_id}", openapi_extra=_WRITE, responses=_ERRORS)
 async def update_finding(
-    finding_id: UUID, body: FindingPatch, principal: BrowserPrincipal, service: Service
+    finding_id: UUID, body: FindingPatch, principal: SdkWriter, service: Service
 ) -> FindingReply:
     ctx = principal.tenant()
     try:
@@ -378,7 +375,7 @@ async def update_finding(
     "/findings/{finding_id}/idea", status_code=201, openapi_extra=_WRITE, responses=_ERRORS
 )
 async def idea_from_finding(
-    finding_id: UUID, body: IdeaFromFinding, principal: BrowserPrincipal, service: Service
+    finding_id: UUID, body: IdeaFromFinding, principal: SdkWriter, service: Service
 ) -> dict[str, Any]:
     try:
         idea = await service.idea_from_finding(
@@ -391,13 +388,13 @@ async def idea_from_finding(
 
 @router.get("/claims", responses=_ERRORS)
 async def list_claims(
-    principal: BrowserPrincipal, service: Service, scope: Scope = None
+    principal: SdkReader, service: Service, scope: Scope = None
 ) -> list[ClaimReply]:
     return [_c(x) for x in await service.store.claims(principal.tenant(), scope)]
 
 
 @router.post("/claims", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
-async def add_claim(body: ClaimBody, principal: BrowserPrincipal, service: Service) -> ClaimReply:
+async def add_claim(body: ClaimBody, principal: SdkWriter, service: Service) -> ClaimReply:
     try:
         return _c(
             await service.add_claim(
@@ -415,7 +412,7 @@ async def add_claim(body: ClaimBody, principal: BrowserPrincipal, service: Servi
 
 @router.patch("/claims/{claim_id}", openapi_extra=_WRITE, responses=_ERRORS)
 async def check_claim(
-    claim_id: UUID, body: ClaimPatch, principal: BrowserPrincipal, service: Service
+    claim_id: UUID, body: ClaimPatch, principal: SdkWriter, service: Service
 ) -> ClaimReply:
     try:
         return _c(
@@ -429,15 +426,13 @@ async def check_claim(
 
 @router.get("/baselines", responses=_ERRORS)
 async def list_baselines(
-    principal: BrowserPrincipal, service: Service, scope: Scope = None
+    principal: SdkReader, service: Service, scope: Scope = None
 ) -> list[BaselineReply]:
     return [_b(x) for x in await service.store.baselines(principal.tenant(), scope)]
 
 
 @router.post("/baselines", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
-async def add_baseline(
-    body: BaselineBody, principal: BrowserPrincipal, service: Service
-) -> BaselineReply:
+async def add_baseline(body: BaselineBody, principal: SdkWriter, service: Service) -> BaselineReply:
     try:
         return _b(
             await service.register_baseline(
@@ -461,7 +456,7 @@ async def add_baseline(
 
 @router.patch("/baselines/{baseline_id}", openapi_extra=_WRITE, responses=_ERRORS)
 async def update_baseline(
-    baseline_id: UUID, body: BaselinePatch, principal: BrowserPrincipal, service: Service
+    baseline_id: UUID, body: BaselinePatch, principal: SdkWriter, service: Service
 ) -> BaselineReply:
     ctx = principal.tenant()
     try:
@@ -479,7 +474,7 @@ async def update_baseline(
 
 @router.get("/test-evals", responses=_ERRORS)
 async def list_test_evals(
-    principal: BrowserPrincipal, service: Service, variant_id: UUID | None = None
+    principal: SdkReader, service: Service, variant_id: UUID | None = None
 ) -> list[TestEvalReply]:
     return [_t(x) for x in await service.store.test_evals(principal.tenant(), variant_id)]
 
@@ -488,7 +483,7 @@ async def list_test_evals(
     "/variants/{variant_id}/test-evals", status_code=201, openapi_extra=_WRITE, responses=_ERRORS
 )
 async def request_test_eval(
-    variant_id: UUID, body: TestEvalBody, principal: BrowserPrincipal, service: Service
+    variant_id: UUID, body: TestEvalBody, principal: SdkWriter, service: Service
 ) -> TestEvalReply:
     try:
         return _t(
@@ -529,6 +524,34 @@ async def test_eval_result(
                 body.split_hash,
                 {"kind": "user", "via": "sdk"},
             )
+        )
+    except _HANDLED as error:
+        _fail(error)
+
+
+@router.get("/test-evals/{eval_id}", responses=_ERRORS)
+async def get_test_eval(eval_id: UUID, principal: SdkReader, service: Service) -> TestEvalReply:
+    try:
+        return _t(await service.store.get_test_eval(principal.tenant(), eval_id))
+    except _HANDLED as error:
+        _fail(error)
+
+
+class ReferenceReply(_Body):
+    value: float | None
+
+
+@router.get("/variants/{variant_id}/reference", responses=_ERRORS)
+async def reference(
+    variant_id: UUID,
+    principal: SdkReader,
+    service: Service,
+    metric: Annotated[str, Query(min_length=1, max_length=128)],
+    step: Annotated[int, Query(ge=0)],
+) -> ReferenceReply:
+    try:
+        return ReferenceReply(
+            value=await service.parent_value(principal.tenant(), variant_id, metric, step)
         )
     except _HANDLED as error:
         _fail(error)

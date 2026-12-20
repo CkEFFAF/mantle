@@ -27,7 +27,7 @@ from mantle.substrate.research_runs_protocol import (
     RunNotFound,
 )
 
-from ..authentication import BrowserPrincipal, identity_database, require_grant
+from ..authentication import identity_database, require_grant
 
 router = APIRouter(prefix="/v1/research/runs", tags=["research"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -133,9 +133,7 @@ async def get_run(experiment_id: UUID, principal: SdkReader, service: Service) -
 
 
 @router.get("", responses=_ERRORS)
-async def variant_runs(
-    variant_id: UUID, principal: BrowserPrincipal, service: Service
-) -> list[RunReply]:
+async def variant_runs(variant_id: UUID, principal: SdkReader, service: Service) -> list[RunReply]:
     return [_reply(r) for r in await service.store.for_variant(principal.tenant(), variant_id)]
 
 
@@ -191,7 +189,7 @@ async def end_run(
 
 @router.post("/{experiment_id}/outcome", openapi_extra=_WRITE, responses=_ERRORS)
 async def mark_outcome(
-    experiment_id: UUID, body: OutcomeBody, principal: BrowserPrincipal, service: Service
+    experiment_id: UUID, body: OutcomeBody, principal: SdkWriter, service: Service
 ) -> RunReply:
     try:
         info = await service.mark(principal.tenant(), experiment_id, body.outcome, body.note)
