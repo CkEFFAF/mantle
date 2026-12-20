@@ -20,8 +20,8 @@ export const FIELDS = {
   numberline: { required: ["records"], optional: ["min", "max", "gaps", "at"], note: "数轴；记录 id[i]、空隙 id.gap{i}" },
   bitmap: { required: ["rows"], optional: ["role", "at"], note: "像素图（来自 trace）；配合 grow 逐格填出" },
   pictogram: { required: ["name"], optional: ["label", "at"], note: `火柴人式图标：${Object.keys(PICTOGRAMS).join("、")}` },
-  svg: { required: ["markup"], optional: ["at"], note: "Agent 手写的 SVG（可含 SMIL 动画），清洗后显示" },
-  image: { required: ["src"], optional: ["alt", "at"], note: "生成 / 描出的图片，src 为 asset:<id>" },
+  svg: { required: ["markup"], optional: ["parts", "labels", "at"], note: "Agent 手写的 SVG（可含 SMIL 动画），清洗后显示；内部带 id 的元素成为可寻址的部件 <组件>.<id>，parts 给出它们在 SVG 坐标里的框" },
+  image: { required: [], optional: ["src", "prompt", "style", "image_size", "hotspots", "labels", "alt", "at"], note: "图片：src 为 asset:<id>；只有 prompt 时是待生成的图片；hotspots 让图上区域参与步骤、记号与点选提问" },
 };
 const STEP_KEYS = new Set(["say", "caption", "show", "hi", "path", "scan", "grow", "o", "x", "dim", "move", "pause", "ask"]);
 const ROLES = new Set(["q", "k", "v", "o", "hi", "x", "mut", "fg", "teal", "note"]);
@@ -140,7 +140,12 @@ export function check(spec, explanation = null) {
       if (clean.replace(/\s+/g, "") !== String(c.markup || "").replace(/\s+/g, "")) out.push(issue("warn", `components[${i}].markup`, "sanitized", "SVG 里有脚本 / 事件 / 外部链接，显示时会被去掉", "动画用 <animate>/<animateTransform>/<animateMotion>；图片先存为资产再用 asset:"));
       if (String(c.markup || "").length > 200000) out.push(issue("error", `components[${i}].markup`, "too_big", "SVG 超过 200 KB", "简化路径或改用 image"));
     }
-    if (c.type === "image" && !String(c.src || "").startsWith("asset:")) out.push(issue("error", `components[${i}].src`, "image_src", "图片只能引用资产 asset:<id>", "先用 asset.put 上传生成的图片"));
+    if (c.type === "image") {
+      if (c.src !== undefined && !String(c.src).startsWith("asset:")) out.push(issue("error", `components[${i}].src`, "image_src", "图片只能引用资产 asset:<id>", "先用 asset.put 上传生成的图片"));
+      if (c.src === undefined && !c.prompt) out.push(issue("error", `components[${i}]`, "image_empty", "图片需要 src 或 prompt", "已有图片给 src；要生成就写 prompt（和 style）"));
+      if (c.src === undefined && c.prompt) out.push(issue("warn", `components[${i}].prompt`, "needs_generation", "这张图还没生成", "本地 Agent 用自己的图像工具生成后 asset.put，再填 src；或由 Mantle 的图像模型生成（needs 命令列出所有待生成的图）"));
+      for (const [name, r] of Object.entries(c.hotspots || {})) if (!Array.isArray(r) || r.length !== 4 || r.some((v) => typeof v !== "number")) out.push(issue("error", `components[${i}].hotspots.${name}`, "hotspot", "热点是 [x, y, w, h]（像素配 image_size，或 0–1 比例）"));
+    }
   });
 
   // 3. layout (warnings; free-form material never blocks on these)
@@ -196,7 +201,7 @@ export function check(spec, explanation = null) {
   return out.map((i) => ({ ...i, level: soft(i.level) === "warn" && FREE_SAFE.has(i.code) ? "error" : soft(i.level) }));
 }
 // Safety and structure problems stay errors even for free-form material.
-const FREE_SAFE = new Set(["unsafe_text", "image_src", "too_big", "id", "dup_id", "type", "required", "explanation", "steps_mismatch"]);
+const FREE_SAFE = new Set(["unsafe_text", "image_src", "image_empty", "too_big", "id", "dup_id", "type", "required", "explanation", "steps_mismatch"]);
 
 // Storyboard: the structure step before any drawing (0012 §8a "先想后画").
 // {idea, story?, character?, recipe? | layout?, steps: [{say, show: ["名字"]}]}

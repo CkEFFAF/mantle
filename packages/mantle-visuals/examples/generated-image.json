@@ -1,0 +1,16 @@
+{
+  "renderer": "1",
+  "title": "一次点击走过的路",
+  "skin": "paper",
+  "components": [
+    {"id": "scene", "type": "image", "prompt": "扁平插画：家里的笔记本电脑、路由器、运营商机房、远处的数据中心，从左到右排开，用一条虚线连起来，留白干净", "style": "flat illustration, soft colors, no text",
+     "image_size": [1600, 900], "hotspots": {"laptop": [80, 420, 300, 260], "router": [480, 460, 200, 200], "isp": [820, 360, 280, 320], "dc": [1220, 260, 320, 420]},
+     "labels": {"laptop": "你的电脑", "router": "路由器", "isp": "运营商", "dc": "数据中心"}, "alt": "从电脑到数据中心的路"}
+  ],
+  "steps": [
+    {"say": "你在电脑上点了一下。", "show": ["scene"], "hi": ["scene.laptop"]},
+    {"say": "请求先到家里的路由器。", "hi": ["scene.router"]},
+    {"say": "再交给运营商的网络。", "hi": ["scene.isp"]},
+    {"say": "最后到达数据中心里的服务器。", "o": ["scene.dc"]}
+  ]
+}

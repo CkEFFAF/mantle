@@ -87,6 +87,20 @@ description: >
 - 对比的两张图给同一个 `max`，保证同一刻度。
 - `ask`：播放到这一步会停下，让学习者在图里点答案；答案线索（这一步的 hi / path / o）在作答前自动隐藏。
 
+## 选风格：不设限
+
+先想内容适合什么样子，再选 `skin`（`node bin/mantle-visuals.js styles` 列出全部）。一本书可以混用：
+
+- `paper` 纸面：精确示意、数据图。
+- `chalk` 黑板：推导、公式、讲课感（见下一节）。
+- `whiteboard` 白板：系统设计、讨论。
+- `notebook` 笔记本：故事、日常类比。
+- `ink` 水墨：人文、哲思、小墨口吻。
+- `blueprint` 蓝图：架构、硬件、流程。
+- 都不合适就自定义：`"theme": {"base": "paper", "colors": {"hi": "#…"}, "background": {"kind": "dots"}, "hand": true}`。
+
+素材也不设限：组件、**自己手写的 SVG**（带 `id` 的元素自动成为可逐步出现、可点选提问的部件，`parts` 给出它们的框）、**生成图片**（先写 `prompt` 占位，`needs` 列出待生成的图，用你自己的图像工具生成后上传，填 `src`；`hotspots` 让图上的区域参与步骤）。范例：`freeform-parts`（笔记本风格里的手绘细胞，部件逐个讲）、`generated-image`（待生成的插画 + 热点）。
+
 ## Mantle 黑板风格（`"skin": "chalk"`）
 
 我们自己的黑板，不是绿板木框：深藏青底、淡淡的方格线、圆角卡片；粉笔白线条带颗粒和轻微重描，框角略微出头；中文用楷体手写（霞鹜文楷优先），公式与拉丁字母用粉笔衬线体。
@@ -116,4 +130,4 @@ description: >
 
 ## 范例
 
-`examples/`：`attention-board`（Mantle 黑板风格的缩放点积注意力）、`bptree-lookup`（树查找 + 图中提问 + 提示）、`rejection-sampling`（猫和狗，黑板皮肤）、`attention-scaling`（同一刻度的热力图对比，带讲解）、`freeform-svg`（Agent 手写的 SVG 动图放进步骤）。
+`examples/`：`freeform-parts`（手写 SVG 部件 + 笔记本风格）、`generated-image`（生成图片 + 热点）、`attention-board`（Mantle 黑板风格的缩放点积注意力）、`bptree-lookup`（树查找 + 图中提问 + 提示）、`rejection-sampling`（猫和狗，黑板皮肤）、`attention-scaling`（同一刻度的热力图对比，带讲解）、`freeform-svg`（Agent 手写的 SVG 动图放进步骤）。

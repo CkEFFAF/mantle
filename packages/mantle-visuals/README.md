@@ -2,6 +2,7 @@
 
 学习面的图解 / 动图 / 板书工具包（[docs/specs/0012](../../docs/specs/0012-learning-content-harness.md)）。零依赖，浏览器与 Node ≥ 18 通用。
 
+- 风格：`paper` / `chalk`（Mantle 黑板）/ `whiteboard` / `notebook` / `ink` / `blueprint`，以及 `theme` 自定义；素材：组件、Agent 手写 SVG（内部 id 成为部件）、生成图片（prompt 占位 + 热点）。
 - `src/visuals.js`：纯函数渲染器 `render(spec, {t | step, params, skin, chalk, reduced, selected, withhold})`；17 种组件（含 `svg` 自由素材与 `image`）、自动布局、声明式步骤动画、纸面 / 黑板皮肤、`sanitizeSvg`、交互辅助 `hitTest` / `selectBox` / `askContext`。
 - `src/check.js`：结构、安全、版面、教学、讲解一致性检查与分镜检查，每个问题带 `path` 与 `hint`；`FIELDS` 是组件字段目录。
 - `src/recipes.js`：配方 `compare`、`pipeline`、`treeLookup`、`checkEach`。
