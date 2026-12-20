@@ -27,8 +27,14 @@ function readerFailure(r) {
   closeReader(); render();
   toast('学习内容不可用，请重新打开');
 }
+function leaveReview() {
+  if (!activeReader(reader) || !reader.edit) return true;
+  const {id,text} = reader.edit;
+  const saved = reader.sections.find(s=>s.id===id)?.feedback || '';
+  return text===saved || confirm('本节反馈还未保存。要放弃当前输入吗？');
+}
 async function openLiveBook(book) {
-  if (!readerId(book.id) || !LIVE.uid) return;
+  if (!readerId(book.id) || !LIVE.uid || !leaveReview()) return;
   closeReader();
   const r = reader = {owner:LIVE.uid, book, chapters:[], sections:null};
   S.ws = 'learning'; S.bk.id = book.id; S.bk.ch = 0;
@@ -49,12 +55,13 @@ async function openLiveBook(book) {
     renderMain();
   } catch { readerFailure(r) }
 }
-async function openLiveChapter(i) {
+async function openLiveChapter(i,editing=null) {
   if (!activeReader(reader) || !reader.chapters[i]) return;
+  if (!editing && !leaveReview()) { renderMain(); return }
   const chapter = reader.chapters[i];
   document.getElementById('citepop')?.remove();
   // Use a new identity even on A → B → A, so old requests cannot win.
-  const r = reader = {...reader, chapter, sections:null, marking:new Set()};
+  const r = reader = {...reader, chapter, sections:null, saving:false, marking:null, confirm:false, edit:null};
   S.bk.ch = i;
   renderMain();
   const body = document.querySelector('[data-live-book]')?.closest('.gbody');
@@ -63,34 +70,111 @@ async function openLiveChapter(i) {
     const detail = await API.get('/v1/learning/chapters/' + chapter.id);
     if (!activeReader(r)) return;
     const {chapter:current, sections} = detail;
-    if (current.id !== chapter.id || current.book_id !== r.book.id ||
-        !sections.every(s => readerId(s.id) && s.chapter_id === chapter.id && Array.isArray(s.blocks))) throw Error();
+    if (current.id !== chapter.id || current.book_id !== r.book.id || !validReaderVersion(current.version) ||
+        new Set(sections.map(s=>s.id)).size !== sections.length ||
+        !sections.every(s => readerId(s.id) && s.chapter_id === chapter.id && Array.isArray(s.blocks) &&
+          validReaderVersion(s.version) && validReaderVersion(s.revision) &&
+          ['pending','ok','wrong'].includes(s.review))) throw Error();
     await learningOwner(r.owner);
     if (!activeReader(r)) return;
     r.chapter = r.chapters[i] = current;
     r.sections = readableChapter(current) ? sections.sort((a,b) => a.idx - b.idx) : [];
+    if (editing && current.status==='draft' && r.sections.some(s=>s.id===editing.id && s.revision===editing.revision))
+      r.edit = editing;
     renderMain();
   } catch { readerFailure(r) }
 }
-async function readLiveSection(r,i) {
-  const section = r.sections?.[i];
-  if (!activeReader(r) || !section || section.read_at || r.marking.has(i)) return;
-  r.marking.add(i); renderMain();
+const validReaderVersion = v => Number.isSafeInteger(v) && v > 0;
+function reviewControls(r,s,i) {
+  const off = r.saving ? 'disabled' : '';
+  if (r.edit?.id === s.id) return `<div class="fbk"><label class="small muted" for="fb-${i}">哪里不对（可留空）</label>
+    <input id="fb-${i}" data-feedback class="field" maxlength="500" value="${esc(r.edit.text)}" ${off}>
+    <button class="btn primary sm2" data-act="dFeedback" data-i="${i}" ${off}>保存反馈</button>
+    <button class="btn sm2" data-act="dRevNo" ${off}>取消</button></div>`;
+  return `<div class="dact">
+    <button class="btn sm2" data-act="dRev" data-i="${i}" data-v="ok" ${off || r.edit || s.review==='ok'?'disabled':''}>${ic('check',13,2)}采纳</button>
+    <button class="btn sm2" data-act="dRev" data-i="${i}" data-v="wrong" ${off || r.edit?'disabled':''}>有误</button>
+    ${s.feedback ? `<span class="small muted">你的反馈：${esc(s.feedback)}</span>` : ''}</div>`;
+}
+function reviewFooter(r) {
+  const n = r.sections.filter(s=>s.review!=='ok').length;
+  return `<div class="chend"><b>定稿</b><span class="small muted">${n ? `还有 ${n} 节未采纳` : '全部采纳'}</span>
+    ${r.confirm ? `<span class="small badc">仍有未采纳的节，确定定稿？会记录审核状态快照。</span>
+      <button class="btn primary sm2" data-act="dFinal" data-f="1">确定定稿</button>
+      <button class="btn sm2" data-act="dFinalNo">再看看</button>` :
+      `<button class="btn primary sm2" data-act="dFinal" ${r.saving||r.edit?'disabled':''}>定稿</button>`}</div>`;
+}
+function refreshReader(r) {
+  toast('章节已变化，请核对最新内容后重试');
+  return openLiveChapter(S.bk.ch,r.edit);
+}
+async function saveReader(r,action,i) {
+  if (!activeReader(r) || !r.sections?.length || r.saving) return;
+  const ch = r.chapter, section = r.sections[i];
+  const read = action==='read', final = action==='final';
+  if ((!read && ch.status!=='draft') || (!final && !section) || (read && section.read_at)) return;
+  if (action==='wrong' && r.edit?.id!==section.id) return;
+  if (!read && action!=='wrong' && r.edit) return;
+  const body = final ? {version:ch.version, confirm:r.confirm,
+    section_versions:Object.fromEntries(r.sections.map(s=>[s.id,s.version]))} :
+    read ? undefined : {version:section.version,state:action,feedback:r.edit?.text.trim() || ''};
+  r.confirm = false; r.saving = true; r.marking = read ? section.id : null;
+  renderMain();
   try {
-    const saved = await API.post('/v1/learning/sections/' + section.id + '/read');
+    await learningOwner(r.owner);
+    if (!activeReader(r)) return;
+    const path = final ? `chapters/${ch.id}/finalize` : `sections/${section.id}/${read?'read':'review'}`;
+    const saved = await API.post('/v1/learning/' + path, body);
     if (!activeReader(r)) return;
     await learningOwner(r.owner);
     if (!activeReader(r)) return;
-    if (saved.id !== section.id || saved.chapter_id !== r.chapter.id ||
-        !Number.isFinite(Date.parse(saved.read_at)) || saved.revision !== section.revision) throw Error();
-    section.read_at = saved.read_at;
+    if (final) {
+      if (saved?.id!==ch.id || saved.book_id!==ch.book_id || saved.version!==ch.version+1 ||
+          saved.status!=='final') return refreshReader(r);
+      r.chapter = r.chapters[S.bk.ch] = saved;
+      void liveDuties().then(()=>{
+        if (r.owner!==LIVE.uid) return;
+        renderSide();
+        if (!reader || document.querySelector('.forge')) renderMain();
+      });
+    } else {
+      // The read endpoint is idempotent. It may return a newer review or rewrite
+      // from another tab. Never implicitly adopt those versions for finalization.
+      if (saved?.id!==section.id || saved.chapter_id!==ch.id || saved.revision!==section.revision ||
+          saved.version!==section.version+1 || saved.rewrites!==section.rewrites ||
+          saved.review!==(read ? section.review : action) ||
+          saved.feedback!==(read ? section.feedback : body.feedback || (action==='wrong'?'未写原因':'')) ||
+          (read ? !Number.isFinite(Date.parse(saved.read_at)) : saved.read_at!==section.read_at))
+        return refreshReader(r);
+      Object.assign(section,{read_at:saved.read_at,version:saved.version,review:saved.review,feedback:saved.feedback});
+      if (!read) r.edit = null;
+    }
   } catch (err) {
     if (!activeReader(r)) return;
-    if (err.status === 409) return openLiveChapter(S.bk.ch);
-    if (!err.status || [401,403,404].includes(err.status)) return readerFailure(r);
-    toast('进度未保存，请重试');
+    if (err.status===409) return refreshReader(r);
+    if ([401,403,404].includes(err.status)) return readerFailure(r);
+    toast(read?'进度未保存，请重试':'未确认保存结果，请核对后重试');
   }
-  r.marking.delete(i); renderMain();
+  r.saving = false; r.marking = null;
+  renderMain();
+}
+function reviewAction(r,b,i) {
+  if (r.saving || r.chapter.status!=='draft' || !r.sections?.length) return;
+  const s = r.sections[i], {act,v,f} = b.dataset;
+  if (act==='dFinal' && !r.edit) {
+    if (!!f!==r.confirm) return;
+    if (!r.confirm && r.sections.some(row=>row.review!=='ok')) { r.confirm = true; renderMain(); return }
+    return void saveReader(r,'final');
+  }
+  r.confirm = false;
+  if (act==='dRev' && !r.edit && s) {
+    if (v==='ok' && s.review!=='ok') return void saveReader(r,'ok',i);
+    if (v==='wrong') r.edit = {id:s.id,revision:s.revision,text:s.feedback || ''};
+  }
+  if (act==='dFeedback') return void saveReader(r,'wrong',i);
+  if (act==='dRevNo') r.edit = null;
+  renderMain();
+  if (r.edit) document.querySelector('[data-live-book] [data-feedback]')?.focus();
 }
 const readerText = text => esc(String(text).replace(/\[\[[\da-f-]{36}\|([^\]]+)\]\]/gi,'$1'));
 function readerBlock(b,r) {
@@ -134,6 +218,7 @@ function liveReaderHtml() {
   const forge = `<button class="btn sm2" data-act="goForge" data-id="${b.id}">${ic('wand',14)}生成工坊</button>`;
   if (!ch) return sections ? `<div class="empty">暂无可阅读的章节 ${forge} ${readerBack}</div>` : readerUnavailable('正在读取书籍…');
   const parts = sections || [], count = parts.filter(s=>s.read_at).length;
+  const draft = parts.length && ch.status==='draft';
   const move = j => chapters[j] ? `<button class="btn sm2 ${j>i?'primary':''}" data-act="bkCh" data-i="${j}">${j<i?'← ':''}${esc(chapters[j].title)}${j>i?' →':''}</button>` : '<span></span>';
   const nodes = LEARN.graphs.get(b.space_id)?.nodes.filter(n=>ch.node_ids?.includes(n.id)) || [];
   const sources = LEARN.sources.get(b.space_id) || [];
@@ -151,13 +236,17 @@ function liveReaderHtml() {
       <div><span class="tlk"><b class="kind">${esc(b.kind)}</b> 第 ${i+1} / ${chapters.length} 章</span><h1>${esc(ch.title)}</h1>
       <div class="bkmeta small muted">${ch.status==='draft'?'草稿':ch.status==='final'?'定稿':''}
         ${parts.length ? `已读 ${count} / ${parts.length} 节` : ''} ${ch.read_minutes>0 ? `约 ${Number(ch.read_minutes)} 分钟阅读` : ''}</div></div></header>
-      <div class="bkbody">${parts.map((s,k)=>`<section class="bsec"><div class="bsh"><h2>${esc(s.title)}</h2></div>
+      <div class="bkbody">${parts.map((s,k)=>`<section class="bsec${draft?' dsecx '+s.review:''}">
+        <div class="bsh${draft?' dsech':''}"><h2>${esc(s.title)}</h2>
+        ${draft ? `<span class="pill2 ${s.review==='ok'?'run':s.review==='wrong'?'bad2':''}">${({ok:'已采纳',wrong:'有误',pending:'待审核'})[s.review]}</span>
+          ${s.rewrites?'<span class="pill2 f-open">已按反馈重写</span>':''}` : ''}</div>
         ${s.blocks.map(block=>readerBlock(block,r)).join('')}
         <div class="bprov"><span class="small muted">${(s.authors||[]).filter(a=>a.role==='write').map(a=>'写作 · '+esc(a.executor)).join('、')}
-          ${({ok:'已核对',wrong:'需修改',pending:'待核对'})[s.review] || ''}</span>
-          <label class="chk small" style="margin-left:auto"><input type="checkbox" data-act="secRead" data-i="${k}" ${s.read_at?'checked disabled':r.marking.has(k)?'disabled':''}> ${r.marking.has(k)?'保存中…':'读完了'}</label></div></section>`).join('') ||
+          ${draft ? '' : ({ok:'已采纳',wrong:'有误',pending:'未审核'})[s.review]}</span>
+          <label class="chk small" style="margin-left:auto"><input type="checkbox" data-act="secRead" data-i="${k}" ${s.read_at?'checked disabled':r.saving?'disabled':''}> ${r.marking===s.id?'保存中…':'读完了'}</label></div>
+        ${draft ? reviewControls(r,s,k) : ''}</section>`).join('') ||
         `<div class="genph">${sections ? '本章暂无正文' : '正在读取章节…'} ${forge}</div>`}</div>
-      <section class="bend"><div class="bnav">${move(i-1)}${move(i+1)}</div></section></article>
+      ${draft ? reviewFooter(r) : ''}<section class="bend"><div class="bnav">${move(i-1)}${move(i+1)}</div></section></article>
     <aside class="bkrail"><div class="rcard"><b>本章知识点</b><ul class="rnodes">${nodes.map(n=>`<li>${esc(n.label)}</li>`).join('')||'<li>暂无知识点</li>'}</ul></div>
       <div class="rcard"><b>学习空间资料 ${sources.length}</b><ul class="rsrc">${sources.map(s=>`<li>${esc(s.title)}</li>`).join('')}</ul></div>
       ${forge}</aside></div></div>`;
@@ -173,17 +262,22 @@ document.addEventListener('click', e => {
   const b = e.target.closest('[data-live-book] [data-act]');
   if (!b || !LIVE.on || !activeReader(reader)) return;
   const i = Number(b.dataset.i);
-  if (b.dataset.act === 'bkCh') void openLiveChapter(i);
+  if (['dRev','dRevNo','dFeedback','dFinal','dFinalNo'].includes(b.dataset.act)) reviewAction(reader,b,i);
+  else if (b.dataset.act === 'bkCh') void openLiveChapter(i);
   else if (b.dataset.act === 'bkSec') b.closest('.bk').querySelectorAll('.bsec')[i]?.scrollIntoView({block:'start'});
   else if (b.dataset.act === 'readerCite') showReaderCite(reader,b);
   else return;
   e.stopImmediatePropagation();
 }, true);
+document.addEventListener('input', e => {
+  if (activeReader(reader) && reader.edit && e.target.matches('[data-live-book] [data-feedback]'))
+    reader.edit.text = e.target.value;
+});
 document.addEventListener('change', e => {
   const b = e.target.closest('[data-live-book] [data-act]');
   if (!b || !LIVE.on || !activeReader(reader)) return;
   if (b.dataset.act === 'bkChSel') void openLiveChapter(Number(b.value));
-  else if (b.dataset.act === 'secRead') void readLiveSection(reader,Number(b.dataset.i));
+  else if (b.dataset.act === 'secRead') void saveReader(reader,'read',Number(b.dataset.i));
   else return;
   e.stopImmediatePropagation();
 }, true);

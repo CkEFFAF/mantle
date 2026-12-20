@@ -31,7 +31,7 @@ try {
     data['/v1/learning/books/'+id] = {book:b,chapters}
     for (const chapter of chapters) {
       const section = {id:'s'+chapter.id,chapter_id:chapter.id,title:'小节'+raw,idx:0,
-        read_at:null,revision:1,authors:[{role:'write',executor:'作者'+raw}],review:'pending',
+        read_at:null,revision:1,version:1,feedback:'',rewrites:0,authors:[{role:'write',executor:'作者'+raw}],review:'pending',
         blocks:[
           {t:'p',s:[{text:'术语[[11111111-1111-1111-1111-111111111111|向量]]'+raw,
             cite:{kind:'source',source_id:'source',quote:'原文'+raw}},{text:'推论',cite:{kind:'unsourced'}}]},
@@ -60,6 +60,7 @@ try {
       writes.push([req.method(),path,req.headers()['x-csrf-token']])
       if (rejectRead) return route.fulfill({status:503,json:{}})
       data[path].read_at = '2026-01-02T00:00:00Z'
+      data[path].version++
     }
     return route.fulfill({json:data[path]??[]})
   })
@@ -72,7 +73,11 @@ try {
   const act = a=>page.locator(`[data-act="${a}"]:visible`).first()
   const card = id=>page.locator(`.shelf [data-id="${id}"]`)
   const check = page.locator('.bsec input')
-  const title = text=>page.locator('.bkhead h1').filter({hasText:text}).waitFor()
+  const title = async text=>{
+    await page.locator('.bkhead h1').filter({hasText:text}).waitFor()
+    // The book response contains the heading before the chapter request brings back its sections.
+    await check.waitFor()
+  }
   await page.goto('https://mantle.invalid/#learning/shelf')
   await card('a').waitFor()
   assert.equal(await page.locator('.shelf .tlc').count(),2)
