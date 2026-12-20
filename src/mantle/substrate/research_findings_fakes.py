@@ -1,0 +1,187 @@
+"""In-memory findings, claims, baselines and test evaluations with the Postgres behaviour."""
+
+from dataclasses import replace
+from datetime import datetime
+from typing import Any
+from uuid import UUID
+
+from mantle.core.tenancy import TenantContext
+
+from .research_findings_protocol import (
+    Baseline,
+    Claim,
+    Finding,
+    FindingConflict,
+    FindingNotFound,
+    TestEval,
+    check_baseline,
+    check_claim,
+    check_finding,
+)
+
+
+class InMemoryFindingStore:
+    def __init__(self) -> None:
+        self._rows: dict[str, dict[tuple[UUID, UUID], Any]] = {"f": {}, "c": {}, "b": {}, "t": {}}
+        self.experiments: set[tuple[UUID, UUID]] = set()
+        self.variants: set[tuple[UUID, UUID]] = set()
+
+    def _list(self, table: str, ctx: TenantContext) -> list[Any]:
+        return [v for (o, _), v in self._rows[table].items() if o == ctx.user_id]
+
+    def _get(self, table: str, ctx: TenantContext, key: UUID) -> Any:
+        try:
+            return self._rows[table][(ctx.user_id, key)]
+        except KeyError:
+            raise FindingNotFound from None
+
+    def _save(
+        self,
+        table: str,
+        ctx: TenantContext,
+        row: Any,
+        now: datetime,
+        expected: int | None,
+        fixed: dict[str, Any],
+    ) -> Any:
+        key = (ctx.user_id, row.id)
+        old = self._rows[table].get(key)
+        if expected is None:
+            if old is not None or any(
+                r.scope_id == row.scope_id and r.code == row.code for r in self._list(table, ctx)
+            ):
+                raise FindingConflict(0)
+            saved = replace(row, version=1, updated_at=now, **fixed)
+        else:
+            if old is None:
+                raise FindingNotFound
+            if old.version != expected:
+                raise FindingConflict(old.version)
+            keep = {k: getattr(old, k) for k in ("scope_id", "code")}
+            saved = replace(
+                row,
+                version=old.version + 1,
+                updated_at=now,
+                **keep,
+                **{k: getattr(old, k) for k in fixed},
+            )
+        self._rows[table][key] = saved
+        return saved
+
+    async def findings(self, ctx: TenantContext, scope_id: str | None = None) -> list[Finding]:
+        rows = [f for f in self._list("f", ctx) if scope_id is None or f.scope_id == scope_id]
+        return sorted(rows, key=lambda f: (f.created_at or datetime.min, f.id), reverse=True)
+
+    async def get_finding(self, ctx: TenantContext, finding_id: UUID) -> Finding:
+        return self._get("f", ctx, finding_id)
+
+    async def save_finding(
+        self, ctx: TenantContext, f: Finding, now: datetime, *, expected: int | None = None
+    ) -> Finding:
+        check_finding(f)
+        old = self._rows["f"].get((ctx.user_id, f.id))
+        return self._save(
+            "f",
+            ctx,
+            replace(f, title=f.title.strip()),
+            now,
+            expected,
+            {
+                "created_at": old.created_at if old else now,
+                "created_by": old.created_by if old else f.created_by,
+            },
+        )
+
+    async def claims(self, ctx: TenantContext, scope_id: str | None = None) -> list[Claim]:
+        return sorted(
+            (c for c in self._list("c", ctx) if scope_id is None or c.scope_id == scope_id),
+            key=lambda c: (c.code, c.id),
+        )
+
+    async def get_claim(self, ctx: TenantContext, claim_id: UUID) -> Claim:
+        return self._get("c", ctx, claim_id)
+
+    async def save_claim(
+        self, ctx: TenantContext, c: Claim, now: datetime, *, expected: int | None = None
+    ) -> Claim:
+        check_claim(c)
+        old = self._rows["c"].get((ctx.user_id, c.id))
+        fixed = {"paper_kind": old.paper_kind, "paper_id": old.paper_id} if old else {}
+        return self._save("c", ctx, c, now, expected, fixed)
+
+    async def baselines(self, ctx: TenantContext, scope_id: str | None = None) -> list[Baseline]:
+        return sorted(
+            (b for b in self._list("b", ctx) if scope_id is None or b.scope_id == scope_id),
+            key=lambda b: (b.code, b.id),
+        )
+
+    async def get_baseline(self, ctx: TenantContext, baseline_id: UUID) -> Baseline:
+        return self._get("b", ctx, baseline_id)
+
+    async def save_baseline(
+        self, ctx: TenantContext, b: Baseline, now: datetime, *, expected: int | None = None
+    ) -> Baseline:
+        check_baseline(b)
+        if b.run_id is not None and (ctx.user_id, b.run_id) not in self.experiments:
+            raise FindingNotFound
+        if b.test_eval_id is not None and (ctx.user_id, b.test_eval_id) not in self._rows["t"]:
+            raise FindingNotFound
+        old = self._rows["b"].get((ctx.user_id, b.id))
+        return self._save(
+            "b",
+            ctx,
+            replace(b, method=b.method.strip()),
+            now,
+            expected,
+            {"registered_by": old.registered_by} if old else {},
+        )
+
+    async def test_evals(
+        self, ctx: TenantContext, variant_id: UUID | None = None
+    ) -> list[TestEval]:
+        rows = [e for e in self._list("t", ctx) if variant_id is None or e.variant_id == variant_id]
+        return sorted(rows, key=lambda e: (e.created_at or datetime.min, e.id), reverse=True)
+
+    async def get_test_eval(self, ctx: TenantContext, eval_id: UUID) -> TestEval:
+        return self._get("t", ctx, eval_id)
+
+    async def request_test_eval(
+        self, ctx: TenantContext, e: TestEval, now: datetime, *, supersede: UUID | None = None
+    ) -> TestEval:
+        if (ctx.user_id, e.variant_id) not in self.variants or (
+            ctx.user_id,
+            e.run_id,
+        ) not in self.experiments:
+            raise FindingNotFound
+        live = [
+            x
+            for x in self._list("t", ctx)
+            if x.variant_id == e.variant_id and x.superseded_by is None and x.state != "rejected"
+        ]
+        if live:
+            if supersede is None or live[0].id != supersede:
+                raise FindingConflict(0, "test_eval_exists")
+            old = live[0]
+            self._rows["t"][(ctx.user_id, old.id)] = replace(
+                old, superseded_by=e.id, version=old.version + 1
+            )
+        saved = replace(e, state="requested", metrics={}, version=1, created_at=now)
+        self._rows["t"][(ctx.user_id, e.id)] = saved
+        return saved
+
+    async def save_test_eval(self, ctx: TenantContext, e: TestEval, *, expected: int) -> TestEval:
+        old = self._get("t", ctx, e.id)
+        if old.version != expected:
+            raise FindingConflict(old.version)
+        saved = replace(
+            old,
+            state=e.state,
+            split_hash=e.split_hash,
+            metrics=e.metrics,
+            decided_at=e.decided_at,
+            executed_by=e.executed_by,
+            executed_at=e.executed_at,
+            version=old.version + 1,
+        )
+        self._rows["t"][(ctx.user_id, e.id)] = saved
+        return saved
