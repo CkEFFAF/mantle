@@ -15,11 +15,13 @@ from .research_audit import audit_change
 from .research_auto_protocol import (
     AutoConflict,
     AutoNotFound,
+    AutoNotice,
     AutoRule,
     Firing,
     StopRequest,
     StopState,
     check_rule,
+    notice_baseline,
 )
 from .research_changes import ResearchChanges
 
@@ -59,6 +61,35 @@ _F_LIST = (
     " AND ($2::uuid IS NULL OR rule_id=$2) AND ($3::uuid IS NULL OR run_id=$3)"
     " AND ($4::timestamptz IS NULL OR created_at>=$4) ORDER BY created_at DESC LIMIT $5"
 )
+
+# Keep the action filter in step with notice_baseline. Only expose a run link when
+# the full run -> variant -> idea path proves that it belongs to the rule's project.
+_NOTICES = """
+    SELECT f.id AS firing_id, f.rule_id, r.scope_id, f.created_at, n.baseline,
+           CASE WHEN i.id IS NOT NULL THEN f.run_id END AS run_id
+      FROM public.research_auto_firings f
+      JOIN public.research_auto_rules r
+        ON r.owner_id=f.owner_id AND r.owner_kind=f.owner_kind AND r.id=f.rule_id
+      JOIN public.scopes s
+        ON s.owner_id=r.owner_id AND s.owner_kind=r.owner_kind AND s.id=r.scope_id
+       AND s.kind='project' AND s.status='active'
+      JOIN LATERAL (
+        SELECT bool_or(a->>'do'='propose_baseline') AS baseline
+          FROM jsonb_array_elements(f.actions) a
+         WHERE a->>'do' IN ('notify','propose_baseline')
+           AND a->'ok'='true'::jsonb AND NOT (a ? 'skipped')
+      ) n ON n.baseline IS NOT NULL
+      LEFT JOIN public.research_runs u
+        ON u.owner_id=f.owner_id AND u.owner_kind=f.owner_kind AND u.experiment_id=f.run_id
+      LEFT JOIN public.research_variants v
+        ON v.owner_id=u.owner_id AND v.owner_kind=u.owner_kind AND v.id=u.variant_id
+      LEFT JOIN public.research_ideas i
+        ON i.owner_id=v.owner_id AND i.owner_kind=v.owner_kind AND i.id=v.idea_id
+       AND i.scope_id=r.scope_id
+     WHERE f.owner_id=$1 AND ($2::text IS NULL OR r.scope_id=$2)
+       AND f.created_at >= $3 AND f.outcome IN ('done','needs_approval')
+     ORDER BY f.created_at DESC, f.id DESC LIMIT $4
+"""
 
 _S = "id,scope_id,run_id,queue_item_id,reason,requested_by,state,device_id,version,created_at"
 _S_NEW = (
@@ -244,10 +275,7 @@ class PostgresAutoStore(ResearchChanges):
                 raise AutoNotFound
             await audit_change(self._db, conn, ctx, "research.auto.fired", saved.id, scope)
             await self._changed(ctx, unit, scope, "research.auto.fired", saved.id)
-            if saved.outcome in ("done", "needs_approval") and any(
-                a.get("do") in ("notify", "propose_baseline") and a.get("ok") is True
-                for a in saved.actions
-            ):
+            if notice_baseline(saved) is not None:
                 assert saved.created_at is not None
                 await schedule_notice(self._db, unit, saved.created_at, "research", saved.id)
             return saved
@@ -267,6 +295,26 @@ class PostgresAutoStore(ResearchChanges):
                 _F_LIST, ctx.user_id, rule_id, run_id, since, max(1, min(limit, 1000))
             )
         return [_firing(r) for r in rows]
+
+    @tenant_query
+    async def notices(
+        self, ctx: TenantContext, *, scope_id: str | None, since: datetime, limit: int = 1000
+    ) -> list[AutoNotice]:
+        async with self._db.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(
+                _NOTICES, ctx.user_id, scope_id, since, max(1, min(limit, 1000))
+            )
+        return [
+            AutoNotice(
+                r["scope_id"],
+                r["firing_id"],
+                r["rule_id"],
+                r["created_at"],
+                r["run_id"],
+                r["baseline"],
+            )
+            for r in rows
+        ]
 
     @tenant_query
     async def request_stop(

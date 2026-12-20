@@ -76,6 +76,31 @@ class Firing:
 
 
 @dataclass(frozen=True, slots=True)
+class AutoNotice:
+    scope_id: str
+    firing_id: UUID
+    rule_id: UUID
+    at: datetime
+    run_id: UUID | None
+    baseline: bool
+
+
+def notice_baseline(firing: Firing) -> bool | None:
+    """None means no notice. A skipped candidate is not a baseline proposal."""
+    if firing.outcome not in ("done", "needs_approval"):
+        return None
+    baseline = None
+    for action in firing.actions:
+        if action.get("ok") is not True or "skipped" in action:
+            continue
+        if action.get("do") == "propose_baseline":
+            return True
+        if action.get("do") == "notify":
+            baseline = False
+    return baseline
+
+
+@dataclass(frozen=True, slots=True)
 class StopRequest:
     id: UUID
     scope_id: str
@@ -149,6 +174,12 @@ class AutoStore(Protocol):
         since: datetime | None = None,
         limit: int = 200,
     ) -> list[Firing]: ...
+
+    async def notices(
+        self, ctx: TenantContext, *, scope_id: str | None, since: datetime, limit: int = 1000
+    ) -> list[AutoNotice]:
+        """One safe notice per firing, restricted to active projects before the limit."""
+        ...
 
     async def request_stop(
         self, ctx: TenantContext, stop: StopRequest, now: datetime

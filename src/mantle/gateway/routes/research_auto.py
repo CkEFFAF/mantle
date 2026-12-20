@@ -105,6 +105,15 @@ class FiringReply(_Body):
     created_at: datetime | None
 
 
+class NoticeReply(_Body):
+    scope_id: str
+    firing_id: UUID
+    rule_id: UUID
+    at: datetime
+    run_id: UUID | None
+    text: str
+
+
 class StopReply(_Body):
     id: UUID
     scope_id: str
@@ -385,23 +394,42 @@ async def diagnoses(
 
 @router.get("/auto/notifications", responses=_ERRORS)
 async def notifications(
-    principal: SdkReader, service: Service, days: Annotated[int, Query(ge=1, le=30)] = 1
-) -> list[dict[str, Any]]:
-    """What rules decided to tell the user (for “today” and the assistant)."""
+    principal: SdkReader,
+    service: Service,
+    response: Response,
+    days: Annotated[int, Query(ge=1, le=30)] = 1,
+    scope: Annotated[str | None, Query(min_length=1, max_length=1024)] = None,
+) -> list[NoticeReply]:
+    """Recent successful notifications, optionally limited to one research project."""
+    check_scope_owner(principal, scope)
+    ctx = principal.tenant()
+    if scope is not None:
+        try:
+            check_scope(ctx, scope)
+        except InvalidResearch as error:
+            _fail(error)
+    response.headers["Cache-Control"] = "private, no-store"
     since = service.now() - timedelta(days=days)
-    out = []
-    for f in await service.store.firings(principal.tenant(), since=since, limit=1000):
-        for action in f.actions:
-            if action.get("do") in ("notify", "propose_baseline") and action.get("ok"):
-                out.append(
-                    {
-                        "at": f.created_at,
-                        "run_id": f.run_id,
-                        "rule_id": f.rule_id,
-                        "text": action.get("text") or "可以登记为基线候选",
-                    }
-                )
-    return out
+    rows = await service.store.notices(ctx, scope_id=scope, since=since, limit=1000)
+    replies = []
+    for row in rows:
+        if scope is None:
+            # Legacy unscoped reads must also exclude malformed project identifiers.
+            try:
+                check_scope(ctx, row.scope_id)
+            except InvalidResearch:
+                continue
+        replies.append(
+            NoticeReply(
+                scope_id=row.scope_id,
+                firing_id=row.firing_id,
+                rule_id=row.rule_id,
+                at=row.at,
+                run_id=row.run_id,
+                text="可以登记为基线候选" if row.baseline else "科研规则触发了通知",
+            )
+        )
+    return replies
 
 
 @router.get("/stops", responses=_ERRORS)

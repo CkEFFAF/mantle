@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import replace
+from datetime import timedelta
 
 import psycopg
 import pytest
@@ -13,19 +14,26 @@ from test_research_store import ME, NOW, SCOPE, THEM, uid
 from mantle.substrate.database import Database
 from mantle.substrate.experiments import PostgresExperimentStore
 from mantle.substrate.experiments_protocol import ExperimentDraft
+from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_auto import PostgresAutoStore
 from mantle.substrate.research_auto_fakes import InMemoryAutoStore
 from mantle.substrate.research_auto_protocol import (
     AutoConflict,
     AutoNotFound,
+    AutoNotice,
     AutoRule,
     AutoStore,
     Firing,
     InvalidAuto,
     StopRequest,
 )
+from mantle.substrate.research_protocol import Idea, Variant
+from mantle.substrate.research_runs import PostgresRunInfoStore
+from mantle.substrate.research_runs_protocol import RunInfo
 
 RUN = uid(22)
+SECOND = SCOPE + "2"
+ARCHIVED = SCOPE + "3"
 
 
 @pytest.fixture
@@ -39,6 +47,7 @@ async def auto_db(group_db: Database, migrated_database: DatabaseUrls) -> AsyncI
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             conn.execute("DELETE FROM public.research_auto_rules WHERE owner_id=%s", (ME.user_id,))
             conn.execute("DELETE FROM public.experiments WHERE owner_id=%s", (ME.user_id,))
+            conn.execute("DELETE FROM public.research_ideas WHERE owner_id=%s", (ME.user_id,))
 
 
 @pytest.fixture(params=("fake", pytest.param("postgres", marks=pytest.mark.integration)))
@@ -107,3 +116,69 @@ async def test_firing_reservation_can_only_be_completed_once_by_its_owner(auto: 
     with pytest.raises(AutoNotFound):
         await auto.finish_firing(ME, done)
     assert await auto.record(ME, replace(pending, id=uid(34)), NOW) is None
+
+
+@pytest.fixture
+async def notices(auto: AutoStore, request: pytest.FixtureRequest) -> AutoStore:
+    if isinstance(auto, InMemoryAutoStore):
+        auto.active_projects.update((ME.user_id, scope) for scope in (SCOPE, SECOND))
+        auto.run_projects[ME.user_id, RUN] = SCOPE
+    else:
+        db: Database = request.getfixturevalue("auto_db")
+        async with db.tenant_transaction(ME) as conn:
+            for scope in (SCOPE, SECOND, ARCHIVED):
+                await conn.execute(
+                    """INSERT INTO public.scopes(id,owner_kind,owner_id,kind,status)
+                    VALUES ($1,'user',$2,'project',$3)""",
+                    scope,
+                    ME.user_id,
+                    "archived" if scope == ARCHIVED else "active",
+                )
+        archive = PostgresResearchStore(db)
+        await archive.save_idea(ME, Idea(uid(40), SCOPE, "cnn", "Network"), NOW)
+        await archive.save_variant(ME, Variant(uid(41), uid(40), "v1", "Baseline"), NOW)
+        await PostgresRunInfoStore(db).save(ME, RunInfo(RUN, uid(41)), NOW)
+    return auto
+
+
+async def test_notices_filter_project_and_verified_actions_before_limit(notices: AutoStore) -> None:
+    rule = AutoRule(uid(50), SCOPE, "Alert", {"kind": "exp.run.error"}, ({"do": "notify"},))
+    for idx, scope in enumerate((SCOPE, SECOND, ARCHIVED, SCOPE + "4")):
+        await notices.save_rule(ME, replace(rule, id=uid(50 + idx), scope_id=scope), NOW)
+    first = Firing(uid(60), rule.id, uid(59), "first", "done", ({"do": "notify", "ok": True},), RUN)
+    second = replace(
+        first,
+        id=uid(61),
+        rule_id=uid(51),
+        dedupe_key="second",
+        outcome="needs_approval",
+        actions=(*first.actions, {"do": "propose_baseline", "ok": True}),
+    )
+    later = NOW + timedelta(seconds=1)
+    assert await notices.record(ME, first, NOW)
+    assert await notices.record(ME, second, later)
+    for idx, hidden in enumerate(
+        (
+            replace(first, rule_id=uid(52)),
+            replace(first, rule_id=uid(53)),
+            replace(first, outcome="dry_run"),
+            replace(first, outcome="failed"),
+            replace(first, actions=({"do": "notify", "ok": 1},)),
+            replace(first, actions=({"do": "notify", "ok": False}, {"do": "requeue", "ok": True})),
+            replace(
+                first, actions=({"do": "propose_baseline", "ok": True, "skipped": "not notable"},)
+            ),
+        )
+    ):
+        assert await notices.record(
+            ME, replace(hidden, id=uid(62 + idx), dedupe_key=str(idx)), later
+        )
+    a = AutoNotice(SCOPE, first.id, first.rule_id, NOW, RUN, False)
+    b = AutoNotice(SECOND, second.id, second.rule_id, later, None, True)
+    assert await notices.notices(ME, scope_id=SCOPE, since=NOW, limit=1) == [a]
+    assert await notices.notices(ME, scope_id=None, since=NOW) == [b, a]
+    assert await notices.notices(ME, scope_id=None, since=later) == [b]
+    assert await notices.notices(THEM, scope_id=None, since=NOW) == []
+    assert await notices.notices(THEM, scope_id=SCOPE, since=NOW) == []
+    await notices.delete_rule(ME, first.rule_id)
+    assert await notices.notices(ME, scope_id=SCOPE, since=NOW) == []

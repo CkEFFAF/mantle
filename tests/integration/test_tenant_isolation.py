@@ -891,6 +891,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "record",
                 "finish_firing",
                 "firings",
+                "notices",
                 "request_stop",
                 "stops",
                 "set_stop",

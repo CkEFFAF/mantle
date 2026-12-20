@@ -11,6 +11,7 @@ Standard library only. Errors raise ``MantleError`` (or a subclass) with the HTT
 
 import os
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 from urllib.parse import quote, urlencode
 from uuid import UUID
@@ -330,6 +331,37 @@ class Client:
             "GET",
             f"/v1/research/runs/{quote(run_id)}/summary" + _q(metric=metric, direction=direction),
         )
+
+    def research_notifications(
+        self, *, scope: str | None = None, days: int = 1
+    ) -> list[dict[str, Any]]:
+        """Return rule-approved notices for this project, without changing read receipts."""
+        if type(days) is not int or not 1 <= days <= 30:
+            raise MantleError("Expected 1 to 30 days")
+        project = self._scope(scope)
+        rows = self._objects(
+            "GET", "/v1/research/auto/notifications" + _q(scope=project, days=days)
+        )
+        seen: set[str] = set()
+        for row in rows:
+            if (
+                set(row) != {"scope_id", "firing_id", "rule_id", "run_id", "at", "text"}
+                or row["scope_id"] != project
+                or row["text"] not in ("科研规则触发了通知", "可以登记为基线候选")
+            ):
+                raise MantleError("Invalid research notification")
+            _research_id(row["rule_id"])
+            if row["run_id"] is not None:
+                _research_id(row["run_id"])
+            key = _research_id(row["firing_id"])
+            try:
+                stamp = datetime.fromisoformat(row["at"].replace("Z", "+00:00"))
+            except (ValueError, TypeError, AttributeError):
+                raise MantleError("Invalid research notification date") from None
+            if key in seen or stamp.tzinfo is None:
+                raise MantleError("Invalid research notification")
+            seen.add(key)
+        return rows
 
     def diagnoses(
         self, run_id: str | None = None, *, scope: str | None = None

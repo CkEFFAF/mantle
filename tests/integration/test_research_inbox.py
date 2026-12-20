@@ -195,3 +195,23 @@ async def test_explicit_rule_notifications_follow_inbox_preferences(
     digest, count = await inbox.page(ME, "digest", clock.now())
     assert count == 0
     assert {item.source.research_firing_id for item in digest} == {uid(151), uid(152)}
+
+
+@pytest.mark.integration
+async def test_skipped_baseline_proposal_does_not_notify_even_for_a_preexisting_job(
+    notice_db: Database, migrated_database: DatabaseUrls
+) -> None:
+    clock = FakeClock(SystemClock().now())
+    auto = PostgresAutoStore(notice_db)
+    await auto.save_rule(ME, RULE, clock.now())
+    await auto.record(ME, PENDING, clock.now())
+    await auto.finish_firing(
+        ME,
+        replace(DONE, actions=({"do": "propose_baseline", "ok": True, "skipped": "not notable"},)),
+    )
+    assert not queued(migrated_database)
+    async with notice_db.unit_of_work(ME) as unit:
+        await schedule_notice(notice_db, unit, clock.now(), "research", DONE.id)
+    assert await inbox_worker(notice_db, clock).run_once() == 1
+    inbox = PostgresInboxStore(notice_db, PostgresEventLog(notice_db, clock))
+    assert await inbox.page(ME, "inbox", clock.now()) == ([], 0)

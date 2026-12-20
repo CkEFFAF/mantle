@@ -73,8 +73,11 @@ _LIVE = {
     "research": """
         SELECT 1 FROM public.research_auto_firings
         WHERE owner_id=$1 AND id=$2 AND outcome IN ('done','needs_approval')
-          AND (actions @> '[{"do":"notify","ok":true}]'::jsonb
-            OR actions @> '[{"do":"propose_baseline","ok":true}]'::jsonb)
+          AND EXISTS (
+            SELECT 1 FROM jsonb_array_elements(actions) AS effect
+            WHERE effect->>'do' IN ('notify','propose_baseline')
+              AND effect->'ok'='true'::jsonb AND NOT (effect ? 'skipped')
+          )
     """,
     "task": """SELECT 1 FROM public.tasks WHERE owner_id=$1 AND id=$2 AND status=$3
         AND waiting_on IS NOT DISTINCT FROM $4::text AND waiting_on IS DISTINCT FROM 'approval'

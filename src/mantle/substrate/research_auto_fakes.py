@@ -9,11 +9,13 @@ from mantle.core.tenancy import TenantContext
 from .research_auto_protocol import (
     AutoConflict,
     AutoNotFound,
+    AutoNotice,
     AutoRule,
     Firing,
     StopRequest,
     StopState,
     check_rule,
+    notice_baseline,
     reservation,
 )
 
@@ -22,6 +24,8 @@ class InMemoryAutoStore:
     def __init__(self) -> None:
         self._rules: dict[tuple[UUID, UUID], AutoRule] = {}
         self._firings: dict[tuple[UUID, UUID], Firing] = {}
+        self.active_projects: set[tuple[UUID, str]] = set()
+        self.run_projects: dict[tuple[UUID, UUID], str] = {}
         self.experiments: set[tuple[UUID, UUID]] = set()
         self.items: set[tuple[UUID, UUID]] = set()
         self._stops: dict[tuple[UUID, UUID], StopRequest] = {}
@@ -101,6 +105,28 @@ class InMemoryAutoStore:
         return sorted(rows, key=lambda f: f.created_at or datetime.min, reverse=True)[
             : max(1, min(limit, 1000))
         ]
+
+    async def notices(
+        self, ctx: TenantContext, *, scope_id: str | None, since: datetime, limit: int = 1000
+    ) -> list[AutoNotice]:
+        rows = []
+        for (owner, _), f in self._firings.items():
+            if owner != ctx.user_id or f.created_at is None or f.created_at < since:
+                continue
+            rule = self._rules.get((owner, f.rule_id))
+            if rule is None or (owner, rule.scope_id) not in self.active_projects:
+                continue
+            if scope_id is not None and rule.scope_id != scope_id:
+                continue
+            baseline = notice_baseline(f)
+            if baseline is None:
+                continue
+            run = f.run_id
+            if run is not None and self.run_projects.get((owner, run)) != rule.scope_id:
+                run = None
+            rows.append(AutoNotice(rule.scope_id, f.id, f.rule_id, f.created_at, run, baseline))
+        rows.sort(key=lambda n: (n.at, n.firing_id), reverse=True)
+        return rows[: max(1, min(limit, 1000))]
 
     async def request_stop(
         self, ctx: TenantContext, stop: StopRequest, now: datetime
