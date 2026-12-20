@@ -69,7 +69,8 @@ _INSERT = f"""
 """
 _GET = f"SELECT {_TASK} FROM public.tasks WHERE id = $1"
 # State writes serialize with the lease without blocking message foreign key checks.
-_LOCK = f"SELECT {_TASK} FROM public.tasks WHERE id = $1 FOR NO KEY UPDATE"
+_EDITABLE = f"SELECT {_TASK} FROM public.tasks WHERE id = $1 AND kind = 'regular'"
+_LOCK = f"SELECT {_TASK} FROM public.tasks WHERE id = $1 AND kind = 'regular' FOR NO KEY UPDATE"
 _LIST = f"""
     SELECT {_TASK} FROM public.tasks
     WHERE ($1::uuid IS NULL OR bot_id = $1)
@@ -116,7 +117,7 @@ _BOT_ACTIVE = """
 _USER_ACTIVE = "SELECT pg_catalog.count(*) FROM public.runs WHERE status IN ('running', 'waiting')"
 _NEXT = f"""
     SELECT {_TASK} FROM public.tasks
-    WHERE bot_id = $1 AND status = 'queued'
+    WHERE bot_id = $1 AND status = 'queued' AND kind = 'regular'
     ORDER BY priority DESC, created_at, id LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED
 """
 _LAST_RUN = f"""
@@ -360,7 +361,7 @@ class PostgresTaskStore:
     ) -> Task:
         async with self._database.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._database, ctx)
-            current_row = await conn.fetchrow(_GET, task_id)
+            current_row = await conn.fetchrow(_EDITABLE, task_id)
             if current_row is None:
                 raise TaskNotFound
             current = _task(current_row)

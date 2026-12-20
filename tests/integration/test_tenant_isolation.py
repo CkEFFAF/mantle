@@ -39,6 +39,7 @@ from mantle.substrate.daily import PostgresPlannerStore
 from mantle.substrate.database import Database, WrongDatabaseRole, check_database
 from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.devices import PostgresDeviceRegistry
+from mantle.substrate.duties import PostgresDutyStore
 from mantle.substrate.episodes import PostgresEpisodeStore
 from mantle.substrate.evaluations import PostgresEvaluationStore
 from mantle.substrate.events import PostgresEventLog
@@ -533,6 +534,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresFindingStore,
             PostgresQueueStore,
             PostgresRuleStore,
+            PostgresDutyStore,
             PostgresAutoStore,
             PostgresCollectionStore,
             PostgresContinuityStore,
@@ -811,6 +813,19 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "bump_revision",
                 "mark_read",
                 "reads",
+            )
+        }
+        | {  # test_duty_store.py
+            f"PostgresDutyStore.{op}"
+            for op in (
+                "assign",
+                "assignments",
+                "create",
+                "get",
+                "claim",
+                "check_lease",
+                "finish",
+                "feedback",
             )
         }
         | {  # test_research_auto_store.py

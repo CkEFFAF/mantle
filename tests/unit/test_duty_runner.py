@@ -1,0 +1,133 @@
+"""Duties never generate a normal conversation or fall back across runtimes."""
+
+from dataclasses import replace
+from datetime import timedelta
+from unittest.mock import AsyncMock
+from uuid import UUID
+
+import pytest
+
+from mantle.core.fakes import FakeClock
+from mantle.core.tenancy import TenantContext
+from mantle.runtime.duties import DutyRunner, Plan
+from mantle.runtime.model import ModelPiece, ModelReply
+from mantle.runtime.protocol import DeviceOffline
+from mantle.substrate.bots_fakes import InMemoryBotStore, InMemoryTemplateStore
+from mantle.substrate.bots_protocol import BotDraft
+from mantle.substrate.duties_fakes import InMemoryDutyStore
+from mantle.substrate.duties_protocol import DutyConflict, DutyTask
+from mantle.substrate.events_fakes import InMemoryEventLog
+from mantle.substrate.memory_protocol import MemoryStore
+
+ME = TenantContext(UUID(int=501))
+
+
+class Model:
+    def __init__(self):
+        self.calls = []
+        self.outputs = []
+
+    async def stream(self, ctx, call):
+        self.calls.append(call)
+        yield ModelPiece("done", reply=ModelReply(self.outputs.pop(0), (), "local"))
+
+
+@pytest.fixture
+async def duty():
+    clock = FakeClock()
+    bots = InMemoryBotStore(InMemoryEventLog(clock))
+    template = await InMemoryTemplateStore().template("general")
+    bot = await bots.create(
+        ME, BotDraft(UUID(int=9), "guide", "Guide", "#334455", template), clock.now()
+    )
+    tasks = InMemoryDutyStore({ME.user_id: {bot.id}})
+    await tasks.assign(ME, "learning.write", bot.id, clock.now())
+    pending = await tasks.create(
+        ME,
+        DutyTask(
+            UUID(int=10),
+            bot.id,
+            "learning.write",
+            {},
+            {"text": "quoted"},
+            clock.now(),
+            scope_id=bot.scope_id,
+        ),
+    )
+    memory = AsyncMock(spec=MemoryStore)
+    memory.list_items.return_value = []
+    ids = iter(UUID(int=i) for i in range(100, 120))
+    model = Model()
+    device = AsyncMock()
+    runner = DutyRunner(tasks, bots, memory, clock, ids.__next__, model, device)
+
+    def validate(raw):
+        if raw != {"value": "ok"}:
+            raise ValueError
+
+    plan = Plan(1, "Draft only", {}, validate, AsyncMock(return_value={"draft": "ok"}))
+    return runner, bot, pending, plan, model, device
+
+
+@pytest.mark.parametrize("bad", ["not-json", "[]", '{"value": "other"}'])
+async def test_invalid_native_output_retries_once_and_preserves_attribution(duty, bad):
+    runner, bot, pending, plan, model, device = duty
+    model.outputs = [bad, '{"value":"ok"}']
+    saved = await runner.execute(ME, pending, plan)
+    assert saved.status == "done" and saved.output == {"draft": "ok"}
+    plan.write.assert_awaited_once_with({"value": "ok"}, bot.name)
+    assert len(model.calls) == 2
+    for call in model.calls:
+        assert call.conversation_id is None and call.task_id == pending.id and not call.tools
+        assert call.scope_id == bot.scope_id and call.bot_id == bot.id
+        assert call.messages[-1].trust == "untrusted" and "quoted" in call.messages[-1].content
+    device.assert_not_awaited()
+    with pytest.raises(DutyConflict):
+        await runner.execute(ME, pending, plan)
+
+
+async def test_bad_drafts_never_write(duty):
+    runner, _, pending, plan, model, _ = duty
+    model.outputs = ["{}", "{}"]
+    assert (await runner.execute(ME, pending, plan)).status == "failed"
+    assert len(model.calls) == 2
+    plan.write.assert_not_awaited()
+
+
+async def test_offline_wait_and_resume_do_not_fallback(duty):
+    runner, bot, pending, plan, model, device = duty
+    runner.bots = AsyncMock(get=AsyncMock(return_value=replace(bot, runtime={"kind": "acp"})))
+    device.side_effect = [DeviceOffline(), {}, {"value": "ok"}]
+    waiting = await runner.execute(ME, pending, plan)
+    assert waiting.status == "waiting" and waiting.attempt == 0
+    plan.write.assert_not_awaited()
+    assert (await runner.execute(ME, waiting, plan)).status == "done"
+    assert device.await_count == 3 and not model.calls
+    plan.write.assert_awaited_once()
+
+
+@pytest.mark.parametrize("cause", ["expired", "unassigned"])
+async def test_lost_lease_never_writes(duty, cause):
+    runner, bot, pending, plan, model, device = duty
+    runner.bots = AsyncMock(get=AsyncMock(return_value=replace(bot, runtime={"kind": "acp"})))
+
+    async def denied(*args):
+        if cause == "expired":
+            runner.clock.advance(timedelta(hours=24))
+        else:
+            await runner.tasks.assign(ME, pending.duty, None, runner.clock.now())
+        return {"value": "ok"}
+
+    device.side_effect = denied
+    with pytest.raises(DutyConflict):
+        await runner.execute(ME, pending, plan)
+    plan.write.assert_not_awaited()
+    assert not model.calls
+
+
+async def test_no_retry_after_domain_write_attempt(duty):
+    runner, _, pending, plan, model, _ = duty
+    model.outputs = ['{"value":"ok"}']
+    plan.write.side_effect = ValueError("changed")
+    assert (await runner.execute(ME, pending, plan)).status == "failed"
+    plan.write.assert_awaited_once()
