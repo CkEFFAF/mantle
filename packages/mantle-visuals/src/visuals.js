@@ -107,7 +107,7 @@ function styleBlock(skinName, chalk) {
 }
 function chalkDefs(level) {
   const c = CHALK[level] || CHALK.tidy;
-  return `<defs>${[1, 2, 3].map((n) => `<filter id="slip${n}" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency="${0.02 * n}" numOctaves="2" seed="${n * 7}"/><feDisplacementMap in="SourceGraphic" scale="${r1(c.scale * n * 0.7)}"/></filter>`).join("")}</defs>`;
+  return `<defs>${[1, 2, 3].map((n) => `<filter id="slip${n}" filterUnits="userSpaceOnUse" x="0" y="0" width="${W}" height="${H}"><feTurbulence type="fractalNoise" baseFrequency="${0.02 * n}" numOctaves="2" seed="${n * 7}"/><feDisplacementMap in="SourceGraphic" scale="${r1(c.scale * n * 0.7)}"/></filter>`).join("")}</defs>`;
 }
 function chalkAttr(id, length, skin, level) {
   if (skin !== "chalk") return "";
@@ -448,7 +448,12 @@ function expand(sel, scope, known) {
   if (raw.endsWith(".*")) return known.filter((id) => id.startsWith(raw.slice(0, -1)));
   return [raw];
 }
-function covers(sel, id) { return id === sel || id.startsWith(sel + ".") || id.startsWith(sel + "["); }
+function covers(sel, id, strict = false) {
+  if (id === sel) return true;
+  if (!(id.startsWith(sel + ".") || id.startsWith(sel + "["))) return false;
+  // Emphasis (hi, o, x, dim, scan) does not spill onto connecting edges of a node; showing does.
+  return !(strict && /\.(up|e\d+|chain)$/.test(id));
+}
 
 // ---------------------------------------------------------------- timeline
 export function timeline(spec) {
@@ -546,14 +551,14 @@ export function render(spec, opts = {}) {
   const roles = new Map(), dims = new Set(), grows = new Map();
   for (let k = 0; k <= step && k < steps.length; k++) {
     const s = steps[k];
-    for (const role of ["o", "x"]) for (const sel of s[role] || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id)) roles.set(e.id, role);
-    for (const sel of s.dim || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id)) dims.add(e.id);
+    for (const role of ["o", "x"]) for (const sel of s[role] || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id, true)) roles.set(e.id, role);
+    for (const sel of s.dim || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id, true)) dims.add(e.id);
     for (const sel of s.show || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id)) dims.delete(e.id);
     for (const sel of s.grow || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id)) grows.set(e.id, k);
   }
   const cur = steps[step] || {};
   const hiSet = new Set();
-  for (const sel of cur.hi || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id)) hiSet.add(e.id);
+  for (const sel of cur.hi || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id, true)) hiSet.add(e.id);
   const scanSel = cur.scan ? interpolate(cur.scan, scope) : null;
   let scanOrder = [];
   if (scanSel) {
@@ -578,7 +583,7 @@ export function render(spec, opts = {}) {
     if (roles.has(e.id)) st.role = roles.get(e.id);
     if (hiSet.has(e.id)) st.role = "hi";
     if (scanOrder.length) {
-      const idx = scanOrder.findIndex((sid) => covers(sid, e.id));
+      const idx = scanOrder.findIndex((sid) => covers(sid, e.id, true));
       if (idx >= 0) {
         const lit = local === Infinity ? true : local > idx * 0.35;
         if (lit) st.role = "hi";
