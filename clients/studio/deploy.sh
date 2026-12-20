@@ -6,6 +6,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")" && pwd)
 python3 "$ROOT/build.py"
 node --check "$ROOT/dist/app.js"
+node --check "$ROOT/dist/visual-player.js"
 TS=$(date +%Y%m%d%H%M%S)
 TMP=$(mktemp -d)
 tar czf "$TMP/studio.tgz" -C "$ROOT/dist" .
@@ -16,6 +17,7 @@ mkdir -p /root/mantle-rollout-7901113/snapshots
 tar czf /root/mantle-rollout-7901113/snapshots/studio-before-$TS.tgz -C /var/www/mantle-studio .
 rm -rf /var/www/mantle-studio.next && mkdir -p /var/www/mantle-studio.next
 tar xzf /tmp/studio-$TS.tgz -C /var/www/mantle-studio.next && rm -f /tmp/studio-$TS.tgz
+cp /var/www/mantle-studio.next/visual-player.js /var/www/mantle-studio.next/visual-player.html /var/www/mantle-studio/
 cp /var/www/mantle-studio.next/app.js /var/www/mantle-studio.next/app.css /var/www/mantle-studio.next/boot.js /var/www/mantle-studio/
 cp /var/www/mantle-studio.next/index.html /var/www/mantle-studio/.index.new
 mv /var/www/mantle-studio/.index.new /var/www/mantle-studio/index.html

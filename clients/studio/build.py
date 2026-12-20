@@ -2,12 +2,13 @@
 
 The prototype (docs/design/prototypes/research-workspace.html) is the UI contract. This build splits it
 into files that run under a strict script CSP (no inline script) and adds the session gate.
-Output: clients/studio/dist/{index.html, app.js, app.css, boot.js}
+Output: clients/studio/dist/{index.html, app.js, app.css, boot.js, visual-player.html, visual-player.js}
 """
 
 import hashlib
 import re
 import shutil
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -65,6 +66,9 @@ def main() -> None:
     live = "\n".join((ROOT / "src" / layer).read_text(encoding="utf-8") for layer in layers)
     js = js.replace("/*@LIVE@*/", live, 1)
     tag = lambda text: hashlib.sha256(text.encode()).hexdigest()[:10]  # noqa: E731
+    subprocess.run(["node", str(ROOT / "build-player.mjs")], check=True)
+    frame = (DIST / "visual-player.html").read_text(encoding="utf-8")
+    js = js.replace("__VISUAL_TAG__", tag(frame))
     (DIST / "app.css").write_text(css, encoding="utf-8")
     (DIST / "app.js").write_text(js, encoding="utf-8")
     (DIST / "boot.js").write_text((ROOT / "boot.js").read_text(encoding="utf-8"), encoding="utf-8")
