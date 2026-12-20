@@ -59,6 +59,7 @@ from mantle.substrate.learning_practice import PostgresPracticeStore
 from mantle.substrate.learning_sites import PostgresSiteStore
 from mantle.substrate.learning_visuals import PostgresVisualStore
 from mantle.substrate.research import PostgresResearchStore
+from mantle.substrate.research_runs import PostgresRunInfoStore
 from mantle.substrate.library import PostgresLibraryStore, PostgresLibraryUnit
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_audit import PostgresMemoryAudit
@@ -522,6 +523,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresVisualStore,
             PostgresSiteStore,
             PostgresResearchStore,
+            PostgresRunInfoStore,
             PostgresCollectionStore,
             PostgresContinuityStore,
             PostgresLibraryStore,
@@ -738,6 +740,9 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "delete_link",
                 "next_code",
             )
+        }
+        | {  # test_research_runs_store.py
+            f"PostgresRunInfoStore.{op}" for op in ("get", "for_variant", "save")
         }
         | {  # test_calendar_feed_store.py
             f"PostgresFeedStore.{op}" for op in ("active", "rotate", "revoke", "touch")

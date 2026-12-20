@@ -27,6 +27,8 @@ from mantle.substrate.experiments_protocol import (
     InvalidMetrics,
     MetricPoint,
 )
+from mantle.substrate.research_runs import PostgresRunInfoStore
+from mantle.substrate.research_runs_protocol import RunNotFound
 
 from ..authentication import identity_database, require_grant
 
@@ -172,8 +174,15 @@ def _cursor(raw: str | None) -> tuple[datetime, UUID] | None:
 
 
 class Stores:
-    def __init__(self, store: PostgresExperimentStore, clock: Clock, ids: IdSource) -> None:
+    def __init__(
+        self,
+        store: PostgresExperimentStore,
+        clock: Clock,
+        ids: IdSource,
+        runs: PostgresRunInfoStore | None = None,
+    ) -> None:
         self.store = store
+        self.runs = runs
         self.clock = clock
         self.ids = ids
 
@@ -184,6 +193,7 @@ async def stores(request: Request) -> Stores:
         PostgresExperimentStore(database),
         request.app.state.experiment_clock,
         request.app.state.experiment_ids,
+        PostgresRunInfoStore(database),
     )
 
 
@@ -279,6 +289,18 @@ async def update_experiment(
     "/v1/experiments/{experiment_id}", status_code=204, openapi_extra=_READ, responses=_ERRORS
 )
 async def delete_experiment(experiment_id: UUID, principal: Writer, found: Found) -> Response:
+    if found.runs is not None:
+        try:
+            info = await found.runs.get(principal.tenant(), experiment_id)
+        except RunNotFound:
+            info = None
+        if info is not None and info.variant_id is not None:
+            raise MantleError(
+                ErrorCode.STATE_CONFLICT,
+                "A run linked to a variant can only be marked invalid",
+                status_code=409,
+                details={"reason": "linked_run"},
+            )
     try:
         await found.store.delete(principal.tenant(), experiment_id)
     except ExperimentNotFound:

@@ -9,7 +9,13 @@ down_revision = "0064"
 branch_labels = None
 depends_on = None
 
-_TABLES = ("research_ideas", "research_variants", "research_repos", "research_links", "research_counters")
+_TABLES = (
+    "research_ideas",
+    "research_variants",
+    "research_repos",
+    "research_links",
+    "research_counters",
+)
 
 
 def upgrade() -> None:
