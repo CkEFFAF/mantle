@@ -1,7 +1,8 @@
 """Bind the standard learning tool handlers to a private task snapshot and one draft."""
 
 import json
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from copy import deepcopy
 from uuid import UUID
 
 from pydantic import JsonValue
@@ -24,10 +25,14 @@ class DutyTools:
         snapshot: JsonObject,
         allowed: tuple[str, ...],
         validate: Callable[[JsonObject], None],
+        *,
+        inspect_visual: Callable[[JsonObject], Awaitable[None]],
     ) -> None:
         self._context = LearningCall(ctx, bot)
         self._snapshot = snapshot
         self._validate = validate
+        self._inspect_visual = inspect_visual
+        self._visual_attempts = 0
         self.draft: JsonObject | None = None
         self._handlers: dict[str, LearningHandler] = {}
         tools = build_learning_tools(
@@ -42,6 +47,10 @@ class DutyTools:
             duty_handlers=self._handlers,
         )
         self._catalog = {"mantle." + tool.name: tool for tool in tools if tool.name in allowed}
+
+    @property
+    def visual_submitted(self) -> bool:
+        return self._visual_attempts > 0
 
     async def call(self, name: str, args: JsonObject) -> str:
         if name == "mantle.tools" and not args:
@@ -62,6 +71,15 @@ class DutyTools:
         tool = self._catalog.get(name)
         if tool is None or check_arguments(tool.parameters, args):
             raise ToolError("Unavailable duty tool or arguments")
+        if tool.name == "learning.visual.write":
+            if self.draft is not None or self._visual_attempts >= 3:
+                raise ToolError("Visual submission unavailable")
+            self._visual_attempts += 1
+            # Validate the snapshot binding before doing any expensive work.
+            # The normal staging guard also resolves concurrent valid submissions.
+            args = deepcopy(args)
+            self._validate(args)
+            await self._inspect_visual(args)
         result = await self._handlers[tool.name](self._context, args)
         return result.content
 

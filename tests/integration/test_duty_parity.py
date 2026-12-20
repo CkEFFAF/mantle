@@ -44,6 +44,7 @@ async def course_db(
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             for sql in (
+                "DELETE FROM public.learn_visuals WHERE owner_id=%s",
                 "DELETE FROM public.learn_books WHERE owner_id=%s",
                 "DELETE FROM public.learn_sources WHERE owner_id=%s",
                 "DELETE FROM public.learn_memberships WHERE owner_id=%s",
@@ -138,12 +139,17 @@ async def test_same_validation_drafts_and_review_boundary(
         assert not (await rpc(ALICE.user_id, LAPTOP, run, epoch + 1, "mantle.tools", {})).ok
         assert not (await call("mantle.records.put", {})).ok
         assert not (await call("mantle.learning.chapter", {"chapter_id": str(book.id)})).ok
-        read = await call("mantle.learning.chapter", {"chapter_id": str(chapter.id)})
-        assert read.ok and json.loads(read.content) == pending.input
+        if pending.duty == "learning.visual":
+            assert not (await call("mantle.learning.chapter", {"chapter_id": str(chapter.id)})).ok
+            assert (await call("mantle.learning.graph", {"space_id": str(space.id)})).ok
+        else:
+            read = await call("mantle.learning.chapter", {"chapter_id": str(chapter.id)})
+            assert read.ok and json.loads(read.content) == pending.input
         raw = replies.pop(0)
         writer = {
             "learning.write": "mantle.learning.section.write",
             "learning.questions": "mantle.learning.question.write",
+            "learning.visual": "mantle.learning.visual.write",
         }.get(pending.duty)
         if writer:
             staged = await call(writer, raw)
@@ -267,3 +273,41 @@ async def test_same_validation_drafts_and_review_boundary(
         assert not await worker.run_once()
         assert len(model.calls) == (8 if executor == "native" else 0)
         assert len(set(device.runs)) == (8 if executor == "acp" else 0)
+
+        # V-04 uses the same write endpoint after device-side previews. Neither
+        # executor can attach a foreign point or publish its own illustration.
+        illustration = {
+            "space_id": str(space.id),
+            "key": "pairs",
+            "title": "Adjacent pairs",
+            "kind": "flow",
+            "node_ids": [str(node.id)],
+            "spec": {
+                "components": [{"id": "pair", "type": "box", "text": "Pair"}],
+                "steps": [{"say": "Compare", "hi": ["pair"]}],
+            },
+            "explanation": {
+                "what": "Order",
+                "legend": "Pair",
+                "steps": ["Compare"],
+                "myths": ["A", "B"],
+                "remember": "Pair",
+                "quiz": {"q": "Which?", "a": "Pair"},
+            },
+        }
+        visual_id = await submit(
+            "learning.visual",
+            space.id,
+            {**illustration, "node_ids": [str(source.id)]},
+            illustration,
+        )
+        visuals = api.learning.visuals
+        [candidate] = await visuals.store.visuals(ALICE, space.id, status="candidate")
+        assert str(candidate.id) == visual_id and candidate.spec == illustration["spec"]
+        assert not await visuals.store.visuals(ALICE, space.id, status="approved")
+        assert not await visuals.store.visuals(BOB, space.id)
+        approved = await visuals.decide(ALICE, candidate.id, "approve", "", candidate.version)
+        assert approved.status == "approved"
+        assert len(model.calls) == (10 if executor == "native" else 0)
+        assert len(set(device.runs)) == (10 if executor == "acp" else 0)
+        assert not await worker.run_once()

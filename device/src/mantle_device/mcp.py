@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from threading import Event, Lock, Thread
 from typing import Any
 
+from . import visual_tools
+
 PROTOCOL_VERSION = "2025-06-18"
 MAX_LINE = 1024 * 1024
 MAX_REQUEST = 256 * 1024
@@ -185,6 +187,7 @@ def _catalog(relay: _RelayClient) -> Catalog:
             return {}
         if not name.startswith(("agent.", "mantle.agent.")):
             result[name] = tool
+    visual_tools.augment(result)
     return result
 
 
@@ -254,7 +257,23 @@ def handle(
         arguments = params.get("arguments", {})
         if not isinstance(name, str) or not isinstance(arguments, dict):
             return _reply(message_id, error="Invalid tool call")
-        ok, content = relay.call(name, arguments)
+        if visual_tools.reserved(name):
+            try:
+                # Never authorize from last/list_changed. Local previews may run for
+                # seconds, so also recheck the duty lease before releasing their output.
+                if name not in visual_tools.NAMES or name not in _catalog(relay):
+                    raise ValueError
+                if name == visual_tools.SUBMIT:
+                    ok, content = relay.call(visual_tools.WRITE, arguments)
+                else:
+                    content = visual_tools.preview(name, arguments)
+                    if name not in _catalog(relay):
+                        raise ValueError
+                    ok = True
+            except Exception:  # noqa: BLE001 - never echo tool JSON or worker diagnostics
+                ok, content = False, "Diagram tool unavailable or invalid input"
+        else:
+            ok, content = relay.call(name, arguments)
         return _reply(
             message_id, {"content": [{"type": "text", "text": content}], "isError": not ok}
         )

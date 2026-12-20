@@ -50,3 +50,28 @@ mantle device agent add --no-mcp local-adapter -- my-acp-command
 ```
 
 This mode gives the agent a temporary `.mantle/context.md` inside its approved working directory. The file can contain private memory. Use a private workspace and keep that path out of version control. Mantle refuses an existing file or a redirected folder and removes its own file after the agent exits. An interrupted device process can leave a file behind. Inspect it before reusing the directory. Other agents keep the inline brief and their scoped MCP tools.
+
+
+## Local diagram previews
+
+A learning illustrator duty can use the bundled Mantle diagram modules when a trusted
+Node.js runtime supporting `--permission` and VM modules is on the device PATH.
+The tests use Node.js 22. Install Node outside the agent's working directory.
+No extra npm packages are needed.
+
+Only a session whose current gateway tools include `mantle.learning.visual.write`
+receives the following `mantle.learning.visual.*` tools. The device checks the
+catalog again before every call and after each local preview.
+
+| Tool | Input and result |
+| --- | --- |
+| `ids` | Pass `spec` to inspect element IDs, kinds and components. Pass `recipe` and `data` instead to expand `compare`, `pipeline`, `treeLookup` or `checkEach` and return the spec as well. |
+| `check` | Pass `spec` and optionally `explanation` for up to 32 structured issues. |
+| `render` | Pass `spec`, optional numeric or boolean `params`, and a zero-based `step` for SVG text. The default is the last step. |
+| `sheet` | Pass `spec` and optional `params` for an SVG contact sheet. |
+| `submit` | Uses the exact input of `write`. The gateway checks the candidate before owner review. |
+
+Previews run locally with a four-second deadline, a 128 KiB input limit and a
+512 KiB worker output limit. Only passive SVG shapes are accepted in this preview
+path. PNG and asset uploads are unavailable. If the worker cannot start, the
+additional tools are unavailable and other gateway tools keep working.

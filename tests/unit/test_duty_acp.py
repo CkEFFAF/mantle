@@ -148,6 +148,8 @@ class Scenario:
 
     async def create(self, name: str = "learning.outline") -> DutyTask:
         target: JsonObject = {"section_id": str(SECTION)} if name == "learning.check" else TARGET
+        if name == "learning.visual":
+            target = {"space_id": str(BOOK)}
         await self.tasks.assign(ME, name, BOT, self.clock.now())
         task = DutyTask(
             self.app.state.device_ids(),
@@ -278,4 +280,87 @@ async def test_revocation_blocks_live_calls_and_discards_result(
     s.app.state.device_links = DutyAgent(script)
     with pytest.raises((PermissionError, DutyConflict)):
         await s.run(task)
+    assert not s.app.state.duty_turns
+
+
+def _illustration(*, bad: bool = False) -> JsonObject:
+    return {
+        "space_id": str(BOOK),
+        "title": "Example",
+        "key": "example",
+        "kind": "flow",
+        "spec": {
+            "components": [{"type": "box", "id": "box"}],
+            "steps": [{"say": "Start", "hi": ["hidden-target" if bad else "box"]}],
+        },
+        "explanation": {
+            "what": "Box",
+            "legend": [["q", "Q"]],
+            "steps": ["Start"],
+            "myths": ["A", "B"],
+            "remember": "One",
+            "quiz": {"q": "Count?", "a": "1"},
+        },
+    }
+
+
+async def test_visual_mcp_submit_rechecks_and_only_stages_corrected_candidate(monkeypatch):
+    s = Scenario(monkeypatch)
+    await s.grant()
+    task = await s.create("learning.visual")
+
+    async def script(run: UUID, epoch: int) -> JsonObject:
+        async def submit(args: JsonObject) -> CallResultPayload:
+            result = await duty_acp.dispatch_duty_call(
+                s.app, OWNER, DEVICE, run, epoch, "mantle.learning.visual.write", args
+            )
+            assert result is not None
+            return result
+
+        catalog = await duty_acp.dispatch_duty_call(
+            s.app, OWNER, DEVICE, run, epoch, "mantle.tools", {}
+        )
+        assert catalog and "mantle.learning.visual.write" in catalog.content
+        assert not (await submit({**_illustration(), "space_id": str(SOURCE)})).ok
+        failed = await submit(_illustration(bad=True))
+        assert not failed.ok and failed.error and "hidden-target" not in failed.error
+        assert "missing_id" in {i["code"] for i in json.loads(failed.error)["issues"]}
+        assert (await submit(_illustration())).ok
+        assert not (await submit(_illustration())).ok
+        return {"override": "forbidden"}
+
+    s.app.state.device_links = DutyAgent(script)
+    assert await s.run(task) == _illustration()
+    assert not s.app.state.duty_turns
+
+
+@pytest.mark.parametrize("revoked", [True, False])
+async def test_visual_submit_fences_late_results_and_never_falls_back_to_text(monkeypatch, revoked):
+    s = Scenario(monkeypatch)
+    await s.grant()
+    task = await s.create("learning.visual")
+    checks = 0
+
+    async def inspect(*args):
+        nonlocal checks
+        checks += 1
+        if revoked:
+            await s.access.revoke(ME, GRANT)
+        else:
+            raise duty_acp.CheckerUnavailable
+
+    monkeypatch.setattr(duty_acp, "check_frames", inspect)
+
+    async def script(run: UUID, epoch: int) -> JsonObject:
+        for _ in range(4):
+            result = await duty_acp.dispatch_duty_call(
+                s.app, OWNER, DEVICE, run, epoch, "mantle.learning.visual.write", _illustration()
+            )
+            assert result is not None and not result.ok and not result.content
+        return _illustration()
+
+    s.app.state.device_links = DutyAgent(script)
+    with pytest.raises(PermissionError if revoked else ValueError):
+        await s.run(task)
+    assert checks == (1 if revoked else 3)
     assert not s.app.state.duty_turns

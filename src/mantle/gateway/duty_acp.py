@@ -3,7 +3,7 @@
 import json
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Literal
 from uuid import UUID
 
@@ -16,6 +16,8 @@ from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.fabric.links import DeviceLinks, DeviceUnavailable
 from mantle.learning.duties import DUTIES, validate_output
+from mantle.learning.visual_checker import CheckerUnavailable, InvalidVisual, check_frames
+from mantle.learning.visuals import check_visual
 from mantle.runtime.duties import UnavailableBeforeDispatch
 from mantle.runtime.duty_tools import DutyTools
 from mantle.runtime.permissions import ActionRequest, PermissionEngine, evaluate
@@ -67,6 +69,16 @@ async def dispatch_duty_call(
             return denied
         content = await turn.tools.call(tool, args)
         return CallResultPayload(ok=True, content=content)
+    except InvalidVisual as error:
+        # Only bounded checker codes and static hints. Never forward draft data.
+        return CallResultPayload(
+            ok=False,
+            error=json.dumps(
+                {"issues": [asdict(issue) for issue in error.issues[:8]]}, ensure_ascii=False
+            ),
+        )
+    except CheckerUnavailable:
+        return CallResultPayload(ok=False, error="Visual checker unavailable")
     except (PermissionError, ValueError, LookupError, ToolError, OverflowError, RecursionError):
         return denied
 
@@ -213,7 +225,22 @@ async def run_acp(
             ):
                 raise DeviceOffline
             raise UnavailableBeforeDispatch(reason)
-    tools = DutyTools(ctx, bot, task.input, spec.tools, validate)
+
+    async def inspect_visual(draft: JsonObject) -> None:
+        spec_data, about = draft.get("spec"), draft.get("explanation")
+        if (
+            task.duty != "learning.visual"
+            or not isinstance(spec_data, dict)
+            or not isinstance(about, dict)
+        ):
+            raise PermissionError
+        # This is the submit boundary. Device previews never call this checker.
+        await check_frames(*check_visual(spec_data, about))
+        await verify()
+        if _active(app).get(run_id) is not turn:
+            raise PermissionError
+
+    tools = DutyTools(ctx, bot, task.input, spec.tools, validate, inspect_visual=inspect_visual)
     timeout = min(3600.0, (task.lease_until - clock.now()).total_seconds())
     if timeout <= 0:
         raise PermissionError
@@ -221,7 +248,8 @@ async def run_acp(
     if run_id in turns:
         raise PermissionError
     epoch = task.attempt
-    turns[run_id] = _Turn(ctx.user_id, device, epoch, tools, verify)
+    turn = _Turn(ctx.user_id, device, epoch, tools, verify)
+    turns[run_id] = turn
     try:
         result = await links.invoke(
             ctx.user_id,
@@ -261,6 +289,9 @@ async def run_acp(
         raise ValueError("Incomplete duty response")
     if tools.draft is not None:
         return tools.draft
+    if tools.visual_submitted:
+        # A rejected submission cannot fall back to an unchecked final message.
+        raise ValueError("No accepted visual draft")
     raw = result.data.get("text")
     if not isinstance(raw, str) or len(raw) > 131072:
         raise ValueError("Invalid duty response")
