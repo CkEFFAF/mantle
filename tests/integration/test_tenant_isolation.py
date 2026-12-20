@@ -58,13 +58,6 @@ from mantle.substrate.learning_marks import PostgresMarkStore
 from mantle.substrate.learning_practice import PostgresPracticeStore
 from mantle.substrate.learning_sites import PostgresSiteStore
 from mantle.substrate.learning_visuals import PostgresVisualStore
-from mantle.substrate.research import PostgresResearchStore
-from mantle.substrate.research_events import PostgresEventStore
-from mantle.substrate.research_findings import PostgresFindingStore
-from mantle.substrate.research_queue import PostgresQueueStore
-from mantle.substrate.research_rules import PostgresRuleStore
-from mantle.substrate.research_auto import PostgresAutoStore
-from mantle.substrate.research_runs import PostgresRunInfoStore
 from mantle.substrate.library import PostgresLibraryStore, PostgresLibraryUnit
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_audit import PostgresMemoryAudit
@@ -80,6 +73,13 @@ from mantle.substrate.records import PostgresRecordStore
 from mantle.substrate.refs import PostgresRefStore
 from mantle.substrate.registry import TENANT_QUERIES, TENANT_QUERY_MARKER
 from mantle.substrate.repository import PostgresScopeRepository
+from mantle.substrate.research import PostgresResearchStore
+from mantle.substrate.research_auto import PostgresAutoStore
+from mantle.substrate.research_events import PostgresEventStore
+from mantle.substrate.research_findings import PostgresFindingStore
+from mantle.substrate.research_queue import PostgresQueueStore
+from mantle.substrate.research_rules import PostgresRuleStore
+from mantle.substrate.research_runs import PostgresRunInfoStore
 from mantle.substrate.routing import PostgresRoutingStore
 from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.search import PostgresDirectory
