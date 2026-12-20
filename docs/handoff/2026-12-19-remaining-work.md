@@ -2,11 +2,11 @@
 
 本文件是 `studio/prototype-live` 分支（截至 `02cfc8c`）的交接说明：哪些已经做完、怎么做的、偏离了规格的地方、还剩什么、每一项的设计与验收要求。接手者先读 `AGENTS.md`，再读本文件，然后按 §5 的顺序开发。
 
-> **分支验收进度（2026-12-20，代码截至 `d2a8d88`）** 未合并 main，未部署，线上界面冻结。上次交接记录的线上版本为 studio-0059 / 0056，开发分支已到 0076。合并后再更新路线图。
+> **分支验收进度（2026-12-20，代码截至 `aeccbf1`）** 未合并 main，未部署，线上界面冻结。上次交接记录的线上版本为 studio-0059 / 0056，开发分支已到 0077。合并后再更新路线图。
 >
-> Windows 本地 `uv sync --locked`、Ruff 检查及格式、mypy、6 条 import-linter 契约通过。单元测试 1,529 项通过、4 项按原有平台条件跳过。PostgreSQL 全量 836 项通过，B-01 回退收尾后另跑 40 项职能与租户隔离测试通过，两组有重叠。此前升级恢复演练使用本地测试数据，覆盖 0050a 和 0056 至 0071。仍需最终全量回归、Linux、真机、性能、最新迁移的线上快照演练与部署验收。
+> Windows 本地 `uv sync --locked`、Ruff 检查及格式、mypy、6 条 import-linter 契约通过。单元测试 1,584 项通过、4 项按原有平台条件跳过。PostgreSQL 全量 856 项通过，普通 ACP 与图解技能接入后另跑 65 项相关集成回归通过，两组有重叠。设备端操作与 MCP 测试通过 38 项，图解包通过 21 项。已验证源码、sdist 和 wheel 的图解技能原文一致。升级恢复演练使用本地测试数据，覆盖 0050a 和 0056 至 0077。仍需最终全量回归、Linux、真机、性能、最新迁移的线上快照演练与部署验收。
 >
-> **下一项** B-03 skill → B-04 设备侧工具 → R-12 业务接线 → R-13 / R-14。Claude 并行负责图解包，分工见 §4.3。
+> **下一项** B-04 其余设备侧工具 → R-12 业务接线 → R-13 / R-14。Claude 并行负责图解包，分工见 §4.3。
 
 ## 1. 基本约定（必须遵守，详见 AGENTS.md）
 
@@ -15,7 +15,7 @@
 - 每个新契约模块加进 `pyproject.toml` import-linter 的 `ignore_imports`；新功能包加进四个 contract 列表（`mantle.research` 已加）。
 - 租户表：`owner_kind`/`owner_id`、`enable_tenant_rls` + `protect_owner` + `GRANT ... TO mantle_app`、索引以 `owner_id` 开头、复合外键；每个仓储公开方法 `@tenant_query`，并在 `tests/integration/test_tenant_isolation.py` 登记。
 - 迁移只追加；每加一个迁移同时改 `mantle/core/roles.py` 的 `SCHEMA_HEAD`、`src/mantle/ops/upgrade.py` 的 `TESTED_TRANSITIONS`、`tests/unit/test_upgrade.py` 的 `PREVIOUS`。
-- **截至 0076，下一个迁移编号是 0077。** 规格里写的编号（m32 的 0054–0059/0069、m33 的 0060、m34 的 0074/0075、m35 的 0076–0079）都已被占用或过时，一律顺延，并在 PR 里写明实际编号。
+- **截至 0077，下一个迁移编号是 0078。** 规格里写的编号（m32 的 0054–0059/0069、m33 的 0060、m34 的 0074/0075、m35 的 0076–0079）都已被占用或过时，一律顺延，并在 PR 里写明实际编号。
 - 时间只用注入的 `Clock`，id 只用注入的 `IdSource`；测试不发网络请求。
 - 线上界面冻结：以 `clients/studio`（原型 `docs/design/prototypes/research-workspace.html`）为准，只把数据接到正式后端；有真实数据时替换样例，没有时保留样例作为教程。
 - **内置 AI 原则**（`docs/specs/0007`、记忆 builtin-vs-external-ai）：固定工作交给专职 bot，bot 写入一律是建议 / 草稿 / 候选，由用户确认。
@@ -48,6 +48,7 @@
 | 0074 | 周报及稿件引用 |
 | 0075 | 科研 Bot 候选与审核 |
 | 0076 | Bot 执行方式及兼容迁移 |
+| 0077 | 个人技能、资料库附件和 Bot 挂载 |
 
 ### 2.2 学习（L-01–L-12、L-14 后端）
 
@@ -105,9 +106,9 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 工作项（0011 §10）与状态：
 
 - ✅ **B-02 职能任务**：`cafe30f`（迁移 0072，无会话任务与执行租约）、`284e89e`（八个学习职能 Schema 与版本校验草稿）、`e273ccc`（派发私有学习任务、反馈写入 Bot 记忆）、`d3466e3`（前端接学习职能）。
-- 🔶 **B-04 设备侧 MCP**：`4154b34` 已把专职 ACP 工具绑定到活动的职能租约与已授权文件夹。还缺：按 Bot 的 `tools` 动态暴露全部 Mantle 工具（不只是职能工具）、`mantle.skill.*`、`mantle.connector.*`；与 native 路径同一组检查的端到端验收。
+- 🔶 **B-04 设备侧 MCP**  `4154b34` 绑定职能任务租约和授权文件夹。`44bdb32` 设备进程按会话通知工具列表变化。`a24c253` 普通 ACP 可在当前调用中用 `mantle.skill.load/file` 和显式授予的部分只读工具。尚缺其余工具及连接器、图解创作工具和与原生执行路径的完整对照验收。
 - ✅ **B-01 `executor`**（`aa39d6c`、`5d3dbc0`、`0d1a183`、`d2a8d88`，行为限制见 0011 §11，暂无可靠的额度耗尽信号）：把 `runtime` 改为 `executor`（`native` / `local_agent`，兼容读取旧的 `acp`），加 `fallback`（`wait` 默认 / `native` 明确切换并标注费用）；`/v1/devices/{id}/agents` 列出设备上已安装的 Agent。
-- ⬜ **B-03 skill**：`skills`、`bot_skills`、内置 skill、`skill.load` / `skill.file` 工具、上下文里的「名称 + 何时使用」清单；skill 不提升权限、作为不可信文本进入上下文。
+- ✅ **B-03 技能**  `6c07eaf` 存储及隔离，`89c8c72` 浏览器会话管理与复制，`207743e` 版本化挂载、审计及撤销，`abed84c` 原生清单和读取，`268d219` 职能内置指导，`aeccbf1` 打包 V-06 图解技能原文。限制与附件格式见 0011 §12。
 - ⬜ **B-05 Bot 连接器**：`bot_connectors` 与连接器工具代理（native 与本地 Agent 共用，凭据不下发设备），依赖 W-04。
 - ⬜ **B-06**：`/v1/bots/{id}/capabilities` 与 Bot 详情页签（身份 · 能力 · 记忆 · 设备与执行 · 职能 · 权限）。
 
@@ -146,6 +147,8 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 
 ### 4.3 学习
 
+图解技能已随 `aeccbf1` 发布到开发分支，图解师与教材编写职能默认取用。下面交接中的该项已完成，服务器检查、设备侧创作工具、阅读器及交互接线仍需处理。
+
 **图解 / 动图 / 板书先看 [`docs/specs/0012-learning-content-harness.md`](../specs/0012-learning-content-harness.md)**：共享渲染器 `packages/mantle-visuals`、配方 → 组件 → 图元分层与自动布局、声明式动画、作者工具 `ids/check/render/sheet/diff/submit`（native 工具、设备侧 MCP、CLI 同一实现）、内置 skill。工作项 V-01–V-08；V-01–V-03 排在学习前端之前，V-04 与 0011 B-04 一起做。**2026-12-20：Claude 已在 `packages/mantle-visuals/` 完成「我们自己的 chalkboarding」工具包（渲染器、检查、配方、描图、联系表、交互播放器、CLI、`skill/SKILL.md`、4 个范例，`npm test` 16 项通过；见 0012 顶部实现状态与 §4a 交互）。GPT 接着做：① V-03 服务器检查——在 worker 子进程里用同一份 `src/check.js` 的规则（或调用 CLI）替换 `learning/visuals.py` 的形状校验，自由素材只做安全检查；② V-04 设备侧 MCP 暴露 `ids/check/render/sheet/submit` 与 `asset.put`；③ V-07 阅读器 / 图形库 / 审批卡改用 `render` 与 `playerHtml`，监听 `mantle.visual.ask`（交给学习教练）、`mantle.visual.note`（存为标注，m31a §2 锚点加 `visual` 类型）、`mantle.visual.answer`（可计入掌握度证据）；④ 把 `skill/SKILL.md` 作为内置 skill `learning.visual` 发布（0011 B-03）。修改 `packages/mantle-visuals/` 前先在交接文档里说明，避免与 Claude 冲突。** **黑板风格（0012 §4b）**：前端上线时需随 studio 发布霞鹜文楷（LXGW WenKai，OFL）网页字体子集（常用 3500 字 + 拉丁），并在阅读器里用 `skin: "chalk"` 作为板书 / 图解的默认黑板皮肤。 **与原型一致（0012 §4e）**：阅读器保留原型图卡（`.bfig`），只把 `figSvg(id, step)` 换成 `render(...).svg`，默认风格 `studio`；`examples/bptree-studio.json` 与原型截图一致，可作接入验收的对照。**配音讲解（0012 §4d）**：阅读器需实现宿主桥接——收到播放器的 `mantle.visual.tts` 后经 m27 网关调用在线 TTS（或设备本地语音模型），按 `key` 缓存到 `learn_audio`，回 `mantle.visual.tts.result {key, url, marks?}`，并在加载时发 `mantle.visual.tts.ready`；定稿时用 `mantle-visuals narration` 的输出批量预生成整章音频；在线 TTS 计入「学习」用量（月度上限默认 ¥20，m31 §4.9）。 **自由素材（0012 §3a，所有者 2026-12-20）**：Codex / Claude Code 自己画的 SVG 动图、生成的图片、HTML 动画、视频都是正式格式、不限制；服务器 `learning/visuals.py` 的 `check_visual` 目前会拒绝 `svg` / `image` 组件（组件白名单与 `href` 禁用），V-03 / V-09 需改为：自由素材只做安全检查（清洗规则与渲染器 `sanitizeSvg` 一致、`asset:` 引用归属校验），版面与教学规则只出 warn。
 
 | 项 | 要点 |
@@ -172,7 +175,7 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 ## 5. 建议顺序
 
 1. **补测试让 CI 变绿**（不改功能）：`uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run lint-imports && uv run pytest tests/unit`，再跑 `tests/integration`。修复类型与逻辑问题；为 §3 列出的存储补契约测试，为科研服务 / 路由 / SDK 补单元测试。
-2. §3.1：Bot 模型剩余项 B-03、B-04（其余部分），B-05 在 W-04 之后，B-06 随前端；之后的 R-12、学习前端、P 系列都依赖它。
+2. §3.1：Bot 模型剩余项 B-04（其余部分），B-05 在 W-04 之后，B-06 随前端；之后的 R-12、学习前端、P 系列都依赖它。
 3. §3 的实验员诊断、队列 ETA、研究文档修订去抖已提交。保留真机与性能验收。
 4. R-09 → R-10 → R-11 → R-12（含 escalate）→ R-13 / R-14。
 5. 学习内容制作环境 V-01 → V-03（V-04 随 B-04），然后学习前端（L-05、L-10、L-11、L-14、L-12）→ L-15。
