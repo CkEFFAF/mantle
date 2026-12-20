@@ -394,6 +394,28 @@ async def test_learning_web_http(
                 headers=mine,
             )
             assert tried.status_code == 200
+            assert tried.headers["cache-control"] == "no-store"
+            fetched = await owner.get(f"/v1/learning/feynman?node={nodes['索引']}")
+            assert fetched.headers["cache-control"] == "no-store"
+            assert fetched.json()["version"] == feyn["version"] + 1
+            attempts = f"/v1/learning/feynman/{feyn['id']}/attempts"
+            stale_attempt = {"text": "回表和索引", "expected_version": feyn["version"]}
+            assert (await owner.post(attempts, json=stale_attempt, headers=mine)).status_code == 409
+            assert (
+                await stranger.post(attempts, json=stale_attempt, headers=theirs)
+            ).status_code == 404
+            assert (
+                await owner.post(
+                    attempts, json={**stale_attempt, "expected_version": True}, headers=mine
+                )
+            ).status_code == 422
+            accepted_attempt = await owner.post(
+                attempts,
+                json={"text": "第二次讲解", "expected_version": fetched.json()["version"]},
+                headers=mine,
+            )
+            assert accepted_attempt.status_code == 200
+            assert accepted_attempt.json()["feynman"]["attempts"] == 2
             assert (
                 await stranger.get(f"/v1/learning/feynman?node={nodes['索引']}")
             ).status_code == 404
@@ -408,6 +430,49 @@ async def test_learning_web_http(
                     headers=theirs,
                 )
             ).status_code == 404
+            answers = f"/v1/learning/interviews/{talk.json()['id']}/answers"
+            current = talk.json()
+            for _ in range(2):
+                hinted = await owner.post(
+                    answers,
+                    json={"hint": True, "expected_version": current["version"]},
+                    headers=mine,
+                )
+                assert hinted.status_code == 200 and "hint" in hinted.json()["turns"][-1]
+                current = hinted.json()
+            assert (
+                await owner.post(
+                    answers,
+                    json={"hint": True, "expected_version": current["version"]},
+                    headers=mine,
+                )
+            ).status_code == 409
+            assert (
+                await owner.post(
+                    answers, json={"text": "旧回答", "expected_version": 1}, headers=mine
+                )
+            ).status_code == 409
+            assert (
+                await owner.post(
+                    answers, json={"text": "无效", "expected_version": 0}, headers=mine
+                )
+            ).status_code == 422
+            for _ in range(5):
+                answered = await owner.post(
+                    answers,
+                    json={"text": "暂无答案", "expected_version": current["version"]},
+                    headers=mine,
+                )
+                assert answered.status_code == 200
+                current = answered.json()
+            assert (
+                len(current["turns"]) == 12 and current["finished"] and current["passed"] is False
+            )
+            for data in (
+                {"text": "索引和回表"},
+                {"hint": True, "expected_version": current["version"]},
+            ):
+                assert (await owner.post(answers, json=data, headers=mine)).status_code == 409
             levels = (await owner.get(f"/v1/learning/mastery?space={space['id']}")).json()
             assert len(levels) == 3 and all(0 <= m["level"] <= 4 for m in levels)
             assert (

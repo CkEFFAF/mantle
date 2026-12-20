@@ -65,6 +65,10 @@ ANGLE_NAME = {
     "ex": "举例",
 }
 MAX_FOLLOW_UPS = 4
+# Migration 0060 holds the opening question, five answers, four follow-ups
+# and two hints. Reserve all answer slots even if hints are taken up front.
+MAX_INTERVIEW_TURNS = 12
+MAX_HINTS = MAX_INTERVIEW_TURNS - (2 + 2 * MAX_FOLLOW_UPS)
 
 type Rating = Literal[1, 2, 3, 4]
 """1 again, 2 hard, 3 good, 4 easy."""
@@ -324,11 +328,18 @@ class Practice:
             return again
 
     async def explain(
-        self, ctx: TenantContext, feynman_id: UUID, text: str
+        self,
+        ctx: TenantContext,
+        feynman_id: UUID,
+        text: str,
+        *,
+        expected_version: int | None = None,
     ) -> tuple[Feynman, list[int]]:
-        if not text.strip() or len(text) > 4000:
-            raise InvalidLearning("text")
         item = await self.store.get_feynman(ctx, feynman_id)
+        if expected_version is not None and expected_version != item.version:
+            raise LearningConflict(item.version)
+        if not text.strip() or len(text) > 4000 or "\x00" in text:
+            raise InvalidLearning("text")
         hit = covered(text, item.chain)
         attempt: JsonObject = {
             "text": text[:4000],
@@ -365,20 +376,33 @@ class Practice:
         )
 
     async def answer(
-        self, ctx: TenantContext, interview_id: UUID, text: str, *, hint: bool = False
+        self,
+        ctx: TenantContext,
+        interview_id: UUID,
+        text: str,
+        *,
+        hint: bool = False,
+        expected_version: int | None = None,
     ) -> Interview:
         """Record an answer; follow up on the first ring not covered yet (≤ 4 times), or finish."""
         item = await self.store.get_interview(ctx, interview_id)
-        if item.finished_at is not None:
+        if item.finished_at is not None or (
+            expected_version is not None and expected_version != item.version
+        ):
             raise LearningConflict(item.version)
-        if not hint and (not text.strip() or len(text) > 4000):
+        if not hint and (not text.strip() or len(text) > 4000 or "\x00" in text):
             raise InvalidLearning("text")
         turns = list(item.turns)
         done = set(item.covered)
         if hint:
             missing = [i for i in range(len(item.chain)) if i not in done]
-            if missing:
-                turns.append({"hint": str(item.chain[missing[0]].get("text", ""))[:200]})
+            if (
+                not missing
+                or sum("hint" in t for t in turns) >= MAX_HINTS
+                or len(turns) >= MAX_INTERVIEW_TURNS
+            ):
+                raise LearningConflict(item.version)
+            turns.append({"hint": str(item.chain[missing[0]].get("text", ""))[:200]})
             return await self.store.save_interview(
                 ctx, replace(item, turns=tuple(turns)), self._now(), expected=item.version
             )
@@ -392,6 +416,9 @@ class Practice:
             keys = gap.get("keys") or []
             topic = str(keys[0]) if isinstance(keys, list) and keys else "这一步"
             turns.append({"follow_up": f"你还没讲到「{topic}」：它在这里起什么作用？"})
+        # Older sessions may already have taken more than two hints.
+        if len(turns) > MAX_INTERVIEW_TURNS:
+            raise LearningConflict(item.version)
         passed = not missing
         saved = await self.store.save_interview(
             ctx,

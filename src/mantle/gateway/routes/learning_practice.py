@@ -67,7 +67,11 @@ class FeynmanReply(_Body):
     note: str = "关键词辅助检查：讲到了概念不等于讲对了，请自己核对。"
 
 
-class ExplainBody(_Body):
+class VersionedBody(_Body):
+    expected_version: int | None = Field(default=None, ge=1, le=2147483647, strict=True)
+
+
+class ExplainBody(VersionedBody):
     text: str = Field(min_length=1, max_length=4000)
 
 
@@ -93,7 +97,7 @@ class StartBody(_Body):
     node_id: UUID
 
 
-class AnswerBody(_Body):
+class AnswerBody(VersionedBody):
     text: str = Field(default="", max_length=4000)
     hint: bool = False
 
@@ -214,7 +218,10 @@ async def review_node(
 
 
 @router.get("/feynman", openapi_extra=_READ, responses=_ERRORS)
-async def get_feynman(principal: BrowserPrincipal, service: Service, node: UUID) -> FeynmanReply:
+async def get_feynman(
+    response: Response, principal: BrowserPrincipal, service: Service, node: UUID
+) -> FeynmanReply:
+    response.headers["Cache-Control"] = "no-store"
     try:
         return _feynman(await service.feynman(principal.tenant(), node))
     except _HANDLED as error:
@@ -223,10 +230,17 @@ async def get_feynman(principal: BrowserPrincipal, service: Service, node: UUID)
 
 @router.post("/feynman/{feynman_id}/attempts", openapi_extra=_WRITE, responses=_ERRORS)
 async def explain(
-    feynman_id: UUID, body: ExplainBody, principal: BrowserPrincipal, service: Service
+    feynman_id: UUID,
+    body: ExplainBody,
+    response: Response,
+    principal: BrowserPrincipal,
+    service: Service,
 ) -> ExplainReply:
+    response.headers["Cache-Control"] = "no-store"
     try:
-        saved, hit = await service.explain(principal.tenant(), feynman_id, body.text)
+        saved, hit = await service.explain(
+            principal.tenant(), feynman_id, body.text, expected_version=body.expected_version
+        )
     except _HANDLED as error:
         _fail(error)
     return ExplainReply(
@@ -252,7 +266,13 @@ async def answer(
 ) -> InterviewReply:
     try:
         return _interview(
-            await service.answer(principal.tenant(), interview_id, body.text, hint=body.hint)
+            await service.answer(
+                principal.tenant(),
+                interview_id,
+                body.text,
+                hint=body.hint,
+                expected_version=body.expected_version,
+            )
         )
     except _HANDLED as error:
         _fail(error)

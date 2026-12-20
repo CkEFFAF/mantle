@@ -1,5 +1,7 @@
 """Practice: FSRS with angle caps, Feynman rings, interviews, mastery levels (L-10)."""
 
+import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -117,6 +119,86 @@ async def test_feynman_interview_and_mastery() -> None:
             await attempt
     due = await p.due(ME, space.id)
     assert {n.label for n, _, _ in due} == {"磁盘页", "叶子链表"}  # B+ 树 is not due yet
+
+
+async def test_one_feynman_submission_per_reviewed_version() -> None:
+    p, nodes, _ = await world()
+    item = await p.feynman(ME, nodes["B+ 树"].id)
+    text = "磁盘页 B+ 树 叶子链表"
+    with pytest.raises(LearningNotFound):
+        await p.explain(THEM, item.id, text, expected_version=2)
+    for invalid in ("   ", "x" * 4001, "x\x00y"):
+        with pytest.raises(InvalidLearning):
+            await p.explain(ME, item.id, invalid, expected_version=item.version)
+    results = await asyncio.gather(
+        *[p.explain(ME, item.id, text, expected_version=item.version) for _ in range(2)],
+        return_exceptions=True,
+    )
+    assert sum(isinstance(result, LearningConflict) for result in results) == 1
+    assert sum(isinstance(result, tuple) for result in results) == 1
+    saved = await p.store.get_feynman(ME, item.id)
+    assert saved.version == 2 and len(saved.attempts) == 1
+    assert [e.kind for e in await p.store.evidence(ME)] == ["feynman_pass"]
+    # Clients that do not yet send a version may still submit another explanation.
+    updated, _ = await p.explain(ME, item.id, "少一环")
+    assert updated.version == 3 and len(updated.attempts) == 2
+
+
+async def test_two_hints_leave_room_for_every_follow_up_and_failure_is_final() -> None:
+    p, nodes, _ = await world()
+    talk = await p.start_interview(ME, nodes["B+ 树"].id)
+    with pytest.raises(LearningNotFound):
+        await p.answer(THEM, talk.id, "", hint=True, expected_version=2)
+    for _ in range(2):
+        talk = await p.answer(ME, talk.id, "", hint=True, expected_version=talk.version)
+    assert len(talk.turns) == 3 and talk.version == 3
+    for attempt in (
+        p.answer(ME, talk.id, "", hint=True, expected_version=talk.version),
+        p.answer(ME, talk.id, "", hint=True),
+        p.answer(ME, talk.id, "磁盘页 B+ 树 叶子链表", expected_version=1),
+    ):
+        with pytest.raises(LearningConflict):
+            await attempt
+    assert await p.store.get_interview(ME, talk.id) == talk
+    for _ in range(4):
+        talk = await p.answer(ME, talk.id, "还没想好", expected_version=talk.version)
+        assert talk.finished_at is None and "follow_up" in talk.turns[-1]
+    talk = await p.answer(ME, talk.id, "还没想好", expected_version=talk.version)
+    assert len(talk.turns) == 12 and talk.finished_at == NOW and talk.passed is False
+    for hint in (True, False):
+        with pytest.raises(LearningConflict):
+            await p.answer(
+                ME, talk.id, "磁盘页 B+ 树 叶子链表", hint=hint, expected_version=talk.version
+            )
+    assert await p.store.get_interview(ME, talk.id) == talk and not await p.store.evidence(ME)
+
+
+async def test_stale_hint_and_replayed_interview_pass_do_not_add_evidence() -> None:
+    p, nodes, _ = await world()
+    talk = await p.start_interview(ME, nodes["B+ 树"].id)
+    for invalid in ("", "x" * 4001, "x\x00y"):
+        with pytest.raises(InvalidLearning):
+            await p.answer(ME, talk.id, invalid)
+    first = await p.answer(ME, talk.id, "B+ 树", expected_version=talk.version)
+    with pytest.raises(LearningConflict):
+        await p.answer(ME, talk.id, "", hint=True, expected_version=talk.version)
+    passed = await p.answer(ME, talk.id, "磁盘页 叶子链表", expected_version=first.version)
+    assert passed.finished_at == NOW and passed.passed
+    with pytest.raises(LearningConflict):
+        await p.answer(ME, talk.id, "磁盘页 叶子链表", expected_version=passed.version)
+    assert [e.kind for e in await p.store.evidence(ME)] == ["interview_pass"]
+
+
+async def test_old_interview_with_no_room_rejects_writes_instead_of_overflow() -> None:
+    p, nodes, _ = await world()
+    talk = await p.start_interview(ME, nodes["B+ 树"].id)
+    old = await p.store.save_interview(
+        ME, replace(talk, turns=talk.turns + ({"hint": "旧提示"},) * 11), NOW, expected=talk.version
+    )
+    for hint in (False, True):
+        with pytest.raises(LearningConflict):
+            await p.answer(ME, talk.id, "试答", hint=hint)
+    assert await p.store.get_interview(ME, talk.id) == old
 
 
 def test_levels_need_every_check() -> None:
