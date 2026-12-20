@@ -92,6 +92,14 @@ const SKINS = {
     heat: "#c7a653", cell: "#3a4052",
     font: "'LXGW WenKai', '霞鹜文楷', 'Kaiti SC', 'STKaiti', 'KaiTi', 'Iowan Old Style', Georgia, serif", stroke: 2,
   },
+  // The studio prototype's figure look (app.css .dsvg): inherits the page's variables so it follows
+  // light / dark mode; fallbacks are the prototype's light values.
+  studio: {
+    bg: "transparent", fg: "var(--dtx, #26304A)", surface: "var(--dnode, #FFFFFF)", line: "var(--dln, #C8D0E6)", mut: "var(--dmut, #6B7590)",
+    q: "var(--accent, #3B57C4)", k: "var(--warn, #B45309)", v: "var(--violet, #6A3FA6)", o: "var(--ok, #1E7F4F)", hi: "var(--amber, #7A4E00)",
+    x: "var(--rose, #B42318)", teal: "light-dark(#11695A, #6CC9B4)", note: "var(--rose, #B42318)", heat: "var(--amber, #7A4E00)", cell: "var(--dnode, #FFFFFF)",
+    font: "ui-monospace, SFMono-Regular, Menlo, 'Noto Sans SC', monospace", stroke: 1.2,
+  },
   whiteboard: {
     bg: "#fbfcfb", fg: "#22304a", surface: "rgba(34,48,74,.03)", line: "#2b3a55", mut: "#8a93a6",
     q: "#2f6fd6", k: "#e8833a", v: "#7a4fc2", o: "#2e9b5f", hi: "#f08c1a", x: "#d9363e", teal: "#1f9e9a", note: "#b14fc5",
@@ -118,6 +126,7 @@ const fid = (name) => `${name}-${SCOPE}`;
 // Feature switches of each built-in style. Any spec can define its own (spec.theme), based on one of these.
 const STYLE = {
   paper: { hand: false, grain: 0, marks: "color", bg: "plain", slots: false, ghost: false, grid: false },
+  studio: { hand: false, grain: 0, marks: "color", bg: "none", slots: false, ghost: false, grid: false, badge: true, captions: false },
   chalk: { hand: true, grain: 1, marks: "teacher", bg: "board", slots: true, ghost: true, grid: true },
   whiteboard: { hand: true, grain: 0, marks: "teacher", bg: "whiteboard", slots: true, ghost: false, grid: true },
   notebook: { hand: true, grain: 0, marks: "teacher", bg: "ruled", slots: true, ghost: false, grid: true },
@@ -127,10 +136,10 @@ const STYLE = {
 export const STYLES = Object.keys(STYLE);
 export function theme(name, custom = null) {
   const base = STYLE[custom && custom.base ? custom.base : name] ? (custom && custom.base ? custom.base : name) : "paper";
-  const t = { name: custom ? "custom" : base, base, ...STYLE[base], colors: { ...SKINS[base] } };
+  const t = { name: custom ? "custom" : base, base, badge: false, captions: true, ...STYLE[base], colors: { ...SKINS[base] } };
   if (custom) {
     for (const k of ["hand", "grain", "marks", "bg", "slots", "ghost", "grid"]) if (custom[k] !== undefined) t[k] = custom[k];
-    for (const [k, v] of Object.entries(custom.colors || {})) if (/^[#a-z0-9(),.% -]{3,40}$/i.test(String(v))) t.colors[k] = v;
+    for (const [k, v] of Object.entries(custom.colors || {})) if (/^[#a-z0-9(),.% -]{3,60}$/i.test(String(v))) t.colors[k] = v;
     if (typeof custom.font === "string" && /^[\w '",.\-\u4e00-\u9fff]{1,200}$/.test(custom.font)) t.colors.font = custom.font;
     if (custom.background && typeof custom.background === "object") t.background = custom.background;
   }
@@ -164,6 +173,9 @@ function rawStyle(th, chalk, s) {
     `.mv .mark{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:2.6}.mv .ghost{fill:none;stroke:var(--fg);opacity:.28;stroke-width:1.2}` +
     `.mv .ledge text{fill:var(--mut);font-size:10px}.mv .serif{font-family:'Iowan Old Style',Georgia,'Times New Roman',serif}` +
     `.mv.slots .title{fill:var(--hi);font-size:26px}.mv.slots .foot{fill:var(--hi);font-size:14px}.mv.slots .formula{font-size:22px}` +
+    `.mv.theme-studio .s.r-hi{fill:var(--hi);fill-opacity:.16;stroke-width:2}.mv.theme-studio text.r-o{font-weight:700}.mv.theme-studio text.r-hi{fill:var(--fg)}` +
+    `.mv.theme-studio .probe{stroke:#fff;stroke-width:2;filter:drop-shadow(0 0 4px var(--hi))}.mv.theme-studio .flow{stroke-width:2.4;stroke-dasharray:7 5}` +
+    `.mv.theme-studio .chainl{stroke:var(--teal);stroke-width:1.6}.mv.theme-studio .badge circle{fill:var(--hi)}.mv.theme-studio .badge text{fill:#fff;font-size:12px;font-weight:700;font-family:system-ui,sans-serif}` +
     `.mv.theme-ink .title{fill:var(--fg)}.mv.theme-notebook .title{fill:var(--q)}.mv.theme-whiteboard .title{fill:var(--fg)}</style>` +
     (th.hand || th.grain ? chalkDefs(chalk, th.grain) : "");
 }
@@ -269,7 +281,7 @@ function lineSvg(id, pts, st, ctx, cls = "ln", arrow = false) {
   let len = 0;
   for (let i = 1; i < pts.length; i++) len += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
   let s = `<path class="${cls}${roleClass(st)}" d="${d}"${dash(st, len)}${chalkAttr(id, len, ctx.skin, ctx.chalk)}/>`;
-  if (ctx.skin === "hand" && ctx.ghost && cls === "ln") s += `<path class="ghost" d="${d}" transform="translate(0.8 0.6)"${dash(st, len)}/>`;
+  if (ctx.skin === "hand" && ctx.ghost && cls.startsWith("ln")) s += `<path class="ghost" d="${d}" transform="translate(0.8 0.6)"${dash(st, len)}/>`;
   if (arrow && pts.length > 1 && st.draw > 0.85) {
     const [a, b] = [pts[pts.length - 2], pts[pts.length - 1]];
     const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
@@ -490,20 +502,22 @@ const COMPONENTS = {
     const rowH = (b[3] - (c.chain ? 20 : 0)) / L;
     const out = [];
     const centers = [];
-    let keyIndex = 0;
+    let keyIndex = 0, leafW = 0;
     levels.forEach((pages, l) => {
       const n = pages.length;
-      const pw = Math.min(110, (b[2] - (n - 1) * 8) / n);
-      const total = pw * n + 8 * (n - 1);
+      const pw = Math.min(110, (b[2] - (n - 1) * (c.chain && l === L - 1 ? 16 : 8)) / n);
+      if (l === L - 1) leafW = pw;
+      const gap = c.chain && l === L - 1 ? 16 : 8;
+      const total = pw * n + gap * (n - 1);
       const ph = Math.min(30, rowH - 18);
       const y = b[1] + l * rowH + (rowH - ph) / 2;
       centers[l] = [];
       out.push(el(`${c.id}.l${l}`, "group", [b[0] + (b[2] - total) / 2, y, total, ph], () => ""));
       pages.forEach((keys, p) => {
-        const x = b[0] + (b[2] - total) / 2 + p * (pw + 8);
+        const x = b[0] + (b[2] - total) / 2 + p * (pw + gap);
         centers[l][p] = [x + pw / 2, y, y + ph];
         const id = `${c.id}.l${l}.p${p}`;
-        out.push(el(id, "shape", [x, y, pw, ph], (st, e) => boxSvg(e, st, "", ctx, { rx: 3 }), {}));
+        out.push(el(id, "shape", [x, y, pw, ph], (st, e) => boxSvg(e, st, "", ctx, { rx: 3 }) + (keys.length > 1 && ctx.skin !== "hand" ? keys.slice(1).map((_, j) => `<line x1="${r1(x + (pw / keys.length) * (j + 1))}" y1="${r1(y)}" x2="${r1(x + (pw / keys.length) * (j + 1))}" y2="${r1(y + ph)}" style="stroke:var(--line);stroke-width:1"/>`).join("") : ""), {}));
         const kw = pw / Math.max(1, keys.length);
         keys.forEach((k, j) => {
           const kid = l === L - 1 ? `${c.id}.keys[${keyIndex++}]` : `${id}.k${j}`;
@@ -521,10 +535,13 @@ const COMPONENTS = {
       });
     }
     if (c.chain && L) {
+      // like the prototype: short arrows between neighbouring leaves, at mid height
       const leaves = centers[L - 1];
-      const y = leaves[0][2] + 10;
-      const pts = leaves.map((p) => [p[0], y]);
-      out.push(el(`${c.id}.chain`, "line", [pts[0][0], y - 2, pts[pts.length - 1][0] - pts[0][0] || 2, 4], (st) => lineSvg(`${c.id}.chain`, pts, st, ctx, "ln", true).svg, { len: pts[pts.length - 1][0] - pts[0][0], ordered: leaves.map((_, p) => `${c.id}.l${L - 1}.p${p}`) }));
+      const ph = leaves[0][2] - leaves[0][1];
+      const pw = leafW;
+      const y = leaves[0][1] + ph / 2;
+      const segs = leaves.slice(1).map((p, i) => [[leaves[i][0] + pw / 2 + 1, y], [p[0] - pw / 2 - 1, y]]);
+      out.push(el(`${c.id}.chain`, "line", [leaves[0][0], y - 3, leaves[leaves.length - 1][0] - leaves[0][0] || 2, 6], (st) => segs.map((sg, i) => lineSvg(`${c.id}.chain${i}`, sg, st, ctx, "ln chainl", true).svg).join(""), { len: segs.length * 14, ordered: leaves.map((_, p) => `${c.id}.l${L - 1}.p${p}`) }));
     }
     return out;
   },
@@ -719,6 +736,7 @@ export function scopeFor(spec, params = {}) {
   const vars = {};
   for (const p of spec.params || []) vars[p.id] = p.id in params ? params[p.id] : p.default;
   for (const [k, v] of Object.entries(params)) if (!(k in vars)) vars[k] = v;
+  if (!("step" in vars)) vars.step = 1;
   const fns = { min: Math.min, max: Math.max, abs: Math.abs, floor: Math.floor, ceil: Math.ceil, round: Math.round };
   const leaves = [];
   for (const c of spec.components || []) if (c.type === "pagetree" && c.levels && c.levels.length) {
@@ -757,6 +775,7 @@ export function render(spec, opts = {}) {
   // An in-figure question is open on this step: draw it fully but hold back its answer cues.
   const withhold = opts.withhold !== undefined && opts.withhold === step;
   if (withhold) local = Infinity;
+  scope.vars.step = step + 1; // the current step (1-based) is available in {expressions}
 
   // build elements
   const elements = [];
@@ -956,8 +975,17 @@ export function render(spec, opts = {}) {
   }
 
   // caption
+  // studio: the card around the figure shows "2/4 caption" and a numbered badge marks the focus
+  if (th.badge && !withhold && steps.length) {
+    const focus = [...hiSet].map((id) => byId.get(id)).filter((e) => e && e.kind !== "line" && e.kind !== "group" && !(e.owner && hiSet.has(e.owner)));
+    if (focus.length) {
+      const x0 = Math.min(...focus.map((e) => e.box[0])), x1 = Math.max(...focus.map((e) => e.box[0] + e.box[2])), y0 = Math.min(...focus.map((e) => e.box[1]));
+      const cx = (x0 + x1) / 2, cy = Math.max(12, y0 - 14);
+      parts.push(`<g class="badge"><path d="M${r1(cx - 5)} ${r1(cy + 7)} L${r1(cx)} ${r1(cy + 14)} L${r1(cx + 5)} ${r1(cy + 7)}" style="fill:var(--hi)"/><circle cx="${r1(cx)}" cy="${r1(cy)}" r="10"/><text x="${r1(cx)}" y="${r1(cy + 0.5)}" text-anchor="middle">${step + 1}</text></g>`);
+    }
+  }
   const say = cur.say || cur.caption;
-  if (say && spec.captions !== false) parts.push(`<text class="cap" x="${W / 2}" y="${th.slots ? (spec.note ? H - 8 : H - 24) : H - 18}" text-anchor="middle">${esc(interpolate(say, scope))}</text>`);
+  if (say && spec.captions !== false && (th.captions || spec.captions === true)) parts.push(`<text class="cap" x="${W / 2}" y="${th.slots ? (spec.note ? H - 8 : H - 24) : H - 18}" text-anchor="middle">${esc(interpolate(say, scope))}</text>`);
 
   const back = background(spec, th);
   if (th.slots) {
@@ -1007,6 +1035,7 @@ function background(spec, th) {
       for (let x = 20; x < W; x += 20) for (let y = 20; y < H; y += 20) d += `M${x} ${y}h0.01`;
       return `<rect width="${W}" height="${H}"${rounded} fill="${bgc}"/><path d="${d}" stroke="rgba(128,128,128,.35)" stroke-width="2" stroke-linecap="round"/>`;
     }
+    case "none": return "";
     default: return `<rect width="${W}" height="${H}" fill="${bgc}"/>`;
   }
 }

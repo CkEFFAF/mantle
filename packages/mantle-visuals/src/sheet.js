@@ -50,27 +50,46 @@ export function playerHtml(spec, source, opts = {}) {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; media-src blob: data: https:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <title>${esc(spec.title || "图解")}</title>
 <style>
-body{margin:0;font-family:system-ui,sans-serif;background:#f3f2ee;color:#222}main{max-width:900px;margin:20px auto;padding:0 16px}
-#wrap{position:relative;user-select:none}#stage svg{width:100%;height:auto;border-radius:10px;box-shadow:0 1px 4px rgba(0,0,0,.12);display:block}
-#band{position:absolute;border:1.5px dashed #3b6fd8;background:rgba(59,111,216,.08);pointer-events:none;display:none}
-.bar{display:flex;gap:8px;align-items:center;margin:10px 0;flex-wrap:wrap}button{border:1px solid #bbb;background:#fff;border-radius:8px;padding:5px 10px;cursor:pointer;font:inherit}
-button.on{background:#24272b;color:#fff;border-color:#24272b}.dot{width:12px;height:12px;border-radius:50%;padding:0;border:1px solid #888}.dot.on{background:#e3a21a;border-color:#e3a21a}.dot.q{border-color:#3b6fd8;border-width:2px}
-#sel{position:absolute;display:none;background:#fff;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.18);padding:6px;gap:4px;z-index:5;flex-wrap:wrap;max-width:420px}
-#sel .who{font-size:12px;color:#666;padding:2px 6px;width:100%}
-.panel{background:#fff;border-radius:10px;padding:10px 14px;margin:10px 0;font-size:14px;line-height:1.7;display:none}
-.panel textarea{width:100%;box-sizing:border-box;min-height:60px;font:inherit;border:1px solid #ccc;border-radius:8px;padding:6px}.chips button{font-size:12px;padding:3px 8px;margin:2px}
-#quiz{border-left:4px solid #3b6fd8}#quiz.ok{border-color:#1f8f5f}#quiz.no{border-color:#d1453b}pre{white-space:pre-wrap;font-size:12px;background:#f6f6f3;padding:8px;border-radius:8px}
-#notes li{margin:4px 0}#exp h3{margin:.4em 0;font-size:15px}
+:root{--bg:#F5F5F1;--surface:#FFFFFF;--line:#E6E5DF;--fg:#1E2227;--muted:#5E6369;--accent:#3B57C4;--on-accent:#fff;--amber:#7A4E00;--amber-soft:#FBEFD8;--ok:#1E7F4F;--rose:#B42318;--teal:#11695A;
+  --dbg:#FBFCFF;--dln:#C8D0E6;--dtx:#26304A;--dmut:#6B7590;--dnode:#FFFFFF;--sans:Inter,"Noto Sans SC",system-ui,sans-serif}
+@media (prefers-color-scheme: dark){:root{--bg:#131416;--surface:#1E2023;--line:#2E3035;--fg:#E8E9EB;--muted:#A3A8AE;--accent:#8EA2F0;--on-accent:#0F1530;--amber:#E8C27A;--amber-soft:#33291A;--ok:#5CC08C;--rose:#F49A8F;--teal:#6CC9B4;
+  --dbg:#1A1F2E;--dln:#3A4560;--dtx:#E2E7F5;--dmut:#9AA4BE;--dnode:#222A3D}}
+body{margin:0;font-family:var(--sans);font-size:14px;background:var(--bg);color:var(--fg)}main{max-width:820px;margin:24px auto;padding:0 16px}
+/* the prototype's figure card (app.css .bfig / .bfsvg / .bfcap / .bfctl) */
+.bfig{margin:0;padding:14px;border-radius:16px;background:var(--amber-soft);border:1px solid color-mix(in srgb,var(--amber) 25%,transparent)}
+.bfig figcaption{display:flex;align-items:center;gap:8px;font-weight:700;font-size:1.05em;margin-bottom:10px;flex-wrap:wrap}.bdot{width:9px;height:9px;border-radius:50%;background:var(--accent);flex:none}
+.figtools{margin-left:auto;display:flex;gap:6px}.tool{border:0;background:none;color:var(--muted);font:inherit;font-weight:400;font-size:13px;cursor:pointer;padding:3px 6px;border-radius:6px}.tool:hover,.tool[aria-pressed="true"]{background:color-mix(in srgb,var(--amber) 14%,transparent);color:var(--fg)}
+.bfsvg{background:var(--surface);border-radius:12px;padding:10px;overflow-x:auto}
+#wrap{position:relative;user-select:none;min-width:420px}#stage svg{width:100%;height:auto;display:block}
+#wrap.m-pin,#wrap.m-ink{cursor:crosshair;touch-action:none}
+#ink{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}#ink polyline{fill:none;stroke:var(--rose);stroke-width:3;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke;opacity:.85}
+.pin{position:absolute;transform:translate(-50%,-100%);width:22px;height:22px;border-radius:50% 50% 50% 0;rotate:-45deg;background:var(--accent);color:#fff;border:0;font-size:11px;cursor:pointer}.pin span{display:inline-block;rotate:45deg}
+.bfcap{margin:10px 2px;font-size:.92em;line-height:1.6;min-height:3em}.bfcap b{color:var(--accent);margin-right:4px}
+.bfctl{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.sdots{display:flex;gap:6px}.sdots button{width:9px;height:9px;border-radius:50%;background:var(--line);padding:0;border:0;cursor:pointer}.sdots button.on{background:var(--accent);transform:scale(1.25)}.sdots button.q{box-shadow:0 0 0 2px var(--accent) inset}
+.btn{border:1px solid var(--line);background:var(--surface);color:var(--fg);border-radius:10px;padding:7px 14px;font:inherit;cursor:pointer}.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.chk{display:inline-flex;gap:6px;align-items:center;font-size:13px}.chk input{accent-color:var(--accent)}
+#tryit{margin-left:auto}.trypanel{display:none;gap:12px;align-items:center;flex-wrap:wrap;margin-top:10px;padding:10px 12px;border-radius:12px;background:var(--surface);font-size:13px}
+.trypanel.on{display:flex}.trypanel select{font:inherit}
+#band{position:absolute;border:1.5px dashed var(--accent);background:color-mix(in srgb,var(--accent) 8%,transparent);pointer-events:none;display:none}
+#sel{position:absolute;display:none;background:var(--surface);border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.18);padding:6px;gap:4px;z-index:5;flex-wrap:wrap;max-width:420px}
+#sel .who{font-size:12px;color:var(--muted);padding:2px 6px;width:100%}#sel button{border:1px solid var(--line);background:var(--surface);color:var(--fg);border-radius:8px;padding:4px 9px;font:inherit;font-size:13px;cursor:pointer}
+.panel{background:var(--surface);border-radius:12px;padding:10px 14px;margin:10px 0;font-size:14px;line-height:1.7;display:none;border:1px solid var(--line)}
+.panel textarea{width:100%;box-sizing:border-box;min-height:60px;font:inherit;border:1px solid var(--line);border-radius:8px;padding:6px;background:var(--surface);color:var(--fg)}.panel button,.chips button{border:1px solid var(--line);background:var(--surface);color:var(--fg);border-radius:8px;padding:4px 9px;font:inherit;font-size:13px;cursor:pointer;margin:2px}
+#quiz{border-left:4px solid var(--accent)}#quiz.ok{border-left-color:var(--ok)}#quiz.no{border-left-color:var(--rose)}pre{white-space:pre-wrap;font-size:12px;background:var(--bg);padding:8px;border-radius:8px}
+#notes li{margin:4px 0}#exp h3{margin:.4em 0;font-size:15px}.hint{font-size:12px;color:var(--muted)}
 </style></head><body><main>
-<div id="wrap"><div id="stage"></div><div id="band"></div><div id="sel"></div></div>
-<div class="bar"><button id="replay" title="擦掉重来">⟲ 重来</button><button id="pause">暂停</button><span id="dots"></span><span id="controls"></span>
-<button id="voice" title="配音讲解：画面等语音读完再进下一步">🔊 讲解</button><select id="vrate" title="语速"><option value="0.8">0.8×</option><option value="1" selected>1×</option><option value="1.2">1.2×</option><option value="1.4">1.4×</option></select>
-<label><input type="checkbox" id="chalk"> 黑板</label><span style="font-size:12px;color:#888">点选 / 拖框选中图中元素可以提问</span></div>
+<figure class="bfig"><figcaption><span class="bdot"></span>${esc(spec.title || "图解")}<span class="figtools"><button class="tool" id="askfig">问这张图</button><button class="tool" id="pinm" aria-pressed="false">批注</button><button class="tool" id="inkm" aria-pressed="false">勾画</button><button class="tool" id="inkclr" style="display:none">清除勾画</button></span></figcaption>
+<p class="hint" id="modehint" style="display:none;margin:-4px 2px 8px"></p>
+<div class="bfsvg"><div id="wrap"><div id="stage"></div><svg id="ink" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"></svg><div id="pins"></div><div id="band"></div><div id="sel"></div></div></div>
+<div class="bfcap" aria-live="polite"><b id="capn"></b><span id="capt"></span></div>
+<div class="bfctl"><button class="btn primary" id="voice">▷ 播放讲解（配音）</button><span class="sdots" id="dots"></span><label class="chk"><input type="checkbox" id="loop" checked> 自动循环</label><button class="btn" id="tryit">⚙ 动手试试</button></div>
+<div class="trypanel" id="trypanel"><span id="controls"></span><label>风格 <select id="skinsel"></select></label><label>语速 <select id="vrate"><option value="0.8">0.8×</option><option value="1" selected>1×</option><option value="1.2">1.2×</option><option value="1.4">1.4×</option></select></label><button class="btn" id="replay">⟲ 重来</button><button class="btn" id="pause">暂停</button><span class="hint">点选 / 拖框选中图中元素可以提问</span></div>
+</figure>
 <div id="quiz" class="panel"></div><div id="ask" class="panel"></div><div id="note" class="panel"></div>
 <div class="panel" id="notesbox"><b>我的批注</b><ul id="notes"></ul></div><div id="exp" class="panel"></div>
 </main><script>
 ${lib}
-const SPEC = ${data}; const EXP = ${exp}; const LOOP = ${opts.loop ? "true" : "false"};
+const SPEC = ${data}; const EXP = ${exp}; let LOOP = ${opts.loop === false ? "false" : "true"};
 const BASE = timeline(SPEC);
 let starts = BASE.starts, DURATION = BASE.duration;
 // ---- narration: browser speech by default; the Mantle host may answer mantle.visual.tts with API audio
@@ -143,14 +162,17 @@ const reduced = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce
 const $ = (id) => document.getElementById(id);
 const escH = (s) => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;');
 const post = (type, payload) => { try { window.parent && window.parent !== window && window.parent.postMessage({ type, payload }, '*'); } catch (e) {} document.dispatchEvent(new CustomEvent(type, { detail: payload })); };
-let prevT = 0, t0 = performance.now(), paused = false, at = 0, raf = null, params = {}, skin = SPEC.skin || 'paper', selected = [], last = null, quizDone = new Set(), notes = [];
+let prevT = 0, t0 = performance.now(), paused = false, at = 0, raf = null, params = {}, skin = SPEC.skin || 'studio', mode = null, inks = [], selected = [], last = null, quizDone = new Set(), notes = [];
 for (const p of SPEC.params || []) params[p.id] = p.default;
 
 function paint(t) {
   at = t;
   last = render(SPEC, { t, params, skin, reduced, interactive: true, selected, starts: V.on ? starts : undefined, duration: V.on ? DURATION : undefined, cues: firedCues(), withhold: $('quiz').dataset.step !== undefined ? Number($('quiz').dataset.step) : undefined });
   $('stage').innerHTML = last.svg;
-  document.querySelectorAll('.dot').forEach((d, i) => d.classList.toggle('on', i === last.step));
+  document.querySelectorAll('.sdots button').forEach((d, i) => d.classList.toggle('on', i === last.step));
+  const st = SPEC.steps[last.step] || {};
+  $('capn').textContent = (last.step + 1) + '/' + SPEC.steps.length; $('capt').textContent = ' ' + (st.say || st.caption || '');
+  voiceLabel();
   placeSel();
 }
 function tick() {
@@ -179,13 +201,14 @@ function stop() { if (raf) cancelAnimationFrame(raf); raf = null; paused = true;
 function play(from = 0) { if (raf) cancelAnimationFrame(raf); const resuming = paused && V.on && V.cur >= 0 && Math.abs(from - at) < 0.05; if (V.on && !resuming) { hush(); V.cur = -1; } if (resuming) { try { speechSynthesis.resume(); } catch (e) {} if (V.audio) V.audio.play(); } paused = false; $('pause').textContent = '暂停'; if (reduced) { paint(DURATION); return; } t0 = performance.now() - from * 1000; prevT = from; raf = requestAnimationFrame(tick); }
 function still() { if (!raf) paint(paused ? at : Math.min(at, DURATION)); }
 $('replay').onclick = () => { quizDone.clear(); V.asked = {}; $('quiz').style.display = 'none'; play(0); };
-$('voice').onclick = () => setVoice(!V.on);
+function voiceLabel() { const b = $('voice'); if (!b) return; b.textContent = V.on && !paused && raf ? '❚❚ 暂停' : '▷ 播放讲解（配音）'; }
+$('voice').onclick = () => { if (!V.on) setVoice(true); else if (paused || !raf) play(at); else stop(); voiceLabel(); };
 $('vrate').onchange = (e) => { V.rate = Number(e.target.value); if (V.on) setVoice(true); };
-if (!HAS_VOICE) { $('voice').style.display = 'none'; $('vrate').style.display = 'none'; }
+if (!HAS_VOICE) { $('voice').onclick = () => (paused || !raf ? play(at) : stop()); }
 $('pause').onclick = () => (paused ? play(at) : stop());
 
 // step dots
-starts.forEach((s, i) => { const b = document.createElement('button'); b.className = 'dot' + (SPEC.steps[i].ask ? ' q' : ''); b.title = '第 ' + (i + 1) + ' 步' + (SPEC.steps[i].ask ? '（有提问）' : ''); b.onclick = () => { stop(); hush(); V.cur = -1; paint((starts[i + 1] ?? DURATION) - 0.01); }; $('dots').appendChild(b); });
+starts.forEach((s, i) => { const b = document.createElement('button'); b.className = SPEC.steps[i].ask ? 'q' : ''; b.title = '第 ' + (i + 1) + ' 步' + (SPEC.steps[i].ask ? '（有提问）' : ''); b.onclick = () => { stop(); hush(); V.cur = -1; paint((starts[i + 1] ?? DURATION) - 0.01); }; $('dots').appendChild(b); });
 
 // controls from params
 for (const p of SPEC.params || []) {
@@ -195,13 +218,37 @@ for (const p of SPEC.params || []) {
   else { box.innerHTML = '<label>' + escH(p.label) + ' <input type="range" min="' + p.min + '" max="' + p.max + '" step="' + (p.step || 1) + '" value="' + p.default + '"> <b>' + p.default + '</b></label>'; const inp = box.querySelector('input'); inp.oninput = () => { params[p.id] = Number(inp.value); box.querySelector('b').textContent = inp.value; still(); }; }
   $('controls').appendChild(box);
 }
-$('chalk').checked = skin === 'chalk';
-$('chalk').onchange = (e) => { skin = e.target.checked ? 'chalk' : 'paper'; still(); };
+$('skinsel').innerHTML = STYLES.map((n) => '<option value="' + n + '"' + (n === skin ? ' selected' : '') + '>' + ({ studio: '原型', paper: '纸面', chalk: '黑板', whiteboard: '白板', notebook: '笔记本', ink: '水墨', blueprint: '蓝图' }[n] || n) + '</option>').join('');
+$('skinsel').onchange = (e) => { skin = e.target.value; still(); };
+$('loop').onchange = (e) => { LOOP = e.target.checked; };
+$('tryit').onclick = () => $('trypanel').classList.toggle('on');
+function setMode(m) {
+  mode = mode === m ? null : m;
+  $('pinm').setAttribute('aria-pressed', mode === 'pin'); $('inkm').setAttribute('aria-pressed', mode === 'ink');
+  $('wrap').className = mode ? 'm-' + mode : '';
+  $('modehint').style.display = mode ? 'block' : 'none';
+  $('modehint').textContent = mode === 'pin' ? '在图上点一下，放一个批注' : mode === 'ink' ? '按住拖动，在图上勾画；再点一次「勾画」结束' : '';
+  if (mode) stop();
+}
+$('pinm').onclick = () => setMode('pin');
+$('inkm').onclick = () => setMode('ink');
+$('inkclr').onclick = () => { inks = []; drawInk(); };
+$('askfig').onclick = () => { stop(); selected = []; act('ask'); };
+function drawInk() { $('ink').innerHTML = inks.map((pts) => '<polyline points="' + pts.map((p) => p.join(',')).join(' ') + '"/>').join(''); $('inkclr').style.display = inks.length ? '' : 'none'; }
+function drawPins() { $('pins').innerHTML = notes.filter((n) => n.pos).map((n, i) => '<button class="pin" style="left:' + n.pos.x + '%;top:' + n.pos.y + '%" title="' + escH(n.text) + '"><span>' + (i + 1) + '</span></button>').join(''); }
 
 // selection: click, shift-click, drag a box
 function toView(ev) { const svg = $('stage').querySelector('svg'); const r = svg.getBoundingClientRect(); return [(ev.clientX - r.left) / r.width * 640, (ev.clientY - r.top) / r.height * 360, r]; }
 let drag = null;
-$('stage').addEventListener('pointerdown', (ev) => { const [x, y] = toView(ev); drag = { x, y, cx: ev.clientX, cy: ev.clientY, moved: false }; });
+const pct = (ev) => { const r = $('wrap').getBoundingClientRect(); return [Math.round((ev.clientX - r.left) / r.width * 1000) / 10, Math.round((ev.clientY - r.top) / r.height * 1000) / 10]; };
+let inking = null;
+$('wrap').addEventListener('pointerdown', (ev) => {
+  if (mode === 'ink') { inking = [pct(ev)]; inks.push(inking); drawInk(); return; }
+  if (mode === 'pin') { const [px, py] = pct(ev); selected = []; act('note', { x: px, y: py }); setMode('pin'); return; }
+  const [x, y] = toView(ev); drag = { x, y, cx: ev.clientX, cy: ev.clientY, moved: false };
+});
+window.addEventListener('pointermove', (ev) => { if (inking) { inking.push(pct(ev)); drawInk(); } });
+window.addEventListener('pointerup', () => { if (inking) { post('mantle.visual.ink', { points: inking, step: last.step }); inking = null; } });
 window.addEventListener('pointermove', (ev) => {
   if (!drag) return;
   if (Math.abs(ev.clientX - drag.cx) + Math.abs(ev.clientY - drag.cy) > 6) drag.moved = true;
@@ -238,11 +285,13 @@ function placeSel() {
   box.querySelectorAll('button').forEach((b) => (b.onclick = () => act(b.dataset.a)));
 }
 function firstStep(id) { for (let k = 0; k < SPEC.steps.length; k++) if (render(SPEC, { step: k, params }).visible.includes(id)) return k; return 0; }
-function act(a) {
+function act(a, pos) {
   const ctx = askContext(SPEC, last, selected, EXP, params);
+  if (pos) ctx.anchor.pos = pos;
+  const what = selected.length ? selected.map(label).join('、') : '这张图（第 ' + (last.step + 1) + ' 步）';
   if (a === 'ask') {
     const p = $('ask'); p.style.display = 'block';
-    p.innerHTML = '<b>问关于「' + escH(selected.map(label).join('、')) + '」</b><div class="chips">' + ['这是什么？', '为什么在这里？', '换个例子讲讲', '和上一步有什么关系？', '如果参数变了会怎样？'].map((q) => '<button>' + q + '</button>').join('') + '</div><textarea placeholder="想问什么…"></textarea><button id="send">发送</button><div id="askout"></div>';
+    p.innerHTML = '<b>问关于「' + escH(what) + '」</b><div class="chips">' + ['这是什么？', '为什么在这里？', '换个例子讲讲', '和上一步有什么关系？', '如果参数变了会怎样？'].map((q) => '<button>' + q + '</button>').join('') + '</div><textarea placeholder="想问什么…"></textarea><button id="send">发送</button><div id="askout"></div>';
     p.querySelectorAll('.chips button').forEach((b) => (b.onclick = () => { p.querySelector('textarea').value = b.textContent; }));
     p.querySelector('#send').onclick = () => {
       const question = p.querySelector('textarea').value.trim(); if (!question) return;
@@ -253,8 +302,9 @@ function act(a) {
     p.querySelector('textarea').focus();
   } else if (a === 'note') {
     const p = $('note'); p.style.display = 'block';
-    p.innerHTML = '<b>给「' + escH(selected.map(label).join('、')) + '」加批注</b><textarea></textarea><button id="save">保存</button>';
-    p.querySelector('#save').onclick = () => { const text = p.querySelector('textarea').value.trim(); if (!text) return; const n = { text, anchor: ctx.anchor, labels: selected.map(label) }; notes.push(n); post('mantle.visual.note', n); p.style.display = 'none'; drawNotes(); };
+    p.innerHTML = '<b>给「' + escH(pos ? '图上这一点' : what) + '」加批注</b><textarea></textarea><button id="save">保存</button>';
+    p.querySelector('#save').onclick = () => { const text = p.querySelector('textarea').value.trim(); if (!text) return; const n = { text, anchor: ctx.anchor, labels: pos ? ['图上一点'] : selected.length ? selected.map(label) : ['整张图'], pos: pos || null }; notes.push(n); post('mantle.visual.note', n); p.style.display = 'none'; drawNotes(); drawPins(); };
+    p.querySelector('textarea').focus();
   } else if (a === 'first') { const k = Math.min(...selected.map(firstStep)); stop(); paint((starts[k + 1] ?? DURATION) - 0.01); }
   else if (a === 'copy') { const ref = '[[visual:' + (SPEC.id || SPEC.title || '') + '#' + (last.step + 1) + ':' + selected.join(',') + '|' + selected.map(label).join('、') + ']]'; navigator.clipboard && navigator.clipboard.writeText(ref); post('mantle.visual.copy', { ref }); }
 }

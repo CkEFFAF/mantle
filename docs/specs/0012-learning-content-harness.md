@@ -154,6 +154,15 @@
 - **预生成**：`mantle-visuals narration spec.json` 输出每一步要读的文字、缓存键、起点与语速，服务器可在定稿时批量生成整章音频。
 - **播放器**：「🔊 讲解」开关与语速（0.8–1.4×）；暂停 / 继续同时暂停 / 继续语音；跳步、重来会停掉当前句。
 
+### 4e. 与原型 UI 一致（2026-12-20 所有者核对原型截图）
+
+线上界面冻结在原型（`clients/studio`）。图解在产品里的样子以原型为准：
+
+- **外壳用原型的图卡**（`app.js` 的 `fig` 块：`.bfig` 琥珀色卡片、圆点 + 标题、右上「问这张图 / 批注 / 勾画」、白色 `.bfsvg` 面板、`.bfcap`「2/4 字幕」、`.bfctl`「▷ 播放讲解（配音）」+ 步骤圆点 +「自动循环」+「动手试试」）。渲染器只替换卡片里的图：原型的钩子是 `figSvg(id, step)`，接入时改为 `render(spec, {step | t, params, skin, cues, starts, duration, selected, withhold}).svg`；`EXPL[id].steps` 换成 spec 的字幕；「动手试试」用 spec 的 `params`；批注针脚与勾画沿用原型的百分比坐标（与 `askContext().anchor.pos` 一致）。
+- **默认风格 `studio`**：复刻原型 `.dsvg`——淡紫线 `--dln`、白节点 `--dnode`、等宽字、焦点琥珀描边 + 浅琥珀底、路径琥珀虚线流动 + 琥珀探针、命中键加粗绿色、叶子之间青绿小箭头、键之间细分隔线、焦点上方带步号的琥珀标记；颜色直接继承页面变量，随亮 / 暗模式变化；图内不画字幕（卡片里有）。其他风格（黑板、纸面、白板、笔记本、水墨、蓝图、自定义）在 spec 里指定即可。
+- **作者预览**：`mantle-visuals player` 生成的页面就是这张卡片（同样的布局与交互），作者看到的即学习者看到的；预览页底部的「动手试试」面板里可以切风格、调语速、重来。
+- 参考范例：`examples/bptree-studio.json`（与原型截图一致的 B+ 树）。
+
 ## 5. 作者工具：看得到、查得出、改得快
 
 同一组操作，三种入口共用一个实现：native Bot 的工具 `learning.visual.*`、本地 Agent 的设备侧 MCP `mantle.learning.visual.*`（由设备客户端本地渲染，不占服务器）、人用的 CLI `npx @mantle/visuals …`。
