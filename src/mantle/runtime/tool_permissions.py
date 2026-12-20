@@ -23,6 +23,8 @@ from mantle.substrate.refs_protocol import RefStore
 
 from .model import CallRef
 from .permissions import ActionRequest, PermissionEngine
+from .research_policy import RESEARCH_WRITES, research_category
+from .research_tools import validate_research
 from .tools import Tool, ToolContext, ToolError, ToolResult
 
 _CLASSES: dict[str, ActionClass] = {
@@ -114,6 +116,7 @@ class ToolPermissions:
             tainted_by=sources,
             irreversible=irreversible,
             read_roots=roots,
+            action=RESEARCH_WRITES.get(op),
         )
         decision = await self._engine.decide(call.tenant, action, version=call.bot.version)
         if decision.result == "deny":
@@ -271,13 +274,21 @@ class ToolPermissions:
     ) -> ToolResult | None:
         # Device tools decide at the point where names have become owner-checked
         # device IDs. User questions have no automated side effect.
-        if tool.resolves_device or tool.action_class == "ask":
-            return None
-        category = _CLASSES.get(tool.action_class)
-        if category is None:
-            raise ToolError("Unsupported action class")
-        scope = call.task.scope_id or call.bot.scope_id
         roots: tuple[tuple[str, bool], ...] = ()
+        if tool.name.startswith("research."):
+            category = research_category(tool.name)
+            if category is None or category != tool.action_class or tool.resolves_device:
+                raise ToolError("Unsupported research action")
+            scope = validate_research(call, tool.name, args)
+            if category == "read":
+                roots = ((scope, True),)
+        else:
+            if tool.resolves_device or tool.action_class == "ask":
+                return None
+            category = _CLASSES.get(tool.action_class)
+            if category is None:
+                raise ToolError("Unsupported action class")
+            scope = call.task.scope_id or call.bot.scope_id
         summary_parts = [tool.name]
         if tool.name in ("records.query", "memory.recall"):
             requested = args.get("scope" if tool.name == "memory.recall" else "project")

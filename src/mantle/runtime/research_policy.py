@@ -1,0 +1,99 @@
+"""Native research tools: policy names and the sole project a task may address."""
+
+from collections.abc import Mapping
+from datetime import datetime
+from types import MappingProxyType
+from uuid import UUID
+
+from mantle.core.grants import grant_scope
+from mantle.core.permissions import RESEARCH_ACTIONS, ActionClass, ResearchAction
+from mantle.substrate.bots_protocol import Bot
+
+from .permissions import ActionRequest, evaluate
+
+RESEARCH_READS = frozenset(
+    {"research.ideas", "research.idea", "research.variant", "research.search", "research.backlinks"}
+)
+RESEARCH_WRITES: Mapping[str, ResearchAction] = MappingProxyType(
+    {
+        "research.idea.create": ResearchAction.ARCHIVE_WRITE,
+        "research.variant.derive": ResearchAction.ARCHIVE_WRITE,
+        "research.finding.add": ResearchAction.FINDING_WRITE,
+        "research.finding.update": ResearchAction.FINDING_WRITE,
+        "research.claim.update": ResearchAction.FINDING_WRITE,
+        "research.queue.submit": ResearchAction.QUEUE_SUBMIT,
+        "research.queue.reorder": ResearchAction.QUEUE_REORDER,
+        "research.run.stop": ResearchAction.RUN_STOP,
+        "research.baseline.register": ResearchAction.BASELINE_WRITE,
+        "research.test_eval.request": ResearchAction.TEST_EVAL_REQUEST,
+        "research.board.design": ResearchAction.ARCHIVE_WRITE,
+        "research.snapshot.create": ResearchAction.ARCHIVE_WRITE,
+    }
+)
+
+
+def research_category(name: str) -> ActionClass | None:
+    if name in RESEARCH_READS:
+        return "read"
+    action = RESEARCH_WRITES.get(name)
+    return RESEARCH_ACTIONS[action] if action is not None else None
+
+
+def research_project(bot: Bot, scope: str | None, owner: UUID) -> str | None:
+    """Don't fall back to a bot scope or infer a target from another project."""
+    if not scope or bot.runtime.get("kind") != "native" or bot.status != "active":
+        return None
+    try:
+        if grant_scope(scope) != scope:
+            return None
+    except ValueError:
+        return None
+    parts = scope.split("/")
+    if parts[0] != f"user:{owner}":
+        return None
+    index = 2 if parts[1:2] == ["domain:research"] else 1
+    if len(parts) <= index or not parts[index].startswith("project:"):
+        return None
+    if any(
+        p.startswith(("project:", "domain:", "user:", "group:", "global:"))
+        for p in parts[index + 1 :]
+    ):
+        return None
+    project = "/".join(parts[: index + 1])
+    return project if project in bot.projects else None
+
+
+def research_granted(bot: Bot, project: str, name: str) -> bool:
+    # Explicit grants for all proposals and legacy projects. Dedicated research
+    # projects automatically get only the five inspection tools (0011 §2).
+    if name in RESEARCH_READS:
+        return "/domain:research/" in project or name in bot.tools
+    return name in RESEARCH_WRITES and name in bot.tools
+
+
+def offered_research_tools(
+    bot: Bot, project: str | None, now: datetime, *, permissions: bool
+) -> set[str]:
+    """Only advertise usable tools. The live policy is still checked on each call."""
+    if not project:
+        return set()
+    allowed = set[str]()
+    for name in RESEARCH_READS | RESEARCH_WRITES.keys():
+        category = research_category(name)
+        if category is None or not research_granted(bot, project, name):
+            continue
+        request = ActionRequest(
+            bot.id,
+            None,
+            category,
+            project,
+            action=RESEARCH_WRITES.get(name),
+            read_roots=((project, True),) if category == "read" else (),
+        )
+        decision = evaluate(bot, request, now)
+        if decision.result == "deny":
+            continue
+        if not permissions and (category != "read" or decision.result != "allow"):
+            continue
+        allowed.add(name)
+    return allowed

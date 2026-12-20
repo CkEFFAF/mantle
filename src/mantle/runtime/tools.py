@@ -3,6 +3,7 @@
 import math
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
@@ -17,6 +18,7 @@ from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.tasks_protocol import Run, Task
 
 from .model import ToolDef
+from .research_policy import offered_research_tools, research_category, research_project
 
 type ActionClass = Literal[
     "read",
@@ -29,6 +31,8 @@ type ActionClass = Literal[
     "device.exec",
     "agent",
     "network",
+    "job.launch",
+    "job.move",
 ]
 # Until the permission engine (M5) decides each call, native bots only get these classes.
 # Device classes are offered because every device call passes a folder grant or an approval.
@@ -232,6 +236,7 @@ def check_arguments(schema: Mapping[str, JsonValue], value: object, path: str = 
 class ToolRegistry:
     def __init__(self, tools: list[Tool] | None = None) -> None:
         self._tools: dict[str, Tool] = {}
+        self._has_research = False
         for tool in tools or []:
             self.register(tool)
 
@@ -239,19 +244,45 @@ class ToolRegistry:
         if tool.name in self._tools:
             raise ValueError("A tool with this name is already registered")
         self._tools[tool.name] = tool
+        if tool.name.startswith("research."):
+            self._has_research = True
 
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)
 
-    def for_bot(self, bot: Bot) -> list[Tool]:
+    def for_bot(
+        self,
+        bot: Bot,
+        *,
+        context: ToolContext | None = None,
+        now: datetime | None = None,
+        permissions: bool = False,
+    ) -> list[Tool]:
         """The bot's tools that its permission class allows, in a stable order."""
         wanted = set(bot.tools) | ALWAYS_AVAILABLE
         if "experiments" in bot.sidebar:
             wanted |= EXPERIMENT_ANALYSIS
         if any("/domain:" in project for project in bot.projects):
             wanted |= WORKSPACE_TOOLS
+        research = set[str]()
+        if (
+            self._has_research
+            and context
+            and now is not None
+            and context.bot == bot
+            and context.task.bot_id == bot.id
+            and context.run.bot_id == bot.id
+            and context.run.task_id == context.task.id
+            and context.run.status == "running"
+        ):
+            project = research_project(bot, context.task.scope_id, context.tenant.user_id)
+            research = offered_research_tools(bot, project, now, permissions=permissions)
         return [
             tool
             for name, tool in sorted(self._tools.items())
-            if name in wanted and tool.action_class in ALLOWED_CLASSES
+            if (
+                name in research and tool.action_class == research_category(name)
+                if name.startswith("research.")
+                else name in wanted and tool.action_class in ALLOWED_CLASSES
+            )
         ]

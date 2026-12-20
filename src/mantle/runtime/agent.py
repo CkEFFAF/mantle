@@ -279,11 +279,13 @@ class AgentRuntime:
             return ToolResult(f"There is no tool named {call.name}.", ok=False)
         try:
             args = json.loads(call.arguments or "{}")
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             return ToolResult("The arguments are not valid JSON.", ok=False)
         if not isinstance(args, dict):
             return ToolResult("The arguments must be a JSON object.", ok=False)
         if problem := check_arguments(tool.parameters, args):
+            if tool.name.startswith("research."):
+                return ToolResult("Invalid research arguments.", ok=False)
             return ToolResult(f"Invalid arguments: {problem}.", ok=False)
         context = ToolContext(
             handle.tenant,
@@ -322,7 +324,13 @@ class AgentRuntime:
     async def _execute(self, handle: RunHandle) -> AsyncGenerator[RunEvent, None]:
         ctx, bot, task, run = handle.tenant, handle.bot, handle.task, handle.run
         limits = self._limits
-        tools = {tool.name: tool for tool in self._registry.for_bot(bot)}
+        available = self._registry.for_bot(
+            bot,
+            context=ToolContext(ctx, bot, task, run),
+            now=self._clock.now(),
+            permissions=self._permissions is not None,
+        )
+        tools = {tool.name: tool for tool in available}
         definitions = tuple(tool.definition() for tool in tools.values())
         request = task.title if not task.description else f"{task.title}\n\n{task.description}"
         run_ref = f"run:{run.id}"
@@ -578,7 +586,10 @@ class AgentRuntime:
                 yield RunEvent(
                     "tool_call",
                     ref.name,
-                    {"id": ref.id, "arguments": ref.arguments},
+                    {
+                        "id": ref.id,
+                        "arguments": "{}" if ref.name.startswith("research.") else ref.arguments,
+                    },
                     trust,
                     provenance,
                 )
@@ -598,7 +609,7 @@ class AgentRuntime:
                         result.isolation_sources(),
                         "Extract facts relevant to the requested tool operation.",
                     )
-                if summaries_only:
+                if summaries_only or ref.name.startswith("research."):
                     outcome = "completed" if result.ok else "failed"
                 else:
                     outcome = (
@@ -633,7 +644,7 @@ class AgentRuntime:
                 result_trust = derive((trust, result.trust))
                 yield RunEvent(
                     "tool_result",
-                    content,
+                    outcome if ref.name.startswith("research.") else content,
                     {"id": ref.id, "ok": result.ok, "trust": result_trust},
                     result_trust,
                     tool_source,
