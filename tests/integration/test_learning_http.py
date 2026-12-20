@@ -878,6 +878,10 @@ async def test_learning_web_http(
             assert (await owner.post(annotations, json=highlight, headers=mine)).status_code == 201
             sentence["offset"] = 2
             assert (await owner.post(annotations, json=highlight, headers=mine)).status_code == 422
+            site = book_path + "/site"
+            preview_path = site + "/preview"
+            assert (await stranger.get(preview_path)).status_code == 404
+            assert (await owner.get(preview_path)).status_code == 422
             finalize = chapter_path + "/finalize"
             body = {
                 "version": draft["chapter"]["version"],
@@ -908,6 +912,51 @@ async def test_learning_web_http(
             assert (await owner.get(section_path + "/revisions")).headers[
                 "cache-control"
             ] == "no-store"
+            preview = await owner.get(preview_path)
+            assert preview.headers["Cache-Control"] == "no-store"
+            assert preview.status_code == 200
+            assert "聚簇索引" in preview.text
+            assert not any(
+                x in preview.text for x in ("叶子", "叶节点", "tree", mark_id, "feedback", "s_aa")
+            )
+            assert not (await owner.get(site)).json()["live"]
+            publish = {"preview_digest": preview.json()["preview_digest"]}
+            assert (await owner.post(site, json=publish, headers=mine)).status_code == 401
+            for client, headers in ((owner, mine), (stranger, theirs)):
+                step = await client.post(
+                    "/v1/auth/step-up", json={"password": PASSWORD}, headers=headers
+                )
+                assert step.status_code == 204
+                headers[CSRF_HEADER] = step.headers[CSRF_HEADER]
+            assert (await stranger.post(site, json=publish, headers=theirs)).status_code == 404
+            assert (await owner.post(site, json=publish)).status_code == 403
+            for invalid in ({}, {**publish, "keep_unsourced": True}):
+                assert (await owner.post(site, json=invalid, headers=mine)).status_code == 422
+            assert (
+                await owner.post(site, json={"preview_digest": "0" * 64}, headers=mine)
+            ).status_code == 409
+            sent = await owner.post(site, json=publish, headers=mine)
+            assert sent.status_code == 200
+            public = sent.json()["path"]
+            assert (await owner.post(site, json=publish, headers=mine)).status_code == 409
+            async with AsyncClient(base_url=origin, transport=transport) as anon:
+                assert (await anon.get(preview_path)).status_code == 401
+                response = await anon.get(public)
+                assert response.json()["manifest"] == preview.json()["manifest"]
+                assert response.headers["cache-control"] == "no-store"
+                page = await anon.get(public, headers={"Accept": "text/html"})
+                assert "text/html" in page.headers["Content-Type"]
+                assert "sandbox" in page.headers["Content-Security-Policy"]
+                assert "聚簇索引" in page.text and "叶子" not in page.text
+                remove = site + "?slug=" + sent.json()["slug"]
+                assert (await stranger.delete(remove, headers=theirs)).status_code == 404
+                assert (
+                    await owner.delete(site + "?slug=staleslug123", headers=mine)
+                ).status_code == 409
+                assert (await anon.get(public)).status_code == 200
+                assert (await owner.delete(remove, headers=mine)).status_code == 204
+                assert (await anon.get(public)).status_code == 404
+                assert (await owner.post(site, json=publish, headers=mine)).status_code == 409
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             owners = ([OWNER, STRANGER],)

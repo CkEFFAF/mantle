@@ -250,7 +250,7 @@ function liveReaderHtml() {
     <span class="bkcrumb small muted">${esc(b.title)} / 第 ${i+1} 章</span>
     <select class="bkchsel" data-act="bkChSel" aria-label="跳到章节">${chapters.map((c,j)=>`<option value="${j}" ${i===j?'selected':''}>${j+1}. ${esc(c.title)}</option>`).join('')}</select>
     <span class="bktools"><button class="tool" data-act="bkFs" data-d="-1" aria-label="缩小字号">A−</button>
-      <button class="tool" data-act="bkFs" data-d="1" aria-label="放大字号">A+</button><button class="tool" data-act="lReader" aria-pressed="${!!S.readerView}">读者视图</button>${readerMarkButton(r)}<button class="tool" data-act="bookNotes">学习笔记</button></span></div>
+      <button class="tool" data-act="bkFs" data-d="1" aria-label="放大字号">A+</button><button class="tool" data-act="lReader" aria-pressed="${!!S.readerView}">读者视图</button>${readerMarkButton(r)}<button class="tool" data-act="bookNotes">学习笔记</button><button class="tool" data-reader-site>公开站</button></span></div>
     <div class="bkgrid"><nav class="bktoc" aria-label="目录"><b class="small muted">目录</b><ol>
     ${chapters.map((c,j)=>`<li class="${i===j?'on':''}"><button data-act="bkCh" data-i="${j}" ${i===j?'aria-current="true"':''}>
       <span class="tci">${j+1}</span><span>${esc(c.title)}</span>${i===j&&count&&count===parts.length?ic('check',13):''}</button>
@@ -276,6 +276,11 @@ function liveReaderHtml() {
 }
 const sampleBook = PANEL_EXTRA.book;
 PANEL_EXTRA.book = () => LIVE.on ? liveReaderHtml() : sampleBook();
+document.addEventListener('click',e=>{
+  if (LIVE.on && S.ws==='learning' && e.target.closest('[data-reader-site]') && activeReader(reader))
+    openLiveSite(reader.book.id);
+});
+
 for (const id of ['course','topics','cards','kmap']) {
   const example = PANEL_EXTRA[id];
   PANEL_EXTRA[id] = () => !LIVE.on || (id === 'kmap' && realCourse()) ? example() :

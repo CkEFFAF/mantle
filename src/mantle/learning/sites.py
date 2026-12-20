@@ -1,12 +1,9 @@
-"""Public sites (m31 §4.14; L-12): a read-only snapshot of a book's finalized chapters.
+"""L-12: publish only the exact reviewed, private-data-free snapshot."""
 
-Only final chapters go out; sentences without a source are left out by default; terms become
-plain text (node ids stay private); nothing from notes, annotations or the knowledge web is
-included. Publishing again replaces the snapshot and the slug.
-"""
-
+import hashlib
+import json
 import re
-import secrets
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -16,59 +13,108 @@ from pydantic import JsonValue
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.learning_content_protocol import ContentStore
-from mantle.substrate.learning_protocol import InvalidLearning
+from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict
 from mantle.substrate.learning_sites_protocol import Site, SiteStore
 
-_TERM = re.compile(r"\[\[[0-9a-fA-F-]{36}\|([^\]]{1,40})\]\]")
+_TERM = re.compile(r"\[\[[^\[\]\|]+\|([^\[\]]*)\]\]")
 
 
 def _plain(text: str) -> str:
     return _TERM.sub(r"\1", text)
 
 
-def _public_block(raw: JsonObject, keep_unsourced: bool) -> JsonObject | None:
+def _public_block(raw: JsonObject) -> JsonObject | None:
+    """Whitelist the shape, including nested fields. Never copy a private block verbatim."""
     block: Any = raw
-    kind = block.get("t")
+    kind = block["t"]
     if kind == "p":
-        sentences = []
-        for s in block.get("s") or []:
+        sentences: list[JsonValue] = []
+        for s in block["s"]:
             cite = s.get("cite") or {}
-            if cite.get("kind") == "unsourced" and not keep_unsourced:
+            # No public citation URL or per-supplement consent is stored yet.
+            if cite.get("kind") not in ("link", "chapter", "calc", "visual"):
                 continue
-            out: JsonObject = {"text": _plain(str(s.get("text", "")))}
+            out: JsonObject = {"text": _plain(s["text"])}
             if cite.get("kind") == "calc":
                 out["note"] = "示意数值"
             sentences.append(out)
-        return {"t": "p", "s": list[JsonValue](sentences)} if sentences else None
+        return {"t": "p", "s": sentences} if sentences else None
     if kind in ("sum", "note", "ans30"):
-        return {"t": kind, "text": _plain(str(block.get("text", "")))}
+        return {"t": kind, "text": _plain(block["text"])}
     if kind == "list":
-        return {"t": "list", "items": [_plain(str(i)) for i in block.get("items") or []]}
-    if kind in ("flow", "cmp"):
-        return dict(block)
-    return None  # figures and boards stay private for now
+        return {"t": "list", "items": [_plain(i) for i in block["items"]]}
+    if kind == "flow":
+        return {
+            "t": "flow",
+            "title": _plain(block["title"]),
+            "steps": [[_plain(head), _plain(detail)] for head, detail in block["steps"]],
+        }
+    if kind == "cmp":
+        result: JsonObject = {
+            "t": "cmp",
+            "title": _plain(block["title"]),
+            "start": _plain(block["start"]),
+        }
+        for side in ("a", "b"):
+            data = block[side]
+            result[side] = {
+                "h": _plain(data["h"]),
+                "steps": [_plain(i) for i in data["steps"]],
+                "end": _plain(data["end"]),
+            }
+        return result
+    return None
 
 
-async def build_manifest(
-    content: ContentStore, ctx: TenantContext, book_id: UUID, *, keep_unsourced: bool = False
-) -> JsonObject:
+async def build_manifest(content: ContentStore, ctx: TenantContext, book_id: UUID) -> JsonObject:
     book = await content.get_book(ctx, book_id)
+    if book.status == "archived":
+        raise InvalidLearning("archived")
     chapters: list[JsonValue] = []
     for chapter in await content.chapters(ctx, book_id):
         if chapter.status != "final":
             continue
+        parts = await content.sections(ctx, chapter.id)
+        snapshot = (chapter.finalized_snapshot or {}).get("sections")
+        if not parts or not isinstance(snapshot, list) or len(snapshot) != len(parts):
+            raise LearningConflict(chapter.version)
         sections: list[JsonValue] = []
-        for section in await content.sections(ctx, chapter.id):
-            blocks = [
-                b
-                for b in (_public_block(x, keep_unsourced) for x in section.blocks)
-                if b is not None
-            ]
-            sections.append({"title": section.title, "blocks": list[JsonValue](blocks)})
-        chapters.append({"title": chapter.title, "sections": sections})
+        for section, ref in zip(parts, snapshot, strict=True):
+            if (
+                not isinstance(ref, dict)
+                or ref.get("id") != str(section.id)
+                or ref.get("revision") != section.revision
+            ):
+                raise LearningConflict(chapter.version)
+            blocks = [_public_block(x) for x in section.blocks]
+            sections.append(
+                {"title": _plain(section.title), "blocks": [b for b in blocks if b is not None]}
+            )
+        chapters.append({"title": _plain(chapter.title), "sections": sections})
     if not chapters:
         raise InvalidLearning("final_chapters")
-    return {"title": book.title, "desc": book.desc, "chapters": chapters}
+    return {"title": _plain(book.title), "desc": _plain(book.desc), "chapters": chapters}
+
+
+@dataclass(frozen=True, slots=True)
+class Preview:
+    manifest: JsonObject
+    digest: str
+    previous: str
+    count: int
+
+
+async def preview(
+    content: ContentStore, sites: SiteStore, ctx: TenantContext, book_id: UUID
+) -> Preview:
+    manifest = await build_manifest(content, ctx, book_id)
+    count, previous = await sites.publication(ctx, book_id)
+    data = json.dumps(
+        [str(book_id), previous, count, manifest],
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return Preview(manifest, hashlib.sha256(data.encode()).hexdigest(), previous, count)
 
 
 async def publish(
@@ -77,9 +123,16 @@ async def publish(
     ctx: TenantContext,
     book_id: UUID,
     site_id: UUID,
+    slug_id: UUID,
     now: datetime,
-    *,
-    keep_unsourced: bool = False,
+    preview_digest: str,
 ) -> Site:
-    manifest = await build_manifest(content, ctx, book_id, keep_unsourced=keep_unsourced)
-    return await sites.publish(ctx, Site(site_id, book_id, secrets.token_hex(8), manifest, now))
+    reviewed = await preview(content, sites, ctx, book_id)
+    if reviewed.digest != preview_digest:
+        raise LearningConflict(1)
+    return await sites.publish(
+        ctx,
+        Site(site_id, book_id, slug_id.hex, reviewed.manifest, now),
+        expected_slug=reviewed.previous,
+        expected_count=reviewed.count,
+    )

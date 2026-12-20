@@ -22,8 +22,21 @@ class Site:
 class SiteStore(Protocol):
     async def sites(self, ctx: TenantContext, book_id: UUID | None = None) -> list[Site]: ...
 
-    async def publish(self, ctx: TenantContext, site: Site) -> Site:
-        """Replace the book's live site (the old slug stops working)."""
+    async def publication(self, ctx: TenantContext, book_id: UUID) -> tuple[int, str]:
+        """Monotonic publication count and current slug, or empty if offline."""
         ...
 
-    async def revoke(self, ctx: TenantContext, book_id: UUID, now: datetime) -> bool: ...
+    async def publish(
+        self,
+        ctx: TenantContext,
+        site: Site,
+        *,
+        expected_slug: str | None = None,
+        expected_count: int | None = None,
+    ) -> Site:
+        """Compare the live slug and replace it. Empty expects no site, None is unconditional."""
+        ...
+
+    async def revoke(
+        self, ctx: TenantContext, book_id: UUID, now: datetime, *, expected_slug: str | None = None
+    ) -> bool: ...

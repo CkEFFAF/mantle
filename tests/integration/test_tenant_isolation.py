@@ -752,7 +752,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             for op in ("visuals", "get_visual", "save_visual", "lessons", "save_lesson")
         }
         | {  # test_learning_sites.py
-            f"PostgresSiteStore.{op}" for op in ("sites", "publish", "revoke")
+            f"PostgresSiteStore.{op}" for op in ("sites", "publication", "publish", "revoke")
         }
         | {"PostgresResearchLookup.lookup"}  # test_research_lookup.py
         | {  # test_research_store.py

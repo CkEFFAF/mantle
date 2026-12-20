@@ -44,6 +44,27 @@ def sites(request: pytest.FixtureRequest) -> SiteStore:
     return store
 
 
+async def test_only_replace_or_withdraw_reviewed_snapshot(sites: SiteStore) -> None:
+    assert await sites.publish(ME, FIRST, expected_slug="") == FIRST
+    assert await sites.publication(ME, BOOK) == (1, FIRST.slug)
+    assert await sites.publication(THEM, BOOK) == (0, "")
+    for stale in ("", "unknownslug1"):
+        with pytest.raises(LearningConflict):
+            await sites.publish(ME, SECOND, expected_slug=stale)
+    assert await sites.publish(ME, SECOND, expected_slug=FIRST.slug) == SECOND
+    assert not await sites.revoke(ME, BOOK, NOW, expected_slug=FIRST.slug)
+    assert (await sites.sites(ME, BOOK))[0] == SECOND
+    assert await sites.revoke(ME, BOOK, NOW, expected_slug=SECOND.slug)
+    assert await sites.publication(ME, BOOK) == (2, "")
+    with pytest.raises(LearningConflict):
+        await sites.publish(
+            ME,
+            replace(FIRST, id=uid(663), slug="stalepreview1"),
+            expected_slug="",
+            expected_count=0,
+        )
+
+
 async def test_replace_conflict_and_revoke(sites: SiteStore) -> None:
     assert await sites.publish(ME, FIRST) == FIRST
     assert await sites.sites(THEM, BOOK) == []
