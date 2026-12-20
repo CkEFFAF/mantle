@@ -27,6 +27,7 @@ function researchReset() {
   liveResearchSubscriptionReset();
   liveGpuReset();
   researchCurrent = null;
+  void liveProjectBots();
   S.xq.exp = ''; S.xf = 'all'; S.xopen = {}; S.browse.exp = false;
   WS.research.title = '科研';
   liveNoticesReset();
@@ -86,6 +87,7 @@ async function researchSelect(scope) {
     scope, loading:true, ideas:new Map(), variants:new Map(), runs:new Map(), summaries:new Map(),
   };
   WS.research.title = researchProjects.get(scope);
+  void liveProjectBots();
   if (S.ws === 'research') { renderTop(); renderMain() }
   void liveQueueLoad(scope);
   await researchLoadArchive(state);

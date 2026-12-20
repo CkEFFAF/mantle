@@ -9,6 +9,7 @@ const researchProposals = new Map([
   ['queue.submit','提交队列'],['queue.reorder','调整顺序'],['run.stop','停止运行'],
   ['test_eval.request','申请测试集评测'],
 ].map(([tool,label,action])=>['research.'+tool,{label,action:'research.'+(action||tool)}]));
+researchProposals.set('bot.remind',{label:'Bot 自提醒',action:'research.archive.write'});
 const researchGrantNames = new Set([...researchReadTools,...researchProposals.keys()]);
 let researchPermissions = null;
 

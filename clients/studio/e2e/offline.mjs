@@ -9,7 +9,7 @@ const checks=[
   'research','research-queue','research-library','research-baseline','duties',
   'research-auto','research-stops','research-notices','research-audit','research-knowledge',
   'research-permissions','research-record-edit','research-subscription','research-tabs',
-  'research-evaluations','research-resources','research-gpu',
+  'research-evaluations','research-resources','research-gpu','research-reminders',
 ]
 const env={...process.env}
 for (const key of ['MANTLE_E2E_USER','MANTLE_E2E_PASS','MANTLE_E2E_BASE']) delete env[key]

@@ -8,7 +8,7 @@ const researchChanges = new Map([
   ['research.baseline.changed','baseline board'],['research.doc.revised','library knowledge'],
   ['research.finding.changed','library'],['research.claim.changed','library'],
   ['research.idea.changed','archive'],['research.variant.changed','archive'],
-  ['research.candidate.changed','audit'],['research.run.changed','runs board'],
+  ['research.reminder.changed','reminders'],['research.candidate.changed','audit'],['research.run.changed','runs board'],
   ['research.run.ended','runs board queue'],['research.test_eval.requested','runs'],
   ['research.test_eval.completed','runs board baseline'],
 ]);
@@ -112,7 +112,7 @@ function subscriptionOpen(s) {
       // Do not skip the replay by moving a valid resume cursor to that mark.
       if (!s.cursor || seq<subscriptionSeq(s.cursor)) s.cursor = f.seq;
       if (s.connected || seq>0n) {
-        for (const key of ['queue','archive','board','baseline','library','knowledge','snapshots','report','history','audit'])
+        for (const key of ['queue','archive','board','baseline','library','knowledge','snapshots','report','history','audit','reminders'])
           s.dirty.add(key);
         if (s.connected) s.dirty.add('notices');
         subscriptionSchedule(s);
@@ -182,7 +182,17 @@ function subscriptionSchedule(s,delay=220) {
 }
 function subscriptionFlush(s) {
   // Never interrupt a confirmation, reorder, editor, or write in progress.
-  if ([...document.querySelectorAll('dialog[open],[role="dialog"]')].some(el=>el.getClientRects().length)) return;
+  const dialogs = [...document.querySelectorAll('dialog[open],[role="dialog"]')].filter(el=>el.getClientRects().length);
+  // A Bot detail is itself a settings dialog. Only its read-only list can refresh
+  // here, and only when there is no other dialog or outstanding decision.
+  if (s.dirty.has('reminders') && dialogs.every(el=>el.closest('#mgmt'))) {
+    const panel=document.querySelector('#mgmt [data-live-reminders]');
+    if (!panel || !document.querySelector('#mgmt [data-reminder-refresh]:disabled')) {
+      s.dirty.delete('reminders');
+      if (panel) void liveProjectBots();
+    }
+  }
+  if (dialogs.length) return;
   const take = (key,blocked) => !blocked && s.dirty.delete(key);
   const project = s.project, scope = s.scope, socket = s.socket;
   const baselineBusy = baselineState?.form.open || baselineState?.saving || baselineState?.phase==='loading';
