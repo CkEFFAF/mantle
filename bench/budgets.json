@@ -3,6 +3,9 @@
     "/v1/health": 50,
     "/v1/openapi.json": 50
   },
+  "automation_p95_ms": {
+    "/v1/automation/overview?workspace=research": 120
+  },
   "research_p95_ms": {
     "backlinks_10000": 30,
     "board_refresh_8x50000": 300,

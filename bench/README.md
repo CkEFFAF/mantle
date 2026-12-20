@@ -88,3 +88,20 @@ workloads. Each p95 must be strictly below the corresponding limit in
 
 The HTTP smoke run does not measure these workloads. A report without this
 section leaves research performance unverified.
+
+## Workspace automation (m35 W-03)
+
+Run `uv run --locked pytest tests/integration/automation_overview_load.py -s --tb=short`
+with the disposable integration database. Set `MANTLE_TEST_AUTOMATION_OVERVIEW_REPORT`
+to a local file path to keep the aggregate timings. The test logs in to the
+in-process ASGI gateway, provisions workspaces and creates one schedule per
+research and daily Bot in PostgreSQL. Each research overview response must
+include only the research members and their schedules.
+
+After one warm-up per endpoint, the test times 50 requests each to the public
+smoke endpoints and `GET /v1/automation/overview?workspace=research`. The
+nearest-rank p95 of that read must be below 120 ms. This includes browser
+session validation and response serialization. It excludes network latency.
+Use `mantle-bench check --results <report> --baseline <baseline>` to compare
+two recorded runs. Both reports must include `automation_p95_ms` for this
+comparison. The public smoke run alone leaves this budget unverified.

@@ -125,3 +125,33 @@ def test_research_check_requires_complete_profiles_and_strict_limits(
     del times[name]
     result.write_text(json.dumps(report), encoding="utf-8")
     assert main(args) == 2
+
+
+def test_automation_check_has_a_strict_budget_and_requires_matching_coverage(
+    tmp_path: Path,
+) -> None:
+    result = tmp_path / "result.json"
+    baseline = tmp_path / "baseline.json"
+    budgets = Path(__file__).resolve().parents[2] / "bench/budgets.json"
+    args = ["check", "--results", str(result), "--budgets", str(budgets)]
+    compare = [*args, "--baseline", str(baseline)]
+    public = {"p95_ms": {"/v1/health": 10, "/v1/openapi.json": 10}}
+    path = "/v1/automation/overview?workspace=research"
+
+    def write(target: Path, times: dict[str, float]) -> None:
+        target.write_text(json.dumps({**public, "automation_p95_ms": times}), encoding="utf-8")
+
+    write(result, {path: 119.9})
+    assert main(args) == 0
+    baseline.write_text(json.dumps(public), encoding="utf-8")
+    assert main(compare) == 2
+    write(baseline, {path: 100})
+    assert main(compare) == 1
+    write(result, {path: 110})
+    assert main(compare) == 0
+    write(result, {path: 120})
+    assert main(args) == 1
+    write(result, {"/v1/automation/overview": 15})
+    assert main(args) == 2
+    result.write_text(json.dumps(public), encoding="utf-8")
+    assert main(compare) == 2
