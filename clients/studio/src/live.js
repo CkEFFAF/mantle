@@ -873,3 +873,128 @@ document.addEventListener('click', e => {
     dailyThen(API.req('PUT', '/v1/daily/checkins/' + mondayOf(DTODAY), { text: text.slice(0, 1000) }), '已记录本周检查');
   }
 }, true);
+/* ---------- 真实数据层 · 学习面（L-01 / L-02）----------
+ * 学习空间 → 课程；知识点按已懂 / 主干 / 其余分组；已接受的联系画在网上，AI 候选进「挂接」。
+ * 资料由学习教练抽取（群聊任务），候选按你的接入设置自动接入或等你确认。没有学习空间时保留原型示例。
+ */
+const LEARN = { on: false, spaces: [], graphs: new Map(), sources: new Map() };
+const LT_CODE = { 前置: 'pre', 因果: 'cause', 组成: 'part', 类比: 'ana', 对立: 'con', 举例: 'ex' };
+const LT_NAME = { pre: '前置', cause: '因果', part: '组成', ana: '类比', con: '对立', ex: '举例', undecided: '待定' };
+const LEARN_SAMPLE = Object.assign({}, COURSES);
+function learnBots() { return LIVE.spaces?.learning || null }
+async function liveLearning() {
+  const spaces = await API.get('/v1/learning/spaces').catch(() => null);
+  if (!spaces) return;
+  LEARN.on = true; LEARN.spaces = spaces;
+  if (!spaces.length) return;   // 还没有学习空间：保留示例教程
+  const graphs = await Promise.all(spaces.map(s => API.get('/v1/learning/graph?space=' + s.id).catch(() => null)));
+  const sources = await Promise.all(spaces.map(s => API.get('/v1/learning/sources?space=' + s.id).catch(() => [])));
+  for (const key of Object.keys(COURSES)) delete COURSES[key];
+  spaces.forEach((s, i) => {
+    const g = graphs[i]; if (!g) return;
+    LEARN.graphs.set(s.id, g); LEARN.sources.set(s.id, sources[i]);
+    const role = new Map(g.memberships.map(m => [m.node_id, m]));
+    const known = g.nodes.filter(n => n.known_state === 'confirmed' || n.known_state === 'inferred');
+    const knownIds = new Set(known.map(n => n.id));
+    const trunk = g.nodes.filter(n => !knownIds.has(n.id) && role.get(n.id)?.role === 'trunk');
+    const trunkIds = new Set(trunk.map(n => n.id));
+    const more = g.nodes.filter(n => !knownIds.has(n.id) && !trunkIds.has(n.id));
+    const name = id => g.nodes.find(n => n.id === id)?.label || '';
+    const latest = sources[i][0];
+    COURSES[s.id] = {
+      id: s.id, title: s.title, cover: s.title, desc: { interview: '面试准备', research: '科研入门', work: '工作上手', hobby: '兴趣' }[s.kind] || '',
+      total: g.nodes.length, _real: true,
+      known: known.map(n => [n.id, n.label]), trunk: trunk.map(n => [n.id, n.label, n.gist || '']), more: more.map(n => [n.id, n.label]),
+      links0: [], chapters: [], notes: [], materials: sources[i].map(x => ['md', x.title]), feyn: [],
+      hook: { src: latest ? latest.title : '', text: '', auto: g.unverified,
+        sugg: g.suggestions.map(l => [l.src, l.dst, LT_NAME[l.type] || '待定', l.reason || (l.evidence[0]?.quote ? '原文：' + l.evidence[0].quote : '')]),
+        ask: g.nodes.length >= 2 ? [g.nodes[0].id, (known[0] || g.nodes[1]).id, '对立', `「${g.nodes[0].label}」和「${(known[0] || g.nodes[1]).label}」最大的不同是什么？用你自己的话写一句。`] : null },
+      revSugg: null,
+    };
+    const prev = S.lc; S.lc = s.id;
+    const k = km();
+    k.joined = g.memberships.filter(m => m.state === 'joined').map(m => m.node_id);
+    k.links = g.links.map(l => ({ a: l.src, b: l.dst, t: LT_NAME[l.type] || '待定', x: l.note || l.reason || '', s: l.verified ? 'ok' : 'pending', mine: l.origin === 'user', _id: l.id, _v: l.version }));
+    k.hookDec = {}; k.trunkSet = trunk.length > 0 && trunk.every(n => role.get(n.id)?.state === 'joined');
+    k.unknown = g.nodes.filter(n => n.known_state === 'unsure').map(n => n.id);
+    if (!k._seen) { k.mode = g.suggestions.length ? 'hook' : 'preview'; k._seen = true }
+    kx().confirmed = g.nodes.filter(n => n.known_state === 'confirmed').map(n => n.id);
+    S.lc = prev;
+    void name;
+  });
+  if (!COURSES[S.lc]) S.lc = Object.keys(COURSES)[0];
+}
+function realCourse() { const c = COURSES[S.lc]; return c && c._real ? c : null }
+const _kmModeHtmlLive = kmModeHtml;
+kmModeHtml = function () {
+  const c = realCourse(), k = km();
+  if (c && ['feynman', 'review', 'interview'].includes(k.mode) && !c.feyn.length)
+    return `<div class="kempty"><p>${{ feynman: '费曼练习', review: '复习', interview: '面试追问' }[k.mode]}要等这门课的学习内容（章节和题目）生成后才有。</p><p class="small muted">现在可以先在「挂接」里确认候选联系，或在「预习」里标出哪些已经懂。</p></div>`;
+  if (c && k.mode === 'hook' && !c.hook.sugg.length)
+    return `<div class="kempty"><p>没有等你确认的候选联系。</p><p class="small muted">导入资料后，学习教练会抽出知识点和联系：把握大的简单联系自动接入（网上画虚线，复习时顺带核对），其余放在这里等你确认。</p><button class="btn sm2" data-act="lImport">导入资料</button></div>`;
+  return _kmModeHtmlLive();
+};
+async function learnThen(work, okText) {
+  try { await work; if (okText) toast(okText); await liveLearning(); render() }
+  catch (err) { toast(err.status === 409 ? '刚被改过，已刷新' : '没成功：' + (err.code || err.message)); await liveLearning(); render() }
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  const act = b.dataset.act;
+  // 导入资料：真实流程（选「粘贴」→ 用途 → 交给学习教练）
+  if (imp && LEARN.on && ['impNext', 'impCommit'].includes(act)) {
+    if (act === 'impNext' && imp.step === 1) {
+      e.stopImmediatePropagation();
+      if (imp.src !== 'paste') { toast('现在先支持粘贴文本；链接、文件、研究库稍后接入'); return }
+      const text = document.getElementById('impTa')?.value.trim() || '';
+      if (text.length < 20) { toast('粘贴的内容太短'); return }
+      imp.text = text; imp.step = 3; imp.real = true; impModal(); return;
+    }
+    if (act === 'impCommit' && imp.real) {
+      e.stopImmediatePropagation();
+      const bots = learnBots(); const coach = bots?.bot_ids?.[0];
+      const pur = imp.pur, name = (imp.name || '').trim().slice(0, 80) || '新的学习', to = imp.to, text = imp.text;
+      imp = null; impModal();
+      learnThen((async () => {
+        let spaceId = pur === 'ref' && COURSES[to]?._real ? to : null;
+        if (!spaceId) spaceId = (await API.post('/v1/learning/spaces', { title: name, kind: 'interview' })).id;
+        S.lc = spaceId;
+        const r = await API.post('/v1/learning/sources', { title: (text.split('\n')[0] || name).slice(0, 80), text: text.slice(0, 200000), space_id: spaceId,
+          ...(coach && bots.group_id ? { extract_with: coach, chat: bots.group_id } : {}) });
+        return r;
+      })(), coach ? '已交给学习教练抽取：候选会进入「挂接」，过程在学习群聊里' : '资料已保存');
+      return;
+    }
+  }
+  const c = realCourse(); if (!c) return;
+  const k = km(), g = LEARN.graphs.get(c.id);
+  if (act === 'kmSug') {
+    e.stopImmediatePropagation();
+    const i = +b.dataset.i, sug = g?.suggestions[i]; if (!sug) return;
+    const d = k.hookDec[i] || {}; const picked = d.t ? LT_CODE[d.t] : (sug.type === 'undecided' ? null : sug.type);
+    if (b.dataset.v === 'ok') {
+      if (!picked) { toast('先选这条联系是什么关系'); return }
+      learnThen(API.post('/v1/learning/links/decide', { items: [{ id: sug.id, action: 'accept', type: picked }] }), '已接入知识网');
+    } else learnThen(API.post('/v1/learning/links/decide', { items: [{ id: sug.id, action: 'ignore' }] }), '已标为无关');
+  } else if (act === 'kmKnown') {
+    e.stopImmediatePropagation();
+    const n = g?.nodes.find(x => x.id === b.dataset.id); if (!n) return;
+    const next = n.known_state === 'unsure' ? 'confirmed' : 'unsure';
+    learnThen(API.patch('/v1/learning/nodes/' + n.id, { version: n.version, known_state: next }), next === 'unsure' ? '改成「不太懂」：变成要学的点' : '改成「已懂」');
+  } else if (act === 'kmTrunk') {
+    e.stopImmediatePropagation();
+    learnThen(Promise.all(c.trunk.map(([id]) => API.req('PUT', `/v1/learning/spaces/${c.id}/nodes/${id}`, { role: 'trunk', state: 'joined' }))), `已在知识网上立了 ${c.trunk.length} 个主干点`);
+  } else if (act === 'kmRvAdd') {
+    e.stopImmediatePropagation();
+    const id = b.dataset.id, to = document.getElementById('kmTo')?.value, x = document.getElementById('kmRvT')?.value.trim();
+    if (!x) { toast('用一句话说明这条联系'); return }
+    const type = LT_CODE[b.dataset.t]; if (!type || !to) return;
+    learnThen(API.post('/v1/learning/links', { src: id, dst: to, type, note: x.slice(0, 200) }), `「${nodeName(id)}」多了一个「${b.dataset.t}」角度`);
+  }
+}, true);
+const _liveDailyLearning = liveDaily;
+liveDaily = async function () { await _liveDailyLearning(); await liveLearning().catch(() => {}); };
+(function kickLearning(tries) {
+  if (LIVE.spaces) { liveLearning().then(render, () => {}); return }
+  if (tries < 60) setTimeout(() => kickLearning(tries + 1), 500);
+})(0);
