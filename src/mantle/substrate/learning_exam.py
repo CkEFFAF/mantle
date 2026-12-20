@@ -58,7 +58,10 @@ _A_LIST = (
 )
 _A_SET = (
     "INSERT INTO public.learn_attempts(owner_kind,owner_id,id,session_id,question_id,sub_idx,response,"
-    "tries,hints_used,gave_up,part,score,created_at) VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)"
+    "tries,hints_used,gave_up,part,score,created_at)"
+    " SELECT 'user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12"
+    " WHERE EXISTS (SELECT 1 FROM public.learn_sessions"
+    " WHERE owner_id=$1 AND id=$3 AND $4=ANY(question_ids))"
     " ON CONFLICT (owner_id,session_id,question_id,sub_idx) DO UPDATE SET response=EXCLUDED.response,"
     "tries=EXCLUDED.tries,hints_used=EXCLUDED.hints_used,gave_up=EXCLUDED.gave_up,part=EXCLUDED.part,"
     "score=EXCLUDED.score RETURNING " + _A
@@ -275,5 +278,6 @@ class PostgresExamStore:
                 )
             except asyncpg.ForeignKeyViolationError:
                 raise LearningNotFound from None
-        assert row is not None
+        if row is None:
+            raise LearningNotFound
         return _attempt(row)

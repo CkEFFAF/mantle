@@ -112,7 +112,9 @@ class InMemoryExamStore:
         ]
 
     async def save_attempt(self, ctx: TenantContext, attempt: Attempt) -> Attempt:
-        await self.get_session(ctx, attempt.session_id)
+        session = await self.get_session(ctx, attempt.session_id)
+        if attempt.question_id not in session.question_ids:
+            raise LearningNotFound
         await self.get_question(ctx, attempt.question_id)
         self._attempts[(ctx.user_id, attempt.session_id, attempt.question_id, attempt.sub_idx)] = (
             attempt
