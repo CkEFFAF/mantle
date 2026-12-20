@@ -70,6 +70,12 @@ _CHANGE = """
 # A job can run after its subject has changed. Check it again inside the
 # transaction that holds the per-owner lock and completes the job.
 _LIVE = {
+    "research": """
+        SELECT 1 FROM public.research_auto_firings
+        WHERE owner_id=$1 AND id=$2 AND outcome IN ('done','needs_approval')
+          AND (actions @> '[{"do":"notify","ok":true}]'::jsonb
+            OR actions @> '[{"do":"propose_baseline","ok":true}]'::jsonb)
+    """,
     "task": """SELECT 1 FROM public.tasks WHERE owner_id=$1 AND id=$2 AND status=$3
         AND waiting_on IS NOT DISTINCT FROM $4::text AND waiting_on IS DISTINCT FROM 'approval'
         AND transition_version=$5""",

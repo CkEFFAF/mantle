@@ -26,6 +26,8 @@
 
 - 表 `notifications`：`id`、`owner_*`、`kind`、`priority`（`low|normal|high|urgent`）、`title`、`body`、`link`、`dedupe_key`、`source jsonb`（机器人、任务、事件 id）、`read_at`、`snoozed_until`、`delivered jsonb`（各渠道结果）、`count`、`created_at`、`updated_at`、`resolved_at`。
 - 入口 `Attention.notify(ctx, intent)`；路由按机器人 `notify` 规则（m08）与用户全局设置（免打扰时段、各渠道开关）。
+- R-17 的 `research.notice` 使用 `source.research_firing_id`，优先级为 `normal`，去重键为 `research.notice:<触发记录 UUID>`。沿用 0041h 的文本类型和 JSON 来源字段以及 0071 的触发记录，不新增表或迁移。收件箱启用时，`finish_firing` 只在结果为 `done` 或 `needs_approval` 且至少一个 `notify` 或 `propose_baseline` 动作返回布尔值 `ok=true` 时，在同一事务内入队一次。试运行、失败、跳过和重复处理均不入队。
+- 作业负载仅含 `source=research` 和触发记录 UUID。投递时按属主、记录 ID、处理结果和动作再次核对，来源删除或不匹配时结束作业，不生成通知。通知使用固定文案和站内入口 `/inbox`，应用个人投递偏好。规则内容、命令、日志及实验数据不进入通知。
 - 合并：同一 `dedupe_key` 10 分钟内合并计数；`low` 只进入摘要；免打扰时段只投递 `urgent`。
 - [M4-10](../../development/m4-inbox.md) 接通应用内通知与摘要列表。`0027` 已用于 M2-13，`0042` 保留给模板，因此使用 `0041h`。来源写入和 `notification.deliver` 入队共用事务。作业只含标识、状态和版本。写入前重新检查来源和任务转换版本。单个用户的收件箱写入串行，投递或自动关闭与作业确认共用事务。
 - 十分钟从第一条算起。读过的通知不再合并。稍后提醒暂离未读数，到期或提前恢复后重新进入原列表。自动关闭只执行一次。账户时区用于展示和首次设置，免打扰可指定其他时区。跨午夜及夏令时回拨使用较晚的结束时刻。

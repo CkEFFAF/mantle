@@ -10,6 +10,7 @@ import asyncpg
 from mantle.core.tenancy import TenantContext
 
 from .database import Database
+from .inbox_delivery import schedule_notice
 from .registry import tenant_query
 from .research_auto_protocol import (
     AutoConflict,
@@ -203,7 +204,8 @@ class PostgresAutoStore:
 
     @tenant_query
     async def finish_firing(self, ctx: TenantContext, result: Firing) -> Firing:
-        async with self._db.tenant_transaction(ctx) as conn:
+        async with self._db.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self._db, ctx)
             row = await conn.fetchrow(
                 _F_FINISH,
                 ctx.user_id,
@@ -212,9 +214,16 @@ class PostgresAutoStore:
                 [dict(a) for a in result.actions],
                 [{"interrupted": True}],
             )
-        if row is None:
-            raise AutoNotFound
-        return _firing(row)
+            if row is None:
+                raise AutoNotFound
+            saved = _firing(row)
+            if saved.outcome in ("done", "needs_approval") and any(
+                a.get("do") in ("notify", "propose_baseline") and a.get("ok") is True
+                for a in saved.actions
+            ):
+                assert saved.created_at is not None
+                await schedule_notice(self._db, unit, saved.created_at, "research", saved.id)
+            return saved
 
     @tenant_query
     async def firings(

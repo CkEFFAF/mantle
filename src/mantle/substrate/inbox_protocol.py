@@ -24,6 +24,7 @@ type NoticeKind = Literal[
     "memory.question",
     "trigger.disabled",
     "workflow.notice",
+    "research.notice",
     "digest.ready",
 ]
 type Change = Literal["read", "unread", "snooze", "resume"]
@@ -90,6 +91,7 @@ class NoticeSource(Model):
     question_id: UUID | None = None
     trigger_id: UUID | None = None
     workflow_step_id: UUID | None = None
+    research_firing_id: UUID | None = None
     event_id: int | None = None
 
 
@@ -109,6 +111,7 @@ class Intent(Model):
             or self.source.task_id
             or self.source.trigger_id
             or self.source.workflow_step_id
+            or self.source.research_firing_id
             or self.source.digest_id
         )
         if target is None:
