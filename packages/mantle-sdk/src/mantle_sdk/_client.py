@@ -807,15 +807,40 @@ class Client:
         _lookup.validate_scope(project)
         return "/v1/research/record-template" + _q(scope=project)
 
-    def record_template(self, *, scope: str | None = None) -> dict[str, Any]:
-        row = self._object("GET", self._record_template_path(scope))
-        return _records.check_update(row, "spec", allow_empty=True)
+    def record_template(
+        self, *, scope: str | None = None, idea_id: str | None = None, variant_id: str | None = None
+    ) -> dict[str, Any]:
+        """Read a project template or the local overrides and notes of one subject."""
+        if idea_id is None and variant_id is None:
+            row = self._object("GET", self._record_template_path(scope))
+            return _records.check_update(row, "spec", allow_empty=True)
+        if idea_id is not None and variant_id is not None:
+            raise MantleError("Expected only one record template target")
+        project = self._scope(scope)
+        _lookup.validate_scope(project)
+        kind = "ideas" if idea_id is not None else "variants"
+        target = _research_id(idea_id if idea_id is not None else variant_id)
+        path = f"/v1/research/{kind}/{target}/record-template" + _q(scope=project)
+        result = self._object("GET", path)
+        if (
+            set(result) != {"scope_id", "subject_id", "version", "notes", "spec"}
+            or result["scope_id"] != project
+            or result["subject_id"] != target
+            or not isinstance(result["notes"], dict)
+            or (result["version"] is None and (result["spec"] or result["notes"]))
+        ):
+            raise MantleError("Invalid record template response")
+        _records.check_update(
+            {"spec": result["spec"], "version": result["version"]}, "spec", allow_empty=True
+        )
+        return result
 
     def record_set_template(
         self,
         spec: Mapping[str, Any],
         *,
         version: int | None = None,
+        create_only: bool = False,
         scope: str | None = None,
         idea_id: str | None = None,
         variant_id: str | None = None,
@@ -829,15 +854,20 @@ class Client:
             path = f"/v1/research/variants/{_research_id(variant_id)}/record-template"
         else:
             path = self._record_template_path(scope)
-        body = _records.versioned({"spec": _records.spec_body(spec)}, version)
+        body = _records.versioned({"spec": _records.spec_body(spec)}, version, create_only)
         return _records.check_update(self._object("PUT", path, body), "spec")
 
     def record_notes(
-        self, variant_id: str, notes: Mapping[str, Any], *, version: int | None = None
+        self,
+        variant_id: str,
+        notes: Mapping[str, Any],
+        *,
+        version: int | None = None,
+        create_only: bool = False,
     ) -> dict[str, Any]:
         """Update the specified rationale, hypothesis, sources, expectations or analysis only."""
         path = f"/v1/research/variants/{_research_id(variant_id)}/notes"
-        body = _records.versioned(_records.notes_body(notes), version)
+        body = _records.versioned(_records.notes_body(notes), version, create_only)
         return _records.check_update(self._object("PUT", path, body), "notes")
 
     def record_attach(self, subject: str, subject_id: str, asset_id: str) -> dict[str, Any]:

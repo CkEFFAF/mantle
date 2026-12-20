@@ -62,7 +62,8 @@ class _Body(BaseModel):
 
 class SpecBody(_Body):
     spec: dict[str, Any]
-    version: int | None = Field(default=None, ge=1)
+    version: int | None = Field(default=None, ge=1, strict=True)
+    create_only: bool = Field(default=False, strict=True)
 
 
 class DeriveBody(_Body):
@@ -86,7 +87,8 @@ class NotesBody(_Body):
     hypothesis: str | None = Field(default=None, max_length=1000)
     expect: dict[str, Literal["up", "down", "flat"]] | None = Field(default=None, max_length=20)
     analysis: str | None = Field(default=None, max_length=4000)
-    version: int | None = Field(default=None, ge=1)
+    version: int | None = Field(default=None, ge=1, strict=True)
+    create_only: bool = Field(default=False, strict=True)
 
 
 class DiscussBody(_Body):
@@ -268,10 +270,36 @@ async def set_template(
     ctx = principal.tenant()
     try:
         check_scope(ctx, scope)
-        rec = await service.set_spec(ctx, scope, "project", None, body.spec, body.version)
+        rec = await service.set_spec(
+            ctx, scope, "project", None, body.spec, body.version, create_only=body.create_only
+        )
     except _HANDLED as error:
         _fail(error)
     return {"spec": dict(rec.spec), "version": rec.version}
+
+
+@router.get("/{kind}/{subject_id}/record-template", responses=_ERRORS)
+async def get_subject_template(
+    kind: Literal["ideas", "variants"],
+    subject_id: UUID,
+    principal: SdkReader,
+    service: Service,
+    scope: Annotated[str, Query(min_length=1, max_length=1024)],
+) -> dict[str, Any]:
+    check_scope_owner(principal, scope)
+    ctx = principal.tenant()
+    try:
+        check_scope(ctx, scope)
+        rec = await service.subject_template(ctx, scope, kind, subject_id)
+    except _HANDLED as error:
+        _fail(error)
+    return {
+        "scope_id": scope,
+        "subject_id": str(subject_id),
+        "spec": dict(rec.spec) if rec else {},
+        "notes": dict(rec.notes) if rec else {},
+        "version": rec.version if rec else None,
+    }
 
 
 @router.put("/{kind}/{subject_id}/record-template", openapi_extra=_WRITE, responses=_ERRORS)
@@ -287,11 +315,27 @@ async def set_subject_template(
     try:
         if kind == "ideas":
             scope = (await service.archive.store.get_idea(ctx, subject_id)).scope_id
-            rec = await service.set_spec(ctx, scope, "idea", subject_id, body.spec, body.version)
+            rec = await service.set_spec(
+                ctx,
+                scope,
+                "idea",
+                subject_id,
+                body.spec,
+                body.version,
+                create_only=body.create_only,
+            )
         else:
             variant = await service.archive.store.get_variant(ctx, subject_id)
             scope = (await service.archive.store.get_idea(ctx, variant.idea_id)).scope_id
-            rec = await service.set_spec(ctx, scope, "variant", subject_id, body.spec, body.version)
+            rec = await service.set_spec(
+                ctx,
+                scope,
+                "variant",
+                subject_id,
+                body.spec,
+                body.version,
+                create_only=body.create_only,
+            )
     except _HANDLED as error:
         _fail(error)
     return {"spec": dict(rec.spec), "version": rec.version}
@@ -347,9 +391,11 @@ async def set_notes(
     variant_id: UUID, body: NotesBody, principal: SdkWriter, service: Service
 ) -> dict[str, Any]:
     """Why the variant exists and what came of it (owner and authorized SDK)."""
-    notes = body.model_dump(exclude_none=True, exclude={"version"})
+    notes = body.model_dump(exclude_none=True, exclude={"version", "create_only"})
     try:
-        rec = await service.set_notes(principal.tenant(), variant_id, notes, body.version)
+        rec = await service.set_notes(
+            principal.tenant(), variant_id, notes, body.version, create_only=body.create_only
+        )
     except _HANDLED as error:
         _fail(error)
     return {"notes": dict(rec.notes), "version": rec.version}

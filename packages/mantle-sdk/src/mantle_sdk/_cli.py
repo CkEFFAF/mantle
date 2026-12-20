@@ -93,17 +93,26 @@ def _record_parser(parser: argparse.ArgumentParser) -> None:
     derive.add_argument(
         "--notes", type=Path, help="Rationale, sources, hypothesis and expectations JSON file"
     )
-    actions.add_parser("template", help="Read the project record template")
+    read_template = actions.add_parser(
+        "template", help="Read a project template or local overrides"
+    )
+    read_target = read_template.add_mutually_exclusive_group()
+    read_target.add_argument("--idea-id")
+    read_target.add_argument("--variant-id")
     template = actions.add_parser("set-template", help="Write a record template (default: project)")
     template.add_argument("path", type=Path, help="Template JSON file")
     target = template.add_mutually_exclusive_group()
     target.add_argument("--idea-id")
     target.add_argument("--variant-id")
-    template.add_argument("--version", type=int)
+    template_guard = template.add_mutually_exclusive_group()
+    template_guard.add_argument("--version", type=int)
+    template_guard.add_argument("--create-only", action="store_true")
     notes = actions.add_parser("notes", help="Update a variant's research notes")
     notes.add_argument("variant_id")
     notes.add_argument("path", type=Path, help="Notes JSON file")
-    notes.add_argument("--version", type=int)
+    notes_guard = notes.add_mutually_exclusive_group()
+    notes_guard.add_argument("--version", type=int)
+    notes_guard.add_argument("--create-only", action="store_true")
     attach = actions.add_parser("attach", help="Attach an existing library asset")
     attach.add_argument("subject", choices=("idea", "variant"))
     attach.add_argument("subject_id")
@@ -404,16 +413,22 @@ def _record(args: argparse.Namespace, client: Client) -> dict[str, Any]:
     if args.action == "inherit":
         return client.variant_inherit(args.variant_id)
     if args.action == "template":
-        return client.record_template()
+        return client.record_template(idea_id=args.idea_id, variant_id=args.variant_id)
     if args.action == "set-template":
         return client.record_set_template(
             _json_file(args.path),
             version=args.version,
+            create_only=args.create_only,
             idea_id=args.idea_id,
             variant_id=args.variant_id,
         )
     if args.action == "notes":
-        return client.record_notes(args.variant_id, _json_file(args.path), version=args.version)
+        return client.record_notes(
+            args.variant_id,
+            _json_file(args.path),
+            version=args.version,
+            create_only=args.create_only,
+        )
     if args.action == "attach":
         return client.record_attach(args.subject, args.subject_id, args.asset_id)
     if args.action == "board":

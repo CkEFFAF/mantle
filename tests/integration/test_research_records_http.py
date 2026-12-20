@@ -162,3 +162,43 @@ async def test_explicit_record_references_cannot_fall_back_or_cross_tenants(gate
     # RecentPrincipal requires a browser session even with experiments.write.
     assert discussion.status_code == 401
     assert "private-record-marker" not in discussion.text + caplog.text
+
+
+async def test_unmerged_record_targets_share_a_guarded_version(gateway):
+    client = gateway.client
+    query = {"scope": SCOPE}
+    template = {"spec": {"params": ["lr"]}, "create_only": True}
+    notes = {"analysis": "initial", "create_only": True}
+    for path, params in (("record-template", query), (f"ideas/{IDEA}/record-template", {})):
+        assert (await client.put(path, params=params, json=template)).status_code == 200
+        assert (await client.put(path, params=params, json=template)).status_code == 409
+        assert (
+            await client.put(path, params=params, json={**template, "version": 1})
+        ).status_code == 422
+    idea = await client.get(f"ideas/{IDEA}/record-template", params=query)
+    assert idea.status_code == 200
+    assert idea.json()["spec"] == template["spec"]
+    target = f"variants/{PARENT}/record-template"
+    note_path = f"variants/{PARENT}/notes"
+    empty = {"scope_id": SCOPE, "subject_id": str(PARENT), "spec": {}, "version": None, "notes": {}}
+    assert (await client.get(target, params=query)).json() == empty
+    assert (await client.put(note_path, json=notes)).status_code == 200
+    assert (await client.put(note_path, json={**notes, "analysis": "late"})).status_code == 409
+    assert (await client.put(target, json=template)).status_code == 409
+    assert (
+        await client.put(target, json={"version": 1, "spec": template["spec"]})
+    ).status_code == 200
+    assert (await client.put(note_path, json={"version": 1, "analysis": "late"})).status_code == 409
+    _token(gateway, "experiments.read")
+    assert (await client.get(target, params=query)).json() == {
+        **empty,
+        "spec": template["spec"],
+        "version": 2,
+        "notes": {"analysis": "initial"},
+    }
+    assert (await client.get(target, params={"scope": OTHER})).status_code == 404
+    assert (
+        await client.get(f"variants/{OUTSIDE}/record-template", params=query)
+    ).status_code == 404
+    gateway.browser(THEM)
+    assert (await client.get(target, params=query)).status_code == 404

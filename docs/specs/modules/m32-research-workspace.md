@@ -786,3 +786,9 @@ run.event("data_reloaded", {"shard": 3})  # 自定义事件（类型自动加前
 ### R-13 Bot 文档阅读记录
 
 查看阅读记录和记录阅读版本都核验 Bot 的归属及项目成员关系。仅同一用户下、明确加入文档所属项目的 Bot 有效，无此 Bot、非本项目成员或其他租户统一返回 404。用户打开文档不代表 Bot 已读。未绑定实际读取操作之前，界面只展示服务端已记录的版本差异，不提供强制重读或虚构预算。
+
+### R-13 单项模板、备注和首次保存
+
+- `GET /v1/research/{ideas|variants}/{subject_id}/record-template?scope=...` 仅返回目标在该项目内的原始覆盖项、备注和它们共用的版本。无覆盖记录返回空对象和空版本，主体或项目不匹配返回 404。展示用的继承结果不能作为编辑起点。
+- 创建项目模板、单项模板或变体备注时可传 `create_only: true`，与正整数 `version` 互斥。并发创建或版本不符均返回 409，保留草稿，由用户核对后决定。保留已有省略版本的调用，并继续拒绝 0 版本。这里复用原有记录唯一约束和版本更新，不新增迁移。
+- SDK 在 `record_template` 传 `idea_id` 或 `variant_id` 读取原始覆盖项，`record_set_template` 和 `record_notes` 支持 `create_only=True`。命令行对应 `python -m mantle_sdk record template --idea-id ID` 或 `--variant-id ID`，`set-template` 和 `notes` 支持 `--create-only`。

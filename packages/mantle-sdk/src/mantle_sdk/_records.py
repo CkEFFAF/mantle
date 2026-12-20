@@ -84,7 +84,13 @@ def spec_body(spec: Mapping[str, Any]) -> dict[str, Any]:
     return data
 
 
-def versioned(body: dict[str, Any], version: int | None) -> dict[str, Any]:
+def versioned(
+    body: dict[str, Any], version: int | None, create_only: bool = False
+) -> dict[str, Any]:
+    if type(create_only) is not bool or (create_only and version is not None):
+        raise MantleError("Choose create_only or a positive version")
+    if create_only:
+        body["create_only"] = True
     if version is not None:
         if type(version) is not int or version < 1:
             raise MantleError("Expected a positive record version")

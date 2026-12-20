@@ -294,3 +294,59 @@ def test_mismatched_record_response_is_not_printed(
     captured = capsys.readouterr()
     assert captured.out == "" and "private" not in captured.err
     assert send.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("flag", "target", "path"), [("--idea-id", IDEA, IDEA_PATH), ("--variant-id", V, VARIANT_PATH)]
+)
+def test_read_unmerged_record_target(send, capsys, flag, target, path):
+    row = {"scope_id": SCOPE, "subject_id": target, "spec": SPEC, "notes": {}, "version": 2}
+    send.return_value = 200, row
+    assert entry.main(["record", "template", flag, target]) == 0
+    send.assert_called_once_with(
+        "GET", path + "/record-template?" + urlencode({"scope": SCOPE}), None
+    )
+    assert json.loads(capsys.readouterr().out) == row
+
+
+def test_record_initial_write_is_explicit(send, tmp_path):
+    path = tmp_path / "data.json"
+    path.write_text(json.dumps(SPEC))
+    send.return_value = 200, {"spec": SPEC, "version": 1}
+    assert (
+        entry.main(["record", "set-template", str(path), "--idea-id", IDEA, "--create-only"]) == 0
+    )
+    send.assert_called_once_with(
+        "PUT", IDEA_PATH + "/record-template", {"spec": SPEC, "create_only": True}
+    )
+    send.reset_mock()
+    path.write_text(json.dumps({"analysis": "initial"}))
+    send.return_value = 200, {"notes": {"analysis": "initial"}, "version": 1}
+    assert entry.main(["record", "notes", V, str(path), "--create-only"]) == 0
+    send.assert_called_once_with(
+        "PUT", VARIANT_PATH + "/notes", {"analysis": "initial", "create_only": True}
+    )
+
+
+def test_record_target_and_version_must_be_unambiguous(send):
+    client = sdk.connect(scope=SCOPE, transport=send)
+    with pytest.raises(sdk.MantleError):
+        client.record_template(idea_id=IDEA, variant_id=V)
+    with pytest.raises(sdk.MantleError):
+        client.record_set_template(SPEC, create_only=True, version=1)
+    with pytest.raises(sdk.MantleError):
+        client.record_notes(V, NOTES, create_only=True, version=1)
+    send.assert_not_called()
+    for change in (
+        {"scope_id": SCOPE + "-other"},
+        {"subject_id": PARENT},
+        {"notes": []},
+        {"version": None},
+        {"version": True},
+    ):
+        send.return_value = (
+            200,
+            {"scope_id": SCOPE, "subject_id": V, "spec": SPEC, "notes": {}, "version": 1, **change},
+        )
+        with pytest.raises(sdk.MantleError):
+            client.record_template(variant_id=V)

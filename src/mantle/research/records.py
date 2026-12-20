@@ -415,23 +415,45 @@ class Records:
             )
         return saved
 
+    async def subject_template(
+        self, ctx: TenantContext, scope: str, kind: Literal["ideas", "variants"], subject_id: UUID
+    ) -> ExpRecord | None:
+        """Read only the local overrides, including the shared version of notes and spec."""
+        subject: Subject = "idea" if kind == "ideas" else "variant"
+        idea_id = subject_id
+        if subject == "variant":
+            idea_id = (await self.archive.store.get_variant(ctx, subject_id)).idea_id
+        if (await self.archive.store.get_idea(ctx, idea_id)).scope_id != scope:
+            raise ResearchNotFound
+        return await self.store.get(ctx, scope, subject, subject_id)
+
+    @staticmethod
+    def _check_write(current: ExpRecord | None, expected: int | None, create_only: bool) -> None:
+        if create_only and expected is not None:
+            raise InvalidExpRecord("version")
+        if current is None and expected is not None:
+            raise ExpRecordConflict(0)
+        if current is not None and create_only:
+            raise ExpRecordConflict(current.version)
+
     async def set_notes(
         self,
         ctx: TenantContext,
         variant_id: UUID,
         notes: dict[str, Any],
         expected: int | None = None,
+        *,
+        create_only: bool = False,
     ) -> ExpRecord:
         """Why this variant exists (rationale, decided_from: the analysis / discussion / finding it
         came from, hypothesis, expect per metric) and, later, the written analysis."""
         variant = await self.archive.store.get_variant(ctx, variant_id)
         idea = await self.archive.store.get_idea(ctx, variant.idea_id)
         current = await self.store.get(ctx, idea.scope_id, "variant", variant.id)
+        self._check_write(current, expected, create_only)
         merged = {**(dict(current.notes) if current else {}), **notes}
         await self._check_notes(ctx, idea.scope_id, merged)
         if current is None:
-            if expected is not None:
-                raise ExpRecordConflict(0)
             saved = await self.store.save(
                 ctx,
                 ExpRecord(idea.scope_id, "variant", variant.id, {}, False, notes=merged),
@@ -518,13 +540,14 @@ class Records:
         subject_id: UUID | None,
         spec: dict[str, Any],
         expected: int | None,
+        *,
+        create_only: bool = False,
     ) -> ExpRecord:
         check_spec(spec)
         _validate_metrics(spec)
         current = await self.store.get(ctx, scope, subject, subject_id)
+        self._check_write(current, expected, create_only)
         if current is None:
-            if expected is not None:
-                raise ExpRecordConflict(0)
             return await self.store.save(
                 ctx, ExpRecord(scope, subject, subject_id, dict(spec)), self.now()
             )
