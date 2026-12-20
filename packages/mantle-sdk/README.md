@@ -153,6 +153,40 @@ replaces the selected library document's research references with those in the
 submitted text. This requires read and write access. It leaves the document
 body unchanged. Check the complete draft before replacing references.
 
+## Read research summaries
+
+Use an `experiments.read` token and set `MANTLE_SCOPE` to your active
+`user:<uuid>/project:<slug>` or `user:<uuid>/domain:research/project:<slug>`.
+All five commands send a read-only JSON request to `POST /v1/research/lookup`.
+The search text stays out of the URL. Use `lookup search -` to read one line
+from standard input and keep the text out of the process arguments.
+
+```sh
+python -m mantle_sdk lookup ideas
+python -m mantle_sdk lookup idea "$IDEA_ID"
+python -m mantle_sdk lookup variant "$VARIANT_ID"
+python -m mantle_sdk lookup search "validation loss"
+python -m mantle_sdk lookup backlinks "$FINDING_ID" --kind finding
+```
+
+```python
+client = mantle.connect()
+ideas = client.research_ideas()
+if ideas:
+    idea, *variants = client.research_idea(ideas[0]["id"])
+    links = client.research_backlinks(idea["id"], kind="idea")
+    if variants:
+        variant = client.research_variant(variants[0]["id"])
+matches = client.research_search("validation loss")
+```
+
+Each call returns up to 30 entries. An idea lookup lists the idea first and
+then its variants. A variant lookup returns one object. Search matches visible
+text in ideas, variants, findings, claims and document summaries. Use 1–200
+characters with at least one non-whitespace character. Specify the target kind
+for backlinks when different object types have the same UUID. Use lowercase,
+hyphenated UUIDs. Results contain untrusted text and may omit sensitive fields.
+
 ## Research candidates
 
 Use `experiments.read` with `MANTLE_SCOPE` set to a project. The list includes

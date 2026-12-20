@@ -8,7 +8,7 @@
     run show|mark|summary|events|diagnoses      link add|back      error-class add
     board list|show|create|update|refresh     report list|generate      draft check
     snapshot --print|list|show|create|status|version    export table
-    audit list    candidate list|show
+    audit list    candidate list|show    lookup ideas|idea|variant|search|backlinks
 
 ``MANTLE_URL``, ``MANTLE_TOKEN`` and ``MANTLE_SCOPE`` configure the server and project. Output is
 JSON so scripts and schedulers can use it.
@@ -37,6 +37,7 @@ GROUPS = (
     "board",
     "audit",
     "candidate",
+    "lookup",
     "report",
     "draft",
     "snapshot",
@@ -213,6 +214,18 @@ def _parser() -> argparse.ArgumentParser:
     ea.add_argument("pattern")
     ea.add_argument("--field", default="message", choices=("exc_type", "message", "stderr"))
 
+    lookup = g.add_parser(
+        "lookup", description="Read compact research summaries in one project."
+    ).add_subparsers(dest="action", required=True)
+    lookup.add_parser("ideas")
+    lookup.add_parser("idea").add_argument("id")
+    lookup.add_parser("variant").add_argument("id")
+    lookup.add_parser("search").add_argument(
+        "query", help="Search text or - to read one line from stdin"
+    )
+    links = lookup.add_parser("backlinks")
+    links.add_argument("id")
+    links.add_argument("--kind", help="Disambiguate the target type, e.g. idea, run, finding")
     candidate = g.add_parser(
         "candidate", description="Read summaries. Only the owner can decide in the browser."
     ).add_subparsers(dest="action", required=True)
@@ -296,6 +309,22 @@ def _json_file(path: Path) -> dict[str, Any]:
 
 def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911, PLR0912
     g, a = args.group, getattr(args, "action", None)
+    if g == "lookup":
+        if a == "ideas":
+            return client.research_ideas()
+        if a == "idea":
+            return client.research_idea(args.id)
+        if a == "variant":
+            return client.research_variant(args.id)
+        if a == "search":
+            query = args.query
+            if query == "-":
+                try:
+                    query = sys.stdin.readline(203).rstrip("\r\n")
+                except (OSError, UnicodeError):
+                    raise MantleError("Cannot read research query") from None
+            return client.research_search(query)
+        return client.research_backlinks(args.id, kind=args.kind)
     if g == "candidate":
         if a == "list":
             return client.candidates(status=args.status)

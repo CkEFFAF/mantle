@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import quote, urlencode
 from uuid import UUID
 
+from . import _lookup
 from ._run import MantleError, Transport, _message, http_transport
 
 
@@ -617,6 +618,39 @@ class Client:
         ):
             raise MantleError("Invalid comparison table response")
         return {"text": result["text"], "warnings": warnings}
+
+    def _read_archive(
+        self, operation: str, scope: str | None, **arguments: Any
+    ) -> list[dict[str, Any]]:
+        project = self._scope(None) if scope is None else scope
+        _lookup.validate(project, operation, arguments)
+        reply = self._object(
+            "POST", "/v1/research/lookup", {"scope": project, "operation": operation, **arguments}
+        )
+        return _lookup.entries(reply, project, operation, arguments.get("id"))
+
+    def research_ideas(self, *, scope: str | None = None) -> list[dict[str, Any]]:
+        """Read at most 30 compact idea summaries, excluding configuration and raw files."""
+        return self._read_archive("research.ideas", scope)
+
+    def research_idea(self, idea_id: str, *, scope: str | None = None) -> list[dict[str, Any]]:
+        """Return the idea followed by its visible variants, at most 30 rows in all."""
+        return self._read_archive("research.idea", scope, id=idea_id)
+
+    def research_variant(self, variant_id: str, *, scope: str | None = None) -> dict[str, Any]:
+        return self._read_archive("research.variant", scope, id=variant_id)[0]
+
+    def research_search(self, q: str, *, scope: str | None = None) -> list[dict[str, Any]]:
+        """Search visible summaries without putting search terms in URLs."""
+        return self._read_archive("research.search", scope, q=q)
+
+    def research_backlinks(
+        self, entry_id: str, *, kind: str | None = None, scope: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Read inbound links within the selected project. Supply kind to disambiguate IDs."""
+        if kind is None:
+            return self._read_archive("research.backlinks", scope, id=entry_id)
+        return self._read_archive("research.backlinks", scope, id=entry_id, kind=kind)
 
     def candidates(
         self, *, status: str | None = None, scope: str | None = None
