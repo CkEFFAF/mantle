@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
+from mantle.core.executor import to_executor, to_runtime
 from mantle.core.grants import GrantOperation
 from mantle.core.permissions import (
     RESEARCH_ACTIONS,
@@ -110,6 +111,7 @@ class BotReply(BaseModel):
     created_at: datetime
     updated_at: datetime
     runtime: dict[str, JsonValue] = Field(default_factory=_native_runtime)
+    executor: JsonObject
     home_device: UUID | None = None
     allowed_devices: list[UUID] = Field(default_factory=list)
 
@@ -141,10 +143,27 @@ class AcpRuntime(BaseModel):
 Runtime = Annotated[NativeRuntime | AcpRuntime, Field(discriminator="kind")]
 
 
+class NativeExecutor(NativeRuntime):
+    profile: ProfileName = "chat"
+
+
+class LocalAgentExecutor(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    kind: Literal["local_agent"]
+    device_id: UUID
+    agent: Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,31}$")]
+    cwd: Annotated[str, StringConstraints(min_length=1, max_length=1024)]
+    fallback: Literal["wait", "native"] = "wait"
+
+
+Executor = Annotated[NativeExecutor | LocalAgentExecutor, Field(discriminator="kind")]
+
+
 class CreateBot(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     template: TemplateId
+    executor: Executor | None = None
     name: Name
     slug: Slug
     projects: list[ProjectId] = Field(default_factory=list, max_length=50)
@@ -166,6 +185,7 @@ class UpdateBot(BaseModel):
     max_concurrent_runs: int | None = Field(default=None, ge=1, le=10)
     night_policy: NightPolicy | None = None
     runtime: Runtime | None = None
+    executor: Executor | None = None
 
 
 class PermissionMode(Policy):
@@ -212,6 +232,7 @@ def _reply(bot: Bot) -> BotReply:
         max_concurrent_runs=bot.max_concurrent_runs,
         night_policy=bot.night_policy,
         runtime=bot.runtime,
+        executor=to_executor(bot.runtime),
         status=bot.status,
         version=bot.version,
         created_at=bot.created_at,
@@ -326,6 +347,23 @@ async def list_bots(response: Response, principal: BotReader, found: Found) -> l
     return [_reply(bot) for bot in await found.bots.list_bots(principal.tenant())]
 
 
+async def _execution(
+    tenant: TenantContext, found: Stores, choice: Executor | Runtime | None
+) -> JsonObject | None:
+    if choice is None:
+        return None
+    data = choice.model_dump(mode="json")
+    if isinstance(choice, (LocalAgentExecutor, AcpRuntime)):
+        try:
+            data["cwd"] = normal_path(choice.cwd)
+        except InvalidPath:
+            _invalid("Invalid agent working directory")
+        device = await found.devices.get(tenant, choice.device_id)
+        if device is None or device.owner_id != tenant.user_id or device.revoked_at is not None:
+            _not_found()
+    return to_runtime(data)
+
+
 @router.post(
     "/v1/bots",
     status_code=201,
@@ -349,6 +387,8 @@ async def create_bot(
     projects = list(dict.fromkeys(body.projects))
     await _check_projects(found, tenant, projects)
 
+    runtime = await _execution(tenant, found, body.executor)
+
     async def create(work: UnitOfWork | None) -> WriteResponse:
         draft = BotDraft(
             ids(),
@@ -362,11 +402,23 @@ async def create_bot(
         )
         try:
             bot = await found.bots.create(tenant, draft, found.clock.now(), work=work)
+            if runtime is not None and runtime != bot.runtime:
+                bot = await found.bots.update(
+                    tenant,
+                    bot.id,
+                    BotChanges(runtime=runtime),
+                    bot.version,
+                    found.clock.now(),
+                    work=work,
+                )
         except BotConflict as error:
             _fail(error)
         return WriteResponse(201, _reply(bot).model_dump(mode="json"))
 
-    return await idem.execute(tenant, body.model_dump(mode="json"), create)
+    payload = body.model_dump(mode="json")
+    if body.executor is None:
+        payload.pop("executor", None)
+    return await idem.execute(tenant, payload, create)
 
 
 @router.get("/v1/bots/{bot_id}", openapi_extra=_READ, responses=_ERRORS)
@@ -399,19 +451,9 @@ async def update_bot(
     projects = None if body.projects is None else list(dict.fromkeys(body.projects))
     if projects is not None:
         await _check_projects(found, tenant, projects)
-    runtime: JsonObject | None = None
-    if isinstance(body.runtime, AcpRuntime):
-        try:
-            cwd = normal_path(body.runtime.cwd)
-        except InvalidPath as error:
-            raise MantleError(ErrorCode.VALIDATION_FAILED, str(error), status_code=422) from None
-        if await found.devices.get(tenant, body.runtime.device_id) is None:
-            raise MantleError(
-                ErrorCode.VALIDATION_FAILED, "The device is not one of yours", status_code=422
-            )
-        runtime = {**body.runtime.model_dump(mode="json"), "cwd": cwd}
-    elif body.runtime is not None:
-        runtime = {"kind": "native"}
+    if body.runtime is not None and body.executor is not None:
+        _invalid("Choose one executor format")
+    runtime = await _execution(tenant, found, body.executor or body.runtime)
     changes = BotChanges(
         name=body.name,
         avatar_color=body.avatar_color,

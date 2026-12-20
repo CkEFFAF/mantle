@@ -160,6 +160,37 @@ async def test_bot_http_journey(
             assert (
                 await stranger.post(f"{path}/pause", headers=stranger_headers)
             ).status_code == 404
+            legacy = {"kind": "native"}
+            assert resumed.json()["executor"] == dict(legacy, profile="chat")
+            version = resumed.json()["version"]
+            selection = {"kind": "native", "profile": "quality"}
+            settings = {"version": version, "executor": selection}
+            ambiguous = await owner.patch(
+                path, json=dict(settings, runtime=legacy), headers=headers
+            )
+            assert ambiguous.status_code == 422
+            unknown = {
+                "kind": "local_agent",
+                "agent": "codex",
+                "device_id": str(UUID(int=3203)),
+                "cwd": "/lab",
+            }
+            hidden = await owner.patch(path, json=dict(settings, executor=unknown), headers=headers)
+            assert hidden.status_code == 404
+            switched = await owner.patch(path, json=settings, headers=headers)
+            assert switched.status_code == 200, switched.text
+            assert switched.json()["executor"] == selection
+            assert (await owner.get(path)).json()["executor"] == selection
+            assert (await owner.patch(path, json=settings, headers=headers)).status_code == 409
+            old_client = await owner.patch(
+                path, json={"version": version + 1, "runtime": legacy}, headers=headers
+            )
+            assert old_client.json()["executor"] == dict(legacy, profile="chat")
+            fresh = create(3204, slug="writer", executor=selection)
+            first = await owner.post("/v1/bots", **fresh)  # type: ignore[arg-type]
+            duplicate = await owner.post("/v1/bots", **fresh)  # type: ignore[arg-type]
+            assert first.status_code == 201 and first.json()["executor"] == selection
+            assert duplicate.json() == first.json()
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             owners = ([OWNER, STRANGER],)
