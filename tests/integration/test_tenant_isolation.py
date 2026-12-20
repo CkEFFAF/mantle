@@ -26,6 +26,7 @@ from mantle.core.tenancy import TenantContext
 from mantle.substrate.actions import PostgresActionStore
 from mantle.substrate.agents import PostgresAgentStore
 from mantle.substrate.auth import PostgresTokenStore
+from mantle.substrate.automation_overview import PostgresAutomationOverviewStore
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.calendar_feeds import PostgresFeedStore
 from mantle.substrate.captures import PostgresCaptureStore
@@ -532,6 +533,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresFeedStore,
             PostgresLearningStore,
             PostgresLearningResearchStore,
+            PostgresAutomationOverviewStore,
             PostgresWorkspaceStore,
             PostgresContentStore,
             PostgresPracticeStore,
@@ -735,6 +737,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "save_attempt",
             )
         }
+        | {"PostgresAutomationOverviewStore.overview"}  # test_automation_overview_store.py
         | {  # test_workspace_store.py
             f"PostgresWorkspaceStore.{op}"
             for op in (

@@ -12,6 +12,7 @@ from mantle.context.workspaces import ResolvedSetting, WorkspaceSettings
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.models.routing import PROFILES
+from mantle.substrate.automation_overview import PostgresAutomationOverviewStore
 from mantle.substrate.bots import PostgresBotStore, PostgresTemplateStore
 from mantle.substrate.channels import PostgresChannelStore
 from mantle.substrate.conversations import PostgresConversationStore
@@ -29,12 +30,14 @@ from mantle.substrate.scopes_protocol import (
 )
 from mantle.substrate.workspaces import PostgresWorkspaceStore
 from mantle.substrate.workspaces_protocol import (
+    BUILTINS,
     InvalidSetting,
     LimitExceeded,
     NotFound,
     VersionConflict,
     WorkspaceBot,
 )
+from mantle.workspaces.automation import AutomationOverview, AutomationOverviewService
 from mantle.workspaces.manager import WorkspaceManager
 from mantle.workspaces.service import WorkspaceBootstrap, WorkspaceState
 
@@ -302,6 +305,29 @@ async def effective_settings(
         version=item.version if item else None,
         settings=resolved,
     )
+
+
+@router.get("/v1/automation/overview", openapi_extra=_STANDARD, responses=_ERRORS)
+async def automation_overview(
+    request: Request,
+    principal: BrowserPrincipal,
+    service: Manager,
+    workspace: Annotated[str | None, Query(min_length=1, max_length=36)] = None,
+) -> AutomationOverview:
+    """Return an owner-only snapshot, without expanding trigger inputs or reminder notes."""
+    ctx = principal.tenant()
+    overview = AutomationOverviewService(
+        PostgresAutomationOverviewStore(await identity_database(request))
+    )
+    with _errors():
+        try:
+            return await overview.overview(ctx, workspace)
+        except NotFound:
+            if workspace not in BUILTINS:
+                raise
+            # A direct link may precede the user's first visit to the workspace list.
+            await service.bootstrap.ensure(ctx, create=False)
+            return await overview.overview(ctx, workspace)
 
 
 def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:

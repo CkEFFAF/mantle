@@ -1,6 +1,7 @@
 """Workspace provisioning over HTTP (0007 §3)."""
 
 import asyncio
+from datetime import timedelta
 from pathlib import Path
 from uuid import UUID
 
@@ -18,9 +19,13 @@ from mantle.core.device_pki import init_device_ca
 from mantle.core.fakes import FakeClock
 from mantle.core.secrets import init_secrets
 from mantle.core.settings import PasswordKdfSettings, Settings
+from mantle.core.tenancy import TenantContext
 from mantle.gateway.app import create_app
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.database import Database
+from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.triggers import PostgresTriggerStore
+from mantle.substrate.triggers_protocol import Trigger
 
 PASSWORD = "synthetic cherry sky and sandy fields"
 
@@ -82,12 +87,16 @@ async def test_workspace_bootstrap_http(
             assert (await owner.get("/v1/workspaces")).status_code == 401
             assert (await owner.post("/v1/workspaces/bootstrap")).status_code == 401
             assert (await owner.get("/v1/settings/effective")).status_code == 401
+            assert (await owner.get("/v1/automation/overview")).status_code == 401
             headers = await login(owner, OWNER, step_up=False)
             other_headers = await login(stranger, STRANGER, step_up=False)
             assert (
                 await owner.post("/v1/workspaces/bootstrap")
             ).status_code == 403  # no CSRF header
 
+            empty = await stranger.get("/v1/automation/overview?workspace=research")
+            assert empty.status_code == 200 and empty.json()["key"] == "research"
+            assert empty.json()["bots"] == [] and empty.json()["items"] == []
             before = (await owner.get("/v1/workspaces")).json()
             assert [w["key"] for w in before] == ["research", "learning", "daily"]
             assert all(w["group_id"] is None and not w["bot_ids"] for w in before)
@@ -130,9 +139,11 @@ async def test_workspace_bootstrap_http(
             await _check_workspace_configuration(
                 owner, stranger, headers, other_headers, spaces, origin, transport
             )
+            await _check_overview(owner, stranger, spaces, db, headers)
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             owners = ([OWNER, STRANGER],)
+            conn.execute("DELETE FROM public.triggers WHERE owner_id = ANY(%s::uuid[])", owners)
             conn.execute(
                 "DELETE FROM public.conversations WHERE owner_id = ANY(%s::uuid[])", owners
             )
@@ -143,6 +154,69 @@ async def test_workspace_bootstrap_http(
                 " AND kind IN ('agent', 'project', 'domain')",
                 owners,
             )
+
+
+async def _check_overview(owner, stranger, spaces, db, headers):
+    _, learning, daily = spaces
+    bot = daily["bot_ids"][0]
+    path = "/v1/automation/overview"
+    route = path + "?workspace=" + daily["id"]
+    ctx = TenantContext(OWNER)
+    clock = FakeClock(SystemClock().now())
+    now = clock.now()
+    store = PostgresTriggerStore(db, PostgresEventLog(db, clock))
+    async with store.unit(ctx) as work:
+        await store.create(
+            ctx,
+            Trigger(
+                UUID(int=95421),
+                UUID(bot),
+                "Daily report",
+                "schedule",
+                {"cron": "0 9 * * *"},
+                {"conversation_id": daily["group_id"], "description": "PRIVATE_INSTRUCTIONS"},
+                True,
+                now + timedelta(days=1),
+                now,
+                now,
+                now,
+            ),
+            work,
+        )
+    reply = await owner.get(route)
+    assert reply.status_code == 200 and reply.headers["cache-control"] == "no-store"
+    assert "PRIVATE_INSTRUCTIONS" not in reply.text and "task_template" not in reply.text
+    payload = reply.json()
+    assert payload == (await owner.get(path + "?workspace=daily")).json()
+    assert payload["workspace"] == daily["id"] and payload["key"] == "daily"
+    assert [r["bot_id"] for r in payload["bots"]] == daily["bot_ids"]
+    assert payload["summary"]["schedule"] == payload["bots"][0]["schedule"] == 1
+    assert payload["items"][0]["source"] == "routine"
+    assert payload["summary"]["next_fire_at"] == payload["items"][0]["next_fire_at"]
+    assert payload["summary"]["next_fire_at"]
+    assert (await owner.get(path)).json()["items"] == payload["items"]
+    assert (await owner.get(path + "?workspace=" + learning["id"])).json()["items"] == []
+    assert (await stranger.get(path + "?workspace=daily")).json()["items"] == []
+    denied = await stranger.get(route)
+    assert denied.status_code == 404 and denied.json()["error"]["code"] == "not_found"
+    assert (await owner.get(path + "?workspace=c-no-such-workspace")).status_code == 404
+    for invalid in ("", "a" * 37, "BAD_PRIVATE_SELECTOR"):
+        bad = await owner.get(path, params={"workspace": invalid})
+        assert bad.status_code == 422 and "BAD_PRIVATE_SELECTOR" not in bad.text
+    step = await owner.post("/v1/auth/step-up", json={"password": PASSWORD}, headers=headers)
+    assert step.status_code == 204
+    token = await owner.post(
+        "/v1/tokens",
+        json={
+            "name": "Private browser boundary",
+            "expires_at": (now + timedelta(minutes=10)).isoformat(),
+            "grants": [{"scope_pattern": f"user:{OWNER}", "ops": ["conversations.read"]}],
+        },
+        headers={CSRF_HEADER: step.headers[CSRF_HEADER]},
+    )
+    assert token.status_code == 201
+    forbidden = await owner.get(route, headers={"Authorization": "Bearer " + token.json()["token"]})
+    assert forbidden.status_code == 401
 
 
 async def _check_workspace_configuration(
