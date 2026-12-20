@@ -275,11 +275,15 @@ _HANDLED = (QueueNotFound, QueueChanged, InvalidQueue, InvalidResearch, Research
 
 @router.get("/queue", responses=_ERRORS)
 async def get_queue(
+    request: Request,
     principal: SdkReader,
     service: Service,
     response: Response,
     scope: Annotated[str, Query(min_length=1, max_length=1024)],
 ) -> QueueReply:
+    from .research_sync import reconcile_runs
+
+    await reconcile_runs(request, principal.tenant())
     check_scope_owner(principal, scope)
     response.headers["Cache-Control"] = "no-store"
     return await _view(service, principal.tenant(), scope)
@@ -435,11 +439,71 @@ async def failed(
 
 @router.post("/queue/items/{item_id}/finished", openapi_extra=_WRITE, responses=_ERRORS)
 async def finished(
-    item_id: UUID, body: FinishedBody, principal: SdkWriter, service: Service
+    request: Request, item_id: UUID, body: FinishedBody, principal: SdkWriter, service: Service
 ) -> ItemReply:
+    ctx = principal.tenant()
     try:
-        return _item(
-            await service.finished(principal.tenant(), item_id, body.exit_code, body.run_id)
-        )
+        item = await service.finished(ctx, item_id, body.exit_code, body.run_id)
     except _HANDLED as error:
         _fail(error)
+    if item.run_id is not None:
+        await _close_after_exit(request, ctx, item, body.exit_code)
+    return _item(item)
+
+
+async def _close_after_exit(
+    request: Request, ctx: TenantContext, item: QueueItem, exit_code: int
+) -> None:
+    """The process is gone: if the script never ended its run (no SDK, crash, kill), end it here so
+    the run, the experiment and the variant all agree. Reason: a delivered stop request decides
+    stopped_by_user / rule / bot; exit 0 = finished; killed by a signal = crashed; otherwise failed."""
+    import logging
+
+    from mantle.research.runs import Runs
+    from mantle.substrate.experiments import PostgresExperimentStore
+    from mantle.substrate.experiments_protocol import ExperimentChanges
+    from mantle.substrate.research_auto import PostgresAutoStore
+
+    try:
+        database = await identity_database(request)
+        clock: Clock = request.app.state.research_clock
+        runs = Runs(PostgresRunInfoStore(database), PostgresResearchStore(database), clock.now)
+        info = await runs.store.get(ctx, item.run_id)
+        if info.end_reason is not None:
+            return
+        stops = [
+            s
+            for s in await PostgresAutoStore(database).stops(ctx, states=("delivered",))
+            if s.queue_item_id == item.id
+        ]
+        if stops:
+            who = stops[0].requested_by.get("kind")
+            reason = {"rule": "stopped_by_rule", "bot": "stopped_by_bot"}.get(
+                str(who), "stopped_by_user"
+            )
+            note = stops[0].reason
+        elif exit_code == 0:
+            reason, note = "finished", "进程正常退出"
+        elif exit_code < 0 or exit_code in (137, 143):
+            reason, note = "crashed", f"进程被信号结束（退出码 {exit_code}）"
+        else:
+            reason, note = "failed", f"进程异常退出（退出码 {exit_code}）"
+        rule_id = stops[0].requested_by.get("id") if stops and reason == "stopped_by_rule" else None
+        await runs.end(
+            ctx, item.run_id, reason, note, stop_rule_id=UUID(rule_id) if rule_id else None
+        )  # type: ignore[arg-type]
+        experiments = PostgresExperimentStore(database)
+        run = await experiments.get(ctx, item.run_id)
+        if run is not None and run.status == "running":
+            status = (
+                "finished"
+                if reason in ("finished", "stopped_by_user", "stopped_by_rule", "stopped_by_bot")
+                else reason
+            )
+            await experiments.update(
+                ctx, item.run_id, ExperimentChanges(status=status), clock.now()
+            )  # type: ignore[arg-type]
+    except Exception:  # noqa: BLE001 - the queue state is already recorded; never fail the worker's report
+        logging.getLogger("mantle.research.sync").warning(
+            "Closing the run after process exit failed"
+        )

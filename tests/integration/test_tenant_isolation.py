@@ -765,7 +765,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             )
         }
         | {  # test_research_runs_store.py
-            f"PostgresRunInfoStore.{op}" for op in ("get", "for_variant", "save")
+            f"PostgresRunInfoStore.{op}" for op in ("get", "for_variant", "open_runs", "save")
         }
         | {  # test_research_events_store.py
             f"PostgresEventStore.{op}"

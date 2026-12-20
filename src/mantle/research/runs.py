@@ -8,11 +8,12 @@ any open run → ``running``, otherwise any finished run → ``done`` (``abandon
 
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import UUID
 
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.substrate.experiments_protocol import ExperimentStore
 from mantle.substrate.research_protocol import ResearchStore, VariantStatus
 from mantle.substrate.research_runs_protocol import (
     EndReason,
@@ -24,6 +25,8 @@ from mantle.substrate.research_runs_protocol import (
     check_checkpoint,
     check_snapshot,
 )
+
+STALE_AFTER = timedelta(minutes=10)
 
 
 class Runs:
@@ -135,3 +138,36 @@ class Runs:
         await self.archive.save_variant(
             ctx, replace(variant, status=status), self._now(), expected=variant.version
         )
+
+    async def close_from_experiment(
+        self, ctx: TenantContext, experiment_id: UUID, status: str, note: str = ""
+    ) -> RunInfo | None:
+        """An experiment left ``running`` outside the research path (old SDK, import, heartbeat
+        timeout): record the same end reason so the run and its variant stop showing as running."""
+        if status not in ("finished", "failed", "crashed"):
+            return None
+        try:
+            info = await self.store.get(ctx, experiment_id)
+        except RunNotFound:
+            return None
+        if info.end_reason is not None:
+            return info
+        return await self.end(ctx, experiment_id, status, note or "按实验状态补记")  # type: ignore[arg-type]
+
+    async def reconcile(
+        self, ctx: TenantContext, experiments: ExperimentStore, stale_after: timedelta = STALE_AFTER
+    ) -> list[RunInfo]:
+        """Bring open runs in line with their experiments: silent ones become ``crashed`` (same rule
+        as the experiments list), ended ones get their end reason; variants are refreshed."""
+        now = self._now()
+        await experiments.mark_stale(ctx, now - stale_after, now)
+        closed: list[RunInfo] = []
+        for info in await self.store.open_runs(ctx):
+            run = await experiments.get(ctx, info.experiment_id)
+            if run is None or run.status == "running":
+                continue
+            note = "心跳中断超过 10 分钟，判定崩溃" if run.status == "crashed" else "按实验状态补记"
+            done = await self.close_from_experiment(ctx, info.experiment_id, run.status, note)
+            if done is not None:
+                closed.append(done)
+        return closed

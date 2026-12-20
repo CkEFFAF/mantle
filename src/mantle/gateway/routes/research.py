@@ -311,6 +311,7 @@ def _repo(r: Repo) -> RepoReply:
 
 @router.get("/ideas", openapi_extra=_READ, responses=_ERRORS)
 async def list_ideas(
+    request: Request,
     response: Response,
     principal: SdkReader,
     service: Service,
@@ -318,6 +319,9 @@ async def list_ideas(
     q: Annotated[str | None, Query(max_length=200)] = None,
     status: IdeaStatus | None = None,
 ) -> list[IdeaReply]:
+    from .research_sync import reconcile_runs
+
+    await reconcile_runs(request, principal.tenant())
     check_scope_owner(principal, scope)
     response.headers["Cache-Control"] = "no-store"
     return [_idea(t) for t in await service.tree(principal.tenant(), scope, q=q, status=status)]
@@ -402,8 +406,11 @@ async def create_variant(body: VariantBody, principal: SdkWriter, service: Servi
 
 @router.get("/variants/{variant_id}", openapi_extra=_READ, responses=_ERRORS)
 async def get_variant(
-    variant_id: UUID, response: Response, principal: SdkReader, service: Service
+    request: Request, variant_id: UUID, response: Response, principal: SdkReader, service: Service
 ) -> VariantReply:
+    from .research_sync import reconcile_runs
+
+    await reconcile_runs(request, principal.tenant())
     response.headers["Cache-Control"] = "no-store"
     try:
         return _variant(await service.store.get_variant(principal.tenant(), variant_id))
