@@ -62,7 +62,7 @@ def check_visual(spec: JsonObject, about: JsonObject) -> None:
         if (
             not isinstance(step, dict)
             or not isinstance(step.get("caption"), str)
-            or len(step["caption"]) > 200
+            or len(str(step["caption"])) > 200
         ):
             raise InvalidLearning("steps")
     legend = spec.get("legend", [])
