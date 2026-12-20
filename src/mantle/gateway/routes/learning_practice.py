@@ -9,7 +9,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock, JsonObject
-from mantle.learning.practice import Practice, interview_recap, next_angle, retrievability
+from mantle.learning.practice import (
+    Practice,
+    WeekActivity,
+    interview_recap,
+    next_angle,
+    retrievability,
+)
 from mantle.substrate.learning import PostgresLearningStore
 from mantle.substrate.learning_practice import PostgresPracticeStore
 from mantle.substrate.learning_practice_protocol import Feynman, Interview
@@ -331,9 +337,13 @@ class BookProgress(_Body):
     final: int
     sections: int
     read: int
+    points: int
+    joined: int
+    levels: list[int]
 
 
 class OverviewReply(_Body):
+    week: WeekActivity
     spaces: int
     points: int
     levels: list[int]
@@ -356,31 +366,56 @@ async def overview(
     database = await identity_database(request)
     content, exams = PostgresContentStore(database), PostgresExamStore(database)
     levels = [0, 0, 0, 0, 0]
-    for m in await service.mastery(ctx, None):
+    snapshot, week = await service.snapshot(ctx, None)
+    mastery_by_id = {m.node_id: m.level for m in snapshot}
+    for m in snapshot:
         levels[m.level] += 1
     books = []
-    for book in (await content.books(ctx))[:20]:
+    active = [b for b in await content.books(ctx) if b.status != "archived"]
+    members: dict[UUID, dict[UUID, bool]] = {}
+    for book in active[:20]:
         chapters = await content.chapters(ctx, book.id)
+        if book.space_id not in members:
+            members[book.space_id] = {
+                member.node_id: member.state == "joined"
+                for member in await service.web.memberships(ctx, book.space_id)
+            }
+        membership = members[book.space_id]
+        ids = {
+            nid
+            for c in chapters
+            for nid in c.node_ids
+            if nid in membership and nid in mastery_by_id
+        }
+        distribution = [0] * 5
+        for nid in ids:
+            distribution[mastery_by_id[nid]] += 1
         sections = [s for c in chapters for s in await content.sections(ctx, c.id)]
         books.append(
             BookProgress(
                 book_id=book.id,
                 title=book.title,
+                points=len(ids),
+                joined=sum(membership[nid] for nid in ids),
+                levels=distribution,
                 chapters=len(chapters),
                 final=sum(1 for c in chapters if c.status == "final"),
                 sections=len(sections),
                 read=sum(1 for s in sections if s.read_at is not None),
             )
         )
-    sessions = await exams.sessions(ctx, limit=1)
-    last = sessions[0] if sessions else None
+    visible = {b.id for b in active}
+    last = next((s for s in await exams.sessions(ctx) if s.book_id in visible), None)
     return OverviewReply(
+        week=week,
         spaces=len(await service.web.spaces(ctx)),
         points=sum(levels),
         levels=levels,
         due_reviews=len(await service.due(ctx, None, 50)),
         books=books,
         last_exam={
+            "id": str(last.id),
+            "book_id": str(last.book_id),
             "kind": last.kind,
             "score": last.score,
             "state": last.state,

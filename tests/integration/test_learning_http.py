@@ -323,6 +323,7 @@ async def test_learning_web_http(
             ).status_code == 404
             archived = await owner.patch(book_path, json=archive, headers=mine)
             assert archived.json()["status"] == "archived"
+            assert (await owner.get("/v1/learning/overview")).json()["books"] == []
             restored = await owner.patch(
                 book_path,
                 json={"version": archived.json()["version"], "archived": False},
@@ -575,6 +576,18 @@ async def test_learning_web_http(
             )
             assert finished.status_code == 200 and finished.json()["score"] == 1
             assert finished.json()["question_count"] == 1
+            overview = await owner.get("/v1/learning/overview")
+            assert overview.headers["cache-control"] == "no-store"
+            stats = overview.json()
+            assert stats["last_exam"]["id"] == sid and stats["last_exam"]["book_id"] == book_id
+            assert stats["week"]["reviews"] >= 1
+            progress = stats["books"][0]
+            assert progress["book_id"] == book_id
+            assert 0 <= progress["joined"] <= progress["points"]
+            assert sum(progress["levels"]) == progress["points"] > 0
+            private = (await stranger.get("/v1/learning/overview")).json()
+            assert private["books"] == [] and private["last_exam"] is None
+            assert not any(private["week"].values())
             assert (
                 await owner.post(
                     f"/v1/learning/exam/sessions/{sid}/finish", json={"version": 1}, headers=mine

@@ -9,7 +9,7 @@ and evidence, never from a stored level.
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
@@ -237,6 +237,14 @@ class Mastery:
     confirmed_links: int
     angles: int
     checks: tuple[tuple[int, str, bool], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class WeekActivity:
+    links: int = 0
+    reviews: int = 0
+    feynman_pass: int = 0
+    interview_pass: int = 0
 
 
 def level_of(
@@ -490,14 +498,38 @@ class Practice:
         return saved
 
     async def mastery(self, ctx: TenantContext, space_id: UUID | None) -> list[Mastery]:
+        points, _ = await self.snapshot(ctx, space_id)
+        return points
+
+    async def snapshot(
+        self, ctx: TenantContext, space_id: UUID | None
+    ) -> tuple[list[Mastery], WeekActivity]:
+        """Reuse one set of evidence for mastery and observations since Monday UTC."""
         if space_id is not None:
             ids = tuple(m.node_id for m in await self.web.memberships(ctx, space_id))
         else:
             ids = tuple(n.id for n in await self.web.nodes(ctx))
         if not ids:
-            return []
+            return [], WeekActivity()
         links = await self.web.links(ctx, statuses=("accepted",), node_ids=ids)
         evidence = await self.store.evidence(ctx, ids)
         reviews = {r.node_id: r for r in await self.store.reviews(ctx, ids)}
         now = self._now()
-        return [level_of(nid, links, evidence, reviews.get(nid), now) for nid in ids]
+        today = now.astimezone(UTC)
+        monday = today.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(
+            days=today.weekday()
+        )
+        recent = [e.kind for e in evidence if e.at is not None and monday <= e.at <= now]
+        week = WeekActivity(
+            links=sum(
+                1
+                for link in links
+                if link.verified
+                and link.created_at is not None
+                and monday <= link.created_at <= now
+            ),
+            reviews=recent.count("review"),
+            feynman_pass=recent.count("feynman_pass"),
+            interview_pass=recent.count("interview_pass"),
+        )
+        return [level_of(nid, links, evidence, reviews.get(nid), now) for nid in ids], week

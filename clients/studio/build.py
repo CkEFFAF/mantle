@@ -51,6 +51,7 @@ def main() -> None:
         "learning-practice.js",
         "learning-quiz.js",
         "learning-exam.js",
+        "learning-overview.js",
         "research-notices.js",
         "research-queue.js",
         "research-auto.js",

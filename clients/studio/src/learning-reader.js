@@ -276,7 +276,7 @@ function liveReaderHtml() {
 }
 const sampleBook = PANEL_EXTRA.book;
 PANEL_EXTRA.book = () => LIVE.on ? liveReaderHtml() : sampleBook();
-for (const id of ['course','lover','topics','cards','kmap']) {
+for (const id of ['course','topics','cards','kmap']) {
   const example = PANEL_EXTRA[id];
   PANEL_EXTRA[id] = () => !LIVE.on || (id === 'kmap' && realCourse()) ? example() :
     readerUnavailable(id === 'kmap' ? '暂无可用的知识网。' : '此面板尚未接入学习数据。');
