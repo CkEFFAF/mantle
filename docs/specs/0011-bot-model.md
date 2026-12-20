@@ -17,7 +17,7 @@
 | 记忆 | 它记得什么、能读谁的记忆 | 私有作用域 `…/bot:<slug>`（自己的沉淀）+ 可读范围（m35 §2.3 `readers`） | 私有记忆已有；可读范围是 W-06 |
 | 设备 | 它能在哪些设备上做事 | `home_device`、`allowed_devices`（放置，m08 §4.2） | 已有 |
 | 执行方式 | 它的「大脑」在哪里运行 | `executor`（§4），现为 `runtime` | 已有 native / acp，需扩展 |
-| 职能 | 它负责哪些固定工作 | `bot_duties`（0007 §3） | **新增** |
+| 职能 | 它负责哪些固定工作 | `bot_duties`（0007 §3） | 已有（0072，`cafe30f`） |
 | 权限 | 每类动作直接做、先问还是禁止 | `permission_mode`（m08 动作类别），连接器工具映射到动作类别 | 已有 |
 
 ## 2. 能力：工具、MCP、skill
@@ -125,7 +125,7 @@
 | 编号 | 内容 | 依赖 |
 | --- | --- | --- |
 | B-01 | `executor` 字段与迁移（兼容 `runtime`）、`fallback` 语义、`/v1/devices/{id}/agents` | — |
-| B-02 | 职能：`bot_duties`、任务表加列、职能注册、学习的生成 / 出题 / 改写 / 图解改为职能任务、反馈转记忆 | B-01 |
+| B-02 ✅ | 职能（已由 0072 等提交完成）：`bot_duties`、任务表加列、职能注册、学习的生成 / 出题 / 改写 / 图解改为职能任务、反馈转记忆 | B-01 |
 | B-03 | skill：`skills`、`bot_skills`、内置 skill、`skill.load` / `skill.file` 工具、上下文清单 | — |
 | B-04 | 设备侧 MCP 按 Bot 动态暴露 Mantle 工具与 skill 工具；任务租约内的职能工具；与 native 路径同一组检查 | B-01、B-02、B-03 |
 | B-05 | `bot_connectors` 与连接器工具代理（native 与本地 Agent 共用） | W-04 |
