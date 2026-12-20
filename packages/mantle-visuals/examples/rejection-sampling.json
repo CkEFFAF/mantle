@@ -1,0 +1,113 @@
+{
+  "renderer": "1",
+  "title": "拒绝采样：目标模型逐个核对草稿",
+  "skin": "chalk",
+  "chalk": "tidy",
+  "components": [
+    {
+      "id": "prompt",
+      "type": "label",
+      "text": "最好的宠物是 ___",
+      "align": "center",
+      "size": 18
+    },
+    {
+      "id": "cat",
+      "type": "pictogram",
+      "name": "cat",
+      "label": "猫"
+    },
+    {
+      "id": "dog",
+      "type": "pictogram",
+      "name": "dog",
+      "label": "狗"
+    },
+    {
+      "id": "p",
+      "type": "bars",
+      "items": [
+        {
+          "label": "草稿 q(猫)",
+          "value": 0.7,
+          "role": "k"
+        },
+        {
+          "label": "目标 p(猫)",
+          "value": 0.35,
+          "role": "q"
+        }
+      ],
+      "max": 1
+    },
+    {
+      "id": "rule",
+      "type": "label",
+      "text": "min(1, p/q) = 0.5",
+      "align": "center"
+    }
+  ],
+  "layout": {
+    "type": "column",
+    "items": [
+      "prompt",
+      {
+        "type": "beside",
+        "items": [
+          {
+            "type": "beside",
+            "items": [
+              "cat",
+              "dog"
+            ]
+          },
+          "p"
+        ],
+        "weight": 4
+      },
+      "rule"
+    ]
+  },
+  "steps": [
+    {
+      "say": "草稿模型很快猜了一个词：猫。",
+      "show": [
+        "prompt",
+        "cat"
+      ],
+      "hi": [
+        "cat"
+      ]
+    },
+    {
+      "say": "目标模型也算一遍：它觉得猫没那么确定。",
+      "show": [
+        "p"
+      ],
+      "grow": [
+        "p"
+      ]
+    },
+    {
+      "say": "按 min(1, p/q) 掷硬币：一半机会留下。",
+      "show": [
+        "rule"
+      ],
+      "hi": [
+        "rule"
+      ]
+    },
+    {
+      "say": "这次没留下：换成目标模型自己选的「狗」。",
+      "show": [
+        "dog"
+      ],
+      "x": [
+        "cat"
+      ],
+      "o": [
+        "dog"
+      ]
+    }
+  ]
+}

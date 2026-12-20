@@ -99,8 +99,9 @@ function styleBlock(skinName, chalk) {
     `.mv text{fill:var(--fg);font-size:14px;dominant-baseline:middle}` +
     `.mv .s{fill:var(--surface);stroke:var(--line);stroke-width:${s.stroke}}` +
     `.mv .ln{fill:none;stroke:var(--line);stroke-width:${s.stroke};stroke-linecap:round;stroke-linejoin:round}` +
-    `.mv .r-hi{stroke:var(--hi)!important;stroke-width:${s.stroke + 1.2}}.mv text.r-hi{fill:var(--hi)}` +
-    `.mv .r-o{stroke:var(--o)!important}.mv text.r-o{fill:var(--o)}.mv .r-x{stroke:var(--x)!important}.mv text.r-x{fill:var(--x)}` +
+    `.mv .r-hi{stroke:var(--hi)!important;stroke-width:${s.stroke + 1.2}}` +
+    `.mv .r-o{stroke:var(--o)!important}.mv .r-x{stroke:var(--x)!important}` +
+    `.mv text.r-hi{fill:var(--hi);stroke:none!important;font-weight:600}.mv text.r-o{fill:var(--o);stroke:none!important}.mv text.r-x{fill:var(--x);stroke:none!important}` +
     `.mv .flow{fill:none;stroke:var(--hi);stroke-width:${s.stroke + 1.4};stroke-dasharray:8 10;stroke-linecap:round}` +
     `.mv .probe{fill:var(--hi)}.mv .cap{font-size:15px}</style>` +
     (skinName === "chalk" ? chalkDefs(chalk) : "");
@@ -222,7 +223,7 @@ const COMPONENTS = {
     const s = Math.min(b[2], b[3]) / 100;
     const ox = b[0] + (b[2] - 100 * s) / 2, oy = b[1] + (b[3] - 100 * s) / 2;
     const label = c.label ? interpolate(c.label, scope) : "";
-    return [el(c.id, "shape", b, (st) => `<g transform="translate(${r1(ox)} ${r1(oy)}) scale(${r1(s * 100) / 100})"><path class="ln${roleClass(st)}" d="${d || ""}" style="stroke:var(--fg);stroke-width:${r1(3 / Math.max(s, 0.3))}"${dash(st, 300)}${chalkAttr(c.id, 300, ctx.skin, ctx.chalk)}/></g>` + (label ? `<text x="${r1(b[0] + b[2] / 2)}" y="${r1(b[1] + b[3] + 10)}" text-anchor="middle" style="font-size:12px">${esc(label)}</text>` : ""), { len: 300 })];
+    return [el(c.id, "shape", b, (st) => `<g transform="translate(${r1(ox)} ${r1(oy)}) scale(${r1(s * 100) / 100})"><path class="ln${roleClass(st)}" d="${d || ""}" style="stroke:var(--fg);stroke-width:${r1(3 / Math.max(s, 0.3))}"${dash(st, 300)}${chalkAttr(c.id, 300, ctx.skin, ctx.chalk)}/></g>` + (label ? `<text x="${r1(b[0] + b[2] / 2)}" y="${r1(b[1] + b[3] - 4)}" text-anchor="middle" style="font-size:14px">${esc(label)}</text>` : ""), { len: 300 })];
   },
   tokens(c, b, scope, ctx) {
     const items = c.items || [];
@@ -254,7 +255,7 @@ const COMPONENTS = {
     const size = Math.min((b[2] - lw) / cols, (b[3] - th) / rows);
     const x0 = b[0] + lw + (b[2] - lw - size * cols) / 2, y0 = b[1] + th + (b[3] - th - size * rows) / 2;
     const flat = vals.flat().map((v) => Number(v) || 0);
-    const max = Math.max(1e-9, ...flat.map(Math.abs));
+    const max = c.max || Math.max(1e-9, ...flat.map(Math.abs)); // share `max` across panels to keep one scale
     const out = [];
     for (let r = 0; r < rows; r++) for (let q = 0; q < cols; q++) {
       const v = vals[r] ? vals[r][q] : "";

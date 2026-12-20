@@ -1,0 +1,12 @@
+{
+  "renderer": "1",
+  "title": "自由素材：Agent 手写的 SVG 动图也能放进步骤里",
+  "components": [
+    {"id": "orbit", "type": "svg", "markup": "<svg viewBox=\"0 0 200 120\"><ellipse cx=\"100\" cy=\"60\" rx=\"80\" ry=\"36\" fill=\"none\" stroke=\"var(--line)\" stroke-dasharray=\"4 4\"/><circle cx=\"100\" cy=\"60\" r=\"14\" fill=\"var(--hi)\"/><circle r=\"7\" fill=\"var(--q)\"><animateMotion dur=\"3s\" repeatCount=\"indefinite\" path=\"M180 60 A80 36 0 1 1 20 60 A80 36 0 1 1 180 60\"/></circle></svg>", "weight": 3},
+    {"id": "note", "type": "label", "text": "一圈 = 一个周期", "align": "center"}
+  ],
+  "steps": [
+    {"say": "这一段动画是 Agent 自己画的 SVG：组件表达不了的，就自己画。", "show": ["orbit"]},
+    {"say": "它照样能配字幕、能和组件一起按步出现。", "show": ["note"], "hi": ["note"]}
+  ]
+}

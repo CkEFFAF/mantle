@@ -4,6 +4,12 @@ import { H, W, finalFrames, render, timeline } from "./visuals.js";
 
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
+function fit(text, px) {
+  let w = 0, out = "";
+  for (const ch of String(text)) { w += /[\u2e80-\uffff]/.test(ch) ? 12 : 7; if (w > px) return out + "…"; out += ch; }
+  return out;
+}
+
 // Every step's final frame in reading order with its caption: what an author (or a multimodal
 // model) looks at to self-check, and what the approval card shows.
 export function sheetSvg(spec, opts = {}) {
@@ -21,7 +27,7 @@ export function sheetSvg(spec, opts = {}) {
     const say = (spec.steps[k] && (spec.steps[k].say || spec.steps[k].caption)) || "";
     return `<svg class="mv" x="${x}" y="${y}" width="${fw}" height="${fh}" viewBox="0 0 ${W} ${H}">${inner}</svg>` +
       `<rect x="${x}" y="${y}" width="${fw}" height="${fh}" fill="none" stroke="#c9ccd1"/>` +
-      `<text x="${x}" y="${y + fh + 16}" font-size="12" font-family="system-ui, sans-serif" fill="#333">${k + 1}. ${esc(say).slice(0, 60)}</text>`;
+      `<text x="${x}" y="${y + fh + 16}" font-size="12" font-family="system-ui, sans-serif" fill="#333">${k + 1}. ${esc(fit(say, fw - 20))}</text>`;
   });
   const title = spec.title ? esc(spec.title) : "联系表";
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="100%" height="100%" fill="#fff"/><text x="${gap}" y="26" font-size="15" font-family="system-ui, sans-serif" fill="#111">${title} · ${frames.length} 步</text>${parts.join("")}</svg>`;
