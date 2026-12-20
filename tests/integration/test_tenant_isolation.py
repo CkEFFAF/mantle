@@ -698,6 +698,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "save_section",
                 "revisions",
                 "notes",
+                "get_note",
                 "save_note",
                 "delete_note",
             )

@@ -338,6 +338,17 @@ async def test_learning_web_http(
                     headers=theirs,
                 )
             ).status_code == 404
+            note_path = f"/v1/learning/notes/{note.json()['id']}"
+            assert (await owner.delete(note_path, headers=mine)).status_code == 422
+            assert (
+                await stranger.delete(note_path + "?version=1", headers=theirs)
+            ).status_code == 404
+            changed = await owner.patch(
+                note_path, json={"body": "改过的笔记", "version": 1}, headers=mine
+            )
+            assert changed.status_code == 200 and changed.json()["version"] == 2
+            assert (await owner.delete(note_path + "?version=1", headers=mine)).status_code == 409
+            assert (await owner.delete(note_path + "?version=2", headers=mine)).status_code == 204
             # Practice: review, Feynman, interview, mastery.
             due = await owner.get(f"/v1/learning/review/due?space={space['id']}")
             assert due.status_code == 200 and due.json()

@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Annotated, Literal, NoReturn
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
@@ -464,9 +464,7 @@ async def update_note(
 ) -> NoteReply:
     ctx = principal.tenant()
     try:
-        current = next((n for n in await service.content.notes(ctx) if n.id == note_id), None)
-        if current is None:
-            raise LearningNotFound
+        current = await service.content.get_note(ctx, note_id)
         changed = replace(
             current,
             title=body.title.strip() if body.title is not None else current.title,
@@ -480,9 +478,14 @@ async def update_note(
 
 
 @router.delete("/notes/{note_id}", status_code=204, openapi_extra=_WRITE, responses=_ERRORS)
-async def delete_note(note_id: UUID, principal: BrowserPrincipal, service: Service) -> Response:
+async def delete_note(
+    note_id: UUID,
+    principal: BrowserPrincipal,
+    service: Service,
+    version: Annotated[int, Query(ge=1, le=2147483647)],
+) -> Response:
     try:
-        await service.content.delete_note(principal.tenant(), note_id)
+        await service.content.delete_note(principal.tenant(), note_id, expected=version)
     except _HANDLED as error:
         _fail(error)
     return Response(status_code=204)

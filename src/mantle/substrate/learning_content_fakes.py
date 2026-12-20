@@ -205,6 +205,12 @@ class InMemoryContentStore:
             reverse=True,
         )
 
+    async def get_note(self, ctx: TenantContext, note_id: UUID) -> Note:
+        row = self._notes.get((ctx.user_id, note_id))
+        if row is None:
+            raise LearningNotFound
+        return row
+
     async def save_note(
         self, ctx: TenantContext, note: Note, now: datetime, *, expected: int | None = None
     ) -> Note:
@@ -212,6 +218,10 @@ class InMemoryContentStore:
             raise LearningNotFound
         return _put(self._notes, ctx.user_id, note, expected, {"created_at": now})
 
-    async def delete_note(self, ctx: TenantContext, note_id: UUID) -> None:
-        if self._notes.pop((ctx.user_id, note_id), None) is None:
-            raise LearningNotFound
+    async def delete_note(
+        self, ctx: TenantContext, note_id: UUID, *, expected: int | None = None
+    ) -> None:
+        row = await self.get_note(ctx, note_id)
+        if expected is not None and expected != row.version:
+            raise LearningConflict(row.version)
+        del self._notes[ctx.user_id, note_id]

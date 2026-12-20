@@ -202,9 +202,14 @@ async def test_notes(stores: tuple[ContentStore, LearningStore]) -> None:
     for attempt in (
         content.save_note(THEM, Note(uid(22), space.id, "x", ""), NOW),
         content.save_note(THEM, replace(note, title="x"), NOW, expected=2),
+        content.get_note(THEM, note.id),
+        content.delete_note(THEM, note.id, expected=1),
         content.delete_note(THEM, note.id),
     ):
         with pytest.raises(LearningNotFound):
             await attempt
+    with pytest.raises(LearningConflict):
+        await content.delete_note(ME, note.id, expected=1)
+    assert await content.get_note(ME, note.id) == edited
     await content.delete_note(ME, note.id)
     assert await content.notes(ME) == []

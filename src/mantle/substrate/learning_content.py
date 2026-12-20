@@ -105,6 +105,7 @@ _NOTES = (
     "SELECT " + _NOTE + " FROM public.learn_notes WHERE owner_id=$1"
     " AND ($2::uuid IS NULL OR space_id=$2) ORDER BY created_at DESC, id DESC LIMIT 200"
 )
+_NOTE_GET = "SELECT " + _NOTE + " FROM public.learn_notes WHERE owner_id=$1 AND id=$2"
 _NOTE_NEW = (
     "INSERT INTO public.learn_notes(owner_kind,owner_id,id,space_id,title,body,origin,public,"
     "created_at,updated_at) VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$8) RETURNING " + _NOTE
@@ -114,7 +115,10 @@ _NOTE_SET = (
     "version=version+1 WHERE owner_id=$1 AND id=$2 AND version=$8 RETURNING " + _NOTE
 )
 _NOTE_VERSION = "SELECT version FROM public.learn_notes WHERE owner_id=$1 AND id=$2"
-_NOTE_DEL = "DELETE FROM public.learn_notes WHERE owner_id=$1 AND id=$2 RETURNING id"
+_NOTE_DEL = (
+    "DELETE FROM public.learn_notes WHERE owner_id=$1 AND id=$2"
+    " AND ($3::int IS NULL OR version=$3) RETURNING id"
+)
 
 
 def _json(value: Any) -> Any:
@@ -453,6 +457,14 @@ class PostgresContentStore:
             return [_note(r) for r in await conn.fetch(_NOTES, ctx.user_id, space_id)]
 
     @tenant_query
+    async def get_note(self, ctx: TenantContext, note_id: UUID) -> Note:
+        async with self._db.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(_NOTE_GET, ctx.user_id, note_id)
+        if row is None:
+            raise LearningNotFound
+        return _note(row)
+
+    @tenant_query
     async def save_note(
         self, ctx: TenantContext, note: Note, now: datetime, *, expected: int | None = None
     ) -> Note:
@@ -492,7 +504,9 @@ class PostgresContentStore:
         return _note(row)
 
     @tenant_query
-    async def delete_note(self, ctx: TenantContext, note_id: UUID) -> None:
+    async def delete_note(
+        self, ctx: TenantContext, note_id: UUID, *, expected: int | None = None
+    ) -> None:
         async with self._db.tenant_transaction(ctx) as conn:
-            if await conn.fetchval(_NOTE_DEL, ctx.user_id, note_id) is None:
-                raise LearningNotFound
+            if await conn.fetchval(_NOTE_DEL, ctx.user_id, note_id, expected) is None:
+                raise await _conflict(conn, _NOTE_VERSION, ctx.user_id, note_id)
