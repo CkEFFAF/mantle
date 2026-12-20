@@ -88,7 +88,8 @@ async function researchSelect(scope) {
 }
 async function researchLoadArchive(state) {
   const revision = state.revision = (state.revision || 0) + 1;
-  state.loading = true; state.error = false;
+  state.loading = true; state.error = false; state.code = null; state.codeOrigin = null;
+  liveCodePaint();
   try {
     const result = await API.get('/v1/research/ideas?scope=' + encodeURIComponent(state.scope));
     if (researchCurrent !== state || revision !== state.revision) return;
@@ -127,6 +128,7 @@ async function researchLoadRuns(state,id) {
   } catch { rows = false }
   if (state !== researchCurrent || revision !== state.revision) return;
   state.runs.set(id,rows);
+  liveCodePaint();
   liveBaselinePaint();
   liveBoardPaint();
   if (state.variant === id) document.querySelectorAll('[data-live-runs]').forEach(el => { el.innerHTML = researchRuns(state,id) });
@@ -222,13 +224,15 @@ function researchArchive() {
     <section><h3>变体谱系 <span class="muted num small">${idea.variants.length}</span></h3><div class="xline">${researchLineage(idea,v?.id)}</div></section>
     ${v ? `<div class="xvd" id="xvd"><div class="xvdh"><span class="sd ${researchState(v.status)}"></span><b>${esc(idea.slug)} / ${esc(v.slug)}</b><span>${esc(v.title)}</span>${researchStatus(v.status)}</div>
       <dl class="xdl"><dt>上一版</dt><dd>${parent && parent.idea_id === idea.id ? `<button class="lk" data-research-variant="${parent.id}">${esc(parent.slug)}</button>` : '—'}</dd>
-      <dt>改动</dt><dd>${esc(v.change_summary || '—')}</dd><dt>结果</dt><dd>${esc(v.result_summary || '还没有结果')}</dd></dl></div>
+      <dt>改动</dt><dd>${esc(v.change_summary || '—')}</dd><dt>结果</dt><dd>${esc(v.result_summary || '还没有结果')}</dd>
+      ${v.code_refs?.length ? `<dt>代码</dt><dd><button class="lk" data-code-origin="${v.id}">${ic('code',13)}查看代码引用 · ${v.code_refs.length}</button></dd>` : ''}</dl></div>
       <section class="rruns" data-live-runs>${researchRuns(state,v.id)}</section>` : ''}
     <section><h3>结论与下一步</h3><p>${esc(idea.conclusion || '还没有结论。')}</p></section></div>`;
   return browseShell('exp',researchTree(),doc,'搜想法、变体、改动、结果');
 }
 WS.research.title = '科研'; WS.research.sub = '论文与实验';
 PANEL_EXTRA.exprec = researchArchive;
+PANEL_EXTRA.code = liveCodePanel;
 PANEL_EXTRA.kb = liveLibraryPanel;
 PANEL_EXTRA.draft = liveDraftPanel;
 PANEL_EXTRA.exp = liveBoardPanel;
@@ -259,6 +263,7 @@ renderMain = function () {
   liveReportBind();
   liveLibraryBind();
   liveDraftBind();
+  void liveCodeBind();
   liveBoardBind();
   liveBaselineBind();
 };

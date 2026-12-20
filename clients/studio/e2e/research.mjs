@@ -26,9 +26,13 @@ const idea = {
   tags:['对照'], created_by:creator, created_at:now, updated_at:now, version:1, status:'active',
   conclusion:'继续观察', variants:[variant(3,'first','第一版'),variant(4,'second','第二版')],
 }
+const source = {repo_id:id(30),commit:'a'.repeat(40),path:'spectral/light.py',role:'impl',lines:[12,18]}
+const changed = {...source,commit:'b'.repeat(40),lines:[13,21]}
+idea.variants[0].code_refs = [source, {...source,path:'../private-file'}, {...source,repo_id:id(31),path:'private-other.py'}]
+idea.variants[1].code_refs = [changed,{...source,path:'config/sample.yml',role:'config'}]
 const run = {
   experiment_id:id(5), variant_id:id(3), queue_item_id:null, launched_by:creator,
-  snapshot:{seed:37,checkpoints:[{path:'private-checkpoint'}]}, end_reason:'finished',
+  snapshot:{seed:37,git:{commit:source.commit,branch:'feature/light',dirty:true},checkpoints:[{path:'private-checkpoint'}]}, end_reason:'finished',
   end_note:'private-end', outcome:null, outcome_note:'', stop_rule_id:null, updated_at:now,
 }
 const markdown = '# 光谱分析周报\n\n## 本周结果\n- 对照完成\n- &lt;img src=x&gt;\n'
@@ -60,7 +64,8 @@ function gate() {
   const promise = new Promise(resolve => {release = resolve})
   return {promise,release}
 }
-const session = gate(), delayed = gate()
+const session = gate(), delayed = gate(), repoReply = gate()
+let holdRepos = false
 let holdArchive = false
 const origin = 'https://mantle.invalid'
 const files = new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/app.css','app.css']])
@@ -114,6 +119,11 @@ try {
       return reply(queue(hub))
     }
     if (method === 'GET' && [hub,other].includes(scope)) {
+      if (path === '/v1/research/repos' && holdRepos) await repoReply.promise
+      if (path === '/v1/research/repos') return reply(scope===hub ? [
+        {id:id(30),name:'光谱仓库',scope_id:hub,path:'private-path',remote_url:'private-remote'},
+        {id:id(31),name:'private-repo',scope_id:other},
+      ] : [])
       if (path === '/v1/research/ideas') {
         if (scope === hub && holdArchive) await delayed.promise
         return reply(scope === hub ? [idea] : [])
@@ -267,6 +277,37 @@ try {
   assert.doesNotMatch(await board.innerText(),/收敛曲线|初始对照/)
   assert.deepEqual(unexpected,[])
   assert.deepEqual(errors,[])
+  const code = page.locator('[data-live-code]')
+  await tab('code').click()
+  await code.getByText('光谱仓库 / spectral/light.py').waitFor()
+  await code.getByText('12–18',{exact:true}).waitFor()
+  await code.getByText(/feature\/light（有未提交改动）/).waitFor()
+  assert.equal(await code.locator('.xfiles button').count(),3)
+  assert.doesNotMatch(await code.innerHTML(),/gnn.py|edge-pool|private-/)
+  await code.locator('[data-research-variant]').click()
+  await archive.locator('.xlr[data-research-variant="'+id(4)+'"]').click()
+  await archive.locator('[data-code-origin]').click()
+  await code.getByText('13–21',{exact:true}).waitFor()
+  assert.doesNotMatch(await code.innerText(),/feature\/light/)
+  await code.locator('[data-code-copy]').click()
+  assert.equal(await page.evaluate(()=>window.copied.at(-1)),source.repo_id+'@'+changed.commit+':'+source.path)
+  await code.getByText('父变体 · aaaaaaaa').click()
+  await code.getByText('12–18',{exact:true}).waitFor()
+  await selector.selectOption(other)
+  await code.getByText('当前项目的实验变体还没有代码引用').waitFor()
+  assert.doesNotMatch(await code.innerText(),/光谱仓库|light.py/)
+  holdRepos = true
+  const requestedRepos = page.waitForRequest(r=>new URL(r.url()).pathname==='/v1/research/repos')
+  await selector.selectOption(hub)
+  await requestedRepos
+  await selector.selectOption(other)
+  await code.getByText('当前项目的实验变体还没有代码引用').waitFor()
+  const receivedRepos = page.waitForResponse(r=>new URL(r.url()).pathname==='/v1/research/repos')
+  repoReply.release()
+  await (await receivedRepos).finished()
+  await page.evaluate(() => new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
+  assert.doesNotMatch(await code.innerText(),/光谱仓库|light.py/)
+  await selector.selectOption(hub)
   await tab('draft').click()
   const draft = page.locator('[data-live-draft]')
   await draft.locator('[data-draft-select]').selectOption(documentId)
@@ -288,9 +329,10 @@ try {
   assert.doesNotMatch(await draft.innerText(),/光谱研究草稿|r-03/)
   assert.deepEqual(unexpected,[])
   assert.deepEqual(errors,[])
-  console.log('PASS Studio projects, archive, queue, reports, boards, draft, snapshots and LaTeX export')
+  console.log('PASS Studio projects, archive, queue, reports, boards, code references, draft, snapshots and LaTeX export')
 } finally {
   session.release()
   delayed.release()
+  repoReply.release()
   await browser.close()
 }
