@@ -24,7 +24,9 @@ from .research_protocol import (
     check_variant,
 )
 
-_IDEA = "id,scope_id,slug,title,origin,status,tags,conclusion,created_by,version,created_at,updated_at"
+_IDEA = (
+    "id,scope_id,slug,title,origin,status,tags,conclusion,created_by,version,created_at,updated_at"
+)
 _IDEAS = (
     "SELECT " + _IDEA + " FROM public.research_ideas WHERE owner_id=$1"
     " AND ($2::text IS NULL OR scope_id=$2) ORDER BY updated_at DESC, id LIMIT 500"
@@ -69,7 +71,8 @@ _REPOS = (
 )
 _REPO_NEW = (
     "INSERT INTO public.research_repos(owner_kind,owner_id,id,scope_id,name,device_id,path,"
-    "remote_url,created_at,updated_at) VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$8) RETURNING " + _REPO
+    "remote_url,created_at,updated_at) VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$8) RETURNING "
+    + _REPO
 )
 _REPO_SET = (
     "UPDATE public.research_repos SET name=$3,device_id=$4,path=$5,remote_url=$6,updated_at=$7,"
@@ -89,7 +92,9 @@ _LINK_NEW = (
     " ON CONFLICT DO NOTHING RETURNING " + _LINK
 )
 _LINK_SAME = (
-    "SELECT " + _LINK + " FROM public.research_links WHERE owner_id=$1 AND src_kind=$2 AND src_id=$3"
+    "SELECT "
+    + _LINK
+    + " FROM public.research_links WHERE owner_id=$1 AND src_kind=$2 AND src_id=$3"
     " AND dst_kind=$4 AND coalesce(dst_id::text, dst_key)=coalesce($5::uuid::text, $6) AND rel=$7"
 )
 _LINK_DEL = "DELETE FROM public.research_links WHERE owner_id=$1 AND id=$2 RETURNING id"
@@ -189,15 +194,30 @@ class PostgresResearchStore:
         self, ctx: TenantContext, idea: Idea, now: datetime, *, expected: int | None = None
     ) -> Idea:
         check_idea(idea)
-        values = (idea.slug, idea.title.strip(), idea.origin, idea.status, list(idea.tags), idea.conclusion)
+        values = (
+            idea.slug,
+            idea.title.strip(),
+            idea.origin,
+            idea.status,
+            list(idea.tags),
+            idea.conclusion,
+        )
         async with self._db.tenant_transaction(ctx) as conn:
             try:
                 if expected is None:
                     row = await conn.fetchrow(
-                        _IDEA_NEW, ctx.user_id, idea.id, idea.scope_id, *values, dict(idea.created_by), now
+                        _IDEA_NEW,
+                        ctx.user_id,
+                        idea.id,
+                        idea.scope_id,
+                        *values,
+                        dict(idea.created_by),
+                        now,
                     )
                 else:
-                    row = await conn.fetchrow(_IDEA_SET, ctx.user_id, idea.id, *values, now, expected)
+                    row = await conn.fetchrow(
+                        _IDEA_SET, ctx.user_id, idea.id, *values, now, expected
+                    )
                     if row is None:
                         raise await _conflict(conn, _IDEA_VERSION, ctx.user_id, idea.id)
             except asyncpg.UniqueViolationError:
@@ -247,7 +267,9 @@ class PostgresResearchStore:
                         now,
                     )
                 else:
-                    row = await conn.fetchrow(_VAR_SET, ctx.user_id, variant.id, *values, now, expected)
+                    row = await conn.fetchrow(
+                        _VAR_SET, ctx.user_id, variant.id, *values, now, expected
+                    )
                     if row is None:
                         raise await _conflict(conn, _VAR_VERSION, ctx.user_id, variant.id)
             except asyncpg.UniqueViolationError:
@@ -269,7 +291,9 @@ class PostgresResearchStore:
         values = (repo.name, repo.device_id, repo.path, repo.remote_url)
         async with self._db.tenant_transaction(ctx) as conn:
             if expected is None:
-                row = await conn.fetchrow(_REPO_NEW, ctx.user_id, repo.id, repo.scope_id, *values, now)
+                row = await conn.fetchrow(
+                    _REPO_NEW, ctx.user_id, repo.id, repo.scope_id, *values, now
+                )
             else:
                 row = await conn.fetchrow(_REPO_SET, ctx.user_id, repo.id, *values, now, expected)
                 if row is None:

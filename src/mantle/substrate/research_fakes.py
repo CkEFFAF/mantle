@@ -74,7 +74,9 @@ class InMemoryResearchStore:
         return saved
 
     async def variants(self, ctx: TenantContext, idea_id: UUID) -> list[Variant]:
-        rows = [v for (o, _), v in self._variants.items() if o == ctx.user_id and v.idea_id == idea_id]
+        rows = [
+            v for (o, _), v in self._variants.items() if o == ctx.user_id and v.idea_id == idea_id
+        ]
         return sorted(rows, key=lambda v: (v.created_at or datetime.min, v.id))
 
     async def get_variant(self, ctx: TenantContext, variant_id: UUID) -> Variant:
@@ -102,7 +104,10 @@ class InMemoryResearchStore:
                 raise ResearchConflict(old.version)
         idea_id = old.idea_id if old else variant.idea_id
         if any(
-            o == ctx.user_id and v.id != variant.id and v.idea_id == idea_id and v.slug == variant.slug
+            o == ctx.user_id
+            and v.id != variant.id
+            and v.idea_id == idea_id
+            and v.slug == variant.slug
             for (o, _), v in self._variants.items()
         ):
             raise ResearchConflict(expected or 0)
@@ -138,7 +143,9 @@ class InMemoryResearchStore:
             if old.version != expected:
                 raise ResearchConflict(old.version)
         saved = replace(
-            repo, scope_id=old.scope_id if old else repo.scope_id, version=(old.version + 1) if old else 1
+            repo,
+            scope_id=old.scope_id if old else repo.scope_id,
+            version=(old.version + 1) if old else 1,
         )
         self._repos[key] = saved
         return saved
@@ -164,11 +171,14 @@ class InMemoryResearchStore:
     async def add_link(self, ctx: TenantContext, link: Link, now: datetime) -> Link:
         check_link(link)
         for (o, _), existing in self._links.items():
-            if (
-                o == ctx.user_id
-                and (existing.src_kind, existing.src_id, existing.dst_kind, existing.dst_id, existing.dst_key, existing.rel)
-                == (link.src_kind, link.src_id, link.dst_kind, link.dst_id, link.dst_key, link.rel)
-            ):
+            if o == ctx.user_id and (
+                existing.src_kind,
+                existing.src_id,
+                existing.dst_kind,
+                existing.dst_id,
+                existing.dst_key,
+                existing.rel,
+            ) == (link.src_kind, link.src_id, link.dst_kind, link.dst_id, link.dst_key, link.rel):
                 return existing
         saved = replace(link, created_at=now)
         self._links[(ctx.user_id, link.id)] = saved

@@ -19,8 +19,32 @@ type VariantStatus = Literal["idea", "ready", "queued", "running", "done", "aban
 type LinkOrigin = Literal["field", "mention", "manual"]
 type CounterKind = Literal["F", "C", "B", "T", "G", "D", "M"]
 
-KINDS = ("idea", "variant", "run", "finding", "claim", "baseline", "snapshot", "board", "report", "doc", "paper", "code", "queue_item", "message")
-RELS = ("source", "evidence", "derived_from", "uses_code", "baseline_of", "resolves", "embeds", "mentions")
+KINDS = (
+    "idea",
+    "variant",
+    "run",
+    "finding",
+    "claim",
+    "baseline",
+    "snapshot",
+    "board",
+    "report",
+    "doc",
+    "paper",
+    "code",
+    "queue_item",
+    "message",
+)
+RELS = (
+    "source",
+    "evidence",
+    "derived_from",
+    "uses_code",
+    "baseline_of",
+    "resolves",
+    "embeds",
+    "mentions",
+)
 IDEA_SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
 VARIANT_SLUG = re.compile(r"[a-z0-9][a-z0-9.-]{0,47}")
 
@@ -99,14 +123,23 @@ class Link:
 
 
 def check_scope(ctx: TenantContext, scope_id: str) -> None:
-    if not scope_id.startswith(f"user:{ctx.user_id}/") or "/project:" not in scope_id or len(scope_id) > 1024:
+    if (
+        not scope_id.startswith(f"user:{ctx.user_id}/")
+        or "/project:" not in scope_id
+        or len(scope_id) > 1024
+    ):
         raise InvalidResearch("scope_id")
 
 
 def check_idea(idea: Idea) -> None:
     if IDEA_SLUG.fullmatch(idea.slug) is None:
         raise InvalidResearch("slug")
-    if not idea.title.strip() or len(idea.title) > 120 or len(idea.origin) > 8000 or len(idea.conclusion) > 8000:
+    if (
+        not idea.title.strip()
+        or len(idea.title) > 120
+        or len(idea.origin) > 8000
+        or len(idea.conclusion) > 8000
+    ):
         raise InvalidResearch("title")
     if len(idea.tags) > 16 or any(not t.strip() or len(t) > 40 for t in idea.tags):
         raise InvalidResearch("tags")
@@ -115,13 +148,22 @@ def check_idea(idea: Idea) -> None:
 def check_variant(variant: Variant) -> None:
     if VARIANT_SLUG.fullmatch(variant.slug) is None:
         raise InvalidResearch("slug")
-    if not variant.title.strip() or len(variant.title) > 120 or len(variant.change_summary) > 2000 or len(variant.result_summary) > 4000:
+    if (
+        not variant.title.strip()
+        or len(variant.title) > 120
+        or len(variant.change_summary) > 2000
+        or len(variant.result_summary) > 4000
+    ):
         raise InvalidResearch("title")
     if len(variant.code_refs) > 32:
         raise InvalidResearch("code_refs")
     for ref in variant.code_refs:
         commit = ref.get("commit")
-        if not isinstance(commit, str) or re.fullmatch(r"[0-9a-f]{40}", commit) is None or not isinstance(ref.get("path"), str):
+        if (
+            not isinstance(commit, str)
+            or re.fullmatch(r"[0-9a-f]{40}", commit) is None
+            or not isinstance(ref.get("path"), str)
+        ):
             raise InvalidResearch("code_refs")
 
 
@@ -139,19 +181,32 @@ class ResearchStore(Protocol):
 
     async def get_idea(self, ctx: TenantContext, idea_id: UUID) -> Idea: ...
 
-    async def save_idea(self, ctx: TenantContext, idea: Idea, now: datetime, *, expected: int | None = None) -> Idea: ...
+    async def save_idea(
+        self, ctx: TenantContext, idea: Idea, now: datetime, *, expected: int | None = None
+    ) -> Idea: ...
 
     async def variants(self, ctx: TenantContext, idea_id: UUID) -> list[Variant]: ...
 
     async def get_variant(self, ctx: TenantContext, variant_id: UUID) -> Variant: ...
 
-    async def save_variant(self, ctx: TenantContext, variant: Variant, now: datetime, *, expected: int | None = None) -> Variant: ...
+    async def save_variant(
+        self, ctx: TenantContext, variant: Variant, now: datetime, *, expected: int | None = None
+    ) -> Variant: ...
 
     async def repos(self, ctx: TenantContext, scope_id: str | None = None) -> list[Repo]: ...
 
-    async def save_repo(self, ctx: TenantContext, repo: Repo, now: datetime, *, expected: int | None = None) -> Repo: ...
+    async def save_repo(
+        self, ctx: TenantContext, repo: Repo, now: datetime, *, expected: int | None = None
+    ) -> Repo: ...
 
-    async def links(self, ctx: TenantContext, *, src_id: UUID | None = None, dst_id: UUID | None = None, dst_key: str | None = None) -> list[Link]: ...
+    async def links(
+        self,
+        ctx: TenantContext,
+        *,
+        src_id: UUID | None = None,
+        dst_id: UUID | None = None,
+        dst_key: str | None = None,
+    ) -> list[Link]: ...
 
     async def add_link(self, ctx: TenantContext, link: Link, now: datetime) -> Link:
         """Idempotent: the same link returns the stored one."""
