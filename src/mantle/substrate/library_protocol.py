@@ -2,7 +2,7 @@
 
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal, Protocol
 from uuid import UUID
 
@@ -21,7 +21,26 @@ GC = "library.gc_blobs"
 COMPACT = "document.compact"
 SNAPSHOT = "document.snapshot"
 CONVERT = "office.convert_pdf"
-LIBRARY_JOBS = (EXTRACT, PREVIEW, PURGE, GC, COMPACT, SNAPSHOT, CONVERT)
+REVISE = "library.research_revision"
+REVISION_DELAY = timedelta(seconds=30)
+LIBRARY_JOBS = (EXTRACT, PREVIEW, PURGE, GC, COMPACT, SNAPSHOT, CONVERT, REVISE)
+
+
+def revision_job(owner: UUID, row: "Document", *, followup: bool = False) -> JobDraft:
+    # During an edit burst only the first enqueue in a time bucket wins. If
+    # the worker finds a newer edit, one follow-up waits for that sequence.
+    window = int(row.updated_at.timestamp()) // int(REVISION_DELAY.total_seconds())
+    key = f"seq:{row.seq}" if followup else f"window:{window}"
+    return JobDraft(
+        "background",
+        REVISE,
+        row.updated_at + REVISION_DELAY,
+        f"{REVISE}:{owner}:{row.id}:{key}",
+        owner,
+        {"item": str(row.id)},
+    )
+
+
 type DocumentFormat = Literal["markdown", "richtext"]
 type Kind = Literal["file", "folder", "link"]
 

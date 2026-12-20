@@ -65,14 +65,18 @@ from mantle.substrate.library_protocol import (
     LIBRARY_JOBS,
     PREVIEW,
     PURGE,
+    REVISE,
+    REVISION_DELAY,
     SNAPSHOT,
     Missing,
+    revision_job,
 )
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_protocol import EMBED_MEMORY, MemoryForbidden, MemoryNotFound
 from mantle.substrate.nightly import PostgresNightStore
 from mantle.substrate.nightly_protocol import EXPIRE_QUESTIONS, NIGHTLY, SCHEDULE
 from mantle.substrate.protocol import Owner
+from mantle.substrate.research_rules import PostgresRuleStore
 from mantle.substrate.scopes_protocol import can_write
 from mantle.substrate.tasks import PostgresTaskStore
 from mantle.substrate.trigger_work import TriggerLeader, leader
@@ -140,6 +144,25 @@ def library_worker(database: Database, config: Settings, clock: Clock) -> Worker
     staging = Staging(config.storage_path)
     store = PostgresLibraryStore(database, clock)
     ids = UUID7Source(clock)
+
+    @worker.job_handler(REVISE)
+    async def revise(job: Job) -> None:
+        if job.owner_id is None:
+            raise ValueError("Revision jobs need a tenant")
+        ctx = background_principal(job.owner_id).tenant()
+        key = UUID(job.payload["item"])
+        async with database.unit_of_work(ctx) as unit:
+            async with store.transaction(ctx, write=True, work=unit) as tx:
+                try:
+                    row = await tx.document(key)
+                except Missing:
+                    return
+                now = clock.now()
+                if now < row.updated_at + REVISION_DELAY:
+                    await tx.enqueue(revision_job(ctx.user_id, row, followup=True), now)
+                    return
+                rules = PostgresRuleStore(database, store.events)
+                await rules.bump_revision(ctx, key, now, changed_at=row.updated_at, work=unit)
 
     @worker.job_handler(CONVERT)
     @worker.job_handler(SNAPSHOT)

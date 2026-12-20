@@ -6,6 +6,7 @@ from uuid import UUID
 
 from mantle.core.tenancy import TenantContext
 
+from .protocol import UnitOfWork
 from .research_rules_protocol import (
     BotRead,
     InvalidRule,
@@ -107,14 +108,24 @@ class InMemoryRuleStore:
         return saved
 
     async def bump_revision(
-        self, ctx: TenantContext, entry_id: UUID, now: datetime, debounce_s: int = 30
+        self,
+        ctx: TenantContext,
+        entry_id: UUID,
+        now: datetime,
+        debounce_s: int = 30,
+        *,
+        changed_at: datetime | None = None,
+        work: UnitOfWork | None = None,
     ) -> list[ResearchDoc]:
+        cutoff = now - timedelta(seconds=debounce_s)
+        if changed_at is not None and changed_at > cutoff:
+            return []
         bumped: list[ResearchDoc] = []
         for key, doc in list(self._docs.items()):
             if (
                 key[0] == ctx.user_id
                 and doc.entry_id == entry_id
-                and (doc.revised_at or datetime.min) <= now - timedelta(seconds=debounce_s)
+                and (doc.revised_at is None or doc.revised_at <= (changed_at or cutoff))
             ):
                 self._docs[key] = replace(doc, revision=doc.revision + 1, revised_at=now)
                 bumped.append(self._docs[key])

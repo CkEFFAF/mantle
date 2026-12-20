@@ -9,6 +9,7 @@ import asyncpg
 
 from mantle.core.tenancy import TenantContext
 
+from .protocol import UnitOfWork
 from .registry import tenant_query
 from .research_changes import ResearchChanges
 from .research_rules_protocol import (
@@ -204,13 +205,21 @@ class PostgresRuleStore(ResearchChanges):
 
     @tenant_query
     async def bump_revision(
-        self, ctx: TenantContext, entry_id: UUID, now: datetime, debounce_s: int = 30
+        self,
+        ctx: TenantContext,
+        entry_id: UUID,
+        now: datetime,
+        debounce_s: int = 30,
+        *,
+        changed_at: datetime | None = None,
+        work: UnitOfWork | None = None,
     ) -> list[ResearchDoc]:
-        async with self._db.unit_of_work(ctx) as unit:
+        cutoff = now - timedelta(seconds=debounce_s)
+        if changed_at is not None and changed_at > cutoff:
+            return []
+        async with self._db.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._db, ctx)
-            rows = await conn.fetch(
-                _D_BUMP, ctx.user_id, entry_id, now, now - timedelta(seconds=debounce_s)
-            )
+            rows = await conn.fetch(_D_BUMP, ctx.user_id, entry_id, now, changed_at or cutoff)
             for row in rows:
                 await self._changed(ctx, unit, row["scope_id"], "research.doc.revised", row["id"])
         return [_doc(r) for r in rows]

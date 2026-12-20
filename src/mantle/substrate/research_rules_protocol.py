@@ -12,6 +12,8 @@ from uuid import UUID
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
+from .protocol import UnitOfWork
+
 RULE_OPS = ("below_baseline", "nonfinite", "no_improve", "below_value")
 
 
@@ -128,9 +130,16 @@ class RuleStore(Protocol):
     ) -> ResearchDoc: ...
 
     async def bump_revision(
-        self, ctx: TenantContext, entry_id: UUID, now: datetime, debounce_s: int = 30
+        self,
+        ctx: TenantContext,
+        entry_id: UUID,
+        now: datetime,
+        debounce_s: int = 30,
+        *,
+        changed_at: datetime | None = None,
+        work: UnitOfWork | None = None,
     ) -> list[ResearchDoc]:
-        """Documents of this library entry move to the next revision unless revised within ``debounce_s``."""
+        """Advance only after a quiet interval and never replay an already covered change."""
         ...
 
     async def mark_read(self, ctx: TenantContext, read: BotRead) -> BotRead: ...

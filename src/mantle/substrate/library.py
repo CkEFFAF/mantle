@@ -31,6 +31,7 @@ from .library_protocol import (
     OfficeLock,
     OfficePreview,
     Upload,
+    revision_job,
 )
 from .protocol import UnitOfWork
 from .registry import tenant_query
@@ -464,6 +465,7 @@ class PostgresLibraryUnit:
         self, row: Document, delta: bytes | None, event: EventDraft | None
     ) -> None:
         # The same owner lock guards the journal, snapshots, and the library version.
+        attached = False
         if row.seq == 0:
             await self.conn.execute(
                 """
@@ -480,12 +482,14 @@ class PostgresLibraryUnit:
                 row.updated_at,
             )
         else:
-            changed = await self.conn.fetchval(
+            attached = await self.conn.fetchval(
                 """
                 UPDATE public.documents SET seq=$3,compacted=$4,snapshot_seq=$5,snapshot_version_id=$6,
                     updated_at=$7,ydoc_state=$8,state_vector=$9
                 WHERE owner_id=$1 AND id=$2 AND seq=$10 AND compacted<=$4 AND snapshot_seq<=$5
-                RETURNING id
+                RETURNING EXISTS (
+                    SELECT 1 FROM public.research_docs WHERE owner_id=$1 AND entry_id=$2
+                )
             """,
                 self.user,
                 row.id,
@@ -498,9 +502,11 @@ class PostgresLibraryUnit:
                 row.state_vector,
                 row.seq - int(delta is not None),
             )
-            if changed is None:
+            if attached is None:
                 raise Conflict
         if delta is not None:
+            if attached:
+                await self.enqueue(revision_job(self.user, row), row.updated_at)
             await self.conn.execute(
                 """
                 INSERT INTO public.document_updates(owner_kind,owner_id,document_id,seq,"update",author,created_at)
