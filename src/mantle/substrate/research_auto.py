@@ -45,6 +45,10 @@ _F_NEW = (
     "run_id,created_at) VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING "
     + _F
 )
+_F_FINISH = (
+    "UPDATE public.research_auto_firings SET outcome=$3,actions=$4"
+    " WHERE owner_id=$1 AND id=$2 AND outcome='failed' AND actions=$5::jsonb RETURNING " + _F
+)
 _F_LIST = (
     "SELECT " + _F + " FROM public.research_auto_firings WHERE owner_id=$1"
     " AND ($2::uuid IS NULL OR rule_id=$2) AND ($3::uuid IS NULL OR run_id=$3)"
@@ -196,6 +200,21 @@ class PostgresAutoStore:
             except asyncpg.ForeignKeyViolationError:
                 raise AutoNotFound from None
         return _firing(row) if row else None
+
+    @tenant_query
+    async def finish_firing(self, ctx: TenantContext, result: Firing) -> Firing:
+        async with self._db.tenant_transaction(ctx) as conn:
+            row = await conn.fetchrow(
+                _F_FINISH,
+                ctx.user_id,
+                result.id,
+                result.outcome,
+                [dict(a) for a in result.actions],
+                [{"interrupted": True}],
+            )
+        if row is None:
+            raise AutoNotFound
+        return _firing(row)
 
     @tenant_query
     async def firings(

@@ -330,3 +330,25 @@ async def test_oom_rule_halves_only_declared_existing_integer_and_never_exposes_
         assert fired.outcome == "failed"
         assert after.state == "done" and after.env == env
         assert all(a["do"] != "notify" for a in fired.actions)
+
+
+async def test_concurrent_replays_cannot_repeat_external_effects():
+    import asyncio
+
+    lab = Lab()
+    calls = []
+
+    async def notify(*args):
+        calls.append(args)
+        await asyncio.sleep(0)
+
+    engine = Engine(
+        lab.auto_store, lab.queue, lab.runs, lab.findings, lab.next_id, lab.clock.now, notify=notify
+    )
+    rule = AutoRule(lab.next_id(), SCOPE, "Alarm", {"kind": "exp.run.error"}, ({"do": "notify"},))
+    await lab.auto_store.save_rule(ME, rule, lab.clock.now())
+    event = Event(lab.next_id(), SCOPE, "exp.run.error", "sdk")
+    results = await asyncio.gather(*(engine.handle(ME, Context(event)) for _ in range(5)))
+    assert sum(map(len, results)) == 1 and len(calls) == 1
+    assert await engine.handle(ME, Context(event)) == []
+    assert len(calls) == 1

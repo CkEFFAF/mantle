@@ -93,3 +93,17 @@ async def test_stop_is_tenant_scoped_and_versioned(auto: AutoStore) -> None:
     assert await auto.stops(ME) == [] and await auto.stops(ME, states=("delivered",)) == [sent]
     with pytest.raises(AutoConflict):
         await auto.set_stop(ME, stop.id, "approved", sent.version)
+
+
+async def test_firing_reservation_can_only_be_completed_once_by_its_owner(auto: AutoStore) -> None:
+    rule = AutoRule(uid(31), SCOPE, "Alert", {"kind": "exp.run.error"}, ({"do": "notify"},))
+    await auto.save_rule(ME, rule, NOW)
+    pending = Firing(uid(32), rule.id, uid(33), "error", "failed", ({"interrupted": True},))
+    assert await auto.record(ME, pending, NOW)
+    done = replace(pending, outcome="done", actions=({"do": "notify", "ok": True},))
+    with pytest.raises(AutoNotFound):
+        await auto.finish_firing(THEM, done)
+    assert await auto.finish_firing(ME, done) == replace(done, created_at=NOW)
+    with pytest.raises(AutoNotFound):
+        await auto.finish_firing(ME, done)
+    assert await auto.record(ME, replace(pending, id=uid(34)), NOW) is None

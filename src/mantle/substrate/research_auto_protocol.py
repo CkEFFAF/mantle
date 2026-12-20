@@ -119,6 +119,10 @@ def check_rule(rule: AutoRule) -> None:
         raise InvalidAuto("limits")
 
 
+def reservation(firing: Firing) -> bool:
+    return firing.outcome == "failed" and firing.actions == ({"interrupted": True},)
+
+
 class AutoStore(Protocol):
     async def rules(self, ctx: TenantContext, scope_id: str) -> list[AutoRule]: ...
 
@@ -130,6 +134,10 @@ class AutoStore(Protocol):
 
     async def record(self, ctx: TenantContext, firing: Firing, now: datetime) -> Firing | None:
         """Store a firing; None when the dedupe key was already used."""
+        ...
+
+    async def finish_firing(self, ctx: TenantContext, result: Firing) -> Firing:
+        """Finalize only a reserved firing. A missing or already finalized id is not writable."""
         ...
 
     async def firings(

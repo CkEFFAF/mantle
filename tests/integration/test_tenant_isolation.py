@@ -820,6 +820,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "save_rule",
                 "delete_rule",
                 "record",
+                "finish_firing",
                 "firings",
                 "request_stop",
                 "stops",

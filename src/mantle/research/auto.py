@@ -261,15 +261,29 @@ class Engine:
                 )
                 continue
             outcome, done = await self._gate(ctx, rule)
-            if outcome is None:
-                done, outcome = await self._run_actions(ctx, rule, c)
+            # Reserve the unique key before side effects. Process death leaves a visible
+            # failure, never an invitation to silently run the same command again.
             firing = await self.store.record(
                 ctx,
-                Firing(self._ids(), rule.id, c.event.id, key, outcome, tuple(done), c.event.run_id),
+                Firing(
+                    self._ids(),
+                    rule.id,
+                    c.event.id,
+                    key,
+                    outcome or "failed",
+                    tuple(done) if outcome else ({"interrupted": True},),
+                    c.event.run_id,
+                ),
                 self._now(),
             )
-            if firing is not None:
-                fired.append(firing)
+            if firing is None:
+                continue
+            if outcome is None:
+                done, outcome = await self._run_actions(ctx, rule, c)
+                firing = await self.store.finish_firing(
+                    ctx, replace(firing, outcome=outcome, actions=tuple(done))
+                )
+            fired.append(firing)
         return fired
 
     async def _gate(

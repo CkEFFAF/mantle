@@ -14,6 +14,7 @@ from .research_auto_protocol import (
     StopRequest,
     StopState,
     check_rule,
+    reservation,
 )
 
 
@@ -69,6 +70,15 @@ class InMemoryAutoStore:
             return None
         saved = replace(firing, created_at=now)
         self._firings[(ctx.user_id, firing.id)] = saved
+        return saved
+
+    async def finish_firing(self, ctx: TenantContext, result: Firing) -> Firing:
+        key = (ctx.user_id, result.id)
+        stored = self._firings.get(key)
+        if stored is None or not reservation(stored):
+            raise AutoNotFound
+        saved = replace(stored, outcome=result.outcome, actions=result.actions)
+        self._firings[key] = saved
         return saved
 
     async def firings(
