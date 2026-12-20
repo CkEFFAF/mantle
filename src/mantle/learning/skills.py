@@ -1,5 +1,8 @@
 """Reviewed learning guidance shipped with Mantle."""
 
+from importlib.resources import files
+from pathlib import Path
+
 from mantle.substrate.skills_protocol import Skill
 
 SKILL = Skill(
@@ -14,4 +17,24 @@ SKILL = Skill(
 3. 逐句核对事实和出处。引文要能在给定材料中找到，找不到依据就标明，别补造书名、页码或链接。
 4. 出题时只考本节内容，先独立求解，再核对答案。审校时指出原句、原因和最小改动。
 5. 按当前任务要求的格式提交草稿，保留原有章节和材料编号，等用户确认。""",
+)
+
+
+def _visual_body() -> str:
+    """Read the wheel resource or the same source file in a checkout, never from cwd."""
+    resource = files("mantle.learning").joinpath("visual_skill.md")
+    if resource.is_file():
+        return resource.read_text(encoding="utf-8")
+    src = Path(__file__).resolve().parents[2]
+    if src.name != "src" or not (src.parent / "pyproject.toml").is_file():
+        raise FileNotFoundError("Missing built-in visual skill")
+    return (src.parent / "packages/mantle-visuals/skill/SKILL.md").read_text(encoding="utf-8")
+
+
+VISUAL = Skill(
+    id=None,
+    name="mantle-learning-visual",
+    source="builtin",
+    description="为学习章节或概念制作图解、动图与板书草稿，编排分镜并检查讲解和画面。",
+    body=_visual_body(),
 )

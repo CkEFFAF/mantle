@@ -72,7 +72,12 @@ async def gateway(service):
 
 def test_shipped_skills_are_versioned_text_for_known_duties():
     catalog = check_catalog(BUILTINS)
-    assert set(catalog) == {"mantle-learning", "mantle-research", "mantle-daily"}
+    assert set(catalog) == {
+        "mantle-learning",
+        "mantle-research",
+        "mantle-daily",
+        "mantle-learning-visual",
+    }
     assert set(DUTY_SKILLS) == set(DUTIES) | {DIAGNOSE}
     assert all(set(names) <= catalog.keys() and names for names in DUTY_SKILLS.values())
     assert all(

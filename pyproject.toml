@@ -73,6 +73,9 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["src/mantle"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"packages/mantle-visuals/skill/SKILL.md" = "mantle/learning/visual_skill.md"
+
 [tool.uv.sources]
 mantle-protocol = {path = "packages/mantle-protocol"}
 mantle-plugin-sdk = {path = "packages/mantle-plugin-sdk", editable = true}

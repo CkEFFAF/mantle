@@ -11,6 +11,7 @@ COPY pyproject.toml uv.lock README.md ./
 COPY packages/mantle-protocol/ packages/mantle-protocol/
 RUN uv sync --frozen --no-dev --no-install-project
 COPY src/ src/
+COPY packages/mantle-visuals/skill/SKILL.md packages/mantle-visuals/skill/SKILL.md
 RUN uv sync --frozen --no-dev --no-editable \
     && useradd --system --home-dir /app mantle \
     && install -o mantle -g mantle -d /var/lib/mantle/storage \

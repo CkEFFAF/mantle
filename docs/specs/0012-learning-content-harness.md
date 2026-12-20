@@ -186,6 +186,8 @@
 
 ## 6. 内置 skill：`learning.visual`
 
+`learning.visual` 是领域标识。内置技能名称按 0011 的 slug 约束序列化为 `mantle-learning-visual`。wheel 原样收录 `packages/mantle-visuals/skill/SKILL.md`，仅 `learning.visual` 和 `learning.write` 两个职能默认在通用学习指导后附上这份技能，仍按不可信资料处理，不增加工具权限。
+
 按 0011 §2 的 skill 形式发布（`mantle.learning.skills`），图解师 / 教材编写默认挂载：
 
 - **目录**：配方、组件、图元的字段与可用 id 规则（从渲染器的类型定义自动生成，不手写，避免和代码不一致）。

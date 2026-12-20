@@ -160,9 +160,11 @@ async def test_duty_guidance_is_scoped_untrusted_and_not_a_tool_grant(duty):
     [call] = model.calls
     system, data = call.messages
     assert not call.tools and data.trust == "untrusted"
-    [item] = json.loads(data.content)["guidance"]
+    [item, visual] = json.loads(data.content)["guidance"]
     assert item["name"] == "mantle-learning"
     assert item["body"] == guidance[0].body and item["body"] not in system.content
+    assert visual["name"] == "mantle-learning-visual"
+    assert visual["body"] == guidance[1].body and visual["body"] not in system.content
     assert [item.name for item in duty_guidance("research.diagnose")] == ["mantle-research"]
     assert not duty_guidance("unknown")
     device.assert_not_awaited()
