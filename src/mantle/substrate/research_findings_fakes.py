@@ -77,7 +77,8 @@ class InMemoryFindingStore:
         rows = [
             f for f in self._list(self._findings, ctx) if scope_id is None or f.scope_id == scope_id
         ]
-        return sorted(rows, key=lambda f: (f.created_at or datetime.min, f.id), reverse=True)
+        rows.sort(key=lambda f: f.id)
+        return sorted(rows, key=lambda f: f.created_at or datetime.min, reverse=True)
 
     async def get_finding(self, ctx: TenantContext, finding_id: UUID) -> Finding:
         return self._get(self._findings, ctx, finding_id)
@@ -159,7 +160,8 @@ class InMemoryFindingStore:
             for e in self._list(self._evals, ctx)
             if variant_id is None or e.variant_id == variant_id
         ]
-        return sorted(rows, key=lambda e: (e.created_at or datetime.min, e.id), reverse=True)
+        rows.sort(key=lambda e: e.id)
+        return sorted(rows, key=lambda e: e.created_at or datetime.min, reverse=True)
 
     async def get_test_eval(self, ctx: TenantContext, eval_id: UUID) -> TestEval:
         return self._get(self._evals, ctx, eval_id)
@@ -172,6 +174,8 @@ class InMemoryFindingStore:
             e.run_id,
         ) not in self.experiments:
             raise FindingNotFound
+        if (ctx.user_id, e.id) in self._evals:
+            raise FindingConflict(0, "test_eval_exists")
         live = [
             x
             for x in self._list(self._evals, ctx)

@@ -63,7 +63,8 @@ _S_LIST = (
 )
 _S_SET = (
     "UPDATE public.research_stop_requests SET state=$3,version=version+1 WHERE owner_id=$1 AND id=$2"
-    " AND version=$4 RETURNING " + _S
+    " AND version=$4 AND ((state='requested' AND $3 IN ('approved','rejected'))"
+    " OR (state='approved' AND $3='delivered')) RETURNING " + _S
 )
 _S_VER = "SELECT version FROM public.research_stop_requests WHERE owner_id=$1 AND id=$2"
 

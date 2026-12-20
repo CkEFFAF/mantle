@@ -25,6 +25,7 @@ _E = (
     "stderr_ref,sources,created_at"
 )
 _GET = "SELECT " + _E + " FROM public.research_events WHERE owner_id=$1 AND id=$2"
+_LOCK_RUN = "SELECT id FROM public.experiments WHERE owner_id=$1 AND id=$2 FOR NO KEY UPDATE"
 _MERGE = (
     "UPDATE public.research_events SET sources=CASE WHEN $6=ANY(sources) THEN sources"
     " ELSE array_append(sources,$6) END, payload=$7::jsonb || payload,"
@@ -106,6 +107,9 @@ class PostgresEventStore:
             if known is not None:
                 return _event(known), False
             if event.kind in MERGED_KINDS and event.run_id is not None:
+                # Serialize merge-or-insert per run, including when no event exists yet.
+                if await conn.fetchval(_LOCK_RUN, ctx.user_id, event.run_id) is None:
+                    raise EventNotFound
                 merged = await conn.fetchrow(
                     _MERGE,
                     ctx.user_id,

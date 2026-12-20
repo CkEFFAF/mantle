@@ -28,6 +28,7 @@ class InMemoryQueueStore:
         self._gpus: dict[tuple[UUID, UUID], list[GpuStatus]] = {}
         self.variants: set[tuple[UUID, UUID]] = set()
         self.devices: set[tuple[UUID, UUID]] = set()
+        self.experiments: set[tuple[UUID, UUID]] = set()
 
     def _q(self, ctx: TenantContext, scope_id: str) -> Queue:
         return self._queues.setdefault((ctx.user_id, scope_id), Queue(scope_id))
@@ -128,6 +129,10 @@ class InMemoryQueueStore:
         old = await self.get_item(ctx, item_id)
         if old.state not in expected:
             raise QueueChanged(self._q(ctx, old.scope_id).revision)
+        if device_id is not None and (ctx.user_id, device_id) not in self.devices:
+            raise QueueNotFound
+        if run_id is not None and (ctx.user_id, run_id) not in self.experiments:
+            raise QueueNotFound
         rank = old.rank
         if state == "queued" and old.state != "queued":
             rank = len(self._queued(ctx, old.scope_id))

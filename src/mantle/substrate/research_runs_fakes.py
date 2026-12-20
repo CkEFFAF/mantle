@@ -1,4 +1,4 @@
-"""In-memory run extension store. ``known`` lists the experiments (and variants) that exist."""
+"""In-memory run extension store with explicit experiment and variant ownership."""
 
 from dataclasses import replace
 from datetime import datetime
@@ -12,6 +12,7 @@ from .research_runs_protocol import RunInfo, RunNotFound
 class InMemoryRunInfoStore:
     def __init__(self) -> None:
         self._rows: dict[tuple[UUID, UUID], RunInfo] = {}
+        self.variants: set[tuple[UUID, UUID]] = set()
         self.experiments: set[tuple[UUID, UUID]] = set()
         """(owner, experiment id) pairs that exist; tests add to it."""
 
@@ -29,6 +30,8 @@ class InMemoryRunInfoStore:
 
     async def save(self, ctx: TenantContext, info: RunInfo, now: datetime) -> RunInfo:
         if (ctx.user_id, info.experiment_id) not in self.experiments:
+            raise RunNotFound
+        if info.variant_id is not None and (ctx.user_id, info.variant_id) not in self.variants:
             raise RunNotFound
         saved = replace(info, updated_at=now)
         self._rows[(ctx.user_id, info.experiment_id)] = saved

@@ -21,6 +21,8 @@ class InMemoryAutoStore:
     def __init__(self) -> None:
         self._rules: dict[tuple[UUID, UUID], AutoRule] = {}
         self._firings: dict[tuple[UUID, UUID], Firing] = {}
+        self.experiments: set[tuple[UUID, UUID]] = set()
+        self.items: set[tuple[UUID, UUID]] = set()
         self._stops: dict[tuple[UUID, UUID], StopRequest] = {}
 
     async def rules(self, ctx: TenantContext, scope_id: str) -> list[AutoRule]:
@@ -93,6 +95,10 @@ class InMemoryAutoStore:
     async def request_stop(
         self, ctx: TenantContext, stop: StopRequest, now: datetime
     ) -> StopRequest:
+        if (stop.run_id is not None and (ctx.user_id, stop.run_id) not in self.experiments) or (
+            stop.queue_item_id is not None and (ctx.user_id, stop.queue_item_id) not in self.items
+        ):
+            raise AutoNotFound
         saved = replace(stop, version=1, created_at=now)
         self._stops[(ctx.user_id, stop.id)] = saved
         return saved
@@ -120,6 +126,11 @@ class InMemoryAutoStore:
         if old is None:
             raise AutoNotFound
         if old.version != expected:
+            raise AutoConflict(old.version)
+        if not (
+            (old.state == "requested" and state in ("approved", "rejected"))
+            or (old.state == "approved" and state == "delivered")
+        ):
             raise AutoConflict(old.version)
         saved = replace(old, state=state, version=old.version + 1)
         self._stops[(ctx.user_id, stop_id)] = saved

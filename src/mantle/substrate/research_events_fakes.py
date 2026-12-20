@@ -20,12 +20,15 @@ class InMemoryEventStore:
     def __init__(self) -> None:
         self._events: dict[tuple[UUID, UUID], Event] = {}
         self._rules: dict[tuple[UUID, UUID], ClassRule] = {}
+        self.experiments: set[tuple[UUID, UUID]] = set()
 
     async def add(self, ctx: TenantContext, event: Event, now: datetime) -> tuple[Event, bool]:
         check_event(event)
         key = (ctx.user_id, event.id)
         if key in self._events:
             return self._events[key], False
+        if event.run_id is not None and (ctx.user_id, event.run_id) not in self.experiments:
+            raise EventNotFound
         if event.kind in MERGED_KINDS and event.run_id is not None:
             for k, old in self._events.items():
                 if (
@@ -69,7 +72,8 @@ class InMemoryEventStore:
         if run_id is not None:
             rows.sort(key=lambda e: (e.seq, e.created_at or datetime.min, e.id))
         else:
-            rows.sort(key=lambda e: (e.created_at or datetime.min, e.id), reverse=True)
+            rows.sort(key=lambda e: e.id)
+            rows.sort(key=lambda e: e.created_at or datetime.min, reverse=True)
         return rows[:limit]
 
     async def by_fingerprint(

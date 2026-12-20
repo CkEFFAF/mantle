@@ -75,7 +75,10 @@ _I_RANK = (
     " FROM unnest($3::uuid[]) WITH ORDINALITY AS o(id, ord)"
     " WHERE q.owner_id=$1 AND q.scope_id=$2 AND q.id=o.id"
 )
-_I_LOCK = "SELECT scope_id,state,rank FROM public.research_queue_items WHERE owner_id=$1 AND id=$2 FOR UPDATE"
+_I_SCOPE = "SELECT scope_id FROM public.research_queue_items WHERE owner_id=$1 AND id=$2"
+_I_LOCK = (
+    "SELECT state,rank FROM public.research_queue_items WHERE owner_id=$1 AND id=$2 FOR UPDATE"
+)
 _I_MOVE = (
     "UPDATE public.research_queue_items SET state=$3,"
     " device_id=coalesce($4,device_id), lease_until=$5, run_id=coalesce($6,run_id),"
@@ -98,6 +101,7 @@ _G_LIST = (
     "SELECT " + _G + " FROM public.device_gpu_status WHERE owner_id=$1"
     " AND ($2::uuid[] IS NULL OR device_id=ANY($2::uuid[])) ORDER BY device_id, gpu_index LIMIT 512"
 )
+_G_LOCK = "SELECT id FROM public.devices WHERE owner_id=$1 AND id=$2 FOR NO KEY UPDATE"
 _G_PREV = (
     "SELECT gpu_index,idle_samples FROM public.device_gpu_status WHERE owner_id=$1 AND device_id=$2"
 )
@@ -277,13 +281,13 @@ class PostgresQueueStore:
         if note is not None and len(note) > 2000:
             raise InvalidQueue("note")
         async with self._db.tenant_transaction(ctx) as conn:
-            found = await conn.fetchrow(_I_LOCK, ctx.user_id, item_id)
-            if found is None:
+            # Match reorder's lock order: immutable scope lookup, then queue, then item.
+            scope = await conn.fetchval(_I_SCOPE, ctx.user_id, item_id)
+            if scope is None:
                 raise QueueNotFound
-            scope = found["scope_id"]
-            await conn.execute(_Q_ENSURE, ctx.user_id, scope)
             locked = await conn.fetchrow(_Q_LOCK, ctx.user_id, scope)
-            if locked is None:
+            found = await conn.fetchrow(_I_LOCK, ctx.user_id, item_id)
+            if locked is None or found is None:
                 raise QueueNotFound
             queue = _queue(locked)
             if found["state"] not in expected:
@@ -293,19 +297,23 @@ class PostgresQueueStore:
                 rank = int(await conn.fetchval(_I_COUNT, ctx.user_id, scope))
             elif state == "queued":
                 rank = found["rank"]
-            row = await conn.fetchrow(
-                _I_MOVE,
-                ctx.user_id,
-                item_id,
-                state,
-                device_id,
-                lease_until,
-                run_id,
-                note,
-                dict(resources) if resources is not None else None,
-                now,
-                rank,
-            )
+            try:
+                row = await conn.fetchrow(
+                    _I_MOVE,
+                    ctx.user_id,
+                    item_id,
+                    state,
+                    device_id,
+                    lease_until,
+                    run_id,
+                    note,
+                    dict(resources) if resources is not None else None,
+                    now,
+                    rank,
+                    dict(env) if env is not None else None,
+                )
+            except asyncpg.ForeignKeyViolationError:
+                raise QueueNotFound from None
             if found["state"] == "queued" and state != "queued":
                 await conn.execute(_I_CLOSE_GAP, ctx.user_id, scope, found["rank"])
             if (found["state"] == "queued") != (state == "queued"):
@@ -330,6 +338,8 @@ class PostgresQueueStore:
         if len(statuses) > 64:
             raise InvalidQueue("gpus")
         async with self._db.tenant_transaction(ctx) as conn:
+            if await conn.fetchval(_G_LOCK, ctx.user_id, device_id) is None:
+                raise QueueNotFound
             previous = {
                 r["gpu_index"]: r["idle_samples"]
                 for r in await conn.fetch(_G_PREV, ctx.user_id, device_id)
