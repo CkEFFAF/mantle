@@ -13,6 +13,7 @@
 //   mantle-visuals catalog                              components and fields (for the skill)
 //   mantle-visuals styles                               built-in styles (any spec may define its own theme)
 //   mantle-visuals needs <spec.json>                    images still to be generated (prompt, style, size)
+//   mantle-visuals narration <spec.json> [--explain e.json] [--voice name] [--rate 1]   lines to speak (+ cache keys) for TTS pre-generation
 //
 // --png needs a local Chrome/Chromium (headless screenshot); without one the SVG is still written.
 
@@ -91,7 +92,8 @@ async function main() {
       const exp = flag("explain"), out = flag("out"), loop = bool("loop");
       const spec = readJson(args[0]);
       const source = fs.readFileSync(path.join(here, "../src/visuals.js"), "utf8");
-      write(out || args[0].replace(/\.json$/, ".html"), playerHtml(spec, source, { explanation: exp ? readJson(exp) : null, loop }));
+      const voiceSource = fs.readFileSync(path.join(here, "../src/voice.js"), "utf8");
+      write(out || args[0].replace(/\.json$/, ".html"), playerHtml(spec, source, { explanation: exp ? readJson(exp) : null, loop, voiceSource }));
       return 0;
     }
     case "recipe": {
@@ -117,6 +119,15 @@ async function main() {
       const n = Math.ceil(duration * fps) + 1;
       for (let i = 0; i < n; i++) fs.writeFileSync(path.join(dir, `f${String(i).padStart(5, "0")}.svg`), frameAt(spec, Math.min(duration, i / fps)));
       console.log(`${n} frames in ${dir}/ (convert each to PNG, then: ffmpeg -framerate ${fps} -i f%05d.png out.mp4)`);
+      return 0;
+    }
+    case "narration": {
+      const { narration, voiceTimeline } = await import("../src/voice.js");
+      const exp = flag("explain"), voice = flag("voice", ""), rate = Number(flag("rate", 1));
+      const spec = readJson(args[0]);
+      const lines = narration(spec, { explanation: exp ? readJson(exp) : null, fromExplanation: !!spec.narrate_from_explanation, voice, rate });
+      const tl = voiceTimeline(spec, lines);
+      console.log(JSON.stringify({ voice, rate, duration: Math.round(tl.duration * 10) / 10, lines: lines.map((l, k) => ({ ...l, start: Math.round(tl.starts[k] * 10) / 10, speed: tl.rates[k] })) }, null, 2));
       return 0;
     }
     case "styles": {

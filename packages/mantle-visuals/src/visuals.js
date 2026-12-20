@@ -706,8 +706,8 @@ export function timeline(spec) {
   for (const s of spec.steps || []) { starts.push(t); t += STEP_S * (s.pause ? 2 : 1); }
   return { starts, duration: t };
 }
-function stepAt(spec, t) {
-  const { starts, duration } = timeline(spec);
+function stepAt(spec, t, tl = null) {
+  const { starts, duration } = tl || timeline(spec);
   if (!starts.length) return { step: 0, local: Infinity };
   if (t >= duration) return { step: starts.length - 1, local: Infinity };
   let k = 0;
@@ -750,7 +750,9 @@ export function render(spec, opts = {}) {
   const scope = scopeFor(spec, opts.params || {});
   const boxes = layout(spec);
   const reduced = !!opts.reduced;
-  let { step, local } = opts.step !== undefined ? { step: opts.step, local: Infinity } : stepAt(spec, opts.t ?? Infinity);
+  // a narrated timeline (voiceTimeline) replaces the silent one: steps last as long as their lines
+  const tl = Array.isArray(opts.starts) ? { starts: opts.starts, duration: opts.duration ?? Infinity } : timeline(spec);
+  let { step, local } = opts.step !== undefined ? { step: opts.step, local: Infinity } : stepAt(spec, opts.t ?? Infinity, tl);
   if (reduced) local = Infinity;
   // An in-figure question is open on this step: draw it fully but hold back its answer cues.
   const withhold = opts.withhold !== undefined && opts.withhold === step;
@@ -802,7 +804,7 @@ export function render(spec, opts = {}) {
   const firstShow = new Map();
   const spec_ = new Map();
   steps.forEach((s, k) => {
-    for (const sel of s.show || []) for (const one of expand(sel, scope, ids)) {
+    for (const sel of [...(s.show || []), ...(s.cues || []).flatMap((c) => c.show || [])]) for (const one of expand(sel, scope, ids)) {
       for (const e of elements) if (covers(one, e.id)) {
         const prev = spec_.get(e.id);
         if (prev === undefined || one.length > prev || (one.length === prev && k < firstShow.get(e.id))) { spec_.set(e.id, one.length); firstShow.set(e.id, k); }
@@ -817,16 +819,41 @@ export function render(spec, opts = {}) {
     if (ownerShow) firstShow.set(e.id, ownerShow[1]);
   }
 
+  // cues: a cue fires when the voice reaches its word (opts.cues = fired indices); without a voice
+  // they fire spread across the step. Fired cues add their show / hi / o / x to the step.
+  const fired = (k) => {
+    const cs = (steps[k] && steps[k].cues) || [];
+    const all = cs.map((_, i) => i);
+    if (k < step) return all;
+    if (k > step || (withhold && k === step)) return [];
+    if (Array.isArray(opts.cues)) return opts.cues;
+    if (local === Infinity) return all;
+    const len = (tl.starts[k + 1] ?? tl.duration) - tl.starts[k];
+    return all.filter((i) => local >= ((i + 1) / (cs.length + 1)) * len);
+  };
+  const eff = steps.map((s, k) => {
+    const cs = s.cues || [];
+    if (!cs.length) return s;
+    const f = new Set(fired(k));
+    const add = (key) => [...(s[key] || []), ...cs.filter((_, i) => f.has(i)).flatMap((c) => c[key] || [])];
+    return { ...s, show: add("show"), o: add("o"), x: add("x"), hi: k === step ? add("hi") : s.hi || [] };
+  });
+  const pending = new Set();
+  for (const [i, c] of ((steps[step] || {}).cues || []).entries()) {
+    if (fired(step).includes(i)) continue;
+    for (const sel of c.show || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id) && firstShow.get(e.id) === step) pending.add(e.id);
+  }
+
   // state per element at (step, local)
   const roles = new Map(), dims = new Set(), grows = new Map();
   for (let k = 0; k <= step && k < steps.length; k++) {
-    const s = steps[k];
+    const s = eff[k];
     if (!(withhold && k === step)) for (const role of ["o", "x"]) for (const sel of s[role] || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id, true)) roles.set(e.id, role);
     for (const sel of s.dim || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id, true)) dims.add(e.id);
     for (const sel of s.show || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id)) dims.delete(e.id);
     for (const sel of s.grow || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id)) grows.set(e.id, k);
   }
-  const cur = withhold ? { say: (steps[step] || {}).say, caption: (steps[step] || {}).caption } : steps[step] || {};
+  const cur = withhold ? { say: (steps[step] || {}).say, caption: (steps[step] || {}).caption } : eff[step] || {};
   const hiSet = new Set();
   for (const sel of cur.hi || []) for (const one of expand(sel, scope, ids)) for (const e of elements) if (covers(one, e.id, true)) hiSet.add(e.id);
   // Where a teacher's mark goes for a selector: the element itself, a component's grid frame,
@@ -840,9 +867,9 @@ export function render(spec, opts = {}) {
   const markRole = new Map();
   for (let k = 0; k <= step && k < steps.length; k++) {
     if (withhold && k === step) continue;
-    for (const role of ["o", "x"]) for (const sel of steps[k][role] || []) for (const one of expand(sel, scope, ids)) for (const id of markTargets(one)) markRole.set(id, role);
+    for (const role of ["o", "x"]) for (const sel of eff[k][role] || []) for (const one of expand(sel, scope, ids)) for (const id of markTargets(one)) markRole.set(id, role);
   }
-  if (!withhold) for (const sel of (steps[step] || {}).hi || []) for (const one of expand(sel, scope, ids)) for (const id of markTargets(one)) markRole.set(id, "hi");
+  if (!withhold) for (const sel of (eff[step] || {}).hi || []) for (const one of expand(sel, scope, ids)) for (const id of markTargets(one)) markRole.set(id, "hi");
   const freshRole = new Set();
   for (const role of ["o", "x"]) for (const sel of cur[role] || []) for (const one of expand(sel, scope, ids)) for (const id of markTargets(one)) freshRole.add(id);
   const board = th.marks === "teacher";
@@ -862,13 +889,13 @@ export function render(spec, opts = {}) {
     let role = roles.get(e.id) || null;
     if (hiSet.has(e.id)) role = "hi";
     const dim = dims.has(e.id) && !hiSet.has(e.id);
-    ctx.partStates.set(e.id, { visible: first <= step, opacity: dim ? 0.18 : fresh ? clamp(local / FADE_S) : 1, role: th.marks === "teacher" && e.sized ? (["hi", "o", "x"].includes(role) ? null : role) : role });
+    ctx.partStates.set(e.id, { visible: first <= step && !pending.has(e.id), opacity: dim ? 0.18 : fresh ? clamp(local / FADE_S) : 1, role: th.marks === "teacher" && e.sized ? (["hi", "o", "x"].includes(role) ? null : role) : role });
   }
 
   const parts = [];
   for (const e of elements) {
     const first = firstShow.has(e.id) ? firstShow.get(e.id) : -1;
-    if (first > step) continue;
+    if (first > step || pending.has(e.id)) continue;
     const fresh = first === step;
     const st = { draw: 1, role: null, grow: 1 };
     let opacity = 1, dy = 0;
@@ -941,7 +968,7 @@ export function render(spec, opts = {}) {
   const content = (th.grain ? `<g filter="url(#${fid("grain")})">${parts.join("")}</g>` : parts.join("")) + (spec.ledge ? boardLedge(spec) : "");
   const cls = ["mv", SCOPE, `theme-${th.base}`, board ? "teacher" : "", th.slots ? "slots" : "", th.hand ? "hand" : "", opts.interactive ? "pick" : ""].filter(Boolean).join(" ");
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" class="${cls}" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${styleBlock(th, chalk)}${back}${content}</svg>`;
-  const { duration } = timeline(spec);
+  const { duration } = tl;
   const visible = [...parts.join("").matchAll(/data-id="([^"]+)"/g)].map((m) => m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&"));
   return { svg, ids, visible, generate: ctx.generate, boxes: Object.fromEntries(elements.map((e) => [e.id, e.box.map(r1)])), elements: elements.map((e) => ({ id: e.id, kind: e.kind, text: e.text })), warnings, steps: steps.length, duration, step };
 }

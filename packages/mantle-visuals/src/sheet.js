@@ -42,11 +42,12 @@ export function sheetSvg(spec, opts = {}) {
 // Inside Mantle the host listens for postMessage {type: "mantle.visual.ask" | "mantle.visual.note" | "mantle.visual.answer"}.
 // `source` is visuals.js's text.
 export function playerHtml(spec, source, opts = {}) {
-  const lib = source.replace(/^export\s+(?=(const|function|let|class|async))/gm, "");
+  const strip = (code) => code.replace(/^export\s+(?=(const|function|let|class|async))/gm, "");
+  const lib = strip(source) + (opts.voiceSource ? "\n" + strip(opts.voiceSource) : "");
   const data = JSON.stringify(spec).replace(/</g, "\\u003c");
   const exp = opts.explanation ? JSON.stringify(opts.explanation).replace(/</g, "\\u003c") : "null";
   return `<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; media-src blob: data: https:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <title>${esc(spec.title || "图解")}</title>
 <style>
 body{margin:0;font-family:system-ui,sans-serif;background:#f3f2ee;color:#222}main{max-width:900px;margin:20px auto;padding:0 16px}
@@ -63,13 +64,81 @@ button.on{background:#24272b;color:#fff;border-color:#24272b}.dot{width:12px;hei
 </style></head><body><main>
 <div id="wrap"><div id="stage"></div><div id="band"></div><div id="sel"></div></div>
 <div class="bar"><button id="replay" title="擦掉重来">⟲ 重来</button><button id="pause">暂停</button><span id="dots"></span><span id="controls"></span>
+<button id="voice" title="配音讲解：画面等语音读完再进下一步">🔊 讲解</button><select id="vrate" title="语速"><option value="0.8">0.8×</option><option value="1" selected>1×</option><option value="1.2">1.2×</option><option value="1.4">1.4×</option></select>
 <label><input type="checkbox" id="chalk"> 黑板</label><span style="font-size:12px;color:#888">点选 / 拖框选中图中元素可以提问</span></div>
 <div id="quiz" class="panel"></div><div id="ask" class="panel"></div><div id="note" class="panel"></div>
 <div class="panel" id="notesbox"><b>我的批注</b><ul id="notes"></ul></div><div id="exp" class="panel"></div>
 </main><script>
 ${lib}
 const SPEC = ${data}; const EXP = ${exp}; const LOOP = ${opts.loop ? "true" : "false"};
-const { starts, duration: DURATION } = timeline(SPEC);
+const BASE = timeline(SPEC);
+let starts = BASE.starts, DURATION = BASE.duration;
+// ---- narration: browser speech by default; the Mantle host may answer mantle.visual.tts with API audio
+const HAS_VOICE = typeof narration === 'function';
+const LINES = HAS_VOICE ? narration(SPEC, { explanation: EXP, fromExplanation: !!SPEC.narrate_from_explanation }) : [];
+const V = { on: false, rate: 1, cur: -1, done: {}, char: 0, t0: 0, est: 0, utter: null, audio: null, host: false, key: null, asked: {} };
+let VT = HAS_VOICE ? voiceTimeline(SPEC, LINES) : BASE;
+window.addEventListener('message', (ev) => {
+  const d = ev.data || {};
+  if (d.type === 'mantle.visual.tts.ready') V.host = true;
+  if (d.type === 'mantle.visual.tts.result' && d.payload && d.payload.key === V.key && V.on) playAudio(d.payload);
+});
+function hush() { try { window.speechSynthesis && speechSynthesis.cancel(); } catch (e) {} if (V.audio) { V.audio.pause(); V.audio = null; } V.utter = null; }
+function speakText(text, rate, k, onend) {
+  V.char = 0; V.t0 = performance.now(); V.est = estimate(text, rate);
+  if (V.host) {
+    V.key = audioKey(text, SPEC.voice && SPEC.voice.name || '', rate);
+    post('mantle.visual.tts', { key: V.key, text, rate, step: k, lang: (SPEC.voice && SPEC.voice.lang) || 'zh-CN' });
+    V.pending = { onend, text, rate, k, timer: setTimeout(() => { if (V.pending) { const p = V.pending; V.pending = null; V.host = false; speakText(p.text, p.rate, p.k, p.onend); } }, 2500) };
+    return;
+  }
+  if (window.speechSynthesis && window.SpeechSynthesisUtterance) {
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = (SPEC.voice && SPEC.voice.lang) || 'zh-CN'; u.rate = rate;
+    const want = SPEC.voice && SPEC.voice.name; const vs = speechSynthesis.getVoices();
+    const pick = vs.find((v) => want && v.name === want) || vs.find((v) => v.lang && v.lang.toLowerCase().startsWith(u.lang.slice(0, 2).toLowerCase()));
+    if (pick) u.voice = pick;
+    let started = false, finished = false;
+    const finish = () => { if (finished) return; finished = true; if (V.utter === u) V.utter = null; onend(); };
+    u.onstart = () => { started = true; };
+    u.onboundary = (e) => { if (typeof e.charIndex === 'number') V.char = Math.max(V.char, e.charIndex); };
+    u.onend = u.onerror = () => { if (V.utter === u) finish(); };
+    V.utter = u; speechSynthesis.speak(u);
+    // safety nets: an engine that never starts (no voices, headless) falls back to timing; one that never ends is cut off
+    setTimeout(() => { if (!started && V.utter === u) { try { speechSynthesis.cancel(); } catch (e) {} V.utter = null; setTimeout(finish, Math.max(0, V.est * 1000 - 1500)); } }, 1500);
+    setTimeout(() => { if (V.utter === u) { try { speechSynthesis.cancel(); } catch (e) {} finish(); } }, V.est * 2000 + 3000);
+    return;
+  }
+  setTimeout(onend, V.est * 1000); // no speech engine: keep the timing anyway
+}
+function playAudio(r) {
+  const p = V.pending; if (!p) return; clearTimeout(p.timer); V.pending = null;
+  const a = new Audio(r.url); a.playbackRate = r.applied_rate ? 1 : p.rate; V.audio = a;
+  a.ontimeupdate = () => { if (a.duration) V.char = r.marks ? (r.marks.filter((m) => m.t <= a.currentTime).pop() || { char: 0 }).char : Math.floor(a.currentTime / a.duration * p.text.length); };
+  a.onended = a.onerror = () => { if (V.audio === a) { V.audio = null; p.onend(); } };
+  a.play().catch(() => { V.host = false; speakText(p.text, p.rate, p.k, p.onend); });
+}
+function speakStep(k) {
+  hush(); V.cur = k; V.done[k] = false;
+  const line = LINES[k];
+  if (!line || !line.text) { V.done[k] = true; return; }
+  speakText(line.text, V.rate * (VT.rates[k] || 1), k, () => { V.done[k] = true; });
+}
+function firedCues() {
+  if (!V.on || V.cur < 0) return undefined;
+  const line = LINES[V.cur]; if (!line) return [];
+  const est = Math.floor(((performance.now() - V.t0) / 1000) / Math.max(0.3, V.est) * line.text.length);
+  const ch = V.utter && V.char > 0 ? V.char : Math.max(V.char, V.audio ? 0 : est);
+  return activeCues(line, ch).map((c) => c.index);
+}
+function setVoice(on) {
+  if (!HAS_VOICE) return;
+  V.on = on; hush(); V.cur = -1; V.done = {}; V.asked = {};
+  $('voice').classList.toggle('on', on);
+  VT = voiceTimeline(SPEC, LINES.map((l) => ({ ...l, seconds: l.seconds / V.rate })));
+  ({ starts, duration: DURATION } = on ? VT : BASE);
+  quizDone.clear(); $('quiz').style.display = 'none'; play(0);
+}
 const reduced = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
 const $ = (id) => document.getElementById(id);
 const escH = (s) => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;');
@@ -79,13 +148,26 @@ for (const p of SPEC.params || []) params[p.id] = p.default;
 
 function paint(t) {
   at = t;
-  last = render(SPEC, { t, params, skin, reduced, interactive: true, selected, withhold: $('quiz').dataset.step !== undefined ? Number($('quiz').dataset.step) : undefined });
+  last = render(SPEC, { t, params, skin, reduced, interactive: true, selected, starts: V.on ? starts : undefined, duration: V.on ? DURATION : undefined, cues: firedCues(), withhold: $('quiz').dataset.step !== undefined ? Number($('quiz').dataset.step) : undefined });
   $('stage').innerHTML = last.svg;
   document.querySelectorAll('.dot').forEach((d, i) => d.classList.toggle('on', i === last.step));
   placeSel();
 }
 function tick() {
   let t = (performance.now() - t0) / 1000;
+  if (V.on) {
+    const k = Math.max(0, starts.findIndex((s0, i) => t >= s0 && (i + 1 >= starts.length || t < starts[i + 1])));
+    if (k !== V.cur && !paused) speakStep(k);
+    const end = (starts[k + 1] ?? DURATION) - 0.02;
+    if (!V.done[k] && t >= end) { t = end; t0 = performance.now() - t * 1000; } // hold until the line is spoken
+    if (V.done[k] && SPEC.steps[k].ask && !quizDone.has(k)) {
+      if (!V.asked[k]) { V.asked[k] = true; V.done[k] = false; stop(); showQuiz(k); paint(starts[k] + 0.1); const q = LINES[k] && LINES[k].question; if (q) speakText(q, V.rate, k, () => {}); return; }
+    }
+    if (t >= DURATION && !V.done[k]) t = DURATION - 0.02;
+    prevT = t;
+    if (t >= DURATION) { paint(DURATION); raf = null; return; }
+    paint(t); raf = requestAnimationFrame(tick); return;
+  }
   // pause at any question step reached since the previous frame (frames can skip ahead)
   const k = starts.findIndex((s, i) => SPEC.steps[i].ask && !quizDone.has(i) && s + 0.1 <= t && s + 0.1 > prevT - 0.0001);
   prevT = t;
@@ -93,14 +175,17 @@ function tick() {
   if (t >= DURATION) { if (LOOP) { quizDone.clear(); t0 = performance.now(); t = 0; prevT = 0; } else { paint(DURATION); raf = null; return; } }
   paint(t); raf = requestAnimationFrame(tick);
 }
-function stop() { if (raf) cancelAnimationFrame(raf); raf = null; paused = true; $('pause').textContent = '继续'; }
-function play(from = 0) { if (raf) cancelAnimationFrame(raf); paused = false; $('pause').textContent = '暂停'; if (reduced) { paint(DURATION); return; } t0 = performance.now() - from * 1000; prevT = from; raf = requestAnimationFrame(tick); }
+function stop() { if (raf) cancelAnimationFrame(raf); raf = null; paused = true; $('pause').textContent = '继续'; try { window.speechSynthesis && speechSynthesis.pause(); } catch (e) {} if (V.audio) V.audio.pause(); }
+function play(from = 0) { if (raf) cancelAnimationFrame(raf); const resuming = paused && V.on && V.cur >= 0 && Math.abs(from - at) < 0.05; if (V.on && !resuming) { hush(); V.cur = -1; } if (resuming) { try { speechSynthesis.resume(); } catch (e) {} if (V.audio) V.audio.play(); } paused = false; $('pause').textContent = '暂停'; if (reduced) { paint(DURATION); return; } t0 = performance.now() - from * 1000; prevT = from; raf = requestAnimationFrame(tick); }
 function still() { if (!raf) paint(paused ? at : Math.min(at, DURATION)); }
-$('replay').onclick = () => { quizDone.clear(); $('quiz').style.display = 'none'; play(0); };
+$('replay').onclick = () => { quizDone.clear(); V.asked = {}; $('quiz').style.display = 'none'; play(0); };
+$('voice').onclick = () => setVoice(!V.on);
+$('vrate').onchange = (e) => { V.rate = Number(e.target.value); if (V.on) setVoice(true); };
+if (!HAS_VOICE) { $('voice').style.display = 'none'; $('vrate').style.display = 'none'; }
 $('pause').onclick = () => (paused ? play(at) : stop());
 
 // step dots
-starts.forEach((s, i) => { const b = document.createElement('button'); b.className = 'dot' + (SPEC.steps[i].ask ? ' q' : ''); b.title = '第 ' + (i + 1) + ' 步' + (SPEC.steps[i].ask ? '（有提问）' : ''); b.onclick = () => { stop(); paint(s + 99 > (starts[i + 1] ?? DURATION) ? (starts[i + 1] ?? DURATION) - 0.01 : s + 99); }; $('dots').appendChild(b); });
+starts.forEach((s, i) => { const b = document.createElement('button'); b.className = 'dot' + (SPEC.steps[i].ask ? ' q' : ''); b.title = '第 ' + (i + 1) + ' 步' + (SPEC.steps[i].ask ? '（有提问）' : ''); b.onclick = () => { stop(); hush(); V.cur = -1; paint((starts[i + 1] ?? DURATION) - 0.01); }; $('dots').appendChild(b); });
 
 // controls from params
 for (const p of SPEC.params || []) {
@@ -196,7 +281,7 @@ function finishQuiz(k, ok, gave) {
   quizDone.add(k); delete p.dataset.step;
   selected = q.answer || []; p.className = 'panel ' + (ok ? 'ok' : 'no');
   p.innerHTML = (ok ? '<b>对了。</b>' : gave ? '<b>答案已标出。</b>' : '') + escH(q.explain || '') + ' <button id="cont">继续</button>';
-  $('cont').onclick = () => { p.style.display = 'none'; selected = []; play(starts[k] + 0.2); };
+  $('cont').onclick = () => { p.style.display = 'none'; selected = []; play(V.on ? Math.min(DURATION - 0.02, starts[k + 1] ?? DURATION - 0.02) : starts[k] + 0.2); };
   paint(at);
 }
 

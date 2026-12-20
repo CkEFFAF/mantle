@@ -203,3 +203,40 @@ test("generated images: prompts are listed for generation; hotspots join steps",
   const done = { ...spec, components: [{ ...spec.components[0], src: "asset:7" }] };
   assert.equal(render(done, { step: 0, resolveAsset: (s) => "/f/" + s.slice(6) }).generate.length, 0);
 });
+
+import { activeCues, audioKey, estimate, narration, speakable, voiceTimeline } from "../src/voice.js";
+
+test("narration: text made speakable, timeline waits for the voice, cache keys are stable", () => {
+  assert.equal(speakable("QKᵀ / √dₖ → softmax"), "QK 转置 / 根号 d k ，然后， softmax");
+  assert.equal(speakable("[[tree.keys[7]|13]] × 2"), "13 乘 2");
+  const spec = load("attention-board");
+  const lines = narration(spec);
+  assert.equal(lines.length, spec.steps.length);
+  assert.equal(lines[2].cues[0].word, "除以");
+  assert.ok(lines[2].cues[0].char > 0);
+  const tl = voiceTimeline(spec, lines);
+  assert.ok(tl.duration > timeline(spec).duration, "narrated figures run longer than silent ones");
+  tl.lengths.forEach((len, k) => assert.ok(len >= lines[k].seconds / tl.rates[k], "a step lasts at least as long as its line"));
+  tl.rates.forEach((r) => assert.ok(r >= 1 && r <= 1.12));
+  assert.equal(audioKey("同一句话", "v", 1), audioKey("同一句话", "v", 1));
+  assert.notEqual(audioKey("同一句话", "v", 1), audioKey("同一句话", "v", 1.2));
+  assert.ok(estimate("一二三四五六七八九十") > 1.5);
+  assert.deepEqual(activeCues(lines[2], 0).length, 0);
+  assert.equal(activeCues(lines[2], 999).length, 1);
+});
+
+test("cues: things appear and get circled only when the voice reaches the word", () => {
+  const spec = load("attention-board");
+  const lines = narration(spec);
+  const tl = voiceTimeline(spec, lines);
+  const at = tl.starts[4] + 0.5;
+  const before = render(spec, { t: at, starts: tl.starts, duration: tl.duration, cues: [] });
+  const after = render(spec, { t: at, starts: tl.starts, duration: tl.duration, cues: [0] });
+  const teal = /class="mark" style="stroke:var\(--o\)"/;
+  assert.ok(!teal.test(before.svg) && teal.test(after.svg), "output framed when 输出 is spoken");
+  const silentEnd = render(spec, { step: 4 });
+  assert.ok(teal.test(silentEnd.svg), "without a voice, cues have all fired by the end of the step");
+  const bad = structuredClone(spec);
+  bad.steps[2].cues = [{ word: "不存在的词", hi: ["scale"] }];
+  assert.ok(check(bad).some((i) => i.code === "cue_word"));
+});
