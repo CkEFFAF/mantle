@@ -2,6 +2,23 @@
 
 本文件是 `studio/prototype-live` 分支（原始交接提交 `02cfc8c`，最新进度见下文）的交接说明：哪些已经做完、怎么做的、偏离了规格的地方、还剩什么、每一项的设计与验收要求。接手者先读 `AGENTS.md`，再读本文件，然后按 §5 的顺序开发。
 
+> **分支验收进度（2026-12-21）** 代码截至 `6af7f33`，补充单测 `2740f35`，均在 `studio/prototype-live`。新增迁移 0082，下一号 0083。本轮未合并 main、未部署，线上最后记录仍为 studio-0059 / 0056。保持 Studio 现有分屏、阅读器和科研库布局，未改原型及共享图解包。
+>
+> **本轮完成范围** 学习考核、复习证据与总览、公开站发布和撤回、个人学习资料与本人科研项目之间的引用。各项边界和提交见 §4.3。科研资料按用户选择的版本复制进学习空间，科研侧无新增写入、Bot 工具或 SDK 权限。
+>
+> **本地验证** Windows 上 `uv sync --locked`、Ruff 检查及格式（1,283 文件）、mypy（714 源文件）和 import-linter（6 项）通过。单元测试 1,862 项通过，4 项仅适用于 POSIX，保留原有跳过条件。PostgreSQL 16 全量集成测试 954 项通过（426.29 秒），覆盖 0082 迁移、备份恢复、发布版本冲突、计时边界和跨账号隔离。
+>
+> **Linux CI** [Mantle CI 50680831657](https://github.com/CkEFFAF/mantle/actions/runs/50680831657) 在 `6af7f33` 上的 `m0` 和 `supply-chain` 两项检查均通过。随后 `2740f35` 仅新增本周统计与导入服务的 4 项单测，本地全量单测已复跑。
+>
+> **Studio 验证** `uv run python clients/studio/build.py`、打包脚本语法、`node clients/studio/e2e/offline.mjs` 全部通过，含 5 项周报测试和 33 组离线 Edge 场景。新增 `learning-quiz`、`learning-exam`、`learning-overview`、`learning-site` 和 `learning-research`。共享图解包 21 项通过。浏览器使用本地拦截回复，另用进程内 HTTP 和 PostgreSQL 验证正式路由，未在公网发布测试资料。
+>
+> **首屏预算未通过** `node clients/studio/bundle-budget.mjs` 退出 1，输出 `Studio initial shell (gzip -9): 475824 bytes (target < 300000)`。主脚本 444,040、样式 30,598、启动脚本 341、HTML 845 字节。W-00 仍需按工作面拆分并实测首屏，保持原预算门槛。
+>
+> **下一步** 按 §5 进入 W-01，L-13 留到 W-06。论文重点转学习资料等 m33 提供稳定段落标识及出处。继续保留 ACP、GPU、WebSocket、真实模型与账单、TTS、锁屏与真机、压力负载、线上快照和部署前的静态资源、公开页缓存与 CSP 验收。
+
+<details>
+<summary>保留 24d7cd1 的验收证据和当时的待办</summary>
+
 > **分支验收进度（2026-12-21，后端 `e7881fa`，Studio `2b597cc`）** 已推送至 `studio/prototype-live`。新增迁移 0081，下一号 0082。未合并 main、未部署。线上最后记录为 studio-0059 / 0056，本轮未核验。沿用正式工作面、阅读器、图解和审批界面，未修改共享图解包或原型。
 >
 > **已验证范围** L-06 阅读器的改写、补充、选段与图解就地问答，以及 L-10 复习、费曼练习、模拟面试和掌握度的主要流程。细节和未完成项见 §4.3。答题使用服务端关键词检查。真实模型调用、计费与设备运行本轮均未执行。
@@ -15,6 +32,8 @@
 > **首屏预算未通过** `node clients/studio/bundle-budget.mjs` 退出 1。原始输出为 `Studio initial shell (gzip -9): 448582 bytes (target < 300000)`。其中主脚本 416,797、样式 30,598、启动脚本 341、HTML 846 字节。W-00 仍需按工作面拆分入口，复核真实首屏传输量。
 >
 > **下一项** 按 §5 接 L-11 考核中心，沿用当前界面，答案与判分保留在服务端。继续保留 ACP、GPU、WebSocket、真实模型与账单、TTS、移动端、压力负载、线上快照和部署前的静态资源及 CSP 验收。
+
+</details>
 
 <details>
 <summary>保留 9597a09 的验收证据和当时的待办</summary>
@@ -85,7 +104,7 @@
 - 每个新契约模块加进 `pyproject.toml` import-linter 的 `ignore_imports`；新功能包加进四个 contract 列表（`mantle.research` 已加）。
 - 租户表：`owner_kind`/`owner_id`、`enable_tenant_rls` + `protect_owner` + `GRANT ... TO mantle_app`、索引以 `owner_id` 开头、复合外键；每个仓储公开方法 `@tenant_query`，并在 `tests/integration/test_tenant_isolation.py` 登记。
 - 迁移只追加；每加一个迁移同时改 `mantle/core/roles.py` 的 `SCHEMA_HEAD`、`src/mantle/ops/upgrade.py` 的 `TESTED_TRANSITIONS`、`tests/unit/test_upgrade.py` 的 `PREVIOUS`。
-- **截至 0081，下一个迁移编号是 0082。** 规格里写的编号（m32 的 0054–0059/0069、m33 的 0060、m34 的 0074/0075、m35 的 0076–0079）都已被占用或过时，一律顺延，并在 PR 里写明实际编号。
+- **截至 0082，下一个迁移编号是 0083。** 规格里写的编号（m32 的 0054–0059/0069、m33 的 0060、m34 的 0074/0075、m35 的 0076–0079）都已被占用或过时，一律顺延，并在 PR 里写明实际编号。
 - 时间只用注入的 `Clock`，id 只用注入的 `IdSource`；测试不发网络请求。
 - 线上界面冻结：以 `clients/studio`（原型 `docs/design/prototypes/research-workspace.html`）为准，只把数据接到正式后端；有真实数据时替换样例，没有时保留样例作为教程。
 - **内置 AI 原则**（`docs/specs/0007`、记忆 builtin-vs-external-ai）：固定工作交给专职 bot，bot 写入一律是建议 / 草稿 / 候选，由用户确认。
@@ -123,10 +142,11 @@
 | 0079 | 实验记录的项目、想法、变体复合外键与旧数据回填 |
 | 0080 | Bot 自提醒、项目运行引用及一次性唤醒 |
 | 0081 | 学习正文修改建议与补充绑定节修订、转存笔记引用 |
+| 0082 | 私人学习资料与研究项目来源、对象修订及文件快照的对应关系 |
 
-### 2.2 学习（L-01–L-12、L-14 后端）
+### 2.2 学习（L-01–L-12、L-14 与 L-15 部分后端）
 
-服务在 `src/mantle/learning/`（`web.py`、`sources.py`、`content.py`、`practice.py`、`grading.py`、`exams.py`、`marks.py`、`visuals.py`、`sites.py`），路由在 `gateway/routes/learning*.py`，bot 工具在 `runtime/learning_tools.py`。前端现有知识图谱、学习职能、书架、阅读和草稿审核，见 `clients/studio/src/live.js`、`clients/studio/src/learning-reader.js` 与 §4.3。
+服务在 `src/mantle/learning/`（`web.py`、`sources.py`、`content.py`、`practice.py`、`grading.py`、`exams.py`、`marks.py`、`visuals.py`、`sites.py`、`research.py`），路由在 `gateway/routes/learning*.py`，bot 工具在 `runtime/learning_tools.py`。前端现有知识图谱、学习职能、书架、阅读和草稿审核，见 `clients/studio/src/live.js`、`clients/studio/src/learning-reader.js` 与 §4.3。
 
 ### 2.3 科研（R-01–R-08、R-15–R-17 后端 + SDK 0.3）
 
@@ -245,6 +265,11 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 - L-06 `884e35a`、`0b31be5` 选句和已批准图解的当前步骤可就地问答。服务端前后复核身份、学习工作面成员、修订与引用。只用明确选择且在学习工作面可用的原生 Bot，不调用工具或自动改投别的模型。关闭后清除追问，最多回传同一回答者最近三轮。保存批注、笔记、发到对话均先生成草稿。W-01 的通用快问线程尚未替代这一临时方案。
 - L-10 `926fd27`、`e560710`、`7fad1dd`、`e7881fa`、`4bf29cd` 已接知识网练习和复习面板。每空间最多读 50 个到期点与新点，补角度、采纳材料建议、核实联系、评分均独立确认。重评带次数校验，评分与证据同事务。费曼逐环反馈、面试最多两次提示与四次追问，均按版本提交。可逐个把断口加入复习，不增加评分。结束后可转存参考提纲为私有面试笔记。掌握度只读服务端证据，章节与综合考核替代条件已分开，旧证据类别不明时不用于替代考核。
 
+- L-11 `fde7dd5`、`6af7f33` 在阅读器章末查看题量与题型、开考或续答。考核中心提供草稿审阅、分题作答、综合考核、到期小测、历史与错题重做。可选 20 分钟限时由服务端判断，截止后拒绝答题与提示，主动交卷时未终判部分计零分。案例按小题算次数，终判前隐藏答案、解释、短答要点和时间线结果。交卷在同一事务校验作答快照并写入报告、复习计划和证据。并发或写入冲突可重新读取。
+- L-14 `94a7d23`、`2740f35` 使用 `/overview` 返回本周 UTC 统计、各书掌握度与接入分布、阅读进度和最近一次在架书考核。费曼与面试按通过记录统计。手机预览复用真实复习与文字面试，滑动不评分。
+- L-12 `63b7f21` 沿用 0064 发布表。阅读器内预览仅含过滤后的定稿内容，排除无出处、未具备公开授权的原材料和私人学习数据。核对版权、二次确认及近期身份验证后发布。发布与撤回在书级锁内校验版本。旧预览失效，过期撤回不会影响新版。公开页仅从快照返回 JSON 或禁脚本 HTML，禁缓存。
+- L-15 `efdf604`、`dfd2456`、`2740f35` 经学习面「导入资料」确认本人有效项目的入门文档或已核实、已解决的发现。文档需可提取的完整纯文本，协作文档仅支持已同步到当前文件版本的 Markdown。0082 保存个人来源关系和修订。资料更新或失效时保留导入副本。阅读器出处卡按需展示副本。科研库反向链接可按需查看自己已定稿且修订匹配的引用章节。列表不返回正文，项目成员与外部 SDK 不获得这些私有链接。
+
 <details>
 <summary>原始图解分工与后续验收要求（进度以上文为准）</summary>
 
@@ -256,11 +281,11 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 | --- | --- |
 | L-05 阅读器 / 课程前端 | 阅读器进度见上。剩余含批注编辑与 Bot 回复、改写多候选、语义事实核验、补充润色、问答转卡、板书课程和讲解。 |
 | L-10 复习 / 费曼 / 面试前端 | 主流程已接。当前是关键词辅助检查和由知识链摘取的参考提纲。专职教练深入追问、独立面试卡、语音作答及配音尚待接入或验收。 |
-| L-11 考核中心前端 | 接 `learning_exams.py`；判分在服务器，前端拿不到答案（`public_body`）。 |
-| L-14 总览 / 书架前端 | 接 `/overview`；手机端三条流程。 |
-| L-12 公开站前端 | 接 `learning_sites.py`（发布 / 撤下需近期二次验证，公开页 `GET /v1/public/learning/{slug}`）。 |
+| L-11 考核中心 | 章末、综合、历史和错题已接。到期小测限当前书，日程为一次性。跨书抽题、每周与月度自动排期、考前冲刺、到期事件仍待接。 |
+| L-14 总览 / 手机 | 总览、复习、文字面试已接。自动接入准确率需有效样本，听章节、耳机与语音需音频源及真机。 |
+| L-12 公开站 | 实例站预览、发布与撤回已接。独立授权、自定义域名、静态导出、公开笔记与知识网、自动版权检查和实际 CDN 撤回待办。 |
 | L-13 knowledge 记忆 | 与 W-06 一起：记忆种类约束加 `knowledge`，编译器提供者、个性化讲解、每日简报。 |
-| L-15 与研究 / 论文的衔接 | 学习节点 ↔ 研究对象链接（`research_links` 的 `dst_kind` 需要扩展或在学习侧建链接表），论文 → 学习资料导入。 |
+| L-15 与研究 / 论文的衔接 | 已接资料副本和私有章节反查。由项目生成整书仍走现有学习空间、主干与大纲确认流程。节点级关联、富文本、论文段落与重点导入待办。 |
 
 ### 4.4 日常剩余
 
@@ -287,7 +312,7 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 
 ## 6. 部署方法（线上服务器）
 
-- 上次记录的线上镜像为 `mantle-cloud:studio-0059`（迁移 0056）。切换前重新核验镜像和数据库版本。部署 0057–0081 所有迁移时，运行镜像须带 Node 22.13+ 和新版 wheel 内的图解检查脚本。沿用旧镜像时同步补齐 Node 运行时依赖，并以服务用户复跑根 Dockerfile 中的图解校验。回退至 0079 之前先停止新增排期，取消已排期提醒并等已派发任务结束。
+- 上次记录的线上镜像为 `mantle-cloud:studio-0059`（迁移 0056）。切换前重新核验镜像和数据库版本。部署 0057–0082 所有迁移时，运行镜像须带 Node 22.13+ 和新版 wheel 内的图解检查脚本。沿用旧镜像时同步补齐 Node 运行时依赖，并以服务用户复跑根 Dockerfile 中的图解校验。回退至 0079 之前先停止新增排期，取消已排期提醒并等已派发任务结束。
 - 按原计划构建 wheel；新镜像 `FROM` 上一个镜像，再把每个新迁移 COPY 到 `/opt/release/migrations/versions/`；先在快照上演练（`rehearse00NN.sh`），再切换（`cutover00NN.sh`），工作目录 `/root/mantle-itest`；线上 postgres 超级用户是 `mantle_admin`。
 - 前端部署前先核对实际静态目录。旧交接记载绑定挂载 `/root/mantle-rollout-7901113/web` → `/opt/mantle-web`。当前 `clients/studio/deploy.sh` 用 `MANTLE_DEPLOY_HOST`，写 `/var/www/mantle-studio`，构建端须有 Node 22.13+ 以及仓库的 `packages/mantle-visuals`。先复制 `visual-player.js`、`visual-player.html`，再复制 `app.js`、`app.css` 和 `boot.js`，最后替换 `index.html`。核对 `/studio/visual-player.html`、`/studio/visual-player.js` 的路径、MIME 类型和缓存，确认同站页面允许沙箱嵌入。保留 `sandbox="allow-scripts"` 与禁网策略。两路径关系未在目标机核验，先确认反向代理和挂载指向，不重命名挂载目录。
 - 本地环境会杀进程（exit 137/144）：重任务放到服务器上用 nohup 跑并轮询，小步提交。
