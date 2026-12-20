@@ -99,6 +99,22 @@ async def test_workspace_bootstrap_http(
             assert len(bots) == sum(len(w["bot_ids"]) for w in spaces) == 13
             assert {b["projects"][0] for b in bots} == {w["hub_id"] for w in spaces}
 
+            # Re-read the persisted policy through the owner-only bot endpoint.
+            for slug, role, expected in (
+                ("research-partner", "research@1", "allow"),
+                ("lab-runner", "lab@1", "allow"),
+                ("code-helper", "coding@1", "ask"),
+            ):
+                member = next(b for b in bots if b["slug"] == slug)
+                assert member["role"] == role
+                rules = {r["action"]: r["decision"] for r in member["permission_mode"]["rules"]}
+                assert len(rules) == 9
+                assert rules["research.finding.write"] == expected
+                assert rules["research.test_eval.request"] == (
+                    "ask" if slug == "lab-runner" else "deny"
+                )
+                assert rules["research.stop_rule.write"] == "deny"
+
             again = (await owner.post("/v1/workspaces/bootstrap", headers=headers)).json()
             assert all(not w["created"] for w in again)
             assert [w["group_id"] for w in again] == [w["group_id"] for w in spaces]

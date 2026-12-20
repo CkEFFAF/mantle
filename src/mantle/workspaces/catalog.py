@@ -7,6 +7,9 @@ whose slug was deliberately deleted within the same account (it only fills in mi
 
 from dataclasses import dataclass
 
+from mantle.core.permissions import RESEARCH_ACTIONS, Policy, ResearchAction, Verdict
+from mantle.core.protocol import JsonObject
+
 
 @dataclass(frozen=True, slots=True)
 class BotSpec:
@@ -24,6 +27,39 @@ class WorkspaceSpec:
     title: str
     group_title: str
     bots: tuple[BotSpec, ...]
+
+
+# m32 §5.1. Only the three dedicated workspace slots use these defaults. Pin the
+# role version so a future template cannot silently inherit a previous grant.
+_RESEARCH_SLOT = {
+    ("research-partner", "research@1"): 0,
+    ("lab-runner", "lab@1"): 1,
+    ("code-helper", "coding@1"): 2,
+}
+_RESEARCH_DEFAULTS: dict[ResearchAction, tuple[Verdict, Verdict, Verdict]] = {
+    ResearchAction.ARCHIVE_WRITE: ("allow", "allow", "ask"),
+    ResearchAction.FINDING_WRITE: ("allow", "allow", "ask"),
+    ResearchAction.QUEUE_SUBMIT: ("deny", "ask", "deny"),
+    ResearchAction.QUEUE_REORDER: ("deny", "ask", "deny"),
+    ResearchAction.RUN_STOP: ("deny", "allow", "deny"),
+    ResearchAction.BASELINE_WRITE: ("ask", "ask", "deny"),
+    ResearchAction.TEST_EVAL_REQUEST: ("deny", "ask", "deny"),
+    ResearchAction.DOC_EDIT: ("ask", "deny", "deny"),
+    ResearchAction.STOP_RULE_WRITE: ("deny", "deny", "deny"),
+}
+
+
+def research_defaults(slug: str, role: str) -> JsonObject | None:
+    """Return a fresh, validated policy. An allow permits drafting only."""
+    slot = _RESEARCH_SLOT.get((slug, role))
+    if slot is None:
+        return None
+    rules = [
+        {"class": RESEARCH_ACTIONS[action], "action": action, "decision": decisions[slot]}
+        for action, decisions in _RESEARCH_DEFAULTS.items()
+    ]
+    policy = Policy.model_validate({"preset": "ask_for_risky", "rules": rules})
+    return policy.model_dump(mode="json", by_alias=True, exclude_none=True)
 
 
 _COMMON = (
@@ -66,8 +102,8 @@ WORKSPACES: tuple[WorkspaceSpec, ...] = (
                 "实验员",
                 "lab",
                 "#0ca678",
-                ("在批准下提交与续跑实验", "实验报错的判断与升级"),
-                "规则能处理的事（排队、止损、汇总）交给系统；你只处理需要判断的报错，给出原因和建议，等用户批准。",
+                ("提出实验排队与续跑建议", "实验报错的判断与升级"),
+                "实验操作由用户、SDK 或服务器规则执行。你只读数据、诊断报错和提出建议，草稿须经用户确认。",
             ),
             _bot(
                 "code-helper",

@@ -6,7 +6,7 @@ bot belongs to the workspace when its projects include any project under the dom
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from uuid import UUID
 
@@ -26,7 +26,7 @@ from mantle.substrate.conversations_protocol import (
 )
 from mantle.substrate.scopes_protocol import ScopeStore
 
-from .catalog import WORKSPACES, WorkspaceSpec
+from .catalog import WORKSPACES, WorkspaceSpec, research_defaults
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +97,15 @@ class WorkspaceBootstrap:
                     template = await self._templates.template(item.template)
                 except TemplateNotFound:
                     continue
+                # Copy the original 0027 seed only for brand-new dedicated bots.
+                # Versioned global templates and any configured policy remain untouched.
+                if spec.key == "research" and template.default_permission_mode == {
+                    "preset": "ask_for_risky",
+                    "rules": [],
+                }:
+                    mode = research_defaults(item.slug, template.role)
+                    if mode is not None:
+                        template = replace(template, default_permission_mode=mode)
                 draft = BotDraft(
                     self._ids(),
                     item.slug,
