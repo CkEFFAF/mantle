@@ -25,6 +25,7 @@ function liveResearchOpenVariant(id) {
 }
 function researchReset() {
   liveResearchSubscriptionReset();
+  liveGpuReset();
   researchCurrent = null;
   S.xq.exp = ''; S.xf = 'all'; S.xopen = {}; S.browse.exp = false;
   WS.research.title = '科研';
@@ -243,11 +244,14 @@ PANEL_EXTRA.exp = liveBoardPanel;
 PANEL_EXTRA.base = liveBaselinePanel;
 PANEL_EXTRA.queue = liveQueuePanel;
 PANEL_EXTRA.bots = liveRulesPanel;
+PANEL_EXTRA.gpu = liveGpuPanel;
 PANEL_EXTRA.report = liveReportPanel;
 expTree = researchTree;
 const researchTopBase = renderTop;
 renderTop = function () {
   researchTopBase();
+  liveResourceBind();
+  liveGpuBind();
   if (S.ws !== 'research') return;
   const title = document.querySelector('#top .crumb h1');
   if (!title || !researchProjects.size) return;
@@ -268,6 +272,7 @@ renderMain = function () {
   liveTabsReveal();
   liveNoticesBind();
   liveRulesBind();
+  liveGpuBind();
   liveResearchSubscriptionBind();
   liveReportBind();
   liveLibraryBind();

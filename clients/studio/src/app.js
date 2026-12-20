@@ -77,7 +77,7 @@ const save = (k,v)=>{try{localStorage.setItem('mwb.'+k,JSON.stringify(v))}catch(
 const S = {
   ws:'research', conv:{research:'g',learning:'g',daily:'g'},
   side:load('side',true), asst:load('asst',true), focus:false,
-  atab:'chat', usage:false, rtab:'paper',
+  atab:'chat', rtab:'paper',
   revealed:false, pos:3, quiz:null, accepted:false,
   done:{t1:false,t2:true,t3:false,t4:false,t5:true,t6:false,t7:false},
   pending:[
@@ -98,11 +98,10 @@ if (S.focus) {S.side=false;S.asst=false}
 const pendCount = ()=>S.pending.length;
 
 /* ---------- 顶栏 ---------- */
-function peakAt(h){return (h>=9&&h<12)||(h>=14&&h<18)}
+// Standalone panels can mount the shell without account or GPU services.
+let resourceView = null;
 function renderTop(){
   const w=WS[S.ws];
-  let mini=''; for(let h=0;h<24;h++) mini+=`<i style="background:var(${peakAt(h)?'--peak':'--off'})${h===13?';outline:1.5px solid var(--fg);outline-offset:-1.5px':''}"></i>`;
-  let strip=''; for(let h=0;h<24;h++) strip+=`<i class="${h===13?'now':''}" title="${h}:00 ${peakAt(h)?'高峰':'低谷'}" style="background:var(${peakAt(h)?'--peak':'--off'})"></i>`;
   document.getElementById('top').innerHTML = `
     <div style="display:flex;align-items:center;gap:8px;font-weight:700;font-size:16px;letter-spacing:-.01em;padding-right:6px">
       <span style="width:24px;height:24px;border-radius:7px;background:var(--accent);color:var(--on-accent);display:inline-flex;align-items:center;justify-content:center;font-size:13px">M</span>Mantle
@@ -112,36 +111,9 @@ function renderTop(){
     <div class="top-right">
       <select id="laySel" class="chip laysel" aria-label="切换布局">${Object.keys(PRESETS[S.ws]).map(n=>`<option ${S.layName[S.ws]===n?'selected':''}>${n}</option>`).join('')}${S.layName[S.ws]==='自定义'?'<option selected>自定义</option>':''}</select>
       <button class="chip" data-act="addPanelTop">${ic('plus',15)}面板</button>
-      ${S.pins.ds?`<button class="chip" data-act="xmWin" data-w="res" title="已钉住 · 来自小墨"><span class="strip-mini" aria-hidden="true">${mini}</span><span class="usage-txt small">低谷 · 01:30</span></button>`:''}
-      ${S.pins.oc?`<button class="chip warn" data-act="xmWin" data-w="res" title="已钉住 · 来自小墨" aria-label="OpenCode Go 5 小时窗口 86%"><span class="meter-ring" style="--p:86;--c:var(--warn)" aria-hidden="true"></span><span class="usage-txt small num" style="color:var(--warn);font-weight:600">Go 86%</span></button>`:''}
-      ${S.pins.gpu?`<button class="chip" data-act="xmWin" data-w="res" title="已钉住 · 来自小墨"><span class="small">GPU 空闲 2/8</span></button>`:''}
+      ${resourceView?.pins()||''}
       <button class="chip search" data-act="cmdk">${ic('search',15)}<span>搜索、打开、运行命令</span><kbd>⌘K</kbd></button>
       <button class="me" aria-label="账户 EFFAF">E</button>
-      ${S.usage?`<div class="pop" role="dialog" aria-label="模型用量">
-        <div style="display:flex;flex-direction:column;gap:8px">
-          <h3>DeepSeek · 直连 API <span class="pill off">低谷 · 半价</span></h3>
-          <div class="row"><span><b class="num" style="font-size:18px">01:30</b> <span class="muted">后切换为高峰（14:00）</span></span></div>
-          <div class="strip">${strip}</div>
-          <div class="row small muted"><span>0:00</span><span>今天 · 橙色 = 高峰（2 倍价格）</span><span>24:00</span></div>
-          <div class="row"><span class="muted">余额</span><span class="num">¥186.40 · 约 35 天</span></div>
-        </div>
-        <div style="height:1px;background:var(--line2)"></div>
-        <div style="display:flex;flex-direction:column;gap:8px">
-          <h3>OpenCode Go · 订阅 <span class="pill warn">接近上限</span></h3>
-          <div class="row"><span>5 小时滚动窗口</span><span class="num" style="color:var(--warn);font-weight:600">86% · 1 小时 12 分后重置</span></div>
-          <div class="bar warn"><i style="width:86%"></i></div>
-          <div class="row"><span>本周</span><span class="num">36%</span></div>
-          <div class="bar"><i style="width:36%"></i></div>
-          <div class="row"><span>本月</span><span class="num">22%</span></div>
-          <div class="bar"><i style="width:22%"></i></div>
-        </div>
-        <div style="padding:10px 12px;border-radius:10px;background:var(--bg);font-size:13px;display:flex;flex-direction:column;gap:4px">
-          <b style="font-weight:600">助手会自动处理</b>
-          <span>Go 窗口到 90% 时，对话改走 DeepSeek 直连。</span>
-          <span>可延后的任务等低谷再跑：现在排队 1 个，在助手的“进行中”里。</span>
-        </div>
-        <button class="btn" data-act="cmdk">打开模型与用量面板</button>
-      </div>`:''}
     </div>`;
 }
 
@@ -272,25 +244,7 @@ function renderXm(){
   const pinb=k=>`<button class="pinb" data-act="pin" data-k="${k}" aria-pressed="${!!S.pins[k]}" aria-label="${S.pins[k]?'从顶栏取下':'钉到顶栏'}" title="${S.pins[k]?'从顶栏取下':'钉到顶栏'}">${ic('pin',15)}</button>`;
   let h='';
   if(S.xmWin==='res'){
-    let strip=''; for(let i=0;i<24;i++) strip+=`<i class="${i===13?'now':''}" title="${i}:00 ${peakAt(i)?'高峰':'低谷'}" style="background:var(${peakAt(i)?'--peak':'--off'})"></i>`;
-    const gp=[['0','me','你 · edge-pool-v2'],['1','me','你 · idea-07'],['2','other','lin'],['3','other','lin'],['4','other','zhou'],['5','other','zhou'],['6','free','空闲'],['7','free','空闲']];
-    h=head('资源')+`<div class="xm-win-b scroll">
-      <p class="small muted" style="margin:0">示例数据 · 点图钉可以钉到顶栏</p>
-      <section class="xm-sec"><h4>DeepSeek · 直连 API <span class="pill off">低谷 · 半价</span>${pinb('ds')}</h4>
-        <div class="row"><span><b class="num" style="font-size:17px">01:30</b> <span class="muted">后切换为高峰（14:00）</span></span></div>
-        <div class="strip">${strip}</div>
-        <div class="row small muted"><span>0:00</span><span>橙色 = 高峰（2 倍价格）</span><span>24:00</span></div>
-        <div class="row"><span class="muted">余额</span><span class="num">¥186.40 · 约 35 天</span></div></section>
-      <section class="xm-sec"><h4>OpenCode Go · 订阅 <span class="pill warn">接近上限</span>${pinb('oc')}</h4>
-        <div class="row"><span>5 小时窗口</span><span class="num" style="color:var(--warn);font-weight:600">86% · 1 小时 12 分后重置</span></div>
-        <div class="bar warn"><i style="width:86%"></i></div>
-        <div class="row"><span>本周</span><span class="num">36%</span></div><div class="bar"><i style="width:36%"></i></div>
-        <div class="row"><span>本月</span><span class="num">22%</span></div><div class="bar"><i style="width:22%"></i></div>
-        <span class="small muted">Go 窗口到 90% 时，对话自动改走 DeepSeek 直连。</span></section>
-      <section class="xm-sec"><h4>GPU · lab-a100 ${pinb('gpu')}</h4>
-        <div class="gpus">${gp.map(([id,k,t])=>`<span class="g-${k}" title="GPU ${id} · ${t}">${id}</span>`).join('')}</div>
-        <div class="row small muted"><span>你 2 张 · 其他用户 4 张 · 空闲 2 张</span><button style="color:var(--accent)" data-act="goExp">实验看板</button></div></section>
-    </div>`;
+    h=head('资源')+(resourceView?.body(pinb)||'<div class="xm-win-b muted">资源服务未连接</div>');
   } else if(S.xmWin==='appr'){
     const items=S.pending.filter(p=>p.kind!=='info');
     h=head('审批与审阅')+`<div class="xm-win-b scroll">${items.length?items.map(p=>`<div class="item">
@@ -312,20 +266,21 @@ function renderXm(){
       <div class="qa">${S.xmQA.map(m=>m.me?`<div class="mine">${esc(m.text)}</div>`:`<div class="msg"><img src="${MASCOT}" alt="" width="26" height="38" style="flex:none"><div class="b"><p>${esc(m.text)}</p></div></div>`).join('')}</div>
       <form id="xmAsk" style="display:flex;gap:8px"><label for="xmQ" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)">问小墨</label>
         <input id="xmQ" class="field" autocomplete="off" placeholder="例如：现在跑什么最便宜？"><button class="send" type="submit" aria-label="发送">${ic('up',16,2)}</button></form>
-      <div style="display:flex;flex-wrap:wrap;gap:6px">${['现在跑什么最便宜？','v2 什么时候跑完？','今天还剩什么事？'].map(s=>`<button class="btn" style="height:30px;font-size:13px;font-weight:400" data-act="xmQuick">${s}</button>`).join('')}</div></div>`;
+      <div style="display:flex;flex-wrap:wrap;gap:6px">${['现在跑什么最便宜？','还有哪些任务？','还有哪些审批？'].map(s=>`<button class="btn" style="height:30px;font-size:13px;font-weight:400" data-act="xmQuick">${s}</button>`).join('')}</div></div>`;
   } else if(S.xmWin==='more'){
     const q=[['chat','新对话','openChat'],['pen','记一笔','xmNote'],['book','读论文','goPaper'],['chart','实验看板','goExp'],['cap','今日复习','goLearn'],['cal','今天日程','goDaily'],['clock','进行中','openTasks'],['grid','全部工具','cmdk']];
     h=head('快捷入口')+`<div class="xm-win-b"><div class="quick">${q.map(([i,l,a])=>`<button data-act="${a}">${ic(i,18)}<span>${l}</span></button>`).join('')}</div>
       <p class="small muted" style="margin:0">记忆、设备、模型、资料库、Git 在「全部工具」里（⌘K）。</p></div>`;
   }
   win.innerHTML=h; win.setAttribute('aria-label',{res:'资源',appr:'审批与审阅',note:'通知',ask:'问一句',more:'快捷入口'}[S.xmWin]);
+  if(S.xmWin==='res') resourceView?.bind();
   if(S.xmWin==='ask'){const f=document.getElementById('xmAsk');f.onsubmit=e=>{e.preventDefault();const v=document.getElementById('xmQ').value.trim();if(v)xmAnswer(v)}}
 }
 function xmAnswer(q){
-  const A={'现在跑什么最便宜？':'DeepSeek 现在是低谷价，01:30 后才转高峰。每日简报已经排在低谷时段跑。OpenCode Go 的 5 小时窗口用到 86%，长任务先别放在它上面。',
-    'v2 什么时候跑完？':'edge-pool-v2 在第 34/50 轮，按现在的速度大约 2 小时后跑完。跑完后实验员会在 3DSSG 群聊里汇报。',
-    '今天还剩什么事？':'14:00 组会，15:30 复习 12 张卡，18:30 羽毛球。还有 '+apprCount()+' 件事等你审批。'};
-  S.xmQA.push({me:1,text:q},{text:A[q]||'（原型）收到。真实版本会在这里直接回答，需要展开时再转到右侧对话。'});
+  const A={'现在跑什么最便宜？':resourceView?.price()||'暂无报价，无法判断。',
+    '还有哪些任务？':S.tasks.length ? S.tasks.map(t=>t.title+' · '+t.st).join('，') : '当前没有进行中的任务。',
+    '还有哪些审批？':apprCount()?'有 '+apprCount()+' 项待处理，请在审批中查看。':'当前没有待处理的审批。'};
+  S.xmQA.push({me:1,text:q},{text:Object.hasOwn(A,q)?A[q]:'这里可以查询资源、任务和审批。其他问题请在工作面与 Bot 讨论。'});
   renderXm(); const i=document.getElementById('xmQ'); if(i) i.focus();
 }
 document.addEventListener('click',e=>{
@@ -3515,13 +3470,6 @@ function panelHtml(p){
         <div class="tile"><div class="small muted">mR@20</div><span class="v num">20.44</span><span class="delta">+1.77</span></div></div>
       <div class="chart"><div style="display:flex;justify-content:space-between;margin-bottom:6px;flex-wrap:wrap;gap:6px"><b>mR@50</b><span class="legend"><span><i></i>edge-pool-v2</span><span><i class="base"></i>基线 OCRL</span></span></div>${chartSvg()}
       <div class="small muted" style="text-align:center">训练轮数</div></div></div>`;
-  if(p==='gpu'){const rows=[[0,'你',1,'edge-pool-v2',86,'18.2'],[1,'你',1,'idea-07 基线复现',71,'22.6'],[2,'lin',0,'他人任务',98,'38.9'],[3,'lin',0,'他人任务',97,'38.7'],[4,'zhou',0,'他人任务',45,'12.0'],[5,'zhou',0,'他人任务',44,'11.8'],[6,'',0,'空闲',0,'0.4'],[7,'',0,'空闲',0,'0.4']];
-    return `<div class="pad"><div class="row" style="margin-bottom:8px;flex-wrap:wrap"><b>lab-a100 · 8 × A100 40GB</b><span class="small muted">其他用户只显示占用 · 每 10 秒采样</span></div>
-      <div style="overflow-x:auto"><div style="min-width:460px">${rows.map(([g,who,me,task,u,mem])=>`<div class="gpurow"><b class="num">GPU ${g}</b>
-        <span>${who?`<span class="tag ${me?'r':''}" style="${me?'':'background:var(--gray-soft);color:var(--muted)'}">${who}</span>`:'<span class="small" style="color:var(--ok);font-weight:600">空闲</span>'}</span>
-        <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;${me?'':'color:var(--muted)'}">${task}</span>
-        <span class="bar"><i style="width:${u}%;background:var(${me?'--accent':'--faint'})"></i></span>
-        <span class="num small" style="text-align:right">${u}% · ${mem} GB</span></div>`).join('')}</div></div></div>`}
   if(p==='lnote') return `<div class="pad"><div class="small muted" style="margin-bottom:10px">学习 / 3D 场景图基础 / 消息传递机制 · 第 6 节，共 10 节</div><div style="max-width:640px">
         <h2 style="margin:0 0 4px;font-size:22px">消息传递机制</h2>
         <p class="small muted" style="margin:0 0 18px">昨天 22:10 编辑 · 关联 1 篇论文 · 2 张复习卡</p>
@@ -3679,7 +3627,6 @@ let lastResolved=null;
 
 document.addEventListener('click',e=>{
   const b=e.target.closest('[data-act]');
-  if(S.usage && !e.target.closest('.pop') && !(b&&b.dataset.act==='usage')){S.usage=false;renderTop()}
   if(!b) return; const a=b.dataset.act;
   if(b.tagName==='A') e.preventDefault();
   switch(a){
@@ -3688,8 +3635,8 @@ document.addEventListener('click',e=>{
     case 'side': S.side=!S.side; S.focus=false; save('side',S.side); render(); break;
     case 'asst': S.asst=!S.asst; S.focus=false; save('asst',S.asst); render(); break;
     case 'focus': S.focus=!S.focus; S.side=!S.focus; S.asst=!S.focus; save('side',S.side); save('asst',S.asst); render(); toast(S.focus?'专注模式：两侧已收起':'已退出专注模式'); break;
-    case 'usage': S.usage=!S.usage; renderTop(); break;
-    case 'openPending': S.asst=true; S.atab='pending'; S.usage=false; render(); break;
+    case 'usage': S.xm=true; S.xmWin='res'; renderXm(); break;
+    case 'openPending': S.asst=true; S.atab='pending'; render(); break;
     case 'openChat': S.asst=true; S.atab='chat'; render(); break;
     case 'openTasks': S.asst=true; S.atab='tasks'; render(); break;
     case 'atab': S.atab=b.dataset.t; renderAsst(); break;
@@ -3719,7 +3666,6 @@ document.getElementById('composer').addEventListener('submit',e=>{
   setTimeout(()=>{list.push({by,t:'现在',text:'（原型）收到。真实版本会在这里回答，并附上出处。'});renderAsst()},500);
 });
 document.addEventListener('keydown',e=>{
-  if(e.key==='Escape'&&S.usage){S.usage=false;renderTop()}
   if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();toast('原型：这里打开命令面板（⌘K）')}
   if((e.metaKey||e.ctrlKey)&&e.key==='.'){e.preventDefault();S.focus=!S.focus;S.side=!S.focus;S.asst=!S.focus;render()}
 });
