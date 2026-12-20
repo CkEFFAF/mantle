@@ -1,0 +1,235 @@
+"""Prepare tenant-bound learning snapshots and persist checked candidates only."""
+
+from copy import deepcopy
+from dataclasses import dataclass, replace
+from typing import cast
+from uuid import UUID
+
+from pydantic import JsonValue
+
+from mantle.core.protocol import Clock, IdSource, JsonObject
+from mantle.core.tenancy import TenantContext
+from mantle.learning.content import Library
+from mantle.learning.duties import DUTIES, Request, validate_input, validate_output
+from mantle.learning.exams import Exams
+from mantle.learning.marks import Marks
+from mantle.learning.practice import Practice
+from mantle.learning.sources import BRIEF_TEXT
+from mantle.learning.visuals import Visuals
+from mantle.substrate.database import Database
+from mantle.substrate.learning import PostgresLearningStore
+from mantle.substrate.learning_content import PostgresContentStore
+from mantle.substrate.learning_exam import PostgresExamStore
+from mantle.substrate.learning_marks import PostgresMarkStore
+from mantle.substrate.learning_practice import PostgresPracticeStore
+from mantle.substrate.learning_protocol import InvalidLearning, LearningConflict, LearningNotFound
+from mantle.substrate.learning_visuals import PostgresVisualStore
+from mantle.substrate.learning_visuals_protocol import VisualKind
+
+
+@dataclass
+class LearningDrafts:
+    library: Library
+    exams: Exams
+    marks: Marks
+    visuals: Visuals
+
+    async def prepare(
+        self, ctx: TenantContext, duty: str, subject: JsonObject, data: JsonObject
+    ) -> JsonObject:
+        """Only the requested material, one chapter or one section, never a chat history."""
+        validate_input(duty, subject, data)
+        spec = DUTIES[duty]
+        request = Request.model_validate(data)
+        snapshot: JsonObject = {**subject, "version": spec.version, "request": deepcopy(data)}
+        key = UUID(str(subject[spec.subject_key]))
+        web = self.library.web
+        content = self.library.content
+        if duty == "learning.extract":
+            source = await web.get_source(ctx, key)
+            snapshot["sources"] = [
+                {"id": str(source.id), "title": source.title, "text": source.text[:BRIEF_TEXT]}
+            ]
+            if source.space_id is not None:
+                snapshot["space_id"] = str(source.space_id)
+            return snapshot
+
+        chapter_nodes: tuple[UUID, ...] | None = None
+        if spec.subject_key == "space_id":
+            space_id = key
+        else:
+            if spec.subject_key == "section_id":
+                section = await content.get_section(ctx, key)
+                snapshot.update(
+                    section_version=section.version,
+                    section_title=section.title,
+                    blocks=list[JsonValue](deepcopy(section.blocks)),
+                    feedback=section.feedback,
+                )
+                key = section.chapter_id
+            chapter = await content.get_chapter(ctx, key)
+            book = await content.get_book(ctx, chapter.book_id)
+            space_id = book.space_id
+            chapter_nodes = chapter.node_ids
+            if (
+                (duty == "learning.outline" and chapter.status != "outline")
+                or (duty == "learning.write" and chapter.status in ("outline", "final"))
+                or (duty == "learning.rewrite" and chapter.status == "final")
+            ):
+                raise LearningConflict(chapter.version)
+            snapshot.update(
+                chapter_id=str(chapter.id),
+                chapter_version=chapter.version,
+                chapter_title=chapter.title,
+                chapter_idx=chapter.idx,
+                outline=deepcopy(chapter.outline),
+                book_id=str(book.id),
+                book_title=book.title,
+                depth=book.depth,
+                goal=book.goal,
+            )
+            if duty == "learning.write":
+                occupied = {s.idx for s in await content.sections(ctx, key)}
+                available = next((idx for idx in range(20) if idx not in occupied), None)
+                if available is None:
+                    raise LearningConflict(chapter.version)
+                snapshot["idx"] = available
+
+        if not any(space.id == space_id for space in await web.spaces(ctx)):
+            raise LearningNotFound
+        snapshot["space_id"] = str(space_id)
+        members = {m.node_id for m in await web.memberships(ctx, space_id)}
+        if chapter_nodes is not None:
+            members.intersection_update(chapter_nodes)
+        node_ids = tuple(sorted(members)[:120])
+        nodes = await web.nodes(ctx, ids=node_ids) if node_ids else []
+        snapshot["nodes"] = [
+            {"id": str(n.id), "label": n.label, "gist": n.gist, "known_state": n.known_state}
+            for n in sorted(nodes, key=lambda n: n.id)
+        ]
+        links = await web.links(ctx, node_ids=node_ids) if node_ids else []
+        internal = [link for link in links if link.src in node_ids and link.dst in node_ids]
+        snapshot["links"] = [
+            {
+                "id": str(link.id),
+                "src": str(link.src),
+                "dst": str(link.dst),
+                "type": link.type,
+                "verified": link.verified,
+                "text": link.note or link.reason,
+            }
+            for link in sorted(internal, key=lambda link: link.id)[:60]
+        ]
+        selected = [UUID(s) for s in request.source_ids]
+        if "source_ids" not in data and duty in ("learning.write", "learning.check"):
+            selected = [s.id for s in (await web.sources(ctx, space_id))[:6]]
+        materials: list[JsonValue] = []
+        for source_id in selected:
+            material = await web.get_source(ctx, source_id)
+            if material.space_id != space_id:
+                raise LearningNotFound
+            materials.append(
+                {"id": str(material.id), "title": material.title, "text": material.text[:2500]}
+            )
+        snapshot["sources"] = materials
+        return snapshot
+
+    async def write(
+        self,
+        ctx: TenantContext,
+        duty: str,
+        subject: JsonObject,
+        data: JsonObject,
+        output: JsonObject,
+        author: str,
+    ) -> JsonObject:
+        """Refetch the authorized input before writeback. Never trust model-supplied routing."""
+        request = data.get("request")
+        if not isinstance(request, dict):
+            raise InvalidLearning("snapshot")
+        current = await self.prepare(ctx, duty, subject, request)
+        if current != data:
+            raise LearningConflict(int(str(current.get("chapter_version", 1))))
+        validate_output(duty, subject, current, output)
+        key = UUID(str(subject[DUTIES[duty].subject_key]))
+        draft_id: UUID | None = None
+        if duty == "learning.outline":
+            chapter = await self.library.content.get_chapter(ctx, key)
+            outline: JsonObject = {"parts": output["parts"], "missing": output.get("missing", [])}
+            saved = await self.library.content.save_chapter(
+                ctx,
+                replace(chapter, outline=outline),
+                self.library.now(),
+                expected=int(str(current["chapter_version"])),
+            )
+            draft_id = saved.id
+        elif duty == "learning.write":
+            section = await self.library.write_section(
+                ctx,
+                key,
+                int(str(current["idx"])),
+                str(output["title"]),
+                output["blocks"],
+                author,
+                expected_chapter=int(str(current["chapter_version"])),
+            )
+            draft_id = section.id
+        elif duty == "learning.questions":
+            node = output.get("node_id")
+            question = await self.exams.add_question(
+                ctx,
+                UUID(str(current["book_id"])),
+                int(str(current["chapter_idx"])),
+                str(output["type"]),
+                cast(JsonObject, output["body"]),
+                output["answer"],
+                node_id=UUID(str(node)) if node else None,
+                hints=tuple(cast(list[str], output.get("hints", []))),
+                explain=str(output.get("explain", "")),
+                source={"by": author[:80]},
+            )
+            draft_id = question.id
+        elif duty == "learning.rewrite":
+            edit = await self.marks.suggest(
+                ctx,
+                key,
+                int(str(output["block_idx"])),
+                str(output["edited"]),
+                source=f"agent:{author}"[:80],
+                reason=str(output.get("reason", "")),
+            )
+            draft_id = edit.id
+        elif duty == "learning.visual":
+            visual = await self.visuals.propose(
+                ctx,
+                key,
+                str(output["key"]),
+                str(output["title"]),
+                cast(VisualKind, output["kind"]),
+                cast(JsonObject, output["spec"]),
+                cast(JsonObject, output["explanation"]),
+                node_ids=tuple(UUID(n) for n in cast(list[str], output.get("node_ids", []))),
+                executor=author,
+            )
+            draft_id = visual.id
+        # Extraction, review and narration have no separate draft state in the domain tables.
+        # Keep their proposals in the duty task instead of auto-applying links or publishing.
+        return {
+            "status": "draft",
+            "duty": duty,
+            "draft_id": str(draft_id) if draft_id else None,
+            "result": output,
+        }
+
+
+class LearningDuties(LearningDrafts):
+    def __init__(self, database: Database, clock: Clock, ids: IdSource) -> None:
+        content = PostgresContentStore(database)
+        web = PostgresLearningStore(database)
+        practice = Practice(PostgresPracticeStore(database), web, ids, clock.now)
+        super().__init__(
+            Library(content, web, ids, clock.now),
+            Exams(PostgresExamStore(database), content, practice, ids, clock.now),
+            Marks(PostgresMarkStore(database), content, ids, clock.now),
+            Visuals(PostgresVisualStore(database), web, ids, clock.now),
+        )

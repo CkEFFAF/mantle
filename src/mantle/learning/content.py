@@ -368,9 +368,13 @@ class Library:
         title: str,
         blocks: object,
         author: str,
+        *,
+        expected_chapter: int | None = None,
     ) -> Section:
         """A bot's section: new, or a rewrite of one the user marked wrong. Final chapters are closed."""
         chapter = await self.content.get_chapter(ctx, chapter_id)
+        if expected_chapter is not None and chapter.version != expected_chapter:
+            raise LearningConflict(chapter.version)
         if chapter.status in ("outline", "final"):
             raise LearningConflict(chapter.version)
         if not 0 <= idx <= 19:
@@ -382,6 +386,9 @@ class Library:
         existing = next(
             (s for s in await self.content.sections(ctx, chapter_id) if s.idx == idx), None
         )
+        if expected_chapter is not None and existing is not None:
+            # Leased duties can only append a new draft. A rewrite must be a suggestion.
+            raise LearningConflict(existing.version)
         authors: tuple[JsonObject, ...] = ({"executor": author[:80], "role": "write"},)
         if existing is None:
             saved = await self.content.save_section(

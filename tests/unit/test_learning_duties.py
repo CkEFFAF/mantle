@@ -1,0 +1,378 @@
+"""Shared checks for session-free learning candidates, with no external services."""
+
+from datetime import UTC, datetime
+from typing import cast
+from uuid import UUID
+
+import pytest
+
+from mantle.core.protocol import JsonObject
+from mantle.core.tenancy import TenantContext
+from mantle.gateway.learning_duties import LearningDrafts
+from mantle.learning.content import Library
+from mantle.learning.duties import DUTIES, validate_input, validate_output
+from mantle.learning.exams import Exams
+from mantle.learning.marks import Marks
+from mantle.learning.practice import Practice
+from mantle.learning.sources import Sources
+from mantle.learning.visuals import Visuals
+from mantle.substrate.learning_content_fakes import InMemoryContentStore
+from mantle.substrate.learning_content_protocol import Book, Chapter
+from mantle.substrate.learning_exam_fakes import InMemoryExamStore
+from mantle.substrate.learning_fakes import InMemoryLearningStore
+from mantle.substrate.learning_marks_fakes import InMemoryMarkStore
+from mantle.substrate.learning_practice_fakes import InMemoryPracticeStore
+from mantle.substrate.learning_protocol import (
+    InvalidLearning,
+    LearningConflict,
+    LearningNotFound,
+    Link,
+    Membership,
+    Node,
+    Space,
+)
+from mantle.substrate.learning_visuals_fakes import InMemoryVisualStore
+
+NOW = datetime(2026, 12, 19, tzinfo=UTC)
+ME, OTHER = TenantContext(UUID(int=1)), TenantContext(UUID(int=2))
+SPACE, BOOK, CHAPTER, N1, N2, OTHER_SPACE, OUTSIDE = (UUID(int=i) for i in range(3, 10))
+CHAPTER_TARGET: JsonObject = {"chapter_id": str(CHAPTER)}
+SPACE_TARGET: JsonObject = {"space_id": str(SPACE)}
+
+
+async def _setup(*, outline: bool = False) -> tuple[LearningDrafts, UUID, UUID]:
+    ids = iter(range(100, 1000))
+
+    def new_id() -> UUID:
+        return UUID(int=next(ids))
+
+    def now() -> datetime:
+        return NOW
+
+    web = InMemoryLearningStore()
+    content = InMemoryContentStore({(ME.user_id, SPACE)})
+    for space in (SPACE, OTHER_SPACE):
+        await web.save_space(ME, Space(space, str(space)), NOW)
+    for key, label in ((N1, "sort"), (N2, "order"), (OUTSIDE, "unrelated")):
+        await web.save_node(ME, Node(key, label), NOW)
+        await web.set_membership(ME, Membership(SPACE if key != OUTSIDE else OTHER_SPACE, key), NOW)
+    await web.save_link(ME, Link(new_id(), N1, N2, "pre", note="Compare first"), NOW)
+    await web.save_link(ME, Link(new_id(), N1, OUTSIDE, "part", note="Private other space"), NOW)
+    await content.save_book(ME, Book(BOOK, SPACE, "Sorting"), NOW)
+    await content.save_chapter(
+        ME,
+        Chapter(CHAPTER, BOOK, 0, "Algorithms", (N1, N2), "outline" if outline else "queued"),
+        NOW,
+    )
+    sources = Sources(web, new_id, now)
+    source = await sources.add(ME, "Lecture", "Compare adjacent pairs", space_id=SPACE)
+    nearby = await sources.add(
+        ME, "Private other material", "Private other details", space_id=OTHER_SPACE
+    )
+    return (
+        LearningDrafts(
+            Library(content, web, new_id, now),
+            Exams(
+                InMemoryExamStore({(ME.user_id, BOOK)}),
+                content,
+                Practice(InMemoryPracticeStore(), web, new_id, now),
+                new_id,
+                now,
+            ),
+            Marks(InMemoryMarkStore(), content, new_id, now),
+            Visuals(InMemoryVisualStore({(ME.user_id, SPACE)}), web, new_id, now),
+        ),
+        source.id,
+        nearby.id,
+    )
+
+
+def _section(source: UUID, **extra: object) -> JsonObject:
+    return {
+        "chapter_id": str(CHAPTER),
+        "idx": 0,
+        "title": "Adjacent pairs",
+        "blocks": [
+            {
+                "t": "p",
+                "s": [
+                    {
+                        "sid": "s_ab",
+                        "text": "Compare neighbors.",
+                        "cite": {
+                            "kind": "source",
+                            "source_id": str(source),
+                            "quote": "adjacent pairs",
+                            "range": [8, 22],
+                            **cast(JsonObject, extra),
+                        },
+                    }
+                ],
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize("name", list(DUTIES))
+def test_duty_schemas_and_user_requests_are_closed(name: str) -> None:
+    spec = DUTIES[name]
+    assert spec.schema["additionalProperties"] is False
+    assert spec.version == 1
+    with pytest.raises(InvalidLearning):
+        validate_input(name, {spec.subject_key: str(CHAPTER)}, {"nodes": []})
+    with pytest.raises(InvalidLearning):
+        validate_input(name, {spec.subject_key: str(CHAPTER), "override": "x"}, {})
+    with pytest.raises(InvalidLearning):
+        validate_input(name, {spec.subject_key: "invalid"}, {})
+    with pytest.raises(InvalidLearning):
+        validate_output(name, {spec.subject_key: str(CHAPTER)}, {}, {"publish": True})
+
+
+async def test_snapshots_reject_other_owners_and_other_spaces() -> None:
+    service, source, nearby = await _setup()
+    targets: tuple[tuple[str, JsonObject], ...] = (
+        ("learning.write", CHAPTER_TARGET),
+        ("learning.extract", {"source_id": str(source)}),
+        ("learning.visual", SPACE_TARGET),
+    )
+    for duty, subject in targets:
+        with pytest.raises(LearningNotFound):
+            await service.prepare(OTHER, duty, subject, {})
+    with pytest.raises(LearningNotFound):
+        await service.prepare(ME, "learning.write", CHAPTER_TARGET, {"source_ids": [str(nearby)]})
+    snap = await service.prepare(ME, "learning.write", CHAPTER_TARGET, {})
+    assert "Private other" not in str(snap)
+    assert str(OUTSIDE) not in str(snap)
+    assert str(source) in str(snap) and str(nearby) not in str(snap)
+    with pytest.raises(LearningConflict):
+        await service.write(
+            ME,
+            "learning.write",
+            CHAPTER_TARGET,
+            {**snap, "sources": []},
+            _section(source),
+            "author",
+        )
+    with pytest.raises(LearningNotFound):
+        await service.write(
+            OTHER, "learning.write", CHAPTER_TARGET, snap, _section(source), "author"
+        )
+    assert not await service.library.content.sections(ME, CHAPTER)
+
+
+async def test_require_literal_quotes_from_the_granted_copy_and_exact_target() -> None:
+    service, source, nearby = await _setup()
+    duty = "learning.write"
+    snap = await service.prepare(ME, duty, CHAPTER_TARGET, {})
+    invalid_cases: tuple[JsonObject, ...] = (
+        _section(nearby),
+        _section(source, quote="unrelated"),
+        _section(source, range=[0, 6]),
+        _section(source, quote=""),
+        _section(source, unknown=True),
+        {**_section(source), "idx": 1},
+        {**_section(source), "chapter_id": str(OUTSIDE)},
+        {**_section(source), "blocks": [{"t": "fig", "visual_id": str(OUTSIDE)}]},
+    )
+    for invalid in invalid_cases:
+        with pytest.raises(InvalidLearning):
+            await service.write(ME, duty, CHAPTER_TARGET, snap, invalid, "author")
+    assert not await service.library.content.sections(ME, CHAPTER)
+    saved = await service.write(ME, duty, CHAPTER_TARGET, snap, _section(source), "author")
+    section = await service.library.content.get_section(ME, UUID(str(saved["draft_id"])))
+    assert section.review == "pending"
+    with pytest.raises(LearningConflict):
+        await service.write(ME, duty, CHAPTER_TARGET, snap, _section(source), "author")
+    chapter = await service.library.content.get_chapter(ME, CHAPTER)
+    with pytest.raises(LearningConflict):
+        await service.library.write_section(
+            ME,
+            CHAPTER,
+            0,
+            "overwrite",
+            _section(source)["blocks"],
+            "author",
+            expected_chapter=chapter.version,
+        )
+    assert await service.library.content.get_section(ME, section.id) == section
+
+
+async def test_outline_write_review_rewrite_and_voice_never_finalize() -> None:
+    service, source, _ = await _setup(outline=True)
+    with pytest.raises(LearningConflict):
+        await service.prepare(ME, "learning.write", CHAPTER_TARGET, {})
+    snap = await service.prepare(ME, "learning.outline", CHAPTER_TARGET, {})
+    output: JsonObject = {
+        **CHAPTER_TARGET,
+        "parts": [{"kind": "pre", "heading": "Prerequisites", "labels": ["order"]}],
+    }
+    await service.write(ME, "learning.outline", CHAPTER_TARGET, snap, output, "author")
+    chapter = await service.library.content.get_chapter(ME, CHAPTER)
+    assert chapter.status == "outline" and chapter.outline["parts"] == output["parts"]
+    await service.library.approve_outline(ME, CHAPTER, chapter.version)
+    with pytest.raises(LearningConflict):
+        await service.write(ME, "learning.outline", CHAPTER_TARGET, snap, output, "author")
+    data = await service.prepare(ME, "learning.write", CHAPTER_TARGET, {})
+    made = await service.write(
+        ME, "learning.write", CHAPTER_TARGET, data, _section(source), "author"
+    )
+    section_id = UUID(str(made["draft_id"]))
+    subject: JsonObject = {"section_id": str(section_id)}
+    cast(InMemoryMarkStore, service.marks.store).sections.add((ME.user_id, section_id))
+    review = await service.prepare(ME, "learning.check", subject, {})
+    issue: JsonObject = {
+        "sid": "s_ab",
+        "kind": "overclaims",
+        "quote": "Compare",
+        "why": "clarify",
+        "suggestion": "state order",
+    }
+    with pytest.raises(InvalidLearning):
+        validate_output(
+            "learning.check", subject, review, {**subject, "issues": [{**issue, "sid": "s_xx"}]}
+        )
+    result = await service.write(
+        ME, "learning.check", subject, review, {**subject, "issues": [issue]}, "reviewer"
+    )
+    assert result["status"] == "draft" and result["draft_id"] is None
+    rewrite = await service.prepare(ME, "learning.rewrite", subject, {})
+    edit = await service.write(
+        ME,
+        "learning.rewrite",
+        subject,
+        rewrite,
+        {**subject, "edited": "Compare adjacent pairs.", "block_idx": 0},
+        "author",
+    )
+    suggestion = await service.marks.store.get_edit(ME, UUID(str(edit["draft_id"])))
+    assert suggestion.state == "pending" and not suggestion.auto
+    voice = await service.prepare(ME, "learning.voice", subject, {})
+    with pytest.raises(InvalidLearning):
+        validate_output(
+            "learning.voice", subject, voice, {**subject, "beats": [[0, 1, "text", [["inject"]]]]}
+        )
+    result = await service.write(
+        ME,
+        "learning.voice",
+        subject,
+        voice,
+        {**subject, "beats": [[0, 1, "say it", []]]},
+        "speaker",
+    )
+    assert result["status"] == "draft"
+    section = await service.library.content.get_section(ME, section_id)
+    assert section.review == "pending" and section.revision == 1
+
+
+async def test_extraction_never_commits_nodes_and_links() -> None:
+    service, source, _ = await _setup()
+    target: JsonObject = {"source_id": str(source)}
+    data = await service.prepare(ME, "learning.extract", target, {})
+    draft: JsonObject = {
+        **target,
+        "nodes": [{"label": "compare"}, {"label": "pair"}],
+        "links": [
+            {
+                "src": "compare",
+                "dst": "pair",
+                "type": "pre",
+                "reason": "example",
+                "quote": "Compare adjacent pairs",
+                "confidence": 1.0,
+            }
+        ],
+    }
+    with pytest.raises(InvalidLearning):
+        validate_output("learning.extract", target, data, {**draft, "space_id": str(OTHER_SPACE)})
+    before = await service.library.web.nodes(ME)
+    result = await service.write(ME, "learning.extract", target, data, draft, "author")
+    assert result["result"] == draft and result["status"] == "draft"
+    assert await service.library.web.nodes(ME) == before
+
+
+async def test_question_and_visual_check_ownership_and_stay_candidates() -> None:
+    service, _, _ = await _setup()
+    data = await service.prepare(ME, "learning.questions", CHAPTER_TARGET, {})
+    question: JsonObject = {
+        "book_id": str(BOOK),
+        "chapter_idx": 0,
+        "type": "single",
+        "body": {"q": "Pick", "options": ["A", "B"]},
+        "answer": {"index": 0},
+    }
+    bad_cases: tuple[JsonObject, ...] = (
+        {"chapter_idx": 1},
+        {"answer": {"index": 3}},
+        {"node_id": str(OUTSIDE)},
+        {"status": "approved"},
+    )
+    for bad in bad_cases:
+        with pytest.raises(InvalidLearning):
+            validate_output("learning.questions", CHAPTER_TARGET, data, {**question, **bad})
+    result = await service.write(
+        ME, "learning.questions", CHAPTER_TARGET, data, question, "examiner"
+    )
+    q = await service.exams.store.get_question(ME, UUID(str(result["draft_id"])))
+    assert q.status == "draft" and not await service.exams.store.questions(ME, BOOK)
+    data = await service.prepare(ME, "learning.visual", SPACE_TARGET, {})
+    visual: JsonObject = {
+        **SPACE_TARGET,
+        "key": "pair",
+        "title": "pair",
+        "kind": "flow",
+        "node_ids": [str(N1)],
+        "spec": {"components": [{"type": "box"}], "steps": [{"caption": "1"}]},
+        "explanation": {
+            "what": "why",
+            "steps": ["1"],
+            "legend": "legend",
+            "remember": "yes",
+            "myths": ["a", "b"],
+            "quiz": {"q": "Q", "a": "A"},
+        },
+    }
+    bad_vis_cases: tuple[JsonObject, ...] = (
+        {"node_ids": [str(OUTSIDE)]},
+        {"spec": {"components": [{"type": "script"}]}},
+        {"origin": "user"},
+    )
+    for bad_vis in bad_vis_cases:
+        with pytest.raises(InvalidLearning):
+            validate_output("learning.visual", SPACE_TARGET, data, {**visual, **bad_vis})
+    result = await service.write(ME, "learning.visual", SPACE_TARGET, data, visual, "illustrator")
+    saved = await service.visuals.store.get_visual(ME, UUID(str(result["draft_id"])))
+    assert saved.status == "candidate"
+
+
+async def test_selected_material_and_node_scope_are_not_expandable_by_a_draft() -> None:
+    service, source, _ = await _setup()
+    duty = "learning.write"
+    data = await service.prepare(ME, duty, CHAPTER_TARGET, {"source_ids": []})
+    assert data["sources"] == []
+    with pytest.raises(InvalidLearning):
+        validate_output(duty, CHAPTER_TARGET, data, _section(source))
+    link = cast(list[JsonObject], data["links"])[0]
+    valid: JsonObject = {"kind": "link", "link_id": link["id"], "quote": "Compare"}
+
+    def linked(cite: JsonObject, text: str = "A statement") -> JsonObject:
+        return {
+            **CHAPTER_TARGET,
+            "idx": 0,
+            "title": "Example",
+            "blocks": [{"t": "p", "s": [{"sid": "s_12", "text": text, "cite": cite}]}],
+        }
+
+    validate_output(duty, CHAPTER_TARGET, data, linked(valid))
+    with pytest.raises(InvalidLearning):
+        validate_output(duty, CHAPTER_TARGET, data, linked(valid, f"[[{OUTSIDE}|external]]"))
+    with pytest.raises(InvalidLearning):
+        validate_output(duty, CHAPTER_TARGET, data, linked({**valid, "quote": "unrelated"}))
+    with pytest.raises(InvalidLearning):
+        validate_output(
+            duty,
+            CHAPTER_TARGET,
+            data,
+            {**linked(valid), "blocks": [{"t": "sum", "text": "test", "action": "publish"}]},
+        )
+    with pytest.raises(InvalidLearning):
+        validate_input(duty, CHAPTER_TARGET, {"source_ids": [str(source), str(source)]})
