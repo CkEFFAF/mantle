@@ -1,0 +1,118 @@
+"""Exam store contract: fake and PostgreSQL (0061)."""
+
+from collections.abc import AsyncIterator
+from dataclasses import replace
+from datetime import UTC, datetime
+from uuid import UUID
+
+import psycopg
+import pytest
+from conftest import DatabaseUrls, psycopg_url
+from test_group_store import OWNER, STRANGER
+from test_group_store import group_db as group_db
+
+from mantle.core.tenancy import TenantContext
+from mantle.substrate.database import Database
+from mantle.substrate.learning import PostgresLearningStore
+from mantle.substrate.learning_content import PostgresContentStore
+from mantle.substrate.learning_content_fakes import InMemoryContentStore
+from mantle.substrate.learning_content_protocol import Book
+from mantle.substrate.learning_exam import PostgresExamStore
+from mantle.substrate.learning_exam_fakes import InMemoryExamStore
+from mantle.substrate.learning_exam_protocol import Attempt, ExamSession, ExamStore, Question
+from mantle.substrate.learning_fakes import InMemoryLearningStore
+from mantle.substrate.learning_protocol import LearningConflict, LearningNotFound, Space
+
+ME, THEM = TenantContext(OWNER), TenantContext(STRANGER)
+NOW = datetime(2026, 12, 20, 2, tzinfo=UTC)
+
+
+def uid(n: int) -> UUID:
+    return UUID(int=0x01900000_0000_7000_8000_000000000000 + 61_000 + n)
+
+
+@pytest.fixture
+async def exam_db(group_db: Database, migrated_database: DatabaseUrls) -> AsyncIterator[Database]:
+    try:
+        yield group_db
+    finally:
+        with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+            conn.execute(
+                "DELETE FROM public.learn_spaces WHERE owner_id=ANY(%s::uuid[])",
+                ([OWNER, STRANGER],),
+            )
+
+
+@pytest.fixture(params=("fake", pytest.param("postgres", marks=pytest.mark.integration)))
+def stores(request: pytest.FixtureRequest) -> tuple[object, object, ExamStore]:
+    if request.param == "postgres":
+        db = request.getfixturevalue("exam_db")
+        return PostgresLearningStore(db), PostgresContentStore(db), PostgresExamStore(db)
+    return InMemoryLearningStore(), InMemoryContentStore(), InMemoryExamStore()
+
+
+async def _book(stores: tuple[object, object, ExamStore]) -> tuple[ExamStore, UUID]:
+    web, content, store = stores
+    space = await web.save_space(ME, Space(uid(1), "MySQL", "interview"), NOW)  # type: ignore[attr-defined]
+    if isinstance(content, InMemoryContentStore):
+        content.spaces.add((ME.user_id, space.id))
+    book = await content.save_book(ME, Book(uid(2), space.id, "书"), NOW)  # type: ignore[attr-defined]
+    if isinstance(store, InMemoryExamStore):
+        store.books.add((ME.user_id, book.id))
+    return store, book.id
+
+
+async def test_questions_sessions_attempts_and_isolation(
+    stores: tuple[object, object, ExamStore],
+) -> None:
+    store, book_id = await _book(stores)
+    q = await store.save_question(
+        ME,
+        Question(
+            uid(3),
+            book_id,
+            0,
+            None,
+            "single",
+            {"q": "?", "options": ["a", "b"]},
+            {"index": 1},
+            ("h",),
+        ),
+        NOW,
+    )
+    assert await store.questions(ME, book_id) == []  # drafts are not approved
+    approved = await store.save_question(ME, replace(q, status="approved"), NOW, expected=1)
+    assert [x.id for x in await store.questions(ME, book_id)] == [q.id] and approved.answer == {
+        "index": 1
+    }
+    with pytest.raises(LearningConflict):
+        await store.save_question(ME, q, NOW, expected=1)
+    session = await store.save_session(
+        ME, ExamSession(uid(4), "chapter", (q.id,), book_id, {"allow_hints": True}), NOW
+    )
+    first = await store.save_attempt(
+        ME, Attempt(uid(5), session.id, q.id, 0, {"index": 0}, 1, 0, False, 0, 0, NOW)
+    )
+    again = await store.save_attempt(
+        ME, replace(first, id=uid(6), tries=2, response={"index": 1}, part=1, score=1)
+    )
+    assert [a.tries for a in await store.attempts(ME, session.id)] == [2] and again.score == 1
+    done = await store.save_session(
+        ME,
+        replace(session, state="finished", score=1.0, report={"score": 1}, finished_at=NOW),
+        NOW,
+        expected=1,
+    )
+    assert done.state == "finished" and [s.id for s in await store.sessions(ME)] == [session.id]
+    assert await store.sessions(THEM) == []
+    for attempt in (
+        store.questions(THEM, book_id),
+        store.get_question(THEM, q.id),
+        store.save_question(THEM, Question(uid(7), book_id, 0, None, "tf", {"q": "?"}, None), NOW),
+        store.get_session(THEM, session.id),
+        store.attempts(THEM, session.id),
+        store.save_session(THEM, ExamSession(uid(8), "chapter", (q.id,)), NOW),
+        store.save_attempt(THEM, Attempt(uid(9), session.id, q.id)),
+    ):
+        with pytest.raises(LearningNotFound):
+            await attempt

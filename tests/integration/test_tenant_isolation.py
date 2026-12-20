@@ -53,6 +53,7 @@ from mantle.substrate.inbox import PostgresInboxStore
 from mantle.substrate.layouts import PostgresLayoutStore
 from mantle.substrate.learning import PostgresLearningStore
 from mantle.substrate.learning_content import PostgresContentStore
+from mantle.substrate.learning_exam import PostgresExamStore
 from mantle.substrate.learning_practice import PostgresPracticeStore
 from mantle.substrate.library import PostgresLibraryStore, PostgresLibraryUnit
 from mantle.substrate.memory import PostgresMemoryStore
@@ -511,6 +512,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresLearningStore,
             PostgresContentStore,
             PostgresPracticeStore,
+            PostgresExamStore,
             PostgresCollectionStore,
             PostgresContinuityStore,
             PostgresLibraryStore,
@@ -675,6 +677,19 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "save_interview",
                 "add_evidence",
                 "evidence",
+            )
+        }
+        | {  # test_learning_exam_store.py
+            f"PostgresExamStore.{op}"
+            for op in (
+                "questions",
+                "get_question",
+                "save_question",
+                "get_session",
+                "sessions",
+                "save_session",
+                "attempts",
+                "save_attempt",
             )
         }
         | {  # test_calendar_feed_store.py

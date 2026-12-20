@@ -326,6 +326,71 @@ async def test_learning_web_http(
             assert (
                 await stranger.get(f"/v1/learning/mastery?space={space['id']}")
             ).status_code == 404
+            # Exams: drafts need approval; answers come only with grades.
+            book_id = book.json()["book"]["id"]
+            q = await owner.post(
+                "/v1/learning/questions",
+                json={
+                    "book_id": book_id,
+                    "chapter_idx": 0,
+                    "type": "single",
+                    "body": {"q": "InnoDB 索引用什么？", "options": ["哈希", "B+ 树"]},
+                    "answer": {"index": 1},
+                },
+                headers=mine,
+            )
+            assert q.status_code == 201, q.text
+            bad_q = await owner.post(
+                "/v1/learning/questions",
+                json={
+                    "book_id": book_id,
+                    "chapter_idx": 0,
+                    "type": "single",
+                    "body": {"q": "?", "options": ["a"]},
+                    "answer": {"index": 0},
+                },
+                headers=mine,
+            )
+            assert bad_q.status_code == 422
+            assert (
+                await owner.post(
+                    "/v1/learning/exam/sessions",
+                    json={"kind": "chapter", "book_id": book_id, "chapter_idx": 0},
+                    headers=mine,
+                )
+            ).status_code == 422
+            await owner.post(
+                f"/v1/learning/questions/{q.json()['id']}/status",
+                json={"version": 1, "approved": True},
+                headers=mine,
+            )
+            run = await owner.post(
+                "/v1/learning/exam/sessions",
+                json={"kind": "chapter", "book_id": book_id, "chapter_idx": 0},
+                headers=mine,
+            )
+            assert run.status_code == 201 and run.json()["questions"][0]["answer"] is None
+            sid = run.json()["id"]
+            assert (await stranger.get(f"/v1/learning/exam/sessions/{sid}")).status_code == 404
+            graded = await owner.post(
+                f"/v1/learning/exam/sessions/{sid}/answers",
+                json={"question_id": q.json()["id"], "response": {"index": 1}},
+                headers=mine,
+            )
+            assert graded.json()["correct"] and graded.json()["reveal"]["answer"] == {"index": 1}
+            assert (
+                await stranger.post(
+                    f"/v1/learning/exam/sessions/{sid}/answers",
+                    json={"question_id": q.json()["id"]},
+                    headers=theirs,
+                )
+            ).status_code == 404
+            finished = await owner.post(
+                f"/v1/learning/exam/sessions/{sid}/finish",
+                json={"version": run.json()["version"]},
+                headers=mine,
+            )
+            assert finished.status_code == 200 and finished.json()["score"] == 1
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             owners = ([OWNER, STRANGER],)
