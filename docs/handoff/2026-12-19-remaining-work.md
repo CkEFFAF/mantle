@@ -134,7 +134,7 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 
 ### 4.3 学习
 
-**图解 / 动图 / 板书先看 [`docs/specs/0012-learning-content-harness.md`](../specs/0012-learning-content-harness.md)**：共享渲染器 `packages/mantle-visuals`、配方 → 组件 → 图元分层与自动布局、声明式动画、作者工具 `ids/check/render/sheet/diff/submit`（native 工具、设备侧 MCP、CLI 同一实现）、内置 skill。工作项 V-01–V-07；V-01–V-03 排在学习前端之前，V-04 与 0011 B-04 一起做。
+**图解 / 动图 / 板书先看 [`docs/specs/0012-learning-content-harness.md`](../specs/0012-learning-content-harness.md)**：共享渲染器 `packages/mantle-visuals`、配方 → 组件 → 图元分层与自动布局、声明式动画、作者工具 `ids/check/render/sheet/diff/submit`（native 工具、设备侧 MCP、CLI 同一实现）、内置 skill。工作项 V-01–V-08；V-01–V-03 排在学习前端之前，V-04 与 0011 B-04 一起做。**2026-12-20：Claude 正在 `packages/mantle-visuals/` 实现「我们自己的 chalkboarding」（V-01 渲染器、V-02 作者工具与 CLI、V-06 skill、V-08 分镜 / 描图 / 粉笔皮肤 / 播放器），GPT 不要并行改这个目录；V-03（服务器沙箱与 submit）与 V-04（设备侧 MCP）等它落地后再接。**
 
 | 项 | 要点 |
 | --- | --- |
