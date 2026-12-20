@@ -6,7 +6,8 @@
 2. [`docs/system-design.md`](docs/system-design.md)：系统设计与现行约定；与 `docs/mantle/design/technical-design.md` 冲突时以它为准。
 3. [`docs/detailed-design.md`](docs/detailed-design.md)：M2–M7 的完整设计（数据模型与确定的迁移编号、API、实时协议、事件与作业目录、核心流程、安全模型、实施顺序）；与模块规格冲突时以它为准。
 4. 当前工作项引用的 [`docs/specs/modules/`](docs/specs/modules/README.md) 模块规格，以及 `docs/specs/000N-*.md` 中的细化规格。
-5. 做科研 / 学习 / 个人日常工作面时：先读 [`docs/specs/0007-workspaces-architecture.md`](docs/specs/0007-workspaces-architecture.md)（内置 AI / 外置 AI / 契约优先，高于 0006），再读对应工作面的逐面板需求 [`0008` 科研](docs/specs/0008-research-requirements.md) / [`0009` 学习](docs/specs/0009-learning-requirements.md) / [`0010` 个人日常](docs/specs/0010-daily-requirements.md)，以及 [`docs/specs/0006-workspaces-backend-handoff.md`](docs/specs/0006-workspaces-backend-handoff.md)。**线上界面冻结**，以 `ui/studio-prototype-align` 为基线、`docs/design/prototypes/research-workspace.html` 为原型，只把数据接到正式后端。
+5. 涉及 Bot（专职 Bot、工具、MCP、skill、记忆、设备、本地 Agent 执行）时：先读 [`docs/specs/0011-bot-model.md`](docs/specs/0011-bot-model.md)。剩余工作与交接见 [`docs/handoff/2026-12-19-remaining-work.md`](docs/handoff/2026-12-19-remaining-work.md)。
+6. 做科研 / 学习 / 个人日常工作面时：先读 [`docs/specs/0007-workspaces-architecture.md`](docs/specs/0007-workspaces-architecture.md)（内置 AI / 外置 AI / 契约优先，高于 0006），再读对应工作面的逐面板需求 [`0008` 科研](docs/specs/0008-research-requirements.md) / [`0009` 学习](docs/specs/0009-learning-requirements.md) / [`0010` 个人日常](docs/specs/0010-daily-requirements.md)，以及 [`docs/specs/0006-workspaces-backend-handoff.md`](docs/specs/0006-workspaces-backend-handoff.md)。**线上界面冻结**，以 `ui/studio-prototype-align` 为基线、`docs/design/prototypes/research-workspace.html` 为原型，只把数据接到正式后端。
 
 ## 1. 命令
 

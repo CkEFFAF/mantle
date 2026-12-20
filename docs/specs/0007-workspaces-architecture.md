@@ -203,6 +203,8 @@ clients/web/src/
 
 ### 7.1 2026-12-19 所有者修订：专职 Bot 可以用本地 Agent 执行
 
+> **已被 [0011 Bot 模型](0011-bot-model.md) 取代并扩展**（工具、MCP、skill、记忆、设备、执行方式统一定义）。以下保留作背景，冲突时以 0011 为准。
+
 所有者：「学习内容生成那些 Bot 应该可以使用本地 Agent，如 Claude Code、Codex 等。」本节取代 §7 中「外置代理只用于 `visual`」的限制，适用于所有专职 Bot 的职能（学习的整理、大纲、写作、图解、审校、出题，科研的论文解析与翻译，日常的日报写作等）。
 
 1. **执行方式是 Bot 的属性，不是职能的属性。** 每个专职 Bot 的 `runtime` 二选一：`native`（经 m03 运行时 + m27 模型网关）或 `acp`（`{"kind": "acp", "device_id", "agent", "cwd"}`，经 m10 / M6-01 在用户设备上驱动 Claude Code / Codex / OpenCode 等，已有 `runtime/external.py`）。同一职能仍然只有一个负责的 Bot；换执行方式 = 改这个 Bot 的 `runtime`，职能、记忆沉淀、Schema 和检查都不变。
