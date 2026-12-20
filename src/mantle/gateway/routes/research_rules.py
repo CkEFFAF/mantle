@@ -30,6 +30,7 @@ from mantle.substrate.research_rules_protocol import (
 )
 
 from ..authentication import BrowserPrincipal, identity_database, require_grant
+from .research import check_scope_owner
 
 router = APIRouter(prefix="/v1/research", tags=["research"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -177,6 +178,7 @@ async def applicable_rules(
     principal: SdkReader, service: Service, scope: Scope, variant_id: UUID | None = None
 ) -> list[dict[str, Any]]:
     """Resolved rules for a variant (what the SDK judges after each log)."""
+    check_scope_owner(principal, scope)
     try:
         return await service.applicable(principal.tenant(), scope, variant_id)
     except _HANDLED as error:
@@ -185,11 +187,13 @@ async def applicable_rules(
 
 @router.get("/stop-rules/all", responses=_ERRORS)
 async def list_rules(principal: SdkReader, service: Service, scope: Scope) -> list[RuleReply]:
+    check_scope_owner(principal, scope)
     return [_rule(r) for r in await service.store.rules(principal.tenant(), scope)]
 
 
 @router.post("/stop-rules", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
 async def add_rule(body: RuleBody, principal: BrowserPrincipal, service: Service) -> RuleReply:
+    check_scope_owner(principal, body.scope)
     try:
         return _rule(
             await service.add(
@@ -242,11 +246,13 @@ async def delete_rule(rule_id: UUID, principal: BrowserPrincipal, service: Servi
 
 @router.get("/docs", responses=_ERRORS)
 async def list_docs(principal: SdkReader, service: Service, scope: Scope) -> list[DocReply]:
+    check_scope_owner(principal, scope)
     return [_doc(d) for d in await service.store.docs(principal.tenant(), scope)]
 
 
 @router.post("/docs", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
 async def add_doc(body: DocBody, principal: SdkWriter, service: Service) -> DocReply:
+    check_scope_owner(principal, body.scope)
     try:
         return _doc(
             await service.register_doc(
@@ -284,4 +290,5 @@ async def update_doc(
 async def bot_knowledge(
     bot_id: UUID, principal: BrowserPrincipal, service: Service, scope: Scope
 ) -> list[dict[str, Any]]:
+    check_scope_owner(principal, scope)
     return await service.knowledge(principal.tenant(), bot_id, scope)

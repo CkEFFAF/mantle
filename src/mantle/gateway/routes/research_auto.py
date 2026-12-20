@@ -38,6 +38,7 @@ from mantle.substrate.research_queue import PostgresQueueStore
 from mantle.substrate.research_runs import PostgresRunInfoStore
 
 from ..authentication import BrowserPrincipal, identity_database, require_grant
+from .research import check_scope_owner
 
 router = APIRouter(prefix="/v1/research", tags=["research"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -229,6 +230,7 @@ async def templates(principal: SdkReader) -> dict[str, Any]:
 
 @router.get("/auto/rules", responses=_ERRORS)
 async def list_rules(principal: SdkReader, service: Service, scope: Scope) -> list[RuleReply]:
+    check_scope_owner(principal, scope)
     return [_rule(r) for r in await service.store.rules(principal.tenant(), scope)]
 
 
@@ -236,6 +238,7 @@ async def list_rules(principal: SdkReader, service: Service, scope: Scope) -> li
 async def install_defaults(
     principal: BrowserPrincipal, service: Service, scope: Scope
 ) -> list[RuleReply]:
+    check_scope_owner(principal, scope)
     ctx = principal.tenant()
     try:
         check_scope(ctx, scope)
@@ -247,6 +250,7 @@ async def install_defaults(
 
 @router.post("/auto/rules", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
 async def add_rule(body: RuleBody, principal: BrowserPrincipal, service: Service) -> RuleReply:
+    check_scope_owner(principal, body.scope)
     ctx = principal.tenant()
     try:
         check_scope(ctx, body.scope)
@@ -270,6 +274,7 @@ async def add_rule(body: RuleBody, principal: BrowserPrincipal, service: Service
 async def update_rule(
     rule_id: UUID, body: RulePatch, principal: BrowserPrincipal, service: Service, scope: Scope
 ) -> RuleReply:
+    check_scope_owner(principal, scope)
     ctx = principal.tenant()
     try:
         found = next((r for r in await service.store.rules(ctx, scope) if r.id == rule_id), None)
@@ -308,6 +313,7 @@ async def dry_run(
     limit: Annotated[int, Query(ge=1, le=500)] = 200,
 ) -> list[dict[str, Any]]:
     """Replay recent events through one rule; nothing is executed or recorded."""
+    check_scope_owner(principal, scope)
     ctx = principal.tenant()
     rule = next((r for r in await service.store.rules(ctx, scope) if r.id == rule_id), None)
     if rule is None:
@@ -361,6 +367,7 @@ async def list_stops(
     service: Service,
     scope: Annotated[str | None, Query(max_length=1024)] = None,
 ) -> list[StopReply]:
+    check_scope_owner(principal, scope)
     return [
         _stop(s)
         for s in await service.store.stops(
@@ -376,6 +383,7 @@ async def stop_run(
     run_id: UUID, body: StopBody, principal: BrowserPrincipal, service: Service
 ) -> StopReply:
     """A person asking to stop a run: approved at once and delivered by the queue worker."""
+    check_scope_owner(principal, body.scope)
     ctx = principal.tenant()
     try:
         check_scope(ctx, body.scope)

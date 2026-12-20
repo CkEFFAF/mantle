@@ -39,6 +39,7 @@ from mantle.substrate.research_queue_protocol import (
 from mantle.substrate.research_runs import PostgresRunInfoStore
 
 from ..authentication import identity_database, require_grant
+from .research import check_scope_owner
 
 router = APIRouter(prefix="/v1/research", tags=["research"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -266,12 +267,14 @@ async def get_queue(
     response: Response,
     scope: Annotated[str, Query(min_length=1, max_length=1024)],
 ) -> QueueReply:
+    check_scope_owner(principal, scope)
     response.headers["Cache-Control"] = "no-store"
     return await _view(service, principal.tenant(), scope)
 
 
 @router.patch("/queue", openapi_extra=_WRITE, responses=_ERRORS)
 async def queue_settings(body: SettingsBody, principal: SdkWriter, service: Service) -> QueueReply:
+    check_scope_owner(principal, body.scope)
     ctx = principal.tenant()
     try:
         check_scope(ctx, body.scope)
@@ -285,6 +288,7 @@ async def queue_settings(body: SettingsBody, principal: SdkWriter, service: Serv
 
 @router.post("/queue/items", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
 async def submit(body: SubmitBody, principal: SdkWriter, service: Service) -> ItemReply:
+    check_scope_owner(principal, body.scope)
     resources: dict[str, Any] = {"gpus": body.gpus, "min_mem_gb": body.min_mem_gb}
     if body.device_id is not None:
         resources["device_id"] = str(body.device_id)
@@ -305,12 +309,14 @@ async def submit(body: SubmitBody, principal: SdkWriter, service: Service) -> It
 
 @router.put("/queue/order", openapi_extra=_WRITE, responses=_ERRORS)
 async def reorder(body: OrderBody, principal: SdkWriter, service: Service) -> QueueReply:
+    check_scope_owner(principal, body.scope)
     ctx = principal.tenant()
     try:
         check_scope(ctx, body.scope)
         await service.store.reorder(ctx, body.scope, body.revision, body.item_ids)
     except QueueChanged as error:
-        latest = await _view(service, ctx, body.scope)
+        # A conflict response must not echo command lines, environment values or notes.
+        queued = await service.store.items(ctx, body.scope, states=("queued",))
         raise MantleError(
             ErrorCode.STATE_CONFLICT,
             "The queue changed",
@@ -318,7 +324,9 @@ async def reorder(body: OrderBody, principal: SdkWriter, service: Service) -> Qu
             details={
                 "reason": "queue_changed",
                 "revision": error.revision,
-                "queue": latest.model_dump(mode="json"),
+                "queue": {
+                    "queued": [{"id": str(item.id), "rank": item.rank} for item in queued],
+                },
             },
         ) from None
     except _HANDLED as error:
@@ -341,6 +349,7 @@ async def gpus(
     service: Service,
     scope: Annotated[str | None, Query(max_length=1024)] = None,
 ) -> list[GpuReply]:
+    check_scope_owner(principal, scope)
     ctx = principal.tenant()
     allowed = (await service.store.queue(ctx, scope)).allowed_devices if scope else ()
     return [_gpu(g) for g in await service.store.gpus(ctx, allowed or None)]
@@ -379,6 +388,7 @@ async def report_gpus(
 
 @router.post("/queue/claim", openapi_extra=_WRITE, responses=_ERRORS)
 async def claim(body: ClaimBody, principal: SdkWriter, service: Service) -> ClaimReply:
+    check_scope_owner(principal, body.scope)
     try:
         got = await service.claim(principal.tenant(), body.scope, body.device_id)
     except _HANDLED as error:

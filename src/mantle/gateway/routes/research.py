@@ -45,6 +45,21 @@ SdkReader = Annotated[Principal, Depends(require_grant(GrantOperation.EXPERIMENT
 SdkWriter = Annotated[Principal, Depends(require_grant(GrantOperation.EXPERIMENTS_WRITE))]
 
 
+def check_scope_owner(principal: Principal, scope: str | None) -> None:
+    """Hide foreign owner roots before reads or writes, including empty result sets."""
+    if scope is None:
+        return
+    root = scope.partition("/")[0]
+    if not root.startswith("user:"):
+        raise MantleError(ErrorCode.VALIDATION_FAILED, "Invalid scope", status_code=422)
+    try:
+        owner = UUID(root.removeprefix("user:"))
+    except ValueError:
+        raise MantleError(ErrorCode.VALIDATION_FAILED, "Invalid scope", status_code=422) from None
+    if owner != principal.user_id:
+        raise MantleError(ErrorCode.NOT_FOUND, "Item unavailable", status_code=404)
+
+
 class _Body(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -299,12 +314,14 @@ async def list_ideas(
     q: Annotated[str | None, Query(max_length=200)] = None,
     status: IdeaStatus | None = None,
 ) -> list[IdeaReply]:
+    check_scope_owner(principal, scope)
     response.headers["Cache-Control"] = "no-store"
     return [_idea(t) for t in await service.tree(principal.tenant(), scope, q=q, status=status)]
 
 
 @router.post("/ideas", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
 async def create_idea(body: IdeaBody, principal: SdkWriter, service: Service) -> IdeaReply:
+    check_scope_owner(principal, body.scope)
     source = (body.source_kind, body.source_id) if body.source_kind and body.source_id else None
     try:
         idea = await service.create_idea(
@@ -415,6 +432,7 @@ async def resolve(
     ref: Annotated[str, Query(min_length=1, max_length=120)],
     scope: Annotated[str | None, Query(max_length=1024)] = None,
 ) -> ResolveReply:
+    check_scope_owner(principal, scope)
     try:
         idea, variant = await service.resolve(principal.tenant(), ref, scope)
     except _HANDLED as error:
@@ -432,11 +450,13 @@ async def list_repos(
     service: Service,
     scope: Annotated[str | None, Query(max_length=1024)] = None,
 ) -> list[RepoReply]:
+    check_scope_owner(principal, scope)
     return [_repo(r) for r in await service.store.repos(principal.tenant(), scope)]
 
 
 @router.post("/repos", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
 async def create_repo(body: RepoBody, principal: SdkWriter, service: Service) -> RepoReply:
+    check_scope_owner(principal, body.scope)
     from mantle.substrate.research_protocol import check_scope
 
     ctx = principal.tenant()

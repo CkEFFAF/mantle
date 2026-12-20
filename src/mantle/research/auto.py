@@ -302,6 +302,8 @@ class Engine:
             except Exception as error:  # noqa: BLE001 - recorded, never raised into ingestion
                 done.append({"do": action.get("do"), "ok": False, "error": type(error).__name__})
                 outcome = "failed"
+                if action.get("do") == "requeue":
+                    break  # Never send a subsequent success notification for a failed retry.
                 continue
             fallbacks = action.get("else")
             if result.get("limit_reached") and isinstance(fallbacks, list) and fallbacks:
@@ -316,8 +318,11 @@ class Engine:
                             {"do": fallback.get("do"), "ok": False, "error": type(error).__name__}
                         )
                         outcome = "failed"
-                continue
+                break  # Only the fallback branch applies when the retry budget is exhausted.
             done.append(result)
+            if action.get("do") == "requeue" and not result.get("ok"):
+                outcome = "failed"
+                break
             if result.get("needs_approval") and outcome == "done":
                 outcome = "needs_approval"
         return done, outcome
@@ -383,26 +388,13 @@ class Engine:
             ]
             if len(earlier) >= limit:
                 return {"do": do, "ok": False, "limit_reached": True}
-            item = await self.queues.store.get_item(ctx, item_id)
-            env = dict(item.env)
             halve = action.get("halve")
-            note = f"自动处理：{rule.name}"
-            if isinstance(halve, str):
-                key = f"HP_{halve.upper()}"
-                try:
-                    env[key] = (
-                        str(max(1, int(str(env.get(key, "0"))) // 2))
-                        if key in env
-                        else env.get(key, "")
-                    )
-                except ValueError:
-                    pass
-                note += f"（{halve} 减半）"
-            await self.queues.requeue(ctx, item_id, None, note)
-            if env != item.env:
-                await self.queues.store.transition(
-                    ctx, item_id, ("queued",), "queued", self._now(), resources=None, note=note
-                )
+            if halve is not None and not isinstance(halve, str):
+                raise InvalidAuto("halve")
+            note = f"自动处理：{rule.name}" + (f"（{halve} 减半）" if halve else "")
+            await self.queues.requeue(
+                ctx, item_id, note=note, halve=halve, scope_id=c.event.scope_id
+            )
             return {"do": do, "ok": True, "item": str(item_id)}
         if do in ("hold_queue", "release_queue"):
             queue = await self.queues.store.hold(

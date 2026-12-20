@@ -33,6 +33,7 @@ from mantle.substrate.research_runs import PostgresRunInfoStore
 from mantle.substrate.research_runs_protocol import RunNotFound
 
 from ..authentication import identity_database, require_grant
+from .research import check_scope_owner
 
 router = APIRouter(prefix="/v1/research", tags=["research"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -174,6 +175,8 @@ def _goal(raw: dict[str, Any] | None) -> Goal | None:
 async def post_events(
     request: Request, body: EventsBody, principal: SdkWriter, service: Service
 ) -> list[IngestReply]:
+    for item in body.events:
+        check_scope_owner(principal, item.scope)
     ctx = principal.tenant()
     replies: list[IngestReply] = []
     try:
@@ -227,6 +230,7 @@ async def list_events(
     kind: Annotated[str | None, Query(max_length=40)] = None,
     limit: Annotated[int, Query(ge=1, le=1000)] = 200,
 ) -> list[EventReply]:
+    check_scope_owner(principal, scope)
     response.headers["Cache-Control"] = "no-store"
     found = await service.store.events(
         principal.tenant(), run_id=run_id, scope_id=scope, kind=kind, limit=limit
@@ -258,6 +262,7 @@ async def list_rules(
     service: Service,
     scope: Annotated[str, Query(min_length=1, max_length=1024)],
 ) -> list[RuleReply]:
+    check_scope_owner(principal, scope)
     return [
         RuleReply(
             id=r.id,
@@ -273,6 +278,7 @@ async def list_rules(
 
 @router.post("/error-classes", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
 async def add_rule(body: RuleBody, principal: SdkWriter, service: Service) -> RuleReply:
+    check_scope_owner(principal, body.scope)
     ctx = principal.tenant()
     try:
         check_scope(ctx, body.scope)

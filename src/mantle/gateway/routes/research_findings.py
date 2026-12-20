@@ -40,6 +40,7 @@ from mantle.substrate.research_protocol import InvalidResearch, ResearchConflict
 from mantle.substrate.research_runs import PostgresRunInfoStore
 
 from ..authentication import RecentPrincipal, identity_database, require_grant
+from .research import check_scope_owner
 
 router = APIRouter(prefix="/v1/research", tags=["research"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -330,11 +331,13 @@ Scope = Annotated[str | None, Query(max_length=1024)]
 async def list_findings(
     principal: SdkReader, service: Service, scope: Scope = None
 ) -> list[FindingReply]:
+    check_scope_owner(principal, scope)
     return [_f(x) for x in await service.store.findings(principal.tenant(), scope)]
 
 
 @router.post("/findings", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
 async def add_finding(body: FindingBody, principal: SdkWriter, service: Service) -> FindingReply:
+    check_scope_owner(principal, body.scope)
     try:
         return _f(
             await service.add_finding(
@@ -390,11 +393,13 @@ async def idea_from_finding(
 async def list_claims(
     principal: SdkReader, service: Service, scope: Scope = None
 ) -> list[ClaimReply]:
+    check_scope_owner(principal, scope)
     return [_c(x) for x in await service.store.claims(principal.tenant(), scope)]
 
 
 @router.post("/claims", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
 async def add_claim(body: ClaimBody, principal: SdkWriter, service: Service) -> ClaimReply:
+    check_scope_owner(principal, body.scope)
     try:
         return _c(
             await service.add_claim(
@@ -428,11 +433,13 @@ async def check_claim(
 async def list_baselines(
     principal: SdkReader, service: Service, scope: Scope = None
 ) -> list[BaselineReply]:
+    check_scope_owner(principal, scope)
     return [_b(x) for x in await service.store.baselines(principal.tenant(), scope)]
 
 
 @router.post("/baselines", status_code=201, openapi_extra=_WRITE, responses=_ERRORS)
 async def add_baseline(body: BaselineBody, principal: SdkWriter, service: Service) -> BaselineReply:
+    check_scope_owner(principal, body.scope)
     try:
         return _b(
             await service.register_baseline(

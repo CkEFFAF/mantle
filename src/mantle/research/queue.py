@@ -106,11 +106,40 @@ class Queues:
         return await self.store.transition(ctx, item_id, ("queued",), "cancelled", self._now())
 
     async def requeue(
-        self, ctx: TenantContext, item_id: UUID, overrides: JsonObject | None = None, note: str = ""
+        self,
+        ctx: TenantContext,
+        item_id: UUID,
+        overrides: JsonObject | None = None,
+        note: str = "",
+        *,
+        halve: str | None = None,
+        scope_id: str | None = None,
     ) -> QueueItem:
         """Put a finished, failed or cancelled item back at the end, with resource overrides."""
         item = await self.store.get_item(ctx, item_id)
+        if scope_id is not None and item.scope_id != scope_id:
+            raise QueueNotFound
+        env = None
+        if halve is not None:
+            variant = await self.archive.get_variant(ctx, item.variant_id)
+            tunable = variant.config.get("tunable")
+            key = f"HP_{halve.upper()}"
+            raw = item.env.get(key)
+            if (
+                not halve.isascii()
+                or not isinstance(tunable, list)
+                or not all(isinstance(k, str) for k in tunable)
+                or halve not in tunable
+                or not isinstance(raw, str)
+                or not raw.isascii()
+                or not raw.isdecimal()
+                or int(raw) < 2
+            ):
+                raise InvalidQueue("halve")
+            env = dict(item.env)
+            env[key] = str(int(raw) // 2)
         resources = dict(item.resources)
+        resources.pop("assigned", None)
         for key, value in (overrides or {}).items():
             if key not in ("gpus", "min_mem_gb"):
                 raise InvalidQueue("overrides")
@@ -122,6 +151,7 @@ class Queues:
             "queued",
             self._now(),
             resources=resources,
+            env=env,
             note=note or None,
         )
 
