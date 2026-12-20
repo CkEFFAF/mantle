@@ -80,9 +80,9 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 
 - **契约测试缺失**：科研的 9 个存储（research、research_runs、research_events、research_findings、research_queue、research_rules、research_auto，以及学习的 sites、visuals）只登记了跨租户用例，没有 `tests/integration/test_*_store.py` 契约测试文件（fake + postgres 参数化）。单元测试只有 `tests/unit/test_research_events.py`（分类与指纹）。科研服务和路由都没有单元 / 路由测试。
 - **SDK 测试缺失**：快照（临时 git 仓库、伪造 `nvidia-smi`）、脱敏、止损四种规则、声明式核验、测试集流程（批准 / 拒绝 / 超时）、队列 CLI、worker 的 `sample()/changed()`、监管器。
-- **SDK worker 未拉取停止信号**：服务器已有 `GET /v1/research/queue/devices/{id}/signals` 与 `POST /stops/{id}/delivered`，`_worker.py` 需要在每轮循环里取信号，对本 worker 启动的子进程发 SIGTERM，然后回执 `delivered`（`Worker` 需要记录 item → Popen 映射，`supervise` 需要把 Popen 交给调用者）。
+- ✅ 已由 `acc08be` 完成。~~**SDK worker 未拉取停止信号**~~：服务器已有 `GET /v1/research/queue/devices/{id}/signals` 与 `POST /stops/{id}/delivered`，`_worker.py` 需要在每轮循环里取信号，对本 worker 启动的子进程发 SIGTERM，然后回执 `delivered`（`Worker` 需要记录 item → Popen 映射，`supervise` 需要把 Popen 交给调用者）。
 - **`escalate_to_bot` 未接 bot**：`Engine` 的 `escalate` 回调为空，触发时记录 `no bot connected`。需要在 `routes/research_auto.py` 的 `build_engine` 里注入：按工作面找到「实验员」bot 与其对话，调用 `routes/daily_tasks.py` 的 `hand_to_bot(...)`，把事件包作为 brief；bot 回复必须是结构化 `{diagnosis, confidence, proposed_actions}`，否则记失败、不重试（m32 §4.15.6）。
-- **通知没有进收件箱**：`notify` 只写入触发记录，`GET /v1/research/auto/notifications` 列出。收件箱 `Notice` 需要 task/approval/message 等目标；方案二选一：给 `NoticeSource` 增加研究触发 id（需要迁移与 m22 规格修改），或把通知挂到一个「研究动态」任务上。
+- ✅ 已由 `c677563` 完成。~~**通知没有进收件箱**~~：`notify` 只写入触发记录，`GET /v1/research/auto/notifications` 列出。收件箱 `Notice` 需要 task/approval/message 等目标；方案二选一：给 `NoticeSource` 增加研究触发 id（需要迁移与 m22 规格修改），或把通知挂到一个「研究动态」任务上。
 - **队列 ETA**（m32 §4.5 最后一条）没做。
 - **`research.*` 事件没进 outbox / WebSocket 频道 `research:<scope>`**（m32 §3.3），前端目前只能轮询。
 - **研究文档 revision 去抖**：`bump_revision` 已有，但还没有从资料库协同文档更新事件调用它。
@@ -152,7 +152,7 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 
 1. **补测试让 CI 变绿**（不改功能）：`uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run lint-imports && uv run pytest tests/unit`，再跑 `tests/integration`。修复类型与逻辑问题；为 §3 列出的存储补契约测试，为科研服务 / 路由 / SDK 补单元测试。
 2. §3.1：职能任务 + 专职 Bot 可用本地 Agent 执行（之后的 R-12、学习前端、P 系列都依赖它）。
-3. §3 的其余缺口：worker 停止信号、`escalate_to_bot` 接 bot、通知进收件箱、outbox 事件。
+3. §3 的其余缺口：`escalate_to_bot` 接 bot、outbox 事件（停止信号与收件箱通知已完成）。
 4. R-09 → R-10 → R-11 → R-12（含 escalate）→ R-13 / R-14。
 5. 学习前端（L-05、L-10、L-11、L-14、L-12）→ L-15。
 6. W-01 → W-02 → W-03 → W-06（含 L-13）→ W-07 → W-08 → W-04/05 → W-09。
