@@ -39,6 +39,7 @@ EXAMPLES: dict[str, JsonObject] = {
     "research.variant": {"id": ID},
     "research.search": {"q": "sketch"},
     "research.backlinks": {"id": ID},
+    "bot.remind": {"after": 60, "note": "核对实验进度", "context_refs": [ID]},
     "research.idea.create": {"slug": "a-1", "title": "sample"},
     "research.variant.derive": {
         "idea_id": ID,
@@ -290,18 +291,23 @@ async def test_locked_test_evaluation_never_bypassed_or_echoed() -> None:
 
 
 @pytest.mark.parametrize("engine", [False, True])
-async def test_model_only_sees_project_grants_and_tool_events_omit_arguments(engine: bool) -> None:
+@pytest.mark.parametrize(
+    ("name", "arguments"),
+    [
+        ("research.idea.create", '{"slug":"test","title":"sensitive input"}'),
+        ("bot.remind", '{"note":"private follow-up","after":60}'),
+    ],
+)
+async def test_model_only_sees_project_grants_and_tool_events_omit_arguments(
+    engine: bool, name: str, arguments: str
+) -> None:
     world = await _world({"class": "job.move", "action": "research.run.stop", "decision": "deny"})
     ctx = world.ctx
     model = ScriptedModel(
         [
             ModelReply(
                 "",
-                (
-                    CallRef(
-                        "first", "research.idea.create", '{"slug":"test","title":"sensitive input"}'
-                    ),
-                ),
+                (CallRef("first", name, arguments),),
                 "sim",
             ),
             ModelReply("done", (), "sim"),
@@ -321,9 +327,10 @@ async def test_model_only_sees_project_grants_and_tool_events_omit_arguments(eng
         set(EXAMPLES) - {"research.run.stop"} if engine else RESEARCH_READS
     )
     assert "sensitive input" not in repr(events)
+    assert "private follow-up" not in repr(events)
     assert bool(world.calls) == engine
     if engine:
-        assert world.calls[0][:3] == ("draft", "research.idea.create", PROJECT)
+        assert world.calls[0][:3] == ("draft", name, PROJECT)
         assert model.calls[1].messages[-1].trust == "untrusted"
 
 

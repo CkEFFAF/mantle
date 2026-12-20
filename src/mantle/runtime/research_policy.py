@@ -8,6 +8,7 @@ from uuid import UUID
 from mantle.core.grants import grant_scope
 from mantle.core.permissions import RESEARCH_ACTIONS, ActionClass, ResearchAction
 from mantle.substrate.bots_protocol import Bot
+from mantle.substrate.reminders_protocol import REMIND
 
 from .permissions import ActionRequest, evaluate
 
@@ -16,6 +17,7 @@ RESEARCH_READS = frozenset(
 )
 RESEARCH_WRITES: Mapping[str, ResearchAction] = MappingProxyType(
     {
+        REMIND: ResearchAction.ARCHIVE_WRITE,
         "research.idea.create": ResearchAction.ARCHIVE_WRITE,
         "research.variant.derive": ResearchAction.ARCHIVE_WRITE,
         "research.finding.add": ResearchAction.FINDING_WRITE,
@@ -30,6 +32,10 @@ RESEARCH_WRITES: Mapping[str, ResearchAction] = MappingProxyType(
         "research.snapshot.create": ResearchAction.ARCHIVE_WRITE,
     }
 )
+
+
+def is_research_tool(name: str) -> bool:
+    return name == REMIND or name.startswith("research.")
 
 
 def research_category(name: str) -> ActionClass | None:

@@ -37,6 +37,7 @@ class DutyDuplicate(DutyConflict):
 
 
 DIAGNOSE = "research.diagnose"
+REMIND = "bot.remind"
 DIAGNOSIS_COOLDOWN = timedelta(hours=1)
 DIAGNOSIS_WINDOW = timedelta(days=1)
 
@@ -69,10 +70,10 @@ def _target(key: object) -> UUID:
     return value
 
 
-def check_reservation(request: DiagnosisRequest, *, duplicate: bool, count: int, used: int) -> None:
+def check_reservation(tokens: int, *, duplicate: bool, count: int, used: int) -> None:
     if duplicate:
         raise DutyDuplicate
-    if count >= 10 or used + request.tokens > 50_000:
+    if count >= 10 or used + tokens > 50_000:
         raise DutyBudgetExceeded
 
 
@@ -116,7 +117,8 @@ def diagnosis_request(ctx: TenantContext, task: DutyTask) -> DiagnosisRequest:
 
 
 def check_duty(duty: str) -> None:
-    if not re.fullmatch(r"[a-z][a-z0-9_.-]{0,95}", duty):
+    # Self-reminders belong to the proposing bot, never to an assignable duty.
+    if duty == REMIND or not re.fullmatch(r"[a-z][a-z0-9_.-]{0,95}", duty):
         raise DutyConflict
 
 
@@ -168,7 +170,11 @@ def verify_lease(task: DutyTask, lease_id: UUID, now: datetime) -> DutyTask:
 def recorded(task: DutyTask, lease_id: UUID, mode: ExecutionMode, now: datetime) -> DutyTask:
     """Pin the executor before dispatch. A waiting task must never switch after local work."""
     verify_lease(task, lease_id, now)
-    if task.duty == DIAGNOSE or mode not in ("local_agent", "device_offline", "agent_missing"):
+    if task.duty in (DIAGNOSE, REMIND) or mode not in (
+        "local_agent",
+        "device_offline",
+        "agent_missing",
+    ):
         raise DutyConflict
     if task.executor is not None:
         if mode == "local_agent" and task.executor.get("kind") == "local_agent":

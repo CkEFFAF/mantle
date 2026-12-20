@@ -12,6 +12,7 @@ from mantle.core.tenancy import TenantContext
 from mantle.learning.duties import DUTIES, validate_output
 from mantle.ops.jobs import Worker
 from mantle.research import duties as diagnostic
+from mantle.research import reminders
 from mantle.runtime.duties import DutyRunner, Plan
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.bots_protocol import Bot
@@ -23,12 +24,16 @@ from mantle.substrate.duties_protocol import (
     DutyConflict,
     DutyNotFound,
     DutyTask,
+    check_project,
     diagnosis_request,
 )
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job, JobDraft
 from mantle.substrate.memory import PostgresMemoryStore
+from mantle.substrate.reminders import PostgresReminderStore
+from mantle.substrate.reminders_protocol import REMIND, REMINDER_TOKENS, REMINDER_WAKE
+from mantle.substrate.research_audit import research_actor
 
 from .learning_duties import LearningDuties
 from .model_router import RouterCaller, process_router
@@ -39,14 +44,28 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
     clock: Clock = app.state.supervision_clock
     ids: IdSource = app.state.supervision_ids
     events = PostgresEventLog(database, clock)
-    jobs = PostgresJobQueue(database, kinds=(DUTY_RUN,))
-    store = PostgresDutyStore(database)
+    jobs = PostgresJobQueue(database, kinds=(DUTY_RUN, REMINDER_WAKE))
+    store = PostgresDutyStore(database, events)
     worker = Worker(jobs, clock, execution_seconds=630)
 
     async def device(ctx: TenantContext, bot: Bot, task: DutyTask, prompt: str) -> JsonObject:
         from .duty_acp import run_acp
 
         return await run_acp(app, database, clock, ctx, bot, task, prompt)
+
+    @worker.job_handler(REMINDER_WAKE)
+    async def wake(job: Job) -> None:
+        if job.owner_id is None:
+            raise ValueError("Reminder requires an owner")
+        ctx = background_principal(job.owner_id).tenant()
+        try:
+            with research_actor(clock, "system"):
+                await PostgresReminderStore(database, events).wake(
+                    ctx, UUID(job.payload["reminder_id"]), ids(), clock.now()
+                )
+        except DutyNotFound:
+            # The owner, Bot or project was removed while this job was scheduled.
+            return
 
     @worker.job_handler(DUTY_RUN)
     async def run(job: Job) -> None:
@@ -70,7 +89,23 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
                     return
                 after = task.lease_until
             else:
-                if task.duty == DIAGNOSE:
+                if task.duty == REMIND:
+                    project = task.subject.get("project")
+                    if not isinstance(project, str):
+                        raise DutyNotFound
+                    check_project(ctx, project)
+                    plan = Plan(
+                        1,
+                        reminders.INSTRUCTION,
+                        reminders.Advice.model_json_schema(),
+                        reminders.validate,
+                        reminders.draft,
+                        attempts=1,
+                        max_output=diagnostic.MAX_OUTPUT,
+                        project=project,
+                        budget=REMINDER_TOKENS,
+                    )
+                elif task.duty == DIAGNOSE:
                     bound = diagnosis_request(ctx, task)
                     plan = Plan(
                         1,

@@ -6,14 +6,17 @@ confirmation endpoint is reachable through this adapter.
 
 import json
 import math
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from copy import deepcopy
+from datetime import datetime
 from typing import cast, get_args
 from uuid import UUID
 
 from pydantic import JsonValue
 
 from mantle.core.protocol import JsonObject
+from mantle.substrate.reminders_protocol import REMIND
 from mantle.substrate.research_boards_protocol import SnapshotKind
 from mantle.substrate.research_findings_protocol import (
     BaselineSource,
@@ -59,6 +62,18 @@ _EVIDENCE: JsonObject = {
 }
 _DATA: JsonObject = {"type": "object", "minProperties": 1}
 _SCHEMAS: dict[str, tuple[str, JsonObject]] = {
+    REMIND: (
+        "Propose one read-only follow-up by this Bot in this project within 30 days. "
+        "Supply exactly one of at (ISO timestamp with offset) or after (whole seconds). "
+        "context_refs contains only research run UUIDs in this project. Never include secrets.",
+        _object(
+            optional=("at", "after", "context_refs"),
+            at={**_text(40), "format": "date-time"},
+            after={"type": "integer", "minimum": 1, "maximum": 2592000},
+            note=_text(600),
+            context_refs={"type": "array", "maxItems": 8, "uniqueItems": True, "items": _ID},
+        ),
+    ),
     "research.ideas": ("List the current project's ideas.", _object()),
     "research.idea": ("Read an idea.", _object(id=_ID)),
     "research.variant": ("Read a variant.", _object(id=_ID)),
@@ -185,6 +200,27 @@ def _valid(name: str, args: JsonObject) -> bool:
                 return False
         if key in {"definition", "spec", "item_ids", "evidence", "metrics"} and not value:
             return False
+    if name == REMIND:
+        if ("at" in args) == ("after" in args):
+            return False
+        if "at" in args:
+            stamp = str(args["at"])
+            if (
+                not re.fullmatch(
+                    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+                    r"(?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])",
+                    stamp,
+                )
+                or datetime.fromisoformat(stamp).tzinfo is None
+            ):
+                return False
+        refs = args.get("context_refs", [])
+        return (
+            isinstance(refs, list)
+            and all(_uuid(i) for i in refs)
+            and len(set(refs)) == len(refs)
+            and len(str(args["note"]).encode()) <= 1800
+        )
     evidence = args.get("evidence")
     if isinstance(evidence, list):
         seen = set[tuple[str, str]]()

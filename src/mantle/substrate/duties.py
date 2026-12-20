@@ -10,12 +10,13 @@ import asyncpg
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
-from .database import Connection, Database
+from .database import Connection, Database, DatabaseUnitOfWork
 from .duties_protocol import (
     DIAGNOSE,
     DIAGNOSIS_COOLDOWN,
     DIAGNOSIS_WINDOW,
     DUTY_RUN,
+    REMIND,
     DutyConflict,
     DutyNotFound,
     DutyResult,
@@ -36,6 +37,7 @@ from .jobs import PostgresJobQueue
 from .jobs_protocol import JobDraft
 from .protocol import UnitOfWork
 from .registry import tenant_query
+from .research_changes import ResearchChanges
 
 _INSERT = """
     INSERT INTO public.bot_duties(owner_kind,owner_id,duty,bot_id,updated_at)
@@ -76,13 +78,17 @@ _EVENT = """
       AND fingerprint IS NOT DISTINCT FROM $5::text
     FOR KEY SHARE
 """
+# Some legacy diagnoses have no scopes row. Serialize on the validated
+# canonical project (including its owner), even before a scope is registered.
+_PROJECT_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended($1, 8021))"
 _RESERVATIONS = """
     SELECT coalesce(bool_or(subject->>'event_id'=$3
             OR (created_at>$4 AND subject->>'fingerprint'=$5)),false) AS duplicate,
         count(*) FILTER (WHERE created_at>$6) AS count,
         coalesce(sum((input->>'reserved_tokens')::integer) FILTER (WHERE created_at>$6),0) AS used
     FROM public.tasks
-    WHERE owner_id=$1 AND kind='duty' AND duty='research.diagnose' AND subject->>'project'=$2
+    WHERE owner_id=$1 AND kind='duty' AND duty IN ('research.diagnose','bot.remind')
+      AND subject->>'project'=$2
 """
 _SAVE = """
     UPDATE public.tasks SET status=$3,duty_lease_id=$4,duty_lease_until=$5,output=$6,
@@ -141,10 +147,68 @@ async def _save(conn: Connection, ctx: TenantContext, task: DutyTask, now: datet
     return task
 
 
-class PostgresDutyStore:
-    def __init__(self, database: Database) -> None:
-        self._db = database
+async def _reserve(
+    conn: Connection,
+    ctx: TenantContext,
+    project: str,
+    now: datetime,
+    tokens: int,
+    *,
+    event_id: UUID | None = None,
+    fingerprint: str | None = None,
+) -> None:
+    await conn.execute(_PROJECT_LOCK, project)
+    prior = await conn.fetchrow(
+        _RESERVATIONS,
+        ctx.user_id,
+        project,
+        str(event_id) if event_id else None,
+        now - DIAGNOSIS_COOLDOWN,
+        fingerprint,
+        now - DIAGNOSIS_WINDOW,
+    )
+    assert prior is not None
+    check_reservation(
+        tokens, duplicate=prior["duplicate"], count=prior["count"], used=prior["used"]
+    )
 
+
+async def _enqueue_task(
+    database: Database, ctx: TenantContext, unit: DatabaseUnitOfWork, task: DutyTask
+) -> None:
+    conn = unit.connection_for(database, ctx)
+    try:
+        await conn.execute(
+            _CREATE,
+            ctx.user_id,
+            task.id,
+            task.bot_id,
+            task.duty,
+            task.description,
+            task.subject,
+            task.input,
+            task.scope_id,
+            task.created_at,
+        )
+    except asyncpg.ForeignKeyViolationError:
+        raise DutyNotFound from None
+    except asyncpg.UniqueViolationError:
+        raise DutyConflict from None
+    await PostgresJobQueue(database).enqueue(
+        JobDraft(
+            "background",
+            DUTY_RUN,
+            task.created_at,
+            f"duty.run:{task.id}",
+            ctx.user_id,
+            {"task_id": str(task.id)},
+        ),
+        task.created_at,
+        work=unit,
+    )
+
+
+class PostgresDutyStore(ResearchChanges):
     @tenant_query
     async def assign(
         self,
@@ -203,7 +267,6 @@ class PostgresDutyStore:
             if await conn.fetchval(_BINDING, ctx.user_id, task.duty) != task.bot_id:
                 raise DutyNotFound
             if task.duty == DIAGNOSE:
-                # The assignment lock serializes all reservations, including bot replacements.
                 request = diagnosis_request(ctx, task)
                 if (
                     await conn.fetchval(
@@ -217,48 +280,16 @@ class PostgresDutyStore:
                     is None
                 ):
                     raise DutyNotFound
-                prior = await conn.fetchrow(
-                    _RESERVATIONS,
-                    ctx.user_id,
+                await _reserve(
+                    conn,
+                    ctx,
                     request.project,
-                    str(request.event_id),
-                    task.created_at - DIAGNOSIS_COOLDOWN,
-                    request.fingerprint,
-                    task.created_at - DIAGNOSIS_WINDOW,
-                )
-                assert prior is not None
-                check_reservation(
-                    request, duplicate=prior["duplicate"], count=prior["count"], used=prior["used"]
-                )
-            try:
-                await conn.execute(
-                    _CREATE,
-                    ctx.user_id,
-                    task.id,
-                    task.bot_id,
-                    task.duty,
-                    task.description,
-                    task.subject,
-                    task.input,
-                    task.scope_id,
                     task.created_at,
+                    request.tokens,
+                    event_id=request.event_id,
+                    fingerprint=request.fingerprint,
                 )
-            except asyncpg.ForeignKeyViolationError:
-                raise DutyNotFound from None
-            except asyncpg.UniqueViolationError:
-                raise DutyConflict from None
-            await PostgresJobQueue(self._db).enqueue(
-                JobDraft(
-                    "background",
-                    DUTY_RUN,
-                    task.created_at,
-                    f"duty.run:{task.id}",
-                    ctx.user_id,
-                    {"task_id": str(task.id)},
-                ),
-                task.created_at,
-                work=unit,
-            )
+            await _enqueue_task(self._db, ctx, unit, task)
         return task
 
     @tenant_query
@@ -320,9 +351,21 @@ class PostgresDutyStore:
         output: JsonObject | None,
         now: datetime,
     ) -> DutyTask:
-        async with self._db.tenant_transaction(ctx) as conn:
+        async with self._db.unit_of_work(ctx) as unit:
+            conn = unit.connection_for(self._db, ctx)
             task = await _read(conn, ctx, task_id, lock=True)
-            return await _save(conn, ctx, finished(task, lease_id, status, output, now), now)
+            saved = await _save(conn, ctx, finished(task, lease_id, status, output, now), now)
+            if task.duty == REMIND and status in ("done", "failed"):
+                scope = str(task.subject["project"])
+                check_project(ctx, scope)
+                await self._changed(
+                    ctx,
+                    unit,
+                    scope,
+                    "research.reminder.changed",
+                    UUID(str(task.subject["reminder_id"])),
+                )
+            return saved
 
     @tenant_query
     async def feedback(

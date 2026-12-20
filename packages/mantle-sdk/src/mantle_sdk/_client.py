@@ -155,6 +155,38 @@ def _check_action(row: Any, scope: str, actor: str | None) -> None:
             _research_id(row[field])
 
 
+_REMINDER_FIELDS = frozenset(
+    {"id", "scope_id", "bot_id", "run_id", "created_at", "due_at", "status", "version", "task_id"}
+)
+_REMINDER_STATES = ("pending", "scheduled", "cancelled", "dispatched", "budget_exceeded", "failed")
+
+
+def _check_reminder(row: dict[str, Any], scope: str, bot_id: str) -> None:
+    if (
+        set(row) != _REMINDER_FIELDS
+        or row["scope_id"] != scope
+        or row["bot_id"] != bot_id
+        or row["status"] not in _REMINDER_STATES
+        or (row["task_id"] is not None) != (row["status"] == "dispatched")
+        or type(row["version"]) is not int
+        or row["version"] < 1
+    ):
+        raise MantleError("Invalid reminder summary")
+    for field in ("id", "run_id"):
+        _research_id(row[field])
+    if row["task_id"] is not None:
+        _research_id(row["task_id"])
+    for field in ("created_at", "due_at"):
+        stamp = row[field]
+        if isinstance(stamp, str):
+            try:
+                if datetime.fromisoformat(stamp.replace("Z", "+00:00")).tzinfo is not None:
+                    continue
+            except ValueError:
+                pass
+        raise MantleError("Invalid reminder time")
+
+
 def _check_candidate(
     row: dict[str, Any],
     scope: str,
@@ -683,6 +715,17 @@ class Client:
         if kind is None:
             return self._read_archive("research.backlinks", scope, id=entry_id)
         return self._read_archive("research.backlinks", scope, id=entry_id, kind=kind)
+
+    def reminders(self, bot_id: str, *, scope: str | None = None) -> list[dict[str, Any]]:
+        """List up to 100 self-reminder summaries. Only the owner can decide in Studio."""
+        project, key = self._scope(scope), _research_id(bot_id)
+        query = _q(scope=project, bot_id=key)
+        rows = self._objects("GET", "/v1/research/reminders" + query)
+        if len(rows) > 100:
+            raise MantleError("Invalid reminder list")
+        for row in rows:
+            _check_reminder(row, project, key)
+        return rows
 
     def candidates(
         self, *, status: str | None = None, scope: str | None = None

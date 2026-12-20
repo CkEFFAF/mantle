@@ -73,6 +73,7 @@ from mantle.substrate.providers import PostgresProviderStore
 from mantle.substrate.records import PostgresRecordStore
 from mantle.substrate.refs import PostgresRefStore
 from mantle.substrate.registry import TENANT_QUERIES, TENANT_QUERY_MARKER
+from mantle.substrate.reminders import PostgresReminderStore
 from mantle.substrate.repository import PostgresScopeRepository
 from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_auto import PostgresAutoStore
@@ -547,6 +548,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresBoardStore,
             PostgresReportStore,
             PostgresCandidateStore,
+            PostgresReminderStore,
             PostgresSkillStore,
             PostgresCollectionStore,
             PostgresContinuityStore,
@@ -864,6 +866,9 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | {  # test_skills_store.py
             f"PostgresSkillStore.{op}"
             for op in ("skills", "get", "save", "delete", "bindings", "set_bindings", "resolved")
+        }
+        | {  # test_reminder_store.py
+            f"PostgresReminderStore.{op}" for op in ("propose", "reminders", "decide", "wake")
         }
         | {  # test_research_candidates_store.py
             f"PostgresCandidateStore.{op}" for op in ("propose", "candidates", "get", "decide")

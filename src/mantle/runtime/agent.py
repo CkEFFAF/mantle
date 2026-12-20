@@ -42,6 +42,7 @@ from .model import (
     ToolDef,
     UsageLimitHit,
 )
+from .research_policy import is_research_tool
 from .skill_tools import SkillRuntime
 from .tasks import TaskService
 from .tool_permissions import ToolPermissions
@@ -298,7 +299,7 @@ class AgentRuntime:
         if not isinstance(args, dict):
             return ToolResult("The arguments must be a JSON object.", ok=False)
         if problem := check_arguments(tool.parameters, args):
-            if tool.name.startswith("research."):
+            if is_research_tool(tool.name):
                 return ToolResult("Invalid research arguments.", ok=False)
             if tool.name.startswith("skill."):
                 return ToolResult("Invalid skill arguments.", ok=False)
@@ -643,7 +644,7 @@ class AgentRuntime:
                     {
                         "id": ref.id,
                         "arguments": "{}"
-                        if ref.name.startswith(("research.", "skill."))
+                        if (is_research_tool(ref.name) or ref.name.startswith("skill."))
                         else ref.arguments,
                     },
                     trust,
@@ -665,7 +666,7 @@ class AgentRuntime:
                         result.isolation_sources(),
                         "Extract facts relevant to the requested tool operation.",
                     )
-                if summaries_only or ref.name.startswith(("research.", "skill.")):
+                if summaries_only or (is_research_tool(ref.name) or ref.name.startswith("skill.")):
                     outcome = "completed" if result.ok else "failed"
                 else:
                     outcome = (
@@ -700,7 +701,9 @@ class AgentRuntime:
                 result_trust = derive((trust, result.trust))
                 yield RunEvent(
                     "tool_result",
-                    outcome if ref.name.startswith(("research.", "skill.")) else content,
+                    outcome
+                    if (is_research_tool(ref.name) or ref.name.startswith("skill."))
+                    else content,
                     {"id": ref.id, "ok": result.ok, "trust": result_trust},
                     result_trust,
                     tool_source,

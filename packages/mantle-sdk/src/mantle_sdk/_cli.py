@@ -9,7 +9,7 @@
     board list|show|create|update|refresh     report list|generate      draft check
     snapshot --print|list|show|create|status|version    export table
     record show|config|derive|inherit|template|set-template|notes|attach|board|freeze|discuss
-    audit list    candidate list|show    lookup ideas|idea|variant|search|backlinks
+    audit list    candidate list|show    reminder list    lookup ideas|idea|variant|search|backlinks
 
 ``MANTLE_URL``, ``MANTLE_TOKEN`` and ``MANTLE_SCOPE`` configure the server and project. Output is
 JSON so scripts and schedulers can use it.
@@ -39,6 +39,7 @@ GROUPS = (
     "record",
     "audit",
     "candidate",
+    "reminder",
     "lookup",
     "report",
     "draft",
@@ -304,6 +305,11 @@ def _parser() -> argparse.ArgumentParser:
     candidate.add_parser("list").add_argument("--status", choices=_CANDIDATE_STATES)
     candidate.add_parser("show").add_argument("candidate_id")
 
+    reminder = g.add_parser(
+        "reminder", description="Read self-reminder summaries for one project bot."
+    ).add_subparsers(dest="action", required=True)
+    reminder.add_parser("list").add_argument("--bot", required=True, help="Bot UUID")
+
     audit = (
         g.add_parser("audit")
         .add_subparsers(dest="action", required=True)
@@ -462,6 +468,8 @@ def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911
         if a == "list":
             return client.candidates(status=args.status)
         return client.candidate(args.candidate_id)
+    if g == "reminder":
+        return client.reminders(args.bot)
     if g == "audit":
         return client.actions(actor=args.actor, cursor=args.cursor, limit=args.limit)
     if g == "report":

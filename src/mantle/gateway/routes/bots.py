@@ -208,7 +208,9 @@ class UpdateBot(BaseModel):
     runtime: Runtime | None = None
     executor: Executor | None = None
     skills: list[Mount] | None = Field(default=None, max_length=MAX_SKILLS)
-    research_tools: list[str] | None = Field(default=None, max_length=17)
+    research_tools: list[str] | None = Field(
+        default=None, max_length=len(RESEARCH_READS) + len(RESEARCH_WRITES)
+    )
 
 
 class PermissionMode(Policy):

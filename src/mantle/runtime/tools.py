@@ -18,7 +18,12 @@ from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.tasks_protocol import Run, Task
 
 from .model import ToolDef
-from .research_policy import offered_research_tools, research_category, research_project
+from .research_policy import (
+    is_research_tool,
+    offered_research_tools,
+    research_category,
+    research_project,
+)
 
 type ActionClass = Literal[
     "read",
@@ -247,7 +252,7 @@ class ToolRegistry:
         if tool.name in self._tools:
             raise ValueError("A tool with this name is already registered")
         self._tools[tool.name] = tool
-        if tool.name.startswith("research."):
+        if is_research_tool(tool.name):
             self._has_research = True
 
     def get(self, name: str) -> Tool | None:
@@ -285,7 +290,7 @@ class ToolRegistry:
             for name, tool in sorted(self._tools.items())
             if (
                 name in research and tool.action_class == research_category(name)
-                if name.startswith("research.")
+                if is_research_tool(name)
                 else name in wanted and tool.action_class in ALLOWED_CLASSES
             )
         ]

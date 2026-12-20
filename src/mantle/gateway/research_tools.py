@@ -4,12 +4,16 @@ from uuid import UUID
 
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.research.boards import Definition, Spec
+from mantle.research.reminders import Reminders
 from mantle.runtime.research_policy import RESEARCH_WRITES, offered_research_tools
 from mantle.runtime.research_tools import build_research_tools
 from mantle.runtime.tools import Tool, ToolContext, ToolError
 from mantle.substrate.bots_protocol import BotStore
 from mantle.substrate.database import Database, DatabaseUnitOfWork
+from mantle.substrate.duties_protocol import DutyNotFound
 from mantle.substrate.events_protocol import EventLog
+from mantle.substrate.reminders import PostgresReminderStore
+from mantle.substrate.reminders_protocol import REMIND
 from mantle.substrate.research_audit import research_actor
 from mantle.substrate.research_candidates import PostgresCandidateStore, require_research_run
 from mantle.substrate.research_candidates_protocol import Candidate, CandidateNotFound
@@ -47,6 +51,7 @@ def project_tools(
 ) -> list[Tool]:
     lookup = PostgresResearchLookup(database)
     candidates = PostgresCandidateStore(database, events)
+    reminders = Reminders(PostgresReminderStore(database, events), clock, ids)
 
     async def check_live(call: ToolContext, scope: str, unit: DatabaseUnitOfWork) -> None:
         ctx = call.tenant
@@ -89,7 +94,22 @@ def project_tools(
                 Spec.model_validate(args["spec"])
             async with database.unit_of_work(ctx, call.work) as unit:
                 await check_live(call, scope, unit)
-                if name in RESEARCH_WRITES:
+                if name == REMIND:
+                    with research_actor(clock, "bot", call.bot.id):
+                        reminder = await reminders.propose(
+                            ctx,
+                            scope,
+                            call.bot.id,
+                            call.bot.version,
+                            call.run.id,
+                            call.run.lease_epoch,
+                            args,
+                            work=unit,
+                        )
+                    result = (
+                        f"Reminder candidate {reminder.id} ({reminder.status}). No action executed."
+                    )
+                elif name in RESEARCH_WRITES:
                     await validate_proposal(
                         unit.connection_for(database, ctx), ctx, scope, name, args
                     )
@@ -122,6 +142,7 @@ def project_tools(
         except (
             CandidateNotFound,
             ResearchNotFound,
+            DutyNotFound,
             ValueError,
             TypeError,
             OverflowError,

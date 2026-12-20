@@ -12,10 +12,12 @@ from mantle.core.tenancy import TenantContext
 from mantle.substrate.bots_protocol import Bot, BotStore
 from mantle.substrate.duties_protocol import DutyConflict, DutyNotFound, DutyStore, DutyTask
 from mantle.substrate.memory_protocol import MemoryStore
+from mantle.substrate.reminders_protocol import REMIND
 from mantle.substrate.skills_protocol import Skill
 
 from .model import Message, ModelCall, ModelCaller, ModelUnavailable, UsageLimitHit
 from .protocol import DeviceOffline
+from .research_policy import offered_research_tools
 
 _JSON = TypeAdapter(JsonObject)
 
@@ -119,6 +121,12 @@ class DutyRunner:
                 plan.project not in bot.projects or bot.runtime.get("kind") != "native"
             ):
                 # Research requires a read-only execution path with a bounded output budget.
+                raise PermissionError
+            if task.duty == REMIND and (
+                plan.project is None
+                or REMIND
+                not in offered_research_tools(bot, plan.project, self.clock.now(), permissions=True)
+            ):
                 raise PermissionError
             return bot
 

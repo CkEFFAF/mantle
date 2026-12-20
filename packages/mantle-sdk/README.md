@@ -241,6 +241,24 @@ The SDK and CLI return metadata only. Viewing the proposal and accepting or
 rejecting it require the owner's browser session. An accepted proposal remains
 a draft. It never executes a tool, stops a run or grants approval for an evaluation.
 
+## Bot self-reminders
+
+With `experiments.read` and a project in `MANTLE_SCOPE`, read up to 100
+reminder summaries for a single Bot. Each summary includes the due time,
+status and, after dispatch, the ID of the one-time task.
+
+```sh
+python -m mantle_sdk reminder list --bot "$BOT_ID"
+```
+
+```python
+for item in client.reminders(bot_id):
+    print(item["due_at"], item["status"], item["task_id"])
+```
+
+Review the note, referenced runs and any advice in the Bot's automation tab
+in Studio. Only the owner in a browser can confirm or cancel a reminder.
+
 ## Project audit
 
 Set `MANTLE_SCOPE` to a single project and use a token with `experiments.read`.

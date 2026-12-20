@@ -12,6 +12,7 @@ from .duties_protocol import (
     DIAGNOSE,
     DIAGNOSIS_COOLDOWN,
     DIAGNOSIS_WINDOW,
+    REMIND,
     DutyConflict,
     DutyNotFound,
     DutyResult,
@@ -103,13 +104,30 @@ class InMemoryDutyStore:
                 )
                 for t in prior
             )
-            recent = [t for t in prior if t.created_at > task.created_at - DIAGNOSIS_WINDOW]
-            check_reservation(
-                request,
-                duplicate=duplicate,
-                count=len(recent),
-                used=sum(int(str(t.input["reserved_tokens"])) for t in recent),
+            self._reserve(
+                ctx, request.project, task.created_at, request.tokens, duplicate=duplicate
             )
+        return self._insert(ctx, task)
+
+    def _reserve(
+        self, ctx: TenantContext, scope: str, now: datetime, tokens: int, *, duplicate: bool = False
+    ) -> None:
+        recent = [
+            task
+            for owner, task in self._tasks.values()
+            if owner == ctx.user_id
+            and task.duty in (DIAGNOSE, REMIND)
+            and task.subject["project"] == scope
+            and task.created_at > now - DIAGNOSIS_WINDOW
+        ]
+        check_reservation(
+            tokens,
+            duplicate=duplicate,
+            count=len(recent),
+            used=sum(int(str(t.input["reserved_tokens"])) for t in recent),
+        )
+
+    def _insert(self, ctx: TenantContext, task: DutyTask) -> DutyTask:
         if task.id in self._tasks:
             raise DutyConflict
         return self._save(ctx, task)

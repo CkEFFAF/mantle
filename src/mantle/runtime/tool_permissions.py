@@ -23,7 +23,7 @@ from mantle.substrate.refs_protocol import RefStore
 
 from .model import CallRef
 from .permissions import ActionRequest, PermissionEngine
-from .research_policy import RESEARCH_WRITES, research_category
+from .research_policy import RESEARCH_WRITES, is_research_tool, research_category
 from .research_tools import validate_research
 from .tools import Tool, ToolContext, ToolError, ToolResult
 
@@ -275,7 +275,7 @@ class ToolPermissions:
         # Device tools decide at the point where names have become owner-checked
         # device IDs. User questions have no automated side effect.
         roots: tuple[tuple[str, bool], ...] = ()
-        if tool.name.startswith("research."):
+        if is_research_tool(tool.name):
             category = research_category(tool.name)
             if category is None or category != tool.action_class or tool.resolves_device:
                 raise ToolError("Unsupported research action")
