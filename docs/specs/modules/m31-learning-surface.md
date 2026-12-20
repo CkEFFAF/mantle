@@ -241,7 +241,7 @@
 | `POST /edits/suggest` | `{section_id, block_idx, instruction, custom?, executor}` → 返回 1–3 个候选（不落库），每个含 `edited`、`reason`、`same?` |
 | `POST /edits/{id}` | `{action: keep|revert|dismiss}`；`keep` 写章节新修订 |
 | `POST /additions`、`PATCH /additions/{id}` | 补充；`polish` 返回润色候选 |
-| `POST /ask` | 就地问答：`{anchor, question, responder}` → 回答与出处（不写进会话） |
+| `POST /ask` | 阅读器传 `book_id, bot_id, anchor, expected_revision, question, history?`。响应为 `bot_id, answer, source_title, source_quote`。选句使用标注锚点，图解锚点另带 `figure_id`。 |
 | `GET /review/next?space=` | 到期复习卡、本次要补的角度、待顺带验证的联系 |
 | `POST /review/{node_id}` | 提交复习结果与新联系 |
 | `POST /feynman/check`、`POST /interviews`、`POST /interviews/{id}/turns` | 费曼检查、面试追问 |
@@ -387,6 +387,10 @@
 - **右栏**：批注与修改汇总（§4.7）、本章知识点迷你图（左「你已懂的」、右「本章」，线色为联系类型，孤立提示）与掌握度、资料列表（图片带缩略图，点击打开并高亮）、「补充资料并重新生成」、生成团队与「生成记录与费用」。
 
 ### 4.7 标注与修改
+
+> **就地问答的当前边界** 在通用 quick 线程（0007 §4）落地前，按本模块的最小披露要求仅保留内存追问，最多回传同一回答者的最近三轮，关闭清空，不提供七天存储和 `/keep`。请求显式指定用户本人学习工作面内活跃的 `study-coach`、`reviewer` 或已加入该面的 `research-partner`。资料整理职能不能代替学习教练。通过 m27 调用原生 Bot 的模型配置并计量，禁用工具，不读其他聊天或整本书。本地代理尚无无存储问答通道，返回不可用，不回退到付费模型。
+>
+> 问答前后校验租户、正文修订、工作面成员和回答者版本。服务端从同一学习空间核对引用原文，仅返回逐字匹配的出处。没有可核对的引文时不提供出处。图解只允许已批准且与图块对应的一步。每用户每分钟 30 次。超限或中断后不得自动重发。用户可主动转为批注、笔记或对应 Bot 的对话草稿。
 
 > 当前 Studio 接入范围包括私有勾画、编号批注、回复、删除、图钉和修订历史。重定位按 m31a §2 在客户端完成，仅在同一句或同一节唯一匹配时显示，模糊结果留在汇总中提示「原文已改」，不会在阅读时改写历史锚点。修订历史只读。批注的编辑、Bot 回复、正文修改建议与补充仍按下文排期。
 

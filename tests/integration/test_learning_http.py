@@ -1,6 +1,7 @@
 """Learning knowledge web over HTTP: auth, CSRF, cross-account, validation, success (L-01)."""
 
 import asyncio
+from collections.abc import AsyncIterator
 from pathlib import Path
 from uuid import UUID
 
@@ -20,7 +21,9 @@ from mantle.core.secrets import init_secrets
 from mantle.core.settings import PasswordKdfSettings, Settings
 from mantle.core.tenancy import TenantContext
 from mantle.gateway.app import create_app
+from mantle.gateway.routes.learning_inquiry import reader_caller
 from mantle.learning.content import Library
+from mantle.runtime.model import ModelCall, ModelPiece, ModelReply, ModelUnavailable, UsageLimitHit
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.database import Database
 from mantle.substrate.learning import PostgresLearningStore
@@ -48,6 +51,22 @@ async def test_learning_web_http(
             password_kdf=PasswordKdfSettings(time_cost=1, memory_cost_kib=8),
         )
     )
+    calls: list[ModelCall] = []
+
+    class ReaderModel:
+        async def stream(self, ctx: TenantContext, call: ModelCall) -> AsyncIterator[ModelPiece]:
+            assert ctx.user_id == OWNER
+            calls.append(call)
+            if len(calls) == 2:
+                raise UsageLimitHit
+            if len(calls) == 3:
+                raise ModelUnavailable("private provider detail")
+            yield ModelPiece(
+                "done",
+                reply=ModelReply("叶节点位于最下层。", (), "local", reasoning="private reasoning"),
+            )
+
+    app.dependency_overrides[reader_caller] = ReaderModel
     transport = ASGITransport(app=app, client=("192.0.2.127", 12345))
     try:
         async with (
@@ -483,6 +502,55 @@ async def test_learning_web_http(
             chapter_path = f"/v1/learning/chapters/{chapter['id']}"
             section_path = f"/v1/learning/sections/{section.id}"
             draft = (await owner.get(chapter_path)).json()
+            ask_path = "/v1/learning/ask"
+            selection = {
+                "chapter_id": chapter["id"],
+                "section_id": str(section.id),
+                "block_idx": 2,
+                "sid": "s_aa",
+                "quote": "叶子",
+                "offset": 3,
+            }
+            query = {
+                "bot_id": coach,
+                "book_id": book_id,
+                "expected_revision": 1,
+                "anchor": selection,
+                "question": "这是什么意思？",
+                "history": [{"question": "这是树吗？", "answer": "是。"}],
+            }
+            async with AsyncClient(base_url=origin, transport=transport) as guest:
+                assert (await guest.post(ask_path, json=query)).status_code == 401
+            assert (await owner.post(ask_path, json=query)).status_code == 403
+            assert (await stranger.post(ask_path, json=query, headers=theirs)).status_code == 404
+            assert (
+                await owner.post(ask_path, json={**query, "bot_id": writer}, headers=mine)
+            ).status_code == 404
+            assert (
+                await owner.post(ask_path, json={**query, "expected_revision": 2}, headers=mine)
+            ).status_code == 409
+            invalid = {**query, "anchor": {**selection, "quote": "伪造私密引文"}}
+            denied = await owner.post(ask_path, json=invalid, headers=mine)
+            assert denied.status_code == 422 and "伪造私密引文" not in denied.text
+            assert not calls
+            before_chats = (await owner.get("/v1/conversations")).json()
+            answer = await owner.post(ask_path, json=query, headers=mine)
+            assert answer.status_code == 200 and answer.headers["cache-control"] == "no-store"
+            assert answer.json() == {
+                "bot_id": coach,
+                "answer": "叶节点位于最下层。",
+                "source_title": "",
+                "source_quote": "",
+            }
+            assert (await owner.get("/v1/conversations")).json() == before_chats
+            assert len(calls) == 1 and not calls[0].tools and calls[0].conversation_id is None
+            assert calls[0].bot_id == UUID(coach) and calls[0].messages[-1].trust == "untrusted"
+            prompt = calls[0].messages[-1].content
+            assert "叶子" in prompt and "这是树吗" in prompt and "聚簇索引" not in prompt
+            assert (await owner.post(ask_path, json=query, headers=mine)).status_code == 429
+            failed = await owner.post(ask_path, json=query, headers=mine)
+            assert failed.status_code == 503 and "private provider" not in failed.text
+
             annotations = f"/v1/learning/books/{book_id}/annotations"
             anchor = {
                 "chapter_id": chapter["id"],
