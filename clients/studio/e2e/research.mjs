@@ -70,6 +70,18 @@ try {
   const page = await context.newPage()
   page.setDefaultTimeout(5000)
   const errors = [], writes = [], unexpected = []
+  const graph = {id:id(21),scope_id:other,name:'收敛曲线',version:3,revision:2,baseline_id:null,
+    definition:{widgets:[
+      {type:'tile',metric:'score',run:{variant:'first'},delta_vs:'board_baseline'},
+      {type:'line',metric:'score',runs:[{variant:'first'}]},
+      {type:'bars',metric_prefix:'val/',keys:['score'],runs:[{variant:'first'}]},
+      {type:'table',metrics:['score'],rows:[{variant:'first'}]},
+    ]}}
+  const reference = {id:id(22),scope_id:other,method:'初始对照',version:1,code:'B-01',source:'reported',
+    eval_set:'val',checkpoint_rule:'final',step:9,metrics:{score:.71},split:'official',citation:'appendix'}
+  const point = {row:0,col:0,metric:'score',step:9,value:.82,source:{kind:'run'},citation:'<img src=x>'}
+  const graphPath = '/v1/research/boards/'+graph.id
+  let rejectNext = false
   page.on('pageerror', error => {errors.push(error.message); console.error(error.stack)})
   await page.addInitScript(() => {
     window.copied = []
@@ -109,6 +121,24 @@ try {
     }
     if (path === '/v1/research/runs/'+id(5)+'/summary')
       return reply({run_id:id(5),status:'finished',end_reason:'finished',minutes:47,gpu_hours:0.78,errors:0,checkpoints:[]})
+    if (method === 'GET' && path === '/v1/research/boards') return reply(scope === other ? [graph] : [])
+    if (method === 'GET' && path === '/v1/research/baselines') return reply(scope === other ? [reference] : [])
+    if (method === 'POST' && path === '/v1/research/exports/table') {
+      const body = request.postDataJSON()
+      if (body.scope === other && body.spec.rows.length === 1 && body.spec.rows[0].id === reference.id)
+        return reply({text:'项目对比表 '+body.format,warnings:[]})
+    }
+    if (method === 'POST' && path === graphPath+'/refresh') {
+      return reply({revision:graph.revision,widgets:graph.definition.widgets.map(({type}) => ({
+        type,cells:[{...point,points:[[2,.41],[5,.60],[9,.82]]}],
+        warnings:graph.baseline_id ? ['different_steps'] : ['missing_baseline'],delta:graph.baseline_id ? .11 : null
+      }))})
+    }
+    if (method === 'PUT' && path === graphPath) {
+      if (rejectNext) return route.fulfill({status:409,json:{error:{code:'conflict'}}})
+      graph.version++; graph.revision++; graph.baseline_id = request.postDataJSON().baseline_id
+      return reply(graph)
+    }
     if (path.startsWith('/v1/research/')) unexpected.push(method + ' ' + url.pathname + url.search)
     return reply([])
   })
@@ -184,6 +214,33 @@ try {
   assert.deepEqual(writes.filter(w => w.path !== '/v1/workspaces/bootstrap'),[
     {method:'PUT',path:'/v1/research/queue/order',body:{scope:hub,revision:23,item_ids:[id(8),id(7)]}},
   ])
+  assert.deepEqual(unexpected,[])
+  assert.deepEqual(errors,[])
+  const board = page.locator('[data-live-board]')
+  await tab('exp').click()
+  await board.locator('.chart svg polyline').waitFor()
+  assert.equal(await board.locator('.chart .hbar').count(),1)
+  assert.equal(await board.locator('.chart tbody').innerText(),'first\t0.82')
+  assert.equal(await board.locator('img').count(),0)
+  await board.locator('[data-board-base]').selectOption(reference.id)
+  await board.getByText('+0.11',{exact:true}).waitFor()
+  assert.match(await board.innerText(),/对比轮次不同/)
+  const saved = writes.filter(w=>w.path===graphPath)
+  assert.deepEqual(saved,[{method:'PUT',path:graphPath,body:{name:graph.name,version:3,definition:graph.definition,baseline_id:reference.id}}])
+  rejectNext = true
+  const conflict = page.waitForResponse(r=>r.status()===409 && new URL(r.url()).pathname===graphPath)
+  await board.locator('[data-board-base]').selectOption('')
+  await conflict
+  await board.getByText('+0.11',{exact:true}).waitFor()
+  assert.equal(await board.locator('[data-board-base]').inputValue(),reference.id)
+  assert.equal(writes.filter(w=>w.path===graphPath).length,2)
+  await board.locator('[data-board-manage]').click()
+  await page.locator('[data-live-baseline]').getByText('初始对照',{exact:false}).first().waitFor()
+  await page.locator('[data-base-output]').getByText('项目对比表 latex').waitFor()
+  await selector.selectOption(hub)
+  await tab('exp').click()
+  await board.getByText('这个项目还没有看板').waitFor()
+  assert.doesNotMatch(await board.innerText(),/收敛曲线|初始对照/)
   assert.deepEqual(unexpected,[])
   assert.deepEqual(errors,[])
   console.log('PASS packaged Studio: first paint, projects, archive, summary, queue, report and late responses')

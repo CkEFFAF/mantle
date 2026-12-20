@@ -27,7 +27,7 @@ function researchReset() {
   researchCurrent = null;
   S.xq.exp = ''; S.xf = 'all'; S.xopen = {}; S.browse.exp = false;
   WS.research.title = '科研';
-  liveQueueReset(); liveReportReset(); liveLibraryReset();
+  liveQueueReset(); liveReportReset(); liveLibraryReset(); liveBoardReset(); liveBaselineReset();
 }
 async function liveResearchStart() {
   const index = ++researchIndex;
@@ -127,6 +127,8 @@ async function researchLoadRuns(state,id) {
   } catch { rows = false }
   if (state !== researchCurrent || revision !== state.revision) return;
   state.runs.set(id,rows);
+  liveBaselinePaint();
+  liveBoardPaint();
   if (state.variant === id) document.querySelectorAll('[data-live-runs]').forEach(el => { el.innerHTML = researchRuns(state,id) });
 }
 const researchSummaryText = summary => summary === false ? '暂时无法获取摘要，重新展开以重试' : !summary ? '正在读取摘要…' :
@@ -228,6 +230,8 @@ function researchArchive() {
 WS.research.title = '科研'; WS.research.sub = '论文与实验';
 PANEL_EXTRA.exprec = researchArchive;
 PANEL_EXTRA.kb = liveLibraryPanel;
+PANEL_EXTRA.exp = liveBoardPanel;
+PANEL_EXTRA.base = liveBaselinePanel;
 PANEL_EXTRA.queue = liveQueuePanel;
 PANEL_EXTRA.report = liveReportPanel;
 expTree = researchTree;
@@ -253,6 +257,8 @@ renderMain = function () {
   researchMainBase();
   liveReportBind();
   liveLibraryBind();
+  liveBoardBind();
+  liveBaselineBind();
 };
 liveQueueBind();
 document.addEventListener('toggle',event => {

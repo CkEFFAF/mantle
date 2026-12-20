@@ -41,6 +41,8 @@ def main() -> None:
         "research-queue.js",
         "research-report.js",
         "research-library.js",
+        "research-board.js",
+        "research-baseline.js",
         "research.js",
     )
     live = "\n".join((ROOT / "src" / layer).read_text(encoding="utf-8") for layer in layers)
