@@ -76,6 +76,7 @@ from mantle.substrate.registry import TENANT_QUERIES, TENANT_QUERY_MARKER
 from mantle.substrate.repository import PostgresScopeRepository
 from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_auto import PostgresAutoStore
+from mantle.substrate.research_boards import PostgresBoardStore
 from mantle.substrate.research_events import PostgresEventStore
 from mantle.substrate.research_findings import PostgresFindingStore
 from mantle.substrate.research_queue import PostgresQueueStore
@@ -536,6 +537,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresRuleStore,
             PostgresDutyStore,
             PostgresAutoStore,
+            PostgresBoardStore,
             PostgresCollectionStore,
             PostgresContinuityStore,
             PostgresLibraryStore,
@@ -828,6 +830,19 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "check_lease",
                 "finish",
                 "feedback",
+            )
+        }
+        | {  # test_research_boards_store.py
+            f"PostgresBoardStore.{op}"
+            for op in (
+                "boards",
+                "get_board",
+                "save_board",
+                "snapshots",
+                "get_snapshot",
+                "save_snapshot",
+                "latest_run",
+                "metric_values",
             )
         }
         | {  # test_research_auto_store.py
