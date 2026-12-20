@@ -56,6 +56,7 @@ from mantle.substrate.learning_content import PostgresContentStore
 from mantle.substrate.learning_exam import PostgresExamStore
 from mantle.substrate.learning_marks import PostgresMarkStore
 from mantle.substrate.learning_practice import PostgresPracticeStore
+from mantle.substrate.learning_sites import PostgresSiteStore
 from mantle.substrate.learning_visuals import PostgresVisualStore
 from mantle.substrate.library import PostgresLibraryStore, PostgresLibraryUnit
 from mantle.substrate.memory import PostgresMemoryStore
@@ -453,6 +454,7 @@ MAINTENANCE_DEFINER_FUNCTIONS = {
     "mantle_due_triggers",
     "mantle_hook_identity",
     "mantle_calendar_feed",
+    "mantle_learning_site",
     "mantle_memberships",
     "mantle_create_group",
     "mantle_rename_group",
@@ -517,6 +519,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresExamStore,
             PostgresMarkStore,
             PostgresVisualStore,
+            PostgresSiteStore,
             PostgresCollectionStore,
             PostgresContinuityStore,
             PostgresLibraryStore,
@@ -713,6 +716,9 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | {  # test_learning_visuals_store.py
             f"PostgresVisualStore.{op}"
             for op in ("visuals", "get_visual", "save_visual", "lessons", "save_lesson")
+        }
+        | {  # test_learning_sites.py
+            f"PostgresSiteStore.{op}" for op in ("sites", "publish", "revoke")
         }
         | {  # test_calendar_feed_store.py
             f"PostgresFeedStore.{op}" for op in ("active", "rotate", "revoke", "touch")

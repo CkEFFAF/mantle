@@ -758,7 +758,52 @@ def bot_callables(database: Database, clock: Clock, ids: IdSource):  # type: ign
             + "\n".join(links)
         )
 
-    return suggest, graph_text
+    async def explain_from_known(
+        ctx: TenantContext, space_id: UUID | None, concept: str | None
+    ) -> str:
+        """Links from the concept to points the user already knows (≤ 5), the frame for 「用我懂的讲」."""
+        wanted = (concept or "").strip().casefold()
+        nodes = await store.nodes(ctx)
+        target = next(
+            (
+                n
+                for n in nodes
+                if n.label.casefold() == wanted or wanted in (a.casefold() for a in n.aliases)
+            ),
+            None,
+        )
+        if target is None:
+            return f"知识网里没有「{concept}」这个点。"
+        known = {n.id: n for n in nodes if n.known_state in ("confirmed", "inferred")}
+        links = [
+            link
+            for link in await store.links(ctx, node_ids=(target.id,))
+            if link.verified and (link.src in known or link.dst in known)
+        ][:5]
+        if not links:
+            return (
+                f"「{target.label}」还没有连到你已懂的点：先补一条联系（类比、对立、前置最合适）。"
+            )
+        rel = {
+            "pre": "先学",
+            "cause": "导致",
+            "part": "组成",
+            "ana": "类比",
+            "con": "对立",
+            "ex": "例子",
+        }
+        lines = [
+            f"- {known[o].label if (o := (link.dst if link.src == target.id else link.src)) in known else '?'}"
+            f"（{rel.get(link.type, link.type)}）：{link.note or link.reason or ''}"
+            for link in links
+        ]
+        return (
+            f"「{target.label}」{('：' + target.gist) if target.gist else ''}\n连到已懂的点：\n"
+            + "\n".join(lines)
+            + "\n只用这些联系组织讲解，不要引入新事实。"
+        )
+
+    return suggest, graph_text, explain_from_known
 
 
 def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
@@ -780,3 +825,6 @@ def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
     from .learning_visuals import router as visuals_router
 
     app.include_router(visuals_router)
+    from .learning_sites import router as sites_router
+
+    app.include_router(sites_router)

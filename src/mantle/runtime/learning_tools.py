@@ -50,7 +50,12 @@ def build_learning_tools(
     write_question: WriteQuestion | None = None,
     suggest_edit: WriteQuestion | None = None,
     write_visual: WriteQuestion | None = None,
+    explain_from_known: GraphText | None = None,
 ) -> list[Tool]:
+    async def from_known(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
+        assert explain_from_known is not None
+        return ToolResult(await explain_from_known(call.tenant, None, str(args.get("concept", ""))))
+
     async def visual(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
         assert write_visual is not None
         try:
@@ -332,6 +337,27 @@ def build_learning_tools(
                 )
             ]
             if write_visual is not None
+            else []
+        ),
+        *(
+            [
+                Tool(
+                    "learning.explain_from_known",
+                    "For 「用我懂的讲一遍」: the verified links from a concept to points the user already"
+                    " knows (≤ 5). Build the explanation only from these.",
+                    {
+                        "type": "object",
+                        "properties": {
+                            "concept": {"type": "string", "minLength": 1, "maxLength": 60}
+                        },
+                        "required": ["concept"],
+                        "additionalProperties": False,
+                    },
+                    "read",
+                    from_known,
+                )
+            ]
+            if explain_from_known is not None
             else []
         ),
     ]

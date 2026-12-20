@@ -171,7 +171,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
             raise ToolError("Action history unavailable. Device operation was not sent.") from None
 
     data_keys = app.state.secrets.data_key if getattr(app.state, "secrets", None) else None
-    learning_suggest, learning_graph = learning_callables(database, clock, ids)
+    learning_suggest, learning_graph, learning_explain = learning_callables(database, clock, ids)
     learning_chapter, learning_write = content_callables(database, clock, ids)
     daily_inbox = build_inbox(database, clock, ids, memory, data_keys)
 
@@ -219,6 +219,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 write_question=question_writer(database, clock, ids),
                 suggest_edit=edit_suggester(database, clock, ids),
                 write_visual=visual_writer(database, clock, ids),
+                explain_from_known=learning_explain,
             ),
             *build_experiment_tools(
                 PostgresExperimentStore(database),
