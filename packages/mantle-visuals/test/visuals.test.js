@@ -155,3 +155,51 @@ test("trace turns a picture into bitmap rows", () => {
   const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(Buffer.concat(rows))), chunk("IEND", Buffer.alloc(0))]);
   assert.deepEqual(traceBitmap(png, { size: 8 }), ["........", "........", "..XXXX..", "..XXXX..", "..XXXX..", "..XXXX..", "........", "........"]);
 });
+
+import { STYLES, theme } from "../src/visuals.js";
+
+test("styles: six built-ins render differently, custom themes override, each figure scopes its CSS", () => {
+  const spec = load("attention-board");
+  const svgs = STYLES.map((s) => render({ ...spec, skin: s }, { step: 4 }).svg);
+  assert.equal(new Set(svgs).size, STYLES.length);
+  const scopes = svgs.map((s) => s.match(/class="mv (m[a-z0-9]+)/)[1]);
+  assert.equal(new Set(scopes).size, STYLES.length, "each style gets its own scope");
+  for (const s of svgs) {
+    const scope = s.match(/class="mv (m[a-z0-9]+)/)[1];
+    const css = s.match(/<style>([\s\S]*?)<\/style>/)[1];
+    assert.ok(!/(^|\})\.mv[\s{]/.test(css.replace(new RegExp(`\\.mv\\.${scope}`, "g"), "")), "no unscoped selectors");
+    for (const m of s.matchAll(/url\(#([\w-]+)\)/g)) assert.ok(m[1].endsWith(scope) || m[1].includes("--"), `filter id ${m[1]} is scoped`);
+  }
+  const custom = render({ ...spec, theme: { base: "notebook", colors: { hi: "#ff00aa" }, background: { kind: "dots" } } }, { step: 1 }).svg;
+  assert.match(custom, /--hi:#ff00aa/);
+  assert.equal(theme("ink").marks, "teacher");
+  assert.equal(theme("nope").base, "paper");
+  assert.equal(theme("x", { base: "chalk", colors: { hi: "red;}</style><script>" } }).colors.hi, theme("chalk").colors.hi, "unsafe colours are ignored");
+});
+
+test("agent SVG parts take part in steps, marks and picking", () => {
+  const spec = load("freeform-parts");
+  const first = render(spec, { step: 0 });
+  assert.ok(first.ids.includes("cell.nucleus"));
+  assert.match(first.svg, /id="cell--nucleus"[^>]*style="opacity:0"/, "not shown yet");
+  const second = render(spec, { step: 1 });
+  assert.ok(second.visible.includes("cell.nucleus"));
+  assert.match(second.svg, /class="mark" style="stroke:var\(--hi\)"/, "teacher circle on a sized part");
+  const flat = render({ ...spec, skin: "paper" }, { step: 1 });
+  assert.match(flat.svg, /fill-opacity:\.12;stroke:var\(--hi\)/, "flat styles outline the part");
+  const b = second.boxes["cell.nucleus"];
+  assert.equal(hitTest(second, b[0] + b[2] / 2, b[1] + b[3] / 2), "cell.nucleus");
+  assert.equal(summarize(check(spec)).ok, true);
+});
+
+test("generated images: prompts are listed for generation; hotspots join steps", () => {
+  const spec = load("generated-image");
+  const r = render(spec, { step: 3 });
+  assert.equal(r.generate[0].id, "scene");
+  assert.match(r.generate[0].prompt, /路由器/);
+  assert.ok(r.ids.includes("scene.dc"));
+  assert.ok(check(spec).some((i) => i.code === "needs_generation" && i.level === "warn"));
+  assert.ok(check({ components: [{ id: "a", type: "image" }], steps: [{ say: "x", show: ["a"] }] }).some((i) => i.code === "image_empty" && i.level === "error"));
+  const done = { ...spec, components: [{ ...spec.components[0], src: "asset:7" }] };
+  assert.equal(render(done, { step: 0, resolveAsset: (s) => "/f/" + s.slice(6) }).generate.length, 0);
+});

@@ -11,6 +11,8 @@
 //   mantle-visuals trace <image.png> [--size 32] [--threshold 128] [--invert]   picture → bitmap rows
 //   mantle-visuals frames <spec.json> --fps 12 --dir out/       SVG frames for video export (ffmpeg)
 //   mantle-visuals catalog                              components and fields (for the skill)
+//   mantle-visuals styles                               built-in styles (any spec may define its own theme)
+//   mantle-visuals needs <spec.json>                    images still to be generated (prompt, style, size)
 //
 // --png needs a local Chrome/Chromium (headless screenshot); without one the SVG is still written.
 
@@ -115,6 +117,17 @@ async function main() {
       const n = Math.ceil(duration * fps) + 1;
       for (let i = 0; i < n; i++) fs.writeFileSync(path.join(dir, `f${String(i).padStart(5, "0")}.svg`), frameAt(spec, Math.min(duration, i / fps)));
       console.log(`${n} frames in ${dir}/ (convert each to PNG, then: ffmpeg -framerate ${fps} -i f%05d.png out.mp4)`);
+      return 0;
+    }
+    case "styles": {
+      const { STYLES } = await import("../src/visuals.js");
+      console.log(STYLES.join("\n"));
+      return 0;
+    }
+    case "needs": {
+      const spec = readJson(args[0]);
+      const want = render(spec, { step: Math.max(0, (spec.steps || []).length - 1) }).generate;
+      console.log(JSON.stringify(want, null, 2));
       return 0;
     }
     case "catalog": {

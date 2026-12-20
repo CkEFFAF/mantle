@@ -1,0 +1,21 @@
+{
+  "renderer": "1",
+  "title": "细胞里的三个角色",
+  "skin": "notebook",
+  "note": "自己画的插图也能逐步讲、能点选提问",
+  "captions": false,
+  "components": [
+    {"id": "cell", "type": "svg", "labels": {"membrane": "细胞膜", "nucleus": "细胞核", "mito": "线粒体"},
+     "parts": {"membrane": [10, 10, 280, 160], "nucleus": [115, 60, 70, 60], "mito": [205, 110, 56, 26]},
+     "markup": "<svg viewBox=\"0 0 300 180\"><ellipse id=\"membrane\" cx=\"150\" cy=\"90\" rx=\"138\" ry=\"78\" fill=\"none\" stroke=\"var(--q)\" stroke-width=\"3\"/><g id=\"nucleus\"><circle cx=\"150\" cy=\"90\" r=\"30\" fill=\"var(--v)\" fill-opacity=\".18\" stroke=\"var(--v)\" stroke-width=\"2\"/><circle cx=\"156\" cy=\"84\" r=\"8\" fill=\"var(--v)\" fill-opacity=\".5\"><animate attributeName=\"r\" values=\"7;9;7\" dur=\"2.4s\" repeatCount=\"indefinite\"/></circle></g><g id=\"mito\"><ellipse cx=\"233\" cy=\"123\" rx=\"27\" ry=\"12\" fill=\"var(--k)\" fill-opacity=\".2\" stroke=\"var(--k)\" stroke-width=\"2\"/><path d=\"M212 123 q7 -9 14 0 t14 0 t14 0\" fill=\"none\" stroke=\"var(--k)\" stroke-width=\"1.5\"/></g></svg>",
+     "at": [120, 52, 400, 220]},
+    {"id": "tag", "type": "label", "text": "能量工厂", "role": "k", "ring": true, "at": [500, 250, 80, 22]}
+  ],
+  "tips": {"cell.mito": "线粒体：把养分变成 ATP"},
+  "steps": [
+    {"say": "先画一圈：细胞膜，管进出。", "show": ["cell", "cell.membrane"], "hi": ["cell.membrane"]},
+    {"say": "中间是细胞核：存着说明书。", "show": ["cell.nucleus"], "hi": ["cell.nucleus"]},
+    {"say": "这个小东西是谁？", "show": ["cell.mito"], "ask": {"q": "哪个是给细胞供能的？", "answer": ["cell.mito"], "hint": "找像小香肠、里面有褶皱的那个。", "explain": "线粒体内膜折叠，面积大，产能多。"}},
+    {"say": "线粒体：能量工厂。", "show": ["tag"], "o": ["cell.mito"]}
+  ]
+}

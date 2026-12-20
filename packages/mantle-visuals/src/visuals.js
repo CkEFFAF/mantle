@@ -322,6 +322,20 @@ function edgePoint(box, toward) {
   return [cx + dx * k, cy + dy * k];
 }
 
+// Fit content of a given aspect into a box (like preserveAspectRatio meet): [x, y, w, h, scale].
+function fitBox(b, cw, ch) {
+  const k = Math.min(b[2] / (cw || 1), b[3] / (ch || 1));
+  const w = (cw || 1) * k, h = (ch || 1) * k;
+  return [b[0] + (b[2] - w) / 2, b[1] + (b[3] - h) / 2, w, h, k];
+}
+// A part (inside free-form SVG or on an image): an invisible pick area; on flat styles its role is
+// shown as a soft outline (hand-drawn styles get teacher's marks instead).
+function partSvg(e, st, ctx, sized) {
+  const [x, y, w, h] = e.box;
+  const outline = st.role && sized && ctx.skin !== "hand" ? `<rect x="${r1(x - 3)}" y="${r1(y - 3)}" width="${r1(w + 6)}" height="${r1(h + 6)}" rx="6" style="fill:var(--${st.role});fill-opacity:.12;stroke:var(--${st.role});stroke-width:2"/>` : "";
+  return `${outline}<rect x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}" fill="transparent"/>`;
+}
+
 // ---------------------------------------------------------------- components
 const COMPONENTS = {
   label(c, b, scope) {
@@ -559,20 +573,59 @@ const COMPONENTS = {
     }, { len: cells.length })];
   },
   svg(c, b, scope, ctx) {
-    // Agent-made SVG (may contain its own <animate>/<animateTransform>/CSS-free SMIL animation).
-    // Drawn into the component box, scaled to fit its own viewBox.
+    // Agent-made SVG (may carry its own SMIL animation). Elements with an id inside it become
+    // addressable parts "<component>.<id>": steps can show / highlight / dim them, learners can
+    // pick them to ask. `parts` may give their boxes in the SVG's own coordinates for marks and picking.
     const raw = sanitizeSvg(c.markup || "");
-    const vb = (raw.match(/viewBox\s*=\s*"([^"]+)"/i) || [])[1] || `0 0 ${b[2]} ${b[3]}`;
-    const inner = raw.replace(/^[\s\S]*?<svg\b[^>]*>/i, "").replace(/<\/svg>\s*$/i, "");
-    return [el(c.id, "shape", b, () => `<svg x="${r1(b[0])}" y="${r1(b[1])}" width="${r1(b[2])}" height="${r1(b[3])}" viewBox="${esc(vb)}" preserveAspectRatio="xMidYMid meet">${inner}</svg>`, { len: 200 })];
+    const vb = ((raw.match(/viewBox\s*=\s*"([^"]+)"/i) || [])[1] || `0 0 ${b[2]} ${b[3]}`).trim().split(/[\s,]+/).map(Number);
+    const ns = `${c.id}--`;
+    let inner = raw.replace(/^[\s\S]*?<svg\b[^>]*>/i, "").replace(/<\/svg>\s*$/i, "");
+    const innerIds = [...inner.matchAll(/\sid="([A-Za-z][\w-]{0,40})"/g)].map((m) => m[1]);
+    for (const iid of innerIds) inner = inner.replaceAll(`id="${iid}"`, `id="${ns}${iid}"`).replaceAll(`"#${iid}"`, `"#${ns}${iid}"`).replaceAll(`url(#${iid})`, `url(#${ns}${iid})`);
+    const fit = fitBox(b, vb[2] || b[2], vb[3] || b[3]);
+    const map = (r) => [fit[0] + (r[0] - (vb[0] || 0)) * fit[4], fit[1] + (r[1] - (vb[1] || 0)) * fit[4], r[2] * fit[4], r[3] * fit[4]];
+    const out = [el(c.id, "shape", [fit[0], fit[1], fit[2], fit[3]], () => {
+      let markup = inner;
+      for (const iid of innerIds) {
+        const ps = ctx.partStates && ctx.partStates.get(`${c.id}.${iid}`);
+        if (!ps) continue;
+        const style = [ps.visible ? `opacity:${r1(ps.opacity * 100) / 100}` : "opacity:0", ps.role ? `filter:drop-shadow(0 0 3px var(--${ps.role})) drop-shadow(0 0 1px var(--${ps.role}))` : ""].filter(Boolean).join(";");
+        markup = markup.replace(new RegExp(`(<[A-Za-z]+\\b[^>]*\\bid="${ns}${iid}")([^>]*?)(\\/?>)`), (m0, head, rest, end) => (/\sstyle="/.test(rest) ? `${head}${rest.replace(/\sstyle="/, ` style="${style};`)}${end}` : `${head}${rest} style="${style}"${end}`));
+      }
+      return `<svg x="${r1(fit[0])}" y="${r1(fit[1])}" width="${r1(fit[2])}" height="${r1(fit[3])}" viewBox="${vb.map((v) => r1(v || 0)).join(" ")}" preserveAspectRatio="xMidYMid meet">${markup}</svg>`;
+    }, { len: 200 })];
+    for (const iid of innerIds) {
+      const box = c.parts && Array.isArray(c.parts[iid]) ? map(c.parts[iid]) : [fit[0], fit[1], fit[2], fit[3]];
+      const sized = !!(c.parts && Array.isArray(c.parts[iid]));
+      out.push(el(`${c.id}.${iid}`, "part", box, (st, e) => partSvg(e, st, ctx, sized), { owner: c.id, text: (c.labels || {})[iid] || iid, sized }));
+    }
+    return out;
   },
   image(c, b, scope, ctx) {
-    // A generated or traced picture stored as an asset; the host resolves asset:<id> to a URL.
+    // A generated or traced picture stored as an asset (host resolves asset:<id>). Without a src but
+    // with a prompt it is a picture still to be generated (by an image model or the user's local agent).
+    // `hotspots` (in image pixels, with image_size, or 0–1 fractions) become parts "<component>.<name>".
     const src = String(c.src || "");
     const ok = src.startsWith("asset:") || (ctx.allowData && /^data:image\/(png|webp|jpeg|gif);base64,/.test(src));
     const href = ok ? (ctx.resolve ? ctx.resolve(src) : src) : "";
     const alt = c.alt ? interpolate(c.alt, scope) : "";
-    return [el(c.id, "shape", b, () => (href ? `<image href="${esc(href)}" x="${r1(b[0])}" y="${r1(b[1])}" width="${r1(b[2])}" height="${r1(b[3])}" preserveAspectRatio="xMidYMid meet"><title>${esc(alt)}</title></image>` : `<rect class="s" x="${r1(b[0])}" y="${r1(b[1])}" width="${r1(b[2])}" height="${r1(b[3])}" rx="6"/><text x="${r1(b[0] + b[2] / 2)}" y="${r1(b[1] + b[3] / 2)}" text-anchor="middle">${esc(alt || "图片")}</text>`), { len: 0, text: alt })];
+    const [iw, ih] = Array.isArray(c.image_size) ? c.image_size : [1, 1];
+    const fit = fitBox(b, iw, ih);
+    const pending = !href && c.prompt;
+    if (pending && ctx.generate) ctx.generate.push({ id: c.id, prompt: String(c.prompt), style: c.style || "", size: c.image_size || null });
+    const out = [el(c.id, "shape", [fit[0], fit[1], fit[2], fit[3]], () => (href
+      ? `<image href="${esc(href)}" x="${r1(fit[0])}" y="${r1(fit[1])}" width="${r1(fit[2])}" height="${r1(fit[3])}" preserveAspectRatio="xMidYMid meet"><title>${esc(alt)}</title></image>`
+      : `<rect class="s" x="${r1(fit[0])}" y="${r1(fit[1])}" width="${r1(fit[2])}" height="${r1(fit[3])}" rx="8" style="stroke-dasharray:6 5"/>` +
+        `<text x="${r1(fit[0] + fit[2] / 2)}" y="${r1(fit[1] + fit[3] / 2 - 9)}" text-anchor="middle" style="font-size:13px">${esc(pending ? "待生成的图片" : alt || "图片")}</text>` +
+        (pending ? `<text x="${r1(fit[0] + fit[2] / 2)}" y="${r1(fit[1] + fit[3] / 2 + 11)}" text-anchor="middle" style="font-size:11px;fill:var(--mut)">${esc(String(c.prompt).slice(0, 34))}${String(c.prompt).length > 34 ? "…" : ""}</text>` : "")), { len: 0, text: alt })];
+    for (const [name, r] of Object.entries(c.hotspots || {})) {
+      if (!Array.isArray(r) || r.length !== 4) continue;
+      const frac = r.every((v) => v <= 1);
+      const k = frac ? [fit[2], fit[3]] : [fit[2] / iw, fit[3] / ih];
+      const box = [fit[0] + r[0] * k[0], fit[1] + r[1] * k[1], r[2] * k[0], r[3] * k[1]];
+      out.push(el(`${c.id}.${name}`, "part", box, (st, e) => partSvg(e, st, ctx, true), { owner: c.id, text: (c.labels || {})[name] || name, sized: true }));
+    }
+    return out;
   },
   arrow(c, b, scope, ctx, all) {
     // resolved after the others (needs their boxes); see render()
@@ -691,7 +744,7 @@ export function render(spec, opts = {}) {
   const chalk = opts.chalk || spec.chalk || spec.hand || "tidy";
   const th = theme(skin, opts.skin ? null : spec.theme);
   SCOPE = "m" + Math.floor(hash(JSON.stringify([th, chalk])) * 1e9).toString(36);
-  const ctx = { skin: th.hand ? "hand" : "flat", style: th.name, chalk, ghost: th.ghost, gridMatrix: th.grid, resolve: opts.resolveAsset, allowData: !!opts.allowDataImages };
+  const ctx = { generate: [], skin: th.hand ? "hand" : "flat", style: th.name, chalk, ghost: th.ghost, gridMatrix: th.grid, resolve: opts.resolveAsset, allowData: !!opts.allowDataImages };
   const selected = new Set(opts.selected || []);
   const tips = spec.tips || {};
   const scope = scopeFor(spec, opts.params || {});
@@ -744,10 +797,16 @@ export function render(spec, opts = {}) {
 
   // when does each element first appear?
   const steps = spec.steps || [];
+  // When does each element appear? The most specific selector that names it decides (so showing a
+  // whole picture does not reveal parts that a later step shows on their own); ties go to the earliest.
   const firstShow = new Map();
+  const spec_ = new Map();
   steps.forEach((s, k) => {
     for (const sel of s.show || []) for (const one of expand(sel, scope, ids)) {
-      for (const e of elements) if (covers(one, e.id) && !firstShow.has(e.id)) firstShow.set(e.id, k);
+      for (const e of elements) if (covers(one, e.id)) {
+        const prev = spec_.get(e.id);
+        if (prev === undefined || one.length > prev || (one.length === prev && k < firstShow.get(e.id))) { spec_.set(e.id, one.length); firstShow.set(e.id, k); }
+      }
     }
   });
 
@@ -795,6 +854,17 @@ export function render(spec, opts = {}) {
     if (!scanOrder.length) warnings.push(`scan ${scanSel} has no members`);
   }
 
+  // free-form parts: their parent markup needs to know visibility and emphasis before it is drawn
+  ctx.partStates = new Map();
+  for (const e of elements) if (e.kind === "part") {
+    const first = firstShow.has(e.id) ? firstShow.get(e.id) : -1;
+    const fresh = first === step && local !== Infinity;
+    let role = roles.get(e.id) || null;
+    if (hiSet.has(e.id)) role = "hi";
+    const dim = dims.has(e.id) && !hiSet.has(e.id);
+    ctx.partStates.set(e.id, { visible: first <= step, opacity: dim ? 0.18 : fresh ? clamp(local / FADE_S) : 1, role: th.marks === "teacher" && e.sized ? (["hi", "o", "x"].includes(role) ? null : role) : role });
+  }
+
   const parts = [];
   for (const e of elements) {
     const first = firstShow.has(e.id) ? firstShow.get(e.id) : -1;
@@ -822,7 +892,7 @@ export function render(spec, opts = {}) {
     if (!svg) continue;
     const smudged = th.hand && dims.has(e.id) && !hiSet.has(e.id);
     if (opacity < 1 || dy || smudged) svg = `<g opacity="${r1((smudged ? 0.24 : opacity) * 100) / 100}" transform="translate(0 ${r1(dy)})"${smudged ? ' filter="url(#${fid("smudge")})"' : ""}>${svg}</g>`;
-    const mr = markRole.get(e.id) || (scanOrder.length && st.role === "hi" && scanOrder.includes(e.id) ? "hi" : null);
+    const mr = (e.kind === "part" && !e.sized ? null : markRole.get(e.id)) || (scanOrder.length && st.role === "hi" && scanOrder.includes(e.id) ? "hi" : null);
     if (board && mr) {
       const p = local === Infinity ? 1 : mr === "hi" ? clamp(local / 0.7) : freshRole.has(e.id) || [...freshRole].some((f) => e.id === f + ".grid") ? clamp(local / 0.6) : 1;
       svg += teacherMark(e.id, e.box, mr, p, chalk);
@@ -873,7 +943,7 @@ export function render(spec, opts = {}) {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" class="${cls}" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${styleBlock(th, chalk)}${back}${content}</svg>`;
   const { duration } = timeline(spec);
   const visible = [...parts.join("").matchAll(/data-id="([^"]+)"/g)].map((m) => m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&"));
-  return { svg, ids, visible, boxes: Object.fromEntries(elements.map((e) => [e.id, e.box.map(r1)])), elements: elements.map((e) => ({ id: e.id, kind: e.kind, text: e.text })), warnings, steps: steps.length, duration, step };
+  return { svg, ids, visible, generate: ctx.generate, boxes: Object.fromEntries(elements.map((e) => [e.id, e.box.map(r1)])), elements: elements.map((e) => ({ id: e.id, kind: e.kind, text: e.text })), warnings, steps: steps.length, duration, step };
 }
 
 // ---------------------------------------------------------------- Mantle 黑板: board and chalk ledge
