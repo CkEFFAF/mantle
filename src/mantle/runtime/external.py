@@ -16,7 +16,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import aclosing, suppress
 from dataclasses import dataclass, replace
 from datetime import timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from pydantic import JsonValue
@@ -63,6 +63,9 @@ from .model import Message
 from .tasks import TaskService
 from .tool_permissions import ToolPermissions
 from .tools import ToolContext, ToolError, ToolResult
+
+if TYPE_CHECKING:
+    from .agent_tools import AgentToolCalls
 
 AGENT_TIMEOUT_S = 3600.0
 _SESSION = "acp_session"
@@ -162,10 +165,12 @@ class ExternalRuntime:
         read_external: ReadExternal | None = None,
         ledger: AgentStore | None = None,
         questions: AgentQuestions | None = None,
+        agent_tools: "AgentToolCalls | None" = None,
         confirm_absence: Callable[[TenantContext, UUID, str, bool], Awaitable[bool]] | None = None,
         resume_mcp: Callable[[TenantContext, UUID, Run, UUID], Awaitable[ToolResult]] | None = None,
     ) -> None:
         self._questions = questions
+        self._agent_tools = agent_tools
         self._confirm_absence = confirm_absence
         self._resume_mcp = resume_mcp
         self._ledger = ledger
@@ -650,6 +655,25 @@ class ExternalRuntime:
                 handle, fallback_turns, False, briefed=briefed, fallback=True
             )
             sources.update(additional)
+        reads = None
+        if self._agent_tools and self._permissions and not scope and "call.v1" in device.features:
+            try:
+                reads = await self._agent_tools.prepare_reads(
+                    ToolContext(
+                        ctx, bot, handle.task, handle.run, "untrusted", tainted_by=(device_ref,)
+                    ),
+                    device_id,
+                )
+                if reads and reads.skills:
+                    skill_note = await reads.skills.prompt()
+                    sources.update(skill_note.references)
+                    for field in ("prompt", "fallback_prompt"):
+                        if field in args:
+                            args[field] = f"{skill_note.content}\n\n{args[field]}"
+            except ToolError:
+                yield RunEvent("error", "The agent context is unavailable", {"code": "context"})
+                await self._end(handle, Transition("failed", error_code="agent_context"))
+                return
         note = handle.run.checkpoint.get("mcp_completed")
         if isinstance(note, str):
             for field in ("prompt", "fallback_prompt"):
@@ -715,6 +739,13 @@ class ExternalRuntime:
 
         async def call() -> InvokeOutcome:
             try:
+                if reads and self._agent_tools:
+                    try:
+                        await self._agent_tools.open_reads(reads)
+                    except ToolError:
+                        return InvokeOutcome(
+                            False, None, "state_conflict", "Agent context unavailable"
+                        )
                 return await invoke_agent(
                     self._ledger,
                     install,
@@ -731,6 +762,8 @@ class ExternalRuntime:
             except AgentMissing:
                 return InvokeOutcome(False, None, "state_conflict", "Agent run is no longer active")
             finally:
+                if reads and self._agent_tools:
+                    self._agent_tools.close_reads(reads)
                 if self._questions:
                     self._questions.close(ctx, handle.run, updates)
                 await updates.put(_DONE)

@@ -249,6 +249,29 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
     questions = (
         AgentQuestions() if getattr(app.state, "agent_inventory", False) and permissions else None
     )
+
+    async def read_skill_file(ctx: TenantContext, blob: Blob) -> bytes:
+        objects = getattr(app.state, "library_objects", None)
+        if not isinstance(objects, LocalBlobs) or blob.storage_key != object_key(
+            ctx.user_id, blob.sha256
+        ):
+            raise Missing
+        stream = await objects.open(ctx.user_id, blob.sha256, 0, blob.size)
+        return b"".join([part async for part in stream])
+
+    skill_runtime = (
+        SkillRuntime(
+            skill_store,
+            bot_store,
+            tasks,
+            PostgresLibraryStore(database, clock),
+            clock,
+            read_skill_file,
+            reader.read,
+        )
+        if reader
+        else None
+    )
     app.state.agent_tool_calls = AgentToolCalls(
         registry,
         tasks,
@@ -260,6 +283,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         reader.read if reader else None,
         access=access,
         questions=questions,
+        skills=skill_runtime,
     )
     history = conversation_history(conversations, HISTORY)
 
@@ -592,27 +616,8 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
             window,
         )
 
-    async def read_skill_file(ctx: TenantContext, blob: Blob) -> bytes:
-        objects = getattr(app.state, "library_objects", None)
-        if not isinstance(objects, LocalBlobs) or blob.storage_key != object_key(
-            ctx.user_id, blob.sha256
-        ):
-            raise Missing
-        stream = await objects.open(ctx.user_id, blob.sha256, 0, blob.size)
-        return b"".join([part async for part in stream])
-
     runtime = AgentRuntime(
-        skills=SkillRuntime(
-            skill_store,
-            bot_store,
-            tasks,
-            PostgresLibraryStore(database, clock),
-            clock,
-            read_skill_file,
-            reader.read,
-        )
-        if reader
-        else None,
+        skills=skill_runtime,
         model=caller,
         permissions=permissions,
         read_external=reader.read if reader else None,
@@ -638,6 +643,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         return await missing_agent(links, ctx, device, agent, ids())
 
     external = ExternalRuntime(
+        agent_tools=app.state.agent_tool_calls,
         confirm_absence=confirm_absence,
         questions=questions,
         resume_mcp=app.state.agent_tool_calls.resume if questions else None,

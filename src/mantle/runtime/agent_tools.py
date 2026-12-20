@@ -16,6 +16,7 @@ from uuid import UUID
 
 from pydantic import JsonValue
 
+from mantle.core.permissions import Policy
 from mantle.core.protocol import Clock
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import TrustLevel, external_text
@@ -26,6 +27,8 @@ from mantle.substrate.tasks_protocol import Run, TaskStore, owns_run_lease
 
 from .agent import ReadExternal
 from .agent_questions import AgentQuestions, Channel
+from .permissions import ActionRequest, evaluate
+from .skill_tools import SkillRuntime, SkillSession
 from .supervisor import RunTransaction
 from .tool_permissions import ToolPermissions
 from .tools import Tool, ToolContext, ToolError, ToolRegistry, ToolResult, check_arguments
@@ -86,6 +89,96 @@ def _can_put(bot: Bot) -> bool:
     return bool({"records.write", "records.put"}.intersection(bot.tools))
 
 
+# 0027 templates use legacy capability aliases (records.search etc.). They do
+# not grant any of these reads. Never expose a registry entry by class alone.
+_READ_TOOLS = (
+    "records.get",
+    "refs.open",
+    "learning.graph",
+    "learning.chapter",
+    "learning.explain_from_known",
+    "daily.calendar.list",
+    "daily.todos.list",
+    "daily.inbox.list",
+    "daily.collection.query",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class AgentReads:
+    context: ToolContext
+    device: UUID
+    tools: dict[str, Tool]
+    skills: SkillSession | None
+
+    @property
+    def key(self) -> tuple[UUID, UUID, int, UUID]:
+        run = self.context.run
+        return (self.context.tenant.user_id, run.id, run.lease_epoch, self.device)
+
+    async def verify(self) -> None:
+        if self.skills:
+            await self.skills.verify()
+
+
+def _read_allowed(context: ToolContext, device: UUID, clock: Clock) -> bool:
+    bot = context.bot
+    scope = context.task.scope_id or bot.scope_id
+    if (
+        bot.status != "active"
+        or bot.runtime.get("kind") not in ("acp", "local_agent")
+        or str(bot.runtime.get("device_id")) != str(device)
+        or (device not in bot.allowed_devices if bot.allowed_devices else device != bot.home_device)
+        or not context.readable(scope)
+        or context.task.status != "running"
+        or context.task.bot_id != bot.id
+        or context.run.bot_id != bot.id
+        or context.run.lease_expires_at is None
+        or context.run.device_id not in (None, device)
+        or context.run.task_id != context.task.id
+        or "executor_fallback" in context.run.checkpoint
+        or not owns_run_lease(context.run, context.run, clock.now())
+    ):
+        return False
+    # A device-scoped denial may be narrower than the task (e.g. a
+    # particular attachment). Do not issue a broad device read in that case.
+    try:
+        policy = Policy.model_validate(bot.permission_mode)
+    except ValueError:
+        return False
+    if any(
+        rule.action_class == "read"
+        and rule.device == device
+        and (rule.decision != "allow" or rule.limit)
+        for rule in policy.rules
+    ):
+        return False
+    return all(
+        evaluate(
+            bot, ActionRequest(bot.id, context.run.id, "read", scope, target), clock.now()
+        ).result
+        == "allow"
+        for target in (None, device)
+    )
+
+
+def _in_domain(call: ToolContext, name: str, clock: Clock) -> bool:
+    domain = name.partition(".")[0]
+    if domain not in {"learning", "daily"}:
+        return True
+    # These services read an owner-wide collection, not just one project.
+    root = f"user:{call.tenant.user_id}"
+    area = f"{root}/domain:{domain}"
+    scope = call.task.scope_id or call.bot.scope_id
+    return (scope == area or scope.startswith(area + "/")) and evaluate(
+        call.bot,
+        ActionRequest(
+            call.bot.id, call.run.id, "read", scope, read_roots=((root, False), (area, True))
+        ),
+        clock.now(),
+    ).result == "allow"
+
+
 class AgentToolCalls:
     def __init__(
         self,
@@ -100,7 +193,10 @@ class AgentToolCalls:
         *,
         access: DeviceAccessStore | None = None,
         questions: AgentQuestions | None = None,
+        skills: SkillRuntime | None = None,
     ) -> None:
+        self._skills = skills
+        self._active_reads: dict[tuple[UUID, UUID, int, UUID], AgentReads] = {}
         self.questions = questions
         self._access = access
         self._registry = registry
@@ -111,6 +207,54 @@ class AgentToolCalls:
         self._conversations = conversations
         self._permissions = permissions
         self._read_external = read_external
+
+    async def prepare_reads(self, context: ToolContext, device: UUID) -> AgentReads | None:
+        if not self._permissions or not _read_allowed(context, device, self._clock):
+            return None
+        tools = {}
+        for name in _READ_TOOLS:
+            if name not in context.bot.tools or not _in_domain(context, name, self._clock):
+                continue
+            tool = self._registry.get(name)
+            if tool and tool.action_class == "read" and not tool.resolves_device:
+                tools["mantle." + name] = tool
+        skills = await self._skills.prepare(context) if self._skills else None
+        if skills:
+            tools.update({"mantle." + tool.name: tool for tool in skills.tools()})
+        return AgentReads(context, device, tools, skills) if tools else None
+
+    async def open_reads(self, reads: AgentReads) -> None:
+        # Recheck after the launch grant has been consumed, before sending
+        # the pinned text. A queued invoke may already have lost its lease.
+        await self._verify_reads(reads, opening=True)
+        self._active_reads[reads.key] = reads
+
+    def close_reads(self, reads: AgentReads) -> None:
+        if self._active_reads.get(reads.key) is reads:
+            del self._active_reads[reads.key]
+
+    async def _verify_reads(self, reads: AgentReads, *, opening: bool = False) -> None:
+        await reads.verify()
+        ctx = reads.context
+        task = await self._tasks.get(ctx.tenant, ctx.task.id)
+        bot = await self._bots.get(ctx.tenant, ctx.bot.id)
+        run = await self._tasks.get_run(ctx.tenant, ctx.run.id)
+        if (
+            task is None
+            or task.scope_id != ctx.task.scope_id
+            or bot is None
+            or bot.version != ctx.bot.version
+            or bot.tools != ctx.bot.tools
+            or run is None
+            or run.checkpoint.get("acp_active_version") != bot.version
+            or not owns_run_lease(run, ctx.run, self._clock.now())
+            or not _read_allowed(
+                replace(ctx, bot=bot, task=task, run=run), reads.device, self._clock
+            )
+            or self._active_reads.get(reads.key) is not (None if opening else reads)
+            or (self.questions and not self.questions.active(ctx.tenant, run))
+        ):
+            raise ToolError("The operation is no longer running")
 
     async def _remember_context(
         self, context: ToolContext, args: Mapping[str, JsonValue]
@@ -202,14 +346,41 @@ class AgentToolCalls:
             or task is None
             or task.bot_id != bot.id
             or not owns_run_lease(run, run, self._clock.now())
-            or bot.runtime.get("kind") != "acp"
+            or bot.runtime.get("kind") not in ("acp", "local_agent")
             or str(bot.runtime.get("device_id")) != str(device_id)
         ):
             return refused("The operation is no longer running")
+
+        reads = self._active_reads.get((ctx.user_id, run_id, epoch, device_id))
         if name == "mantle.tools":
-            return CallOutcome(
-                True, _json(self.catalog(bot, can_ask=task.conversation_id is not None))
-            )
+            catalog = self.catalog(bot, can_ask=task.conversation_id is not None)
+            if reads:
+                try:
+                    await self._verify_reads(reads)
+                except ToolError:
+                    return refused("The operation is no longer running")
+                catalog.extend(
+                    {"name": key, "description": item.description, "inputSchema": item.parameters}
+                    for key, item in reads.tools.items()
+                )
+            return CallOutcome(True, _json(catalog))
+        if reads and name in reads.tools:
+            read_tool = reads.tools[name]
+            if check_arguments(read_tool.parameters, dict(args)):
+                return refused("Invalid tool arguments")
+            try:
+                await self._verify_reads(reads)
+                outcome = await self._execute(
+                    replace(reads.context, run=run, bot=bot, task=task),
+                    read_tool,
+                    read_tool.name,
+                    args,
+                    None,
+                )
+                await self._verify_reads(reads)
+            except ToolError:
+                return refused("The operation is no longer running")
+            return outcome if outcome.ok else refused("This tool is not available to agents")
         if name == PERMISSION_TOOL:
             return await self._permission(ctx, run, args.get("request"), device_id, bot.version)
         extended = self.questions is not None and self._permissions is not None
@@ -320,6 +491,8 @@ class AgentToolCalls:
                             raise ToolError("The operation is no longer running")
                 else:
                     result = await tool.handler(context, args)
+                    if name in _READ_TOOLS or name in ("skill.load", "skill.file"):
+                        result = replace(result, trust="untrusted")
                 if self._read_external and result.trust == "untrusted" and result.question is None:
                     content = await self._read_external(
                         ctx,
