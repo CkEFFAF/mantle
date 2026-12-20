@@ -186,7 +186,7 @@ function subscriptionFlush(s) {
   const take = (key,blocked) => !blocked && s.dirty.delete(key);
   const project = s.project, scope = s.scope, socket = s.socket;
   const baselineBusy = baselineState?.form.open || baselineState?.saving || baselineState?.phase==='loading';
-  const archiveBusy = project.loading || baselineBusy || document.querySelector('[data-record-editor],[data-research-run][open]');
+  const archiveBusy = project.loading || baselineBusy || document.querySelector('[data-record-editor],[data-research-run][open],[data-test-review][open]');
   if (take('archive',archiveBusy)) {
     s.dirty.delete('runs');
     void researchLoadArchive(project,()=>{

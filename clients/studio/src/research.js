@@ -170,7 +170,7 @@ function researchRuns(state,id) {
       <dt>种子</dt><dd>${Number.isSafeInteger(snap.seed) ? snap.seed : '—'}</dd>
       <dt>代码</dt><dd>${typeof git === 'string' && /^[a-f0-9]{7,64}$/i.test(git) ? git : '—'}</dd>
       <dt>检查点</dt><dd>${Array.isArray(snap.checkpoints) ? snap.checkpoints.length : 0}</dd></dl></details>`;
-  }).join('');
+  }).join('') + `<details class="rtest" data-test-review="${id}"><summary>${ic('shield',14)} 测试集评测</summary><div data-eval-content></div></details>`;
 }
 
 function researchTree() {
