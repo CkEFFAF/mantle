@@ -1,8 +1,9 @@
 """Practice store contract: fake and PostgreSQL (0060)."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import psycopg
@@ -25,6 +26,7 @@ from mantle.substrate.learning_practice_protocol import (
     ReviewState,
 )
 from mantle.substrate.learning_protocol import (
+    InvalidLearning,
     LearningConflict,
     LearningNotFound,
     LearningStore,
@@ -108,3 +110,59 @@ async def test_practice_rows_and_isolation(stores: tuple[PracticeStore, Learning
     ):
         with pytest.raises(LearningNotFound):
             await attempt
+
+
+@pytest.mark.parametrize("queued", [False, True])
+async def test_requeue_and_atomic_rating(
+    stores: tuple[PracticeStore, LearningStore], queued: bool
+) -> None:
+    store, web = stores
+    node = await web.save_node(ME, Node(uid(20), "断口"), NOW)
+    with pytest.raises(LearningNotFound):
+        await store.enqueue(THEM, node.id, NOW)
+    before = None
+    if queued:
+        before = await store.enqueue(ME, node.id, NOW)
+        assert before == ReviewState(node.id, due_at=NOW)
+        assert await store.enqueue(ME, node.id, NOW + timedelta(hours=1)) == before
+    assert await store.evidence(ME) == [] and await store.reviews(THEM) == []
+    state = ReviewState(node.id, 2.5, 5.0, NOW, NOW + timedelta(days=1), 1, 0, ({"rating": 3},))
+    results = await asyncio.gather(
+        *[
+            store.save_review(
+                ME,
+                state,
+                expected=before,
+                evidence=Evidence(uid(i), node.id, "review", {"rating": 3}, NOW),
+            )
+            for i in (21, 22)
+        ],
+        return_exceptions=True,
+    )
+    assert results.count(state) == 1
+    assert sum(isinstance(result, LearningConflict) for result in results) == 1
+    assert await store.reviews(ME) == [state]
+    (proof,) = await store.evidence(ME)
+    assert proof.ref == {"rating": 3} and proof.kind == "review"
+
+    # The second rating would succeed except that the evidence key collides.
+    # No scheduling state may be committed if the proof cannot be saved.
+    next_state = replace(state, reps=2, history=(*state.history, {"rating": 3}))
+    with pytest.raises(LearningConflict):
+        await store.save_review(ME, next_state, expected=state, evidence=proof)
+    with pytest.raises(InvalidLearning):
+        await store.save_review(
+            ME,
+            next_state,
+            expected=state,
+            evidence=replace(proof, id=uid(23), node_id=uid(24)),
+        )
+    assert await store.reviews(ME) == [state]
+    now = NOW + timedelta(minutes=10)
+    again = await store.enqueue(ME, node.id, now)
+    assert again == replace(state, due_at=now)
+    with pytest.raises(LearningConflict):
+        await store.save_review(ME, next_state, expected=state, evidence=replace(proof, id=uid(23)))
+    assert await store.reviews(ME) == [again]
+    assert await store.evidence(ME) == [proof]
+    assert await store.evidence(THEM) == []

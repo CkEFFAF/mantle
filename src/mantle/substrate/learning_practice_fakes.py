@@ -6,7 +6,7 @@ from uuid import UUID
 
 from mantle.core.tenancy import TenantContext
 
-from .learning_practice_protocol import Evidence, Feynman, Interview, ReviewState
+from .learning_practice_protocol import Evidence, Feynman, Interview, ReviewState, check_review
 from .learning_protocol import LearningConflict, LearningNotFound
 
 
@@ -32,10 +32,31 @@ class InMemoryPracticeStore:
             if owner == ctx.user_id and (node_ids is None or nid in node_ids)
         ]
 
-    async def save_review(self, ctx: TenantContext, state: ReviewState) -> ReviewState:
+    async def save_review(
+        self,
+        ctx: TenantContext,
+        state: ReviewState,
+        *,
+        expected: ReviewState | None = None,
+        evidence: Evidence | None = None,
+    ) -> ReviewState:
         self._own(ctx, state.node_id)
+        current = self._reviews.get((ctx.user_id, state.node_id))
+        check_review(current, state, expected, evidence)
         saved = replace(state, history=state.history[-50:])
+        if evidence is not None:
+            if (ctx.user_id, evidence.id) in self._evidence:
+                raise LearningConflict(current.reps if current else 0)
+            self._evidence[ctx.user_id, evidence.id] = evidence
         self._reviews[(ctx.user_id, state.node_id)] = saved
+        return saved
+
+    async def enqueue(self, ctx: TenantContext, node_id: UUID, now: datetime) -> ReviewState:
+        self._own(ctx, node_id)
+        key = (ctx.user_id, node_id)
+        current = self._reviews.get(key, ReviewState(node_id))
+        saved = replace(current, due_at=min(current.due_at or now, now))
+        self._reviews[key] = saved
         return saved
 
     async def feynman(self, ctx: TenantContext, node_id: UUID) -> Feynman | None:

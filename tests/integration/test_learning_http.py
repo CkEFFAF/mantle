@@ -104,6 +104,7 @@ async def test_learning_web_http(
                 return {CSRF_HEADER: stepped.headers[CSRF_HEADER]}
 
             assert (await owner.get("/v1/learning/graph")).status_code == 401
+            assert (await owner.post(f"/v1/learning/review/{OWNER}/enqueue")).status_code == 401
             assert (await owner.get("/v1/duties")).status_code == 401
             mine = await login(owner, OWNER, step_up=False)
             theirs = await login(stranger, STRANGER, step_up=False)
@@ -372,10 +373,36 @@ async def test_learning_web_http(
             # Practice: review, Feynman, interview, mastery.
             due = await owner.get(f"/v1/learning/review/due?space={space['id']}")
             assert due.status_code == 200 and due.json()
+            review_path = f"/v1/learning/review/{nodes['回表']}"
+            enqueue_path = review_path + "/enqueue"
+            assert (await owner.post(enqueue_path)).status_code == 403
+            assert (await stranger.post(enqueue_path, headers=theirs)).status_code == 404
+            queued = await owner.post(enqueue_path, headers=mine)
+            assert queued.status_code == 200 and queued.json()["due_at"]
+            assert queued.json() == {
+                "node_id": nodes["回表"],
+                "reps": 0,
+                "due_at": queued.json()["due_at"],
+            }
+            due_card = (await owner.get(f"/v1/learning/review/due?space={space['id']}")).json()[0]
+            assert due_card["node_id"] == nodes["回表"] and due_card["retrievability"] is None
             rated = await owner.post(
                 f"/v1/learning/review/{nodes['回表']}", json={"rating": 3}, headers=mine
             )
             assert rated.status_code == 200 and rated.json()["reps"] == 1
+            for stale, status in ((0, 409), (-1, 422), (True, 422)):
+                assert (
+                    await owner.post(
+                        review_path, json={"rating": 2, "expected_reps": stale}, headers=mine
+                    )
+                ).status_code == status
+            requeued = await owner.post(enqueue_path, headers=mine)
+            assert requeued.status_code == 200 and requeued.json()["reps"] == 1
+            assert requeued.json()["due_at"] < rated.json()["due_at"]
+            repeated = await owner.post(
+                review_path, json={"rating": 3, "expected_reps": 1}, headers=mine
+            )
+            assert repeated.status_code == 200 and repeated.json()["reps"] == 2
             assert (
                 await owner.post(
                     f"/v1/learning/review/{nodes['回表']}", json={"rating": 9}, headers=mine
@@ -423,6 +450,7 @@ async def test_learning_web_http(
                 "/v1/learning/interviews", json={"node_id": nodes["索引"]}, headers=mine
             )
             assert talk.status_code == 201
+            assert talk.json()["summary"] == "" and talk.json()["gaps"] == []
             assert (
                 await stranger.post(
                     f"/v1/learning/interviews/{talk.json()['id']}/answers",
@@ -468,6 +496,8 @@ async def test_learning_web_http(
             assert (
                 len(current["turns"]) == 12 and current["finished"] and current["passed"] is False
             )
+            assert 0 < len(current["summary"]) <= 120
+            assert nodes["索引"] in current["gaps"]
             for data in (
                 {"text": "索引和回表"},
                 {"hint": True, "expected_version": current["version"]},

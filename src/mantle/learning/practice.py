@@ -312,24 +312,45 @@ class Practice:
         states = {r.node_id: r for r in await self.store.reviews(ctx, node_ids)} if node_ids else {}
         links = await self.web.links(ctx, node_ids=node_ids) if node_ids else []
         now = self._now()
+        # A rounded or minimum interval may outlast target retention. Reflect
+        # the earlier deadline in the queue only; reading never changes a card.
+        for node_id, state in states.items():
+            if (
+                state.reps > 0
+                and state.last_review_at is not None
+                and (state.due_at or now) > now
+                and retrievability(state, now) < RETENTION
+            ):
+                deadline = state.last_review_at + timedelta(days=_interval(state.stability))
+                states[node_id] = replace(state, due_at=deadline)
         due = [n for n in nodes if n.id in states and (states[n.id].due_at or now) <= now]
         fresh = [n for n in nodes if n.id not in states and n.known_state != "confirmed"]
         due.sort(key=lambda n: states[n.id].due_at or now)
         return [(n, states.get(n.id), angles_of(n.id, links)) for n in (due + fresh)[:limit]]
 
-    async def review(self, ctx: TenantContext, node_id: UUID, rating: Rating) -> ReviewState:
+    async def enqueue(self, ctx: TenantContext, node_id: UUID) -> ReviewState:
+        """Bring a gap forward without recording a rating or mastery evidence."""
+        await self._node(ctx, node_id)
+        return await self.store.enqueue(ctx, node_id, self._now())
+
+    async def review(
+        self, ctx: TenantContext, node_id: UUID, rating: Rating, *, expected_reps: int | None = None
+    ) -> ReviewState:
         if rating not in (1, 2, 3, 4):
             raise InvalidLearning("rating")
         await self._node(ctx, node_id)
-        current = next(iter(await self.store.reviews(ctx, (node_id,))), ReviewState(node_id))
+        current = next(iter(await self.store.reviews(ctx, (node_id,))), None)
+        base = current or ReviewState(node_id)
+        if expected_reps is not None and expected_reps != base.reps:
+            raise LearningConflict(base.reps)
         links = await self.web.links(ctx, node_ids=(node_id,))
-        saved = await self.store.save_review(
-            ctx, schedule(current, rating, self._now(), len(angles_of(node_id, links)))
+        now = self._now()
+        return await self.store.save_review(
+            ctx,
+            schedule(base, rating, now, len(angles_of(node_id, links))),
+            expected=current,
+            evidence=Evidence(self._ids(), node_id, "review", {"rating": rating}, now),
         )
-        await self.store.add_evidence(
-            ctx, Evidence(self._ids(), node_id, "review", {"rating": rating}, self._now())
-        )
-        return saved
 
     async def feynman(self, ctx: TenantContext, node_id: UUID) -> Feynman:
         """The point's Feynman question, built from its cause links on first use."""

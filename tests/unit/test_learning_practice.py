@@ -82,6 +82,40 @@ async def world() -> tuple[Practice, dict[str, Node], Space]:
     return p, nodes, space
 
 
+async def test_requeue_does_not_rate_and_old_ratings_conflict() -> None:
+    p, nodes, space = await world()
+    point = nodes["B+ 树"].id
+    with pytest.raises(LearningNotFound):
+        await p.enqueue(THEM, point)
+    with pytest.raises(LearningNotFound):
+        await p.review(THEM, point, 3, expected_reps=10)
+    assert await p.enqueue(ME, point) == ReviewState(point, due_at=NOW)
+    assert (await p.due(ME, space.id, 1))[0][0].id == point
+    assert await p.store.evidence(ME) == []
+    first = await p.review(ME, point, 3, expected_reps=0)
+    with pytest.raises(LearningConflict):
+        await p.review(ME, point, 1, expected_reps=0)
+    assert await p.store.reviews(ME) == [first]
+    assert await p.enqueue(ME, point) == replace(first, due_at=NOW)
+    (proof,) = await p.store.evidence(ME)
+    assert proof.node_id == point and proof.ref == {"rating": 3} and proof.at == NOW
+
+
+async def test_low_retention_returns_before_rounded_interval_without_writes() -> None:
+    p, nodes, space = await world()
+    point = nodes["B+ 树"].id
+    first = await p.review(ME, point, 1)
+    assert first.due_at == NOW + timedelta(days=1)
+    later = NOW + timedelta(hours=12)
+    assert retrievability(first, later) < 0.9
+    at_noon = Practice(p.store, p.web, lambda: UUID(int=5), lambda: later)
+    [(node, due, _)] = await at_noon.due(ME, space.id, 1)
+    assert node.id == point and due is not None and due.due_at is not None
+    assert due.due_at <= later and due.reps == first.reps
+    assert await p.store.reviews(ME) == [first]
+    assert len(await p.store.evidence(ME)) == 1
+
+
 async def test_feynman_interview_and_mastery() -> None:
     p, nodes, space = await world()
     bpt = nodes["B+ 树"]

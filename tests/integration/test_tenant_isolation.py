@@ -708,6 +708,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             for op in (
                 "reviews",
                 "save_review",
+                "enqueue",
                 "feynman",
                 "get_feynman",
                 "save_feynman",

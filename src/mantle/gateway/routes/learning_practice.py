@@ -47,6 +47,13 @@ class DueReply(_Body):
 
 class RateBody(_Body):
     rating: Literal[1, 2, 3, 4]
+    expected_reps: int | None = Field(default=None, ge=0, le=2147483647, strict=True)
+
+
+class EnqueueReply(_Body):
+    node_id: UUID
+    due_at: datetime
+    reps: int
 
 
 class ReviewReply(_Body):
@@ -199,10 +206,22 @@ async def review_due(
             add_next=next_angle(angles),
             reps=state.reps if state else 0,
             due_at=state.due_at if state else None,
-            retrievability=round(retrievability(state, now), 3) if state else None,
+            retrievability=round(retrievability(state, now), 3) if state and state.reps else None,
         )
         for node, state, angles in await service.due(ctx, space, limit)
     ]
+
+
+@router.post("/review/{node_id}/enqueue", openapi_extra=_WRITE, responses=_ERRORS)
+async def enqueue_review(
+    node_id: UUID, principal: BrowserPrincipal, service: Service
+) -> EnqueueReply:
+    try:
+        saved = await service.enqueue(principal.tenant(), node_id)
+    except _HANDLED as error:
+        _fail(error)
+    assert saved.due_at is not None
+    return EnqueueReply(node_id=saved.node_id, due_at=saved.due_at, reps=saved.reps)
 
 
 @router.post("/review/{node_id}", openapi_extra=_WRITE, responses=_ERRORS)
@@ -210,7 +229,9 @@ async def review_node(
     node_id: UUID, body: RateBody, principal: BrowserPrincipal, service: Service
 ) -> ReviewReply:
     try:
-        saved = await service.review(principal.tenant(), node_id, body.rating)
+        saved = await service.review(
+            principal.tenant(), node_id, body.rating, expected_reps=body.expected_reps
+        )
     except _HANDLED as error:
         _fail(error)
     return ReviewReply(

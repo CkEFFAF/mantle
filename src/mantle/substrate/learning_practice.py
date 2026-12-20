@@ -10,11 +10,17 @@ import asyncpg
 from mantle.core.tenancy import TenantContext
 
 from .database import Database
-from .learning_practice_protocol import Evidence, Feynman, Interview, ReviewState
+from .learning_practice_protocol import Evidence, Feynman, Interview, ReviewState, check_review
 from .learning_protocol import LearningConflict, LearningNotFound
 from .registry import tenant_query
 
 _REVIEW = "node_id,stability,difficulty,last_review_at,due_at,reps,lapses,history"
+_REVIEW_LOCK = "SELECT id FROM public.learn_nodes WHERE owner_id=$1 AND id=$2 FOR NO KEY UPDATE"
+_ENQUEUE = (
+    "INSERT INTO public.learn_reviews AS r(owner_kind,owner_id,node_id,due_at)"
+    " VALUES ('user',$1,$2,$3) ON CONFLICT (owner_id,owner_kind,node_id)"
+    " DO UPDATE SET due_at=LEAST(r.due_at,EXCLUDED.due_at) RETURNING " + _REVIEW
+)
 _REVIEWS = (
     "SELECT " + _REVIEW + " FROM public.learn_reviews WHERE owner_id=$1"
     " AND ($2::uuid[] IS NULL OR node_id=ANY($2::uuid[])) LIMIT 5000"
@@ -124,8 +130,22 @@ class PostgresPracticeStore:
         return [_review(r) for r in rows]
 
     @tenant_query
-    async def save_review(self, ctx: TenantContext, state: ReviewState) -> ReviewState:
+    async def save_review(
+        self,
+        ctx: TenantContext,
+        state: ReviewState,
+        *,
+        expected: ReviewState | None = None,
+        evidence: Evidence | None = None,
+    ) -> ReviewState:
         async with self._db.tenant_transaction(ctx) as conn:
+            # A fresh card has no review row to lock. Serialize both operations
+            # on the owned node, then read the schedule in a fresh statement.
+            if await conn.fetchval(_REVIEW_LOCK, ctx.user_id, state.node_id) is None:
+                raise LearningNotFound
+            before = await conn.fetchrow(_REVIEWS, ctx.user_id, [state.node_id])
+            current = _review(before) if before else None
+            check_review(current, state, expected, evidence)
             try:
                 row = await conn.fetchrow(
                     _REVIEW_SET,
@@ -139,8 +159,29 @@ class PostgresPracticeStore:
                     state.lapses,
                     [dict(h) for h in state.history[-50:]],
                 )
+                if evidence is not None:
+                    await conn.execute(
+                        _EVIDENCE_NEW,
+                        ctx.user_id,
+                        evidence.id,
+                        state.node_id,
+                        evidence.kind,
+                        dict(evidence.ref),
+                        evidence.at,
+                    )
+            except asyncpg.UniqueViolationError:
+                raise LearningConflict(current.reps if current else 0) from None
             except asyncpg.ForeignKeyViolationError:
                 raise LearningNotFound from None
+        assert row is not None
+        return _review(row)
+
+    @tenant_query
+    async def enqueue(self, ctx: TenantContext, node_id: UUID, now: datetime) -> ReviewState:
+        async with self._db.tenant_transaction(ctx) as conn:
+            if await conn.fetchval(_REVIEW_LOCK, ctx.user_id, node_id) is None:
+                raise LearningNotFound
+            row = await conn.fetchrow(_ENQUEUE, ctx.user_id, node_id, now)
         assert row is not None
         return _review(row)
 

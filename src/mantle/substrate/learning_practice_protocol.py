@@ -12,6 +12,8 @@ from uuid import UUID
 from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 
+from .learning_protocol import InvalidLearning, LearningConflict
+
 type EvidenceKind = Literal[
     "link_confirmed", "angles", "feynman_pass", "review", "interview_pass", "exam_pass", "exam_fail"
 ]
@@ -62,13 +64,50 @@ class Evidence:
     at: datetime | None = None
 
 
+def check_review(
+    current: ReviewState | None,
+    state: ReviewState,
+    expected: ReviewState | None,
+    evidence: Evidence | None,
+) -> None:
+    """Check the exact schedule used for this rating, including concurrent requeues."""
+    reps = current.reps if current is not None else 0
+    if current is not None and state.reps != reps + 1:
+        raise LearningConflict(reps)
+    if (evidence is not None or expected is not None) and current != expected:
+        raise LearningConflict(reps)
+    if evidence is not None and (
+        state.reps != reps + 1
+        or not state.history
+        or state.last_review_at is None
+        or state.due_at is None
+        or evidence.node_id != state.node_id
+        or evidence.kind != "review"
+        or evidence.at != state.last_review_at
+        or evidence.ref.get("rating") not in (1, 2, 3, 4)
+        or evidence.ref != {"rating": state.history[-1].get("rating")}
+    ):
+        raise InvalidLearning("review")
+
+
 class PracticeStore(Protocol):
     async def reviews(
         self, ctx: TenantContext, node_ids: tuple[UUID, ...] | None = None
     ) -> list[ReviewState]: ...
 
-    async def save_review(self, ctx: TenantContext, state: ReviewState) -> ReviewState:
-        """Upsert the node's review state (the node must be the user's)."""
+    async def save_review(
+        self,
+        ctx: TenantContext,
+        state: ReviewState,
+        *,
+        expected: ReviewState | None = None,
+        evidence: Evidence | None = None,
+    ) -> ReviewState:
+        """With evidence, compare against the read state and commit both or neither."""
+        ...
+
+    async def enqueue(self, ctx: TenantContext, node_id: UUID, now: datetime) -> ReviewState:
+        """Make a card due without rating it or postponing an earlier due date."""
         ...
 
     async def feynman(self, ctx: TenantContext, node_id: UUID) -> Feynman | None: ...
