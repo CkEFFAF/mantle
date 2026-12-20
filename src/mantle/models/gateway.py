@@ -260,11 +260,16 @@ class ModelRouter:
         self._locks: dict[UUID, asyncio.Lock] = {}
 
     async def context_budget(
-        self, ctx: TenantContext, bot_profiles: Mapping[str, JsonValue], *, tools: bool
+        self,
+        ctx: TenantContext,
+        bot_profiles: Mapping[str, JsonValue],
+        *,
+        tools: bool,
+        profile: str = "chat",
     ) -> tuple[tuple[int, ...], float]:
-        """Return eligible chat windows and a conservative estimate across fallback providers."""
+        """Return eligible profile windows and a conservative estimate across fallback providers."""
         bindings, entries = await self._resolved_catalog(
-            ctx, "chat", (profile_layer(bot_profiles),)
+            ctx, profile, (profile_layer(bot_profiles),)
         )
         eligible = [
             entry

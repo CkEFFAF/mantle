@@ -13,7 +13,7 @@ import json
 import logging
 import re
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
-from contextlib import suppress
+from contextlib import aclosing, suppress
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import Any
@@ -44,6 +44,7 @@ from mantle.substrate.tasks_protocol import (
     TaskNotFound,
     TaskStore,
     Transition,
+    owns_run_lease,
 )
 
 from .agent import (
@@ -142,7 +143,7 @@ def _resume(checkpoint: JsonObject, version: int, briefed: bool, task_id: UUID) 
 
 
 def is_external(handle: RunHandle) -> bool:
-    return handle.bot.runtime.get("kind") == "acp"
+    return handle.bot.runtime.get("kind") in ("acp", "local_agent")
 
 
 class ExternalRuntime:
@@ -161,9 +162,11 @@ class ExternalRuntime:
         read_external: ReadExternal | None = None,
         ledger: AgentStore | None = None,
         questions: AgentQuestions | None = None,
+        confirm_absence: Callable[[TenantContext, UUID, str, bool], Awaitable[bool]] | None = None,
         resume_mcp: Callable[[TenantContext, UUID, Run, UUID], Awaitable[ToolResult]] | None = None,
     ) -> None:
         self._questions = questions
+        self._confirm_absence = confirm_absence
         self._resume_mcp = resume_mcp
         self._ledger = ledger
         self._permissions = permissions
@@ -218,8 +221,15 @@ class ExternalRuntime:
     async def _session(self, handle: RunHandle, briefed: bool) -> _Session | None:
         """The ACP session to continue: this task's, else the latest one of this bot in the
         same conversation, so a chat with a local agent keeps one agent session."""
+        saved = await self._session_checkpoint(handle)
+        if saved is None:
+            return None
+        checkpoint, task_id = saved
+        return _resume(checkpoint, handle.bot.version, briefed, task_id)
+
+    async def _session_checkpoint(self, handle: RunHandle) -> tuple[JsonObject, UUID] | None:
         if _SESSION in handle.run.checkpoint:
-            return _resume(handle.run.checkpoint, handle.bot.version, briefed, handle.task.id)
+            return handle.run.checkpoint, handle.task.id
         ctx, task = handle.tenant, handle.task
         candidates = [task.id]
         if task.conversation_id is not None:
@@ -234,7 +244,7 @@ class ExternalRuntime:
         for task_id in candidates:
             for run in reversed(await self._tasks.runs(ctx, task_id)):
                 if _SESSION in run.checkpoint:
-                    return _resume(run.checkpoint, handle.bot.version, briefed, task_id)
+                    return run.checkpoint, task_id
         return None
 
     @staticmethod
@@ -303,13 +313,115 @@ class ExternalRuntime:
             return f"{request}\n\nRecent conversation:\n{context}", sources, None
         return request, sources, None
 
-    async def execute(self, handle: RunHandle) -> AsyncGenerator[RunEvent, None]:
+    async def _can_switch(
+        self,
+        handle: RunHandle,
+        device: UUID,
+        cwd: str,
+        agent: str,
+    ) -> bool:
+        """Only an untouched first turn. An ACP interruption may have side effects."""
+        bot, run, ctx = handle.bot, handle.run, handle.tenant
+        if (
+            bot.runtime.get("fallback") != "native"
+            or not self._permissions
+            or (
+                device not in bot.allowed_devices
+                if bot.allowed_devices
+                else device != bot.home_device
+            )
+            or run.attempt != 1
+            or run.checkpoint
+            or handle.task.has_device_job
+            or handle.task.trigger_id
+            or handle.task.workflow_run_id
+            or await self._session_checkpoint(handle) is not None
+        ):
+            return False
+        current = await self._tasks.get_run(ctx, run.id)
+        if not current or current.checkpoint or not owns_run_lease(current, run, self._clock.now()):
+            return False
+        # No output has been received from this device. Check the configured operation
+        # without fabricating device taint. A real local launch still uses its own review.
+        try:
+            check = await self._permissions.device(
+                ToolContext(ctx, bot, handle.task, run),
+                device,
+                "agent.run",
+                {"agent": agent, "cwd": cwd, "task": str(handle.task.id)},
+                "Check local executor before switching to a server model",
+            )
+        except ToolError:
+            return False
+        if check.use.explicit:
+            return False
+        return await self._access.use(ctx, device, "agent", cwd, bot.id, consume=False) is not None
+
+    async def _switch(
+        self,
+        handle: RunHandle,
+        reason: str,
+        native: AgentRuntime,
+    ) -> AsyncGenerator[RunEvent, None]:
+        # Persist the notice under the same lease before opening the billed route.
+        run = handle.run
+        marker: JsonObject = {
+            "from": "local_agent",
+            "to": "native",
+            "reason": reason,
+            "bot_version": handle.bot.version,
+            "may_charge": True,
+        }
+        checkpoint: JsonObject = {"executor_fallback": marker}
+        await self._tasks.checkpoint(
+            handle.tenant,
+            run.id,
+            checkpoint,
+            {**handle.task.progress, "executor_fallback": marker},
+            fence=(run, self._clock.now()),
+        )
+        why = "设备离线" if reason == "device_offline" else "未检测到本地 Agent"
+        yield RunEvent(
+            "message", f"{why}，已按你的设置切换到服务器模型，可能产生费用。", checkpoint
+        )
+        switched = replace(handle, run=replace(run, checkpoint=checkpoint))
+        async with aclosing(native.execute(switched)) as generated:
+            async for event in generated:
+                yield event
+
+    async def execute(
+        self, handle: RunHandle, *, native: AgentRuntime | None = None
+    ) -> AsyncGenerator[RunEvent, None]:
         ctx, bot = handle.tenant, handle.bot
+        marker = handle.run.checkpoint.get("executor_fallback")
+        if marker is not None:
+            # Continue an explicitly switched turn on its chosen executor only.
+            if (
+                native is None
+                or not isinstance(marker, dict)
+                or marker.get("to") != "native"
+                or marker.get("from") != "local_agent"
+                or marker.get("bot_version") != bot.version
+                or bot.runtime.get("fallback") != "native"
+                or handle.run.attempt != 1
+                or any(k.startswith(("acp_", "mcp_")) for k in handle.run.checkpoint)
+            ):
+                yield RunEvent(
+                    "error", "The executor changed. Start a new task.", {"code": "agent_config"}
+                )
+                await self._end(handle, Transition("failed", error_code="agent_config"))
+                return
+            async with aclosing(native.execute(handle)) as generated:
+                async for native_event in generated:
+                    yield native_event
+            return
         spec = bot.runtime
         try:
             device_id = UUID(str(spec.get("device_id")))
             cwd = normal_path(str(spec.get("cwd", "")))
             agent = str(spec.get("agent", ""))
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", agent):
+                raise ValueError
         except (ValueError, InvalidPath):
             yield RunEvent("error", "This bot's agent settings are incomplete", {"code": "config"})
             await self._end(handle, Transition("failed", error_code="agent_config"))
@@ -353,8 +465,34 @@ class ExternalRuntime:
             checkpoint_after.pop("mcp_pending", None)
             handle = replace(handle, run=replace(handle.run, checkpoint=checkpoint_after))
             await self._save_sources(handle, {device_ref})
-        if not device.online:
-            reason = f"{device.name} is offline"
+        unavailable = not device.online
+        reason = f"{device.name} is offline"
+        if (
+            native is not None
+            and self._confirm_absence is not None
+            and (unavailable or "agents.v1" in device.features)
+            and await self._can_switch(handle, device_id, cwd, agent)
+        ):
+            try:
+                confirmed = await self._confirm_absence(ctx, device_id, agent, unavailable)
+            except (DeviceOffline, TimeoutError):
+                confirmed = False
+                unavailable = True
+                reason = "The local agent inventory is unavailable"
+            except PermissionError:
+                yield RunEvent("error", "The local agent is unavailable", {"code": "agent_config"})
+                await self._end(handle, Transition("failed", error_code="agent_config"))
+                return
+            if confirmed:
+                if await self._can_switch(handle, device_id, cwd, agent):
+                    cause = "device_offline" if unavailable else "agent_missing"
+                    async with aclosing(self._switch(handle, cause, native)) as switched:
+                        async for switch_event in switched:
+                            yield switch_event
+                    return
+                unavailable = True
+                reason = "The local agent is unavailable"
+        if unavailable:
             await self._save_sources(handle, {device_ref})
             yield RunEvent("question", reason, {"wait_on": "device"}, "untrusted", device_source)
             await self._end(handle, Transition("waiting", "device", reason))
@@ -364,6 +502,17 @@ class ExternalRuntime:
                 self._ledger, ctx, device, agent, policy=self._permissions is not None
             )
         except AgentMissing:
+            if self._ledger is not None and "agents.v1" in device.features:
+                items = await self._ledger.installs(ctx, device_id)
+                if not any(
+                    i.adapter == agent and (i.available or i.auth_status == "needs_login")
+                    for i in items
+                ):
+                    reason = "The local agent is not installed"
+                    await self._save_sources(handle, {device_ref})
+                    yield RunEvent("question", reason, {"wait_on": "device"})
+                    await self._end(handle, Transition("waiting", "device", reason))
+                    return
             yield RunEvent(
                 "error",
                 "Refresh agent inventory and check the policy settings",
@@ -803,6 +952,8 @@ class RuntimeSelector:
         self._native.cancel(run_id)
 
     def execute(self, handle: RunHandle) -> AsyncGenerator[RunEvent, None]:
-        if self._external is not None and is_external(handle):
-            return self._external.execute(handle)
+        if is_external(handle) and self._external is not None:
+            return self._external.execute(handle, native=self._native)
+        if handle.bot.runtime.get("kind") != "native":
+            return self._native.wait_for_external(handle)
         return self._native.execute(handle)

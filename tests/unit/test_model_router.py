@@ -139,6 +139,22 @@ async def test_without_a_profile_every_enabled_model_is_a_binding(world: World) 
     assert none.value.attempts == ()
 
 
+async def test_context_budget_uses_the_native_executor_profile(world: World) -> None:
+    chat = _entry(OPENAI, "sim-chat")
+    quality = _entry(OPENAI, "sim-unavailable")
+    world.catalog[:] = [
+        replace(chat, info={**chat.info, "context_window": 8192}),
+        replace(quality, info={**quality.info, "context_window": 64000}),
+    ]
+    await _profile(world, "chat", (OPENAI, "sim-chat"))
+    await _profile(world, "quality", (OPENAI, "sim-unavailable"))
+    assert await world.router.context_budget(ALICE, {}, tools=True) == ((8192,), 3.0)
+    assert await world.router.context_budget(ALICE, {}, tools=True, profile="quality") == (
+        (64000,),
+        3.0,
+    )
+
+
 async def test_context_windows_follow_bindings_and_fence_undersized_routes(world: World) -> None:
     chat = _entry(OPENAI, "sim-chat")
     small = _entry(OPENAI, "sim-unavailable")

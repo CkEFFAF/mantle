@@ -20,7 +20,13 @@ from mantle.core.settings import Settings
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId, TrustLevel, external_sources, external_text
 from mantle.ops.jobs import Worker
-from mantle.runtime.agent import AgentRuntime, RunHandle, RunPrompt, RunPromptUnavailable
+from mantle.runtime.agent import (
+    AgentRuntime,
+    RunHandle,
+    RunPrompt,
+    RunPromptUnavailable,
+    native_profile,
+)
 from mantle.runtime.agent_questions import AgentQuestions
 from mantle.runtime.agent_tools import AgentToolCalls
 from mantle.runtime.core_tools import build_core_tools
@@ -77,6 +83,7 @@ from .context_compilation import (
 )
 from .context_recall import ContextRecall, recall_excerpt, render_recall
 from .device_work import LinkBridge
+from .duty_acp import missing_agent
 from .duty_jobs import duty_worker
 from .model_router import RouterCaller, process_router, query_embedding
 from .quarantine import allowed_preload, isolate_selected, isolated_reader
@@ -338,7 +345,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
             )
             before_at = current_message.created_at
         windows, bytes_per_token = await router.context_budget(
-            ctx, bot.model_profiles, tools=bool(tools)
+            ctx, bot.model_profiles, tools=bool(tools), profile=native_profile(bot)
         )
         estimator = TokenEstimator(bytes_per_token)
         compiler = ContextCompiler(estimator)
@@ -589,7 +596,20 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         siblings=siblings,
         prepare_prompt=prepare_prompt if app.state.local_background_models else None,
     )
+
+    async def confirm_absence(ctx: TenantContext, device: UUID, agent: str, offline: bool) -> bool:
+        links = getattr(app.state, "device_links", None)
+        if links is None:
+            return False
+        features = links.online(ctx.user_id, device)
+        if offline:
+            return features is None
+        if features is None or "agents.v1" not in features:
+            return False
+        return await missing_agent(links, ctx, device, agent, ids())
+
     external = ExternalRuntime(
+        confirm_absence=confirm_absence,
         questions=questions,
         resume_mcp=app.state.agent_tool_calls.resume if questions else None,
         ledger=PostgresAgentStore(database)

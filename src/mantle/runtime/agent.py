@@ -163,6 +163,16 @@ def _system_prompt(handle: RunHandle, siblings: list[Message], *, omit_task: boo
     return "\n\n".join(part for part in parts if part)
 
 
+def native_profile(bot: Bot) -> str:
+    """Budget and execute against the same profile. Local fallback always uses chat."""
+    if bot.runtime.get("kind") in ("acp", "local_agent"):
+        return "chat"
+    profile = bot.runtime.get("profile", "chat")
+    if not isinstance(profile, str) or not profile:
+        raise ValueError("Invalid native executor profile")
+    return profile
+
+
 class AgentRuntime:
     def __init__(
         self,
@@ -310,6 +320,12 @@ class AgentRuntime:
             return ToolResult(str(error), ok=False, trust=error.trust, references=error.references)
         except Exception as error:  # noqa: BLE001 - only the type reaches the model.
             return ToolResult(f"{call.name} failed ({type(error).__name__}).", ok=False)
+
+    async def wait_for_external(self, handle: RunHandle) -> AsyncGenerator[RunEvent, None]:
+        """A disabled local executor cannot implicitly start a billed model."""
+        reason = "The local agent runtime is unavailable."
+        yield RunEvent("question", reason, {"wait_on": "device"})
+        await self._end(handle, Transition("waiting", "device", reason))
 
     async def execute(self, handle: RunHandle) -> AsyncGenerator[RunEvent, None]:
         try:
@@ -461,6 +477,8 @@ class AgentRuntime:
                     previous_tools = (prior_message,)
         prefix_count = len(messages)
         checkpoint: JsonObject = {"completed_tools": [*completed], "tool_results_classified": True}
+        if "executor_fallback" in run.checkpoint:
+            checkpoint["executor_fallback"] = run.checkpoint["executor_fallback"]
         if summaries_only:
             checkpoint["tool_result_summaries_only"] = True
         resume = run.checkpoint.get("approval_id") if run.checkpoint.get("native_pending") else None
@@ -489,7 +507,7 @@ class AgentRuntime:
                     await self._end(handle, Transition("failed", error_code="context_unavailable"))
                     return
             call = ModelCall(
-                profile="chat",
+                profile=native_profile(bot),
                 messages=outgoing,
                 tools=definitions,
                 bot_profiles=bot.model_profiles,

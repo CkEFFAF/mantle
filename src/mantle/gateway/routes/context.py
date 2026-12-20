@@ -10,6 +10,7 @@ from mantle.context.protocol import CompiledContext, ContextBudgetExceeded, Know
 from mantle.context.service import ContextCompiler, TokenEstimator
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock
+from mantle.runtime.agent import native_profile
 from mantle.substrate.bots import PostgresBotStore, PostgresTemplateStore
 from mantle.substrate.bots_protocol import TemplateNotFound
 from mantle.substrate.context_protocol import ContextTrace
@@ -92,7 +93,7 @@ async def preview_context(
     model_router = process_router(request.app, database)
     tools = context_tool_definitions(request.app, database, bot)
     windows, bytes_per_token = await model_router.context_budget(
-        ctx, bot.model_profiles, tools=bool(tools)
+        ctx, bot.model_profiles, tools=bool(tools), profile=native_profile(bot)
     )
     estimator = TokenEstimator(bytes_per_token)
     embedding = (
