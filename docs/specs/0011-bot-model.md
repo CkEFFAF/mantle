@@ -10,7 +10,7 @@
 
 | 部分 | 回答的问题 | 字段 / 数据 | 现状 |
 | --- | --- | --- | --- |
-| 身份 | 它是谁、属于哪个工作面、怎么说话 | `slug`、`name`、`avatar_color`、`instructions`、`scope_id`、`projects`（工作面 / 项目作用域）、`workspace_id`（W-01 后） | 已有（工作面字段待 W-01） |
+| 身份 | 它是谁、属于哪个工作面、怎么说话 | `slug`、`name`、`avatar_color`、`instructions`、`scope_id`、`projects`（工作面 / 项目作用域）、`workspace_bots`（有序成员及主工作面） | 已有，W-01 按 m35 采用多对多配置，项目授权保持独立 |
 | 工具 | 它能调用哪些 Mantle 内置工具 | `tools`（工具名列表，按工作面自动补 `WORKSPACE_TOOLS`） | 已有 |
 | MCP | 它能调用哪些外部 MCP 服务器的工具 | `bot_connectors`（Bot ↔ m35 连接器，可再按工具收窄） | **新增**（连接器本身是 W-04） |
 | skill | 它会哪些成套的做法 | `bot_skills`（Bot ↔ skill） | **新增** |

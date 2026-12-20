@@ -2,6 +2,23 @@
 
 本文件是 `studio/prototype-live` 分支（原始交接提交 `02cfc8c`，最新进度见下文）的交接说明：哪些已经做完、怎么做的、偏离了规格的地方、还剩什么、每一项的设计与验收要求。接手者先读 `AGENTS.md`，再读本文件，然后按 §5 的顺序开发。
 
+> **分支验收进度（2026-12-21）** 代码截至 `7d1c13f`，已推送至 `studio/prototype-live`。本轮新增迁移 0083，下一号 0084。未合并 main，未部署。线上最后记录为 studio-0059 / 0056，本轮未核验。
+>
+> **W-01、W-02** 已在现有 Studio 中接通工作面配置、Bot 成员、切换和逐项设置。成员关系不授予项目权限。默认模型、记忆范围、通知和自动触发限制的运行时行为见 §4.5 和 m35 §4.2。保留原有分屏和设置页，未改原型。
+>
+> **本地验证** Windows 上 `uv sync --locked`、Ruff 检查及格式（1,296 文件）、mypy（721 源文件）和 import-linter（6 项）通过。单元测试 1,913 项通过，4 项保留原有 POSIX 平台条件。PostgreSQL 16 全量集成测试 981 项通过（449.55 秒），含租户隔离、配置版本冲突、触发器、从 0050a 和 0056 升级到 0083 的本地备份恢复与重连。
+>
+> **Linux CI** [Mantle CI 50687495237](https://github.com/CkEFFAF/mantle/actions/runs/50687495237) 在 `7d1c13f` 上的 `m0` 和 `supply-chain` 均通过，包含 Compose 启动、API 契约、基准冒烟、PostgreSQL 迁移升级和租户隔离。
+>
+> **Studio 验证** `uv run --locked python clients/studio/build.py`、`node --check clients/studio/dist/app.js` 和 `node clients/studio/e2e/offline.mjs` 通过。5 项周报测试、34 组离线 Edge 场景通过。新增工作面场景覆盖保存、刷新、切换、隐藏、排序、自定义布局、成员变更、收件人复核和设置继承。浏览器使用本地拦截回复，正式路由另用进程内 HTTP 和 PostgreSQL 验证。
+>
+> **首屏预算未通过** `node clients/studio/bundle-budget.mjs` 退出 1，输出 `Studio initial shell (gzip -9): 483781 bytes (target < 300000)`。主脚本 451,690、样式 30,904、启动脚本 341、HTML 846 字节。W-00 仍需按工作面拆分并复测，保持原门槛。
+>
+> **下一步** 按 §5 继续 W-03 自动化总览，L-13 随 W-06 推进。保留 ACP、GPU、WebSocket、真实模型和账单对账、TTS、耳机和锁屏实机、压力负载、线上快照、部署前静态资源路径与公开页 CDN 缓存和 CSP 验收。
+
+<details>
+<summary>保留 468cb36 的学习工作面验收和当时的待办</summary>
+
 > **分支验收进度（2026-12-21）** 代码截至 `6af7f33`，补充单测 `2740f35`，均在 `studio/prototype-live`。新增迁移 0082，下一号 0083。本轮未合并 main、未部署，线上最后记录仍为 studio-0059 / 0056。保持 Studio 现有分屏、阅读器和科研库布局，未改原型及共享图解包。
 >
 > **本轮完成范围** 学习考核、复习证据与总览、公开站发布和撤回、个人学习资料与本人科研项目之间的引用。各项边界和提交见 §4.3。科研资料按用户选择的版本复制进学习空间，科研侧无新增写入、Bot 工具或 SDK 权限。
@@ -15,6 +32,8 @@
 > **首屏预算未通过** `node clients/studio/bundle-budget.mjs` 退出 1，输出 `Studio initial shell (gzip -9): 475824 bytes (target < 300000)`。主脚本 444,040、样式 30,598、启动脚本 341、HTML 845 字节。W-00 仍需按工作面拆分并实测首屏，保持原预算门槛。
 >
 > **下一步** 按 §5 进入 W-01，L-13 留到 W-06。论文重点转学习资料等 m33 提供稳定段落标识及出处。继续保留 ACP、GPU、WebSocket、真实模型与账单、TTS、锁屏与真机、压力负载、线上快照和部署前的静态资源、公开页缓存与 CSP 验收。
+
+</details>
 
 <details>
 <summary>保留 24d7cd1 的验收证据和当时的待办</summary>
@@ -104,7 +123,7 @@
 - 每个新契约模块加进 `pyproject.toml` import-linter 的 `ignore_imports`；新功能包加进四个 contract 列表（`mantle.research` 已加）。
 - 租户表：`owner_kind`/`owner_id`、`enable_tenant_rls` + `protect_owner` + `GRANT ... TO mantle_app`、索引以 `owner_id` 开头、复合外键；每个仓储公开方法 `@tenant_query`，并在 `tests/integration/test_tenant_isolation.py` 登记。
 - 迁移只追加；每加一个迁移同时改 `mantle/core/roles.py` 的 `SCHEMA_HEAD`、`src/mantle/ops/upgrade.py` 的 `TESTED_TRANSITIONS`、`tests/unit/test_upgrade.py` 的 `PREVIOUS`。
-- **截至 0082，下一个迁移编号是 0083。** 规格里写的编号（m32 的 0054–0059/0069、m33 的 0060、m34 的 0074/0075、m35 的 0076–0079）都已被占用或过时，一律顺延，并在 PR 里写明实际编号。
+- **截至 0083，下一个迁移编号是 0084。** 规格里写的编号（m32 的 0054–0059/0069、m33 的 0060、m34 的 0074/0075、m35 的 0076–0079）都已被占用或过时，一律顺延，并在 PR 里写明实际编号。
 - 时间只用注入的 `Clock`，id 只用注入的 `IdSource`；测试不发网络请求。
 - 线上界面冻结：以 `clients/studio`（原型 `docs/design/prototypes/research-workspace.html`）为准，只把数据接到正式后端；有真实数据时替换样例，没有时保留样例作为教程。
 - **内置 AI 原则**（`docs/specs/0007`、记忆 builtin-vs-external-ai）：固定工作交给专职 bot，bot 写入一律是建议 / 草稿 / 候选，由用户确认。
@@ -143,6 +162,7 @@
 | 0080 | Bot 自提醒、项目运行引用及一次性唤醒 |
 | 0081 | 学习正文修改建议与补充绑定节修订、转存笔记引用 |
 | 0082 | 私人学习资料与研究项目来源、对象修订及文件快照的对应关系 |
+| 0083 | W-01 工作面配置和有序 Bot 成员，首次访问回填。W-02 复用 settings |
 
 ### 2.2 学习（L-01–L-12、L-14 与 L-15 部分后端）
 
@@ -206,7 +226,7 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 - ⬜ **B-05 Bot 连接器**：`bot_connectors` 与连接器工具代理（native 与本地 Agent 共用，凭据不下发设备），依赖 W-04。
 - ⬜ **B-06**：`/v1/bots/{id}/capabilities` 与 Bot 详情页签（身份 · 能力 · 记忆 · 设备与执行 · 职能 · 权限）。
 
-- **工作面配置对象未建**（W-01）：现在的工作面只隐含在作用域路径 `…/domain:<name>` 里，`WORKSPACE_TOOLS` 靠 Bot 项目路径判断。W-01 建好后改为读工作面配置。
+- **工作面配置已接入**（W-01）。`WORKSPACE_TOOLS` 同时核对工作面成员、原有项目范围、角色与 m08 权限。执行和审批恢复前复核，见 §4.5。
 
 ## 4. 剩余工作项与设计要求
 
@@ -296,7 +316,12 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 
 ### 4.5 跨工作面（m35，W-00–W-09）
 
-按 m35 §8 的依赖顺序：W-01 工作面与工作面 bot（`/v1/workspaces`）→ W-02 设置解析 `/v1/settings/effective` → W-03 自动化总览（触发器、例程、**研究自动规则 `research_auto_rules`**）→ W-06 记忆敏感度与可读 bot（含学习 `knowledge`）→ W-07 共享空间 → W-08 记忆访问审计 → W-04/W-05 连接器 → W-09 前端。W-00 专用面板 id 与首屏 300 KB 预算。`2c9326f` 新增本地测量脚本，构建后运行 `node clients/studio/bundle-budget.mjs`，按入口 HTML 与其引用的 Studio 静态资源分别 gzip 9，每个文件计一次。与 Web 一样要求小于 300,000 字节，超标时退出码 1。
+- **W-01**（`edcd73b`、`f027c4e`、`5aaa7da`）由迁移 0083 保存本人工作面的名称、图标、排序、显隐、逐项设置和有序成员。`/v1/workspaces` 首次访问回填三个内置工作面，另可创建最多 8 个自定义工作面。首次配置后不会在下次引导时加回已移除的 Bot。主工作面唯一，切换主身份同步更新旧面版本。跨账号返回 404，版本过期返回 409。
+- **W-01 权限与切换** 原生 Bot 和 ACP 均保留项目、角色与工具限制。Studio 按账号记住当前工作面，切换时隔离草稿。群聊只复用相同收件人的活动会话，发送前重新核对。成员变化后旧群和记录保留，空成员不发送。
+- **W-02**（`5f8cbeb`、`53271ac`、`7d1c13f`）通过 `GET /v1/settings/effective` 按工作面、个人、实例逐项解析。可用 `workspace` 指定本人的 key 或 UUID。Studio 在「概览与默认」显示来源和可用性，单项重置恢复继承。连接器待 W-04，当前只读。原生模型显式档案优先，预览、预算和调用共用路由选择。记忆召回限原权限与所选子树的交集并保留个人根本身，隐式写入不扩至群组。通知在入队和投递前均检查去向。
+- **W-02 预算边界** 以 UTC 当日已记录费用按美元分计算，设置预算后若存在未知或非美元费用则暂停自动触发。归属不唯一的 Bot 需满足所有所属工作面的限制。未预留并发任务未来成本。手动触发、在途任务、用户已确认的科研自提醒和服务器止损沿用各自规则。
+
+按 m35 §9 继续 W-03 自动化总览（触发器、例程、**研究自动规则 `research_auto_rules`**）→ W-06 记忆敏感度与可读 bot（含学习 `knowledge`）→ W-07 共享空间 → W-08 记忆访问审计 → W-04/W-05 连接器 → W-09 前端。W-00 专用面板 id 与首屏 300 KB 预算。`2c9326f` 新增本地测量脚本，构建后运行 `node clients/studio/bundle-budget.mjs`，按入口 HTML 与其引用的 Studio 静态资源分别 gzip 9，每个文件计一次。与 Web 一样要求小于 300,000 字节，超标时退出码 1。
 
 ## 5. 建议顺序
 
@@ -305,14 +330,14 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 3. §3 的实验员诊断、队列 ETA、研究文档修订去抖已提交。保留真机与性能验收。
 4. R-09 → R-10 → R-11 → R-12（含 escalate）→ R-13 / R-14。
 5. 学习内容制作环境 V-01 → V-03（V-04 随 B-04），然后学习前端（L-05、L-10、L-11、L-14、L-12）→ L-15。
-6. W-01 → W-02 → W-03 → W-06（含 L-13）→ W-07 → W-08 → W-04/05 → W-09。
+6. W-01 与 W-02 的分支验证见 §4.5。接下来 W-03 → W-06（含 L-13）→ W-07 → W-08 → W-04/05 → W-09。
 7. P-01 → P-07 → P-02 → P-03 → P-04 → P-05 → P-06。
 8. 日常 D-09–D-12。
 9. 部署（§6），然后交给所有者统一测试。
 
 ## 6. 部署方法（线上服务器）
 
-- 上次记录的线上镜像为 `mantle-cloud:studio-0059`（迁移 0056）。切换前重新核验镜像和数据库版本。部署 0057–0082 所有迁移时，运行镜像须带 Node 22.13+ 和新版 wheel 内的图解检查脚本。沿用旧镜像时同步补齐 Node 运行时依赖，并以服务用户复跑根 Dockerfile 中的图解校验。回退至 0079 之前先停止新增排期，取消已排期提醒并等已派发任务结束。
+- 上次记录的线上镜像为 `mantle-cloud:studio-0059`（迁移 0056）。切换前重新核验镜像和数据库版本。部署 0057–0083 所有迁移时，运行镜像须带 Node 22.13+ 和新版 wheel 内的图解检查脚本。沿用旧镜像时同步补齐 Node 运行时依赖，并以服务用户复跑根 Dockerfile 中的图解校验。回退至 0079 之前先停止新增排期，取消已排期提醒并等已派发任务结束。
 - 按原计划构建 wheel；新镜像 `FROM` 上一个镜像，再把每个新迁移 COPY 到 `/opt/release/migrations/versions/`；先在快照上演练（`rehearse00NN.sh`），再切换（`cutover00NN.sh`），工作目录 `/root/mantle-itest`；线上 postgres 超级用户是 `mantle_admin`。
 - 前端部署前先核对实际静态目录。旧交接记载绑定挂载 `/root/mantle-rollout-7901113/web` → `/opt/mantle-web`。当前 `clients/studio/deploy.sh` 用 `MANTLE_DEPLOY_HOST`，写 `/var/www/mantle-studio`，构建端须有 Node 22.13+ 以及仓库的 `packages/mantle-visuals`。先复制 `visual-player.js`、`visual-player.html`，再复制 `app.js`、`app.css` 和 `boot.js`，最后替换 `index.html`。核对 `/studio/visual-player.html`、`/studio/visual-player.js` 的路径、MIME 类型和缓存，确认同站页面允许沙箱嵌入。保留 `sandbox="allow-scripts"` 与禁网策略。两路径关系未在目标机核验，先确认反向代理和挂载指向，不重命名挂载目录。
 - 本地环境会杀进程（exit 137/144）：重任务放到服务器上用 nohup 跑并轮询，小步提交。
