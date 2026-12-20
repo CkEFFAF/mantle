@@ -39,9 +39,10 @@ def research_category(name: str) -> ActionClass | None:
     return RESEARCH_ACTIONS[action] if action is not None else None
 
 
-def research_project(bot: Bot, scope: str | None, owner: UUID) -> str | None:
+def research_project(bot: Bot, scope: str | None, owner: UUID, *, acp: bool = False) -> str | None:
     """Don't fall back to a bot scope or infer a target from another project."""
-    if not scope or bot.runtime.get("kind") != "native" or bot.status != "active":
+    allowed_kinds = ("acp", "local_agent") if acp else ("native",)
+    if not scope or bot.runtime.get("kind") not in allowed_kinds or bot.status != "active":
         return None
     try:
         if grant_scope(scope) != scope:

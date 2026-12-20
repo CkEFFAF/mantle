@@ -215,7 +215,15 @@ def _valid(name: str, args: JsonObject) -> bool:
 
 def validate_research(call: ToolContext, name: str, args: Mapping[str, JsonValue]) -> str:
     """Resolve scope from a live task. Check before requesting approval and before dispatch."""
-    scope = research_project(call.bot, call.task.scope_id, call.tenant.user_id)
+    device = call.bot.runtime.get("device_id")
+    acp = (
+        name in RESEARCH_READS
+        and call.bot.runtime.get("kind") in ("acp", "local_agent")
+        and isinstance(device, str)
+        and call.trust == "untrusted"
+        and f"device:{device}" in call.tainted_by
+    )
+    scope = research_project(call.bot, call.task.scope_id, call.tenant.user_id, acp=acp)
     if (
         not scope
         or not research_granted(call.bot, scope, name)

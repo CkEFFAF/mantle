@@ -23,15 +23,25 @@ from mantle.core.trust import TrustLevel, external_text
 from mantle.substrate.bots_protocol import Bot, BotStore
 from mantle.substrate.conversations_protocol import ConversationStore
 from mantle.substrate.device_access_protocol import DeviceAccessStore
-from mantle.substrate.tasks_protocol import Run, TaskStore, owns_run_lease
+from mantle.substrate.tasks_protocol import Run, Task, TaskStore, owns_run_lease
 
 from .agent import ReadExternal
 from .agent_questions import AgentQuestions, Channel
 from .permissions import ActionRequest, evaluate
+from .research_policy import RESEARCH_READS, research_granted, research_project
 from .skill_tools import SkillRuntime, SkillSession
 from .supervisor import RunTransaction
 from .tool_permissions import ToolPermissions
-from .tools import Tool, ToolContext, ToolError, ToolRegistry, ToolResult, check_arguments
+from .tools import (
+    ALWAYS_AVAILABLE,
+    EXPERIMENT_ANALYSIS,
+    Tool,
+    ToolContext,
+    ToolError,
+    ToolRegistry,
+    ToolResult,
+    check_arguments,
+)
 
 AGENT_TOOLS = (
     "memory.recall",
@@ -84,9 +94,37 @@ def _safe_share(args: Mapping[str, JsonValue], device: UUID) -> bool:
         return False
 
 
-def _can_put(bot: Bot) -> bool:
-    # 0027 shipped role templates with the capability name records.write.
-    return bool({"records.write", "records.put"}.intersection(bot.tools))
+def _legacy_device(bot: Bot) -> bool:
+    return bot.runtime.get("kind") == "acp" and not bot.allowed_devices and bot.home_device is None
+
+
+def _active(
+    bot: Bot, task: Task, run: Run, device: UUID, clock: Clock, *, preparing: bool = False
+) -> bool:
+    return (
+        bot.status == "active"
+        and bot.runtime.get("kind") in ("acp", "local_agent")
+        and str(bot.runtime.get("device_id")) == str(device)
+        and run.bot_id == task.bot_id == bot.id
+        and run.task_id == task.id
+        and run.device_id in (None, device)
+        and "executor_fallback" not in run.checkpoint
+        and task.status == "running"
+        and owns_run_lease(run, run, clock.now())
+        and run.checkpoint.get("acp_active_version", bot.version) == bot.version
+        and (
+            _legacy_device(bot)
+            or (
+                (preparing or run.checkpoint.get("acp_active_version") == bot.version)
+                and run.lease_expires_at is not None
+                and (
+                    device in bot.allowed_devices
+                    if bot.allowed_devices
+                    else device == bot.home_device
+                )
+            )
+        )
+    )
 
 
 # 0027 templates use legacy capability aliases (records.search etc.). They do
@@ -125,19 +163,11 @@ def _read_allowed(context: ToolContext, device: UUID, clock: Clock) -> bool:
     bot = context.bot
     scope = context.task.scope_id or bot.scope_id
     if (
-        bot.status != "active"
-        or bot.runtime.get("kind") not in ("acp", "local_agent")
-        or str(bot.runtime.get("device_id")) != str(device)
-        or (device not in bot.allowed_devices if bot.allowed_devices else device != bot.home_device)
+        _legacy_device(bot)
+        or not _active(bot, context.task, context.run, device, clock, preparing=True)
         or not context.readable(scope)
-        or context.task.status != "running"
-        or context.task.bot_id != bot.id
-        or context.run.bot_id != bot.id
-        or context.run.lease_expires_at is None
-        or context.run.device_id not in (None, device)
-        or context.run.task_id != context.task.id
-        or "executor_fallback" in context.run.checkpoint
-        or not owns_run_lease(context.run, context.run, clock.now())
+        or context.trust != "untrusted"
+        or f"device:{device}" not in context.tainted_by
     ):
         return False
     # A device-scoped denial may be narrower than the task (e.g. a
@@ -218,6 +248,21 @@ class AgentToolCalls:
             tool = self._registry.get(name)
             if tool and tool.action_class == "read" and not tool.resolves_device:
                 tools["mantle." + name] = tool
+        project = research_project(
+            context.bot, context.task.scope_id, context.tenant.user_id, acp=True
+        )
+        if project:
+            # Match native inspection permissions including all descendants.
+            # No proposals, approvals or inferred project on this route.
+            request = ActionRequest(
+                context.bot.id, context.run.id, "read", project, read_roots=((project, True),)
+            )
+            if evaluate(context.bot, request, self._clock.now()).result == "allow":
+                for name in sorted(RESEARCH_READS):
+                    if research_granted(context.bot, project, name):
+                        tool = self._registry.get(name)
+                        if tool and tool.action_class == "read" and not tool.resolves_device:
+                            tools["mantle." + name] = tool
         skills = await self._skills.prepare(context) if self._skills else None
         if skills:
             tools.update({"mantle." + tool.name: tool for tool in skills.tools()})
@@ -245,6 +290,8 @@ class AgentToolCalls:
             or bot is None
             or bot.version != ctx.bot.version
             or bot.tools != ctx.bot.tools
+            or bot.projects != ctx.bot.projects
+            or bot.permission_mode != ctx.bot.permission_mode
             or run is None
             or run.checkpoint.get("acp_active_version") != bot.version
             or not owns_run_lease(run, ctx.run, self._clock.now())
@@ -297,6 +344,31 @@ class AgentToolCalls:
             return replace(context, trust="internal")
         return context
 
+    def _granted(self, bot: Bot, op: str) -> bool:
+        """Resolve the canonical operation once for both wire names.
+
+        M6's bounded subset of native defaults still needs its own live channel,
+        policy, and device grants. A grant never adds an operation to that subset.
+        """
+        if op in bot.tools or op in ALWAYS_AVAILABLE:
+            return op != "memory.remember" or self._permissions is not None
+        if op in EXPERIMENT_ANALYSIS:
+            return "experiments" in bot.sidebar
+        if op == "records.put":
+            return "records.write" in bot.tools
+        if op == "records.query":
+            return "records.search" in bot.tools
+        # Pre-policy M3-07 agents can record a private, untrusted observation.
+        # Never turn an old search/read grant into a modern write grant.
+        return (
+            op == "memory.remember"
+            and self._permissions is None
+            and self._skills is None
+            and self.questions is None
+            and _legacy_device(bot)
+            and "memory.recall" in bot.tools
+        )
+
     def catalog(
         self, bot: Bot | None = None, *, can_ask: bool = True
     ) -> list[dict[str, JsonValue]]:
@@ -305,12 +377,13 @@ class AgentToolCalls:
         names = {name: name for name in AGENT_TOOLS}
         if self.questions and self._permissions:
             names.update(_EXTRA)
+        if self._permissions:
             names.update({"mantle." + name: op for name, op in names.items()})
         for name, op in names.items():
             if op == "ask_user" and not can_ask:
                 continue
             tool = self._registry.get(op)
-            if tool is None or (op == "records.put" and bot and not _can_put(bot)):
+            if tool is None or (bot and not self._granted(bot, op)):
                 continue
             description = tool.description
             parameters = tool.parameters
@@ -339,16 +412,7 @@ class AgentToolCalls:
             return refused("The operation is no longer running")
         bot = await self._bots.get(ctx, run.bot_id)
         task = await self._tasks.get(ctx, run.task_id)
-        if (
-            bot is None
-            or bot.status != "active"
-            or run.checkpoint.get("acp_active_version", bot.version) != bot.version
-            or task is None
-            or task.bot_id != bot.id
-            or not owns_run_lease(run, run, self._clock.now())
-            or bot.runtime.get("kind") not in ("acp", "local_agent")
-            or str(bot.runtime.get("device_id")) != str(device_id)
-        ):
+        if bot is None or task is None or not _active(bot, task, run, device_id, self._clock):
             return refused("The operation is no longer running")
 
         reads = self._active_reads.get((ctx.user_id, run_id, epoch, device_id))
@@ -384,7 +448,7 @@ class AgentToolCalls:
         if name == PERMISSION_TOOL:
             return await self._permission(ctx, run, args.get("request"), device_id, bot.version)
         extended = self.questions is not None and self._permissions is not None
-        if extended:
+        if self._permissions:
             name = name.removeprefix("mantle.")
         channel = None
         if name in _EXTRA and extended:
@@ -398,8 +462,16 @@ class AgentToolCalls:
             tool = self._registry.get(_EXTRA[name])
         else:
             tool = self._registry.get(name) if name in AGENT_TOOLS else None
-        if tool is None or (name == "records.put" and not _can_put(bot)):
+        if tool is None:
             return refused("This tool is not available to agents")
+        if not self._granted(bot, tool.name):
+            return refused("This tool is not available to this bot or project")
+        if (
+            name == "memory.remember"
+            and name not in bot.tools
+            and args.get("project") not in (None, bot.scope_id)
+        ):
+            return refused("This tool is not available to this project")
         if problem := check_arguments(tool.parameters, dict(args)):
             return refused(problem)
         context = ToolContext(
@@ -436,16 +508,21 @@ class AgentToolCalls:
     ) -> CallOutcome:
         ctx, bot, run = context.tenant, context.bot, context.run
         run_id = run.id
+        device = UUID(str(bot.runtime["device_id"]))
 
         async def check_live() -> None:
             current = await self._tasks.get_run(ctx, run_id)
             current_bot = await self._bots.get(ctx, bot.id)
+            task = await self._tasks.get(ctx, run.task_id)
             if (
-                not self.questions
-                or self.questions.active(ctx, run) is not channel
+                (channel and (not self.questions or self.questions.active(ctx, run) is not channel))
                 or not current_bot
                 or current_bot.version != bot.version
-                or current_bot.status != "active"
+                or current_bot.tools != bot.tools
+                or current is None
+                or task is None
+                or task.scope_id != context.task.scope_id
+                or not _active(current_bot, task, current, device, self._clock)
                 or not owns_run_lease(current, run, self._clock.now())
             ):
                 raise ToolError("The operation is no longer running")
@@ -461,6 +538,7 @@ class AgentToolCalls:
                     pending = await self._permissions.before(
                         context, tool, args, interactive=channel is not None
                     )
+                    await check_live()
                 if pending is not None:
                     result = pending
                 elif name in {"memory.remember", "records.put", "tasks.update"}:
@@ -470,6 +548,7 @@ class AgentToolCalls:
                             locked is None
                             or locked.status != "active"
                             or locked.version != bot.version
+                            or not self._granted(locked, tool.name)
                         ):
                             raise ToolError("The bot permissions have changed")
                         if not await self._tasks.check_lease(
@@ -491,7 +570,11 @@ class AgentToolCalls:
                             raise ToolError("The operation is no longer running")
                 else:
                     result = await tool.handler(context, args)
-                    if name in _READ_TOOLS or name in ("skill.load", "skill.file"):
+                    if (
+                        name in _READ_TOOLS
+                        or name in RESEARCH_READS
+                        or name in ("skill.load", "skill.file")
+                    ):
                         result = replace(result, trust="untrusted")
                 if self._read_external and result.trust == "untrusted" and result.question is None:
                     content = await self._read_external(
@@ -501,18 +584,11 @@ class AgentToolCalls:
                         "Extract facts relevant to the requested tool operation.",
                     )
                     result = replace(result, content=content)
+                await check_live()
         except ToolError as error:
             return refused(str(error)[:4096] or "The tool failed")
         except TimeoutError:
             return refused("The tool timed out")
-        latest = await self._bots.get(ctx, bot.id)
-        if latest is None or latest.version != bot.version:
-            return refused("The bot permissions have changed")
-        current = await self._tasks.get_run(ctx, run_id)
-        if not owns_run_lease(current, run, self._clock.now()):
-            return refused("The operation is no longer running")
-        if channel and (not self.questions or self.questions.active(ctx, run) is not channel):
-            return refused("The agent session closed")
         if result.question is not None:
             if self.questions and channel and self.questions.post(ctx, run, result):
                 return CallOutcome(True, "Waiting for the owner in Mantle. This turn is paused.")
