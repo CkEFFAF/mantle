@@ -1,0 +1,166 @@
+// Run the live queue inside the frozen docking shell, without a server or network.
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { readFileSync } from 'node:fs'
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || 'playwright-core')
+const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
+const shell = read('../../../docs/design/prototypes/research-workspace.html')
+  .replace(/<(style|script)>[\s\S]*?<\/\1>/g, '').replace(/<link[^>]*>/g, '')
+const bridge = `
+  const LIVE = { on:false };
+  S.ws = 'research'; S.lay.research = G('queue'); S.asst = false;
+  const fixture = window.fixture = { scope:'user:me/domain:research/project:first', calls:[], writes:[], opened:[] };
+  const liveResearchScope = () => fixture.scope;
+  const liveResearchVariant = id => ({idea:'idea',slug:id, title:'<img src=x onerror=alert(1)>'});
+  const liveResearchOpenVariant = id => fixture.opened.push(id);
+  const liveResearchOpenManual = code => fixture.opened.push(code);
+  const item = (id, rank, state='queued') => ({
+    id, rank, state, scope_id:fixture.scope, variant_id: id === 'b' ? 'a' : id,
+    resources: { gpus:2 }, wait_seconds:90, remaining_seconds:240, run_id:'run',
+    workdir:'private-dir', env:{hidden:'private-env'}, command:'private-command', note:'private-note'
+  });
+  fixture.snapshot = (revision, ids) => ({
+    revision, scope_id:fixture.scope, running:[item('active',0,'running')],
+    queued: ids.map((id,i) => item(id,i)), recent:[item('finished',0,'done')]
+  });
+  fixture.data = fixture.snapshot(1,['a','b','c']);
+  const API = {
+    async get(path) {
+      fixture.calls.push(path);
+      if (path === '/v1/research/runs/run') return {experiment_id:'run',variant_id:'active',queue_item_id:'wrong'};
+      if (path === '/v1/experiments/run') return {id:'run',config:{epochs:12}};
+      if (path === '/v1/experiments/run/metrics') return [{key:'epoch_seconds',last_step:3}];
+      if (path !== '/v1/research/queue?scope=' + encodeURIComponent(fixture.scope)) throw new Error('scope');
+      if (fixture.delay) return new Promise(resolve => {fixture.resolve = resolve; fixture.delay = false});
+      if (fixture.fail) throw { status:fixture.fail, message:'private-error' };
+      return fixture.data;
+    },
+    async req(method,path,body) {
+      fixture.writes.push({method,path,body});
+      if (fixture.conflict) {
+        fixture.data = fixture.snapshot(3,['a','d','c']);
+        fixture.conflict = false;
+        throw {status:409, code:'state_conflict'};
+      }
+      if (fixture.fail) throw {status:fixture.fail, message:'private-error'};
+      fixture.data = fixture.snapshot(body.revision+1,body.item_ids);
+      return fixture.data;
+    }
+  };
+  PANEL_EXTRA.queue = liveQueuePanel;
+  fixture.reset = liveQueueReset;
+  fixture.load = () => liveQueueLoad(fixture.scope);
+  liveQueueBind(); liveQueueBind();
+  fixture.load();
+`
+const js = read('../src/app.js').replace('/*@LIVE@*/', () => read('../src/research-queue.js') + bridge)
+const browser = await chromium.launch({ executablePath: process.env.CHROME, headless:true })
+try {
+  const page = await browser.newPage({offline:true, serviceWorkers:'block', viewport:{width:1400,height:900}})
+  const errors = []
+  page.on('pageerror', e => {errors.push(e.message); console.error(e.stack)})
+  page.setDefaultTimeout(3500)
+  await page.route('**/*', route => route.abort())
+  await page.setContent(shell)
+  await page.addStyleTag({content:read('../src/app.css')})
+  await page.addScriptTag({content:js})
+  const panel = page.locator('[data-live-queue]')
+  const rows = panel.locator('[data-qv]')
+  const action = name => panel.locator('[data-rq="'+name+'"]')
+  const order = () => rows.evaluateAll(list => list.map(row => row.dataset.qv))
+  const writes = () => page.evaluate(() => fixture.writes)
+  const load = () => page.evaluate(() => fixture.load())
+  await panel.getByText('第 4/12 轮',{exact:false}).waitFor()
+  assert.deepEqual(await order(), ['a','b','c'])
+  assert.equal(await panel.locator('img').count(), 0)
+  assert.doesNotMatch(await panel.innerHTML(), /private-|edge-pool/)
+  assert.match(await panel.innerText(), /预计等待 2 分钟/)
+  await rows.nth(1).locator('button.qmain').click()
+  await panel.locator('.lk-var').click()
+  await action('manual').click()
+  assert.deepEqual(await page.evaluate(() => fixture.opened), ['a','finished','M-02'])
+
+  // Distinct queue entries can share a variant. No network writes before commit.
+  await action('down').first().click()
+  assert.deepEqual(await order(), ['b','a','c'])
+  await action('reset').click()
+  await rows.last().dragTo(rows.first(), {targetPosition:{x:20,y:3}})
+  assert.deepEqual(await order(), ['c','a','b'])
+  await load()
+  assert.deepEqual(await order(), ['c','a','b'])
+  assert.deepEqual(await writes(), [])
+  await page.locator('[data-act=fsOn]').first().click()
+  assert.equal(await panel.locator('xpath=ancestor::*[@role="dialog"]').count(),1)
+  await page.keyboard.press('Escape')
+  assert.deepEqual(await order(), ['c','a','b'])
+  await action('commit').click()
+  assert.deepEqual(await writes(), [{method:'PUT', path:'/v1/research/queue/order',
+    body:{scope:'user:me/domain:research/project:first', revision:1, item_ids:['c','a','b']}}])
+  assert.equal(await panel.locator('.qbar').count(),0)
+
+  // The server dispatched b, inserted d and changed the ordering. Reuse is explicit.
+  await action('up').last().click()
+  await page.evaluate(() => {fixture.conflict=true})
+  await action('commit').click()
+  await action('restore').waitFor()
+  assert.deepEqual(await order(), ['a','d','c'])
+  assert.match(await panel.innerText(), /原草稿.*已离队/)
+  await action('restore').click()
+  assert.deepEqual(await order(), ['c','d','a'])
+  assert.equal((await writes()).length,2)
+  await action('commit').click()
+  assert.deepEqual((await writes())[2].body, {
+    scope:'user:me/domain:research/project:first',revision:3,item_ids:['c','d','a']})
+  await panel.evaluate(el => {el.parentElement.style.width='340px'})
+  assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth))
+  await action('down').first().click()
+  await page.evaluate(() => {fixture.fail=503})
+  await action('commit').click()
+  assert.ok(await action('commit').isDisabled())
+  assert.doesNotMatch(await panel.innerHTML(), /private-/)
+  await page.evaluate(() => {fixture.fail=0})
+  await action('refresh').click()
+  assert.deepEqual(await order(), ['d','c','a'])
+  assert.ok(await action('commit').isEnabled())
+
+  // A response from before the PUT must not rewind a successful submission.
+  await page.evaluate(() => {fixture.delay=true;fixture.old=fixture.data;fixture.pending=fixture.load()})
+  await action('commit').click()
+  await page.evaluate(async () => {fixture.resolve(fixture.old);await fixture.pending})
+  assert.deepEqual(await order(), ['d','c','a'])
+  assert.equal(await panel.locator('.qbar').count(),0)
+
+  await page.evaluate(() => {
+    fixture.calls=[]
+    fixture.data.running[0].remaining_seconds=null
+  })
+  await load()
+  assert.deepEqual(await page.evaluate(() => fixture.calls.filter(p => !p.includes('/queue?'))), ['/v1/research/runs/run'])
+  assert.doesNotMatch(await panel.innerText(), /第 4\/12 轮/)
+
+  await page.evaluate(async () => {
+    const old = fixture.data
+    fixture.delay = true
+    const pending = fixture.load()
+    fixture.scope = 'user:me/domain:research/project:second'
+    fixture.reset()
+    fixture.data = {...fixture.snapshot(0,[]), running:[], recent:[]}
+    await fixture.load()
+    fixture.resolve(old)
+    await pending
+  })
+  assert.deepEqual(await order(), [])
+  assert.equal(await panel.locator('.qbar').count(),0)
+  assert.match(await panel.innerText(), /暂无记录/)
+  await page.evaluate(() => {fixture.data.queued = fixture.snapshot(1,['x']).queued;fixture.data.queued[0].scope_id = 'other'})
+  await load()
+  assert.deepEqual(await order(), [])
+  assert.equal(await panel.getByRole('alert').count(),1)
+  await page.evaluate(() => {fixture.fail=403})
+  await load()
+  assert.match(await panel.innerText(), /不可用/)
+  assert.deepEqual(errors,[])
+  console.log('PASS research queue: drag, draft, revisions, conflicts, scope isolation and docking')
+} finally {
+  await browser.close()
+}

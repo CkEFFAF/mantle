@@ -1,0 +1,194 @@
+// Build with python clients/studio/build.py. Serve the unmodified bundle in an offline browser.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || 'playwright-core')
+const id = n => n.toString(16).padStart(8,'0') + '-0000-4000-8000-000000000000'
+const user = id(1), root = 'user:' + user, parent = root + '/domain:research'
+const hub = parent + '/project:hub', other = parent + '/project:empty'
+const now = '2026-12-14T08:00:00Z'
+const project = (scope,title) => ({ id:scope, parent_id:parent, owner_id:user, owner_kind:'user',
+  kind:'project', status:'active', title, settings:{}, created_at:now, updated_at:now })
+const projects = [
+  project(other,'空白课题'), project(hub,'光谱分析'),
+  {...project(parent + '/project:old','已归档'),status:'archived'},
+  {...project(parent + '/project:wrong','其他账户'),owner_id:id(99)},
+]
+const creator = {kind:'user',id:user}
+const variant = (n,slug,title) => ({
+  id:id(n), slug, title, idea_id:id(2), parent_id:n===3 ? null : id(3), status:'queued',
+  change_summary:'本地对照', result_summary:'', config:{ hidden:'private-config' },
+  key_metric:null, code_refs:[], created_by:creator, version:1, created_at:now,
+})
+const idea = {
+  id:id(2), scope_id:hub, slug:'light', title:'光谱对照', origin:'<img src=x onerror=alert(1)>',
+  tags:['对照'], created_by:creator, created_at:now, updated_at:now, version:1, status:'active',
+  conclusion:'继续观察', variants:[variant(3,'first','第一版'),variant(4,'second','第二版')],
+}
+const run = {
+  experiment_id:id(5), variant_id:id(3), queue_item_id:null, launched_by:creator,
+  snapshot:{seed:37,checkpoints:[{path:'private-checkpoint'}]}, end_reason:'finished',
+  end_note:'private-end', outcome:null, outcome_note:'', stop_rule_id:null, updated_at:now,
+}
+const markdown = '# 光谱分析周报\n\n## 本周结果\n- 对照完成\n- &lt;img src=x&gt;\n'
+const report = { id:id(6), scope_id:hub, period_start:now, period_end:'2026-12-21T08:00:00Z',
+  template_version:2, body:markdown, sources:[id(5)], created_at:now }
+let committed = [id(7),id(8)], revision = 23
+function queue(scope) {
+  return {scope_id:scope, revision:scope === hub ? revision : 0, backfill:false, allowed_devices:[],
+    recent:[], running:[], queued:scope !== hub ? [] : committed.map((key,rank) => ({
+      id:key, scope_id:scope, variant_id:key === id(7) ? id(3) : id(4), submitted_by:creator, submitted_at:now,
+      rank, state:'queued', command:'private-command', workdir:'private-dir', env:{key:'private-env'},
+      resources:{gpus:1}, started_at:null, ended_at:null, device_id:null, run_id:null, version:1, note:'',
+      wait_seconds:null, remaining_seconds:null,
+    })) }
+}
+const fixtures = {
+  '/v1/auth/session':{user_id:user,csrf_token:'fixture'},
+  '/v1/me':{username:'fixture'},
+  '/v1/workspaces/bootstrap':['research','daily','learning'].map(key => {
+    const scope_id = root + '/domain:' + key
+    return {key,title:key,scope_id,hub_id:scope_id+'/project:hub',bot_ids:[],group_id:null,created:[]}
+  }),
+  '/v1/daily/calendar':{events:[],marks:[]},
+  '/v1/notifications':{items:[]},
+  '/v1/duties':{},
+}
+function gate() {
+  let release
+  const promise = new Promise(resolve => {release = resolve})
+  return {promise,release}
+}
+const session = gate(), delayed = gate()
+let holdArchive = false
+const origin = 'https://mantle.invalid'
+const files = new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/app.css','app.css']])
+const browser = await chromium.launch({executablePath:process.env.CHROME,headless:true})
+try {
+  const context = await browser.newContext({offline:true,serviceWorkers:'block',viewport:{width:1800,height:1100}})
+  const page = await context.newPage()
+  page.setDefaultTimeout(5000)
+  const errors = [], writes = [], unexpected = []
+  page.on('pageerror', error => {errors.push(error.message); console.error(error.stack)})
+  await page.addInitScript(() => {
+    window.copied = []
+    Object.defineProperty(navigator,'clipboard',{value:{writeText:async text => window.copied.push(text)}})
+  })
+  await page.route('**/*', async route => {
+    const request = route.request(), url = new URL(request.url()), path = url.pathname, method = request.method()
+    if (url.origin !== origin) return route.abort()
+    if (files.has(path)) return route.fulfill({
+      body:readFileSync(new URL('../dist/'+files.get(path),import.meta.url)),
+      contentType:path==='/'?'text/html; charset=utf-8':path.endsWith('.css')?'text/css':'application/javascript',
+    })
+    const scope = url.searchParams.get('scope')
+    const reply = json => route.fulfill({json})
+    if (path === '/v1/auth/session') await session.promise
+    if (method !== 'GET') writes.push({method,path,body:request.postDataJSON()})
+    if (path in fixtures) return reply(fixtures[path])
+    if (path === '/v1/scopes' && url.searchParams.get('parent') === parent && url.searchParams.get('limit') === '100')
+      return reply({items:projects,next_cursor:null})
+    if (path === '/v1/research/queue/order' && method === 'PUT') {
+      committed = request.postDataJSON().item_ids
+      revision++
+      return reply(queue(hub))
+    }
+    if (method === 'GET' && [hub,other].includes(scope)) {
+      if (path === '/v1/research/ideas') {
+        if (scope === hub && holdArchive) await delayed.promise
+        return reply(scope === hub ? [idea] : [])
+      }
+      if (path === '/v1/research/queue') return reply(queue(scope))
+      if (path === '/v1/research/reports' && url.searchParams.get('period') === 'this')
+        return reply(scope === hub ? [report] : [])
+    }
+    if (path === '/v1/research/runs') {
+      const variantId = url.searchParams.get('variant_id')
+      if ([id(3),id(4)].includes(variantId)) return reply(variantId===id(3)?[run]:[])
+    }
+    if (path === '/v1/research/runs/'+id(5)+'/summary')
+      return reply({run_id:id(5),status:'finished',end_reason:'finished',minutes:47,gpu_hours:0.78,errors:0,checkpoints:[]})
+    if (path.startsWith('/v1/research/')) unexpected.push(method + ' ' + url.pathname + url.search)
+    return reply([])
+  })
+  const archive = page.locator('[data-live-archive]')
+  const queuePanel = page.locator('[data-live-queue]')
+  const selector = page.locator('#top select[data-research-project]')
+  const reportPanel = page.locator('[data-live-report]')
+  const order = () => queuePanel.locator('[data-qv]').evaluateAll(nodes => nodes.map(el => el.dataset.qv))
+  const tab = name => page.locator('[data-act=actTab][data-pid="'+name+'"]')
+  await page.goto(origin+'/',{waitUntil:'domcontentloaded'})
+  await archive.waitFor()
+  await queuePanel.waitFor()
+  // The first paint is deliberately observed before the account can resolve.
+  assert.doesNotMatch(await page.locator('#top').innerText(),/3DSSG|光谱分析/)
+  assert.match(await archive.innerText(),/正在读取实验记录/)
+  assert.doesNotMatch(await archive.innerText() + await queuePanel.innerText(),/edge-pool|OCRL|光谱对照/)
+  assert.deepEqual(await order(),[])
+  session.release()
+  await archive.getByText('光谱对照',{exact:true}).waitFor()
+  assert.equal(await selector.inputValue(),hub)
+  assert.deepEqual(await selector.locator('option').allTextContents(),['空白课题','光谱分析'])
+  assert.equal(await archive.locator('img').count(),0)
+  const detail = archive.locator('[data-research-run="'+id(5)+'"]')
+  await detail.locator('summary').click()
+  await detail.getByText('47 分钟 · 0.78 GPU 小时 · 0 次错误',{exact:true}).waitFor()
+  assert.doesNotMatch(await archive.innerHTML(), /private-/)
+  await archive.locator('.xlr[data-research-variant="'+id(4)+'"]').click()
+  await archive.getByText('还没有运行记录').waitFor()
+  await queuePanel.locator('[data-qv]').first().waitFor()
+  assert.deepEqual(await order(),committed)
+  assert.doesNotMatch(await queuePanel.innerHTML(),/private-/)
+  await queuePanel.locator('[data-rq=open]').first().click()
+  await detail.waitFor()
+  await queuePanel.locator('[data-rq=down]').first().click()
+  assert.deepEqual(await order(),[id(8),id(7)])
+  assert.equal(writes.filter(w => w.path.startsWith('/v1/research/')).length,0)
+  await queuePanel.locator('[data-rq=commit]').click()
+  await queuePanel.locator('.qbar').waitFor({state:'hidden'})
+  assert.deepEqual(await order(),committed)
+  await tab('report').click()
+  await reportPanel.getByText('光谱分析周报',{exact:true}).waitFor()
+  assert.equal(await reportPanel.locator('img').count(),0)
+  await reportPanel.locator('[data-report-copy]').click()
+  assert.deepEqual(await page.evaluate(() => window.copied),[markdown])
+
+  async function checkEmpty() {
+    await archive.getByText('项目中还没有实验记录').waitFor()
+    assert.equal(await selector.inputValue(),other)
+    assert.equal(await archive.locator('[data-research-run],[data-research-variant]').count(),0)
+    assert.doesNotMatch(await archive.innerText(),/edge-pool|光谱对照/)
+  }
+  await selector.selectOption(other)
+  await checkEmpty()
+  await reportPanel.getByText('本周尚未生成周报。').waitFor()
+  assert.equal(await reportPanel.locator('[data-report-copy]').isDisabled(),true)
+  await tab('queue').click()
+  await queuePanel.getByText('暂无记录').waitFor()
+  assert.deepEqual(await order(),[])
+  // Return to the first project, leave its archive fetch pending, and switch again.
+  holdArchive = true
+  const requested = page.waitForRequest(r => new URL(r.url()).pathname === '/v1/research/ideas' &&
+    new URL(r.url()).searchParams.get('scope') === hub)
+  await selector.selectOption(hub)
+  const late = await requested
+  await selector.selectOption(other)
+  await checkEmpty()
+  delayed.release()
+  const response = await late.response()
+  if (response) await response.finished()
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  await checkEmpty()
+  assert.deepEqual(await order(),[])
+  assert.deepEqual(writes.filter(w => w.path !== '/v1/workspaces/bootstrap'),[
+    {method:'PUT',path:'/v1/research/queue/order',body:{scope:hub,revision:23,item_ids:[id(8),id(7)]}},
+  ])
+  assert.deepEqual(unexpected,[])
+  assert.deepEqual(errors,[])
+  console.log('PASS packaged Studio: first paint, projects, archive, summary, queue, report and late responses')
+} finally {
+  session.release()
+  delayed.release()
+  await browser.close()
+}
