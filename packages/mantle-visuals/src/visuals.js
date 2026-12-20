@@ -92,15 +92,62 @@ const SKINS = {
     heat: "#c7a653", cell: "#3a4052",
     font: "'LXGW WenKai', '霞鹜文楷', 'Kaiti SC', 'STKaiti', 'KaiTi', 'Iowan Old Style', Georgia, serif", stroke: 2,
   },
+  whiteboard: {
+    bg: "#fbfcfb", fg: "#22304a", surface: "rgba(34,48,74,.03)", line: "#2b3a55", mut: "#8a93a6",
+    q: "#2f6fd6", k: "#e8833a", v: "#7a4fc2", o: "#2e9b5f", hi: "#f08c1a", x: "#d9363e", teal: "#1f9e9a", note: "#b14fc5",
+    heat: "#f08c1a", cell: "#eef1f5", font: "'LXGW WenKai', 'Kalam', 'Comic Neue', 'Kaiti SC', 'KaiTi', cursive", stroke: 2.4,
+  },
+  notebook: {
+    bg: "#fbf7ec", fg: "#2d3142", surface: "rgba(45,49,66,.02)", line: "#3b4053", mut: "#8b8778",
+    q: "#3557a8", k: "#c7792b", v: "#6d4c9b", o: "#2f7d4f", hi: "#f2b705", x: "#c0392b", teal: "#2a8c86", note: "#c2417a",
+    heat: "#f2b705", cell: "#efe9d8", font: "'LXGW WenKai', '霞鹜文楷', 'Kaiti SC', 'STKaiti', 'KaiTi', cursive", stroke: 1.8,
+  },
+  ink: {
+    bg: "#f3efe4", fg: "#1d1d1b", surface: "rgba(29,29,27,.02)", line: "#2a2a27", mut: "#8f897a",
+    q: "#2f4d7a", k: "#a0662e", v: "#6a4f7c", o: "#3f6f5a", hi: "#b5452f", x: "#8c2f39", teal: "#3f6f5a", note: "#b5452f",
+    heat: "#2a2a27", cell: "#e8e2d2", font: "'LXGW WenKai', 'Kaiti SC', 'STKaiti', 'KaiTi', 'Songti SC', serif", stroke: 2.2,
+  },
+  blueprint: {
+    bg: "#123a6b", fg: "#eaf3ff", surface: "rgba(234,243,255,.05)", line: "rgba(234,243,255,.88)", mut: "rgba(234,243,255,.55)",
+    q: "#9cc4ff", k: "#ffb86b", v: "#cdb6ff", o: "#7be0c3", hi: "#ffd166", x: "#ff8c8c", teal: "#7be0c3", note: "#ff9ecb",
+    heat: "#ffd166", cell: "rgba(234,243,255,.08)", font: "'IBM Plex Mono', 'JetBrains Mono', ui-monospace, 'Sarasa Mono SC', monospace", stroke: 1.6,
+  },
 };
+let SCOPE = "s0"; // set per render: styles and filter ids are scoped so many figures can share a page
+const fid = (name) => `${name}-${SCOPE}`;
+// Feature switches of each built-in style. Any spec can define its own (spec.theme), based on one of these.
+const STYLE = {
+  paper: { hand: false, grain: 0, marks: "color", bg: "plain", slots: false, ghost: false, grid: false },
+  chalk: { hand: true, grain: 1, marks: "teacher", bg: "board", slots: true, ghost: true, grid: true },
+  whiteboard: { hand: true, grain: 0, marks: "teacher", bg: "whiteboard", slots: true, ghost: false, grid: true },
+  notebook: { hand: true, grain: 0, marks: "teacher", bg: "ruled", slots: true, ghost: false, grid: true },
+  ink: { hand: true, grain: 0.45, marks: "teacher", bg: "rice", slots: true, ghost: true, grid: true },
+  blueprint: { hand: false, grain: 0, marks: "color", bg: "blueprint", slots: true, ghost: false, grid: true },
+};
+export const STYLES = Object.keys(STYLE);
+export function theme(name, custom = null) {
+  const base = STYLE[custom && custom.base ? custom.base : name] ? (custom && custom.base ? custom.base : name) : "paper";
+  const t = { name: custom ? "custom" : base, base, ...STYLE[base], colors: { ...SKINS[base] } };
+  if (custom) {
+    for (const k of ["hand", "grain", "marks", "bg", "slots", "ghost", "grid"]) if (custom[k] !== undefined) t[k] = custom[k];
+    for (const [k, v] of Object.entries(custom.colors || {})) if (/^[#a-z0-9(),.% -]{3,40}$/i.test(String(v))) t.colors[k] = v;
+    if (typeof custom.font === "string" && /^[\w '",.\-\u4e00-\u9fff]{1,200}$/.test(custom.font)) t.colors.font = custom.font;
+    if (custom.background && typeof custom.background === "object") t.background = custom.background;
+  }
+  return t;
+}
+
 const CHALK = {
   tidy: { scale: 1.2, p: 0.35, tilt: 0.4, jitter: 0.7, over: 2, grain: 1.9 },
   rough: { scale: 2.4, p: 0.65, tilt: 0.9, jitter: 1.5, over: 3, grain: 2.5 },
   shaky: { scale: 3.6, p: 0.9, tilt: 1.4, jitter: 2.4, over: 4.5, grain: 3 },
 };
 
-function styleBlock(skinName, chalk) {
-  const s = SKINS[skinName] || SKINS.paper;
+function styleBlock(th, chalk) {
+  const s = th.colors;
+  return rawStyle(th, chalk, s).replace(/\.mv(?=[\s.{\[,:>])/g, `.mv.${SCOPE}`);
+}
+function rawStyle(th, chalk, s) {
   const vars = [...ROLES, "heat", "cell"].map((r) => `--${r}:${s[r] || (r === "heat" ? s.hi : r === "cell" ? s.surface : s.fg)}`).join(";");
   return `<style>.mv{${vars};font-family:${s.font}}` +
     `.mv text{fill:var(--fg);font-size:14px;dominant-baseline:middle}` +
@@ -113,26 +160,28 @@ function styleBlock(skinName, chalk) {
     `.mv .probe{fill:var(--hi)}.mv .cap{font-size:15px}` +
     `.mv .selbox{fill:none;stroke:var(--q);stroke-width:2;stroke-dasharray:5 4;pointer-events:none}` +
     `.mv.pick [data-id]{cursor:pointer}.mv.pick [data-id]:hover>*{opacity:.85}` +
-    `.mv.board .s.r-hi,.mv.board .s.r-o,.mv.board .s.r-x{stroke:var(--line)!important;stroke-width:${s.stroke}}` +
+    `.mv.teacher .s.r-hi,.mv.teacher .s.r-o,.mv.teacher .s.r-x{stroke:var(--line)!important;stroke-width:${s.stroke}}` +
     `.mv .mark{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:2.6}.mv .ghost{fill:none;stroke:var(--fg);opacity:.28;stroke-width:1.2}` +
     `.mv .ledge text{fill:var(--mut);font-size:10px}.mv .serif{font-family:'Iowan Old Style',Georgia,'Times New Roman',serif}` +
-    `.mv.board .title{fill:var(--hi);font-size:26px}.mv.board .foot{fill:var(--hi);font-size:14px}.mv.board .formula{font-size:22px}</style>` +
-    (skinName === "chalk" ? chalkDefs(chalk) : "");
+    `.mv.slots .title{fill:var(--hi);font-size:26px}.mv.slots .foot{fill:var(--hi);font-size:14px}.mv.slots .formula{font-size:22px}` +
+    `.mv.theme-ink .title{fill:var(--fg)}.mv.theme-notebook .title{fill:var(--q)}.mv.theme-whiteboard .title{fill:var(--fg)}</style>` +
+    (th.hand || th.grain ? chalkDefs(chalk, th.grain) : "");
 }
-function chalkDefs(level) {
-  const c = CHALK[level] || CHALK.tidy;
+function chalkDefs(level, amount = 1) {
+  const c0 = CHALK[level] || CHALK.tidy;
+  const c = { ...c0, grain: 0.6 + (c0.grain - 0.6) * (amount || 0) };
   const U = `filterUnits="userSpaceOnUse" x="0" y="0" width="${W}" height="${H}"`;
-  const grain = `<filter id="grain" ${U}><feTurbulence type="fractalNoise" baseFrequency="1.15" numOctaves="1" seed="3" result="n"/><feColorMatrix in="n" type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 -${c.grain} 1.75" result="m"/><feComposite in="SourceGraphic" in2="m" operator="in"/></filter>`;
-  const smudge = `<filter id="smudge" ${U}><feGaussianBlur stdDeviation="1.6"/></filter>`;
-  const slate = `<filter id="slate" ${U}><feTurbulence type="fractalNoise" baseFrequency="0.011 0.018" numOctaves="3" seed="11"/><feColorMatrix type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .085 -.012"/></filter>`;
-  return `<defs>${grain}${smudge}${slate}${[1, 2, 3].map((n) => `<filter id="slip${n}" filterUnits="userSpaceOnUse" x="0" y="0" width="${W}" height="${H}"><feTurbulence type="fractalNoise" baseFrequency="${0.02 * n}" numOctaves="2" seed="${n * 7}"/><feDisplacementMap in="SourceGraphic" scale="${r1(c.scale * n * 0.7)}"/></filter>`).join("")}</defs>`;
+  const grain = `<filter id="${fid("grain")}" ${U}><feTurbulence type="fractalNoise" baseFrequency="1.15" numOctaves="1" seed="3" result="n"/><feColorMatrix in="n" type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 -${c.grain} 1.75" result="m"/><feComposite in="SourceGraphic" in2="m" operator="in"/></filter>`;
+  const smudge = `<filter id="${fid("smudge")}" ${U}><feGaussianBlur stdDeviation="1.6"/></filter>`;
+  const slate = `<filter id="${fid("slate")}" ${U}><feTurbulence type="fractalNoise" baseFrequency="0.011 0.018" numOctaves="3" seed="11"/><feColorMatrix type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .085 -.012"/></filter>`;
+  return `<defs>${grain}${smudge}${slate}${[1, 2, 3].map((n) => `<filter id="${fid("slip" + n)}" filterUnits="userSpaceOnUse" x="0" y="0" width="${W}" height="${H}"><feTurbulence type="fractalNoise" baseFrequency="${0.02 * n}" numOctaves="2" seed="${n * 7}"/><feDisplacementMap in="SourceGraphic" scale="${r1(c.scale * n * 0.7)}"/></filter>`).join("")}</defs>`;
 }
 function chalkAttr(id, length, skin, level) {
-  if (skin !== "chalk") return "";
+  if (skin !== "hand") return "";
   const c = CHALK[level] || CHALK.tidy;
   const h = hash(id);
   const p = clamp(c.p * (0.4 + Math.min(length, 400) / 400));
-  const filt = h < p ? ` filter="url(#slip${1 + Math.floor(hash(id + "f") * 3)})"` : "";
+  const filt = h < p ? ` filter="url(#${fid("slip" + (1 + Math.floor(hash(id + "f") * 3)))})"` : "";
   return filt;
 }
 
@@ -195,7 +244,7 @@ function boxSvg(e, st, text, ctx, opts = {}) {
   const [x, y, w, h] = e.box;
   const rx = opts.rx ?? 6;
   const fillRole = opts.fill ? ` style="fill:var(--${opts.fill});fill-opacity:${opts.fillOpacity ?? 0.18}"` : "";
-  if (ctx.skin === "chalk" && !opts.round) {
+  if (ctx.skin === "hand" && !opts.round) {
     let s = `<rect x="${r1(x)}" y="${r1(y)}" width="${r1(w)}" height="${r1(h)}" style="fill:${opts.fill ? `var(--${opts.fill})` : "var(--surface)"};fill-opacity:${opts.fill ? opts.fillOpacity ?? 0.18 : 1};stroke:none"/>`;
     s += `<path class="ln s${roleClass(st)}" d="${chalkBox(e.id, x, y, w, h, ctx.chalk)}" style="fill:none"${dash(st, e.len)}${chalkAttr(e.id, e.len, ctx.skin, ctx.chalk)}/>`;
     if (text !== undefined && text !== "") {
@@ -220,7 +269,7 @@ function lineSvg(id, pts, st, ctx, cls = "ln", arrow = false) {
   let len = 0;
   for (let i = 1; i < pts.length; i++) len += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
   let s = `<path class="${cls}${roleClass(st)}" d="${d}"${dash(st, len)}${chalkAttr(id, len, ctx.skin, ctx.chalk)}/>`;
-  if (ctx.skin === "chalk" && cls === "ln") s += `<path class="ghost" d="${d}" transform="translate(0.8 0.6)"${dash(st, len)}/>`;
+  if (ctx.skin === "hand" && ctx.ghost && cls === "ln") s += `<path class="ghost" d="${d}" transform="translate(0.8 0.6)"${dash(st, len)}/>`;
   if (arrow && pts.length > 1 && st.draw > 0.85) {
     const [a, b] = [pts[pts.length - 2], pts[pts.length - 1]];
     const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
@@ -330,7 +379,7 @@ const COMPONENTS = {
     const y0 = c.title ? b[1] + th : b[1] + th + (b[3] - th - bh - ch * rows) / 2; // titled grids line up at the top
     const flat = vals.flat().map((v) => Number(v) || 0);
     const max = c.max || Math.max(1e-9, ...flat.map(Math.abs)); // share `max` across panels to keep one scale
-    const board = ctx.skin === "chalk";
+    const board = ctx.skin === "hand" || ctx.gridMatrix;
     const out = [];
     for (let r = 0; r < rows; r++) for (let q = 0; q < cols; q++) {
       const v = vals[r] ? vals[r][q] : "";
@@ -561,7 +610,7 @@ function layout(spec) {
       items.forEach((it, i) => { const ih = (h - gap * (n - 1)) * hs[i] / sum; place(it, [x, cy, w, ih]); cy += ih + gap; });
     }
   }
-  const onBoard = (spec.skin || "paper") === "chalk";
+  const onBoard = theme(spec.skin || "paper", spec.theme).slots;
   const top = onBoard && spec.title && spec.board_title !== false ? 54 : PAD;
   const bottom = (spec.captions === false ? 0 : 28) + (onBoard && spec.formula ? 34 : 0) + (onBoard && spec.note ? 22 : 0);
   const area = [PAD, top, W - 2 * PAD, H - top - PAD - bottom];
@@ -639,8 +688,10 @@ export function scopeFor(spec, params = {}) {
 export function render(spec, opts = {}) {
   const warnings = [];
   const skin = opts.skin || spec.skin || "paper";
-  const chalk = opts.chalk || spec.chalk || "tidy";
-  const ctx = { skin, chalk, resolve: opts.resolveAsset, allowData: !!opts.allowDataImages };
+  const chalk = opts.chalk || spec.chalk || spec.hand || "tidy";
+  const th = theme(skin, opts.skin ? null : spec.theme);
+  SCOPE = "m" + Math.floor(hash(JSON.stringify([th, chalk])) * 1e9).toString(36);
+  const ctx = { skin: th.hand ? "hand" : "flat", style: th.name, chalk, ghost: th.ghost, gridMatrix: th.grid, resolve: opts.resolveAsset, allowData: !!opts.allowDataImages };
   const selected = new Set(opts.selected || []);
   const tips = spec.tips || {};
   const scope = scopeFor(spec, opts.params || {});
@@ -735,7 +786,7 @@ export function render(spec, opts = {}) {
   if (!withhold) for (const sel of (steps[step] || {}).hi || []) for (const one of expand(sel, scope, ids)) for (const id of markTargets(one)) markRole.set(id, "hi");
   const freshRole = new Set();
   for (const role of ["o", "x"]) for (const sel of cur[role] || []) for (const one of expand(sel, scope, ids)) for (const id of markTargets(one)) freshRole.add(id);
-  const board = skin === "chalk";
+  const board = th.marks === "teacher";
   const scanSel = cur.scan ? interpolate(cur.scan, scope) : null;
   let scanOrder = [];
   if (scanSel) {
@@ -769,8 +820,8 @@ export function render(spec, opts = {}) {
     if (dims.has(e.id) && !hiSet.has(e.id)) opacity = Math.min(opacity, 0.15);
     let svg = e.draw(st, e);
     if (!svg) continue;
-    const smudged = board && dims.has(e.id) && !hiSet.has(e.id);
-    if (opacity < 1 || dy || smudged) svg = `<g opacity="${r1((smudged ? 0.24 : opacity) * 100) / 100}" transform="translate(0 ${r1(dy)})"${smudged ? ' filter="url(#smudge)"' : ""}>${svg}</g>`;
+    const smudged = th.hand && dims.has(e.id) && !hiSet.has(e.id);
+    if (opacity < 1 || dy || smudged) svg = `<g opacity="${r1((smudged ? 0.24 : opacity) * 100) / 100}" transform="translate(0 ${r1(dy)})"${smudged ? ' filter="url(#${fid("smudge")})"' : ""}>${svg}</g>`;
     const mr = markRole.get(e.id) || (scanOrder.length && st.role === "hi" && scanOrder.includes(e.id) ? "hi" : null);
     if (board && mr) {
       const p = local === Infinity ? 1 : mr === "hi" ? clamp(local / 0.7) : freshRole.has(e.id) || [...freshRole].some((f) => e.id === f + ".grid") ? clamp(local / 0.6) : 1;
@@ -809,32 +860,68 @@ export function render(spec, opts = {}) {
 
   // caption
   const say = cur.say || cur.caption;
-  if (say && spec.captions !== false) parts.push(`<text class="cap" x="${W / 2}" y="${board ? (spec.note ? H - 8 : H - 24) : H - 18}" text-anchor="middle">${esc(interpolate(say, scope))}</text>`);
+  if (say && spec.captions !== false) parts.push(`<text class="cap" x="${W / 2}" y="${th.slots ? (spec.note ? H - 8 : H - 24) : H - 18}" text-anchor="middle">${esc(interpolate(say, scope))}</text>`);
 
-  const sk = SKINS[skin] || SKINS.paper;
-  const back = board ? boardBackground(spec, sk) : `<rect width="${W}" height="${H}" fill="${sk.bg}"/>`;
-  if (board) {
+  const back = background(spec, th);
+  if (th.slots) {
     if (spec.title && spec.board_title !== false) parts.push(`<text class="title" x="26" y="30">${esc(interpolate(spec.title, scope))}</text>`);
     if (spec.formula) parts.push(`<text class="formula serif" x="26" y="${H - (spec.note ? 58 : 34)}">${esc(interpolate(spec.formula, scope))}</text>`);
     if (spec.note) parts.push(`<text class="foot" x="26" y="${H - 24}">${esc(interpolate(spec.note, scope))}</text>`);
   }
-  const content = board ? `<g filter="url(#grain)">${parts.join("")}</g>${spec.ledge ? boardLedge(spec) : ""}` : parts.join("");
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" class="mv${board ? " board" : ""}${opts.interactive ? " pick" : ""}" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${styleBlock(skin, chalk)}${back}${content}</svg>`;
+  const content = (th.grain ? `<g filter="url(#${fid("grain")})">${parts.join("")}</g>` : parts.join("")) + (spec.ledge ? boardLedge(spec) : "");
+  const cls = ["mv", SCOPE, `theme-${th.base}`, board ? "teacher" : "", th.slots ? "slots" : "", th.hand ? "hand" : "", opts.interactive ? "pick" : ""].filter(Boolean).join(" ");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" class="${cls}" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${styleBlock(th, chalk)}${back}${content}</svg>`;
   const { duration } = timeline(spec);
   const visible = [...parts.join("").matchAll(/data-id="([^"]+)"/g)].map((m) => m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&"));
   return { svg, ids, visible, boxes: Object.fromEntries(elements.map((e) => [e.id, e.box.map(r1)])), elements: elements.map((e) => ({ id: e.id, kind: e.kind, text: e.text })), warnings, steps: steps.length, duration, step };
 }
 
 // ---------------------------------------------------------------- Mantle 黑板: board and chalk ledge
+function background(spec, th) {
+  const c = th.colors;
+  const bgc = (th.background && th.background.color) || c.bg;
+  const kind = (th.background && th.background.kind) || th.bg;
+  const rounded = kind === "plain" ? "" : ' rx="14"';
+  const lines = (step, color, dx = true, dy = true) => {
+    let d = "";
+    if (dx) for (let x = step; x < W; x += step) d += `M${x} 0V${H}`;
+    if (dy) for (let y = step; y < H; y += step) d += `M0 ${y}H${W}`;
+    return `<path d="${d}" stroke="${color}" stroke-width="1"/>`;
+  };
+  switch (kind) {
+    case "board": return boardBackground(spec, { bg: bgc });
+    case "whiteboard":
+      return `<defs><linearGradient id="${fid("wbg")}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset=".55" stop-color="${bgc}"/><stop offset="1" stop-color="#eef1f3"/></linearGradient></defs><rect width="${W}" height="${H}"${rounded} fill="url(#${fid("wbg")})" stroke="#c9ced6" stroke-width="3"/>` +
+        `<path d="M40 ${H - 30} q140 -18 300 -6" stroke="rgba(34,48,74,.05)" stroke-width="18" fill="none" stroke-linecap="round"/>`;
+    case "ruled": {
+      let d = "";
+      for (let y = 46; y < H; y += 22) d += `M0 ${y}H${W}`;
+      return `<rect width="${W}" height="${H}"${rounded} fill="${bgc}"/><path d="${d}" stroke="rgba(53,87,168,.16)" stroke-width="1"/><path d="M52 0V${H}" stroke="rgba(192,57,43,.35)" stroke-width="1.2"/>`;
+    }
+    case "rice":
+      return `<rect width="${W}" height="${H}"${rounded} fill="${bgc}"/><rect width="${W}" height="${H}"${rounded} filter="url(#${fid("slate")})" opacity=".5"/>` +
+        `<rect x="${W - 46}" y="16" width="26" height="26" rx="3" fill="none" stroke="${c.hi}" stroke-width="1.6" opacity=".75"/><text x="${W - 33}" y="30" text-anchor="middle" style="font-size:13px;fill:${c.hi}">墨</text>`;
+    case "blueprint":
+      return `<rect width="${W}" height="${H}"${rounded} fill="${bgc}"/>${lines(12, "rgba(234,243,255,.06)")}${lines(60, "rgba(234,243,255,.16)")}` +
+        `<rect x="6" y="6" width="${W - 12}" height="${H - 12}" rx="10" fill="none" stroke="rgba(234,243,255,.35)" stroke-dasharray="2 4"/>`;
+    case "grid": return `<rect width="${W}" height="${H}"${rounded} fill="${bgc}"/>${lines(24, "rgba(128,128,128,.12)")}`;
+    case "dots": {
+      let d = "";
+      for (let x = 20; x < W; x += 20) for (let y = 20; y < H; y += 20) d += `M${x} ${y}h0.01`;
+      return `<rect width="${W}" height="${H}"${rounded} fill="${bgc}"/><path d="${d}" stroke="rgba(128,128,128,.35)" stroke-width="2" stroke-linecap="round"/>`;
+    }
+    default: return `<rect width="${W}" height="${H}" fill="${bgc}"/>`;
+  }
+}
 function boardBackground(spec, sk) {
   // deep navy, a faint square grid like graph lines on the board, soft vignette; rounded like product panels
   const g = 24;
   let grid = "";
   for (let x = g; x < W; x += g) grid += `M${x} 0V${H}`;
   for (let y = g; y < H; y += g) grid += `M0 ${y}H${W}`;
-  return `<defs><radialGradient id="bgv" cx="50%" cy="42%" r="75%"><stop offset="0" stop-color="#223058"/><stop offset="1" stop-color="${sk.bg}"/></radialGradient></defs>` +
-    `<rect width="${W}" height="${H}" rx="14" fill="url(#bgv)"/><path d="${grid}" stroke="rgba(238,241,246,.045)" stroke-width="1"/>` +
-    `<rect width="${W}" height="${H}" rx="14" filter="url(#slate)" opacity=".7"/>`;
+  return `<defs><radialGradient id="${fid("bgv")}" cx="50%" cy="42%" r="75%"><stop offset="0" stop-color="#223058"/><stop offset="1" stop-color="${sk.bg}"/></radialGradient></defs>` +
+    `<rect width="${W}" height="${H}" rx="14" fill="url(#${fid("bgv")})"/><path d="${grid}" stroke="rgba(238,241,246,.045)" stroke-width="1"/>` +
+    `<rect width="${W}" height="${H}" rx="14" filter="url(#${fid("slate")})" opacity=".7"/>`;
 }
 const STICK = ["hi", "q", "o", "x", "k", "v", "teal"];
 function boardLedge(spec) {
