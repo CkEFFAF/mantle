@@ -14,6 +14,7 @@ from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.research.archive import Archive
 from mantle.research.boards import Boards, warnings
 from mantle.research.exports import export_table
+from mantle.substrate.database import Database
 from mantle.substrate.experiments import PostgresExperimentStore
 from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_boards import PostgresBoardStore
@@ -88,6 +89,10 @@ async def boards(request: Request) -> Boards:
     db = await identity_database(request)
     ids: IdSource = request.app.state.research_ids
     clock: Clock = request.app.state.research_clock
+    return build_boards(db, ids, clock)
+
+
+def build_boards(db: Database, ids: IdSource, clock: Clock) -> Boards:
     return Boards(
         PostgresBoardStore(db),
         Archive(PostgresResearchStore(db), ids, clock.now),

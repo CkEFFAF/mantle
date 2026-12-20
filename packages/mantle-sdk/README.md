@@ -126,6 +126,33 @@ formats are `markdown`, `latex` (requires booktabs) and `csv`. Set `--decimals`
 from 0 to 8. Use `--no-bold-best`, `--no-underline-second` or `--no-sources`
 to disable rank styling or LaTeX source comments.
 
+## Weekly reports and manuscript checks
+
+Use the account time zone to select the current calendar week (`this`) or the
+previous one (`last`, the default for generation). Reports use a fixed template.
+Manual regeneration updates that week's report. Copying Markdown never sends a
+message to a group chat.
+
+```sh
+python -m mantle_sdk report list --period this
+python -m mantle_sdk report generate --period last --text > week.md
+python -m mantle_sdk draft check manuscript.md
+python -m mantle_sdk draft check manuscript.md --doc-id "$DOCUMENT_ID"
+```
+
+```python
+client = mantle.connect()
+reports = client.reports("last")
+weekly = client.report_generate("this")
+review = client.draft_check("Evidence {{table:T-1}} and {{finding:F-03}}")
+```
+
+The check sends the UTF-8 text to the project server. The default operation only
+returns material statuses and warnings. Supplying `--doc-id` (or `doc_id=`) also
+replaces the selected library document's research references with those in the
+submitted text. This requires read and write access. It leaves the document
+body unchanged. Check the complete draft before replacing references.
+
 ## Read diagnosis drafts
 
 Server rules can request a diagnosis from the assigned research bot. Use a token

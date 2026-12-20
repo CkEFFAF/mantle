@@ -81,6 +81,7 @@ from .duty_jobs import duty_worker
 from .model_router import RouterCaller, process_router, query_embedding
 from .quarantine import allowed_preload, isolate_selected, isolated_reader
 from .readiness import DatabaseProvider
+from .report_jobs import ReportWake, follow_reports
 from .routes.daily import build_inbox
 from .routes.learning import bot_callables as learning_callables
 from .routes.learning_content import content_callables
@@ -728,6 +729,8 @@ def _routing_worker(app: FastAPI, database: Database) -> Worker:
 
 def on_event(app: FastAPI, stream: StreamEvent) -> None:
     event = stream.event
+    if event.type == "research.run.ended":
+        app.state.report_wake.receive(stream)
     if event.type in ("task.created", "task.updated", "run.ended"):
         app.state.supervision_run_wake.set()
     if event.type == "run.ended" and event.payload.get("status") in ("cancelled", "paused", "lost"):
@@ -806,7 +809,7 @@ async def run_supervision(app: FastAPI, config: Settings) -> AsyncIterator[None]
 
     routes = asyncio.create_task(follow_routes(), name="mantle-routing")
     runs = asyncio.create_task(follow_runs(), name="mantle-supervision")
-    followers = [routes, runs]
+    followers = [routes, runs, asyncio.create_task(follow_reports(app), name="mantle-reports")]
     if getattr(app.state, "run_bots", True):
         followers.append(asyncio.create_task(follow_duties(), name="mantle-duties"))
     if "m4" in config.features:
@@ -828,4 +831,5 @@ def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
     app.state.supervision_clock = clock
     app.state.supervision_ids = ids
     app.state.supervision_wake = asyncio.Event()
+    app.state.report_wake = ReportWake()
     app.state.supervision_run_wake = asyncio.Event()

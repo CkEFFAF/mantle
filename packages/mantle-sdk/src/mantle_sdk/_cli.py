@@ -6,7 +6,7 @@
     finding list|add|status    claim list|add|check
     baseline list|reported|reproduced
     run show|mark|summary|events|diagnoses      link add|back      error-class add
-    board list|show|create|update|refresh
+    board list|show|create|update|refresh     report list|generate      draft check
     snapshot --print|list|show|create|status|version    export table
 
 ``MANTLE_URL``, ``MANTLE_TOKEN`` and ``MANTLE_SCOPE`` configure the server and project. Output is
@@ -34,6 +34,8 @@ GROUPS = (
     "link",
     "error-class",
     "board",
+    "report",
+    "draft",
     "snapshot",
     "export",
 )
@@ -208,6 +210,17 @@ def _parser() -> argparse.ArgumentParser:
     ea.add_argument("pattern")
     ea.add_argument("--field", default="message", choices=("exc_type", "message", "stderr"))
 
+    report = g.add_parser("report").add_subparsers(dest="action", required=True)
+    report.add_parser("list").add_argument("--period", choices=("this", "last"))
+    generate = report.add_parser("generate")
+    generate.add_argument("--period", choices=("this", "last"), default="last")
+    generate.add_argument("--text", action="store_true", help="Write only the Markdown report")
+    draft = g.add_parser("draft").add_subparsers(dest="action", required=True).add_parser("check")
+    draft.add_argument("path", type=Path, help="UTF-8 manuscript file to send for checking")
+    draft.add_argument(
+        "--doc-id", help="Replace references on this library document (requires write access)"
+    )
+
     board = g.add_parser("board").add_subparsers(dest="action", required=True)
     board.add_parser("list")
     for action in ("show", "refresh"):
@@ -263,6 +276,17 @@ def _json_file(path: Path) -> dict[str, Any]:
 
 def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911, PLR0912
     g, a = args.group, getattr(args, "action", None)
+    if g == "report":
+        if a == "list":
+            return client.reports(args.period)
+        return client.report_generate(args.period)
+    if g == "draft":
+        try:
+            with args.path.open(encoding="utf-8-sig") as manuscript:
+                text = manuscript.read(262145)
+        except (OSError, ValueError):
+            raise MantleError("Could not read the draft file") from None
+        return client.draft_check(text, doc_id=args.doc_id)
     if g == "board":
         if a == "list":
             return client.boards()
@@ -444,6 +468,12 @@ def main(argv: list[str]) -> int:
     except MantleError as error:
         print(f"mantle: {error}", file=sys.stderr)
         return 1
+    if args.group == "report" and args.action == "generate" and args.text:
+        if not isinstance(result.get("body"), str):
+            print("mantle: Invalid weekly report response", file=sys.stderr)
+            return 1
+        sys.stdout.write(result["body"])
+        return 0
     if args.group == "export" and args.text:
         for warning in result["warnings"]:
             print(f"mantle: {warning}", file=sys.stderr)

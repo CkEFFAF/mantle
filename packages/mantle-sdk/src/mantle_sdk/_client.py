@@ -530,6 +530,40 @@ class Client:
             raise MantleError("Invalid comparison table response")
         return {"text": result["text"], "warnings": warnings}
 
+    # --- weekly reports and manuscript checks -----------------------------------------------
+    def reports(
+        self, period: str | None = None, *, scope: str | None = None
+    ) -> list[dict[str, Any]]:
+        if period not in (None, "this", "last"):
+            raise MantleError("Expected this or last week")
+        return self._objects(
+            "GET", "/v1/research/reports" + _q(scope=self._scope(scope), period=period)
+        )
+
+    def report_generate(self, period: str = "last", *, scope: str | None = None) -> dict[str, Any]:
+        """Generate the deterministic template for the project's local calendar week."""
+        if period not in ("this", "last"):
+            raise MantleError("Expected this or last week")
+        return self._object(
+            "POST", "/v1/research/reports/generate", {"scope": self._scope(scope), "period": period}
+        )
+
+    def draft_check(
+        self, text: str, *, doc_id: str | None = None, scope: str | None = None
+    ) -> dict[str, Any]:
+        """Check a draft. Only attach references when passed an explicit document UUID."""
+        if not isinstance(text, str) or len(text) > 262144:
+            raise MantleError("Expected a draft of at most 262144 characters")
+        body = {"scope": self._scope(scope), "text": text}
+        if doc_id is not None:
+            body["doc_id"] = _research_id(doc_id)
+        result = self._object("POST", "/v1/research/drafts/check", body)
+        for key in ("materials", "warnings"):
+            rows = result.get(key)
+            if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+                raise MantleError("Invalid draft check response")
+        return {"materials": result["materials"], "warnings": result["warnings"]}
+
     # --- links ------------------------------------------------------------------------------
     def link(
         self,

@@ -561,3 +561,6 @@ def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:
     from .research_boards import router as boards_router
 
     app.include_router(boards_router)
+    from .research_reports import router as reports_router
+
+    app.include_router(reports_router)
