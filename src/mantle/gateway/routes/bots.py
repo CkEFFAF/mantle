@@ -24,6 +24,7 @@ from mantle.core.principal import Principal
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.runtime.permissions import ActionRequest, Amount, evaluate
+from mantle.runtime.research_policy import RESEARCH_READS, RESEARCH_WRITES
 from mantle.substrate.bots import PostgresBotStore, PostgresTemplateStore
 from mantle.substrate.bots_protocol import (
     Bot,
@@ -56,6 +57,7 @@ from ..authentication import (
     RecentPrincipal,
     identity_database,
     require_grant,
+    require_step_up,
 )
 from ..idempotency import IdempotentRequest, WriteResponse
 from ..skills import BUILTINS
@@ -206,6 +208,7 @@ class UpdateBot(BaseModel):
     runtime: Runtime | None = None
     executor: Executor | None = None
     skills: list[Mount] | None = Field(default=None, max_length=MAX_SKILLS)
+    research_tools: list[str] | None = Field(default=None, max_length=17)
 
 
 class PermissionMode(Policy):
@@ -468,11 +471,21 @@ async def _update(
 
 @router.patch("/v1/bots/{bot_id}", openapi_extra=_READ, responses=_ERRORS)
 async def update_bot(
-    bot_id: UUID, body: UpdateBot, principal: BrowserPrincipal, found: Found
+    request: Request, bot_id: UUID, body: UpdateBot, principal: BrowserPrincipal, found: Found
 ) -> BotReply:
     tenant = principal.tenant()
-    if await found.bots.get(tenant, bot_id) is None:
+    current = await found.bots.get(tenant, bot_id)
+    if current is None:
         _not_found()
+    tools = None
+    if body.research_tools is not None:
+        await require_step_up(request, principal)
+        grants = set(body.research_tools)
+        known = RESEARCH_READS | RESEARCH_WRITES.keys()
+        if not grants <= known or len(grants) != len(body.research_tools):
+            _invalid("Unknown or duplicate research tool")
+        # This surface can never grant arbitrary tools or revoke unrelated capabilities.
+        tools = (*(name for name in current.tools if name not in known), *sorted(grants))
     projects = None if body.projects is None else list(dict.fromkeys(body.projects))
     if projects is not None:
         await _check_projects(found, tenant, projects)
@@ -490,6 +503,7 @@ async def update_bot(
             _not_found()
     changes = BotChanges(
         skills=skills,
+        tools=tools,
         name=body.name,
         avatar_color=body.avatar_color,
         instructions=body.instructions,

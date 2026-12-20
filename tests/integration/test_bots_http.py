@@ -217,6 +217,28 @@ async def test_bot_http_journey(
                 path, json={"version": attached.json()["version"], "skills": []}, headers=headers
             )
             assert cleared.status_code == 200 and not cleared.json()["skills"]
+
+            # Research proposals require a fresh confirmation. No generic tool grants.
+            revision = cleared.json()["version"]
+            grants = {"version": revision, "research_tools": ["research.idea.create"]}
+            assert (
+                await stranger.patch(path, json=grants, headers=stranger_headers)
+            ).status_code == 404
+            for tools in (["device.run"], ["research.idea.create"] * 2):
+                response = await owner.patch(
+                    path, json=dict(grants, research_tools=tools), headers=headers
+                )
+                assert response.status_code == 422
+            issued = await owner.patch(path, json=grants, headers=headers)
+            assert issued.status_code == 200
+            assert issued.json()["tools"] == [*cleared.json()["tools"], "research.idea.create"]
+            assert (await owner.patch(path, json=grants, headers=headers)).status_code == 409
+            renewed = await login(owner, OWNER, step_up=False)
+            revoke = {"version": revision + 1, "research_tools": []}
+            assert (await owner.patch(path, json=revoke, headers=renewed)).status_code == 401
+            renewed = await login(owner, OWNER)
+            removed = await owner.patch(path, json=revoke, headers=renewed)
+            assert removed.status_code == 200 and removed.json()["tools"] == cleared.json()["tools"]
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             owners = ([OWNER, STRANGER],)

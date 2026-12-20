@@ -82,7 +82,7 @@ _UPDATE = f"""
     UPDATE public.bots SET
       name = $3, avatar_color = $4, instructions = $5, projects = $6, model_profiles = $7,
       permission_mode = $8, notify = $9, max_concurrent_runs = $10, night_policy = $11,
-      home_device = $12, allowed_devices = $13, status = $14, executor = $16,
+      home_device = $12, allowed_devices = $13, status = $14, executor = $16, tools = $17,
       version = version + 1, updated_at = $15
     WHERE id = $1 AND version = $2
     RETURNING {_COLUMNS}
@@ -285,6 +285,7 @@ class PostgresBotStore:
                 merged.status,
                 now,
                 to_executor(merged.runtime),
+                merged.tools,
             )
             if row is None:
                 raise BotConflict(current.version)
@@ -342,6 +343,7 @@ class PostgresBotStore:
                                 "home_device",
                                 "allowed_devices",
                                 "skills",
+                                "tools",
                             }
                             & inverse.keys()
                         ),

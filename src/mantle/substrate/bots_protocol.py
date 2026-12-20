@@ -111,6 +111,7 @@ class BotChanges:
     status: BotStatus | None = None
     runtime: JsonObject | None = None
     skills: tuple[SkillBinding, ...] | None = None
+    tools: tuple[str, ...] | None = None
 
 
 def apply_changes(current: Bot, changes: BotChanges) -> Bot:
@@ -137,6 +138,7 @@ def apply_changes(current: Bot, changes: BotChanges) -> Bot:
         allowed_devices=current.allowed_devices
         if changes.allowed_devices is None
         else list(changes.allowed_devices),
+        tools=current.tools if changes.tools is None else list(changes.tools),
         skills=current.skills if changes.skills is None else changes.skills,
         runtime=current.runtime if changes.runtime is None else dict(changes.runtime),
     )
