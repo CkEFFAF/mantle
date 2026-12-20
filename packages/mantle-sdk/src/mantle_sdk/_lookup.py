@@ -36,9 +36,13 @@ def _text(value: object, limit: int) -> bool:
     return True
 
 
-def validate(scope: str, operation: str, arguments: dict[str, Any]) -> None:
+def validate_scope(scope: str) -> None:
     if not isinstance(scope, str) or not _SCOPE.fullmatch(scope):
         raise MantleError("Expected an owned research project scope")
+
+
+def validate(scope: str, operation: str, arguments: dict[str, Any]) -> None:
+    validate_scope(scope)
     if operation == "research.ideas" and not arguments:
         return
     if operation == "research.search":

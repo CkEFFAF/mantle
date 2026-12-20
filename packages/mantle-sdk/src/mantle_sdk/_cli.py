@@ -8,6 +8,7 @@
     run show|mark|summary|events|diagnoses      link add|back      error-class add
     board list|show|create|update|refresh     report list|generate      draft check
     snapshot --print|list|show|create|status|version    export table
+    record show|config|derive|inherit|template|set-template|notes|attach|board|freeze|discuss
     audit list    candidate list|show    lookup ideas|idea|variant|search|backlinks
 
 ``MANTLE_URL``, ``MANTLE_TOKEN`` and ``MANTLE_SCOPE`` configure the server and project. Output is
@@ -35,6 +36,7 @@ GROUPS = (
     "link",
     "error-class",
     "board",
+    "record",
     "audit",
     "candidate",
     "lookup",
@@ -66,6 +68,63 @@ def _kv(values: list[str]) -> dict[str, Any]:
         except ValueError:
             out[key] = raw
     return out
+
+
+def _record_parser(parser: argparse.ArgumentParser) -> None:
+    actions = parser.add_subparsers(dest="action", required=True)
+    show = actions.add_parser("show", help="Read an experiment record")
+    show.add_argument("idea_id")
+    show.add_argument("--variant-id")
+    actions.add_parser("config", help="Read effective config and origins").add_argument(
+        "variant_id"
+    )
+    actions.add_parser("inherit", help="Convert a copied config to inheritance").add_argument(
+        "variant_id"
+    )
+    derive = actions.add_parser("derive", help="Derive a variant with inherited config")
+    derive.add_argument("idea_id")
+    derive.add_argument("parent_id")
+    derive.add_argument("slug")
+    derive.add_argument("title")
+    derive.add_argument("--change", default="")
+    source = derive.add_mutually_exclusive_group()
+    source.add_argument("--overrides", type=Path, help="Overrides JSON file")
+    source.add_argument("--config", type=Path, help="Full configuration JSON file")
+    derive.add_argument(
+        "--notes", type=Path, help="Rationale, sources, hypothesis and expectations JSON file"
+    )
+    actions.add_parser("template", help="Read the project record template")
+    template = actions.add_parser("set-template", help="Write a record template (default: project)")
+    template.add_argument("path", type=Path, help="Template JSON file")
+    target = template.add_mutually_exclusive_group()
+    target.add_argument("--idea-id")
+    target.add_argument("--variant-id")
+    template.add_argument("--version", type=int)
+    notes = actions.add_parser("notes", help="Update a variant's research notes")
+    notes.add_argument("variant_id")
+    notes.add_argument("path", type=Path, help="Notes JSON file")
+    notes.add_argument("--version", type=int)
+    attach = actions.add_parser("attach", help="Attach an existing library asset")
+    attach.add_argument("subject", choices=("idea", "variant"))
+    attach.add_argument("subject_id")
+    attach.add_argument("asset_id")
+    board = actions.add_parser("board", help="Build a board from an idea's record")
+    board.add_argument("idea_id")
+    board.add_argument("--name")
+    freeze = actions.add_parser("freeze", help="Create a citable snapshot")
+    freeze.add_argument("idea_id")
+    freeze.add_argument("kind", choices=("table", "figure"))
+    freeze.add_argument("--variant-id")
+    discuss = actions.add_parser(
+        "discuss",
+        help="Prepare a local draft only",
+        description="Does not send a message. Confirm in the browser as the owner.",
+    )
+    discuss.add_argument("idea_id")
+    discuss.add_argument("--variant-id")
+    discuss.add_argument("--bot-id", required=True)
+    discuss.add_argument("--conversation-id", required=True)
+    discuss.add_argument("--question-file", type=Path, required=True, help="UTF-8 question file")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -214,6 +273,7 @@ def _parser() -> argparse.ArgumentParser:
     ea.add_argument("pattern")
     ea.add_argument("--field", default="message", choices=("exc_type", "message", "stderr"))
 
+    _record_parser(g.add_parser("record", help="Experiment records and config inheritance"))
     lookup = g.add_parser(
         "lookup", description="Read compact research summaries in one project."
     ).add_subparsers(dest="action", required=True)
@@ -307,8 +367,63 @@ def _json_file(path: Path) -> dict[str, Any]:
     return value
 
 
+def _discussion(args: argparse.Namespace) -> dict[str, Any]:
+    try:
+        with args.question_file.open(encoding="utf-8-sig") as source:
+            question = source.read(2001)
+    except (OSError, ValueError):
+        raise MantleError("Could not read the question file") from None
+    return Client.record_discussion_draft(
+        args.idea_id,
+        question,
+        bot_id=args.bot_id,
+        conversation_id=args.conversation_id,
+        variant_id=args.variant_id,
+    )
+
+
+def _record(args: argparse.Namespace, client: Client) -> dict[str, Any]:
+    if args.action == "show":
+        return client.record(args.idea_id, variant_id=args.variant_id)
+    if args.action == "config":
+        return client.variant_config(args.variant_id)
+    if args.action == "derive":
+        return client.record_derive(
+            args.idea_id,
+            args.parent_id,
+            args.slug,
+            args.title,
+            change=args.change,
+            overrides=_json_file(args.overrides) if args.overrides else None,
+            config=_json_file(args.config) if args.config else None,
+            notes=_json_file(args.notes) if args.notes else None,
+        )
+    if args.action == "inherit":
+        return client.variant_inherit(args.variant_id)
+    if args.action == "template":
+        return client.record_template()
+    if args.action == "set-template":
+        return client.record_set_template(
+            _json_file(args.path),
+            version=args.version,
+            idea_id=args.idea_id,
+            variant_id=args.variant_id,
+        )
+    if args.action == "notes":
+        return client.record_notes(args.variant_id, _json_file(args.path), version=args.version)
+    if args.action == "attach":
+        return client.record_attach(args.subject, args.subject_id, args.asset_id)
+    if args.action == "board":
+        return client.record_board(args.idea_id, name=args.name)
+    if args.action == "freeze":
+        return client.record_freeze(args.idea_id, args.kind, variant_id=args.variant_id)
+    raise MantleError("Unknown experiment record command")
+
+
 def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911, PLR0912
     g, a = args.group, getattr(args, "action", None)
+    if g == "record":
+        return _record(args, client)
     if g == "lookup":
         if a == "ideas":
             return client.research_ideas()
@@ -518,8 +633,10 @@ def main(argv: list[str]) -> int:
         print(json.dumps(snapshot(config, split=split), indent=2, ensure_ascii=False))
         return 0
     try:
-        client = connect(args.scope)
-        result = _do(args, client)
+        if args.group == "record" and args.action == "discuss":
+            result = _discussion(args)
+        else:
+            result = _do(args, connect(args.scope))
     except MantleError as error:
         print(f"mantle: {error}", file=sys.stderr)
         return 1

@@ -15,7 +15,7 @@ from typing import Any
 from urllib.parse import quote, urlencode
 from uuid import UUID
 
-from . import _lookup
+from . import _lookup, _records
 from ._run import MantleError, Transport, _message, http_transport
 
 
@@ -705,6 +705,166 @@ class Client:
         for row in items:
             _check_action(row, project, actor)
         return result
+
+    # --- experiment records and config inheritance -------------------------------------------
+    def record(self, idea_id: str, *, variant_id: str | None = None) -> dict[str, Any]:
+        """Retrieve one idea's record, optionally focused on a specific variant."""
+        idea = _research_id(idea_id)
+        selected = _research_id(variant_id) if variant_id is not None else None
+        row = self._object("GET", f"/v1/research/ideas/{idea}/record" + _q(variant_id=selected))
+        if (
+            not isinstance(row.get("idea"), dict)
+            or row["idea"].get("id") != idea
+            or (selected is not None and row.get("variant") != selected)
+            or not isinstance(row.get("lineage"), list)
+        ):
+            raise MantleError("Invalid experiment record response")
+        return row
+
+    def variant_config(self, variant_id: str) -> dict[str, Any]:
+        """Read the effective configuration and the origin of each key."""
+        row = self._object("GET", f"/v1/research/variants/{_research_id(variant_id)}/config")
+        if set(row) != {"config", "set_in"} or not all(isinstance(v, dict) for v in row.values()):
+            raise MantleError("Invalid variant config response")
+        return row
+
+    def record_derive(
+        self,
+        idea_id: str,
+        parent_id: str,
+        slug: str,
+        title: str,
+        *,
+        change: str = "",
+        overrides: Mapping[str, Any] | None = None,
+        config: Mapping[str, Any] | None = None,
+        notes: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Inherit a parent's config. Supply overrides or a full config, never both."""
+        if config is not None and overrides is not None:
+            raise MantleError("Specify either config or overrides")
+        body: dict[str, Any] = {
+            "idea_id": _research_id(idea_id),
+            "parent_id": _research_id(parent_id),
+            "slug": _records.text(slug, 48, required=True),
+            "title": _records.text(title, 120, required=True),
+            "change_summary": _records.text(change, 2000),
+        }
+        if overrides is not None:
+            body["overrides"] = _records.object_body(overrides)
+        if config is not None:
+            body["config"] = _records.object_body(config)
+        if notes is not None:
+            body.update(_records.notes_body(notes, derive=True))
+        result = self._object("POST", "/v1/research/variants/derive", body)
+        _research_id(result.get("id"))
+        if result.get("slug") != slug or not isinstance(result.get("overrides"), dict):
+            raise MantleError("Invalid record derivation response")
+        return result
+
+    def variant_inherit(self, variant_id: str) -> dict[str, Any]:
+        """Convert a full-copy variant to config inheritance."""
+        key = _research_id(variant_id)
+        row = self._object("POST", f"/v1/research/variants/{key}/inherit", {})
+        if row.get("id") != key or not isinstance(row.get("overrides"), dict):
+            raise MantleError("Invalid record inheritance response")
+        return row
+
+    def _record_template_path(self, scope: str | None) -> str:
+        project = self._scope(scope)
+        _lookup.validate_scope(project)
+        return "/v1/research/record-template" + _q(scope=project)
+
+    def record_template(self, *, scope: str | None = None) -> dict[str, Any]:
+        row = self._object("GET", self._record_template_path(scope))
+        return _records.check_update(row, "spec", allow_empty=True)
+
+    def record_set_template(
+        self,
+        spec: Mapping[str, Any],
+        *,
+        version: int | None = None,
+        scope: str | None = None,
+        idea_id: str | None = None,
+        variant_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Update one template. Without a subject UUID the target is the project."""
+        if sum(v is not None for v in (scope, idea_id, variant_id)) > 1:
+            raise MantleError("Expected only one record template target")
+        if idea_id is not None:
+            path = f"/v1/research/ideas/{_research_id(idea_id)}/record-template"
+        elif variant_id is not None:
+            path = f"/v1/research/variants/{_research_id(variant_id)}/record-template"
+        else:
+            path = self._record_template_path(scope)
+        body = _records.versioned({"spec": _records.spec_body(spec)}, version)
+        return _records.check_update(self._object("PUT", path, body), "spec")
+
+    def record_notes(
+        self, variant_id: str, notes: Mapping[str, Any], *, version: int | None = None
+    ) -> dict[str, Any]:
+        """Update the specified rationale, hypothesis, sources, expectations or analysis only."""
+        path = f"/v1/research/variants/{_research_id(variant_id)}/notes"
+        body = _records.versioned(_records.notes_body(notes), version)
+        return _records.check_update(self._object("PUT", path, body), "notes")
+
+    def record_attach(self, subject: str, subject_id: str, asset_id: str) -> dict[str, Any]:
+        if subject not in ("idea", "variant"):
+            raise MantleError("Expected an idea or variant")
+        path = f"/v1/research/{subject}s/{_research_id(subject_id)}/attachments"
+        row = self._object("POST", path, {"asset_id": _research_id(asset_id)})
+        return {"id": _research_id(row.get("id"))}
+
+    def record_board(self, idea_id: str, *, name: str | None = None) -> dict[str, Any]:
+        path = f"/v1/research/ideas/{_research_id(idea_id)}/record/board"
+        body = {"name": _records.text(name, 120, required=True)} if name is not None else {}
+        reply = self._object("POST", path, body)
+        if not isinstance(reply.get("name"), str):
+            raise MantleError("Invalid record board response")
+        return {"id": _research_id(reply.get("id")), "name": reply["name"]}
+
+    def record_freeze(
+        self, idea_id: str, kind: str, *, variant_id: str | None = None
+    ) -> dict[str, Any]:
+        if kind not in ("table", "figure"):
+            raise MantleError("Expected a table or figure")
+        path = f"/v1/research/ideas/{_research_id(idea_id)}/record/freeze"
+        body = {"kind": kind}
+        if variant_id is not None:
+            body["variant_id"] = _research_id(variant_id)
+        row = self._object("POST", path, body)
+        code = row.get("code")
+        prefix = "T-" if kind == "table" else "G-"
+        if (
+            not isinstance(code, str)
+            or not code.startswith(prefix)
+            or not code[2:].isdecimal()
+            or row.get("cite") != f"[[{code}]]"
+        ):
+            raise MantleError("Invalid record snapshot response")
+        return {"id": _research_id(row.get("id")), "code": code, "cite": row["cite"]}
+
+    @staticmethod
+    def record_discussion_draft(
+        idea_id: str,
+        question: str,
+        *,
+        bot_id: str,
+        conversation_id: str,
+        variant_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Prepare an unsent draft locally. Only the owner can confirm in the browser."""
+        draft: dict[str, Any] = {
+            "sent": False,
+            "requires_owner_confirmation": True,
+            "idea_id": _research_id(idea_id),
+            "bot_id": _research_id(bot_id),
+            "conversation_id": _research_id(conversation_id),
+            "question": _records.text(question, 2000, required=True),
+        }
+        if variant_id is not None:
+            draft["variant_id"] = _research_id(variant_id)
+        return draft
 
     # --- weekly reports and manuscript checks -----------------------------------------------
     def reports(
