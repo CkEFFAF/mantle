@@ -84,6 +84,7 @@ from .routes import (
     scopes,
     search,
     sharing,
+    skills,
     slider,
     step_up,
     tasks,
@@ -359,6 +360,7 @@ def create_app(
             usage.install(app, clock=clock, ids=next_id)
             routing.install(app, clock=clock)
             bots.install(app, clock=clock, ids=next_id)
+            skills.install(app, clock=clock, ids=next_id)
             install_device_work(app, clock=clock, ids=next_id)
             device_proxy.install(app, config)
             experiments.install(app, clock=clock, ids=next_id)
