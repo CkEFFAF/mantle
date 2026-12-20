@@ -227,7 +227,7 @@ function liveReaderHtml() {
     <span class="bkcrumb small muted">${esc(b.title)} / 第 ${i+1} 章</span>
     <select class="bkchsel" data-act="bkChSel" aria-label="跳到章节">${chapters.map((c,j)=>`<option value="${j}" ${i===j?'selected':''}>${j+1}. ${esc(c.title)}</option>`).join('')}</select>
     <span class="bktools"><button class="tool" data-act="bkFs" data-d="-1" aria-label="缩小字号">A−</button>
-      <button class="tool" data-act="bkFs" data-d="1" aria-label="放大字号">A+</button><button class="tool" data-act="lReader" aria-pressed="${!!S.readerView}">读者视图</button></span></div>
+      <button class="tool" data-act="bkFs" data-d="1" aria-label="放大字号">A+</button><button class="tool" data-act="lReader" aria-pressed="${!!S.readerView}">读者视图</button><button class="tool" data-act="bookNotes">学习笔记</button></span></div>
     <div class="bkgrid"><nav class="bktoc" aria-label="目录"><b class="small muted">目录</b><ol>
     ${chapters.map((c,j)=>`<li class="${i===j?'on':''}"><button data-act="bkCh" data-i="${j}" ${i===j?'aria-current="true"':''}>
       <span class="tci">${j+1}</span><span>${esc(c.title)}</span>${i===j&&count&&count===parts.length?ic('check',13):''}</button>
@@ -263,6 +263,7 @@ document.addEventListener('click', e => {
   if (!b || !LIVE.on || !activeReader(reader)) return;
   const i = Number(b.dataset.i);
   if (['dRev','dRevNo','dFeedback','dFinal','dFinalNo'].includes(b.dataset.act)) reviewAction(reader,b,i);
+  else if (b.dataset.act === 'bookNotes') openLiveNote(reader.book.space_id);
   else if (b.dataset.act === 'bkCh') void openLiveChapter(i);
   else if (b.dataset.act === 'bkSec') b.closest('.bk').querySelectorAll('.bsec')[i]?.scrollIntoView({block:'start'});
   else if (b.dataset.act === 'readerCite') showReaderCite(reader,b);

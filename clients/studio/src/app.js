@@ -3413,7 +3413,7 @@ const uid=()=>'n'+Math.random().toString(36).slice(2,8);
 const G=(...tabs)=>({t:'grp',id:uid(),tabs,act:tabs[0]});
 const SP=(dir,r,a,b)=>({t:'split',id:uid(),dir,r,a,b});
 const PN={inbox:['收件箱','inbox'],routines:['例程','repeat2'],vault:['集合','table'],cal:['日历','cal'],goals:['目标','flagS'],profile:['个人信息库','user'],digest:['AI 热点','news'],ops:['设备代办','monitor'],dreport:['每日汇报','send'],exam:['考核中心','medal'],shelf:['学习收纳','books'],book:['学习内容','book'],forge:['生成工坊','wand'],lover:['学习总览','chart'],paper:['论文阅读','book'],notes:['阅读笔记','pen'],exprec:['实验记录','flask'],queue:['实验队列','list'],kb:['研究库','books'],code:['代码','code'],base:['基线登记','flag'],report:['周报','doc2'],draft:['论文草稿','pen'],bots:['Bot 管理','shield'],exp:['实验看板','chart'],gpu:['GPU 监控','gauge'],course:['阅读','book'],visuals:['图形库','image'],kmap:['知识网','network'],topics:['学习主题','layers'],lnote:['学习笔记','pen'],review:['复习与小测','cap'],cards:['卡片库','cards'],sched:['日程','cal'],todo:['待办','check']};
-const PGROUP=[['科研',['paper','notes','exprec','queue','kb','code','exp','base','draft','report','gpu']],['管理',['bots']],['学习',['shelf','book','exam','forge','kmap','lover','course','visuals']],['日常',['inbox','cal','todo','goals','routines','vault','sched']]];
+const PGROUP=[['科研',['paper','notes','exprec','queue','kb','code','exp','base','draft','report','gpu']],['管理',['bots']],['学习',['shelf','book','exam','forge','kmap','lover','course','visuals','lnote']],['日常',['inbox','cal','todo','goals','routines','vault','sched']]];
 const PRESETS={
   research:{'阅读 + 实验':()=>SP('row',.52,G('paper','notes','kb','draft'),SP('col',.62,G('exprec','code'),G('queue','exp','base','report'))),
             '实验为主':()=>SP('row',.56,G('exprec','kb'),SP('col',.5,G('code','exp','base'),G('queue','paper'))),
