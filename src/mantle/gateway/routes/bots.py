@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
-from mantle.core.executor import to_executor, to_runtime
+from mantle.core.executor import in_placement, to_executor, to_runtime
 from mantle.core.grants import GrantOperation
 from mantle.core.permissions import (
     RESEARCH_ACTIONS,
@@ -388,6 +388,28 @@ async def _execution(
     return to_runtime(data)
 
 
+async def _initial_home(
+    request: Request,
+    principal: Principal,
+    found: Stores,
+    runtime: JsonObject | None,
+    current: Bot | None = None,
+) -> UUID | None:
+    if not runtime or runtime.get("kind") != "acp":
+        return None
+    device = UUID(str(runtime["device_id"]))
+    if current and (current.allowed_devices or current.home_device is not None):
+        if not in_placement(device, current.home_device, current.allowed_devices):
+            _invalid("Choose a device in the bot placement")
+        return None
+    # The first device selection is itself a placement change. Use the same
+    # authentication and valid-device checks as PUT /placement.
+    await require_step_up(request, principal)
+    if not await found.devices.placement_options(principal.tenant(), (device,), found.clock.now()):
+        _not_found()
+    return device
+
+
 @router.post(
     "/v1/bots",
     status_code=201,
@@ -412,6 +434,7 @@ async def create_bot(
     await _check_projects(found, tenant, projects)
 
     runtime = await _execution(tenant, found, body.executor)
+    home = await _initial_home(request, principal, found, runtime)
 
     async def create(work: UnitOfWork | None) -> WriteResponse:
         draft = BotDraft(
@@ -430,7 +453,7 @@ async def create_bot(
                 bot = await found.bots.update(
                     tenant,
                     bot.id,
-                    BotChanges(runtime=runtime),
+                    BotChanges(runtime=runtime, home_device=home),
                     bot.version,
                     found.clock.now(),
                     work=work,
@@ -492,6 +515,7 @@ async def update_bot(
     if body.runtime is not None and body.executor is not None:
         _invalid("Choose one executor format")
     runtime = await _execution(tenant, found, body.executor or body.runtime)
+    home = await _initial_home(request, principal, found, runtime, current)
     skills = None
     if body.skills is not None:
         skills = tuple(SkillBinding(m.skill_id, m.builtin, m.pinned) for m in body.skills)
@@ -513,6 +537,7 @@ async def update_bot(
         max_concurrent_runs=body.max_concurrent_runs,
         night_policy=body.night_policy,
         runtime=runtime,
+        home_device=home,
     )
     return await _update(found, principal, bot_id, changes, body.version)
 
@@ -590,6 +615,15 @@ async def set_placement(
         ids
     ):
         _not_found()
+    current = await found.bots.get(tenant, bot_id)
+    if current is None:
+        _not_found()
+    if current.version != body.version:
+        _fail(BotConflict(current.version))
+    if current.runtime.get("kind") in ("acp", "local_agent"):
+        device = UUID(str(current.runtime["device_id"]))
+        if not in_placement(device, body.home_device, body.allowed_devices):
+            _invalid("Keep the current executor in placement or change the executor first")
     try:
         bot = await found.bots.update(
             tenant,

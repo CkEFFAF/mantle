@@ -16,6 +16,7 @@ from uuid import UUID
 
 from pydantic import JsonValue
 
+from mantle.core.executor import legacy_agent, may_launch
 from mantle.core.permissions import Policy
 from mantle.core.protocol import Clock
 from mantle.core.tenancy import TenantContext
@@ -95,7 +96,7 @@ def _safe_share(args: Mapping[str, JsonValue], device: UUID) -> bool:
 
 
 def _legacy_device(bot: Bot) -> bool:
-    return bot.runtime.get("kind") == "acp" and not bot.allowed_devices and bot.home_device is None
+    return legacy_agent(bot.runtime, bot.home_device, bot.allowed_devices)
 
 
 def _active(
@@ -103,8 +104,7 @@ def _active(
 ) -> bool:
     return (
         bot.status == "active"
-        and bot.runtime.get("kind") in ("acp", "local_agent")
-        and str(bot.runtime.get("device_id")) == str(device)
+        and may_launch(bot.runtime, device, bot.home_device, bot.allowed_devices)
         and run.bot_id == task.bot_id == bot.id
         and run.task_id == task.id
         and run.device_id in (None, device)
@@ -117,11 +117,6 @@ def _active(
             or (
                 (preparing or run.checkpoint.get("acp_active_version") == bot.version)
                 and run.lease_expires_at is not None
-                and (
-                    device in bot.allowed_devices
-                    if bot.allowed_devices
-                    else device == bot.home_device
-                )
             )
         )
     )

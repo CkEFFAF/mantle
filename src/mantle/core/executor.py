@@ -1,5 +1,8 @@
 """Canonical executor descriptions and compatibility with pre-0076 bot settings."""
 
+from collections.abc import Sequence
+from uuid import UUID
+
 from .protocol import JsonObject
 
 
@@ -30,3 +33,25 @@ def to_runtime(executor: JsonObject) -> JsonObject:
         if legacy["fallback"] == "wait":
             legacy.pop("fallback")
     return legacy
+
+
+def in_placement(device: UUID, home: UUID | None, allowed: Sequence[UUID]) -> bool:
+    """An explicit allowlist always takes precedence over the preferred host."""
+    return device in allowed if allowed else home == device
+
+
+def legacy_agent(runtime: JsonObject, home: UUID | None, allowed: Sequence[UUID]) -> bool:
+    """Only old ACP settings without placement can keep running on their named host."""
+    return (
+        runtime.get("kind") == "acp" and not allowed and home is None and "fallback" not in runtime
+    )
+
+
+def may_launch(
+    runtime: JsonObject, device: UUID, home: UUID | None, allowed: Sequence[UUID]
+) -> bool:
+    return (
+        runtime.get("kind") in ("acp", "local_agent")
+        and str(runtime.get("device_id")) == str(device)
+        and (in_placement(device, home, allowed) or legacy_agent(runtime, home, allowed))
+    )

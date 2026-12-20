@@ -21,6 +21,7 @@ from uuid import UUID
 
 from pydantic import JsonValue
 
+from mantle.core.executor import in_placement, may_launch
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId, external_text, origin
@@ -330,11 +331,7 @@ class ExternalRuntime:
         if (
             bot.runtime.get("fallback") != "native"
             or not self._permissions
-            or (
-                device not in bot.allowed_devices
-                if bot.allowed_devices
-                else device != bot.home_device
-            )
+            or not in_placement(device, bot.home_device, bot.allowed_devices)
             or run.attempt != 1
             or run.checkpoint
             or handle.task.has_device_job
@@ -430,6 +427,12 @@ class ExternalRuntime:
         except (ValueError, InvalidPath):
             yield RunEvent("error", "This bot's agent settings are incomplete", {"code": "config"})
             await self._end(handle, Transition("failed", error_code="agent_config"))
+            return
+        if not may_launch(spec, device_id, bot.home_device, bot.allowed_devices):
+            yield RunEvent(
+                "error", "Agent device is outside the bot placement", {"code": "forbidden"}
+            )
+            await self._end(handle, Transition("failed", error_code="agent_forbidden"))
             return
         device = next((d for d in await self._bridge.devices(ctx) if d.id == device_id), None)
         if device is None:

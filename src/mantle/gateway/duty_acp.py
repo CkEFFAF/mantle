@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from mantle_protocol import CallResultPayload
 from pydantic import ValidationError
 
+from mantle.core.executor import may_launch
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.fabric.links import DeviceLinks, DeviceUnavailable
@@ -127,10 +128,7 @@ async def run_acp(
         raise PermissionError
     device = UUID(str(runtime.get("device_id")))
     cwd = normal_path(path)
-    if bot.allowed_devices:
-        if device not in bot.allowed_devices:
-            raise PermissionError
-    elif runtime.get("fallback") == "native" and bot.home_device != device:
+    if not may_launch(runtime, device, bot.home_device, bot.allowed_devices):
         raise PermissionError
     fallback = runtime.get("fallback") == "native" and task.executor is None
     links: DeviceLinks | None = getattr(app.state, "device_links", None)
@@ -164,6 +162,7 @@ async def run_acp(
             current is None
             or current.version != bot.version
             or current.runtime != runtime
+            or not may_launch(current.runtime, device, current.home_device, current.allowed_devices)
             or evaluate(current, action, clock.now()).result != "allow"
             or (await duties.assignments(ctx)).get(task.duty) != bot.id
             or await access.use(ctx, device, "agent", cwd, bot.id, consume=False) != root
