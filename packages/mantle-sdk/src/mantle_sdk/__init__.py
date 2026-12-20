@@ -17,4 +17,4 @@ marks it ``finished``.
 from ._run import MantleError, Run, current, finish, init, log, summary
 
 __all__ = ["MantleError", "Run", "current", "finish", "init", "log", "summary"]
-__version__ = "0.1.0"
+__version__ = "0.3.0"

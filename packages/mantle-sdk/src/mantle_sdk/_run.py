@@ -133,6 +133,9 @@ class Run:
         self._flush_every_s = flush_every_s
         self._heartbeat_every_s = heartbeat_every_s
         self.status = "running"
+        self.events: Any = None
+        """Research events (``mantle_sdk._research.Events``) when ``init`` got a scope."""
+        self.goal: dict[str, Any] | None = None
         self._thread: threading.Thread | None = None
         if background:
             self._thread = threading.Thread(target=self._loop, name="mantle-sdk", daemon=True)
@@ -213,6 +216,93 @@ class Run:
                 raise MantleError(f"Mantle refused {len(batch)} points ({status})")
             _LOG.warning("Mantle refused %d points (%s): %s", len(batch), status, _message(reply))
 
+    def attach(
+        self,
+        *,
+        scope: str,
+        variant: str | None = None,
+        config: Mapping[str, Any] | None = None,
+        seed: int | None = None,
+        data: Mapping[str, Any] | None = None,
+        goal: Mapping[str, Any] | None = None,
+    ) -> None:
+        """Link this run to a research variant and send the snapshot (m32 §7.1)."""
+        from . import _research
+
+        queue_item = os.environ.get("MANTLE_QUEUE_ITEM") or None
+        variant_id = None
+        if variant:
+            variant_id = _research.resolve(self._send, variant, scope)["variant_id"]
+        body = {
+            "variant_id": variant_id,
+            "queue_item_id": queue_item,
+            "snapshot": _research.snapshot(config, seed=seed, data=data),
+            "launched_by": {"kind": "user", "via": "queue" if queue_item else "sdk"},
+        }
+        status, reply = self._call("PUT", f"/v1/research/runs/{self.id}", body, attempts=3)
+        if status != 200:
+            raise MantleError(f"Could not register the run ({status}): {_message(reply)}")
+        self.goal = dict(goal) if goal else None
+        self.events = _research.Events(self._send, scope, self.id, queue_item=queue_item)
+        self.events.replay()
+        self.events.emit("exp.run.started", {"variant": variant})
+
+    def stage(
+        self, name: str, step: int | None = None, metrics: Mapping[str, Any] | None = None
+    ) -> None:
+        """Mark a stage (``warmup_done``, ``epoch_10``) with a metric snapshot."""
+        if self.events is not None:
+            self.events.emit(
+                "exp.run.stage",
+                {"stage": name[:60], "step": step, "metrics": _flatten(metrics or {})},
+            )
+
+    def expect(
+        self,
+        name: str,
+        actual: float,
+        *,
+        at_least: float | None = None,
+        at_most: float | None = None,
+    ) -> bool:
+        """Check a stage value against fixed bounds; sends ``exp.run.check`` and returns pass."""
+        ok = (at_least is None or actual >= at_least) and (at_most is None or actual <= at_most)
+        if self.events is not None:
+            self.events.emit(
+                "exp.run.check",
+                {
+                    "rule": name[:60],
+                    "result": "pass" if ok else "fail",
+                    "actual": actual,
+                    "at_least": at_least,
+                    "at_most": at_most,
+                },
+            )
+        return ok
+
+    def event(self, name: str, payload: Mapping[str, Any] | None = None) -> None:
+        if self.events is not None:
+            self.events.emit("exp.run.custom", {"name": name[:60], **dict(payload or {})})
+
+    def checkpoint(
+        self, path: str, step: int, kind: str = "periodic", sha256: str | None = None
+    ) -> None:
+        body: dict[str, Any] = {"path": path[:500], "step": step, "kind": kind}
+        if sha256:
+            body["sha256"] = sha256
+        status, reply = self._call(
+            "POST", f"/v1/research/runs/{self.id}/checkpoints", body, attempts=3
+        )
+        if status != 200:
+            _LOG.warning("Checkpoint not recorded (%s): %s", status, _message(reply))
+
+    def report_error(self, payload: Mapping[str, Any]) -> None:
+        if self.events is not None:
+            try:
+                self.events.emit("exp.run.error", payload)
+            except Exception:  # noqa: BLE001
+                _LOG.warning("Error event not sent")
+
     def _heartbeat(self) -> None:
         try:
             status, _ = self._call("POST", f"{self._path}/metrics", {"points": []})
@@ -258,6 +348,14 @@ class Run:
         if code != 200:
             raise MantleError(f"Could not finish the run ({code}): {_message(reply)}")
         self.status = status
+        if self.events is not None:
+            try:
+                self._call(
+                    "POST", f"/v1/research/runs/{self.id}/end", {"reason": status}, attempts=3
+                )
+                self.events.emit("exp.run.finished", {"status": status}, goal=self.goal)
+            except (MantleError, OSError):
+                _LOG.warning("Run end not recorded")
 
     def __enter__(self) -> "Run":
         return self
@@ -290,6 +388,18 @@ class _Disabled:
     def finish(self, status: str = "finished", timeout_s: float = 30.0) -> None:
         self.status = status
 
+    def stage(self, *args: object, **kwargs: object) -> None:
+        return None
+
+    def expect(self, *args: object, **kwargs: object) -> bool:
+        return True
+
+    def event(self, *args: object, **kwargs: object) -> None:
+        return None
+
+    def checkpoint(self, *args: object, **kwargs: object) -> None:
+        return None
+
     def __enter__(self) -> "_Disabled":
         return self
 
@@ -318,6 +428,11 @@ def init(
     url: str | None = None,
     token: str | None = None,
     transport: Transport | None = None,
+    scope: str | None = None,
+    variant: str | None = None,
+    seed: int | None = None,
+    data: Mapping[str, Any] | None = None,
+    goal: Mapping[str, Any] | None = None,
 ) -> "Run | _Disabled":
     """Start an experiment and make it the current run for ``log`` and ``finish``."""
     global run
@@ -334,6 +449,9 @@ def init(
         transport = http_transport(url, token)
     name = name or f"{project}-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
     run = Run(transport, project=project, name=name, config=config, tags=tags, notes=notes)
+    scope = scope or os.environ.get("MANTLE_SCOPE")
+    if scope:
+        run.attach(scope=scope, variant=variant, config=config, seed=seed, data=data, goal=goal)
     _install_hooks()
     return run
 
@@ -365,6 +483,10 @@ def _install_hooks() -> None:
     def on_error(
         kind: type[BaseException], error: BaseException, trace: TracebackType | None
     ) -> None:
+        if isinstance(run, Run) and run.status == "running":
+            from ._research import error_payload
+
+            run.report_error(error_payload(kind, error, trace))
         if run is not None and run.status == "running":
             _finish_on_exit(run, "failed")
         previous(kind, error, trace)
