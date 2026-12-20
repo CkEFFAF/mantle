@@ -312,15 +312,10 @@ async def update_book(
     ctx = principal.tenant()
     try:
         current = await service.content.get_book(ctx, book_id)
-        status: BookStatus = (
-            "archived"
-            if body.archived
-            else (
-                "done"
-                if body.archived is False and current.status == "archived"
-                else current.status
-            )
-        )
+        # Unarchiving recomputes actual progress under the book lock in the store.
+        status: BookStatus = current.status
+        if body.archived is not None:
+            status = "archived" if body.archived else "awaiting_approval"
         changed = replace(current, title=body.title or current.title, status=status)
         return _book(
             await service.content.save_book(ctx, changed, service.now(), expected=body.version)

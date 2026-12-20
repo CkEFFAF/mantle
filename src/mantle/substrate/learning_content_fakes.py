@@ -6,7 +6,15 @@ from uuid import UUID
 
 from mantle.core.tenancy import TenantContext
 
-from .learning_content_protocol import Book, Chapter, Note, Revision, Section
+from .learning_content_protocol import (
+    Book,
+    BookStatus,
+    Chapter,
+    Note,
+    Revision,
+    Section,
+    book_progress,
+)
 from .learning_protocol import LearningConflict, LearningNotFound
 
 type _Key = tuple[UUID, UUID]
@@ -64,7 +72,18 @@ class InMemoryContentStore:
     ) -> Book:
         if (ctx.user_id, book.space_id) not in self.spaces:
             raise LearningNotFound
+        if expected is not None and book.status != "archived":
+            book = replace(book, status=self._progress(ctx, book.id))
         return _put(self._books, ctx.user_id, book, expected, {"created_at": now})
+
+    def _progress(self, ctx: TenantContext, book_id: UUID) -> BookStatus:
+        return book_progress(
+            {
+                c.status
+                for (owner, _), c in self._chapters.items()
+                if owner == ctx.user_id and c.book_id == book_id
+            }
+        )
 
     async def chapters(self, ctx: TenantContext, book_id: UUID) -> list[Chapter]:
         await self.get_book(ctx, book_id)
@@ -84,13 +103,24 @@ class InMemoryContentStore:
     async def save_chapter(
         self, ctx: TenantContext, chapter: Chapter, now: datetime, *, expected: int | None = None
     ) -> Chapter:
-        await self.get_book(ctx, chapter.book_id)
+        book = await self.get_book(ctx, chapter.book_id)
+        if expected is not None:
+            current = await self.get_chapter(ctx, chapter.id)
+            if current.book_id != chapter.book_id:
+                raise LearningConflict(current.version)
         if expected is None and any(
             owner == ctx.user_id and c.book_id == chapter.book_id and c.idx == chapter.idx
             for (owner, _), c in self._chapters.items()
         ):
             raise LearningConflict(1)
-        return _put(self._chapters, ctx.user_id, chapter, expected, {})
+        saved = _put(self._chapters, ctx.user_id, chapter, expected, {})
+        if book.status != "archived":
+            status = self._progress(ctx, book.id)
+            if status != book.status:
+                self._books[ctx.user_id, book.id] = replace(
+                    book, status=status, version=book.version + 1
+                )
+        return saved
 
     async def sections(self, ctx: TenantContext, chapter_id: UUID) -> list[Section]:
         await self.get_chapter(ctx, chapter_id)

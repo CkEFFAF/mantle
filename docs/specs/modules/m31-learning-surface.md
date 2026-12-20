@@ -131,6 +131,8 @@
 
 **`learn_books`**：`id`、`owner_*`、`space_id`（复合外键）、`title`（≤80）、`kind`（同空间）、`goal`（`interview|research|work|hobby`）、`depth`（`quick|system|deep`）、`desc`（≤400）、`cover jsonb`（`{color, ink, motif, lines[2], sub}`，motif ∈ `tree|graph|matrix|disk|loop|grid|wave`）、`status`（`generating|awaiting_approval|done|archived`）、`team jsonb`（分工 → 执行者，m31a §5）、`public_slug`（可空）、`version`、时间戳。索引 `(owner_id, created_at desc)`。
 
+**L-05 书架状态补充**。当前工坊按章批准，章可以并行生成。未生成章节或仍有大纲未批准时，书为 `awaiting_approval`。全部大纲已批准且仍有章节未定稿时为 `generating`，全部章节由用户定稿后才为 `done`。章节保存与书状态变化同一事务按书串行，只有汇总状态改变时才随章节更新书版本。归档期间保持 `archived`，取消归档时按当前章节重新计算。历史书随下一次书或章写入校正，不批量改写。在整书完成前可在工坊读取已生成章节。此处只反映正文进度，语音、动图等完整流水线及完成通知另行验收。
+
 **`learn_chapters`**：`id`、`owner_*`、`book_id`、`idx int`、`title`、`node_ids uuid[]`（本章知识点）、`status`（`outline|queued|writing|draft|final`）、`outline jsonb`（§4.5.1）、`read_minutes int`、`finalized_snapshot jsonb`（定稿时的审核快照）、`version`、时间戳。唯一 `(owner_id, book_id, idx)`。
 
 **`learn_sections`**：`id`、`owner_*`、`chapter_id`、`idx`、`title`、`blocks jsonb`（块数组，m31a §1，≤64 块，≤64 KB）、`authors jsonb`（`[{executor, role: write|visual|check}]`）、`review`（`pending|ok|wrong`）、`feedback`（≤500）、`rewrites int`、`revision int`（每次正文变化 +1）、`version`、时间戳。唯一 `(owner_id, chapter_id, idx)`。

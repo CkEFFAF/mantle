@@ -135,6 +135,14 @@ async def test_outline_write_review_finalize() -> None:
         await lib.write_section(ME, first.id, 2, "加一节", [para("s_e1", "x")], "教材编写")
     read = await lib.mark_read(ME, one.id)
     assert read.read_at == NOW
+    assert (await lib.content.get_book(ME, book.id)).status == "awaiting_approval"
+    second = await lib.approve_outline(ME, chapters[1].id, chapters[1].version)
+    assert (await lib.content.get_book(ME, book.id)).status == "generating"
+    last = await lib.write_section(ME, second.id, 0, "快照", [para("s_e2", "读视图")], "教材编写")
+    await lib.review(ME, last.id, "ok", "", last.version)
+    ready = await lib.content.get_chapter(ME, second.id)
+    await lib.finalize(ME, ready.id, ready.version, confirm=False)
+    assert (await lib.content.books(ME))[0].status == "done"
 
 
 async def test_books_need_a_trunk_and_stay_private() -> None:

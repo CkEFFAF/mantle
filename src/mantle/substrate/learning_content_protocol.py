@@ -23,6 +23,13 @@ MAX_BLOCKS = 64
 MAX_BLOCK_BYTES = 65_536
 
 
+def book_progress(statuses: set[ChapterStatus]) -> BookStatus:
+    """Derive the active shelf state from chapters, independently of archiving."""
+    if not statuses or "outline" in statuses:
+        return "awaiting_approval"
+    return "done" if statuses == {"final"} else "generating"
+
+
 @dataclass(frozen=True, slots=True)
 class Book:
     id: UUID
@@ -93,7 +100,9 @@ class ContentStore(Protocol):
 
     async def save_book(
         self, ctx: TenantContext, book: Book, now: datetime, *, expected: int | None = None
-    ) -> Book: ...
+    ) -> Book:
+        """On update only the archive flag is explicit. Live progress comes from chapters."""
+        ...
 
     async def chapters(self, ctx: TenantContext, book_id: UUID) -> list[Chapter]: ...
 
@@ -101,7 +110,9 @@ class ContentStore(Protocol):
 
     async def save_chapter(
         self, ctx: TenantContext, chapter: Chapter, now: datetime, *, expected: int | None = None
-    ) -> Chapter: ...
+    ) -> Chapter:
+        """Also advance the live book version if its aggregate status changed."""
+        ...
 
     async def sections(self, ctx: TenantContext, chapter_id: UUID) -> list[Section]: ...
 

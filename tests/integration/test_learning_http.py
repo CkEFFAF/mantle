@@ -288,6 +288,21 @@ async def test_learning_web_http(
             )
             assert approved.status_code == 200, approved.text
             assert approved.json()["chapter"]["status"] == "queued"
+            shelf_book = (await owner.get("/v1/learning/shelf")).json()[0]
+            assert shelf_book["status"] == "generating"
+            book_path = f"/v1/learning/books/{shelf_book['id']}"
+            archive = {"version": shelf_book["version"], "archived": True}
+            assert (
+                await stranger.patch(book_path, json=archive, headers=theirs)
+            ).status_code == 404
+            archived = await owner.patch(book_path, json=archive, headers=mine)
+            assert archived.json()["status"] == "archived"
+            restored = await owner.patch(
+                book_path,
+                json={"version": archived.json()["version"], "archived": False},
+                headers=mine,
+            )
+            assert restored.json()["status"] == "generating"
             brief = (await owner.get(f"/v1/tasks/{approved.json()['task_id']}")).json()[
                 "description"
             ]

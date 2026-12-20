@@ -1,5 +1,6 @@
 """Learning content store contract: fake and PostgreSQL (0059)."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -110,6 +111,48 @@ async def test_books_chapters_sections_revisions_and_isolation(
     ):
         with pytest.raises(LearningNotFound):
             await attempt
+
+
+async def test_shelf_tracks_concurrent_chapters_and_preserves_archives(
+    stores: tuple[ContentStore, LearningStore],
+) -> None:
+    content, web = stores
+    space = await web.save_space(ME, Space(uid(1), "MySQL", "interview"), NOW)
+    book = await content.save_book(ME, Book(uid(2), space.id, "课程"), NOW)
+    first = await content.save_chapter(ME, Chapter(uid(3), book.id, 0, "索引"), NOW)
+    second = await content.save_chapter(ME, Chapter(uid(4), book.id, 1, "锁"), NOW)
+    draft = await content.save_chapter(ME, replace(first, status="draft"), NOW, expected=1)
+    assert (await content.get_book(ME, book.id)) == book
+    queued = await content.save_chapter(ME, replace(second, status="queued"), NOW, expected=1)
+    live = await content.get_book(ME, book.id)
+    assert (live.status, live.version) == ("generating", 2)
+    with pytest.raises(LearningConflict):
+        await content.save_book(ME, replace(book, status="archived"), NOW, expected=1)
+    with pytest.raises(LearningNotFound):
+        await content.save_chapter(THEM, replace(draft, status="final"), NOW, expected=2)
+    archived = await content.save_book(ME, replace(live, status="archived"), NOW, expected=2)
+    other = await content.save_chapter(ME, replace(queued, status="draft"), NOW, expected=2)
+    assert (await content.get_book(ME, book.id)) == archived
+    restored = await content.save_book(ME, replace(archived, status="done"), NOW, expected=3)
+    assert (restored.status, restored.version) == ("generating", 4)
+    await asyncio.gather(
+        *(
+            content.save_chapter(
+                ME, replace(chapter, status="final"), NOW, expected=chapter.version
+            )
+            for chapter in (draft, other)
+        )
+    )
+    complete = (await content.books(ME))[0]
+    assert (complete.status, complete.version) == ("done", 5)
+    with pytest.raises(LearningConflict):
+        await content.save_chapter(ME, draft, NOW, expected=draft.version)
+    assert (await content.get_book(ME, book.id)) == complete
+    archived = await content.save_book(ME, replace(complete, status="archived"), NOW, expected=5)
+    unarchived = await content.save_book(
+        ME, replace(archived, status="awaiting_approval"), NOW, expected=6
+    )
+    assert unarchived.status == "done"
 
 
 async def test_notes(stores: tuple[ContentStore, LearningStore]) -> None:

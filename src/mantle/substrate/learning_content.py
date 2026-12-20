@@ -10,7 +10,15 @@ import asyncpg
 from mantle.core.tenancy import TenantContext
 
 from .database import Connection, Database
-from .learning_content_protocol import Book, Chapter, Note, Revision, Section
+from .learning_content_protocol import (
+    Book,
+    BookStatus,
+    Chapter,
+    Note,
+    Revision,
+    Section,
+    book_progress,
+)
 from .learning_protocol import LearningConflict, LearningNotFound
 from .registry import tenant_query
 
@@ -20,6 +28,14 @@ _BOOKS = (
     " AND ($2::uuid IS NULL OR space_id=$2) ORDER BY created_at DESC, id DESC LIMIT 200"
 )
 _BOOK_GET = "SELECT " + _BOOK + " FROM public.learn_books WHERE owner_id=$1 AND id=$2"
+_BOOK_LOCK = _BOOK_GET + " FOR NO KEY UPDATE"
+_CHAPTER_STATUSES = (
+    "SELECT DISTINCT status FROM public.learn_chapters WHERE owner_id=$1 AND book_id=$2"
+)
+_BOOK_PROGRESS = (
+    "UPDATE public.learn_books SET status=$3,updated_at=$4,version=version+1"
+    " WHERE owner_id=$1 AND id=$2 AND status <> 'archived' AND status <> $3"
+)
 _BOOK_NEW = (
     'INSERT INTO public.learn_books(owner_kind,owner_id,id,space_id,title,goal,depth,"desc",status,'
     "created_at,updated_at) VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$9) RETURNING " + _BOOK
@@ -44,7 +60,7 @@ _CHAPTER_NEW = (
 _CHAPTER_SET = (
     "UPDATE public.learn_chapters SET title=$3,node_ids=$4,status=$5,outline=$6,read_minutes=$7,"
     "finalized_snapshot=$8,updated_at=$9,version=version+1"
-    " WHERE owner_id=$1 AND id=$2 AND version=$10 RETURNING " + _CHAPTER
+    " WHERE owner_id=$1 AND id=$2 AND version=$10 AND book_id=$11 RETURNING " + _CHAPTER
 )
 _CHAPTER_VERSION = "SELECT version FROM public.learn_chapters WHERE owner_id=$1 AND id=$2"
 
@@ -165,6 +181,11 @@ async def _conflict(conn: Connection, statement: str, owner: UUID, key: UUID) ->
     return LearningNotFound() if current is None else LearningConflict(current)
 
 
+async def _progress(conn: Connection, owner: UUID, book_id: UUID) -> BookStatus:
+    rows = await conn.fetch(_CHAPTER_STATUSES, owner, book_id)
+    return book_progress({r["status"] for r in rows})
+
+
 class PostgresContentStore:
     def __init__(self, database: Database) -> None:
         self._db = database
@@ -202,6 +223,13 @@ class PostgresContentStore:
                         now,
                     )
                 else:
+                    if await conn.fetchrow(_BOOK_LOCK, ctx.user_id, book.id) is None:
+                        raise LearningNotFound
+                    status = (
+                        "archived"
+                        if book.status == "archived"
+                        else await _progress(conn, ctx.user_id, book.id)
+                    )
                     row = await conn.fetchrow(
                         _BOOK_SET,
                         ctx.user_id,
@@ -210,7 +238,7 @@ class PostgresContentStore:
                         book.goal,
                         book.depth,
                         book.desc,
-                        book.status,
+                        status,
                         now,
                         expected,
                     )
@@ -252,6 +280,11 @@ class PostgresContentStore:
         )
         async with self._db.tenant_transaction(ctx) as conn:
             try:
+                # Serialize chapter transitions and archive changes for this book only.
+                # Read the siblings in a fresh statement after acquiring the lock.
+                book = await conn.fetchrow(_BOOK_LOCK, ctx.user_id, chapter.book_id)
+                if book is None:
+                    raise LearningNotFound
                 if expected is None:
                     row = await conn.fetchrow(
                         _CHAPTER_NEW,
@@ -264,10 +297,22 @@ class PostgresContentStore:
                     )
                 else:
                     row = await conn.fetchrow(
-                        _CHAPTER_SET, ctx.user_id, chapter.id, *values, now, expected
+                        _CHAPTER_SET,
+                        ctx.user_id,
+                        chapter.id,
+                        *values,
+                        now,
+                        expected,
+                        chapter.book_id,
                     )
                     if row is None:
                         raise await _conflict(conn, _CHAPTER_VERSION, ctx.user_id, chapter.id)
+                if book["status"] != "archived":
+                    status = await _progress(conn, ctx.user_id, chapter.book_id)
+                    if status != book["status"]:
+                        await conn.execute(
+                            _BOOK_PROGRESS, ctx.user_id, chapter.book_id, status, now
+                        )
             except asyncpg.UniqueViolationError:
                 raise LearningConflict(1) from None
             except asyncpg.ForeignKeyViolationError:
