@@ -42,6 +42,11 @@ TESTED_TRANSITIONS = frozenset(
 )
 
 
+# End-to-end restore, migration and mTLS reconnect drills (test_backup_reconnect).
+# Deliberately pin both endpoints. Never infer support by traversing adjacent steps.
+REHEARSED_UPGRADES = frozenset({("0050a", "0071"), ("0056", "0071")})
+
+
 class PreflightError(Exception):
     """Fixed messages suitable for the operator console."""
 
@@ -76,7 +81,9 @@ def check_upgrade(
     """Validate an offline local backup and the planned database transition."""
     if not revision:
         raise PreflightError("Cannot read a single database revision as mantle_app.")
-    if revision != SCHEMA_HEAD and (revision, SCHEMA_HEAD) not in TESTED_TRANSITIONS:
+    if revision != SCHEMA_HEAD and (revision, SCHEMA_HEAD) not in (
+        TESTED_TRANSITIONS | REHEARSED_UPGRADES
+    ):
         raise PreflightError(
             "No tested direct upgrade from this schema. Check intermediate releases."
         )

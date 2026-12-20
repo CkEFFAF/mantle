@@ -113,6 +113,8 @@ def test_upgrade_preview_only_supports_a_tested_step(
     [
         ("revision", None, "single database"),
         ("revision", "0050", "intermediate"),
+        ("revision", "0055", "intermediate"),
+        ("revision", "0057", "intermediate"),
         ("revision", SCHEMA_HEAD, "does not match"),
         ("passphrase", "", "PASSPHRASE"),
         ("passphrase", "invalid key", "verify"),
