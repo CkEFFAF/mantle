@@ -82,7 +82,7 @@ async def test_workspace_bootstrap_http(
             assert (await owner.get("/v1/workspaces")).status_code == 401
             assert (await owner.post("/v1/workspaces/bootstrap")).status_code == 401
             headers = await login(owner, OWNER, step_up=False)
-            await login(stranger, STRANGER, step_up=False)
+            other_headers = await login(stranger, STRANGER, step_up=False)
             assert (
                 await owner.post("/v1/workspaces/bootstrap")
             ).status_code == 403  # no CSRF header
@@ -126,6 +126,9 @@ async def test_workspace_bootstrap_http(
             for space in spaces:
                 reply = await stranger.get(f"/v1/conversations/{space['group_id']}")
                 assert reply.status_code == 404
+            await _check_workspace_configuration(
+                owner, stranger, headers, other_headers, spaces, origin, transport
+            )
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             owners = ([OWNER, STRANGER],)
@@ -139,3 +142,121 @@ async def test_workspace_bootstrap_http(
                 " AND kind IN ('agent', 'project', 'domain')",
                 owners,
             )
+
+
+async def _check_workspace_configuration(
+    owner, stranger, headers, other_headers, spaces, origin, transport
+):
+    research, learning, daily = spaces
+    resource = "/v1/workspaces"
+    path = resource + "/" + research["id"]
+    patch = {"if_version": research["version"], "title": "研究组"}
+    roster = {"if_version": research["version"], "bots": []}
+    new = {"key": "c-team", "title": "协作"}
+    for method, url, data in (
+        ("POST", resource, new),
+        ("PATCH", path, patch),
+        ("PUT", path + "/bots", roster),
+        ("DELETE", path + "?if_version=1", None),
+    ):
+        async with AsyncClient(transport=transport, base_url=origin) as guest:
+            assert (await guest.request(method, url, json=data)).status_code == 401
+        assert (await owner.request(method, url, json=data)).status_code == 403
+        if method != "POST":
+            denied = await stranger.request(method, url, json=data, headers=other_headers)
+            assert denied.status_code == 404
+            assert denied.json()["error"]["code"] == "not_found"
+
+    assert (await owner.delete(path + "?if_version=1", headers=headers)).status_code == 422
+    for bad in (
+        {"title": "  "},
+        {"title": "x" * 21},
+        {"icon": "invalid"},
+        {"idx": True},
+        {"hidden": "false"},
+        {"key": "c-forbidden"},
+        {"settings": {"connectors.enabled": []}},
+        {"settings": {"automation.paused": "no"}},
+        {"settings": {"private": "DO_NOT_REFLECT_THIS"}},
+        {"settings": {"budget.daily_cents": -1}},
+    ):
+        invalid = await owner.patch(path, json={**patch, **bad}, headers=headers)
+        assert invalid.status_code == 422
+        assert "DO_NOT_REFLECT_THIS" not in invalid.text
+    changed = await owner.patch(
+        path,
+        json={
+            **patch,
+            "idx": 7,
+            "hidden": True,
+            "settings": {"routing.profile": "fast", "memory.write_scope": research["scope_id"]},
+        },
+        headers=headers,
+    )
+    assert changed.status_code == 200, changed.text
+    saved = changed.json()
+    assert saved["version"] == research["version"] + 1 and saved["hidden"]
+    assert saved["group_id"] == research["group_id"]
+    assert (await owner.patch(path, json=patch, headers=headers)).status_code == 409
+    repeat = (await owner.post(resource + "/bootstrap", headers=headers)).json()
+    assert repeat[-1] == {**saved, "created": []}
+    assert [r["key"] for r in repeat] == ["learning", "daily", "research"]
+    assert (await owner.put(path + "/bots", json=roster, headers=headers)).status_code == 409
+    before = (await owner.get("/v1/bots")).json()
+    foreign = (await stranger.post(resource + "/bootstrap", headers=other_headers)).json()[0]
+    data = {"if_version": saved["version"], "bots": [{"bot_id": foreign["bot_ids"][0]}]}
+    assert (await owner.put(path + "/bots", json=data, headers=headers)).status_code == 404
+    data = {
+        "if_version": saved["version"],
+        "settings": {"memory.read_scopes": [foreign["scope_id"]]},
+    }
+    assert (await owner.patch(path, json=data, headers=headers)).status_code == 404
+    assert (await owner.get(resource)).json()[-1]["bot_ids"] == saved["bot_ids"]
+
+    assert (
+        await owner.post(resource, json={**new, "key": "research"}, headers=headers)
+    ).status_code == 422
+    created = await owner.post(resource, json=new, headers=headers)
+    assert created.status_code == 201, created.text
+    space = created.json()
+    assert space["scope_id"].endswith("/domain:c-team") and not space["bots"]
+    assert (await owner.post(resource, json=new, headers=headers)).status_code == 409
+    custom = resource + "/" + space["id"]
+    ids = [daily["bot_ids"][0], learning["bot_ids"][0]]
+    data = {"if_version": 1, "bots": [{"bot_id": ids[0], "primary": True}, {"bot_id": ids[1]}]}
+    invalid = {**data, "bots": data["bots"] * 2}
+    assert (await owner.put(custom + "/bots", json=invalid, headers=headers)).status_code == 422
+    added = await owner.put(custom + "/bots", json=data, headers=headers)
+    assert added.status_code == 200, added.text
+    first = added.json()
+    assert first["bot_ids"] == ids and first["group_id"]
+    assert [b["idx"] for b in first["bots"]] == [0, 1]
+    assert [b["primary"] for b in first["bots"]] == [True, False]
+    old_chat = "/v1/conversations/" + first["group_id"]
+    assert (await owner.get(old_chat)).json()["bot_ids"] == ids
+    assert (await stranger.get(old_chat)).status_code == 404
+    after = {w["key"]: w for w in (await owner.get(resource)).json()}
+    assert after["daily"]["version"] > daily["version"]
+    assert not next(b["primary"] for b in after["daily"]["bots"] if b["bot_id"] == ids[0])
+    assert after["learning"]["version"] == learning["version"]
+
+    data = {"if_version": first["version"], "bots": [{"bot_id": ids[1]}]}
+    second = (await owner.put(custom + "/bots", json=data, headers=headers)).json()
+    assert second["bot_ids"] == ids[1:] and second["group_id"] != first["group_id"]
+    assert (await owner.get(old_chat)).json()["bot_ids"] == ids
+    assert (await owner.get("/v1/bots")).json() == before
+    repeated = (await owner.post(resource + "/bootstrap", headers=headers)).json()
+    assert next(r for r in repeated if r["key"] == "c-team") == {**second, "created": []}
+    assert (await owner.delete(custom + "?if_version=1", headers=headers)).status_code == 409
+    assert (
+        await owner.delete(custom + "?if_version=" + str(second["version"]), headers=headers)
+    ).status_code == 204
+    assert (await owner.delete(custom + "?if_version=1", headers=headers)).status_code == 404
+    assert (await owner.get(old_chat)).status_code == 200
+    empty = await owner.put(
+        path + "/bots", json={"if_version": saved["version"], "bots": []}, headers=headers
+    )
+    assert empty.status_code == 200 and empty.json()["group_id"] is None
+    refreshed = (await owner.post(resource + "/bootstrap", headers=headers)).json()
+    assert not refreshed[-1]["bot_ids"] and refreshed[-1]["group_id"] is None
+    assert len((await owner.get("/v1/bots")).json()) == 13

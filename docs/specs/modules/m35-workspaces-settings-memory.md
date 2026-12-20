@@ -45,13 +45,21 @@
 
 全部遵守 AGENTS.md §4（`owner_*`、RLS、`protect_owner`、`GRANT`、以 `owner_id` 开头的索引、复合外键、`@tenant_query` 与跨租户用例、`version` 与 `if_version`）。迁移 0076–0079 在路线图 §6 预留。
 
-### 2.1 0076 工作面
+### 2.1 工作面（实际迁移 0083，原预留 0076）
 
 **`workspaces`**：`id`、`owner_*`、`key`（`research|learning|daily|c-[a-z0-9-]{1,24}`）、`scope_id`（复合外键 → `scopes`，`…/domain:<key>`；创建工作面时服务创建该作用域）、`title`（≤20）、`icon`（≤24，白名单）、`idx int`、`hidden bool`、`settings jsonb`（只允许 §4.2 的键，服务端按 JSON Schema 校验，≤16 KB）、`version`、时间戳。唯一 `(owner_id, key)`。
 
 **`workspace_bots`**：`owner_*`、`workspace_id`（复合外键）、`bot_id`（复合外键 → `bots`）、`primary bool`、`idx int`、`added_at`。主键 `(owner_id, workspace_id, bot_id)`。部分唯一索引：每个 Bot 最多一个 `primary = true`。
 
-首次访问（或迁移回填）时为每个用户创建三个内置工作面；已有 Bot 按 `bots.role` 回填：`lab|experiment_runner|research|writing|code` → `research`，学习模板 → `learning`，其余 → `daily`。回填只在迁移里做一次，之后由用户调整。
+首次访问（或迁移回填）时为每个用户创建三个内置工作面；已有 Bot 按 `bots.role` 回填：`lab|experiment_runner|research|writing|code` → `research`，学习模板 → `learning`，其余 → `daily`。分支实际采用首次访问回填。已有本人 domain 项目优先，其次识别内置专职 Bot，最后按角色归类，避免把教材编写等 writing 角色误移到科研。多个已绑定的内置域按科研、学习、日常顺序选首个为主。回填后由用户调整。后续 bootstrap 只追加本次新建的专职 Bot，已移除的成员不重新加入。
+
+#### W-01 实现约定（0083）
+
+- 浏览器会话限定，写入需 CSRF。GET 首次创建三个域和持久配置，保留原有列表字段；POST bootstrap 再补齐项目、专职 Bot 和群聊。响应增加 id、icon、idx、hidden、version、settings、bots 与三项总计。bots 每项返回 bot_id、primary、idx、pending（排队和等待任务）、running（运行中任务）、automations（启用的触发器和待执行自提醒）。更细的聚合见 W-03。
+- 自定义 key 须符合 m01 路径，末尾仅字母数字。图标限定 research、learning、daily、folder、book、flask、calendar、code、star、briefcase、grid。title 为 1–20 个可打印字符，idx 在 0–10000 之间。最多 8 个自定义工作面。删除只去掉配置与成员，不删除作用域、项目或历史。保留相同 key 的原域，若原域或 hub 已归档则拒绝重建。
+- POST /v1/workspaces 使用 key、title 及可选 icon、idx、hidden、settings。PATCH 和 PUT 请求体提交 if_version，DELETE 在查询参数提交 if_version。PATCH 的 settings 按键合并，已知可写键传 null 取消覆盖。PUT 的 bots 为有序 {bot_id, primary} 数组。移走主身份不默认授予另一面，改主面会同时提升旧主面的版本。跨账号对象返回 404，过期版本、重名或超限返回 409，内置删除和无效设置返回 422。
+- 群聊只匹配当前 hub 下成员相同的活动会话。成员变化时保留旧群和历史，另开匹配的会话；空成员停用默认群聊。Studio 切换时按账号及工作面标识保存选择，刷新成员并在发送前复核收件人。自定义面默认空白布局，复用面板注册表。
+- 成员身份、主工作面和界面选择均不授予项目访问权。自动附加的工具取持久成员和本人项目域的交集，未初始化账号沿用本人项目域。显式授权仍按 m08 检查。学习问答、改写、科研只读工具保留原角色、项目及指派限制，执行时复核成员。历史任务和同账号其他数据不因切换而隐藏。
 
 ### 2.2 0077 连接器
 

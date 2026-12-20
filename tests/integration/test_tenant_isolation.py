@@ -99,6 +99,7 @@ from mantle.substrate.transfers import PostgresTransferStore
 from mantle.substrate.triggers import PostgresTriggerStore
 from mantle.substrate.usage import PostgresUsageStore
 from mantle.substrate.workflows import PostgresWorkflowStore
+from mantle.substrate.workspaces import PostgresWorkspaceStore
 
 ALICE_CONTEXT = TenantContext(user_id=ALICE, group_ids=(TEAM,))
 BOB_CONTEXT = TenantContext(user_id=BOB, group_ids=())
@@ -531,6 +532,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresFeedStore,
             PostgresLearningStore,
             PostgresLearningResearchStore,
+            PostgresWorkspaceStore,
             PostgresContentStore,
             PostgresPracticeStore,
             PostgresExamStore,
@@ -731,6 +733,19 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
                 "save_session",
                 "attempts",
                 "save_attempt",
+            )
+        }
+        | {  # test_workspace_store.py
+            f"PostgresWorkspaceStore.{op}"
+            for op in (
+                "keys_for_bot",
+                "list_workspaces",
+                "ensure",
+                "add_new_bots",
+                "create",
+                "update",
+                "replace_bots",
+                "delete",
             )
         }
         | {  # test_learning_research_store.py
@@ -1236,6 +1251,18 @@ def test_catalog_pins_non_tenant_policies(migrated_database: DatabaseUrls) -> No
         )
     )
     policies = [row for row in policies if row[1] != "import_delete"]
+    # Membership defaults may be hidden, but only custom rows may be removed.
+    policies.remove(
+        (
+            "workspaces",
+            "keep_builtins",
+            "DELETE",
+            "mantle_app",
+            "(key ~~ 'c-%'::text)",
+            None,
+            "RESTRICTIVE",
+        )
+    )
     assert all(mode == "PERMISSIVE" for *_, mode in policies)
     assert {
         (table, name): (command, roles, using, check)

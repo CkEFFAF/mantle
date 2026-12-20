@@ -1,17 +1,39 @@
-"""Workspaces: research, learning and daily with their dedicated bots and group chats (0007, m35)."""
+"""Personal workspace defaults and ordered bot membership (m35)."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, FastAPI, Request, Response
-from pydantic import BaseModel, ConfigDict
+from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from mantle.core.errors import ErrorEnvelope
-from mantle.core.protocol import Clock, IdSource
+from mantle.context.workspaces import WorkspaceSettings
+from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
+from mantle.core.protocol import Clock, IdSource, JsonObject
+from mantle.models.routing import PROFILES
 from mantle.substrate.bots import PostgresBotStore, PostgresTemplateStore
+from mantle.substrate.channels import PostgresChannelStore
 from mantle.substrate.conversations import PostgresConversationStore
+from mantle.substrate.conversations_protocol import ConversationNotFound
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.routing import PostgresRoutingStore
 from mantle.substrate.scopes import PostgresScopeStore
+from mantle.substrate.scopes_protocol import (
+    InvalidScope,
+    ScopeExists,
+    ScopeForbidden,
+    ScopeNotFound,
+)
+from mantle.substrate.workspaces import PostgresWorkspaceStore
+from mantle.substrate.workspaces_protocol import (
+    InvalidSetting,
+    LimitExceeded,
+    NotFound,
+    VersionConflict,
+    WorkspaceBot,
+)
+from mantle.workspaces.manager import WorkspaceManager
 from mantle.workspaces.service import WorkspaceBootstrap, WorkspaceState
 
 from ..authentication import BrowserPrincipal, identity_database
@@ -20,12 +42,49 @@ router = APIRouter(tags=["workspaces"])
 _ERRORS: dict[int | str, dict[str, object]] = {
     401: {"model": ErrorEnvelope, "description": "Authentication required"},
     403: {"model": ErrorEnvelope, "description": "CSRF verification failed"},
+    404: {"model": ErrorEnvelope, "description": "Workspace or reference unavailable"},
+    409: {"model": ErrorEnvelope, "description": "Workspace has changed or limit reached"},
+    422: {"model": ErrorEnvelope, "description": "Invalid workspace"},
     503: {"model": ErrorEnvelope, "description": "Storage unavailable"},
 }
+_STANDARD = {"x-mantle-idempotent": False}
+Version = Annotated[int, Field(strict=True, ge=1, le=2**31 - 1)]
+Position = Annotated[int, Field(strict=True, ge=0, le=10000)]
 
 
-class WorkspaceReply(BaseModel):
+class _Body(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class CreateWorkspace(_Body):
+    key: str = Field(max_length=26)
+    title: str = Field(min_length=1, max_length=20)
+    icon: str = Field(default="folder", max_length=24)
+    idx: Position | None = None
+    hidden: StrictBool = False
+    settings: JsonObject = Field(default_factory=dict)
+
+
+class PatchWorkspace(_Body):
+    if_version: Version
+    title: str | None = Field(default=None, min_length=1, max_length=20)
+    icon: str | None = Field(default=None, max_length=24)
+    idx: Position | None = None
+    hidden: StrictBool | None = None
+    settings: JsonObject | None = None
+
+
+class Member(_Body):
+    bot_id: UUID
+    primary: StrictBool = False
+
+
+class ReplaceBots(_Body):
+    if_version: Version
+    bots: list[Member] = Field(max_length=500)
+
+
+class WorkspaceReply(_Body):
     key: str
     title: str
     scope_id: str
@@ -33,58 +92,173 @@ class WorkspaceReply(BaseModel):
     bot_ids: list[UUID]
     group_id: UUID | None
     created: list[str]
+    id: UUID
+    icon: str
+    idx: int
+    hidden: bool
+    version: int
+    settings: JsonObject
+    bots: list[WorkspaceBot]
+    pending: int
+    running: int
+    automations: int
 
 
 def _reply(state: WorkspaceState) -> WorkspaceReply:
+    row = state.workspace
     return WorkspaceReply(
         key=state.key,
-        title=state.title,
+        title=row.title,
         scope_id=state.scope_id,
         hub_id=state.hub_id,
         bot_ids=list(state.bot_ids),
         group_id=state.group_id,
         created=list(state.created),
+        id=row.id,
+        icon=row.icon,
+        idx=row.idx,
+        hidden=row.hidden,
+        version=row.version,
+        settings=row.settings,
+        bots=list(row.bots),
+        pending=sum(m.pending for m in row.bots),
+        running=sum(m.running for m in row.bots),
+        automations=sum(m.automations for m in row.bots),
     )
 
 
-async def bootstrap(request: Request) -> WorkspaceBootstrap:
+@contextmanager
+def _errors() -> Iterator[None]:
+    try:
+        yield
+    except (NotFound, ScopeNotFound, ScopeForbidden, ConversationNotFound):
+        raise MantleError(ErrorCode.NOT_FOUND, "Workspace unavailable", status_code=404) from None
+    except (VersionConflict, ScopeExists):
+        raise MantleError(
+            ErrorCode.VERSION_CONFLICT, "Workspace changed", status_code=409
+        ) from None
+    except LimitExceeded:
+        raise MantleError(
+            ErrorCode.QUOTA_EXCEEDED, "Workspace limit reached", status_code=409
+        ) from None
+    except (InvalidSetting, InvalidScope):
+        raise MantleError(
+            ErrorCode.VALIDATION_FAILED, "Invalid workspace settings", status_code=422
+        ) from None
+
+
+async def manager(request: Request, response: Response) -> WorkspaceManager:
+    response.headers["Cache-Control"] = "no-store"
     database = await identity_database(request)
     clock: Clock = request.app.state.workspace_clock
     ids: IdSource = request.app.state.workspace_ids
     events = PostgresEventLog(database, clock)
-    return WorkspaceBootstrap(
-        PostgresScopeStore(database, events),
+    store = PostgresWorkspaceStore(database)
+    scopes = PostgresScopeStore(database, events)
+    bootstrap = WorkspaceBootstrap(
+        scopes,
         PostgresBotStore(database, events),
         PostgresTemplateStore(database),
         PostgresConversationStore(database, events),
         ids,
         clock.now,
+        store,
+    )
+    settings = WorkspaceSettings(
+        scopes, PostgresRoutingStore(database), PostgresChannelStore(database, events), PROFILES
+    )
+    return WorkspaceManager(
+        store, scopes, bootstrap, clock, ids, database.unit_of_work, settings.validate
     )
 
 
-Bootstrap = Annotated[WorkspaceBootstrap, Depends(bootstrap)]
+Manager = Annotated[WorkspaceManager, Depends(manager)]
 
 
-@router.get("/v1/workspaces", openapi_extra={"x-mantle-idempotent": False}, responses=_ERRORS)
-async def list_workspaces(
-    response: Response, principal: BrowserPrincipal, service: Bootstrap
-) -> list[WorkspaceReply]:
-    """The three workspaces as they exist now; nothing is created."""
-    response.headers["Cache-Control"] = "no-store"
-    return [_reply(state) for state in await service.ensure(principal.tenant(), create=False)]
+@router.get("/v1/workspaces", openapi_extra=_STANDARD, responses=_ERRORS)
+async def list_workspaces(principal: BrowserPrincipal, service: Manager) -> list[WorkspaceReply]:
+    """Seed the three configuration records on first access, without creating bots or chats."""
+    with _errors():
+        rows = await service.bootstrap.ensure(principal.tenant(), create=False)
+    return [_reply(state) for state in rows]
 
 
 @router.post(
     "/v1/workspaces/bootstrap", openapi_extra={"x-mantle-idempotent": True}, responses=_ERRORS
 )
 async def bootstrap_workspaces(
-    principal: BrowserPrincipal, service: Bootstrap
+    principal: BrowserPrincipal, service: Manager
 ) -> list[WorkspaceReply]:
-    """Provision whatever is missing: domain scopes, hub projects, dedicated bots and group chats.
+    """Provision dedicated bots and matching group chats without undoing manual changes."""
+    with _errors():
+        rows = await service.bootstrap.ensure(principal.tenant())
+    return [_reply(state) for state in rows]
 
-    Called after sign-up and on every studio start; repeated calls change nothing once complete.
-    """
-    return [_reply(state) for state in await service.ensure(principal.tenant(), create=True)]
+
+@router.post("/v1/workspaces", status_code=201, openapi_extra=_STANDARD, responses=_ERRORS)
+async def create_workspace(
+    body: CreateWorkspace, principal: BrowserPrincipal, service: Manager
+) -> WorkspaceReply:
+    with _errors():
+        return _reply(
+            await service.create(
+                principal.tenant(),
+                key=body.key,
+                title=body.title,
+                icon=body.icon,
+                idx=body.idx,
+                hidden=body.hidden,
+                settings=body.settings,
+            )
+        )
+
+
+@router.patch("/v1/workspaces/{workspace_id}", openapi_extra=_STANDARD, responses=_ERRORS)
+async def patch_workspace(
+    workspace_id: UUID, body: PatchWorkspace, principal: BrowserPrincipal, service: Manager
+) -> WorkspaceReply:
+    with _errors():
+        if not body.model_fields_set - {"if_version"} or any(
+            getattr(body, field) is None for field in body.model_fields_set
+        ):
+            raise InvalidSetting
+        return _reply(
+            await service.patch(
+                principal.tenant(),
+                workspace_id,
+                body.if_version,
+                title=body.title,
+                icon=body.icon,
+                idx=body.idx,
+                hidden=body.hidden,
+                settings=body.settings,
+            )
+        )
+
+
+@router.put("/v1/workspaces/{workspace_id}/bots", openapi_extra=_STANDARD, responses=_ERRORS)
+async def replace_bots(
+    workspace_id: UUID, body: ReplaceBots, principal: BrowserPrincipal, service: Manager
+) -> WorkspaceReply:
+    with _errors():
+        bots = tuple(WorkspaceBot(b.bot_id, b.primary) for b in body.bots)
+        return _reply(
+            await service.members(principal.tenant(), workspace_id, body.if_version, bots)
+        )
+
+
+@router.delete(
+    "/v1/workspaces/{workspace_id}", status_code=204, openapi_extra=_STANDARD, responses=_ERRORS
+)
+async def delete_workspace(
+    workspace_id: UUID,
+    if_version: Annotated[int, Query(ge=1, le=2**31 - 1)],
+    principal: BrowserPrincipal,
+    service: Manager,
+) -> Response:
+    with _errors():
+        await service.delete(principal.tenant(), workspace_id, if_version)
+    return Response(status_code=204)
 
 
 def install(app: FastAPI, *, clock: Clock, ids: IdSource) -> None:

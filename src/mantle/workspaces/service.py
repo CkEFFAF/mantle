@@ -1,8 +1,7 @@
 """Provision the three workspaces for an account: domain scope, hub project, dedicated bots, group chat.
 
-Idempotent: every call only fills in what is missing. A workspace is the domain scope
-``user:<id>/domain:<key>``; its hub project ``…/project:hub`` carries the workspace group chat, and a
-bot belongs to the workspace when its projects include any project under the domain.
+The provisioner only seeds dedicated bots, never reconciles saved workspace memberships.
+Membership changes must not disclose an existing group's history to new participants.
 """
 
 from collections.abc import Callable
@@ -20,24 +19,67 @@ from mantle.substrate.bots_protocol import (
     TemplateStore,
 )
 from mantle.substrate.conversations_protocol import (
-    Conversation,
     ConversationDraft,
     ConversationStore,
 )
-from mantle.substrate.scopes_protocol import ScopeStore
+from mantle.substrate.scopes_protocol import ChildKind, ScopeExists, ScopeStore
+from mantle.substrate.workspaces_protocol import Workspace, WorkspaceBot, WorkspaceStore
 
 from .catalog import WORKSPACES, WorkspaceSpec, research_defaults
 
 
 @dataclass(frozen=True, slots=True)
 class WorkspaceState:
-    key: str
-    title: str
-    scope_id: str
+    workspace: Workspace
     hub_id: str
-    bot_ids: tuple[UUID, ...]
     group_id: UUID | None
     created: tuple[str, ...]
+
+    @property
+    def key(self) -> str:
+        return self.workspace.key
+
+    @property
+    def scope_id(self) -> str:
+        return self.workspace.scope_id
+
+    @property
+    def bot_ids(self) -> tuple[UUID, ...]:
+        return tuple(b.bot_id for b in self.workspace.bots)
+
+
+def _backfill(ctx: TenantContext, bots: list[Bot]) -> dict[str, tuple[WorkspaceBot, ...]]:
+    """Keep actual domain memberships before falling back to templates for legacy bots."""
+    groups: dict[str, list[WorkspaceBot]] = {spec.key: [] for spec in WORKSPACES}
+    slots = {item.slug: spec.key for spec in WORKSPACES for item in spec.bots}
+    for bot in bots:
+        keys = []
+        for key in groups:
+            path = f"user:{ctx.user_id}/domain:{key}"
+            if any(p == path or p.startswith(path + "/") for p in bot.projects):
+                keys.append(key)
+        role = bot.role.split("@", 1)[0]
+        if not keys:
+            if bot.slug in slots:
+                keys = [slots[bot.slug]]
+            elif role in {"lab", "experiment_runner", "research", "writing", "code", "coding"}:
+                keys = ["research"]
+            elif role in {
+                "learning",
+                "study",
+                "teacher",
+                "tutor",
+                "study-coach",
+                "textbook-writer",
+                "visual-maker",
+                "reviewer",
+            }:
+                keys = ["learning"]
+            else:
+                keys = ["daily"]
+        for key in keys:
+            groups[key].append(WorkspaceBot(bot.id, key == keys[0], len(groups[key])))
+    return {k: tuple(v) for k, v in groups.items()}
 
 
 class WorkspaceBootstrap:
@@ -49,50 +91,117 @@ class WorkspaceBootstrap:
         conversations: ConversationStore,
         ids: Callable[[], UUID],
         now: Callable[[], datetime],
+        store: WorkspaceStore | None = None,
     ) -> None:
+        self._store = store
         self._scopes, self._bots, self._templates = scopes, bots, templates
         self._conversations, self._ids, self._now = conversations, ids, now
 
     async def ensure(self, ctx: TenantContext, *, create: bool = True) -> list[WorkspaceState]:
         root = f"user:{ctx.user_id}"
-        if create:
-            await self._scopes.roots(ctx, self._now())
-        bots = await self._bots.list_bots(ctx)
-        chats = await self._conversations.list_conversations(
-            ctx, limit=200, scope_patterns=(f"{root}/**",)
+        rows = await self._store.list_workspaces(ctx) if self._store else []
+        created: dict[str, tuple[str, ...]] = {}
+        if not rows or create:
+            if create or self._store:
+                await self._scopes.roots(ctx, self._now())
+            by_slug = {b.slug: b for b in await self._bots.list_bots(ctx)}
+            for spec in WORKSPACES:
+                domain = await self._scope(
+                    ctx, root, "domain", spec.key, spec.title, create or self._store is not None
+                )
+                if not create or not domain:
+                    continue
+                hub = await self._scope(ctx, domain, "project", "hub", spec.group_title, True)
+                if hub:
+                    new = await self.seed_bots(ctx, spec, hub, by_slug)
+                    created[spec.key] = tuple(b.slug for b in new)
+            if not rows:
+                members = _backfill(ctx, list(by_slug.values()))
+                rows = [
+                    Workspace(
+                        self._ids(),
+                        spec.key,
+                        f"{root}/domain:{spec.key}",
+                        spec.title,
+                        spec.key,
+                        idx,
+                        False,
+                        {},
+                        1,
+                        members[spec.key],
+                    )
+                    for idx, spec in enumerate(WORKSPACES)
+                ]
+                if self._store:
+                    await self._store.ensure(ctx, tuple(rows), self._now())
+            if self._store:
+                # A concurrent read may have seeded the defaults while bots were being
+                # created. Only append IDs created in this call, never old memberships.
+                for key, slugs in created.items():
+                    if slugs:
+                        await self._store.add_new_bots(
+                            ctx, key, tuple(by_slug[slug].id for slug in slugs), self._now()
+                        )
+                rows = await self._store.list_workspaces(ctx)
+        return [
+            await self.state(ctx, row, create=create, created=created.get(row.key, ()))
+            for row in rows
+        ]
+
+    async def state(
+        self,
+        ctx: TenantContext,
+        row: Workspace,
+        *,
+        create: bool = False,
+        created: tuple[str, ...] = (),
+    ) -> WorkspaceState:
+        title = next((s.group_title for s in WORKSPACES if s.key == row.key), row.title + "群聊")
+        hub = await self._scope(ctx, row.scope_id, "project", "hub", title, create)
+        members = tuple(b.bot_id for b in row.bots)
+        if not hub or not members:
+            return WorkspaceState(row, hub or "", None, created)
+        # A previous group's message history stays with its own recipients.
+        chats = await self._conversations.list_conversations(ctx, limit=200, scope_patterns=(hub,))
+        for chat in chats:
+            if (
+                chat.kind == "project"
+                and chat.scope_id == hub
+                and not chat.archived_at
+                and set(chat.bot_ids) == set(members)
+            ):
+                return WorkspaceState(row, hub, chat.id, created)
+        if not create:
+            return WorkspaceState(row, hub, None, created)
+        group = await self._conversations.create(
+            ctx, ConversationDraft(self._ids(), "project", hub, title, members), self._now()
         )
-        return [await self._one(ctx, spec, root, bots, chats, create) for spec in WORKSPACES]
+        return WorkspaceState(row, hub, group.id, (*created, "group"))
 
     async def _scope(
-        self, ctx: TenantContext, parent: str, kind: str, slug: str, title: str, create: bool
+        self, ctx: TenantContext, parent: str, kind: ChildKind, slug: str, title: str, create: bool
     ) -> str | None:
         scope_id = f"{parent}/{kind}:{slug}"
         if await self._scopes.get(ctx, scope_id) is not None:
             return scope_id
         if not create:
             return None
-        made = await self._scopes.create(ctx, parent, kind, slug, title, self._now())  # type: ignore[arg-type]
+        try:
+            made = await self._scopes.create(ctx, parent, kind, slug, title, self._now())
+        except ScopeExists:
+            if await self._scopes.get(ctx, scope_id) is None:
+                raise
+            return scope_id
         return made.id
 
-    async def _one(
-        self,
-        ctx: TenantContext,
-        spec: WorkspaceSpec,
-        root: str,
-        bots: list[Bot],
-        chats: list[Conversation],
-        create: bool,
-    ) -> WorkspaceState:
-        created: list[str] = []
-        domain = await self._scope(ctx, root, "domain", spec.key, spec.title, create)
-        hub = domain and await self._scope(ctx, domain, "project", "hub", spec.group_title, create)
-        if domain is None or hub is None:
-            return WorkspaceState(spec.key, spec.title, domain or "", hub or "", (), None, ())
-        by_slug = {bot.slug: bot for bot in bots}
-        members: list[UUID] = []
+    async def seed_bots(
+        self, ctx: TenantContext, spec: WorkspaceSpec, hub: str, by_slug: dict[str, Bot]
+    ) -> list[Bot]:
+        """Return only bots created by this call. Never reassign an existing bot."""
+        created: list[Bot] = []
         for item in spec.bots:
             bot = by_slug.get(item.slug)
-            if bot is None and create:
+            if bot is None:
                 try:
                     template = await self._templates.template(item.template)
                 except TemplateNotFound:
@@ -117,40 +226,11 @@ class WorkspaceBootstrap:
                 )
                 try:
                     bot = await self._bots.create(ctx, draft, self._now())
-                    created.append(item.slug)
+                    created.append(bot)
                 except BotConflict:
                     bot = next(
                         (b for b in await self._bots.list_bots(ctx) if b.slug == item.slug), None
                     )
             if bot is not None:
-                members.append(bot.id)
-        # Bots the user moved into this workspace themselves also belong to its group chat.
-        for bot in bots:
-            if bot.id not in members and any(
-                p == domain or p.startswith(domain + "/") for p in bot.projects
-            ):
-                members.append(bot.id)
-        group = next(
-            (
-                c
-                for c in chats
-                if c.kind == "project" and c.scope_id == hub and c.archived_at is None
-            ),
-            None,
-        )
-        if group is None and create and members:
-            group = await self._conversations.create(
-                ctx,
-                ConversationDraft(self._ids(), "project", hub, spec.group_title, tuple(members)),
-                self._now(),
-            )
-            created.append("group")
-        return WorkspaceState(
-            spec.key,
-            spec.title,
-            domain,
-            hub,
-            tuple(members),
-            group.id if group else None,
-            tuple(created),
-        )
+                by_slug[bot.slug] = bot
+        return created
