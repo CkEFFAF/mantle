@@ -22,6 +22,12 @@ class InMemoryRunInfoStore:
         except KeyError:
             raise RunNotFound from None
 
+    async def open_runs(self, ctx: TenantContext) -> list[RunInfo]:
+        rows = [r for (o, _), r in self._rows.items() if o == ctx.user_id and r.end_reason is None]
+        return sorted(rows, key=lambda r: (r.updated_at or datetime.min, str(r.experiment_id)))[
+            :500
+        ]
+
     async def for_variant(self, ctx: TenantContext, variant_id: UUID) -> list[RunInfo]:
         rows = [
             r for (o, _), r in self._rows.items() if o == ctx.user_id and r.variant_id == variant_id

@@ -205,6 +205,7 @@ Found = Annotated[Stores, Depends(stores)]
 
 @router.get("/v1/experiments", openapi_extra=_READ, responses=_ERRORS)
 async def list_experiments(
+    request: Request,
     response: Response,
     principal: Reader,
     found: Found,
@@ -216,6 +217,9 @@ async def list_experiments(
     response.headers["Cache-Control"] = "no-store"
     tenant, now = principal.tenant(), found.clock.now()
     await found.store.mark_stale(tenant, now - STALE_AFTER, now)
+    from .research_sync import reconcile_runs
+
+    await reconcile_runs(request, tenant)
     page = await found.store.page(
         tenant, project=project, status=status, limit=limit, cursor=_cursor(cursor)
     )
@@ -269,7 +273,7 @@ async def get_experiment(experiment_id: UUID, principal: Reader, found: Found) -
 
 @router.patch("/v1/experiments/{experiment_id}", openapi_extra=_READ, responses=_ERRORS)
 async def update_experiment(
-    experiment_id: UUID, body: UpdateExperiment, principal: Writer, found: Found
+    request: Request, experiment_id: UUID, body: UpdateExperiment, principal: Writer, found: Found
 ) -> ExperimentReply:
     changes = ExperimentChanges(
         name=body.name,
@@ -285,6 +289,10 @@ async def update_experiment(
         )
     except ExperimentNotFound:
         _missing()
+    if body.status is not None and body.status != "running":
+        from .research_sync import close_run
+
+        await close_run(request, principal.tenant(), experiment_id, body.status)
     return _experiment(changed)
 
 

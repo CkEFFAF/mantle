@@ -27,6 +27,10 @@ _FOR = (
     "SELECT " + _R + " FROM public.research_runs WHERE owner_id=$1 AND variant_id=$2"
     " ORDER BY updated_at DESC LIMIT 500"
 )
+_OPEN = (
+    "SELECT " + _R + " FROM public.research_runs WHERE owner_id=$1 AND end_reason IS NULL"
+    " ORDER BY updated_at, experiment_id LIMIT 500"
+)
 _SAVE = (
     "INSERT INTO public.research_runs(owner_kind,owner_id,experiment_id,variant_id,queue_item_id,"
     "launched_by,snapshot,end_reason,end_note,outcome,outcome_note,stop_rule_id,updated_at)"
@@ -98,6 +102,11 @@ class PostgresRunInfoStore(ResearchChanges):
     async def for_variant(self, ctx: TenantContext, variant_id: UUID) -> list[RunInfo]:
         async with self._db.tenant_transaction(ctx) as conn:
             return [_info(r) for r in await conn.fetch(_FOR, ctx.user_id, variant_id)]
+
+    @tenant_query
+    async def open_runs(self, ctx: TenantContext) -> list[RunInfo]:
+        async with self._db.tenant_transaction(ctx) as conn:
+            return [_info(r) for r in await conn.fetch(_OPEN, ctx.user_id)]
 
     @tenant_query
     async def save(self, ctx: TenantContext, info: RunInfo, now: datetime) -> RunInfo:

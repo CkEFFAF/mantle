@@ -111,6 +111,10 @@ class RunInfoStore(Protocol):
 
     async def for_variant(self, ctx: TenantContext, variant_id: UUID) -> list[RunInfo]: ...
 
+    async def open_runs(self, ctx: TenantContext) -> list[RunInfo]:
+        """Runs without an end reason yet (oldest first, at most 500): input for reconciliation."""
+        ...
+
     async def save(self, ctx: TenantContext, info: RunInfo, now: datetime) -> RunInfo:
         """Insert or replace the extension of an existing experiment of the owner."""
         ...

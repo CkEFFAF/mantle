@@ -159,7 +159,12 @@ async def get_run(experiment_id: UUID, principal: SdkReader, service: Service) -
 
 
 @router.get("", responses=_ERRORS)
-async def variant_runs(variant_id: UUID, principal: SdkReader, service: Service) -> list[RunReply]:
+async def variant_runs(
+    request: Request, variant_id: UUID, principal: SdkReader, service: Service
+) -> list[RunReply]:
+    from .research_sync import reconcile_runs
+
+    await reconcile_runs(request, principal.tenant())
     return [_reply(r) for r in await service.store.for_variant(principal.tenant(), variant_id)]
 
 
