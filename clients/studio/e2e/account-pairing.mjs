@@ -29,6 +29,11 @@ globalThis.fetch = async (path, options) => {
       verified = true;
       return new Response(null, {status:204});
     }
+    if (path === '/v1/devices/'+device+'/links/'+id(4)+'/enrollment') {
+      assert.equal(options.headers['Idempotency-Key'], undefined);
+      assert.deepEqual(JSON.parse(options.body), {});
+      return Response.json({token:command, expires_at:new Date(Date.now()+60000).toISOString(),server:origin,port:23456},{status:201});
+    }
     assert.equal(path, '/v1/devices/enrollment-tokens');
     assert.deepEqual(JSON.parse(options.body), { name:'测试设备', labels:['甲','乙'], projects:[], ttl_minutes:15 });
     if (!verified) return Response.json({error:{code:'step_up_required'}}, {status:401});
@@ -41,7 +46,11 @@ globalThis.fetch = async (path, options) => {
   const fixtures = {
     '/v1/me': {user_id:owner}, '/v1/me/mfa': {passkeys:[]}, '/v1/me/sessions': [{}],
     '/v1/devices?limit=100': {items:[{id:device,name:'测试工作站',status:'online',client_version:'0.1'}]},
-    '/v1/devices/graph': {devices:[{id:device,online:true,path:[device]}]},
+    '/v1/devices/graph': {devices:[{id:device,online:true,relay:true,path:[device]}], links:[
+      {id:id(4),from_device:device,kind:'ssh',to_device:null,alias:'test-relay'},
+      {id:id(5),from_device:device,kind:'ssh',to_device:id(7),alias:'bound'},
+      {id:id(6),from_device:device,kind:'ssh',to_device:null,alias:'invalid"' },
+    ]},
     ['/v1/devices/'+device+'/inventory']: {data:{accelerators:{gpus:[{model:'GPU-A'},{model:'GPU-A'}]}}},
   };
   assert.ok(path in fixtures);
@@ -97,13 +106,27 @@ assert.notEqual(writes[3][1],writes[0][1]);
 assert.ok(q('code'));
 SEC.detachPairing();
 assert.equal(q('code'), null);
+assert.equal(document.querySelectorAll('[data-pair-relay]').length,1);
+q('[data-pair-relay]').click();
+assert.ok(q('[data-hints]').hidden);
+assert.match(q('code').textContent,/relay prepare test-relay/);
+q('[type=submit]').click();
+await setImmediate();
+assert.equal(writes.length,5);
+assert.ok(q('[data-via]').textContent.endsWith('--via '+device+' --via-port 23456'));
+assert.ok(!document.body.textContent.includes(command));
+q('[data-reveal]').click();
+assert.equal(q('[data-one-time]').textContent, command);
+q('[data-reveal]').click();
+assert.ok(!document.body.textContent.includes(command));
+q('[data-done]').click();
 wrongOwner = true;
 open().click();
 await setImmediate();
-assert.equal(writes.length,4);
+assert.equal(writes.length,5);
 assert.match(q('[data-pair-form] [role=status]').textContent,/登录状态/);
 q('[name=deviceName]').dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
 assert.equal(q('[data-pair-form]'), null);
 assert.equal(location.pathname,'/studio/');
 dom.window.close();
-console.log('PASS Studio account cards, GPU expiry, device details, in-place pairing, step-up, replay safety, account switch and cleanup');
+console.log('PASS Studio cards, GPU expiry, details, direct and relay pairing, step-up, replay safety, account switch and cleanup');

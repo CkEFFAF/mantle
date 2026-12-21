@@ -86,7 +86,12 @@ async function loadDevices(get, active) {
       const received = inventories.get(row.id);
       const inventory = received && received.sharedBy === row.shared_by && canReadInventory(row)
         ? received.inventory : null;
-      return { row, inventory, node: nodes.get(row.id) };
+      const node = nodes.get(row.id);
+      const links = !row.shared_by && row.status === 'online' && node?.online && node.relay &&
+          Array.isArray(graph?.links) ? graph.links.filter(link =>
+          link?.from_device === row.id && link.to_device === null && link.kind === 'ssh' &&
+          isId(link.id) && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/.test(link.alias)) : [];
+      return { row, inventory, node, links };
     });
   } catch (error) {
     if (error?.status === 401) throw error;
@@ -171,6 +176,7 @@ function renderCard(device, { ic, esc }) {
     <div id="info-${row.id}" class="small muted" hidden>${esc(hw || os || row.name)}${row.client_version ? '<br>客户端 ' + esc(row.client_version) : ''}${Number.isFinite(Date.parse(row.certificate_expires_at)) ? '<br>证书到期 ' + esc(dateTime.format(Date.parse(row.certificate_expires_at))) : ''}</div>
     ${online && !row.shared_by ? '<div data-account-gpu="' + row.id + '"></div>' : ''}
     <div class="v5tags">${tags.map(tag => `<span class="pill2">${esc(tag)}</span>`).join('')}</div>
+    ${device.links.map(link => `<button type="button" class="link small" data-pair-relay="${link.id}">中继配对 · ${esc(link.alias)}</button>`).join('')}
     <div class="v8rem">${[['终端','term'],['浏览器','globe'],['桌面','monitor'],['USB 手机','phone']].map(([label, icon]) =>
       `<button type="button" class="btn sm2" disabled title="此处暂不支持${label}远程控制">${ic(icon,13)}${label}</button>`).join('')}</div>
     <div class="v5job small muted">远程控制暂不可用</div></div>`;
@@ -210,12 +216,31 @@ export function installAccountDevices(shell) {
         if (!active()) return;
         await verifyIdentity(get, identity);
         if (!active()) return;
-        SEC.detachPairing = bindPairing(devicePanel, { owner: identity, live: LIVE, active, refresh: shell.renderMgmt });
+        let currentLinks = [];
+        const detach = bindPairing(devicePanel, {
+          owner: identity, live: LIVE, active, refresh: shell.renderMgmt,
+          getRelay: id => currentLinks.find(link => link.id === id),
+        });
         passkeys.textContent = Array.isArray(mfa?.passkeys) ? `${mfa.passkeys.length} 个通行密钥` : '无法读取通行密钥';
         sessions.textContent = Array.isArray(signedIn) ? `${signedIn.length} 个有效会话` : '无法读取会话';
-        if (devices) total.textContent = `在线 ${devices.filter(device => device.row.status === 'online').length} / ${devices.length}`;
-        cards.innerHTML = devices?.length ? devices.map(device => renderCard(device, shell)).join('') :
-          `<p class="small muted" role="status">${devices ? '暂无可用设备。' : '设备加载失败，请重新打开设置。'}</p>`;
+        function paint(items) {
+          currentLinks = items?.flatMap(device => device.links) || [];
+          total.textContent = items ? `在线 ${items.filter(device => device.row.status === 'online').length} / ${items.length}` : '';
+          const expanded = cards.querySelectorAll ? [...cards.querySelectorAll('button[aria-expanded=true]')].map(b => b.getAttribute('aria-controls')) : [];
+          const focused = cards.contains?.(document.activeElement) ? document.activeElement : null;
+          cards.innerHTML = items?.length ? items.map(device => renderCard(device, shell)).join('') :
+            `<p class="small muted" role="status">${items ? '暂无可用设备。' : '设备加载失败，请重新打开设置。'}</p>`;
+          for (const button of cards.querySelectorAll?.('button[aria-controls]') || []) {
+            if (expanded.includes(button.getAttribute('aria-controls'))) button.click();
+          }
+          if (focused) {
+            for (const button of cards.querySelectorAll('button')) {
+              if (button.getAttribute('aria-controls') && button.getAttribute('aria-controls') === focused.getAttribute('aria-controls') ||
+                  button.dataset.pairRelay && button.dataset.pairRelay === focused.dataset.pairRelay) button.focus({preventScroll:true});
+            }
+          }
+          bindGpu(cards, shell, active);
+        }
         cards.onclick = event => {
           const button = event.target.closest('button[aria-controls]');
           if (!button || !active()) return;
@@ -223,7 +248,32 @@ export function installAccountDevices(shell) {
           info.hidden = !info.hidden;
           button.setAttribute('aria-expanded', String(!info.hidden));
         };
-        bindGpu(cards, shell, active);
+        paint(devices);
+        let timer;
+        const schedule = () => { timer = setTimeout(update, 30000); };
+        async function update() {
+          if (!active()) return;
+          if (document.visibilityState === 'visible') {
+            try {
+              await verifyIdentity(get, identity);
+              const rows = await loadDevices(get, active);
+              if (!active()) return;
+              await verifyIdentity(get, identity);
+              if (active()) paint(rows);
+            } catch {
+              if (active()) {
+                detach?.();
+                devicePanel.querySelector('[data-pair-open]').disabled = true;
+                paint(null);
+                passkeys.textContent = sessions.textContent = '请刷新后重试';
+              }
+              return;
+            }
+          }
+          if (active()) schedule();
+        }
+        SEC.detachPairing = () => { clearTimeout(timer); detach?.(); };
+        if (document.visibilityState) schedule();
       } catch (error) {
         if (!active()) return;
         passkeys.textContent = '无法读取通行密钥';
