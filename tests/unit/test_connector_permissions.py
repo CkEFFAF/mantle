@@ -1,13 +1,16 @@
 import asyncio
+import re
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from itertools import count
 from uuid import UUID
 
 import pytest
+from pydantic import JsonValue
 
 from mantle.core.fakes import FakeClock
 from mantle.core.permissions import ActionClass, Verdict
+from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.fabric.bot_connectors import ToolBinding
 from mantle.runtime.connector_permissions import (
@@ -225,6 +228,47 @@ async def test_review_only_carries_metadata_and_cannot_create_standing_allow(set
     assert await setup.bots.get(_OWNER, _BOT) == setup.call.bot
 
 
+async def test_review_shows_safe_source_ids_and_an_operation_fingerprint(setup: _Setup) -> None:
+    connector_ref = f"connector:{_CONNECTOR}"
+    other_ref = f"record:{UUID(int=41)}#12"
+    fragments = (
+        "https://private.example/credential",
+        "web:doNotCopyThisToken",
+        f"run:{_RUN}#private_name",
+    )
+    setup.call = replace(setup.call, tainted_by=(connector_ref, "email:source", *fragments))
+    setup.live.safety = replace(
+        setup.live.safety, run=replace(setup.call.run, tainted_by=(other_ref, connector_ref))
+    )
+    pending = await setup.pending()
+    draft = setup.access.draft
+    assert draft is not None and draft.review is not None
+    review = draft.review
+    assert review.action["connector_id"] == str(_CONNECTOR)
+    tool_fingerprint = review.action["tool_fingerprint"]
+    assert isinstance(tool_fingerprint, str) and re.fullmatch("[0-9a-f]{64}", tool_fingerprint)
+    assert str(_CONNECTOR) in pending.summary and tool_fingerprint[:16] in pending.summary
+    assert {connector_ref, "email:source", other_ref}.issubset(review.tainted_by)
+    assert len(review.tainted_by) == 6
+    for private in ("https://", "doNotCopyThisToken", "private_name", "private_tool", _ARGS):
+        assert private not in repr(review)
+    assert all(
+        re.fullmatch(r"[a-z]+:[0-9a-f-]+(?:#[0-9a-f]+)?", source)
+        for source in review.tainted_by
+        if source != "email:source"
+    )
+
+    changed_args = await setup.gate.authorize(setup.call, setup.binding, _CHANGED_ARGS)
+    assert isinstance(changed_args, ConnectorApproval)
+    assert changed_args.summary == pending.summary
+    changed_binding = replace(
+        setup.binding, tool=setup.binding.tool.model_copy(update={"name": "different"})
+    )
+    changed_tool = await setup.gate.authorize(setup.call, changed_binding, _ARGS)
+    assert isinstance(changed_tool, ConnectorApproval)
+    assert changed_tool.summary != pending.summary
+
+
 @pytest.mark.parametrize("saved_wake", [False, True])
 async def test_concurrent_permits_can_take_an_exact_approval_only_once(
     setup: _Setup, saved_wake: bool
@@ -376,7 +420,10 @@ async def test_permit_rechecks_at_dispatch(setup: _Setup, change: str) -> None:
         await permit.before_dispatch(_ARGS)
 
 
-async def test_approval_does_not_override_the_live_m08_spend_limit(setup: _Setup) -> None:
+@pytest.mark.parametrize("latest_amount", [Amount("usd", 3.0, 2.0), Amount("usd", 3.0), None])
+async def test_approval_does_not_override_the_live_m08_spend_limit(
+    setup: _Setup, latest_amount: Amount | None
+) -> None:
     bot = await setup.bots.update(
         _OWNER,
         _BOT,
@@ -398,15 +445,70 @@ async def test_approval_does_not_override_the_live_m08_spend_limit(setup: _Setup
     setup.binding = replace(setup.binding, action_class="spend", bot_version=bot.version)
     setup.live.safety = replace(setup.live.safety, amount=Amount("usd", 3.0, 0.0))
     pending = await setup.pending()
+    assert "Estimated amount: 3.0 USD." in pending.summary
+    draft = setup.access.draft
+    assert draft is not None and draft.review is not None
+    assert draft.review.estimate == {"amount": 3.0, "unit": "usd", "used_today": 0.0}
     await setup.allow(pending)
     resumed = setup.resume(pending)
     permit = await setup.gate.authorize(
         resumed, setup.binding, _ARGS, approval_id=pending.approval_id
     )
     assert isinstance(permit, ConnectorPermit)
-    setup.live.safety = replace(setup.live.safety, amount=Amount("usd", 3.0, 2.0))
+    setup.live.safety = replace(setup.live.safety, amount=latest_amount)
     with pytest.raises(ToolError, match="denied"):
         await permit.before_dispatch(_ARGS)
+
+
+@pytest.mark.parametrize("budget", ["autopilot", "per_day", "per_action"])
+@pytest.mark.parametrize(
+    "amount",
+    [None, Amount("usd", 1.0), Amount("gpu_hours", 1.0, 0.0), Amount("usd", True, 0.0)],
+)
+async def test_budgeted_spend_requires_a_trusted_quote_and_daily_total(
+    setup: _Setup, budget: str, amount: Amount | None
+) -> None:
+    mode: JsonObject
+    if budget == "autopilot":
+        mode = {
+            "preset": "autopilot_within_limits",
+            "limits": {
+                "gpu_hours_per_day": 1,
+                "usd_per_day": 4,
+                "allowed_devices": [],
+                "quiet_hours": ["22:00", "06:00"],
+            },
+        }
+    else:
+        rule: dict[str, JsonValue] = {
+            "class": "spend",
+            "decision": "allow",
+            "limit": {
+                "unit": "usd",
+                "per": "day" if budget == "per_day" else "action",
+                "amount": 4,
+            },
+        }
+        mode = {"preset": "custom", "rules": [rule]}
+    bot = await setup.bots.update(
+        _OWNER, _BOT, BotChanges(permission_mode=mode), setup.call.bot.version, _NOW
+    )
+    setup.live.safety = replace(setup.live.safety, amount=amount)
+    binding = replace(setup.binding, action_class="spend", bot_version=bot.version)
+    with pytest.raises(ToolError, match="denied"):
+        await setup.gate.authorize(replace(setup.call, bot=bot), binding, _ARGS)
+    assert setup.access.draft is None
+
+
+async def test_unbudgeted_spend_can_request_approval_without_estimate(setup: _Setup) -> None:
+    binding = replace(setup.binding, action_class="spend", decision="allow")
+    pending = await setup.gate.authorize(setup.call, binding, _ARGS)
+    assert (
+        isinstance(pending, ConnectorApproval)
+        and "Estimated amount unavailable." in pending.summary
+    )
+    draft = setup.access.draft
+    assert draft is not None and draft.review is not None and draft.review.estimate is None
 
 
 async def test_an_approved_permit_cannot_dispatch_after_review_expiry(setup: _Setup) -> None:

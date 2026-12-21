@@ -3,17 +3,17 @@
 import json
 import re
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from hashlib import sha256
 from hmac import compare_digest
 from typing import Protocol
 from uuid import UUID
 
-from pydantic import JsonValue
+from pydantic import JsonValue, ValidationError
 
-from mantle.core.permissions import ActionClass, Verdict
-from mantle.core.protocol import Clock, IdSource
+from mantle.core.permissions import ActionClass, Policy, Verdict
+from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.trust import RefId
 from mantle.substrate.bots_protocol import bot_scope
 from mantle.substrate.connectors_protocol import ConnectorTool
@@ -27,12 +27,37 @@ from mantle.substrate.device_access_protocol import (
 )
 from mantle.substrate.tasks_protocol import Run, Task, owns_run_lease
 
-from .permissions import ActionRequest, Amount, PermissionEngine
+from .permissions import ActionRequest, Amount, PermissionEngine, evaluate
 from .tools import ToolContext, ToolError
 
 _OPERATION = "connector.tool"
 _CLASSES = frozenset({"read", "record.write", "external.send", "files.write", "spend", "delete"})
 _DIGEST = re.compile("[0-9a-f]{64}")
+_UUID_REF = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+_VERSION = re.compile(r"[0-9]{1,10}")
+_SOURCE_KINDS = frozenset(
+    {
+        "agent",
+        "connector",
+        "device",
+        "email",
+        "file",
+        "import",
+        "memory",
+        "message",
+        "peer",
+        "provider",
+        "record",
+        "ref",
+        "run",
+        "skill",
+        "task",
+        "tool",
+        "web",
+    }
+)
+_SOURCE_TAGS = frozenset({"email:source", "web:source"})
+_UNIT_LABELS = {"usd": "USD", "gpu_hours": "GPU hours"}
 _PRIORITY = {"allow": 0, "ask": 1, "deny": 2}
 
 
@@ -154,6 +179,45 @@ def _resumed_approval(run: Run, approval: Approval, epoch: int) -> bool:
     )
 
 
+def _review_source(source: RefId) -> RefId:
+    """Keep source identities and hash free-form fragments before showing them to an owner."""
+    if source in _SOURCE_TAGS:
+        return source
+    kind, _, reference = source.partition(":")
+    if kind not in _SOURCE_KINDS:
+        kind = "source"
+    identifier, fragment_marker, fragment = reference.partition("#")
+    if kind != "source" and _UUID_REF.fullmatch(identifier):
+        if not fragment_marker or (kind == "record" and _VERSION.fullmatch(fragment)):
+            return f"{kind}:{identifier.lower()}{fragment_marker}{fragment}"
+        digest = sha256(fragment.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+        return f"{kind}:{identifier.lower()}#{digest}"
+    digest = sha256(source.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    return f"{kind}:{digest}"
+
+
+def _missing_budget_quote(call: ToolContext, action: ActionRequest, clock: Clock) -> bool:
+    if action.action_class != "spend":
+        return False
+    amount = action.amount
+    if (
+        amount is not None
+        and amount.unit == "usd"
+        and type(amount.amount) in (int, float)
+        and type(amount.used_today) in (int, float)
+    ):
+        return False
+    try:
+        mode = Policy.model_validate(call.bot.permission_mode)
+    except ValidationError:
+        return True  # Invalid policy must fail closed.
+    if mode.limits is not None:
+        return True
+    # Match the applicable rule with the same precedence the engine uses.
+    rule = evaluate(call.bot, action, clock.now()).rule
+    return rule is not None and mode.rules[rule].limit is not None
+
+
 class ConnectorPermissions[B: ConnectorBinding]:
     """Front gate for one connector call. The integration owns transport and retry policy."""
 
@@ -224,6 +288,8 @@ class ConnectorPermissions[B: ConnectorBinding]:
             irreversible=live.irreversible,
             within_quota=live.within_quota,
         )
+        if _missing_budget_quote(call, action, self._clock):
+            action = replace(action, within_quota=False)
         policy = await self._engine.decide(call.tenant, action, version=binding.bot_version)
         if not owns_run_lease(live.run, call.run, self._clock.now()):
             raise ToolError("External tool run lease is no longer available")
@@ -288,19 +354,37 @@ class ConnectorPermissions[B: ConnectorBinding]:
         self, call: ToolContext, binding: B, action: ActionRequest, fingerprint: str
     ) -> ConnectorApproval:
         now = self._clock.now()
-        summary = f"Allow one external connector call ({binding.action_class})?"
+        connector = str(binding.connector_id)
+        tool_fingerprint = operation_fingerprint(
+            {"connector_id": connector, "tool": binding.tool.model_dump(mode="json")}
+        )
+        summary = (
+            f"Allow one {binding.action_class} call on connector {connector} "
+            f"with operation fingerprint {tool_fingerprint[:16]}?"
+        )
+        estimate: JsonObject | None = None
+        if action.amount is not None and action.amount.unit in _UNIT_LABELS:
+            amount = action.amount
+            estimate = {"amount": amount.amount, "unit": amount.unit}
+            if amount.used_today is not None:
+                estimate["used_today"] = amount.used_today
+            summary += f" Estimated amount: {amount.amount} {_UNIT_LABELS[amount.unit]}."
+        elif action.action_class == "spend":
+            summary += " Estimated amount unavailable."
         review = Review(
             {
                 "operation": _OPERATION,
                 "class": binding.action_class,
-                "connector_id": str(binding.connector_id),
+                "connector_id": connector,
+                "tool_fingerprint": tool_fingerprint,
                 "bot_version": binding.bot_version,
                 "one_time": True,
                 # Deliberately omit scope. Review.remember requires it to add a standing rule.
             },
             summary,
             now + self._lifetime,
-            (f"run:{call.run.id}",) if action.tainted_by else (),
+            tuple(sorted({_review_source(source) for source in action.tainted_by})),
+            estimate,
         )
         try:
             approval = await self._access.request(
