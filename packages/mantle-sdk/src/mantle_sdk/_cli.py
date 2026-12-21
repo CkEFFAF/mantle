@@ -10,6 +10,7 @@
     snapshot --print|list|show|create|status|version    export table
     record show|config|derive|inherit|template|set-template|notes|attach|board|freeze|discuss
     codebase scan|show|excerpt|summary|export   (scan and export read local files only)
+    capture check|init|backfill   (rules in .mantle/capture.toml; check and init are offline)
     audit list    candidate list|show    reminder list    lookup ideas|idea|variant|search|backlinks
 
 ``MANTLE_URL``, ``MANTLE_TOKEN`` and ``MANTLE_SCOPE`` configure the server and project. Output is
@@ -27,6 +28,7 @@ from ._run import MantleError
 
 GROUPS = (
     "codebase",
+    "capture",
     "queue",
     "test-eval",
     "idea",
@@ -386,6 +388,19 @@ def _parser() -> argparse.ArgumentParser:
     export.add_argument(
         "--text", action="store_true", help="Write raw table to stdout and warnings to stderr"
     )
+    cap = g.add_parser("capture").add_subparsers(dest="action", required=True)
+    ck = cap.add_parser("check", help="dry-run the rules on existing outputs (offline)")
+    ck.add_argument("--dir", type=Path, default=Path())
+    ck.add_argument("--rules", type=Path, help="default: <dir>/.mantle/capture.toml")
+    ck.add_argument("--log", type=Path, help="a saved stdout log to try the stdout rules on")
+    ci = cap.add_parser("init", help="draft rules from the output files found (offline)")
+    ci.add_argument("--dir", type=Path, default=Path())
+    ci.add_argument("--write", action="store_true", help="save to .mantle/capture.toml if absent")
+    cf = cap.add_parser("backfill", help="send outputs of a finished job to a run")
+    cf.add_argument("--run", required=True, help="run id (linked to a project variant)")
+    cf.add_argument("--dir", type=Path, default=Path())
+    cf.add_argument("--rules", type=Path)
+    cf.add_argument("--log", type=Path, help="also apply stdout rules to this log")
     cb = g.add_parser("codebase").add_subparsers(dest="action", required=True)
     sc = cb.add_parser("scan", help="read datasets, model architecture, entry points (local)")
     sc.add_argument("--path", type=Path, default=Path())
@@ -410,6 +425,50 @@ def _parser() -> argparse.ArgumentParser:
     ex.add_argument("--title")
     ex.add_argument("--include", action="append", default=[], help="extra glob, e.g. assets/*")
     return p
+
+
+def _capture(args: argparse.Namespace) -> Any:
+    from . import _capture as cp
+
+    root = args.dir.resolve()
+    if args.action == "init":
+        draft = cp.draft_rules(root)
+        target = root / cp.RULES
+        if args.write and not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(draft + "\n", encoding="utf-8")
+            return {"written": str(target)}
+        return {"draft": draft}
+    try:
+        rules = cp.load_rules(root, args.rules)
+    except ValueError as error:
+        raise MantleError(str(error)) from None
+    if args.action == "check":
+        sink: Any = cp.Collected()
+    else:
+        client = connect(args.scope)
+        sink = cp.ClientSink(client._send, _research_uuid(args.run))
+    capture = cp.Capture(root, sink, rules)
+    if args.log:
+        try:
+            with args.log.open(encoding="utf-8", errors="replace") as log:
+                for line in log:
+                    capture.line(line)
+        except OSError:
+            raise MantleError("Could not read the log") from None
+    files = capture.scan()
+    if args.action == "check":
+        return {"files": files, "problems": capture.problems, **sink.report()}
+    return {"files": files, "problems": capture.problems, "send_errors": sink.errors}
+
+
+def _research_uuid(value: str) -> str:
+    from uuid import UUID
+
+    try:
+        return str(UUID(value))
+    except ValueError:
+        raise MantleError("Expected a run UUID") from None
 
 
 def _codebase(args: argparse.Namespace) -> Any:
@@ -804,6 +863,8 @@ def main(argv: list[str]) -> int:
             result = _discussion(args)
         elif args.group == "codebase":
             result = _codebase(args)
+        elif args.group == "capture":
+            result = _capture(args)
         else:
             result = _do(args, connect(args.scope))
     except MantleError as error:

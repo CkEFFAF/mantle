@@ -193,23 +193,37 @@ class Run:
             delay = min(delay * 2, 10.0)
         raise AssertionError("unreachable")
 
-    def log(self, values: Mapping[str, Any], step: int | None = None) -> None:
-        """Record scalar values at a step (by default one more than the last step)."""
+    def log(
+        self,
+        values: Mapping[str, Any],
+        step: int | None = None,
+        *,
+        at: Mapping[str, float] | None = None,
+    ) -> None:
+        """Record scalar values at a step (by default one more than the last step).
+
+        ``at`` adds positions on other axes (``{"epoch": 3}``); they are recorded as values at the
+        same step, so boards can use them as an x-axis or pick a point by them.
+        """
         if self.status != "running":
             raise MantleError("The run has finished")
+        if at:
+            values = {**{k: v for k, v in at.items() if k != "step"}, **values}
+            if step is None and isinstance(at.get("step"), int):
+                step = int(at["step"])
         if step is None:
             step = self._step
         if step < 0:
             raise ValueError("step must be >= 0")
         self._step = max(self._step, step + 1)
-        at = _now()
+        stamp = _now()
         points = []
         flat = _flatten(values)
         for key, value in flat.items():
             if not math.isfinite(value):
                 self._skipped += 1
                 continue
-            points.append({"key": key, "step": step, "value": value, "at": at})
+            points.append({"key": key, "step": step, "value": value, "at": stamp})
         with self._lock:
             self._pending.extend(points)
             while len(self._pending) > BUFFER_LIMIT:
@@ -219,6 +233,72 @@ class Run:
         if full:
             self._wake.set()
         self._after_log(step, flat)
+
+    def log_result(
+        self,
+        key: str,
+        kind: str,
+        payload: Mapping[str, Any],
+        at: Mapping[str, float] | None = None,
+    ) -> None:
+        """Send one labelled array or table (m32 §4.19). Needs a run linked to a project."""
+        item = {"key": key, "kind": kind, "at": dict(at or {}), "payload": dict(payload)}
+        status, _ = self._call(
+            "POST", f"/v1/research/runs/{self.id}/results", {"items": [item]}, attempts=3
+        )
+        if status != 201:
+            _LOG.warning("Mantle refused a result (%s): %s", status, _message(status))
+
+    def capture(
+        self, key: str, value: Any, *, at: Mapping[str, float] | None = None, labels: Any = None
+    ) -> None:
+        """Record ``value`` with its type inferred: number, labelled array, table, or a dict of them."""
+        from ._capture import RunSink, emit
+
+        axes = None
+        if labels is not None:
+            axes = [labels] * 4 if labels and isinstance(labels[0], str) else list(labels)
+        emit(RunSink(self), key, value, at, axes)
+
+    def log_array(
+        self,
+        key: str,
+        values: Any,
+        *,
+        axes: list[Mapping[str, Any]] | None = None,
+        at: Mapping[str, float] | None = None,
+    ) -> None:
+        """A labelled N-D array: ``axes=[{"name": "true", "labels": [...]}, {"name": "pred"}]``."""
+        from ._capture import infer
+
+        kind, payload = infer(values, [a.get("labels") for a in axes] if axes else None)
+        if kind != "array":
+            raise ValueError("values must be a numeric (nested) sequence")
+        if axes:
+            payload["axes"] = [
+                {**p, **{k: v for k, v in a.items() if k in ("name", "labels")}}
+                for p, a in zip(payload["axes"], axes, strict=False)
+            ]
+        self.log_result(key, "array", payload, at)
+
+    def log_table(
+        self,
+        key: str,
+        rows: Any,
+        *,
+        columns: list[str] | None = None,
+        at: Mapping[str, float] | None = None,
+    ) -> None:
+        """A table from a list of dicts, a DataFrame, or ``rows`` with ``columns``."""
+        from ._capture import _cell, infer
+
+        if columns is not None:
+            payload = {"columns": list(columns), "rows": [[_cell(c) for c in r] for r in rows]}
+        else:
+            kind, payload = infer(rows)
+            if kind != "table":
+                raise ValueError("rows must be a list of dicts or a mixed DataFrame")
+        self.log_result(key, "table", payload, at)
 
     def summary(self, values: Mapping[str, Any]) -> None:
         """Set summary values shown with the run (merged into the latest metric values)."""
@@ -558,10 +638,22 @@ class _Disabled:
     id = None
     status = "running"
 
-    def log(self, values: Mapping[str, Any], step: int | None = None) -> None:
+    def log(self, values: Mapping[str, Any], step: int | None = None, **kwargs: object) -> None:
         return None
 
     def summary(self, values: Mapping[str, Any]) -> None:
+        return None
+
+    def log_result(self, *args: object, **kwargs: object) -> None:
+        return None
+
+    def capture(self, *args: object, **kwargs: object) -> None:
+        return None
+
+    def log_array(self, *args: object, **kwargs: object) -> None:
+        return None
+
+    def log_table(self, *args: object, **kwargs: object) -> None:
         return None
 
     def flush(self) -> bool:

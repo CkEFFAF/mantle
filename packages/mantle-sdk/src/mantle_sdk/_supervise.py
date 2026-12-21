@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from ._research import Events, diagnostic
@@ -147,6 +148,7 @@ def supervise(
     cwd: str | None = None,
     on_start: Callable[[subprocess.Popen[str]], None] | None = None,
     gpu_check: Callable[[int], bool | None] = gpu_busy,
+    on_line: Callable[[str], None] | None = None,
 ) -> int:
     env = dict(os.environ if env is None else env)
     env["MANTLE_SUPERVISED"] = "1"
@@ -171,6 +173,11 @@ def supervise(
         for line in stream:
             sink.write(line)
             sink.flush()
+            if on_line is not None:
+                try:
+                    on_line(line)
+                except Exception:  # noqa: BLE001 - capture never breaks the job
+                    pass
             if keep:
                 tail.append(line.rstrip("\n")[:1000])
             last_output[0] = clock()
@@ -278,6 +285,31 @@ def _close_own_run(client: Any, run_id: str, code: int) -> None:
         print("mantle: could not close the run", file=sys.stderr)
 
 
+def capture_for(start: Path, send: Any, run_id: str | None) -> Any:
+    """A capture for the nearest ``.mantle/capture.toml`` (m32 §4.19), or None."""
+    if not run_id:
+        return None
+    from ._capture import Capture, ClientSink, find_rules
+
+    root = find_rules(start)
+    if root is None:
+        return None
+    try:
+        capture = Capture(root, ClientSink(send, run_id))
+    except ValueError as error:
+        print(f"mantle: {error}", file=sys.stderr)
+        return None
+    return capture if capture.active else None
+
+
+def capture_watch(capture: Any) -> Any:
+    from contextlib import nullcontext
+
+    from ._capture import Watcher
+
+    return Watcher(capture) if capture is not None else nullcontext()
+
+
 def main(command: list[str]) -> int:
     from . import _run as sdk
     from ._client import Client
@@ -311,7 +343,15 @@ def main(command: list[str]) -> int:
     except ValueError:
         stall = STALL_MINUTES
     try:
-        code = supervise(command, events, stall_minutes=max(1.0, stall), env=env)
+        capture = capture_for(Path.cwd(), transport, run_id)
+        with capture_watch(capture):
+            code = supervise(
+                command,
+                events,
+                stall_minutes=max(1.0, stall),
+                env=env,
+                on_line=capture.line if capture else None,
+            )
     except OSError:
         print("mantle: supervised command unavailable", file=sys.stderr)
         code = 127

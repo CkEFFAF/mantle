@@ -799,6 +799,14 @@ run.event("data_reloaded", {"shard": 3})  # 自定义事件（类型自动加前
 
 - **多设备代码同步**：`queue submit … --repo <名称> --commit HEAD --workdir <仓库内相对路径>` 把提交号写进队列项的 `resources.code`。同名仓库可以在多台设备上各登记一次（各自的本机路径）。已登记的情况下，固定了提交的任务只派给登记过该仓库的设备；一台都没登记时不做限制。领取时下发 `MANTLE_CODE_REPO / MANTLE_CODE_COMMIT / MANTLE_CODE_PATH`。worker 在本机仓库检查这个提交，缺了就 `git fetch`，再在 `<仓库>/.mantle/runs/<队列项>` 建独立工作区运行，不动设备上原来的检出。输出留在工作区里。仓库没登记本机路径时，可以用 `queue worker --repo 名称=路径`。准备失败（提交不存在、路径不对）时上报「没能启动」并说明原因，同时回报给来源会话。多卡由 `--gpus N` 申请，服务端只分配同一设备上的空闲卡，并设置 `CUDA_VISIBLE_DEVICES`。
 
+### 4.19 结构化结果与 SDK 采集框架（实际迁移 0087）
+
+- **数据只有两类**：标量序列（已有），以及按运行保存的带标签数组和表格（`research_results`）。数组有 1–4 个命名轴，各轴可以带标签，单个数组最多 25 万个格子；表格是列加行，最多 1 万行。记录位置 `at` 可以是任意轴（`{"epoch": 3}`、`{"step": 1200}`）。平台不解释含义。
+- **接口**：`POST /runs/{run}/results`（`experiments.write`，运行必须属于某个项目变体）、`GET /results?scope&run_id&key`、`GET /results/catalog?scope` 列出键、类型、运行数和形状。
+- **SDK**：`run.log(values, step, at=…)`、`run.capture(key, value, at=…)`（自动识别类型）、`run.log_array`、`run.log_table`、`mantle_sdk.autolog()`（转发 TensorBoard 的 `add_scalar(s)` 和 `wandb.log`，原有调用照常执行）、`@mantle_sdk.evaluate(prefix, axis=…)`。
+- **规则文件** `.mantle/capture.toml`：`axes`；`[[stdout]]` 正则（分组名里的 `__` 表示 `/`）；`[[files]]` 路径模板（`{名字}` 读作位置，`{key}` 读作键），支持 json / jsonl / csv / tsv / npy / npz / txt，可指定标签；包含 tfevents 的路径在装了 tensorboard 时读取。`python -m mantle_sdk run -- …` 和队列 worker 发现规则后会自动逐行采集、每 10 秒扫描文件，结束时再扫一次。
+- **命令**：`capture check`（离线试跑，可附 `--log` 已保存的输出）、`capture init`（根据输出文件生成规则草稿，路径里的 `ep12` 会变成 `{epoch}`）、`capture backfill --run`（把已跑完的结果补录进来）。
+
 ### R-13 止损规则的适用范围与修改
 
 - 编辑和启停直接按属主、规则编号、版本核验，无想法的项目也可管理止损。查询 SDK 适用规则时，指定变体须属于请求项目，否则返回 404。

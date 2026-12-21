@@ -27,7 +27,7 @@ from urllib.parse import quote
 
 from ._client import Client, _research_id
 from ._research import Events
-from ._supervise import supervise
+from ._supervise import capture_for, capture_watch, supervise
 
 SAMPLE_EVERY_S = 10.0
 HEARTBEAT_S = 60.0
@@ -435,7 +435,16 @@ class Worker:
                     raise ValueError("Unexpected start receipt")
                 started = True
                 try:
-                    code = supervise(command, events, env=env, cwd=str(workdir), on_start=register)
+                    capture = capture_for(workdir, self.client._send, run_id)
+                    with capture_watch(capture):
+                        code = supervise(
+                            command,
+                            events,
+                            env=env,
+                            cwd=str(workdir),
+                            on_start=register,
+                            on_line=capture.line if capture else None,
+                        )
                 finally:
                     with self._lock:
                         if self._running.get(item["id"]) is owned:
