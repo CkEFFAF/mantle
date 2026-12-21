@@ -315,6 +315,31 @@ def test_missing_lazy_assets_and_wrong_cache_tags_fail(artifacts: Sample) -> Non
         candidate.studio_files(artifacts.dist)
 
 
+def test_settings_modules_and_their_relative_imports_are_verified(tmp_path: Path) -> None:
+    dist = tmp_path.resolve()
+    add_studio(dist)
+    dep = b"export function bind() {}\n"
+    tag = candidate.digest(dep)["sha256"][:10]
+    write(
+        dist / "memory-access.js",
+        b"import { bind }\nfrom './panels/child.js';\nimport('./channels.js');\n",
+    )
+    write(dist / "channels.js", b"export const mount = () => {};\n")
+    write(dist / "panels/child.js", f'export {{ bind }} from "./pairing.js?v={tag}";'.encode())
+    target = dist / "panels/pairing.js"
+    with pytest.raises(candidate.CandidateError, match="referenced Studio asset is missing"):
+        candidate.studio_files(dist)
+    write(target, b"broken")
+    with pytest.raises(candidate.CandidateError, match="cache tag for panels/pairing.js"):
+        candidate.studio_files(dist)
+    write(target, dep)
+    files = candidate.studio_files(dist)
+    assert files["panels/pairing.js"] == dep and "channels.js" in files
+    write(dist / "channels.js", b"import '../outside.js';")
+    with pytest.raises(candidate.CandidateError, match="Invalid Studio asset reference"):
+        candidate.studio_files(dist)
+
+
 def test_production_budget_rejects_an_oversized_sample(artifacts: Sample) -> None:
     add_studio(artifacts.dist, css=Random(4).randbytes(320_000).hex().encode("ascii"))
     with pytest.raises(candidate.CandidateError, match="initial-shell budget check failed"):

@@ -43,6 +43,9 @@ GATEWAY_REQUIRED = {
 }
 ASSET = re.compile(r"[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*\.(?:js|css|html|svg|woff2?)")
 LOCAL_URL = re.compile(r"""['"`](/studio/[^'"\s`<>{}]+)['"`]""")
+RELATIVE_MODULE = re.compile(
+    r"""\b(?:from\s*|import\s*(?:\(\s*)?)['"`](\.\.?/[^'"\s`<>{}]+)['"`]"""
+)
 LEARNING = re.compile(r"learning-surface-([a-f0-9]{10})\.js")
 BUDGET_LINE = re.compile(r"Studio initial shell \(gzip -9\): (\d+) bytes \(target < (\d+)\)")
 
@@ -368,7 +371,8 @@ def studio_files(dist: Path) -> dict[str, bytes]:
         if path.suffix == ".html":
             urls = HTMLAssets(data.decode()).urls
         elif path.suffix == ".js":
-            urls = LOCAL_URL.findall(data.decode())
+            source = data.decode()
+            urls = LOCAL_URL.findall(source) + RELATIVE_MODULE.findall(source)
         linked = references[name] = set()
         for url in urls:
             path_part = urlsplit(url).path
