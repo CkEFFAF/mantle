@@ -1,5 +1,12 @@
 # 交接：剩余开发工作（2026-12-19）
 
+> **⚠️ 科研方向校正（2026-12-21，Claude，迁移 0089）** 所有者审查后要求修正与 m32 §0.4 不一致的实现。**接手者不得再把科研 Bot 改回「只读 + 待确认草稿」或「所有者逐条确认提醒」**：
+> - `e400b83` 把本地 Agent 的闭环提示与运行回报改成只读草稿，理由「按所有者的科研约束」在文档中不存在，已恢复为 Bot 按项目手册自己执行 SDK 操作（m32 §4.18）。
+> - `87900f0` 的自提醒（所有者确认、到点只给建议、不能再设、仅原生 Bot）改为 Bot 直接设定、到点在原会话以普通任务唤醒；本地 Agent 用 `mantle_sdk reminder set`（m32 §4.22，迁移 0089）。
+> - 补上 m32 §4.14 的 `research.onboarding` / `research.recent` 编译器提供者、`research_bot_reads` 写入、`mantle_sdk docs onboarding`，以及只读工具 `research.codebase`（原「GPT 待做」两项）。
+> - m32 §4.15.6 补充与 §0.4 的关系：诊断只是分诊，推进由提交运行的 Bot 在原会话完成。
+> 规则：需求有疑问时以所有者原话（m32 §0、0007、0011）为准；收紧 Bot 能力属于需求变更，先问所有者，不要以「保守」为由改掉已定的方向。
+
 本文件是 `studio/prototype-live` 分支（原始交接提交 `02cfc8c`，最新进度见下文）的交接说明：哪些已经做完、怎么做的、偏离了规格的地方、还剩什么、每一项的设计与验收要求。接手者先读 `AGENTS.md`，再读本文件，然后按 §5 的顺序开发。
 
 > **分支验收进度（2026-12-21）** 代码截至 `e400b83`，已推送到 `studio/prototype-live`。当前迁移 0088，下一号 0089。未合并 main，未部署。线上最后记录为 studio-0059 / 0056，尚未重新核验。
@@ -165,7 +172,7 @@
 - 每个新契约模块加进 `pyproject.toml` import-linter 的 `ignore_imports`；新功能包加进四个 contract 列表（`mantle.research` 已加）。
 - 租户表：`owner_kind`/`owner_id`、`enable_tenant_rls` + `protect_owner` + `GRANT ... TO mantle_app`、索引以 `owner_id` 开头、复合外键；每个仓储公开方法 `@tenant_query`，并在 `tests/integration/test_tenant_isolation.py` 登记。
 - 迁移只追加；每加一个迁移同时改 `mantle/core/roles.py` 的 `SCHEMA_HEAD`、`src/mantle/ops/upgrade.py` 的 `TESTED_TRANSITIONS`、`tests/unit/test_upgrade.py` 的 `PREVIOUS`。
-- **截至 0088，下一个迁移编号是 0089。** 规格里写的编号（m32 的 0054–0059/0069、m33 的 0060、m34 的 0074/0075、m35 的 0076–0079）都已被占用或过时，一律顺延，并在 PR 里写明实际编号。
+- **截至 0089，下一个迁移编号是 0090。** 规格里写的编号（m32 的 0054–0059/0069、m33 的 0060、m34 的 0074/0075、m35 的 0076–0079）都已被占用或过时，一律顺延，并在 PR 里写明实际编号。
 - 时间只用注入的 `Clock`，id 只用注入的 `IdSource`；测试不发网络请求。
 - 线上界面冻结：以 `clients/studio`（原型 `docs/design/prototypes/research-workspace.html`）为准，只把数据接到正式后端；有真实数据时替换样例，没有时保留样例作为教程。
 - **内置 AI 原则**（`docs/specs/0007`、记忆 builtin-vs-external-ai）：固定工作交给专职 bot，bot 写入一律是建议 / 草稿 / 候选，由用户确认。
@@ -210,6 +217,7 @@
 | 0086 | L-13 学习知识点同步、失效与遗忘（`7126cdc`） |
 | 0087 | CC 的科研结构化结果、数组与表格（`c659b94`） |
 | 0088 | W-07 共享规则、私有来源关联、提议与发布（`096b124`） |
+| 0089 | Bot 直接设定的自提醒：会话、来源、唤醒时间，`run_id` 可空（m32 §4.22） |
 
 ### 2.2 学习（L-01–L-12、L-14 与 L-15 部分后端）
 
