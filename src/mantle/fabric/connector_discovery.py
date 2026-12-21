@@ -18,9 +18,10 @@ from .connector_catalog import (
     MAX_TOOLS,
     ConnectorTool,
     InvalidCatalog,
+    _call_schema_accepts,
+    _catalog_snapshot,
     _check_schema_shape,
 )
-from .connector_catalog import discover_tools as validate_catalog
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 MAX_PAGES = 16
@@ -335,7 +336,9 @@ class _DiscoverySession:
                 return await _sse_result(chunks, identifier)
             raise ConnectorDiscoveryError("invalid_response")
 
-    async def catalog(self) -> tuple[ConnectorTool, ...]:
+    async def catalog(
+        self, selected_tool: str | None = None
+    ) -> tuple[tuple[ConnectorTool, ...], bytes | None]:
         result = await self.rpc(
             "initialize",
             1,
@@ -379,7 +382,7 @@ class _DiscoverySession:
             self._reject_credential_echo(page)
             tools.extend(page)
             if "nextCursor" not in result:
-                return validate_catalog(tools)
+                return _catalog_snapshot(tools, selected_tool)
             cursor = result["nextCursor"]
             if (
                 not isinstance(cursor, str)
@@ -413,7 +416,7 @@ async def discover_connector_tools(
     try:
         async with asyncio.timeout(DISCOVERY_TIMEOUT):
             try:
-                tools = await session.catalog()
+                tools, _ = await session.catalog()
             except ConnectorDiscoveryError as error:
                 if error.reason != "session_expired":
                     raise
@@ -421,7 +424,7 @@ async def discover_connector_tools(
                 session = _DiscoverySession(
                     transport, endpoint, bearer, budget, previous_session_id=session.session_id
                 )
-                tools = await session.catalog()
+                tools, _ = await session.catalog()
     except ConnectorDiscoveryError:
         raise
     except InvalidCatalog:
@@ -520,8 +523,18 @@ async def call_connector_tool(
     try:
         async with deadline:
             # Compare the entire persisted tool entry, including the approved description.
-            if approved_tool not in await _call_io(session.catalog()):
+            tools, schema = await _call_io(session.catalog(approved_tool.name))
+            if approved_tool not in tools or schema is None:
                 raise ConnectorCallError("tool_changed")
+            # Validate the serialized arguments. The caller may change the
+            # original mapping while we read the catalog or await authorization.
+            arguments_to_send = json.loads(body)["params"]["arguments"]
+            try:
+                valid = _call_schema_accepts(schema, arguments_to_send)
+            except InvalidCatalog:
+                raise ConnectorCallError("invalid_response") from None
+            if not valid:
+                raise ConnectorCallError("invalid_arguments")
             await before_call()
             result = await _call_io(session.post(body, _CALL_ID, _ResponseBudget()))
             return _call_text(result, session._protected_values())

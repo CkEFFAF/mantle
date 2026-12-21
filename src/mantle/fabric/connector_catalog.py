@@ -44,10 +44,37 @@ MAX_DISCOVERY_BYTES = 512 * 1024
 MAX_SCHEMA_DEPTH = 32
 
 _TOOL_NAME_RE = re.compile(TOOL_NAME)
-_SCHEMA_VALIDATORS = {
-    "https://json-schema.org/draft/2020-12/schema": Draft202012Validator,
+_DEFAULT_SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema"
+_SCHEMA_VALIDATORS: dict[str, type[Draft7Validator] | type[Draft202012Validator]] = {
+    _DEFAULT_SCHEMA_DIALECT: Draft202012Validator,
     "http://json-schema.org/draft-07/schema": Draft7Validator,
 }
+_CALL_SCHEMA_KEYS = frozenset(
+    {
+        "$schema",
+        "type",
+        "title",
+        "description",
+        "properties",
+        "required",
+        "additionalProperties",
+        "minProperties",
+        "maxProperties",
+        "items",
+        "minItems",
+        "maxItems",
+        "minLength",
+        "maxLength",
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "enum",
+        "const",
+    }
+)
+_MAX_CALL_ENUM_VALUES = 32
+_MAX_CALL_SCHEMA_PROPERTIES = 64
 
 
 class InvalidToolReview(ValueError):
@@ -83,15 +110,22 @@ def _check_schema_shape(value: object, depth: int, remaining: int) -> int:
     return remaining
 
 
-def _schema_bytes(schema: object) -> bytes:
-    if not isinstance(schema, dict) or schema.get("type") != "object":
-        raise InvalidCatalog("Connector tool input schema must describe an object")
-    dialect = schema.get("$schema", "https://json-schema.org/draft/2020-12/schema")
+def _schema_validator(
+    schema: dict[str, object],
+) -> type[Draft7Validator] | type[Draft202012Validator]:
+    dialect = schema.get("$schema", _DEFAULT_SCHEMA_DIALECT)
     validator = (
         _SCHEMA_VALIDATORS.get(dialect.removesuffix("#")) if isinstance(dialect, str) else None
     )
     if validator is None:
         raise InvalidCatalog("Unsupported connector tool schema dialect")
+    return validator
+
+
+def _schema_bytes(schema: object) -> bytes:
+    if not isinstance(schema, dict) or schema.get("type") != "object":
+        raise InvalidCatalog("Connector tool input schema must describe an object")
+    validator = _schema_validator(schema)
     _check_schema_shape(schema, 0, MAX_SCHEMA_BYTES)
     try:
         encoded = _json_bytes(schema)
@@ -110,10 +144,19 @@ def _schema_bytes(schema: object) -> bytes:
 
 def discover_tools(raw_tools: object) -> tuple[ConnectorTool, ...]:
     """Validate all decoded tools/list entries and return the persisted snapshot."""
+    snapshot, _ = _catalog_snapshot(raw_tools)
+    return snapshot
+
+
+def _catalog_snapshot(
+    raw_tools: object, selected_tool: str | None = None
+) -> tuple[tuple[ConnectorTool, ...], bytes | None]:
+    """Keep the exact hashed schema of the selected tool for same-session validation."""
     if not isinstance(raw_tools, list) or len(raw_tools) > MAX_TOOLS:
         raise InvalidCatalog("Invalid connector tool list")
     tools: dict[str, ConnectorTool] = {}
     input_bytes = 0
+    selected_schema = None
     for raw in raw_tools:
         if not isinstance(raw, dict):
             raise InvalidCatalog("Invalid connector tool definition")
@@ -128,6 +171,8 @@ def discover_tools(raw_tools: object) -> tuple[ConnectorTool, ...]:
         except UnicodeError:
             raise InvalidCatalog("Invalid connector tool description") from None
         schema = _schema_bytes(raw.get("inputSchema"))
+        if name == selected_tool:
+            selected_schema = schema
         input_bytes += len(schema)
         if input_bytes > MAX_DISCOVERY_BYTES:
             raise InvalidCatalog("Connector tool list exceeds its limits")
@@ -142,7 +187,43 @@ def discover_tools(raw_tools: object) -> tuple[ConnectorTool, ...]:
     snapshot = tuple(tools[name] for name in sorted(tools))
     if len(_json_bytes([tool.model_dump(mode="json") for tool in snapshot])) > MAX_SNAPSHOT_BYTES:
         raise InvalidCatalog("Connector tool snapshot exceeds its limits")
-    return snapshot
+    return snapshot, selected_schema
+
+
+def _check_call_schema(schema: object, *, root: bool = False) -> None:
+    """Limit evaluation to bounded assertions without references or expressions."""
+    unsupported = "Unsupported connector call schema"
+    if not isinstance(schema, dict) or schema.keys() - _CALL_SCHEMA_KEYS:
+        raise InvalidCatalog(unsupported)
+    if "$schema" in schema and not root:
+        raise InvalidCatalog(unsupported)
+    if "type" in schema and not isinstance(schema["type"], str):
+        raise InvalidCatalog(unsupported)
+    if "additionalProperties" in schema and not isinstance(schema["additionalProperties"], bool):
+        raise InvalidCatalog(unsupported)
+    choices = schema.get("enum", [])
+    if (
+        len(choices) > _MAX_CALL_ENUM_VALUES
+        or any(isinstance(value, (dict, list)) for value in choices)
+        or isinstance(schema.get("const"), (dict, list))
+    ):
+        raise InvalidCatalog(unsupported)
+    # JSON Schema checks each declared property for every object in an array.
+    properties = schema.get("properties", {})
+    if len(properties) > _MAX_CALL_SCHEMA_PROPERTIES:
+        raise InvalidCatalog(unsupported)
+    for child in properties.values():
+        _check_call_schema(child)
+    if "items" in schema:
+        _check_call_schema(schema["items"])
+
+
+def _call_schema_accepts(encoded_schema: bytes, arguments: object) -> bool:
+    # The live snapshot already checked this schema against the local metaschema,
+    # as well as its encoding size and depth.
+    schema = json.loads(encoded_schema)
+    _check_call_schema(schema, root=True)
+    return _schema_validator(schema)(schema).is_valid(arguments)
 
 
 def suggest_tool_policy(tool: ConnectorTool) -> ToolPolicy:

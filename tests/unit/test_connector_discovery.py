@@ -462,6 +462,160 @@ async def test_tool_call_rechecks_catalog_and_authority_on_the_same_session() ->
         )
 
 
+_CALL_ARGUMENT_SCHEMA = {
+    "type": "object",
+    "required": ["records"],
+    "additionalProperties": False,
+    "properties": {
+        "records": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 2,
+            "items": {
+                "type": "object",
+                "required": ["pattern", "score", "enabled"],
+                "additionalProperties": False,
+                "properties": {
+                    "pattern": {"type": "string", "minLength": 1, "enum": ["甲", "乙"]},
+                    "score": {"type": "integer", "minimum": 1, "maximum": 3},
+                    "enabled": {"const": True},
+                },
+            },
+        },
+    },
+}
+
+
+@pytest.mark.parametrize(
+    "dialect",
+    ["https://json-schema.org/draft/2020-12/schema", "http://json-schema.org/draft-07/schema#"],
+)
+async def test_tool_call_validates_the_approved_schema_from_the_live_selected_page(
+    dialect: str,
+) -> None:
+    listed = {**tool("lookup"), "inputSchema": {**_CALL_ARGUMENT_SCHEMA, "$schema": dialect}}
+    (approved,) = validate_catalog([listed])
+    transport = OfflineTransport(
+        initialized(session=CALL_SESSION),
+        reply(202),
+        rpc(
+            2,
+            {
+                "tools": [
+                    {
+                        **tool("unselected"),
+                        "inputSchema": {"type": "object", "anyOf": [{"required": ["test"]}]},
+                    }
+                ],
+                "nextCursor": "next",
+            },
+        ),
+        rpc(3, {"tools": [listed]}),
+        call_result({"content": [{"type": "text", "text": "ok"}]}),
+        reply(204),
+    )
+    record: dict[str, object] = {"pattern": "甲", "score": 3, "enabled": True}
+
+    async def check() -> None:
+        record["score"] = "changed after validation"
+
+    result = await call_connector_tool(
+        transport,
+        CALL_ENDPOINT,
+        approved_tool=approved,
+        arguments={"records": [record]},
+        before_call=check,
+    )
+    assert result.text == "ok"
+    assert transport.messages()[-1]["params"] == {
+        "name": "lookup",
+        "arguments": {"records": [{"pattern": "甲", "score": 3, "enabled": True}]},
+    }
+    assert transport.requests[-2].headers["MCP-Session-Id"] == CALL_SESSION
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {},
+        {"records": []},
+        {"records": [{"pattern": "private-input", "score": 3, "enabled": True}]},
+        {"records": [{"pattern": "甲", "score": True, "enabled": True}]},
+        {"records": [{"pattern": "甲", "score": 4, "enabled": True}]},
+        {"records": [{"pattern": "甲", "score": 3, "enabled": 1}]},
+        {"records": [{"pattern": "甲", "score": 3, "enabled": True, "unknown": "private-input"}]},
+    ],
+)
+async def test_tool_call_rejects_schema_violations_before_authorizing_or_sending(
+    arguments: dict[str, object],
+) -> None:
+    listed = {**tool("lookup"), "inputSchema": _CALL_ARGUMENT_SCHEMA}
+    (approved,) = validate_catalog([listed])
+    transport = OfflineTransport(
+        initialized(session=CALL_SESSION), reply(202), rpc(2, {"tools": [listed]}), reply(204)
+    )
+
+    async def check() -> None:
+        pytest.fail("Schema-invalid arguments must not reach the authorization callback")
+
+    with pytest.raises(ConnectorCallError, match="^invalid_arguments$"):
+        await call_connector_tool(
+            transport, CALL_ENDPOINT, approved_tool=approved, arguments=arguments, before_call=check
+        )
+    assert [message["method"] for message in transport.messages()] == [
+        "initialize",
+        "notifications/initialized",
+        "tools/list",
+    ]
+    assert transport.requests[-1].method == "DELETE"
+
+
+@pytest.mark.parametrize(
+    "unsupported",
+    [
+        {"$ref": "https://schema.example/item"},
+        {"$ref": "#"},
+        {"$dynamicRef": "#item"},
+        {"anyOf": [{"type": "string"}, {"type": "integer"}]},
+        {"pattern": "^example$"},
+        {"format": "email"},
+        {"unknownAssertion": True},
+        {"items": {"type": "string", "unknownAssertion": True}},
+        {"additionalProperties": {"type": "string"}},
+        {"type": ["string", "null"]},
+        {"enum": list(range(33))},
+        {"const": {"example": True}},
+        {"properties": {str(index): {"type": "string"} for index in range(65)}},
+        {"$schema": "http://json-schema.org/draft-07/schema#"},
+    ],
+)
+async def test_tool_call_fails_closed_on_unsupported_live_schema(
+    unsupported: dict[str, object],
+) -> None:
+    listed = {
+        **tool("lookup"),
+        "inputSchema": {"type": "object", "properties": {"unused": unsupported}},
+    }
+    (approved,) = validate_catalog([listed])
+    transport = OfflineTransport(
+        initialized(session=CALL_SESSION), reply(202), rpc(2, {"tools": [listed]}), reply(204)
+    )
+
+    async def check() -> None:
+        pytest.fail("Unsupported schemas must not reach the authorization callback")
+
+    with pytest.raises(ConnectorCallError, match="^invalid_response$"):
+        await call_connector_tool(
+            transport, CALL_ENDPOINT, approved_tool=approved, arguments={}, before_call=check
+        )
+    assert [message["method"] for message in transport.messages()] == [
+        "initialize",
+        "notifications/initialized",
+        "tools/list",
+    ]
+    assert transport.requests[-1].method == "DELETE"
+
+
 @pytest.mark.parametrize(
     "listed",
     [
