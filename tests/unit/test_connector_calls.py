@@ -1,11 +1,9 @@
 """Join the real scope, permission, approval and MCP layers against offline stores."""
 
 import asyncio
-import json
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import timedelta
+from decimal import Decimal
 from itertools import count
 from unittest.mock import AsyncMock
 from uuid import UUID
@@ -18,8 +16,7 @@ from mantle.core.protocol import JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.fabric.bot_connectors import BotConnectorService, ToolBinding
 from mantle.fabric.connector_catalog import discover_tools
-from mantle.fabric.connector_discovery import DiscoveryRequest, DiscoveryResponse
-from mantle.gateway.connector_calls import ConnectorBudget, ConnectorCalls
+from mantle.gateway.connector_calls import ConnectorBudget, ConnectorCalls, usage_budget
 from mantle.runtime.permissions import PermissionEngine
 from mantle.runtime.tools import ToolContext, ToolError
 from mantle.substrate.bot_connectors_fakes import InMemoryBotConnectorStore
@@ -30,65 +27,13 @@ from mantle.substrate.connectors_protocol import ConnectorDraft, ConnectorPatch,
 from mantle.substrate.device_access_fakes import InMemoryDeviceAccessStore
 from mantle.substrate.events_fakes import InMemoryEventLog
 from mantle.substrate.tasks_protocol import Run, Task, TaskStore
+from mantle.substrate.usage_protocol import UsageLimit, UsageStore, WorkflowBudget
 from mantle.substrate.workspaces_fakes import FakeWorkspaceStore
 from mantle.substrate.workspaces_protocol import Workspace, WorkspaceBot
+from sim.connector import TOOL, Peer
 
 USER = TenantContext(UUID(int=1))
 BOT, CONNECTOR, WORKSPACE, TASK, RUN = (UUID(int=i) for i in range(2, 7))
-TOOL = {
-    "name": "read",
-    "description": "remote description",
-    "inputSchema": {
-        "type": "object",
-        "properties": {"item": {"type": "string"}},
-        "required": ["item"],
-        "additionalProperties": False,
-    },
-}
-
-
-class Peer:
-    def __init__(self) -> None:
-        self.listing = asyncio.Event()
-        self.ready = asyncio.Event()
-        self.ready.set()
-        self.methods: list[str] = []
-        self.sent: list[object] = []
-        self.fail = False
-
-    @asynccontextmanager
-    async def request(self, request: DiscoveryRequest) -> AsyncIterator[DiscoveryResponse]:
-        assert request.headers["Authorization"] == "Bearer fake-bearer"
-        if request.before_send is not None:
-            await request.before_send()
-        message = json.loads(request.body)
-        method = message["method"]
-        assert (request.before_send is not None) == (method == "tools/call")
-        self.methods.append(method)
-        result: dict[str, object] = {}
-        if method == "initialize":
-            result = {
-                "protocolVersion": "2025-06-18",
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": "offline", "version": "1"},
-            }
-        if method == "tools/list":
-            self.listing.set()
-            await self.ready.wait()
-            result = {"tools": [TOOL]}
-        if method == "tools/call":
-            self.sent.append(message["params"])
-            if self.fail:
-                raise RuntimeError("private peer response")
-            result = {"content": [{"type": "text", "text": "external content"}]}
-
-        async def body() -> AsyncIterator[bytes]:
-            if "id" in message:
-                yield json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}).encode()
-
-        yield DiscoveryResponse(
-            200 if "id" in message else 202, (("content-type", "application/json"),), body()
-        )
 
 
 class Setup:
@@ -273,3 +218,108 @@ async def test_unknown_remote_effect_never_retried_or_returned_in_errors() -> No
     assert error.value.__context__ is None
     assert "unknown" in str(error.value)
     assert len(f.peer.sent) == 1
+
+
+async def test_catalog_is_tenant_and_lease_local_and_never_reads_a_credential() -> None:
+    f = Setup()
+    ctx = await f.start()
+    (entry,) = await f.broker.available(ctx)
+    assert not f.peer.methods
+    assert "read" in entry.definition.description
+    assert all(x not in repr(entry) for x in ("remote description", "peer.example", "fake-bearer"))
+    other = replace(ctx, tenant=TenantContext(UUID(int=20), group_ids=(USER.user_id,)))
+    assert not await f.broker.available(other)
+    for bad in (other, replace(ctx, run=replace(ctx.run, lease_epoch=3))):
+        with pytest.raises(ToolError):
+            await entry.invoke(bad, {"item": "hidden"}, None)
+    with pytest.raises(ToolError):
+        await f.broker.invoke(other, CONNECTOR, "read", {"item": "hidden"})
+    assert not await f.broker.available(replace(ctx, bot=replace(ctx.bot, runtime={"kind": "acp"})))
+    assert not await f.broker.available(replace(ctx, run=replace(ctx.run, device_id=UUID(int=14))))
+    await f.service.bind(
+        USER, BOT, CONNECTOR, connector_version=2, if_grant_id=f.grant.grant_id, tools=("read",)
+    )
+    (changed,) = await f.broker.available(ctx)
+    assert entry.definition.name != changed.definition.name
+    with pytest.raises(ToolError):
+        await entry.invoke(ctx, {"item": "hidden"}, None)
+    assert not f.peer.methods
+
+
+@pytest.mark.parametrize("change", ["none", "budget", "expired", "taint", "wake", "args"])
+async def test_only_one_matching_wake_can_access_the_sealed_arguments(change: str) -> None:
+    f = Setup()
+    ctx = await f.start(ask=True)
+    (entry,) = await f.broker.available(ctx)
+    pending = await entry.invoke(ctx, {"item": "original"}, None)
+    aid = pending.approval_id
+    assert aid and not f.peer.methods
+    await f.access.decide(USER, aid, True, False, UUID(int=500), f.clock.now())
+    if change == "expired":
+        f.clock.advance(timedelta(minutes=11))
+    if change == "budget":
+        f.quota = False
+    run = replace(
+        ctx.run,
+        lease_epoch=3,
+        checkpoint={
+            "approval_id": str(aid),
+            "wake": {
+                "lease_epoch": 3,
+                "cause": "resumed after " + ("user" if change == "wake" else "approval"),
+            },
+        },
+        tainted_by=("web:source",) if change == "taint" else (),
+    )
+    f.tasks.get_run.return_value = run
+    resumed = replace(ctx, run=run)
+    (bound,) = await f.broker.available(resumed)
+    supplied = {"item": "other"} if change == "args" else {}
+    results = await asyncio.gather(
+        *(bound.invoke(resumed, supplied, aid) for _ in range(2)), return_exceptions=True
+    )
+    assert sum(isinstance(result, ToolError) for result in results) == (
+        1 if change == "none" else 2
+    )
+    if change == "none":
+        assert f.peer.sent == [{"name": "read", "arguments": {"item": "original"}}]
+        assert f.peer.methods.count("initialize") == 1
+    else:
+        assert not f.peer.methods
+
+
+async def test_usage_budget_matches_owner_bot_project_and_automation() -> None:
+    f = Setup()
+    ctx = await f.start()
+    usage = AsyncMock(spec=UsageStore)
+    workspaces = AsyncMock(spec=FakeWorkspaceStore)
+    check = usage_budget(USER, usage, f.clock, workspaces)
+    binding = await f.service.resolve(USER, BOT, ctx.bot.scope_id, CONNECTOR, "read")
+    project = f"user:{USER.user_id}/domain:research/project:p"
+    binding = replace(binding, scope_id=project)
+    limit = UsageLimit(
+        UUID(int=730), "Test", {}, "day", Decimal(10), "usd", "pause", None, 1, f.clock.now()
+    )
+    usage.spent.return_value = Decimal(10)
+    for target in (
+        {},
+        {"bot": str(BOT)},
+        {"project": project},
+        {"project": project.rsplit("/", 1)[0]},
+    ):
+        usage.limits.return_value = [replace(limit, target=target)]
+        assert not (await check(ctx.task, ctx.run, binding)).within_quota
+    for target in ({"project": project + "2"}, {"bot": str(UUID(int=100))}, {"model": "other"}):
+        usage.limits.return_value = [replace(limit, target=target)]
+        assert (await check(ctx.task, ctx.run, binding)).within_quota
+    usage.limits.return_value = [replace(limit, action="warn")]
+    assert (await check(ctx.task, ctx.run, binding)).within_quota
+    usage.limits.return_value = [limit]
+    usage.spent.return_value = Decimal(1)
+    assert (await check(ctx.task, ctx.run, binding)).within_quota
+    assert not (await check(ctx.task, ctx.run, replace(binding, action_class="spend"))).within_quota
+    workspaces.automation_allowed.return_value = False
+    assert not (await check(replace(ctx.task, trigger_id=TASK), ctx.run, binding)).within_quota
+    workspaces.automation_allowed.return_value = True
+    usage.workflow_budget.return_value = WorkflowBudget(TASK, 0)
+    assert not (await check(replace(ctx.task, workflow_run_id=TASK), ctx.run, binding)).within_quota

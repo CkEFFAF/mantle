@@ -139,10 +139,51 @@ class BotConnectorService:
         ):
             raise BotConnectorNotFound
         item = await self._connector(ctx, connector_id)
+        workspaces = await self._workspaces.list_workspaces(ctx)
+        return self._binding(ctx, bot, scope_id, grant, item, tool_name, workspaces)
+
+    async def available(
+        self, ctx: TenantContext, bot_id: UUID, scope_id: str
+    ) -> tuple[ToolBinding, ...]:
+        """Run-local catalog from reviewed metadata only. Never discover tools here."""
+        grants = await self._grants.list(ctx, bot_id)
+        if not grants:
+            return ()
+        bot = await self._bot(ctx, bot_id)
+        workspaces = await self._workspaces.list_workspaces(ctx)
+        bindings = []
+        for grant in grants:
+            try:
+                item = await self._connector(ctx, grant.connector_id)
+            except BotConnectorNotFound:
+                continue
+            for tool in item.tools:
+                try:
+                    bindings.append(
+                        self._binding(ctx, bot, scope_id, grant, item, tool.name, workspaces)
+                    )
+                except BotConnectorNotFound:
+                    continue
+        return tuple(bindings)
+
+    @staticmethod
+    def _binding(
+        ctx: TenantContext,
+        bot: Bot,
+        scope_id: str,
+        grant: BotConnectorGrant,
+        item: Connector,
+        tool_name: str,
+        workspaces: list[Workspace],
+    ) -> ToolBinding:
         policy = item.tool_policy.get(tool_name)
         tool = next((entry for entry in item.tools if entry.name == tool_name), None)
         if (
-            item.status != "ok"
+            bot.status != "active"
+            or grant.bot_id != bot.id
+            or grant.connector_id != item.id
+            or (grant.tools and tool_name not in grant.tools)
+            or item.status != "ok"
             or tool is None
             or policy is None
             or not policy.enabled
@@ -151,15 +192,13 @@ class BotConnectorService:
         ):
             raise BotConnectorNotFound
         matches = [
-            w
-            for w in await self._workspaces.list_workspaces(ctx)
-            if w.id in item.workspaces and _matches(ctx, w, bot, scope_id)
+            w for w in workspaces if w.id in item.workspaces and _matches(ctx, w, bot, scope_id)
         ]
         if len(matches) != 1:
             raise BotConnectorNotFound
         workspace = matches[0]
         return ToolBinding(
-            bot_id,
+            bot.id,
             bot.version,
             scope_id,
             workspace.id,

@@ -30,7 +30,7 @@ class QuarantinedReader:
     ) -> str:
         """The result retains the input's untrusted label and original references at the call site."""
         if (
-            not any(source.startswith(("web:", "email:")) for source in sources)
+            not any(source.startswith(("web:", "email:", "connector:")) for source in sources)
             and self._count(content) <= 2000
         ):
             return content

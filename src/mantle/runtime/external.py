@@ -55,6 +55,7 @@ from .agent import (
     RunEvent,
     RunHandle,
     RunPromptUnavailable,
+    connector_in_progress,
     tainted_sources,
 )
 from .agent_meter import invoke_agent, launch_description, launch_scope, select_adapter
@@ -1012,6 +1013,9 @@ class RuntimeSelector:
         self._native.cancel(run_id)
 
     def execute(self, handle: RunHandle) -> AsyncGenerator[RunEvent, None]:
+        if connector_in_progress(handle.run) or "connector_pending" in handle.run.checkpoint:
+            # Switching executors cannot bypass native recovery guards.
+            return self._native.execute(handle)
         if is_external(handle) and self._external is not None:
             return self._external.execute(handle, native=self._native)
         if handle.bot.runtime.get("kind") != "native":

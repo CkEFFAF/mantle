@@ -20,6 +20,7 @@ from mantle.core.protocol import Clock, IdSource
 from mantle.core.settings import Settings
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId, TrustLevel, external_sources, external_text
+from mantle.fabric.bot_connectors import BotConnectorService
 from mantle.files.objects import LocalBlobs, object_key
 from mantle.ops.jobs import Worker
 from mantle.runtime.agent import (
@@ -31,6 +32,7 @@ from mantle.runtime.agent import (
 )
 from mantle.runtime.agent_questions import AgentQuestions
 from mantle.runtime.agent_tools import AgentToolCalls
+from mantle.runtime.connector_permissions import NativeConnector
 from mantle.runtime.core_tools import build_core_tools
 from mantle.runtime.daily_tools import build_daily_tools
 from mantle.runtime.device_jobs import DeviceJobs
@@ -49,9 +51,11 @@ from mantle.runtime.tools import ToolContext, ToolError, ToolRegistry, ToolResul
 from mantle.substrate.actions import device_action
 from mantle.substrate.actions_protocol import ActionUnavailable
 from mantle.substrate.agents import PostgresAgentStore
+from mantle.substrate.bot_connectors import PostgresBotConnectorStore
 from mantle.substrate.bots import PostgresBotStore, PostgresTemplateStore
 from mantle.substrate.bots_protocol import Bot, TemplateNotFound
 from mantle.substrate.captures_protocol import Capture
+from mantle.substrate.connectors import PostgresConnectorStore
 from mantle.substrate.context_protocol import ContextPiece, ContextTrace, ContextTraceItem
 from mantle.substrate.context_source import PostgresContextSource
 from mantle.substrate.context_traces import PostgresContextTraceStore
@@ -93,6 +97,7 @@ from mantle.substrate.workspaces import PostgresWorkspaceStore
 from .agent_briefs import AgentBriefs
 from .authentication import identity_database
 from .comment_jobs import follow_comments
+from .connector_calls import ConnectorCalls, usage_budget
 from .context_compilation import (
     CONTEXT_OUTPUT_TOKENS,
     ContextCompilation,
@@ -758,7 +763,31 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
             routing_profile=routing_profile,
         )
 
+    async def connectors_for_run(call: ToolContext) -> tuple[NativeConnector, ...]:
+        cipher = getattr(app.state, "credential_cipher", None)
+        transport = getattr(app.state, "connector_transport", None)
+        if cipher is None or transport is None or permissions is None:
+            return ()
+        connectors = PostgresConnectorStore(database, events, cipher, ids)
+        bindings = BotConnectorService(
+            PostgresBotConnectorStore(database, events), bot_store, connectors, memory_settings, ids
+        )
+        broker = ConnectorCalls(
+            bindings,
+            connectors,
+            tasks,
+            transport,
+            PermissionEngine(bot_store, events, clock),
+            access,
+            clock,
+            ids,
+            usage_budget(call.tenant, PostgresUsageStore(database, events), clock, memory_settings),
+            approval_seconds=app.state.approval_seconds,
+        )
+        return await broker.available(call)
+
     runtime = AgentRuntime(
+        connectors=connectors_for_run,
         skills=skill_runtime,
         model=caller,
         permissions=permissions,

@@ -34,6 +34,7 @@ from mantle.substrate.tasks_protocol import (
 from mantle.substrate.wake_protocol import WakePacket
 from mantle.substrate.workspaces_protocol import WorkspaceStore
 
+from .connector_permissions import CONNECTOR_PREFIX, ConnectorCatalog, NativeConnector
 from .model import (
     CallRef,
     Message,
@@ -125,6 +126,37 @@ class _Stopped(Exception):
         self.change = change
 
 
+def _connector_stop() -> _Stopped:
+    return _Stopped(
+        RunEvent(
+            "error",
+            "External tool unavailable or outcome unknown. Check before retrying.",
+            {"code": "connector_unavailable"},
+        ),
+        Transition("failed", error_code="connector_unavailable"),
+    )
+
+
+def connector_in_progress(run: Run) -> bool:
+    label = run.checkpoint.get("in_flight_tool")
+    return isinstance(label, str) and label.startswith(CONNECTOR_PREFIX)
+
+
+def _unique_arguments(items: list[tuple[str, JsonValue]]) -> JsonObject:
+    fields = dict(items)
+    if len(items) != len(fields):
+        raise ValueError
+    return fields
+
+
+async def _verify_connectors(used: dict[str, NativeConnector]) -> None:
+    try:
+        for connector in used.values():
+            await connector.verify()
+    except Exception:  # noqa: BLE001 - do not reveal binding or store errors.
+        raise _connector_stop() from None
+
+
 async def _no_history(ctx: TenantContext, task: Task) -> list[Message]:
     return []
 
@@ -212,7 +244,9 @@ class AgentRuntime:
         permissions: ToolPermissions | None = None,
         read_external: ReadExternal | None = None,
         skills: SkillRuntime | None = None,
+        connectors: ConnectorCatalog | None = None,
     ) -> None:
+        self._connectors = connectors
         self._permissions = permissions
         self._read_external = read_external
         self._skills = skills
@@ -363,6 +397,52 @@ class AgentRuntime:
         yield RunEvent("question", reason, {"wait_on": "device"})
         await self._end(handle, Transition("waiting", "device", reason))
 
+    async def _connector_call(
+        self,
+        handle: RunHandle,
+        connector: NativeConnector,
+        tainted: set[RefId],
+        arguments: str,
+        approval: UUID | None = None,
+    ) -> ToolResult:
+        # The caller has already durably marked the invocation in flight. No tool error
+        # or uncertain response can turn into a model-driven retry.
+        try:
+            if len(arguments) > 64 * 1024:
+                raise ValueError
+            args = json.loads(arguments or "{}", object_pairs_hook=_unique_arguments)
+            if not isinstance(args, dict):
+                raise ValueError
+            context = ToolContext(
+                handle.tenant,
+                handle.bot,
+                handle.task,
+                handle.run,
+                "untrusted" if tainted else "internal",
+                tainted_by=tuple(sorted(tainted)),
+            )
+            result = await connector.invoke(context, args, approval)
+            if result.approval_id is not None and approval is None:
+                return result
+            if (
+                not result.ok
+                or result.trust != "untrusted"
+                or self._read_external is None
+                or not result.references
+            ):
+                raise ToolError("Expected isolated external data")
+            await connector.verify()
+            text = await self._read_external(
+                handle.tenant,
+                result.content[: self._limits.result_chars],
+                result.isolation_sources(),
+                "Extract facts relevant to the requested tool operation.",
+            )
+            await connector.verify()
+            return replace(result, content=text)
+        except Exception:  # noqa: BLE001 - neither arguments nor remote exceptions are public.
+            raise _connector_stop() from None
+
     async def execute(self, handle: RunHandle) -> AsyncGenerator[RunEvent, None]:
         try:
             async with aclosing(self._execute(handle)) as events:
@@ -376,6 +456,69 @@ class AgentRuntime:
     async def _execute(self, handle: RunHandle) -> AsyncGenerator[RunEvent, None]:
         ctx, bot, task, run = handle.tenant, handle.bot, handle.task, handle.run
         limits = self._limits
+        if connector_in_progress(run):
+            raise _connector_stop()
+        connectors: dict[str, NativeConnector] = {}
+        used: dict[str, NativeConnector] = {}
+        if self._connectors and self._permissions and self._read_external:
+            try:
+                catalog = await self._connectors(ToolContext(ctx, bot, task, run))
+                connectors = {entry.definition.name: entry for entry in catalog}
+                if len(connectors) != len(catalog):
+                    raise ValueError
+            except Exception:  # noqa: BLE001 - tenant-specific metadata stays private.
+                raise _connector_stop() from None
+        pending = run.checkpoint.get("connector_pending")
+        saved = run.checkpoint.get("completed_tools")
+        completed = (
+            [item for item in saved if isinstance(item, str)] if isinstance(saved, list) else []
+        )
+        restored: list[Message] = []
+        tainted = set(run.tainted_by)
+        if task.untrusted_handoff:
+            tainted.add(f"task:{task.id}")
+        if pending is not None:
+            # Restore only an exact, sealed operation, before a new prompt or wake
+            # can introduce unrelated material. Steering and the lease are still checked.
+            aid = run.checkpoint.get("approval_id")
+            if (
+                not isinstance(pending, str)
+                or pending not in connectors
+                or not isinstance(aid, str)
+            ):
+                raise _connector_stop()
+            try:
+                approval = UUID(aid)
+            except ValueError:
+                raise _connector_stop() from None
+            marked = dict(run.checkpoint)
+            marked["in_flight_tool"] = pending
+            await self._safe_point(handle, restored, marked, tainted)
+            connector = used[pending] = connectors[pending]
+            result = await self._connector_call(handle, connector, tainted, "{}", approval)
+            tainted.update(result.references)
+            restored_id = f"resume_{approval.hex}"
+            restored.append(Message("assistant", "", (CallRef(restored_id, pending, "{}"),)))
+            restored.append(
+                Message(
+                    "tool",
+                    external_text(result.content, "untrusted", result.references[0]),
+                    tool_call_id=restored_id,
+                    trust="untrusted",
+                    references=result.references,
+                )
+            )
+            for key in ("approval_id", "in_flight_tool", "connector_pending"):
+                marked.pop(key)
+            completed = [*completed[-7:], f"{pending}: completed"]
+            marked["completed_tools"] = [*completed]
+            await self._safe_point(handle, restored, marked, tainted)
+            yield RunEvent(
+                "tool_result",
+                "completed",
+                {"id": pending, "ok": True, "trust": "untrusted"},
+                "untrusted",
+            )
         available = await self._registry.available_for(
             ctx,
             bot,
@@ -398,16 +541,15 @@ class AgentRuntime:
                 await self._end(handle, Transition("failed", error_code="context_unavailable"))
                 return
         tools = {tool.name: tool for tool in available}
-        definitions = tuple(tool.definition() for tool in tools.values())
+        definitions = tuple(tool.definition() for tool in tools.values()) + tuple(
+            connector.definition for connector in connectors.values()
+        )
         request = task.title if not task.description else f"{task.title}\n\n{task.description}"
         run_ref = f"run:{run.id}"
         provenance = origin("bot", run_ref, bot_id=bot.id)
-        tainted = set(run.tainted_by)
         if handle.skill_note:
             tainted.update(handle.skill_note.references)
         task_ref = f"task:{task.id}"
-        if task.untrusted_handoff:
-            tainted.add(task_ref)
         output_tokens = None
         minimum_context_tokens = None
         report_use = None
@@ -493,10 +635,6 @@ class AgentRuntime:
         source_message = task.created_by.get("message_id")
         if isinstance(source_message, str) and task.created_by.get("trust") != "trusted":
             tainted.add(f"message:{source_message}")
-        saved = run.checkpoint.get("completed_tools")
-        completed = (
-            [item for item in saved if isinstance(item, str)] if isinstance(saved, list) else []
-        )
         summaries_only = self._prepare_prompt is not None or self._read_external is not None
         older_checkpoint = (
             summaries_only and run.checkpoint.get("tool_result_summaries_only") is not True
@@ -506,7 +644,7 @@ class AgentRuntime:
             or any(s.startswith(("memory.recall:", "refs.open:")) for s in completed)
         ):
             completed = ["Earlier tools completed. Check current state before repeating any write."]
-        prior = completed.copy()
+        prior = completed[:-1] if restored else completed.copy()
         in_flight = run.checkpoint.get("in_flight_tool")
         if isinstance(in_flight, str):
             if older_checkpoint:
@@ -534,6 +672,7 @@ class AgentRuntime:
                 else:
                     previous_tools = (prior_message,)
         prefix_count = len(messages)
+        messages.extend(restored)
         checkpoint: JsonObject = {"completed_tools": [*completed], "tool_results_classified": True}
         if "executor_fallback" in run.checkpoint:
             checkpoint["executor_fallback"] = run.checkpoint["executor_fallback"]
@@ -610,19 +749,20 @@ class AgentRuntime:
                 conversation_id=task.conversation_id,
             )
             reply: ModelReply | None = None
+            await _verify_connectors(used)
             try:
                 if isinstance(resume, str):
                     # No second model prediction is needed to reproduce the approved call.
                     # The private input is taken once under the active lease, then normal
                     # validation and live policy checks run again before any side effect.
-                    pending = (
+                    approved_call = (
                         await self._permissions.resume(
                             ToolContext(ctx, bot, task, run), UUID(resume)
                         )
                         if self._permissions
                         else None
                     )
-                    if pending is None:
+                    if approved_call is None:
                         yield RunEvent(
                             "error",
                             "The approved operation is no longer available.",
@@ -635,7 +775,7 @@ class AgentRuntime:
                     resume = None
                     checkpoint.pop("approval_id")
                     checkpoint.pop("native_pending")
-                    reply = ModelReply("", (pending,), "approval")
+                    reply = ModelReply("", (approved_call,), "approval")
                 else:
                     async for piece in self._model.stream(ctx, call):
                         if piece.kind == "done":
@@ -671,8 +811,12 @@ class AgentRuntime:
             replayed = reply.content
             if self._prepare_prompt is not None and replayed:
                 replayed = external_text(replayed, trust, turn_refs[0] if turn_refs else run_ref)
+            replay_calls = tuple(
+                replace(ref, arguments="{}") if ref.name.startswith(CONNECTOR_PREFIX) else ref
+                for ref in calls
+            )
             messages.append(
-                Message("assistant", replayed, calls, trust=trust, references=turn_refs)
+                Message("assistant", replayed, replay_calls, trust=trust, references=turn_refs)
             )
             yield RunEvent(
                 "message", reply.content, {"model": reply.model, "turn": turn}, trust, provenance
@@ -686,8 +830,14 @@ class AgentRuntime:
                 yield RunEvent("done", data={"status": "done"})
                 return
             for index, ref in enumerate(calls):
+                await _verify_connectors(used)
+                external = ref.name.startswith(CONNECTOR_PREFIX)
+                if external and (ref.name not in connectors or index >= limits.max_tool_calls):
+                    raise _connector_stop()
                 label = (
-                    ref.name[:200] if not summaries_only or ref.name in tools else "Unknown tool"
+                    ref.name[:200]
+                    if external or not summaries_only or ref.name in tools
+                    else "Unknown tool"
                 )
                 checkpoint["in_flight_tool"] = label
                 await self._safe_point(handle, steering, checkpoint, tainted)
@@ -695,10 +845,11 @@ class AgentRuntime:
                     "tool_call",
                     ref.name,
                     {
-                        "id": ref.id,
+                        "id": label if external else ref.id,
                         "arguments": "{}"
                         if (
-                            is_research_tool(ref.name)
+                            external
+                            or is_research_tool(ref.name)
                             or ref.name.startswith("skill.")
                             or ref.name == "memory.propose_shared"
                         )
@@ -707,13 +858,19 @@ class AgentRuntime:
                     trust,
                     provenance,
                 )
-                if index >= limits.max_tool_calls:
+                if external:
+                    connector = connectors[ref.name]
+                    result = await self._connector_call(handle, connector, tainted, ref.arguments)
+                    if result.approval_id is None:
+                        used[ref.name] = connector
+                elif index >= limits.max_tool_calls:
                     result = ToolResult("Too many tool calls in one turn; skipped.", ok=False)
                 else:
                     result = await self._call_tool(handle, tools, ref, trust, tainted)
                 content = result.content[: limits.result_chars]
                 if (
-                    self._read_external is not None
+                    not external
+                    and self._read_external is not None
                     and result.trust == "untrusted"
                     and not result.question
                 ):
@@ -723,7 +880,9 @@ class AgentRuntime:
                         result.isolation_sources(),
                         "Extract facts relevant to the requested tool operation.",
                     )
-                private_result = result.ok and ref.name in ("memory.recall", "refs.open")
+                private_result = external or (
+                    result.ok and ref.name in ("memory.recall", "refs.open")
+                )
                 if (
                     summaries_only
                     or private_result
@@ -740,7 +899,10 @@ class AgentRuntime:
                     )
                 if result.approval_id is not None:
                     checkpoint["approval_id"] = str(result.approval_id)
-                    if self._permissions is not None:
+                    if external:
+                        outcome = "awaiting approval"
+                        checkpoint["connector_pending"] = ref.name
+                    elif self._permissions is not None:
                         checkpoint["native_pending"] = True
                 else:
                     completed = [*completed[-7:], f"{label}: {outcome}"]
@@ -775,7 +937,7 @@ class AgentRuntime:
                         or ref.name.startswith("skill.")
                     )
                     else content,
-                    {"id": ref.id, "ok": result.ok, "trust": result_trust},
+                    {"id": label if external else ref.id, "ok": result.ok, "trust": result_trust},
                     result_trust,
                     tool_source,
                 )

@@ -27,8 +27,23 @@ from mantle.substrate.device_access_protocol import (
 )
 from mantle.substrate.tasks_protocol import Run, Task, owns_run_lease
 
+from .model import ToolDef
 from .permissions import ActionRequest, Amount, PermissionEngine, evaluate
-from .tools import ToolContext, ToolError
+from .tools import ToolContext, ToolError, ToolResult
+
+CONNECTOR_PREFIX = "connector_"
+
+
+@dataclass(frozen=True, slots=True)
+class NativeConnector:
+    """Bound for one run. Never put a user's external tools in the process registry."""
+
+    definition: ToolDef
+    invoke: Callable[[ToolContext, JsonObject, UUID | None], Awaitable[ToolResult]]
+    verify: Callable[[], Awaitable[None]]
+
+
+type ConnectorCatalog = Callable[[ToolContext], Awaitable[tuple[NativeConnector, ...]]]
 
 _OPERATION = "connector.tool"
 _CLASSES = frozenset({"read", "record.write", "external.send", "files.write", "spend", "delete"})
@@ -305,6 +320,7 @@ class ConnectorPermissions[B: ConnectorBinding]:
         arguments_digest: str,
         *,
         approval_id: UUID | None = None,
+        pending_arguments: JsonObject | None = None,
     ) -> ConnectorApproval | ConnectorPermit:
         if not _DIGEST.fullmatch(arguments_digest):
             raise ToolError("Invalid external tool arguments")
@@ -312,12 +328,47 @@ class ConnectorPermissions[B: ConnectorBinding]:
         epoch = assessed.run.lease_epoch
         if approval_id is None and assessed.verdict == "ask":
             fingerprint = _binding_digest(call, binding, assessed.action, epoch, arguments_digest)
-            return await self._request(call, binding, assessed.action, fingerprint)
+            return await self._request(
+                call, binding, assessed.action, fingerprint, pending_arguments
+            )
 
         approval = None
         if approval_id is not None:
             approval = await self._access.get(call.tenant, approval_id)
             epoch = self._approved_epoch(call, assessed.run, approval)
+        return self._permit(call, binding, assessed, epoch, arguments_digest, approval, approval_id)
+
+    async def restore(
+        self, call: ToolContext, binding: B, approval_id: UUID
+    ) -> tuple[JsonObject, ConnectorPermit]:
+        """Take the sealed arguments once, before discovery. A failed wake burns the grant."""
+        assessed = await self._assess(call, binding)
+        approval = await self._access.get(call.tenant, approval_id)
+        epoch = self._approved_epoch(call, assessed.run, approval)
+        saved = await self._access.take_invocation(
+            call.tenant, call.run, approval_id, self._clock.now()
+        )
+        if (
+            approval is None
+            or saved is None
+            or saved.get("operation") != _OPERATION
+            or saved.get("fingerprint") != approval.detail.get("fingerprint")
+            or not isinstance(arguments := saved.get("connector_arguments"), dict)
+        ):
+            raise ToolError("The external tool approval is no longer available")
+        digest = connector_arguments_digest(arguments)
+        return arguments, self._permit(call, binding, assessed, epoch, digest, approval, None)
+
+    def _permit(
+        self,
+        call: ToolContext,
+        binding: B,
+        assessed: _Assessment,
+        epoch: int,
+        arguments_digest: str,
+        approval: Approval | None,
+        take_at_dispatch: UUID | None,
+    ) -> ConnectorPermit:
         fingerprint = _binding_digest(call, binding, assessed.action, epoch, arguments_digest)
         invocation = {"operation": _OPERATION, "fingerprint": fingerprint}
         if approval is not None and approval.detail.get("fingerprint") != fingerprint:
@@ -334,9 +385,9 @@ class ConnectorPermissions[B: ConnectorBinding]:
                 actual_digest, arguments_digest
             ):
                 raise ToolError("The external tool arguments changed")
-            if approval_id is not None:
+            if take_at_dispatch is not None:
                 saved = await self._access.take_invocation(
-                    call.tenant, call.run, approval_id, self._clock.now()
+                    call.tenant, call.run, take_at_dispatch, self._clock.now()
                 )
                 if saved != invocation:
                     raise ToolError("The external tool approval is no longer available")
@@ -351,7 +402,12 @@ class ConnectorPermissions[B: ConnectorBinding]:
         return ConnectorPermit(before_dispatch)
 
     async def _request(
-        self, call: ToolContext, binding: B, action: ActionRequest, fingerprint: str
+        self,
+        call: ToolContext,
+        binding: B,
+        action: ActionRequest,
+        fingerprint: str,
+        pending_arguments: JsonObject | None,
     ) -> ConnectorApproval:
         now = self._clock.now()
         connector = str(binding.connector_id)
@@ -386,6 +442,9 @@ class ConnectorPermissions[B: ConnectorBinding]:
             tuple(sorted({_review_source(source) for source in action.tainted_by})),
             estimate,
         )
+        invocation: JsonObject = {"operation": _OPERATION, "fingerprint": fingerprint}
+        if pending_arguments is not None:
+            invocation["connector_arguments"] = pending_arguments
         try:
             approval = await self._access.request(
                 call.tenant,
@@ -399,7 +458,7 @@ class ConnectorPermissions[B: ConnectorBinding]:
                     call.run.id,
                     {"fingerprint": fingerprint, "lease_epoch": call.run.lease_epoch},
                     review,
-                    {"operation": _OPERATION, "fingerprint": fingerprint},
+                    invocation,
                 ),
                 now,
             )

@@ -171,6 +171,7 @@ def next_attempt_checkpoint(previous: JsonObject) -> JsonObject:
         not in (
             "approval_id",
             "native_pending",
+            "connector_pending",
             "mcp_pending",
             "mcp_completed",
             "wake",
