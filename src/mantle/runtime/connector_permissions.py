@@ -1,0 +1,347 @@
+"""Authorize server-proxied connector operations before their remote dispatch."""
+
+import json
+import re
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import timedelta
+from hashlib import sha256
+from hmac import compare_digest
+from typing import Protocol
+from uuid import UUID
+
+from pydantic import JsonValue
+
+from mantle.core.permissions import ActionClass, Verdict
+from mantle.core.protocol import Clock, IdSource
+from mantle.core.trust import RefId
+from mantle.substrate.bots_protocol import bot_scope
+from mantle.substrate.connectors_protocol import ConnectorTool
+from mantle.substrate.device_access_protocol import (
+    AccessNotFound,
+    Approval,
+    ApprovalDraft,
+    DeviceAccessStore,
+    Review,
+    operation_fingerprint,
+)
+from mantle.substrate.tasks_protocol import Run, Task, owns_run_lease
+
+from .permissions import ActionRequest, Amount, PermissionEngine
+from .tools import ToolContext, ToolError
+
+_OPERATION = "connector.tool"
+_CLASSES = frozenset({"read", "record.write", "external.send", "files.write", "spend", "delete"})
+_DIGEST = re.compile("[0-9a-f]{64}")
+_PRIORITY = {"allow": 0, "ask": 1, "deny": 2}
+
+
+class ConnectorBinding(Protocol):
+    """Structural view of the immutable binding returned by the connector resolver."""
+
+    @property
+    def bot_id(self) -> UUID: ...
+    @property
+    def bot_version(self) -> int: ...
+    @property
+    def scope_id(self) -> str: ...
+    @property
+    def workspace_id(self) -> UUID: ...
+    @property
+    def workspace_version(self) -> int: ...
+    @property
+    def connector_id(self) -> UUID: ...
+    @property
+    def connector_version(self) -> int: ...
+    @property
+    def grant_id(self) -> UUID: ...
+    @property
+    def tool(self) -> ConnectorTool: ...
+    @property
+    def action_class(self) -> ActionClass: ...
+    @property
+    def decision(self) -> Verdict | None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectorSafety:
+    """Live task, lease and budget read by the trusted integration."""
+
+    task: Task
+    run: Run
+    within_quota: bool
+    amount: Amount | None = None
+    irreversible: bool = False
+    origin_device: UUID | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectorApproval:
+    approval_id: UUID
+    summary: str
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectorPermit:
+    # Supply the digest of the exact frozen arguments being dispatched.
+    before_dispatch: Callable[[str], Awaitable[None]] = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class _Assessment:
+    verdict: Verdict
+    action: ActionRequest
+    run: Run
+
+
+def connector_arguments_digest(arguments: Mapping[str, JsonValue]) -> str:
+    """Hash the immutable arguments held by the dispatcher."""
+    try:
+        encoded = json.dumps(
+            dict(arguments), sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode("ascii")
+    except (TypeError, ValueError, RecursionError):
+        raise ToolError("Invalid external tool arguments") from None
+    return sha256(encoded).hexdigest()
+
+
+def _binding_digest(
+    call: ToolContext, binding: ConnectorBinding, action: ActionRequest, epoch: int, digest: str
+) -> str:
+    amount = action.amount
+    return operation_fingerprint(
+        {
+            "operation": _OPERATION,
+            "owner": str(call.tenant.user_id),
+            "bot": str(binding.bot_id),
+            "bot_version": binding.bot_version,
+            "task": str(call.task.id),
+            "run": str(call.run.id),
+            "attempt": call.run.attempt,
+            "lease_epoch": epoch,
+            "lease_device": str(call.run.device_id) if call.run.device_id else None,
+            "scope": binding.scope_id,
+            "workspace": str(binding.workspace_id),
+            "workspace_version": binding.workspace_version,
+            "connector": str(binding.connector_id),
+            "connector_version": binding.connector_version,
+            "grant": str(binding.grant_id),
+            "tool": binding.tool.model_dump(mode="json"),
+            "class": binding.action_class,
+            "connector_decision": binding.decision,
+            "device": str(action.device_id) if action.device_id else None,
+            "taint": list(action.tainted_by),
+            "irreversible": action.irreversible,
+            "amount": {"unit": amount.unit, "value": amount.amount} if amount else None,
+            "arguments_digest": digest,
+        }
+    )
+
+
+def _resumed_approval(run: Run, approval: Approval, epoch: int) -> bool:
+    """Recognize the single lease successor of the supervisor's approval wake."""
+    if run.lease_epoch != epoch + 1 or run.checkpoint.get("approval_id") != str(approval.id):
+        return False
+    pending = run.checkpoint.get("_wake_pending")
+    if isinstance(pending, dict):
+        return pending.get("reason") == "approval"
+    wake = run.checkpoint.get("wake")
+    if not isinstance(wake, dict) or wake.get("lease_epoch") != run.lease_epoch:
+        return False
+    cause = wake.get("cause")
+    return isinstance(cause, str) and (
+        cause == "resumed after approval" or cause.startswith("resumed after approval (")
+    )
+
+
+class ConnectorPermissions[B: ConnectorBinding]:
+    """Front gate for one connector call. The integration owns transport and retry policy."""
+
+    def __init__(
+        self,
+        engine: PermissionEngine,
+        access: DeviceAccessStore,
+        clock: Clock,
+        ids: IdSource,
+        recheck: Callable[[ToolContext, B], Awaitable[ConnectorSafety]],
+        *,
+        lifetime: timedelta = timedelta(minutes=10),
+    ) -> None:
+        self._engine = engine
+        self._access = access
+        self._clock = clock
+        self._ids = ids
+        self._recheck = recheck
+        self._lifetime = lifetime
+
+    async def _assess(self, call: ToolContext, binding: B) -> _Assessment:
+        scope = call.task.scope_id or call.bot.scope_id
+        if (
+            binding.bot_id != call.bot.id
+            or binding.bot_version != call.bot.version
+            or binding.scope_id != scope
+            or call.bot.scope_id != bot_scope(call.tenant.user_id, call.bot.slug)
+            or call.run.bot_id != call.bot.id
+            or call.task.bot_id != call.bot.id
+            or call.run.task_id != call.task.id
+            or binding.action_class not in _CLASSES
+        ):
+            raise ToolError("External tool binding is no longer available")
+        try:
+            # The integration must also re-resolve the grant, work surface and
+            # tool identity. A revoked binding raises here.
+            live = await self._recheck(call, binding)
+        except Exception:  # noqa: BLE001 - connection and store details stay private.
+            raise ToolError("External tool binding is no longer available") from None
+        if (
+            live.task.id != call.task.id
+            or live.task.bot_id != call.bot.id
+            or live.task.status != "running"
+            or (live.task.scope_id or call.bot.scope_id) != scope
+            or live.run.task_id != call.task.id
+            or live.run.bot_id != call.bot.id
+            or live.run.attempt != call.run.attempt
+            or live.run.lease_expires_at is None
+            or not owns_run_lease(live.run, call.run, self._clock.now())
+        ):
+            raise ToolError("External tool run lease is no longer available")
+        sources: set[RefId] = (
+            set(call.tainted_by) | set(call.run.tainted_by) | set(live.run.tainted_by)
+        )
+        device = live.origin_device or live.run.device_id
+        if device is not None:
+            sources.add(f"device:{device}")
+        if call.trust == "untrusted" and not sources:
+            sources.add(f"run:{call.run.id}")
+        action = ActionRequest(
+            binding.bot_id,
+            call.run.id,
+            binding.action_class,
+            scope,
+            device,
+            amount=live.amount,
+            tainted_by=tuple(sorted(sources)),
+            irreversible=live.irreversible,
+            within_quota=live.within_quota,
+        )
+        policy = await self._engine.decide(call.tenant, action, version=binding.bot_version)
+        if not owns_run_lease(live.run, call.run, self._clock.now()):
+            raise ToolError("External tool run lease is no longer available")
+        decision = max(policy.result, binding.decision or "allow", key=_PRIORITY.__getitem__)
+        if decision == "deny":
+            raise ToolError("The external tool call is denied")
+        return _Assessment(decision, action, live.run)
+
+    async def authorize(
+        self,
+        call: ToolContext,
+        binding: B,
+        arguments_digest: str,
+        *,
+        approval_id: UUID | None = None,
+    ) -> ConnectorApproval | ConnectorPermit:
+        if not _DIGEST.fullmatch(arguments_digest):
+            raise ToolError("Invalid external tool arguments")
+        assessed = await self._assess(call, binding)
+        epoch = assessed.run.lease_epoch
+        if approval_id is None and assessed.verdict == "ask":
+            fingerprint = _binding_digest(call, binding, assessed.action, epoch, arguments_digest)
+            return await self._request(call, binding, assessed.action, fingerprint)
+
+        approval = None
+        if approval_id is not None:
+            approval = await self._access.get(call.tenant, approval_id)
+            epoch = self._approved_epoch(call, assessed.run, approval)
+        fingerprint = _binding_digest(call, binding, assessed.action, epoch, arguments_digest)
+        invocation = {"operation": _OPERATION, "fingerprint": fingerprint}
+        if approval is not None and approval.detail.get("fingerprint") != fingerprint:
+            raise ToolError("The external tool approval no longer matches")
+
+        used = False
+
+        async def before_dispatch(actual_digest: str) -> None:
+            nonlocal used
+            if used:
+                raise ToolError("The external tool permit was already used")
+            used = True
+            if not _DIGEST.fullmatch(actual_digest) or not compare_digest(
+                actual_digest, arguments_digest
+            ):
+                raise ToolError("The external tool arguments changed")
+            if approval_id is not None:
+                saved = await self._access.take_invocation(
+                    call.tenant, call.run, approval_id, self._clock.now()
+                )
+                if saved != invocation:
+                    raise ToolError("The external tool approval is no longer available")
+            current = await self._assess(call, binding)
+            if approval is not None:
+                self._approved_epoch(call, current.run, approval)
+            elif current.verdict != "allow":
+                raise ToolError("The external tool call now requires approval")
+            if _binding_digest(call, binding, current.action, epoch, actual_digest) != fingerprint:
+                raise ToolError("The external tool authorization changed")
+
+        return ConnectorPermit(before_dispatch)
+
+    async def _request(
+        self, call: ToolContext, binding: B, action: ActionRequest, fingerprint: str
+    ) -> ConnectorApproval:
+        now = self._clock.now()
+        summary = f"Allow one external connector call ({binding.action_class})?"
+        review = Review(
+            {
+                "operation": _OPERATION,
+                "class": binding.action_class,
+                "connector_id": str(binding.connector_id),
+                "bot_version": binding.bot_version,
+                "one_time": True,
+                # Deliberately omit scope. Review.remember requires it to add a standing rule.
+            },
+            summary,
+            now + self._lifetime,
+            (f"run:{call.run.id}",) if action.tainted_by else (),
+        )
+        try:
+            approval = await self._access.request(
+                call.tenant,
+                ApprovalDraft(
+                    self._ids(),
+                    None,  # A connector review must never create a device folder grant.
+                    call.bot.id,
+                    "tool.execute",
+                    binding.scope_id,
+                    call.task.id,
+                    call.run.id,
+                    {"fingerprint": fingerprint, "lease_epoch": call.run.lease_epoch},
+                    review,
+                    {"operation": _OPERATION, "fingerprint": fingerprint},
+                ),
+                now,
+            )
+        except AccessNotFound:
+            raise ToolError("The external tool run lease is no longer available") from None
+        return ConnectorApproval(approval.id, summary)
+
+    def _approved_epoch(self, call: ToolContext, run: Run, approval: Approval | None) -> int:
+        if (
+            approval is None
+            or approval.status != "approved"
+            or approval.op != "tool.execute"
+            or approval.device_id is not None
+            or approval.remember
+            or approval.decided_via not in ("ui", "reply")
+            or approval.consumed_at is not None
+            or (approval.bot_id, approval.task_id, approval.run_id)
+            != (call.bot.id, call.task.id, call.run.id)
+            or approval.path != (call.task.scope_id or call.bot.scope_id)
+            or approval.review is None
+            or approval.review.action.get("operation") != _OPERATION
+            or approval.review.action.get("one_time") is not True
+            or approval.review.expires_at <= self._clock.now()
+        ):
+            raise ToolError("The external tool approval is no longer available")
+        epoch = approval.detail.get("lease_epoch")
+        if type(epoch) is not int or not _resumed_approval(run, approval, epoch):
+            raise ToolError("The external tool approval does not match the resumed run")
+        return epoch
