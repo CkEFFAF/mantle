@@ -58,6 +58,24 @@ def test_legacy_client_can_list_without_polling_and_calls_always_reach_gateway()
     ]
 
 
+def test_bound_connector_alias_round_trip_and_revoked_catalog_without_a_device() -> None:
+    alias = "mantle.connector.t" + "0a" * 16
+    tool = {"name": alias, "inputSchema": {"type": "object", "additionalProperties": True}}
+    relay = client(tool)
+    watch = initialized(relay)
+    assert json.loads(mcp.handle(relay, LIST, watch))["result"]["tools"] == [tool]
+    args = {"item": "fixture"}
+    request = {"method": "tools/call", "id": 7, "params": {"name": alias, "arguments": args}}
+    relay.call.return_value = True, "isolated facts"
+    reply = json.loads(mcp.handle(relay, request, watch))
+    assert reply["result"]["content"] == [{"type": "text", "text": "isolated facts"}]
+    relay.call.assert_called_with(alias, args)
+    assert watch.changed(lambda: client())
+    assert json.loads(mcp.handle(client(), LIST, watch))["result"]["tools"] == []
+    relay.call.return_value = False, "External tool unavailable"
+    assert json.loads(mcp.handle(relay, request, watch))["result"]["isError"]
+
+
 def test_watch_is_per_session_and_compares_tool_definitions_independent_of_order() -> None:
     a = initialized(client(LEGACY, SKILL))
     b = initialized(client(DUTY))

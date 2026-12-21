@@ -44,6 +44,7 @@ class NativeConnector:
 
 
 type ConnectorCatalog = Callable[[ToolContext], Awaitable[tuple[NativeConnector, ...]]]
+type AgentConnectorCatalog = Callable[[ToolContext, UUID], Awaitable[tuple[NativeConnector, ...]]]
 
 _OPERATION = "connector.tool"
 _CLASSES = frozenset({"read", "record.write", "external.send", "files.write", "spend", "delete"})
@@ -178,9 +179,14 @@ def _binding_digest(
     )
 
 
-def _resumed_approval(run: Run, approval: Approval, epoch: int) -> bool:
+def resumed_approval(run: Run, approval: Approval, epoch: int) -> bool:
     """Recognize the single lease successor of the supervisor's approval wake."""
-    if run.lease_epoch != epoch + 1 or run.checkpoint.get("approval_id") != str(approval.id):
+    # A pinned device claim advances the epoch again after the waiting -> running
+    # transition. The original lease device is also covered by the sealed fingerprint.
+    device_claim = run.device_id is not None and "acp_connector" in run.checkpoint
+    if run.lease_epoch != epoch + 1 + int(device_claim) or run.checkpoint.get("approval_id") != str(
+        approval.id
+    ):
         return False
     pending = run.checkpoint.get("_wake_pending")
     if isinstance(pending, dict):
@@ -485,6 +491,6 @@ class ConnectorPermissions[B: ConnectorBinding]:
         ):
             raise ToolError("The external tool approval is no longer available")
         epoch = approval.detail.get("lease_epoch")
-        if type(epoch) is not int or not _resumed_approval(run, approval, epoch):
+        if type(epoch) is not int or not resumed_approval(run, approval, epoch):
             raise ToolError("The external tool approval does not match the resumed run")
         return epoch

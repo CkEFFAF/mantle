@@ -456,7 +456,7 @@ class AgentRuntime:
     async def _execute(self, handle: RunHandle) -> AsyncGenerator[RunEvent, None]:
         ctx, bot, task, run = handle.tenant, handle.bot, handle.task, handle.run
         limits = self._limits
-        if connector_in_progress(run):
+        if connector_in_progress(run) or "acp_connector" in run.checkpoint:
             raise _connector_stop()
         connectors: dict[str, NativeConnector] = {}
         used: dict[str, NativeConnector] = {}

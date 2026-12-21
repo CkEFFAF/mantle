@@ -119,6 +119,7 @@ class ToolResult:
     references: tuple[RefId, ...] = ()
     recall: RecallSelection | None = None
     external_sources: tuple[RefId, ...] = ()
+    pending_connector: str | None = None
 
     def isolation_sources(self) -> tuple[RefId, ...]:
         extra = (

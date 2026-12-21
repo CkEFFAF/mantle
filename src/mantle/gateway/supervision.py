@@ -349,6 +349,32 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         if reader
         else None
     )
+
+    async def connectors_for_run(
+        call: ToolContext, device: UUID | None = None
+    ) -> tuple[NativeConnector, ...]:
+        cipher = getattr(app.state, "credential_cipher", None)
+        transport = getattr(app.state, "connector_transport", None)
+        if cipher is None or transport is None or permissions is None:
+            return ()
+        connectors = PostgresConnectorStore(database, events, cipher, ids)
+        bindings = BotConnectorService(
+            PostgresBotConnectorStore(database, events), bot_store, connectors, memory_settings, ids
+        )
+        broker = ConnectorCalls(
+            bindings,
+            connectors,
+            tasks,
+            transport,
+            PermissionEngine(bot_store, events, clock),
+            access,
+            clock,
+            ids,
+            usage_budget(call.tenant, PostgresUsageStore(database, events), clock, memory_settings),
+            approval_seconds=app.state.approval_seconds,
+        )
+        return await broker.available(call, agent_device=device)
+
     app.state.agent_tool_calls = AgentToolCalls(
         registry,
         tasks,
@@ -361,6 +387,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         access=access,
         questions=questions,
         skills=skill_runtime,
+        connectors=connectors_for_run,
     )
     history = conversation_history(conversations, HISTORY)
 
@@ -762,29 +789,6 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
             window,
             routing_profile=routing_profile,
         )
-
-    async def connectors_for_run(call: ToolContext) -> tuple[NativeConnector, ...]:
-        cipher = getattr(app.state, "credential_cipher", None)
-        transport = getattr(app.state, "connector_transport", None)
-        if cipher is None or transport is None or permissions is None:
-            return ()
-        connectors = PostgresConnectorStore(database, events, cipher, ids)
-        bindings = BotConnectorService(
-            PostgresBotConnectorStore(database, events), bot_store, connectors, memory_settings, ids
-        )
-        broker = ConnectorCalls(
-            bindings,
-            connectors,
-            tasks,
-            transport,
-            PermissionEngine(bot_store, events, clock),
-            access,
-            clock,
-            ids,
-            usage_budget(call.tenant, PostgresUsageStore(database, events), clock, memory_settings),
-            approval_seconds=app.state.approval_seconds,
-        )
-        return await broker.available(call)
 
     runtime = AgentRuntime(
         connectors=connectors_for_run,

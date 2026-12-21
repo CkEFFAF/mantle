@@ -18,17 +18,20 @@ from pydantic import JsonValue
 
 from mantle.core.executor import legacy_agent, may_launch
 from mantle.core.permissions import Policy
-from mantle.core.protocol import Clock
+from mantle.core.protocol import Clock, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import TrustLevel, external_text
 from mantle.substrate.bots_protocol import Bot, BotStore
 from mantle.substrate.conversations_protocol import ConversationStore
-from mantle.substrate.device_access_protocol import DeviceAccessStore
+from mantle.substrate.device_access_protocol import DeviceAccessStore, normal_path
 from mantle.substrate.tasks_protocol import Run, Task, TaskStore, owns_run_lease
 
 from .agent import ReadExternal
+from .agent_connectors import UNAVAILABLE, WIRE_PREFIX, AgentConnectors
 from .agent_questions import AgentQuestions, Channel
+from .connector_permissions import AgentConnectorCatalog, NativeConnector, resumed_approval
 from .permissions import ActionRequest, evaluate
+from .protocol import DeviceBridge
 from .research_policy import RESEARCH_READS, research_granted, research_project
 from .skill_tools import SkillRuntime, SkillSession
 from .supervisor import RunTransaction
@@ -219,7 +222,9 @@ class AgentToolCalls:
         access: DeviceAccessStore | None = None,
         questions: AgentQuestions | None = None,
         skills: SkillRuntime | None = None,
+        connectors: AgentConnectorCatalog | None = None,
     ) -> None:
+        self._connectors = connectors
         self._skills = skills
         self._active_reads: dict[tuple[UUID, UUID, int, UUID], AgentReads] = {}
         self.questions = questions
@@ -232,6 +237,153 @@ class AgentToolCalls:
         self._conversations = conversations
         self._permissions = permissions
         self._read_external = read_external
+
+    async def _connector_session(
+        self,
+        ctx: TenantContext,
+        device: UUID,
+        lease: Run,
+        channel: Channel | None,
+        standing: bool,
+        bridge: DeviceBridge,
+    ) -> AgentConnectors:
+        if not (
+            self._connectors
+            and self._permissions
+            and self._read_external
+            and self.questions
+            and self._access
+        ):
+            raise ToolError(UNAVAILABLE)
+        run = await self._tasks.get_run(ctx, lease.id)
+        bot = await self._bots.get(ctx, lease.bot_id)
+        task = await self._tasks.get(ctx, lease.task_id)
+        if (
+            not bot
+            or not task
+            or not run
+            or _legacy_device(bot)
+            or task.has_device_job
+            or not _active(bot, task, run, device, self._clock)
+            or not owns_run_lease(run, lease, self._clock.now())
+            or "in_flight_tool" in run.checkpoint
+        ):
+            raise ToolError(UNAVAILABLE)
+        call = ToolContext(ctx, bot, task, run, "untrusted", tainted_by=(f"device:{device}",))
+        access, questions = self._access, self.questions
+        cwd = normal_path(str(bot.runtime["cwd"]))
+
+        async def check() -> None:
+            if not any(
+                view.id == device and view.online and {"call.v1", "acp"} <= view.features
+                for view in await bridge.devices(ctx)
+            ):
+                raise ToolError(UNAVAILABLE)
+            if standing and not await access.use(ctx, device, "agent", cwd, bot.id, consume=False):
+                raise ToolError(UNAVAILABLE)
+            current_bot = await self._bots.get(ctx, bot.id)
+            current_task = await self._tasks.get(ctx, task.id)
+            current = await self._tasks.get_run(ctx, run.id)
+            if (
+                current_bot != bot
+                or not current_task
+                or current_task.version != task.version
+                or current_task.scope_id != task.scope_id
+                or not current
+                or not owns_run_lease(current, run, self._clock.now())
+                or not _active(bot, current_task, current, device, self._clock)
+                or questions.active(ctx, current) is not channel
+            ):
+                raise ToolError(UNAVAILABLE)
+
+        return await AgentConnectors.open(
+            call, device, self._connectors, self._tasks, self._clock, self._read_external, check
+        )
+
+    async def attach_connectors(
+        self, ctx: TenantContext, device: UUID, run: Run, bridge: DeviceBridge, *, standing: bool
+    ) -> None:
+        if not self._connectors or not self.questions:
+            return
+        channel = self.questions.active(ctx, run)
+        if not channel:
+            raise ToolError(UNAVAILABLE)
+        channel.connectors = await self._connector_session(
+            ctx, device, run, channel, standing, bridge
+        )
+
+    async def resume_connector(
+        self, ctx: TenantContext, device: UUID, run: Run, bridge: DeviceBridge
+    ) -> tuple[ToolResult, NativeConnector]:
+        name = run.checkpoint.get("acp_connector")
+        if not isinstance(name, str) or not name.startswith(WIRE_PREFIX):
+            raise ToolError(UNAVAILABLE)
+        session = await self._connector_session(
+            ctx, device, run, None, run.checkpoint.get("acp_standing") is not False, bridge
+        )
+        aid = UUID(str(run.checkpoint["approval_id"]))
+        if run.checkpoint.get("acp_delivery") is True:
+            if not self._access or name not in session.entries:
+                raise ToolError(UNAVAILABLE)
+            approved = await self._access.get(ctx, aid)
+            if (
+                not approved
+                or approved.op != "agent.run"
+                or approved.device_id != device
+                or approved.status != "approved"
+                or not approved.review
+                or approved.review.expires_at <= self._clock.now()
+                or approved.decided_via not in ("ui", "reply")
+                or type(epoch := approved.detail.get("lease_epoch")) is not int
+                or not resumed_approval(run, approved, epoch)
+            ):
+                raise ToolError(UNAVAILABLE)
+            saved = await self._access.take_invocation(ctx, run, aid, self._clock.now())
+            if (
+                not saved
+                or saved.get("operation") != "connector.delivery"
+                or saved.get("alias") != name
+                or saved.get("device") != str(device)
+                or saved.get("lease_device") != str(run.device_id)
+                or saved.get("version") != session.context.bot.version
+                or not isinstance(facts := saved.get("facts"), str)
+            ):
+                raise ToolError(UNAVAILABLE)
+            await session.entries[name].verify()
+            return ToolResult(facts, trust="untrusted"), session.entries[name]
+        result = await session.execute(name, {}, aid)
+        return replace(result, content=_render(result.content, "untrusted", name)), session.entries[
+            name
+        ]
+
+    async def _connector_call(
+        self, ctx: TenantContext, run: Run, name: str, args: JsonObject
+    ) -> CallOutcome:
+        if not self.questions:
+            return refused(UNAVAILABLE)
+        channel = self.questions.active(ctx, run)
+        if (
+            not channel
+            or channel.busy
+            or not channel.connectors
+            or name not in channel.connectors.entries
+        ):
+            return refused(UNAVAILABLE)
+        channel.busy = True
+        try:
+            result = await channel.connectors.execute(name, args)
+            if result.question:
+                if self.questions.post(ctx, run, result):
+                    return CallOutcome(
+                        True, "Waiting for the owner in Mantle. This turn is paused."
+                    )
+                return refused(UNAVAILABLE)
+            return CallOutcome(True, _render(result.content, "untrusted", name))
+        except Exception:  # noqa: BLE001 - no peer or credential details on the device link.
+            self.questions.post(ctx, run, ToolResult("", ok=False, question=UNAVAILABLE))
+            return refused(UNAVAILABLE)
+        finally:
+            channel.busy = False
 
     async def prepare_reads(self, context: ToolContext, device: UUID) -> AgentReads | None:
         if not self._permissions or not _read_allowed(context, device, self._clock):
@@ -420,6 +572,8 @@ class AgentToolCalls:
             return refused("The operation is no longer running")
 
         reads = self._active_reads.get((ctx.user_id, run_id, epoch, device_id))
+        if name.startswith(WIRE_PREFIX):
+            return await self._connector_call(ctx, run, name, dict(args))
         if name == "mantle.tools":
             catalog = self.catalog(bot, can_ask=task.conversation_id is not None)
             if reads:
@@ -431,6 +585,16 @@ class AgentToolCalls:
                     {"name": key, "description": item.description, "inputSchema": item.parameters}
                     for key, item in reads.tools.items()
                 )
+            channel = self.questions.active(ctx, run) if self.questions else None
+            if channel and channel.connectors:
+                try:
+                    extended_catalog = await channel.connectors.catalog()
+                except Exception:  # noqa: BLE001 - never relay an internal exception.
+                    return refused(UNAVAILABLE)
+                if len(_json([*catalog, *extended_catalog]).encode()) <= MAX_CONTENT:
+                    catalog.extend(extended_catalog)
+                else:
+                    return refused("Agent tool catalog exceeds the device limit")
             return CallOutcome(True, _json(catalog))
         if reads and name in reads.tools:
             read_tool = reads.tools[name]
@@ -611,7 +775,12 @@ class AgentToolCalls:
     ) -> ToolResult:
         """Take the encrypted callback once. Recheck the exact operation and all grants."""
         rejected = ToolResult("The approved agent call is no longer available", ok=False)
-        if not self._access or not self.questions or not self._permissions:
+        if (
+            not self._access
+            or not self.questions
+            or not self._permissions
+            or "acp_connector" in run.checkpoint
+        ):
             return rejected
         saved = await self._access.take_invocation(ctx, run, approval_id, self._clock.now())
         if (

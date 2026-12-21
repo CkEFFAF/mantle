@@ -58,6 +58,7 @@ from .agent import (
     connector_in_progress,
     tainted_sources,
 )
+from .agent_connectors import UNAVAILABLE
 from .agent_meter import invoke_agent, launch_description, launch_scope, select_adapter
 from .agent_questions import AgentQuestions
 from .devices import DeviceBridge, DeviceOffline, InvokeOutcome
@@ -201,6 +202,9 @@ class ExternalRuntime:
         continuing_session: str | None = None,
         approval_id: UUID | None = None,
         mcp_pending: bool = False,
+        pending_connector: str | None = None,
+        standing: bool = False,
+        delivery: bool = False,
         user_message: str | None = None,
     ) -> None:
         run = handle.run
@@ -208,8 +212,16 @@ class ExternalRuntime:
         checkpoint["acp_active_version"] = handle.bot.version
         checkpoint.pop("approval_id", None)
         checkpoint.pop("mcp_pending", None)
+        checkpoint.pop("acp_connector", None)
+        checkpoint.pop("acp_standing", None)
+        checkpoint.pop("acp_delivery", None)
         if mcp_pending and approval_id:
             checkpoint["mcp_pending"] = True
+            if pending_connector:
+                checkpoint["acp_connector"] = pending_connector
+                checkpoint["acp_standing"] = standing
+                if delivery:
+                    checkpoint["acp_delivery"] = True
         if approval_id is not None:
             checkpoint["approval_id"] = str(approval_id)
         checkpoint.pop("acp_user_message", None)
@@ -398,6 +410,10 @@ class ExternalRuntime:
         self, handle: RunHandle, *, native: AgentRuntime | None = None
     ) -> AsyncGenerator[RunEvent, None]:
         ctx, bot = handle.tenant, handle.bot
+        if connector_in_progress(handle.run):
+            yield RunEvent("error", UNAVAILABLE, {"code": "connector_unavailable"})
+            await self._end(handle, Transition("failed", error_code="connector_unavailable"))
+            return
         project = None
         if handle.task.conversation_id is not None and is_research_project(handle.task.scope_id):
             project = research_project(bot, handle.task.scope_id, ctx.user_id, acp=True)
@@ -453,7 +469,53 @@ class ExternalRuntime:
             return
         device_ref = f"device:{device_id}"
         device_source = origin("device", device_ref)
-        if handle.run.checkpoint.get("mcp_pending") is True:
+        resumed_entry = None
+        connector_note = None
+        pending_alias = handle.run.checkpoint.get("acp_connector")
+        delivering = handle.run.checkpoint.get("acp_delivery") is True
+        if "acp_connector" in handle.run.checkpoint:
+            try:
+                if (
+                    not self._agent_tools
+                    or not self._permissions
+                    or not device.online
+                    or not {"acp", "call.v1"} <= device.features
+                    or handle.run.checkpoint.get("mcp_pending") is not True
+                    or handle.run.checkpoint.get("acp_active_version") != bot.version
+                ):
+                    raise ToolError(UNAVAILABLE)
+                adapter = await select_adapter(self._ledger, ctx, device, agent, policy=True)
+                if launch_scope(adapter):
+                    raise ToolError(UNAVAILABLE)
+                # The approval covers only the server operation. This never grants
+                # a new agent.run or a folder. The normal launch gate below still applies.
+                result, resumed_entry = await self._agent_tools.resume_connector(
+                    ctx, device_id, handle.run, self._bridge
+                )
+                connector_note = result.content
+                receipt = "Mantle completed the approved external operation. Do not repeat it."
+                checkpoint_after = {**handle.run.checkpoint, "mcp_completed": receipt}
+                for field in (
+                    "approval_id",
+                    "mcp_pending",
+                    "acp_connector",
+                    "acp_standing",
+                    "acp_delivery",
+                ):
+                    checkpoint_after.pop(field, None)
+                taint = {*handle.run.tainted_by, device_ref, *result.references}
+                handle = replace(
+                    handle,
+                    run=replace(
+                        handle.run, checkpoint=checkpoint_after, tainted_by=tuple(sorted(taint))
+                    ),
+                )
+                await self._save_sources(handle, taint)
+            except Exception:  # noqa: BLE001 - connector details must not reach the transcript.
+                yield RunEvent("error", UNAVAILABLE, {"code": "connector_unavailable"})
+                await self._end(handle, Transition("failed", error_code="connector_unavailable"))
+                return
+        elif handle.run.checkpoint.get("mcp_pending") is True:
             pending_key = handle.run.checkpoint.get("approval_id")
             if self._resume_mcp and isinstance(pending_key, str):
                 result = await self._resume_mcp(ctx, device_id, handle.run, UUID(pending_key))
@@ -567,6 +629,23 @@ class ExternalRuntime:
             ctx, device_id, "agent", cwd, bot.id, approval_use, consume=False
         )
         if root is None:
+            if delivering:
+                yield RunEvent("error", UNAVAILABLE, {"code": "connector_unavailable"})
+                await self._end(handle, Transition("failed", error_code="connector_unavailable"))
+                return
+            # A one-shot launch was consumed by the previous agent invocation.
+            # Seal only isolated facts to a separate launch review. Never repeat
+            # the approved external operation to reconstruct its result.
+            delivery: JsonObject | None = None
+            if connector_note and isinstance(pending_alias, str):
+                delivery = {
+                    "operation": "connector.delivery",
+                    "alias": pending_alias,
+                    "facts": connector_note,
+                    "device": str(device_id),
+                    "lease_device": str(handle.run.device_id),
+                    "version": bot.version,
+                }
             approval = await self._access.request(
                 ctx,
                 ApprovalDraft(
@@ -584,11 +663,19 @@ class ExternalRuntime:
                         "lease_epoch": handle.run.lease_epoch,
                     },
                     check.review if check else None,
+                    delivery,
                 ),
                 self._clock.now(),
             )
             question = f"May {bot.name} run the {agent} agent in {cwd} on {device.name}{suffix}?"
-            await self._save_sources(handle, {device_ref}, approval_id=approval.id)
+            await self._save_sources(
+                handle,
+                {device_ref},
+                approval_id=approval.id,
+                mcp_pending=delivery is not None,
+                pending_connector=pending_alias if isinstance(pending_alias, str) else None,
+                delivery=delivery is not None,
+            )
             yield RunEvent(
                 "question",
                 question,
@@ -707,6 +794,8 @@ class ExternalRuntime:
             for field in ("prompt", "fallback_prompt"):
                 if field in args:
                     args[field] = f"{args[field]}\n\n{note}"
+                    if connector_note:
+                        args[field] = f"{args[field]}\n{connector_note}"
         initial = delta = None
         if briefed and self._prepare_briefs is not None:
             try:
@@ -752,6 +841,20 @@ class ExternalRuntime:
                 yield RunEvent("error", "Agent launch denied by bot policy", {"code": "forbidden"})
                 await self._end(handle, Transition("failed", error_code="agent_forbidden"))
                 return
+        enable_connectors = (
+            self._agent_tools is not None
+            and self._permissions is not None
+            and self._questions is not None
+            and not scope
+            and not handle.task.has_device_job
+            and {"acp", "call.v1"} <= device.features
+            and in_placement(device_id, bot.home_device, bot.allowed_devices)
+        )
+        standing = (
+            enable_connectors
+            and not approval_use.explicit
+            and bool(await self._access.use(ctx, device_id, "agent", cwd, bot.id, consume=False))
+        )
         live_root = await self._access.use(ctx, device_id, "agent", cwd, bot.id, approval_use)
         if live_root is None:
             yield RunEvent(
@@ -767,6 +870,17 @@ class ExternalRuntime:
 
         async def call() -> InvokeOutcome:
             try:
+                if enable_connectors and self._agent_tools:
+                    try:
+                        await self._agent_tools.attach_connectors(
+                            ctx, device_id, handle.run, self._bridge, standing=standing
+                        )
+                        if resumed_entry:
+                            await resumed_entry.verify()
+                    except Exception:  # noqa: BLE001 - fixed failure on stale bindings.
+                        return InvokeOutcome(
+                            False, None, "state_conflict", "Agent context unavailable"
+                        )
                 if reads and self._agent_tools:
                     try:
                         await self._agent_tools.open_reads(reads)
@@ -807,12 +921,23 @@ class ExternalRuntime:
                     job.cancel()
                     with suppress(asyncio.CancelledError, DeviceOffline):
                         await job
+                    if not event.ok:
+                        yield RunEvent("error", UNAVAILABLE, {"code": "connector_unavailable"})
+                        await self._end(
+                            handle, Transition("failed", error_code="connector_unavailable")
+                        )
+                        return
                     question = (event.question or "")[:2000]
                     metadata: JsonObject = {"wait_on": event.wait_on}
                     if event.approval_id:
                         metadata["approval_id"] = str(event.approval_id)
                     await self._save_sources(
-                        handle, sources, approval_id=event.approval_id, mcp_pending=True
+                        handle,
+                        sources,
+                        approval_id=event.approval_id,
+                        mcp_pending=True,
+                        pending_connector=event.pending_connector,
+                        standing=standing,
                     )
                     yield RunEvent("question", question, metadata, "untrusted", provenance)
                     await self._end(handle, Transition("waiting", event.wait_on, question[:500]))
@@ -918,6 +1043,12 @@ class ExternalRuntime:
                     await self._access.close_agent_requests(ctx, handle.run.id, self._clock.now())
                 except Exception as failure:  # noqa: BLE001 - an open request expires with its card.
                     _LOGGER.warning("Closing agent requests failed (%s)", type(failure).__name__)
+        if enable_connectors:
+            last = await self._tasks.get_run(ctx, handle.run.id)
+            if last and connector_in_progress(last):
+                yield RunEvent("error", UNAVAILABLE, {"code": "connector_unavailable"})
+                await self._end(handle, Transition("failed", error_code="connector_unavailable"))
+                return
         if not outcome.ok:
             message = outcome.error or "The agent failed"
             yield RunEvent(

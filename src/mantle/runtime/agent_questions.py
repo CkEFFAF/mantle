@@ -8,6 +8,7 @@ from uuid import UUID
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.tasks_protocol import Run
 
+from .agent_connectors import AgentConnectors
 from .tools import ToolResult
 
 type Key = tuple[UUID, UUID, int]
@@ -18,6 +19,7 @@ class Channel:
     updates: asyncio.Queue[Any]
     posted: bool = False
     busy: bool = False
+    connectors: AgentConnectors | None = None
 
 
 class AgentQuestions:

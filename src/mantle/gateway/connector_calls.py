@@ -8,6 +8,7 @@ from uuid import UUID
 
 from pydantic import SecretStr
 
+from mantle.core.executor import in_placement, may_launch
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.fabric.bot_connectors import BotConnectorService, ToolBinding
@@ -113,23 +114,36 @@ class ConnectorCalls:
             lifetime=timedelta(seconds=min(approval_seconds, 600)),
         )
 
-    async def available(self, context: ToolContext) -> tuple[NativeConnector, ...]:
+    async def available(
+        self, context: ToolContext, *, agent_device: UUID | None = None
+    ) -> tuple[NativeConnector, ...]:
         bot, task, run = context.bot, context.task, context.run
         if (
-            bot.runtime.get("kind") != "native"
-            or task.has_device_job
+            task.has_device_job
             or task.bot_id != bot.id
             or run.bot_id != bot.id
             or run.task_id != task.id
-            or run.device_id is not None
+            or run.device_id not in (None, agent_device)
+        ):
+            return ()
+        if agent_device is None:
+            if bot.runtime.get("kind") != "native":
+                return ()
+        elif (
+            not in_placement(agent_device, bot.home_device, bot.allowed_devices)
+            or not may_launch(bot.runtime, agent_device, bot.home_device, bot.allowed_devices)
+            or run.checkpoint.get("acp_active_version") != bot.version
+            or context.trust != "untrusted"
+            or f"device:{agent_device}" not in context.tainted_by
+            or context.check_run is None
         ):
             return ()
         bindings = await self._bindings.available(
             context.tenant, bot.id, task.scope_id or bot.scope_id
         )
-        return tuple(self._native(context, b) for b in bindings if b.bot_version == bot.version)
+        return tuple(self._bound(context, b) for b in bindings if b.bot_version == bot.version)
 
-    def _native(self, context: ToolContext, binding: ToolBinding) -> NativeConnector:
+    def _bound(self, context: ToolContext, binding: ToolBinding) -> NativeConnector:
         # No URL, remote instructions, schema text or credentials in the model catalog.
         # Only schema hashes are persisted. The session validates against the live schema.
         key = operation_fingerprint(
@@ -157,7 +171,7 @@ class ConnectorCalls:
                 call.bot,
                 call.task,
                 call.run,
-            ):
+            ) or context.check_run is not call.check_run:
                 raise ToolError("External tool unavailable")
             return await self.invoke(
                 call,
@@ -196,6 +210,9 @@ class ConnectorCalls:
             budget.within_quota,
             budget.amount,
             budget.irreversible or binding.action_class == "delete",
+            UUID(str(call.bot.runtime["device_id"]))
+            if call.bot.runtime.get("kind") in ("acp", "local_agent")
+            else None,
         )
 
     async def invoke(
