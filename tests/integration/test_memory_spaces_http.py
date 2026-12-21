@@ -161,6 +161,80 @@ async def _personal_memory(
 
 
 @pytest.mark.integration
+async def test_personal_statement_revision_cannot_be_shared_or_forgotten_stale(
+    space_http: _SpaceHttp,
+) -> None:
+    editor, owner = space_http.editor, space_http.owner
+    source = await _personal_memory(editor, "A draft for the lab.", 1905)
+    url = f"{_API}/{source}"
+    original = (await editor.client.get(url)).json()
+    body = {"content": "Reviewed lab note.", "version": original["version"]}
+    preview = await editor.client.post(
+        url + "/share/preview", json={"group_id": str(_TEAM)}, headers=editor.csrf
+    )
+    assert preview.status_code == 200
+    assert (await owner.client.patch(url, json=body, headers=owner.csrf)).status_code == 404
+    edit = await editor.client.patch(url, json=body, headers=editor.csrf)
+    assert edit.status_code == 200
+    current = (await editor.client.get(url)).json()
+    assert current["version"] == original["version"] + 1 and current["tier"] == "confirmed"
+    assert current["content"] == body["content"]
+    assert current["lineage"][0]["operation"] == "edit"
+    assert current["lineage"][0]["before"]["content"] == original["content"]
+    obsolete = {
+        "group_id": str(_TEAM),
+        "source_version": preview.json()["source_version"],
+        "rules_version": preview.json()["rules_version"],
+    }
+    _error(
+        await editor.client.post(url + "/share", json=obsolete, headers=editor.csrf),
+        409,
+        "state_conflict",
+    )
+    assert (await owner.client.get(_PROPOSALS)).json() == []
+    forget = url + "/retract"
+    stale = await editor.client.post(
+        forget, params={"version": original["version"]}, headers=editor.csrf
+    )
+    assert stale.status_code == 409
+    removed = await editor.client.post(
+        forget, params={"version": current["version"]}, headers=editor.csrf
+    )
+    assert removed.status_code == 200 and removed.json()["status"] == "deleted"
+    assert (await editor.client.get(url)).status_code == 404
+
+
+@pytest.mark.integration
+async def test_personal_settings_stay_private_in_a_shared_space(space_http: _SpaceHttp) -> None:
+    editor, owner = space_http.editor, space_http.owner
+    url = f"{_API}/settings"
+    before = await editor.client.get(url)
+    assert before.status_code == 200 and before.headers["Cache-Control"] == "private, no-store"
+    initial = before.json()
+    assert (await owner.client.get(url)).json() == initial
+    change = {
+        **initial,
+        "automatic_extraction": False,
+        "maintenance_hour": None,
+        "decay_observations": True,
+        "audit_retention_days": 365,
+    }
+    key = {"Idempotency-Key": str(UUID(int=1903))}
+    denied = await editor.client.put(url, json=change, headers=key)
+    assert denied.status_code == 403
+    saved = await editor.client.put(url, json=change, headers={**editor.csrf, **key})
+    assert saved.status_code == 200, saved.text
+    assert saved.json() == {**change, "version": initial["version"] + 1}
+    stale = await editor.client.put(
+        url, json=initial, headers={**editor.csrf, "Idempotency-Key": str(UUID(int=1904))}
+    )
+    _error(stale, 409, "version_conflict")
+    assert (await editor.client.get(url)).json() == saved.json()
+    assert (await owner.client.get(url)).json() == initial
+    assert (await editor.client.get(f"{_API}/questions")).json() == []
+
+
+@pytest.mark.integration
 async def test_share_preview_and_versioned_confirmation(space_http: _SpaceHttp) -> None:
     owner, editor = space_http.owner, space_http.editor
     source = await _personal_memory(editor, "Lab notes. Contact synthetic@example.test.", 1902)

@@ -25,13 +25,28 @@ const pending={id:id(7),user_id:editor,group_id:lab,state:'pending',approval:'ad
   text:'提议 <img>',kind:'fact',source_memory_id:null};
 const copy={...pending,id:id(8),user_id:uid,source_memory_id:note.id,text:'脱敏 [REDACTED] <img>'};
 let proposals=[pending],account=uid,fail=false,delay=null,wrongGroup=false;
+let unavailable=false;
+let grants=[],stepped=false,simulateAccountSwitch=false;
+const policy={version:1,automatic_extraction:true,maintenance_hour:3,decay_observations:false,audit_retention_days:180};
+const question={id:id(40),existing_memory_id:note.id,action:'supersede',existing_text:'旧内容 <img>',proposed_text:'新内容 <script>'};
+const questions=[question,{...question,id:id(41),action:'expire',proposed_text:null}];
+const line={id:id(42),memory_id:note.id,operation:'demote',after:{version:note.version},before:{content:'维护前 <img>'},
+  actor:{private:'非公开字段'},created_at:'2025-01-01T03:00:00Z'};
+const maintenance={actor:'writer',target_owner_id:uid,target_id:note.id,action:'memory.demote',
+  after_version:3,created_at:line.created_at,undoable:true};
 const writes=[],reads=[],unexpected=[];
 function unexpectedPath(path){unexpected.push(path);throw Error(path)}
 const API={
   async get(path) {
     reads.push(path);
     if (path==='/v1/auth/session') return {user_id:account,csrf_token:'offline'};
-    if (path.startsWith(base+'/access?')) return {items:[note],grants:[],next_cursor:null};
+    if (unavailable && (path===base+'/settings'||path.startsWith(base+'/questions'))) throw Object.assign(Error('unavailable'),{status:404});
+    if (path===base+'/settings') return structuredClone(policy);
+    if (path===base+'/questions?limit=50') return structuredClone(questions);
+    if (path===base+'/'+note.id) return structuredClone({...note,lineage:[line]});
+    if (path.startsWith('/v1/actions?actor=writer')) return {
+      items:[maintenance,{...maintenance,target_owner_id:editor,action:'memory.archive'}],next_cursor:null};
+    if (path.startsWith(base+'/access?')) return {items:note.status==='active'?[structuredClone(note)]:[],grants:structuredClone(grants),next_cursor:null};
     if (path===base+'/spaces') return structuredClone(spaces);
     if (path==='/v1/groups') return {items:[]};
     if (path.startsWith(base+'/audit?')) return {retention_days:180,items:[],next_cursor:null};
@@ -47,6 +62,20 @@ const API={
   async req(method,path,body) {
     writes.push([method,path,structuredClone(body)]);
     if (fail) throw Object.assign(Error('never display injected failure'),{status:409});
+    if (path===base+'/'+note.id+'/sensitive-grants') {
+      if (body.mode==='always' && !stepped) throw Object.assign(Error(),{code:'step_up_required'});
+      grants=body.mode==='always'?[{...grants[0],run_id:null,state:'approved'}]:[];
+      return null;
+    }
+    if (path===base+'/'+note.id && method==='PATCH') {
+      return Object.assign(note,{content:body.content,version:note.version+1});
+    }
+    if (path===base+'/'+note.id+'/retract?version='+note.version) {
+      return Object.assign(note,{content:'[deleted]',status:'deleted',version:note.version+1});
+    }
+    if (path===base+'/settings') return Object.assign(policy,body,{version:body.version+1});
+    if (path.startsWith(base+'/questions/')) {questions.shift();return null}
+    if (path===base+'/lineage/'+line.id+'/undo?target=change') {line.undone_by=id(44);return null}
     if (path===base+'/'+note.id+'/share/preview') {
       if (delay) return new Promise(resolve=>{delay=resolve});
       return {group_id:body.group_id,text:copy.text,approval:rules.submit,source_version:3,rules_version:rules.version};
@@ -78,6 +107,7 @@ async function open(ws='all') {
   main.innerHTML='<section></section>';
   const root=main.firstChild;
   mount(root,{ws,uid,active:()=>root.isConnected,API,bots:[],esc,ic:()=>'',mgH:(a,b,c)=>a+b+c,
+    stepUp:async()=>{stepped=true;if (simulateAccountSwitch) account=editor;return true},
     MKIND:{fact:'事实',knowledge:'知识'},TIER:{confirmed:['已确认','run']}});
   await settle();
 }
@@ -182,6 +212,89 @@ await open('learning');
 abandoned({group_id:other,text:'失效预览',approval:rules.submit,source_version:3,rules_version:rules.version});
 await settle();
 assert.doesNotMatch(main.textContent,/失效预览/);
+assert.ok(!find(op('set')) && !find(op('maint')));
+await open();
+await click(op('set'));
+required('[name=maintenance_hour]').value='';
+required('[name=audit_retention_days]').value='365';
+await click('[name=decay_observations]');
+await click('[name=automatic_extraction]');
+await click('[data-memory-policy] button');
+assert.deepEqual(writes.at(-1),['PUT',base+'/settings',{automatic_extraction:false,maintenance_hour:null,
+  decay_observations:true,audit_retention_days:365,version:1}]);
+assert.match(main.textContent,/规则已保存/);
+await open();
+await click(op('set'));
+assert.equal(required('[name=maintenance_hour]').value,'');
+assert.equal(required('[name=automatic_extraction]').checked,false);
+assert.equal(required('[name=decay_observations]').checked,true);
+assert.equal(required('[name=audit_retention_days]').value,'365');
+fail=true;
+required('[name=maintenance_hour]').value='5';
+await click('[data-memory-policy] button');
+assert.match(main.textContent,/规则已变化/);
+assert.equal(required('[name=maintenance_hour]').value,'');
+fail=false;
+await click(op('pending'));
+assert.equal(main.querySelectorAll('[data-question]').length,2);
+assert.ok(!find('img,script'));
+await click('[data-answer=keep_both]');
+assert.deepEqual(writes.at(-1),['POST',base+'/questions/'+question.id,{answer:'keep_both'}]);
+assert.equal(main.querySelectorAll('[data-question]').length,1);
+assert.ok(!find('[data-answer=keep_both]'));
+await click('[data-answer=keep_old]');
+assert.equal(main.querySelectorAll('[data-question]').length,0);
+await click(op('maint'));
+assert.equal(main.querySelectorAll('[data-maintenance]').length,1);
+await click('[data-maintenance]');
+assert.match(main.textContent,/维护前/);
+assert.doesNotMatch(main.textContent,/非公开字段/);
+assert.ok(!find('img,script'));
+const prior=writes.length;
+await click('[data-undo-line]');
+await click('[data-undo-cancel]');
+assert.equal(writes.length,prior);
+await click('[data-undo-line]');
+await click('[data-undo-yes]');
+assert.deepEqual(writes.at(-1),['POST',base+'/lineage/'+line.id+'/undo?target=change',{}]);
+await click(op('browse'));
+await click(op('lineage'));
+assert.match(main.textContent,/已撤销/);
+assert.ok(!find('[data-undo-line]'));
+line.undone_by=null;line.after.version=note.version-1;
+await click(op('lineage'));
+assert.ok(!find('[data-undo-line]'));
+unavailable=true;
+await click(op('set'));
+assert.match(main.textContent,/未提供自动记忆设置/);
+assert.ok(!find('[data-memory-policy]'));
+await click(op('pending'));
+assert.match(main.textContent,/冲突询问暂时不可用/);
+assert.match(main.textContent,/暂无敏感读取/);
+unavailable=false;
+const grant={memory_id:note.id,version:note.version,bot_id:id(15),run_id:id(16),state:'pending'};
+grants=[grant];note.sensitivity='sensitive';
+await open();
+await click(op('pending'));
+await click(op('review'));
+await click(op('always'));
+assert.equal(stepped,true);
+assert.equal(writes.at(-1)[2].mode,'always');
+assert.match(main.textContent,/已长期允许/);
+await click(op('review'));
+await click(op('revoke'));
+assert.equal(writes.at(-1)[2].mode,'revoke');
+assert.match(main.textContent,/暂无敏感读取/);
+grants=[grant];stepped=false;simulateAccountSwitch=true;
+await open();
+await click(op('pending'));
+await click(op('review'));
+const priorStep=writes.length;
+await click(op('always'));
+assert.equal(writes.length,priorStep+1);
+assert.match(main.textContent,/登录账号已变化/);
+assert.doesNotMatch(main.textContent,/联系人/);
+grants=[];account=uid;note.sensitivity='normal';simulateAccountSwitch=false;
 await open();
 await click(op('share'));
 const before=writes.length;
@@ -190,6 +303,29 @@ await click(op('confirm-share'));
 assert.equal(writes.length,before);
 assert.match(main.textContent,/登录账号已变化/);
 assert.doesNotMatch(main.textContent,/实验室|联系人|REDACTED/);
+account=uid;
+await open();
+const changes=writes.length;
+required('[name=statement]').value='  ';
+await click(op('save-statement'));
+assert.match(main.textContent,/不能为空/);
+required('[name=statement]').value='修订后的内容 <img>';
+await click(op('share'));
+assert.match(main.textContent,/先保存/);
+assert.equal(writes.length,changes);
+await click(op('save-statement'));
+assert.deepEqual(writes.at(-1),['PATCH',base+'/'+note.id,{version:3,content:'修订后的内容 <img>'}]);
+await open();
+assert.equal(required('[name=statement]').value,'修订后的内容 <img>');
+assert.ok(!find('img'));
+await click(op('forget'));
+await click(op('cancel-forget'));
+assert.equal(writes.length,changes+1);
+await click(op('forget'));
+await click(op('confirm-forget'));
+assert.deepEqual(writes.at(-1),['POST',base+'/'+note.id+'/retract?version=4',{}]);
+assert.ok(!find('[name=statement]'));
+assert.match(main.textContent,/已忘记/);
 assert.deepEqual(unexpected,[]);
 win.close();
-console.log('Studio memory spaces: preview, sharing, permissions, rules, reopening, audit and account isolation passed');
+console.log('Studio memory: sharing, permissions, rules, conflicts, maintenance, undo, reopening, audit and account isolation passed');

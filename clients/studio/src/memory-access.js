@@ -7,7 +7,7 @@ export function mount(root,{ws,uid,active:mounted,API,bots,stepUp,esc,ic,mgH,MKI
     stopped=true;
     root.textContent='登录账号已变化，请重新打开设置。';
   });
-  let refreshAudit;
+  let refreshPanel, questions=[];
   const filters={q:'',kind:'',tier:''};
   const names=new Map(bots.map(b=>[b.id,b.name]));
   const sensitivity={normal:'普通',personal:'个人',sensitive:'敏感'};
@@ -16,6 +16,7 @@ export function mount(root,{ws,uid,active:mounted,API,bots,stepUp,esc,ic,mgH,MKI
   const btn=(op,label,primary=false)=>`<button type="button" class="btn sm2 ${primary?'primary':''}" data-mem-op="${op}">${label}</button>`;
   const options=(list,value)=>Object.entries(list).map(([k,n])=>`<option value="${k}" ${k===value?'selected':''}>${n}</option>`).join('');
   const shared=sharedMemoryUI({uid,esc,ic,MKIND,TIER,btn,options});
+  const context={uid,session,active,esc,options};
   const card=m=>`<button class="mcard ${selected?.id===m.id?'on':''} st-active" data-mem-id="${esc(m.id)}">
     <span class="mct">${esc(m.summary || m.content)}</span><span class="mcm"><span class="pill2 ${TIER[m.tier][1]}">${TIER[m.tier][0]}</span>
     <span class="small muted">${MKIND[m.kind]}</span>${m.sensitivity==='sensitive'?'<span class="pill2 bad2">敏感</span>':''}
@@ -34,9 +35,16 @@ export function mount(root,{ws,uid,active:mounted,API,bots,stepUp,esc,ic,mgH,MKI
        <label class="exf">谁能读<select name="mode" class="field">${options(policies,mode)}</select></label>
        <div data-reader-list ${mode==='bots'?'':'hidden'}>${bots.map(b=>`<label class="exf"><input type="checkbox" value="${esc(b.id)}" name="bot" ${m.readers?.bot_ids?.includes(b.id)?'checked':''}>${esc(b.name)}</label>`).join('')||'当前没有 Bot'}</div>
        <div class="mdacts">${btn('save','保存权限',true)}</div>`;
-    return `<aside class="mdet"><span class="pill2">${MKIND[m.kind]} · ${sensitivity[m.sensitivity]}</span>
-      <p style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(m.content)}</p>
+    const editable=tab==='browse' && !locked && !preview && m.status==='active';
+    const text=editable?`<textarea class="kta" name="statement" maxlength="4000" rows="3" aria-label="记忆内容">${esc(m.content)}</textarea>
+      <small class="muted">保存正文后记为已确认，原文保留在谱系中。</small>
+      <div class="mdacts">${btn('save-statement',m.tier==='confirmed'?'保存':'确认并保存')}
+      ${btn('forget','忘记')}</div><div data-forget></div>`:
+      `<p style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(m.content)}</p>`;
+    return `<aside class="mdet"><span class="pill2">${MKIND[m.kind]} · ${sensitivity[m.sensitivity]} · ${TIER[m.tier][0]}</span>
+      ${text}
       ${tab==='browse'?shared.share(spaces,m,preview):''}
+      ${btn('lineage','查看谱系')}<div data-lineage></div>
       <h4>谁能读</h4>${editors}<p class="small muted">只在 Bot 已有范围内生效。修改后原授权失效。</p>
       ${grants.map((g,i)=>g.memory_id===m.id && g.version===m.version?grantActions(g,i,false):'').join('')}</aside>`;
   }
@@ -48,8 +56,12 @@ export function mount(root,{ws,uid,active:mounted,API,bots,stepUp,esc,ic,mgH,MKI
         (group?shared.body(group.space,group,sharedId):'');
       return;
     }
-    const pending=grants.filter(g=>g.state==='pending').length;
-    const body=tab==='audit'?'<div data-memory-audit></div>':tab==='pending'?`<div class="mbrowse three"><div class="mlist" style="grid-column:span 2">${grants.map((g,i)=>grantActions(g,i,true)).join('')||'<p class="small muted">暂无敏感读取申请或授权</p>'}</div>${detail(selected)}</div>`:
+    const pending=grants.filter(g=>g.state==='pending').length+(questions?.length||0);
+    const body=tab==='audit'?'<div data-memory-audit></div>':
+      tab==='set'||tab==='maint'?'<div data-governance></div>':
+      tab==='pending'?`<div class="mbrowse three"><div class="mlist" style="grid-column:span 2">
+        ${ws==='all'?questionCards(questions,esc):''}
+        <h3 class="mg3">敏感读取</h3>${grants.map((g,i)=>grantActions(g,i,true)).join('')||'<p class="small muted">暂无敏感读取申请或授权</p>'}</div>${detail(selected)}</div>`:
       `<div class="mbrowse three"><form class="mfilt"><label class="ksearch">${ic('searchS',13)}<input aria-label="搜索记忆" name="q" maxlength="200" placeholder="搜索记忆" value="${esc(filters.q)}"></label>
       <b class="small muted">层级</b><div class="tchips">${[['','全部'],...Object.entries(TIER).map(([k,v])=>[k,v[0]])].map(([k,v])=>`<button type="button" class="tchip nob" aria-pressed="${filters.tier===k}" data-tier="${k}">${v}</button>`).join('')}</div>
       <b class="small muted">类型</b><div class="tchips">${[['','全部'],...Object.entries(MKIND)].map(([k,v])=>`<button type="button" class="tchip nob" aria-pressed="${filters.kind===k}" data-kind="${k}">${v}</button>`).join('')}</div></form>
@@ -57,9 +69,14 @@ export function mount(root,{ws,uid,active:mounted,API,bots,stepUp,esc,ic,mgH,MKI
     root.innerHTML=title+picker+
       `<div class="mtabs" role="tablist"><button role="tab" data-mem-op="browse" aria-selected="${tab==='browse'}">${ic('grid',14)}浏览</button>
       <button role="tab" data-mem-op="pending" aria-selected="${tab==='pending'}">${ic('inbox',14)}待处理${pending?' <em>'+pending+'</em>':''}</button>
-      <button role="tab" data-mem-op="audit" aria-selected="${tab==='audit'}">${ic('audit',14)}审计</button></div>
+      ${ws==='all'?`<button role="tab" data-mem-op="maint" aria-selected="${tab==='maint'}">${ic('history',14)}维护记录</button>`:''}
+      <button role="tab" data-mem-op="audit" aria-selected="${tab==='audit'}">${ic('audit',14)}审计</button>
+      ${ws==='all'?`<button role="tab" data-mem-op="set" aria-selected="${tab==='set'}">${ic('gear',14)}规则</button>`:''}</div>
       <div class="small muted" role="status">${esc(message)}</div><div class="mtb">${body}</div>`;
-    refreshAudit=tab==='audit'?mountAudit(root.querySelector('[data-memory-audit]'),{uid,active,API:session,names,esc,initial:group?.space}):null;
+    const panel=root.querySelector('[data-governance]');
+    refreshPanel=tab==='set'?mountMemoryRules(panel,context):
+      tab==='maint'?mountMemoryMaintenance(panel,context):
+      tab==='audit'?mountAudit(root.querySelector('[data-memory-audit]'),{uid,active,API:session,names,esc,initial:group?.space}):null;
   }
   async function load(more=false,message='') {
     const id=++seq;
@@ -69,20 +86,23 @@ export function mount(root,{ws,uid,active:mounted,API,bots,stepUp,esc,ic,mgH,MKI
     for (const [key,value] of Object.entries(filters)) if (value) p.set(key,value);
     if (more && cursor) p.set('cursor',cursor);
     try {
-      const [data,list]=await Promise.all([
-        session.get(api+'/access?'+p),
-        ws==='all'?session.get(api+'/spaces').then(checkedSpaces).catch(()=>null):[],
-      ]);
+      const optional=ws==='all'?[api+'/spaces']:[];
+      if (ws==='all' && tab==='pending') optional.push(api+'/questions?limit=50');
+      const [data,list=[],pending=[]]=await session.read([api+'/access?'+p],optional);
       if (id!==seq || !active()) return;
-      spaces=list;
-      if (!Array.isArray(data.items) || data.items.some(m=>m.owner_id!==uid || m.owner_kind!=='user') || !Array.isArray(data.grants)) throw Error();
+      // Missing optional services must not block sensitive grants or personal editing.
+      try {spaces=checkedSpaces(list)} catch {spaces=null}
+      try {questions=checkedQuestions(pending)} catch {questions=null}
+      if (!Array.isArray(data.items) || data.items.some(m=>!auditUuid(m.id) || m.owner_id!==uid || m.owner_kind!=='user' ||
+          !Object.hasOwn(TIER,m.tier) || !Object.hasOwn(MKIND,m.kind) || typeof m.content!=='string' || !countOK(m.version)) ||
+          !Array.isArray(data.grants) || data.grants.some(g=>!auditUuid(g.memory_id) || !auditUuid(g.bot_id))) throw Error();
       rows=more?rows.concat(data.items):data.items;
       grants=data.grants; cursor=data.next_cursor;
       selected=tab==='browse'?rows.find(m=>m.id===selected?.id)||rows[0]:null;
       render(message);
     } catch {
       if (id===seq && active()) {
-        rows=[]; grants=[]; selected=cursor=spaces=null;
+        rows=[]; grants=[]; selected=cursor=spaces=questions=null;
         render('无法读取记忆，请刷新重试。');
       }
     }
@@ -166,6 +186,17 @@ export function mount(root,{ws,uid,active:mounted,API,bots,stepUp,esc,ic,mgH,MKI
     const button=e.target.closest('button');
     if (!button || !active() || busy) return;
     const {memOp:op,memId,kind,tier}=button.dataset;
+    const statement=root.querySelector('textarea[name=statement]');
+    if (statement && statement.value!==statement.defaultValue && ['share','save','forget','confirm-forget'].includes(op)) {
+      root.querySelector('[role=status]').textContent='请先保存修改的记忆正文。';
+      return;
+    }
+    if (op==='forget' || op==='cancel-forget') {
+      root.querySelector('[data-forget]').innerHTML=op==='forget'?
+        `<div class="sharebox">忘记后会移除正文和嵌入，不会撤回已发布的共享副本。
+        <div class="fgact">${btn('confirm-forget','确认忘记')}${btn('cancel-forget','取消')}</div></div>`:'';
+      return;
+    }
     const {space,sharedId:item}=button.dataset;
     if (space==='me') {tab='browse';group=null;preview=null;creating=false;render();return load()}
     if (space && spaces?.some(s=>s.group_id===space)) return openGroup(space);
@@ -197,9 +228,12 @@ export function mount(root,{ws,uid,active:mounted,API,bots,stepUp,esc,ic,mgH,MKI
           r.text===preview.text && ['pending','approved'].includes(r.state) && group_id,
         r=>r.state==='approved'?'已发布到共享空间。':'已提交，请在共享空间查看待处理提议。');
     }
-    if (op==='audit') {if(tab!=='audit'){++seq;tab=op;selected=null;render()}return}
-    if (tab==='audit' && op==='refresh') return refreshAudit();
-    if (tab==='audit' && op!=='browse' && op!=='pending') return;
+    if (op==='audit'||(ws==='all' && (op==='set'||op==='maint'))) {
+      if (tab!==op) {++seq;tab=op;selected=preview=group=null;creating=false;render()}
+      return;
+    }
+    if (refreshPanel && op==='refresh') return refreshPanel();
+    if (refreshPanel && op!=='browse' && op!=='pending') return;
     const g=grants[button.closest('[data-grant]')?.dataset.grant];
     if (kind!==undefined || tier!==undefined) {
       filters.q=root.querySelector('[name=q]').value.trim();
@@ -209,16 +243,29 @@ export function mount(root,{ws,uid,active:mounted,API,bots,stepUp,esc,ic,mgH,MKI
     }
     if (op==='refresh' || op==='more') return load(op==='more');
     if (op==='browse'||op==='pending') {
-      const leavingAudit=tab==='audit';
-      tab=op; selected=null;
-      if (leavingAudit) render();
+      tab=op; selected=group=preview=null;creating=false;
+      render();
       return load();
     }
     if (memId) {++seq;preview=null;selected=rows.find(m=>m.id===memId);return render()}
     const m=selected;
+    if (op==='lineage' && m) {
+      const holder=root.querySelector('[data-lineage]');
+      holder.innerHTML='<div></div>';
+      return showMemoryLineage(holder.firstChild,context,m.id,m.version,()=>load(false,'已撤销。'));
+    }
+    const answer=button.dataset.answer;
+    if (!op && !answer) return;
     const current=()=>active() && button.isConnected;
     busy=button.disabled=true;
     try {
+      if (answer && tab==='pending') {
+        const q=questions?.find(q=>q.id===button.closest('[data-question]')?.dataset.question);
+        if (!q || !['keep_old','keep_both','use_new'].includes(answer) || (q.action==='expire' && answer==='keep_both')) return;
+        await session.write('POST',api+'/questions/'+q.id,{answer},current);
+        if (current()) await load(false,'已回答。');
+        return;
+      }
       if (op==='review' && g) {
         const item=await session.get(api+'/'+g.memory_id);
         if (!current()) return;
@@ -227,6 +274,19 @@ export function mount(root,{ws,uid,active:mounted,API,bots,stepUp,esc,ic,mgH,MKI
         return render();
       }
       if (!m) return;
+      if ((op==='save-statement'||op==='confirm-forget') && statement && m.kind!=='knowledge') {
+        const forget=op==='confirm-forget', content=statement.value.trim();
+        if (!forget && !content) {root.querySelector('[role=status]').textContent='记忆内容不能为空。';return}
+        statement.readOnly=true;
+        const item=forget?
+          await session.write('POST',api+'/'+m.id+'/retract?version='+m.version,{},current):
+          await session.write('PATCH',api+'/'+m.id,{version:m.version,content},current);
+        if (!current()) return;
+        if (item.id!==m.id || item.owner_kind!=='user' || item.owner_id!==uid || !countOK(item.version) || item.version<=m.version ||
+            (forget?item.status!=='deleted':item.content!==content)) throw Error();
+        await load(false,forget?'已忘记。':'记忆已保存。');
+        return;
+      }
       if (op==='save'||op==='private') {
         const mode=op==='private'?'none':root.querySelector('[name=mode]').value;
         const readers=mode==='inherit'?null:{mode};

@@ -34,8 +34,11 @@ function memorySession(API,uid,active,invalidate) {
   }
   return {
     verify,
-    async read(paths) {
-      const responses=await Promise.all(paths.map(path=>API.get(path)));
+    async read(paths,optional=[]) {
+      const responses=await Promise.all([
+        ...paths.map(path=>API.get(path)),
+        ...optional.map(path=>API.get(path).catch(()=>null)),
+      ]);
       await verify();
       return responses;
     },

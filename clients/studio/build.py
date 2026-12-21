@@ -102,6 +102,7 @@ def main() -> None:
     frame = (DIST / "visual-player.html").read_text(encoding="utf-8")
     access = (ROOT / "src/memory-access.js").read_text(encoding="utf-8")
     access += "\n" + (ROOT / "src/memory-spaces.js").read_text(encoding="utf-8")
+    access += "\n" + (ROOT / "src/memory-governance.js").read_text(encoding="utf-8")
     (DIST / "memory-access.js").write_text(access, encoding="utf-8", newline="\n")
     connectors = (ROOT / "src/connectors.js").read_text(encoding="utf-8")
     (DIST / "connectors.js").write_text(connectors, encoding="utf-8", newline="\n")
