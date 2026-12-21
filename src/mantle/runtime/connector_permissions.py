@@ -114,6 +114,7 @@ class ConnectorSafety:
     amount: Amount | None = None
     irreversible: bool = False
     origin_device: UUID | None = None
+    target_device: UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,6 +297,8 @@ class ConnectorPermissions[B: ConnectorBinding]:
         device = live.origin_device or live.run.device_id
         if device is not None:
             sources.add(f"device:{device}")
+        if live.target_device is not None:
+            sources.add(f"device:{live.target_device}")
         if call.trust == "untrusted" and not sources:
             sources.add(f"run:{call.run.id}")
         action = ActionRequest(
@@ -303,7 +306,7 @@ class ConnectorPermissions[B: ConnectorBinding]:
             call.run.id,
             binding.action_class,
             scope,
-            device,
+            live.target_device or device,
             amount=live.amount,
             tainted_by=tuple(sorted(sources)),
             irreversible=live.irreversible,
@@ -312,9 +315,18 @@ class ConnectorPermissions[B: ConnectorBinding]:
         if _missing_budget_quote(call, action, self._clock):
             action = replace(action, within_quota=False)
         policy = await self._engine.decide(call.tenant, action, version=binding.bot_version)
+        origin: Verdict = "allow"
+        if device is not None and device != action.device_id:
+            origin = (
+                await self._engine.decide(
+                    call.tenant, replace(action, device_id=device), version=binding.bot_version
+                )
+            ).result
         if not owns_run_lease(live.run, call.run, self._clock.now()):
             raise ToolError("External tool run lease is no longer available")
-        decision = max(policy.result, binding.decision or "allow", key=_PRIORITY.__getitem__)
+        decision = max(
+            policy.result, origin, binding.decision or "allow", key=_PRIORITY.__getitem__
+        )
         if decision == "deny":
             raise ToolError("The external tool call is denied")
         return _Assessment(decision, action, live.run)

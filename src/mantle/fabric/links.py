@@ -379,6 +379,8 @@ class DeviceLinks:
                     features = features.difference({"outbox"})
                 if not {INVOKE_FEATURE, "relay.v1"} <= features:
                     features = features.difference({"relay.enroll.v1"})
+                if INVOKE_FEATURE not in features:
+                    features = features.difference({"connector.stdio.v1"})
                 if self.on_call is None or INVOKE_FEATURE not in features:
                     features = features.difference({CALL_FEATURE})
                 if CALL_FEATURE not in features or "acp" not in features:
@@ -411,6 +413,7 @@ class DeviceLinks:
                                 "relay.enroll.v1",
                                 "agents.v1",
                                 "agent.patch.v1",
+                                "connector.stdio.v1",
                                 "proxy.ws.v1",
                             )
                             if feature in session.features
@@ -618,8 +621,19 @@ class DeviceLinks:
         if guest and "guest.v1" not in session.features:
             raise DeviceUnavailable("Guest jobs were not negotiated")
 
+        stdio = op.startswith("connector.")
+        if stdio and (
+            op not in {"connector.open", "connector.call", "connector.close"}
+            or "connector.stdio.v1" not in session.features
+            or args.get("session") != run_id.hex
+            or before_send is None
+        ):
+            raise DeviceUnavailable("Device connector unavailable")
+
         async def check_link() -> None:
-            if (lease_epoch is not None or guest or op in {"agent.patch", "relay.enroll"}) and (
+            if (
+                lease_epoch is not None or guest or stdio or op in {"agent.patch", "relay.enroll"}
+            ) and (
                 self._clock.now() >= session.identity.expires_at
                 or not await session.store.current_link(session.link)
                 or self._active.get(device_id) is not session
@@ -695,7 +709,9 @@ class DeviceLinks:
             # A version or link may be withdrawn while queued behind another frame.
             # Release all database transactions before writing to the socket.
             required = (
-                {INVOKE_FEATURE, CALL_FEATURE, "acp", "duty.v1"}
+                {INVOKE_FEATURE, "connector.stdio.v1"}
+                if stdio
+                else {INVOKE_FEATURE, CALL_FEATURE, "acp", "duty.v1"}
                 if op == "agent.run" and args.get("duty") is True
                 else {"files.v2", "transfer.v1"}
             )
@@ -709,6 +725,8 @@ class DeviceLinks:
                     raise DeviceUnavailable("The transfer connection changed")
                 if before_send is not None:
                     await before_send()
+                if stdio:
+                    await check_link()
 
         try:
             await session.wire.send(

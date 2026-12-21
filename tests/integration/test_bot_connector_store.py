@@ -311,6 +311,32 @@ async def _write_grant(urls: DatabaseUrls, grant_id: UUID) -> None:
         await db.close()
 
 
+async def test_populated_0094_0095_preserves_http_and_grants(
+    database_urls: DatabaseUrls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = Config(str(ROOT / "alembic.ini"))
+    with isolated_database(database_urls) as urls:
+        monkeypatch.setenv("MANTLE_MIGRATION_DATABASE_URL", urls.owner)
+        command.upgrade(config, "0094")
+        _seed(urls)
+        await _write_grant(urls, FIRST)
+        for revision in ("0095", "0094", "0095"):
+            if revision == "0094":
+                command.downgrade(config, revision)
+            else:
+                command.upgrade(config, revision)
+            with psycopg.connect(psycopg_url(urls.admin)) as conn:
+                assert conn.execute(
+                    "SELECT version_num FROM public.alembic_version"
+                ).fetchone() == (revision,)
+                assert conn.execute(
+                    "SELECT c.transport,c.url,b.grant_id FROM public.connectors c "
+                    "JOIN public.bot_connectors b ON b.connector_id=c.id AND b.owner_id=c.owner_id "
+                    "WHERE c.owner_id=%s AND c.id=%s",
+                    (ALICE, OWN_CONNECTOR),
+                ).fetchone() == ("http", "https://mcp.example.test", FIRST)
+
+
 async def test_populated_0093_0094_round_trip(
     database_urls: DatabaseUrls,
     monkeypatch: pytest.MonkeyPatch,

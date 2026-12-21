@@ -20,6 +20,7 @@ from mantle.substrate.connectors_protocol import (
     ConnectorStore,
     ConnectorTool,
     ConnectorToolChange,
+    DeviceStdio,
     InvalidConnector,
     ToolPolicy,
     validate_connector_configuration,
@@ -34,6 +35,7 @@ from .connector_discovery import (
     _valid_endpoint,
     discover_connector_tools,
 )
+from .connector_stdio import DeviceConnectors
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,16 +75,22 @@ class ConnectorService:
         clock: Clock,
         *,
         list_workspaces: Callable[[TenantContext], Awaitable[list[Workspace]]],
+        devices: DeviceConnectors | None = None,
     ) -> None:
         self._store = store
         self._transport = transport
         self._clock = clock
         self._list_workspaces = list_workspaces
+        self._devices = devices
 
     async def _inspect(
-        self, url: str, secret: SecretStr | None
+        self, ctx: TenantContext, url: str, secret: SecretStr | None, stdio: DeviceStdio | None
     ) -> tuple[CheckStatus, tuple[ConnectorTool, ...] | None]:
         try:
+            if stdio is not None:
+                if self._devices is None:
+                    raise ConnectorNotFound
+                return "ok", await self._devices.discover(ctx, stdio)
             tools = await discover_connector_tools(self._transport, SecretStr(url), bearer=secret)
         except ConnectorDiscoveryError as error:
             if error.reason == "invalid_credentials":
@@ -113,13 +121,13 @@ class ConnectorService:
 
     async def create(self, ctx: TenantContext, draft: ConnectorDraft) -> Connector:
         validate_connector_configuration(draft)
-        if not _valid_endpoint(draft.url):
+        if draft.stdio is None and not _valid_endpoint(draft.url):
             raise InvalidConnector("Invalid connector endpoint")
         if draft.workspaces:
             owned = {workspace.id for workspace in await self._list_workspaces(ctx)}
             if not owned.issuperset(draft.workspaces):
                 raise ConnectorNotFound
-        status, tools = await self._inspect(draft.url, draft.secret)
+        status, tools = await self._inspect(ctx, draft.url, draft.secret, draft.stdio)
         if tools is None:
             raise ConnectorCheckFailed(status)
         return await self._store.create(ctx, replace(draft, tools=tools), self._clock.now())
@@ -180,7 +188,7 @@ class ConnectorService:
     ) -> Connector:
         item = await self.get(ctx, connector_id, if_version=if_version)
         secret = await self._stored_secret(ctx, item)
-        status, tools = await self._inspect(item.url, secret)
+        status, tools = await self._inspect(ctx, item.url, secret, item.stdio)
         return await self._store.refresh(
             ctx, connector_id, tools, status, self._clock.now(), if_version=if_version
         )
@@ -190,7 +198,7 @@ class ConnectorService:
     ) -> ConnectorCheck:
         item = await self.get(ctx, connector_id, if_version=if_version)
         secret = await self._stored_secret(ctx, item)
-        status, tools = await self._inspect(item.url, secret)
+        status, tools = await self._inspect(ctx, item.url, secret, item.stdio)
         await self.get(ctx, connector_id, if_version=if_version)
         return ConnectorCheck(status, self._clock.now(), len(tools or ()))
 

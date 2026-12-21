@@ -21,6 +21,7 @@ from mantle.core.settings import Settings
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId, TrustLevel, external_sources, external_text
 from mantle.fabric.bot_connectors import BotConnectorService
+from mantle.fabric.connector_stdio import DeviceConnectors
 from mantle.files.objects import LocalBlobs, object_key
 from mantle.ops.jobs import Worker
 from mantle.runtime.agent import (
@@ -63,6 +64,7 @@ from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.database import CONNECTION_ERRORS, Database
 from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.device_access_protocol import APPLY_APPROVAL, EXPIRE_APPROVAL
+from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.events_protocol import StreamEvent
 from mantle.substrate.experiments import PostgresExperimentStore
@@ -371,6 +373,11 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
             clock,
             ids,
             usage_budget(call.tenant, PostgresUsageStore(database, events), clock, memory_settings),
+            devices=DeviceConnectors(
+                getattr(app.state, "device_links", None),
+                PostgresDeviceRegistry(database, events),
+                ids,
+            ),
             approval_seconds=app.state.approval_seconds,
         )
         return await broker.available(call, agent_device=device)

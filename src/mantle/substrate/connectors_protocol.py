@@ -119,6 +119,18 @@ def refresh_catalog(
 
 
 @dataclass(frozen=True, slots=True)
+class DeviceStdio:
+    device_id: UUID
+    command_ref: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.device_id, UUID) or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", self.command_ref
+        ):
+            raise InvalidConnector("Invalid device connector")
+
+
+@dataclass(frozen=True, slots=True)
 class Connector:
     id: UUID
     owner: Owner
@@ -133,10 +145,11 @@ class Connector:
     version: int
     created_at: datetime
     updated_at: datetime
+    stdio: DeviceStdio | None = None
 
     @property
-    def transport(self) -> Literal["http"]:
-        return "http"
+    def transport(self) -> Literal["http", "device_stdio"]:
+        return "device_stdio" if self.stdio else "http"
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +161,7 @@ class ConnectorDraft:
     secret: SecretStr | None = field(default=None, repr=False)
     workspaces: tuple[UUID, ...] = ()
     tools: tuple[ConnectorTool, ...] = ()
+    stdio: DeviceStdio | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -280,7 +294,10 @@ def validate_catalog(tools: tuple[ConnectorTool, ...]) -> None:
 
 def validate_connector_configuration(draft: ConnectorDraft) -> None:
     _validate_name(draft.name)
-    _validate_endpoint(draft.url)
+    if draft.stdio is None:
+        _validate_endpoint(draft.url)
+    elif draft.url != "" or draft.auth_kind != "none":
+        raise InvalidConnector("Device connectors cannot use HTTP credentials or endpoints")
     _validate_secret(draft.auth_kind, draft.secret)
     _workspaces(draft.workspaces)
 
@@ -303,6 +320,7 @@ def new_connector(ctx: TenantContext, draft: ConnectorDraft, at: datetime) -> Co
         1,
         at,
         at,
+        draft.stdio,
     )
 
 
@@ -310,6 +328,8 @@ def update_connector(current: Connector, patch: ConnectorPatch, at: datetime) ->
     name = current.name if patch.name is None else patch.name
     _validate_name(name)
     auth = current.auth_kind if patch.auth_kind is None else patch.auth_kind
+    if current.stdio and auth != "none":
+        raise InvalidConnector("Device connectors cannot use HTTP credentials")
     _validate_secret(auth, patch.secret, keep=current.auth_kind == "bearer")
     credential_changed = auth != current.auth_kind or patch.secret is not None
     workspaces = current.workspaces if patch.workspaces is None else _workspaces(patch.workspaces)

@@ -35,6 +35,8 @@ FEATURES = (
 
 def advertised_features(local_model: LocalModel | None) -> tuple[str, ...]:
     features = FEATURES
+    if os.environ.get("MANTLE_MCP_STDIO"):
+        features = (*features, "connector.stdio.v1")
     if os.environ.get(GUEST_IMAGE_ENV):
         from .guest import image
 

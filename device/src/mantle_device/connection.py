@@ -509,6 +509,11 @@ async def _invoke(wire: _Wire, operations: SessionOperations, frame: InvokeFrame
             or frame.p.args.get("job_id") != frame.p.run_id
         ):
             raise OperationError("forbidden", "Guest dispatch was not negotiated")
+        if frame.p.op.startswith("connector.") and (
+            not {"invoke.v1", "connector.stdio.v1"} <= wire.negotiated
+            or frame.p.args.get("session") != str(frame.p.run_id).replace("-", "")
+        ):
+            raise OperationError("forbidden", "Device connector unavailable")
         if frame.p.op == "relay.enroll" and "relay.enroll.v1" not in wire.negotiated:
             raise OperationError("forbidden", "Enrollment forwarding not negotiated")
         if frame.p.op.startswith("relay.") and "relay.v1" not in wire.negotiated:

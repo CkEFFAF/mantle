@@ -21,6 +21,7 @@ from .connectors_protocol import (
     ConnectorStatus,
     ConnectorTool,
     ConnectorToolChange,
+    DeviceStdio,
     ToolPolicy,
     connector_event,
     new_connector,
@@ -35,7 +36,7 @@ from .registry import tenant_query
 
 _COLUMNS = """
     c.id, c.owner_id, c.name, c.url, c.auth_kind, c.tools, c.tool_policy, c.status, c.checked_at,
-    c.version, c.created_at, c.updated_at, ARRAY(
+    c.version, c.created_at, c.updated_at, c.device_id, c.command_ref, ARRAY(
         SELECT w.workspace_id FROM public.connector_workspaces AS w
         WHERE w.owner_id=c.owner_id AND w.owner_kind=c.owner_kind AND w.connector_id=c.id
         ORDER BY w.workspace_id
@@ -50,8 +51,8 @@ _CREDENTIAL = "SELECT c.url, c.version, c.secret, c.secret_kid" + _FROM + " AND 
 _INSERT = """
     INSERT INTO public.connectors (
         owner_kind,owner_id,id,name,url,auth_kind,secret,secret_kid,tools,tool_policy,
-        status,checked_at,created_at,updated_at
-    ) VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12)
+        status,checked_at,created_at,updated_at,transport,device_id,command_ref
+    ) VALUES ('user',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12,$13,$14,$15)
 """
 _UPDATE = """
     UPDATE public.connectors SET name=$3, auth_kind=$4,
@@ -116,7 +117,7 @@ def _connector(row: asyncpg.Record) -> Connector:
         row["id"],
         Owner.user(row["owner_id"]),
         row["name"],
-        row["url"],
+        row["url"] or "",
         row["auth_kind"],
         tuple(ConnectorTool.model_validate(tool) for tool in row["tools"]),
         {name: ToolPolicy.model_validate(policy) for name, policy in row["tool_policy"].items()},
@@ -126,6 +127,7 @@ def _connector(row: asyncpg.Record) -> Connector:
         row["version"],
         row["created_at"],
         row["updated_at"],
+        DeviceStdio(row["device_id"], row["command_ref"]) if row["device_id"] else None,
     )
 
 
@@ -240,7 +242,7 @@ class PostgresConnectorStore:
                     ctx.user_id,
                     row.id,
                     row.name,
-                    row.url,
+                    row.url or None,
                     row.auth_kind,
                     sealed.ciphertext if sealed else None,
                     sealed.key_id if sealed else None,
@@ -249,7 +251,12 @@ class PostgresConnectorStore:
                     row.status,
                     row.checked_at,
                     now,
+                    row.transport,
+                    row.stdio.device_id if row.stdio else None,
+                    row.stdio.command_ref if row.stdio else None,
                 )
+            except asyncpg.ForeignKeyViolationError:
+                raise ConnectorNotFound from None
             except asyncpg.UniqueViolationError:
                 raise ConnectorConflict from None
             await _replace_workspaces(conn, row)

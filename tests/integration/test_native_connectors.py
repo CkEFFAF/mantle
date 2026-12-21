@@ -30,9 +30,15 @@ from mantle.runtime.tool_permissions import ToolPermissions
 from mantle.runtime.tools import ToolContext, ToolRegistry
 from mantle.substrate.bot_connectors import PostgresBotConnectorStore
 from mantle.substrate.bot_connectors_fakes import InMemoryBotConnectorStore
+from mantle.substrate.bots_protocol import BotChanges
 from mantle.substrate.connectors import PostgresConnectorStore
 from mantle.substrate.connectors_fakes import InMemoryConnectorStore
-from mantle.substrate.connectors_protocol import ConnectorDraft, ConnectorPatch, ToolPolicy
+from mantle.substrate.connectors_protocol import (
+    ConnectorDraft,
+    ConnectorPatch,
+    DeviceStdio,
+    ToolPolicy,
+)
 from mantle.substrate.database import Database
 from mantle.substrate.device_access import PostgresDeviceAccessStore
 from mantle.substrate.device_access_fakes import InMemoryDeviceAccessStore
@@ -61,12 +67,16 @@ async def stores(world: World, request: pytest.FixtureRequest) -> AsyncIterator[
         yield None
 
 
-async def _start(world: World, stores: Database | None, *, ask: bool):
+async def _start(world: World, stores: Database | None, *, ask: bool, device: UUID | None = None):
     clock, ids, events = world.clock, world.id, world.events
     tasks, bots = world.tasks, world.bots
     bot_id = await world.bot(ALICE, "helper")
     bot = await bots.get(ALICE, bot_id)
     assert bot
+    if device:
+        bot = await bots.update(
+            ALICE, bot.id, BotChanges(allowed_devices=(device,)), bot.version, clock.now()
+        )
     w, cid = ids(), ids()
     if stores is not None:
         assert stores.action_keys is not None
@@ -78,7 +88,9 @@ async def _start(world: World, stores: Database | None, *, ask: bool):
         access = PostgresDeviceAccessStore(stores, clock)
         usage = PostgresUsageStore(stores, events)
     else:
-        connectors = InMemoryConnectorStore(workspaces={ALICE.user_id: [w]})
+        connectors = InMemoryConnectorStore(
+            workspaces={ALICE.user_id: [w]}, devices={ALICE.user_id: [device]} if device else None
+        )
         grants = InMemoryBotConnectorStore(bots, connectors, events)
         workspaces = FakeWorkspaceStore({(ALICE.user_id, bot_id)})
         access = InMemoryDeviceAccessStore(lambda ctx, id_: ctx == ALICE and id_ == bot_id, bots)
@@ -114,11 +126,12 @@ async def _start(world: World, stores: Database | None, *, ask: bool):
         ConnectorDraft(
             cid,
             "Peer",
-            "https://peer.example/mcp",
-            "bearer",
-            SecretStr("fake-bearer"),
+            "" if device else "https://peer.example/mcp",
+            "none" if device else "bearer",
+            None if device else SecretStr("fake-bearer"),
             (w,),
             discover_tools([TOOL]),
+            DeviceStdio(device, "papers") if device else None,
         ),
         clock.now(),
     )

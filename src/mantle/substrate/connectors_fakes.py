@@ -36,9 +36,14 @@ def _copy(row: Connector) -> Connector:
 
 class InMemoryConnectorStore:
     def __init__(
-        self, ids: IdSource = _IDS, *, workspaces: Mapping[UUID, Collection[UUID]] | None = None
+        self,
+        ids: IdSource = _IDS,
+        *,
+        workspaces: Mapping[UUID, Collection[UUID]] | None = None,
+        devices: Mapping[UUID, Collection[UUID]] | None = None,
     ) -> None:
         self._ids = ids
+        self._devices = devices or {}
         self._workspaces = {owner: set(owned) for owner, owned in (workspaces or {}).items()}
         self._rows: dict[tuple[UUID, UUID], Connector] = {}
         self._changes: dict[tuple[UUID, UUID], list[ConnectorToolChange]] = {}
@@ -46,6 +51,8 @@ class InMemoryConnectorStore:
         self.events: list[EventDraft] = []
 
     def _validate_refs(self, row: Connector) -> None:
+        if row.stdio and row.stdio.device_id not in self._devices.get(row.owner.id, ()):
+            raise ConnectorNotFound
         if not set(row.workspaces) <= self._workspaces.get(row.owner.id, set()):
             raise ConnectorNotFound
 

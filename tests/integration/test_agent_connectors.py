@@ -4,14 +4,14 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from datetime import timedelta
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
 import psycopg
 import pytest
 from conftest import psycopg_url
 from fastapi import FastAPI
-from mantle_protocol import CallPayload
+from mantle_protocol import CallPayload, ResultPayload
 from test_native_connectors import _start
 from test_native_connectors import stores as stores
 from test_task_store import ALICE, BOB, World
@@ -19,6 +19,7 @@ from test_task_store import task_db as task_db
 from test_task_store import world as world
 
 from mantle.auth.credential_cipher import CredentialCipher
+from mantle.fabric.links import DeviceLinks
 from mantle.gateway.connector_calls import ConnectorCalls, usage_budget
 from mantle.gateway.model_router import RouterCaller
 from mantle.gateway.supervision import _supervisor
@@ -36,7 +37,7 @@ from mantle.substrate.bots_protocol import BotChanges
 from mantle.substrate.database import Database
 from mantle.substrate.device_access_fakes import InMemoryDeviceAccessStore
 from mantle.substrate.tasks_protocol import Transition
-from sim.connector import Peer
+from sim.connector import TOOL, Peer
 
 DEVICE = UUID(int=54721)
 
@@ -346,11 +347,14 @@ async def test_agent_connector(
 
 @pytest.mark.integration
 @pytest.mark.parametrize("world", ["postgres"], indirect=True)
+@pytest.mark.parametrize("stdio", [False, True])
 async def test_supervisor_acp_connector_wake(
-    world: World, agent_stores: Database, monkeypatch: pytest.MonkeyPatch
+    world: World, agent_stores: Database, monkeypatch: pytest.MonkeyPatch, stdio: bool
 ) -> None:
     """Real supervisor approvals, wake packets, one-shot agent launches and quarantine."""
-    bot, run, _, _, _, access, _, grant = await _start(world, agent_stores, ask=True)
+    bot, run, _, _, _, access, _, grant = await _start(
+        world, agent_stores, ask=True, device=DEVICE if stdio else None
+    )
     await world.bots.update(
         ALICE,
         bot.id,
@@ -374,6 +378,30 @@ async def test_supervisor_acp_connector_wake(
     assert agent_stores.action_keys
     state.credential_cipher = CredentialCipher(agent_stores.action_keys)
     peer = state.connector_transport = Peer()
+    frames = []
+    if stdio:
+        links = state.device_links = Mock(spec=DeviceLinks)
+        links.connection.return_value = world.id()
+        links.online.return_value = frozenset({"invoke.v1", "connector.stdio.v1"})
+
+        async def stdio_invoke(owner, device, op, args, *, run_id, before_send, **kwargs):
+            assert owner == ALICE.user_id and device == DEVICE
+            await before_send()
+            frames.append(op)
+            assert args["command_ref"] == "papers" and args["session"] == run_id.hex
+            if op == "connector.open":
+                assert "arguments" not in args and args["hold"]
+                return ResultPayload(ok=True, data=[TOOL])
+            assert (
+                op == "connector.call"
+                and args["name"] == "read"
+                and args["arguments"] == {"item": "private input"}
+            )
+            return ResultPayload(
+                ok=True, data={"content": [{"type": "text", "text": "external content"}]}
+            )
+
+        links.invoke.side_effect = stdio_invoke
     state.model_router = AsyncMock()
     state.model_router.context_budget.return_value = ((32768,), 3.0)
     bridge = AsyncMock()
@@ -417,6 +445,7 @@ async def test_supervisor_acp_connector_wake(
         assert not await supervisor.decide_approval(BOB, aid, "once")
         if op == "tool.execute":
             assert not peer.methods
+            assert not frames
             assert not await supervisor.decide_approval(ALICE, aid, "always")
         for private in ("private input", "isolated facts", "external content", "fake-bearer"):
             assert private not in repr((approval, waiting))
@@ -427,7 +456,11 @@ async def test_supervisor_acp_connector_wake(
     assert final and final.status == "done"
     assert f"connector:{grant.connector_id}" in final.tainted_by
     assert len(prompts) == 2 and "isolated facts" in prompts[-1]
-    assert len(peer.sent) == 1 and len(reads) == 1 and not reads[0].tools
+    assert len(reads) == 1 and not reads[0].tools
+    if stdio:
+        assert frames == ["connector.open", "connector.call"] and not peer.methods
+    else:
+        assert len(peer.sent) == 1
     audit = repr((final, await world.events.list(ALICE)))
     assert "isolated facts" not in audit
     for private in ("private input", "external content", "fake-bearer"):

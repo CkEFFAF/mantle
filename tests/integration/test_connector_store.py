@@ -33,6 +33,7 @@ from mantle.substrate.connectors_protocol import (
     ConnectorPatch,
     ConnectorStore,
     ConnectorTool,
+    DeviceStdio,
     InvalidConnector,
     ToolPolicy,
 )
@@ -51,6 +52,7 @@ WORKSPACES = {ALICE: (ALICE_WORKSPACE,), BOB: (BOB_WORKSPACE,)}
 KEY = "c-connector-store"
 ID = UUID(int=90_503)
 OTHER_ID = UUID(int=90_500)
+DEVICE = UUID(int=90_505)
 NOW = FakeClock().now()
 SECRET = SecretStr("fixture-token-for-storage-test")
 URL = "https://mcp.example.test/v1"
@@ -72,11 +74,26 @@ def _postgres_store(db: Database) -> PostgresConnectorStore:
 @pytest.fixture(params=("fake", pytest.param("postgres", marks=pytest.mark.integration)))
 async def store(request: pytest.FixtureRequest) -> AsyncIterator[ConnectorStore]:
     if request.param == "fake":
-        yield InMemoryConnectorStore(workspaces=WORKSPACES)
+        yield InMemoryConnectorStore(workspaces=WORKSPACES, devices={ALICE: (DEVICE,)})
         return
 
     urls: DatabaseUrls = request.getfixturevalue("migrated_database")
     with psycopg.connect(psycopg_url(urls.admin)) as conn:
+        conn.execute(
+            "INSERT INTO auth.users(id,username,email,password_hash,status,created_at) "
+            "VALUES (%s,'stdio_connector','stdio@example.test','fixture-only','active',%s)",
+            (ALICE, NOW),
+        )
+        conn.execute(
+            """
+            INSERT INTO public.devices (
+                id,owner_kind,owner_id,name,labels,projects,inventory,inventory_hash,
+                excluded,public_key,cert_serial,cert_expires_at,enrolled_at,
+                last_inventory_at,protocol_version,client_version
+            ) VALUES (%s,'user',%s,'Test','{}','{}','{}',%s,'{}',%s,'f095',%s,%s,%s,4,'0.1.0')
+            """,
+            (DEVICE, ALICE, b"s" * 32, b"p" * 32, NOW.replace(year=NOW.year + 1), NOW, NOW),
+        )
         for user, (workspace,) in WORKSPACES.items():
             scope = f"user:{user}/domain:{KEY}"
             conn.execute(
@@ -97,6 +114,10 @@ async def store(request: pytest.FixtureRequest) -> AsyncIterator[ConnectorStore]
         await db.close()
         with psycopg.connect(psycopg_url(urls.admin)) as conn:
             conn.execute("DELETE FROM public.connectors WHERE id=ANY(%s)", ([ID, OTHER_ID],))
+            conn.execute("DELETE FROM public.devices WHERE id=%s", (DEVICE,))
+            conn.execute(
+                "DELETE FROM auth.users WHERE id=%s AND username='stdio_connector'", (ALICE,)
+            )
             conn.execute(
                 "DELETE FROM public.events WHERE payload->>'connector_id' = ANY(%s)",
                 ([str(ID), str(OTHER_ID)],),
@@ -109,6 +130,31 @@ async def store(request: pytest.FixtureRequest) -> AsyncIterator[ConnectorStore]
 
 def _draft(*, workspaces: tuple[UUID, ...] = (ALICE_WORKSPACE,)) -> ConnectorDraft:
     return ConnectorDraft(ID, "Example", URL, "bearer", SECRET, workspaces, (SEND_TOOL, READ_TOOL))
+
+
+async def test_device_reference_requires_same_owner_and_cannot_acquire_credentials(
+    store: ConnectorStore,
+) -> None:
+    target = DeviceStdio(DEVICE, "papers.local")
+    draft = ConnectorDraft(ID, "Papers", "", stdio=target, tools=(READ_TOOL,))
+    with pytest.raises(ConnectorNotFound):
+        await store.create(STRANGER, draft, NOW)
+    for invalid in (replace(draft, url=URL), replace(draft, auth_kind="bearer", secret=SECRET)):
+        with pytest.raises(InvalidConnector):
+            await store.create(OWNER, invalid, NOW)
+    item = await store.create(OWNER, draft, NOW)
+    assert item.transport == "device_stdio" and item.stdio == target
+    assert await store.get(OWNER, ID) == item
+    assert await store.list(STRANGER) == []
+    assert not item.tool_policy["get"].enabled
+    assert await store.credential(OWNER, ID, 1) is None
+    with pytest.raises(InvalidConnector):
+        await store.update(
+            OWNER, ID, ConnectorPatch(auth_kind="bearer", secret=SECRET), NOW, if_version=1
+        )
+    changed = await store.refresh(OWNER, ID, (NEW_TOOL,), "ok", NOW, if_version=1)
+    assert changed.stdio == target and not changed.tool_policy["search"].enabled
+    await store.delete(OWNER, ID, if_version=changed.version)
 
 
 async def test_owner_boundary_for_every_operation(store: ConnectorStore) -> None:

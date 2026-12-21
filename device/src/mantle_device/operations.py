@@ -3,6 +3,8 @@
 The owner allows folders with ``mantle device allow PATH``. Every path an operation touches,
 including a command's working directory, must resolve (after following links) inside one of
 them. With no allowed folder, file and command operations are refused.
+MCP servers use a separate local registration with fixed argv. The gateway
+cannot supply an executable, arguments to the process or its environment.
 """
 
 import asyncio
@@ -11,6 +13,7 @@ import os
 import platform
 import re
 import socket
+import subprocess
 import sys
 import time
 from collections.abc import Awaitable, Callable
@@ -24,6 +27,7 @@ from . import files, guest, jobs, proxy, proxy_socket, relay
 from .acp import AgentError, agent_settings, available_agents, run_agent
 from .agents import catalog, patch, sandbox
 from .brief import BriefUnavailable
+from .connector_stdio import StdioServers
 from .errors import OperationError as OperationError
 from .features import FEATURES as FEATURES
 from .features import advertised_features
@@ -78,6 +82,7 @@ class Operations:
 
     local_model: LocalModel | None = field(default_factory=LocalModel.from_environment)
     _files: files.DeviceFiles = field(init=False)
+    _stdio: StdioServers = field(default_factory=StdioServers, init=False)
     _guests: guest.GuestJobs = field(default_factory=guest.GuestJobs, init=False)
     relays: relay.Relays = field(init=False)
     sockets: proxy_socket.Sockets = field(init=False)
@@ -93,6 +98,7 @@ class Operations:
         return advertised_features(self.local_model)
 
     def close_transfers(self, *, reconnect: bool = False) -> None:
+        self._stdio.close()
         self._files.close(reconnect=reconnect)
 
     def _inside(self, raw: object, *, must_exist: bool = True, granted_root: object = None) -> Path:
@@ -118,6 +124,8 @@ class Operations:
     async def run(
         self, op: str, args: dict[str, Any], emit: Emit, call: ToolCall | None = None
     ) -> object:
+        if op.startswith("connector."):
+            return await self._stdio.run(op, args)
         if op == "agent.patch":
             return await asyncio.to_thread(patch.read, self.directory, args)
         if op == "agent.catalog":
@@ -459,6 +467,7 @@ async def _stop(process: asyncio.subprocess.Process) -> None:
                 str(process.pid),
                 "/T",
                 "/F",
+                creationflags=subprocess.CREATE_NO_WINDOW,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
             )

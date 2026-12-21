@@ -1,4 +1,4 @@
-"""Owner-only browser routes for HTTPS MCP connectors."""
+"""Owner-only browser routes for HTTPS and device-local MCP connectors."""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -16,6 +16,7 @@ from mantle.core.protocol import Clock, IdSource
 from mantle.fabric.connector_catalog import suggest_tool_policy
 from mantle.fabric.connector_discovery import ConnectorDiscoveryTransport
 from mantle.fabric.connector_http import PublicConnectorHttpTransport
+from mantle.fabric.connector_stdio import DeviceConnectors
 from mantle.fabric.connectors import (
     ConnectorCheck,
     ConnectorCheckFailed,
@@ -42,10 +43,12 @@ from mantle.substrate.connectors_protocol import (
     ConnectorStatus,
     ConnectorTool,
     ConnectorToolChange,
+    DeviceStdio,
     InvalidConnector,
     ToolPolicy,
 )
 from mantle.substrate.database import CONNECTION_ERRORS
+from mantle.substrate.devices import PostgresDeviceRegistry
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.workspaces import PostgresWorkspaceStore
 
@@ -77,11 +80,32 @@ class _Input(BaseModel):
 
 class _CreateBody(_Input):
     name: _Name
-    url: Annotated[str, StringConstraints(min_length=1, max_length=3072)] = Field(repr=False)
-    transport: Literal["http"] = "http"
+    url: Annotated[str, StringConstraints(min_length=1, max_length=3072)] | None = Field(
+        default=None, repr=False
+    )
+    transport: Literal["http", "device_stdio"] = "http"
+    device_id: UUID | None = None
+    command_ref: (
+        Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")] | None
+    ) = None
     auth_kind: ConnectorAuth = "none"
     secret: _Secret | None = Field(default=None, repr=False)
     workspaces: _Workspaces = ()
+
+    @model_validator(mode="after")
+    def _one_endpoint(self) -> Self:
+        if self.transport == "http":
+            if self.url is None or self.device_id is not None or self.command_ref is not None:
+                raise ValueError("Expected an HTTPS endpoint")
+        elif (
+            not self.device_id
+            or not self.command_ref
+            or self.url is not None
+            or self.auth_kind != "none"
+            or self.secret is not None
+        ):
+            raise ValueError("Expected only a device and local server reference")
+        return self
 
 
 class _VersionBody(_Input):
@@ -129,8 +153,10 @@ class _PatchBody(_VersionBody):
 class ConnectorReply(BaseModel):
     id: UUID
     name: str
-    transport: Literal["http"]
-    url: str
+    transport: Literal["http", "device_stdio"]
+    url: str | None
+    device_id: UUID | None
+    command_ref: str | None
     auth_kind: ConnectorAuth
     tools: tuple[ConnectorTool, ...]
     tool_policy: dict[str, ToolPolicy]
@@ -151,8 +177,10 @@ def _reply(item: Connector) -> ConnectorReply:
     return ConnectorReply(
         id=item.id,
         name=item.name,
-        transport="http",
-        url=item.url,
+        transport=item.transport,
+        url=item.url or None,
+        device_id=item.stdio.device_id if item.stdio else None,
+        command_ref=item.stdio.command_ref if item.stdio else None,
         auth_kind=item.auth_kind,
         tools=item.tools,
         tool_policy=item.tool_policy,
@@ -174,10 +202,16 @@ async def _service(request: Request) -> ConnectorService:
     clock: Clock = request.app.state.connector_clock
     ids: IdSource = request.app.state.connector_ids
     transport: ConnectorDiscoveryTransport = request.app.state.connector_transport
+    events = PostgresEventLog(database, clock)
     return ConnectorService(
-        PostgresConnectorStore(database, PostgresEventLog(database, clock), cipher, ids),
+        PostgresConnectorStore(database, events, cipher, ids),
         transport,
         clock,
+        devices=DeviceConnectors(
+            getattr(request.app.state, "device_links", None),
+            PostgresDeviceRegistry(database, events),
+            ids,
+        ),
         list_workspaces=PostgresWorkspaceStore(database).list_workspaces,
     )
 
@@ -271,7 +305,10 @@ async def create_connector(
     draft = ConnectorDraft(
         id=ids(),
         name=body.name,
-        url=body.url,
+        url=body.url or "",
+        stdio=DeviceStdio(body.device_id, body.command_ref)
+        if body.device_id and body.command_ref
+        else None,
         auth_kind=body.auth_kind,
         secret=body.secret,
         workspaces=body.workspaces,

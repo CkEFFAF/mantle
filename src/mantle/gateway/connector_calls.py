@@ -13,6 +13,7 @@ from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.fabric.bot_connectors import BotConnectorService, ToolBinding
 from mantle.fabric.connector_discovery import ConnectorDiscoveryTransport, call_connector_tool
+from mantle.fabric.connector_stdio import DeviceConnectors
 from mantle.models.limits import blocks, period_bounds
 from mantle.runtime.connector_permissions import (
     CONNECTOR_PREFIX,
@@ -99,7 +100,9 @@ class ConnectorCalls:
         budget: BudgetCheck,
         *,
         approval_seconds: int = 600,
+        devices: DeviceConnectors | None = None,
     ) -> None:
+        self._devices = devices
         self._bindings = bindings
         self._connectors = connectors
         self._tasks = tasks
@@ -141,7 +144,18 @@ class ConnectorCalls:
         bindings = await self._bindings.available(
             context.tenant, bot.id, task.scope_id or bot.scope_id
         )
-        return tuple(self._bound(context, b) for b in bindings if b.bot_version == bot.version)
+        return tuple(
+            self._bound(context, b)
+            for b in bindings
+            if b.bot_version == bot.version
+            and (
+                b.target_device is None
+                or (
+                    self._devices is not None
+                    and self._devices.connection(context.tenant, b.target_device) is not None
+                )
+            )
+        )
 
     def _bound(self, context: ToolContext, binding: ToolBinding) -> NativeConnector:
         # No URL, remote instructions, schema text or credentials in the model catalog.
@@ -213,6 +227,7 @@ class ConnectorCalls:
             UUID(str(call.bot.runtime["device_id"]))
             if call.bot.runtime.get("kind") in ("acp", "local_agent")
             else None,
+            binding.target_device,
         )
 
     async def invoke(
@@ -276,24 +291,39 @@ class ConnectorCalls:
                 or row.version != binding.connector_version
             ):
                 raise LookupError
-            token = await self._connectors.credential(
-                call.tenant, row.id, if_version=binding.connector_version
-            )
-            if (token is None) != (row.auth_kind == "none"):
-                raise LookupError
-            await self._bindings.recheck(call.tenant, binding)
 
             async def before_call() -> None:
                 await permission.before_dispatch(connector_arguments_digest(frozen))
 
-            reply = await call_connector_tool(
-                self._transport,
-                SecretStr(row.url),
-                approved_tool=binding.tool,
-                arguments=frozen,
-                bearer=token,
-                before_call=before_call,
-            )
+            if row.stdio is not None:
+                if (
+                    self._devices is None
+                    or row.auth_kind != "none"
+                    or row.url
+                    or binding.target_device != row.stdio.device_id
+                ):
+                    raise LookupError
+                await self._bindings.recheck(call.tenant, binding)
+                reply = await self._devices.call(
+                    call.tenant, row.stdio, binding.tool, frozen, before_call
+                )
+            else:
+                if binding.target_device is not None:
+                    raise LookupError
+                token = await self._connectors.credential(
+                    call.tenant, row.id, if_version=binding.connector_version
+                )
+                if (token is None) != (row.auth_kind == "none"):
+                    raise LookupError
+                await self._bindings.recheck(call.tenant, binding)
+                reply = await call_connector_tool(
+                    self._transport,
+                    SecretStr(row.url),
+                    approved_tool=binding.tool,
+                    arguments=frozen,
+                    bearer=token,
+                    before_call=before_call,
+                )
             await self._bindings.recheck(call.tenant, binding)
         except Exception:  # noqa: BLE001 - remote and store errors may contain private data.
             pass

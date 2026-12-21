@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from uuid import UUID
 
+from mantle.core.executor import in_placement
 from mantle.core.permissions import ActionClass, Verdict
 from mantle.core.protocol import IdSource
 from mantle.core.tenancy import TenantContext
@@ -33,6 +34,7 @@ class ToolBinding:
     tool: ConnectorTool
     action_class: ActionClass
     decision: Verdict | None
+    target_device: UUID | None = None
 
 
 def _matches(ctx: TenantContext, workspace: Workspace, bot: Bot, scope_id: str | None) -> bool:
@@ -104,6 +106,10 @@ class BotConnectorService:
         item = await self._connector(ctx, connector_id)
         if connector_version != item.version:
             raise BotConnectorConflict
+        if item.stdio and not in_placement(
+            item.stdio.device_id, bot.home_device, bot.allowed_devices
+        ):
+            raise InvalidBotConnector
         if item.status != "ok" or not any(
             w.id in item.workspaces and _matches(ctx, w, bot, None)
             for w in await self._workspaces.list_workspaces(ctx)
@@ -180,6 +186,10 @@ class BotConnectorService:
         tool = next((entry for entry in item.tools if entry.name == tool_name), None)
         if (
             bot.status != "active"
+            or (
+                item.stdio is not None
+                and not in_placement(item.stdio.device_id, bot.home_device, bot.allowed_devices)
+            )
             or grant.bot_id != bot.id
             or grant.connector_id != item.id
             or (grant.tools and tool_name not in grant.tools)
@@ -209,6 +219,7 @@ class BotConnectorService:
             tool,
             policy.action_class,
             policy.decision,
+            item.stdio.device_id if item.stdio else None,
         )
 
     async def recheck(self, ctx: TenantContext, binding: ToolBinding) -> None:

@@ -5,12 +5,13 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from itertools import count
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
 import pytest
 from fastapi import FastAPI
 from httpx2 import ASGITransport, AsyncClient
+from mantle_protocol import ResultPayload
 from pydantic import SecretBytes, SecretStr
 
 from mantle.auth.fakes import FakeAuth
@@ -22,7 +23,9 @@ from mantle.core.secrets import KeyRing
 from mantle.core.settings import Settings
 from mantle.core.tenancy import TenantContext
 from mantle.fabric.connector_discovery import DiscoveryRequest, DiscoveryResponse
+from mantle.fabric.connector_stdio import DeviceConnectors
 from mantle.fabric.connectors import ConnectorCheckFailed, ConnectorService, ToolReview
+from mantle.fabric.links import DeviceLinks
 from mantle.gateway import authentication
 from mantle.gateway.app import create_app
 from mantle.gateway.fakes import FakeReadiness
@@ -38,6 +41,7 @@ from mantle.substrate.connectors_protocol import (
     InvalidConnector,
     ToolPolicy,
 )
+from mantle.substrate.devices_protocol import DeviceRegistry
 from mantle.substrate.workspaces_protocol import Workspace
 
 _USER = UUID(int=1)
@@ -279,6 +283,90 @@ def _as(app: FastAPI, user: UUID, kind: PrincipalKind = PrincipalKind.SESSION) -
     app.dependency_overrides[authentication.resolve_principal] = FakeAuth(
         principal
     ).resolve_principal
+
+
+async def test_stdio_routes_discover_only_by_local_reference_and_bound_owner() -> None:
+    device = UUID(int=907)
+    registry = AsyncMock(spec=DeviceRegistry)
+    row = SimpleNamespace(id=device, owner_id=_USER, revoked_at=None)
+    registry.get.return_value = row
+    links = Mock(spec=DeviceLinks)
+    links.connection.return_value = UUID(int=901)
+    links.online.return_value = frozenset({"invoke.v1", "connector.stdio.v1"})
+
+    async def discover(*args, before_send, **kwargs):
+        await before_send()
+        return ResultPayload(ok=True, data=[_tool()])
+
+    links.invoke.side_effect = discover
+    clock = FakeClock()
+    store = InMemoryConnectorStore(devices={_USER: (device,)})
+    peer = OfflineMcp()
+    service = ConnectorService(
+        store,
+        peer,
+        clock,
+        list_workspaces=_list_workspaces,
+        devices=DeviceConnectors(links, registry, lambda: UUID(int=908)),
+    )
+    app = _app(clock, service)
+    new = {
+        "name": "Lab",
+        "transport": "device_stdio",
+        "command_ref": "papers",
+        "device_id": str(device),
+    }
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        _as(app, _OTHER)
+        assert (await client.post(_PATH, json=new)).status_code == 404
+        _as(app, _USER)
+        for extra in (
+            {"url": _URL},
+            {"command_ref": "../bin"},
+            {"command_ref": "x " * 35},
+            {"command_ref": "x" * 65},
+            {"device_id": None},
+            {"transport": "http"},
+            {"secret": _TOKEN},
+            {"auth_kind": "bearer"},
+            {"command": _TOKEN},
+            {"env": {"private": _TOKEN}},
+        ):
+            response = await client.post(_PATH, json={**new, **extra})
+            assert response.status_code == 422 and _TOKEN not in response.text
+        assert not links.invoke.called
+        created = await client.post(_PATH, json=new)
+        assert created.status_code == 201
+        item = created.json()
+        assert item["command_ref"] == "papers" and item["device_id"] == str(device)
+        assert item["url"] is None and item["transport"] == "device_stdio" and "secret" not in item
+        assert not item["tool_policy"]["list_events"]["enabled"]
+        assert links.invoke.await_args.args[2:] == (
+            "connector.open",
+            {"command_ref": "papers", "hold": False, "session": UUID(int=908).hex},
+        )
+        path = _PATH + "/" + item["id"]
+        assert (await client.get(path)).json() == item
+        bad = await client.patch(path, json={"version": 1, "auth_kind": "bearer", "secret": _TOKEN})
+        assert bad.status_code == 422 and _TOKEN not in bad.text
+        _as(app, _OTHER)
+        assert (await client.get(path)).status_code == 404
+        assert (await client.post(path + "/refresh", json={"version": 1})).status_code == 404
+        _as(app, _USER)
+        row.revoked_at = clock.now()
+        assert (await client.post(path + "/test", json={"version": 1})).status_code == 404
+        links.invoke.assert_awaited_once()
+        row.revoked_at = None
+        links.online.return_value = frozenset({"invoke.v1"})
+        assert (await client.post(path + "/test", json={"version": 1})).json()[
+            "status"
+        ] == "unreachable"
+        links.invoke.assert_awaited_once()
+        links.online.return_value = frozenset({"invoke.v1", "connector.stdio.v1"})
+        links.invoke.side_effect = RuntimeError(_TOKEN)
+        failed = await client.post(path + "/refresh", json={"version": 1})
+        assert failed.json()["status"] == "unreachable" and _TOKEN not in failed.text
+        assert not peer.methods
 
 
 async def test_connector_http_owner_crud_tool_policy_and_stale_versions() -> None:
