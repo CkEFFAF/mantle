@@ -225,7 +225,10 @@ async def test_a_research_chat_reaches_the_agent_as_environment(
     fake = Path(__file__).with_name("fake_acp_agent.py")
     set_agent(ops.directory, "fake", [sys.executable, str(fake)])
     monkeypatch.setenv("MANTLE_TOKEN", "configured-on-device")
-    monkeypatch.delenv("MANTLE_SCOPE", raising=False)
+    monkeypatch.delenv("MANTLE_URL", raising=False)
+    monkeypatch.setenv("MANTLE_SCOPE", "stale")
+    monkeypatch.setenv("MANTLE_TASK_ID", "stale")
+    monkeypatch.setenv("MANTLE_DATABASE_URL", "must-not-be-forwarded")
     work = tmp_path / "work"
     work.mkdir(exist_ok=True)
     owner = "0190a000-0000-7000-8000-000000000001"
@@ -257,6 +260,33 @@ async def test_a_research_chat_reaches_the_agent_as_environment(
     assert research_env({**research, "scope": "user:x/domain:daily/project:y"}) is None
     assert research_env({**research, "bot_id": "not-a-uuid"}) is None
     assert research_env("nope") is None
+    assert research_env({**research, "scope": research["scope"] + "/task:x"}) is None
+    assert research_env({**research, "scope": research["scope"] + "\n"}) is None
+    assert research_env({**research, "scope": research["scope"].replace(owner, "-" * 36)}) is None
+
+
+def test_only_device_sdk_settings_are_forwarded_to_non_duty_agents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mantle_device.acp import _agent_environment
+
+    monkeypatch.setenv("MANTLE_URL", "https://example.invalid")
+    monkeypatch.setenv("MANTLE_TOKEN", "device-fixture")
+    monkeypatch.setenv("MANTLE_E2E_PASS", "test-fixture")
+    monkeypatch.setenv("MANTLE_BOT_ID", "stale")
+    research = {
+        k: "current"
+        for k in ("MANTLE_SCOPE", "MANTLE_BOT_ID", "MANTLE_CONVERSATION_ID", "MANTLE_TASK_ID")
+    }
+    supplied = {**research, "MANTLE_TOKEN": "unexpected", "MANTLE_URL": "unexpected"}
+    env = _agent_environment(False, supplied)
+    assert {k: v for k, v in env.items() if k.startswith("MANTLE_")} == {
+        "MANTLE_URL": "https://example.invalid",
+        "MANTLE_TOKEN": "device-fixture",
+        **research,
+    }
+    assert not any(k.startswith("MANTLE_") for k in _agent_environment(True, supplied))
+    assert "MANTLE_BOT_ID" not in _agent_environment(False, {"MANTLE_SCOPE": "partial"})
 
 
 @pytest.mark.parametrize(

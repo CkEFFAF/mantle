@@ -300,6 +300,23 @@ class _Client:
             await self.emit("info", json.dumps({"acp": "plan", "entries": entries}))
 
 
+_RESEARCH_CONTEXT = frozenset(
+    {"MANTLE_SCOPE", "MANTLE_BOT_ID", "MANTLE_CONVERSATION_ID", "MANTLE_TASK_ID"}
+)
+
+
+def _agent_environment(duty: bool, research: dict[str, str] | None) -> dict[str, str]:
+    """Keep SDK configuration device-local and never inherit another task's context."""
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("MANTLE_")}
+    if not duty:
+        for key in ("MANTLE_URL", "MANTLE_TOKEN"):
+            if key in os.environ:
+                env[key] = os.environ[key]
+        if research and _RESEARCH_CONTEXT <= research.keys():
+            env.update({key: research[key] for key in _RESEARCH_CONTEXT})
+    return env
+
+
 async def run_agent(
     command: list[str],
     cwd: Path,
@@ -332,7 +349,7 @@ async def run_agent(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
         limit=MAX_LINE,
-        env={**os.environ, **(extra_env or {})},
+        env=_agent_environment(duty, extra_env),
         start_new_session=sys.platform != "win32",
     )
     servers = list(mcp_servers or [])

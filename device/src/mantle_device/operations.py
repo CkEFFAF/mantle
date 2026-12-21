@@ -40,7 +40,10 @@ from .mcp import PERMISSION_TOOL, ToolRelay
 set_allowed = files.set_allowed
 
 MAX_LINE = 4000
-_SCOPE = re.compile(r"^user:[0-9a-f-]{36}/domain:research/project:[^\s\x00-\x1f]{1,200}$")
+_SCOPE = re.compile(
+    r"user:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/domain:research/"
+    r"project:[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?"
+)
 
 
 def research_env(raw: object) -> dict[str, str] | None:
@@ -51,7 +54,7 @@ def research_env(raw: object) -> dict[str, str] | None:
     if not isinstance(raw, dict):
         return None
     scope = raw.get("scope")
-    if not isinstance(scope, str) or not _SCOPE.match(scope):
+    if not isinstance(scope, str) or not _SCOPE.fullmatch(scope):
         return None
     env = {"MANTLE_SCOPE": scope}
     for key, name in (

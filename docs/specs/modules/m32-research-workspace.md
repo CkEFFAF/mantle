@@ -790,7 +790,7 @@ run.event("data_reloaded", {"shard": 3})  # 自定义事件（类型自动加前
 
 ### 4.18 实现 → 运行 → 回报闭环（2026-12-20 所有者）
 
-所有者在项目会话里吩咐设备上的本地 Agent Bot（Claude Code、Codex 等）实现想法，GPU 设备执行，结果回到同一会话，由 Bot 分析后继续迭代。凭据沿用设备上配置的 `MANTLE_URL` / `MANTLE_TOKEN`，本节不增加新的凭据机制。
+所有者在项目会话里吩咐设备上的本地 Agent Bot（Claude Code、Codex 等）实现想法，GPU 设备执行，结果回到同一会话，由 Bot 分析后继续迭代。凭据沿用设备上配置的 `MANTLE_URL` / `MANTLE_TOKEN`，本节不增加新的凭据机制。普通 ACP 只从设备继承 Mantle 的 SDK 地址与令牌，当前科研任务的四个标识由设备校验后注入。数据库、测试环境变量及上次运行的标识不传给子进程。职能执行不继承任何 `MANTLE_` 变量，沿用其专用 MCP 授权。
 
 - **上下文**：本地 Agent 在科研项目会话中运行时，服务端在 `agent.run` 参数里附 `research {scope, conversation_id, bot_id, task_id}`。设备校验后设成 Agent 进程的环境变量 `MANTLE_SCOPE`、`MANTLE_CONVERSATION_ID`、`MANTLE_BOT_ID`、`MANTLE_TASK_ID`，格式不对就忽略。新会话的提示词前附科研流程说明：读记录和代码库卡片、实现并推送、派生变体、写依据与预期、关联代码、提交队列。继续中的会话不再重复。职能任务不带这部分。
 - **登记**：`python -m mantle_sdk variant code-refs <变体> --repo <名称|UUID> --commit HEAD --path … [--lines a-b] [--role impl|config|data]`，同一文件加提交号的引用会被替换。对应 SDK `variant_code_ref`。
