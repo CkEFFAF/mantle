@@ -66,7 +66,17 @@ function showApprovedFigures(list) {
 function repaintVisuals(list) {
   if (S.ws!=='learning' || !currentVisualList(list) || S.lc!==list.space) return;
   const panel = document.querySelector('[data-live-visuals]');
-  if (panel) panel.outerHTML = liveVisualsPanel(list);
+  if (!panel) return;
+  const template = document.createElement('template');
+  template.innerHTML = liveVisualsPanel(list);
+  const next = template.content.firstElementChild;
+  const frame = panel.querySelector('article > iframe');
+  const replacement = next.querySelector('article > iframe');
+  // Keep controls in place while a new sandbox renders the same preview.
+  if (frame && replacement && ['liveVisual','space','version','mode'].every(
+    key=>frame.dataset[key]===replacement.dataset[key]
+  )) replacement.style.height = frame.style.height;
+  panel.replaceWith(next);
 }
 function refreshVisuals(list) {
   void loadLearningVisuals(list.space,true).catch(()=>{});

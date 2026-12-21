@@ -54,9 +54,15 @@ try {
     const req = route.request(), {origin,pathname,searchParams} = new URL(req.url())
     if (origin!=='https://mantle.invalid') return route.abort()
     const file = files[pathname]
-    if (file) return route.fulfill({body:readFileSync(new URL('../dist/'+file,import.meta.url)),
-      headers:pathname==='/'?{'Content-Security-Policy':"script-src 'self'; frame-src 'self'; object-src 'none'"}:{},
-      contentType:file.endsWith('html')?'text/html; charset=utf-8':file.endsWith('css')?'text/css':'application/javascript'})
+    if (file) {
+      if (blocked && req.url().endsWith(blocked.suffix)) {
+        const next = blocked; blocked = null
+        await next.wait
+      }
+      return route.fulfill({body:readFileSync(new URL('../dist/'+file,import.meta.url)),
+        headers:pathname==='/'?{'Content-Security-Policy':"script-src 'self'; frame-src 'self'; object-src 'none'"}:{},
+        contentType:file.endsWith('html')?'text/html; charset=utf-8':file.endsWith('css')?'text/css':'application/javascript'})
+    }
     if (pathname==='/studio/boot.js') return route.fulfill({body:'',contentType:'application/javascript'})
     if (pathname===path) {
       const space = searchParams.get('space')
@@ -95,10 +101,19 @@ try {
   const tile = id=>gallery.locator('[data-vis-id="'+id+'"]')
   const action = (name,root=gallery)=>root.locator('[data-vis="'+name+'"]')
   const select = gallery.locator('[data-vis-space]')
+  const player = 'iframe[data-mode="sheet"]'
+  const sheet = gallery.frameLocator(player)
+  async function readySheet() {
+    await sheet.getByText('分镜预览',{exact:true}).waitFor()
+    const height = await sheet.locator('main').evaluate(el=>Math.ceil(el.getBoundingClientRect().height))
+    const expected = Math.max(80,Math.min(1800,height+2))+'px'
+    await page.waitForFunction(([selector,size])=>
+      document.querySelector('[data-live-visuals] '+selector)?.style.height===size,[player,expected])
+    return expected
+  }
   const preview = async id=>{
     await action('preview',tile(id)).click()
-    const frame = gallery.frameLocator('iframe[data-mode="sheet"]')
-    await frame.getByText('分镜预览',{exact:true}).waitFor()
+    await sheet.getByText('分镜预览',{exact:true}).waitFor()
   }
   await page.addInitScript(()=>{
     if (window!==window.top) return
@@ -146,7 +161,14 @@ try {
   await action('reason',tile('two')).click()
   const reason = tile('two').locator('[data-vis-reason]')
   await reason.fill('请修改 '+raw)
+  const previousHeight = await readySheet()
+  const themeReply = hold(await gallery.locator(player).getAttribute('src'))
   await action('theme').filter({hasText:'白板'}).click()
+  await themeReply.requested
+  const waitingHeight = await gallery.locator(player).evaluate(frame=>frame.style.height)
+  themeReply.release()
+  await themeReply.received
+  assert.equal(waitingHeight,previousHeight)
   assert.equal(await reason.inputValue(),'请修改 '+raw)
   await action('reject',tile('two')).click()
   await tile('two').waitFor({state:'detached'})

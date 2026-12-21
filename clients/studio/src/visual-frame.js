@@ -3,11 +3,11 @@ if (parent !== window) {
   const port = new MessageChannel()
   const main = document.querySelector('main')
   const resize = () => port.port1.postMessage({height:Math.ceil(main.getBoundingClientRect().height)})
+  const sizes = new ResizeObserver(resize)
   function fail() {
     main.textContent = '图解暂时无法播放'
     resize()
   }
-  new ResizeObserver(resize).observe(main)
   port.port1.onmessage = ({data}) => {
     port.port1.onmessage = null
     try {
@@ -40,6 +40,7 @@ if (parent !== window) {
       }
       port.port1.canAsk = data.canAsk === true
       startPlayer(spec,explanation,port.port1)
+      sizes.observe(main)
     } catch { fail() }
   }
   parent.postMessage({type:'mantle.visual.ready'},new URL(location.href).origin,[port.port2])
