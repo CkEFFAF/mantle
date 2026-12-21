@@ -89,6 +89,7 @@ from mantle.substrate.research_lookup import PostgresResearchLookup
 from mantle.substrate.research_queue import PostgresQueueStore
 from mantle.substrate.research_records import PostgresExpRecordStore
 from mantle.substrate.research_reports import PostgresReportStore
+from mantle.substrate.research_results import PostgresResultStore
 from mantle.substrate.research_rules import PostgresRuleStore
 from mantle.substrate.research_runs import PostgresRunInfoStore
 from mantle.substrate.routing import PostgresRoutingStore
@@ -550,6 +551,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresRunInfoStore,
             PostgresExpRecordStore,
             PostgresCodeCardStore,
+            PostgresResultStore,
             PostgresEventStore,
             PostgresFindingStore,
             PostgresQueueStore,
@@ -817,6 +819,9 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         }
         | {  # test_research_code_store.py
             f"PostgresCodeCardStore.{op}" for op in ("get", "save")
+        }
+        | {  # test_research_results_store.py
+            f"PostgresResultStore.{op}" for op in ("add", "for_runs", "catalog")
         }
         | {  # test_research_events_store.py
             f"PostgresEventStore.{op}"
