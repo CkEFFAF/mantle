@@ -26,6 +26,7 @@ from mantle.substrate.tasks import PostgresTaskStore
 
 pytestmark = pytest.mark.integration
 PRIVATE = "核对实验进度 6617"
+CHAT = uid(11900)
 
 
 @pytest.fixture
@@ -37,8 +38,11 @@ async def reminders(
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
             conn.execute(
-                "DELETE FROM admin.jobs WHERE owner_id=%s AND kind IN ('bot.reminder.wake','duty.run')",
-                (ALICE.user_id,),
+                """DELETE FROM admin.jobs AS job USING public.bot_reminders AS reminder
+                   WHERE job.owner_id=reminder.owner_id AND reminder.owner_id=%s
+                     AND reminder.conversation_id=%s AND job.kind='bot.reminder.wake'
+                     AND job.payload->>'reminder_id'=reminder.id::text""",
+                (ALICE.user_id, CHAT),
             )
 
 
@@ -46,7 +50,7 @@ async def reminders(
 async def test_reminder_wakes_the_bot_in_its_chat(
     project: Project, reminders: PostgresReminderStore, mode: str
 ) -> None:
-    chat = uid(11900)
+    chat = CHAT
     conversations = PostgresConversationStore(project.database, project.events)
     await conversations.create(
         ALICE, ConversationDraft(chat, "project", NESTED, None, (BOT,)), project.clock.now()

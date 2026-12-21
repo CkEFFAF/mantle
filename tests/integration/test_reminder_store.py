@@ -43,6 +43,7 @@ from mantle.substrate.tasks_protocol import TaskDraft
 DUE = NOW + timedelta(hours=2)
 REF, OTHER, ID, TASK, LEASE = (uid(i) for i in range(810, 815))
 CHAT, ELSEWHERE = uid(816), uid(817)
+IDEAS = (uid(820), uid(821))
 DRAFT = Reminder(
     ID, PROJECT, BOT, RUN, DUE, "Check the held-out result", (REF,), NOW, conversation_id=CHAT
 )
@@ -102,8 +103,10 @@ async def reminder_db(
             ALICE, ConversationDraft(ELSEWHERE, "project", NESTED, None, (BOT,)), NOW
         )
         archive = PostgresResearchStore(candidate_db)
-        for i, (project, ref) in enumerate(((PROJECT, REF), (NESTED, OTHER))):
-            idea, variant = uid(820 + i), uid(825 + i)
+        for i, (idea, project, ref) in enumerate(
+            zip(IDEAS, (PROJECT, NESTED), (REF, OTHER), strict=True)
+        ):
+            variant = uid(825 + i)
             await archive.save_idea(ALICE, Idea(idea, project, "tail", "Tail"), NOW)
             await archive.save_variant(ALICE, Variant(variant, idea, "v1", "Baseline"), NOW)
             await PostgresExperimentStore(candidate_db).create(
@@ -113,13 +116,25 @@ async def reminder_db(
         yield candidate_db
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
-            for statement in (
-                "DELETE FROM admin.jobs WHERE owner_id=%s AND kind IN ('duty.run','bot.reminder.wake')",
-                "DELETE FROM public.experiments WHERE owner_id=%s",
-                "DELETE FROM public.research_ideas WHERE owner_id=%s",
-                "DELETE FROM public.conversations WHERE owner_id=%s",
-            ):
-                conn.execute(statement, (ALICE.user_id,))
+            conn.execute(
+                """DELETE FROM admin.jobs AS job USING public.bot_reminders AS reminder
+                   WHERE job.owner_id=reminder.owner_id AND reminder.owner_id=%s
+                     AND reminder.bot_id=%s AND reminder.scope_id=%s AND (
+                       (job.kind='bot.reminder.wake'
+                        AND job.payload->>'reminder_id'=reminder.id::text)
+                       OR (job.kind='duty.run' AND job.payload->>'task_id'=reminder.task_id::text)
+                     )""",
+                (ALICE.user_id, BOT, PROJECT),
+            )
+            conn.execute(
+                "DELETE FROM public.experiments WHERE owner_id=%s AND id=ANY(%s::uuid[])",
+                (ALICE.user_id, [REF, OTHER]),
+            )
+            conn.execute(
+                "DELETE FROM public.research_ideas WHERE owner_id=%s AND id=ANY(%s::uuid[])",
+                (ALICE.user_id, list(IDEAS)),
+            )
+        # task_db deletes these conversations after the tasks referencing them.
 
 
 @pytest.fixture(params=("fake", pytest.param("postgres", marks=pytest.mark.integration)))

@@ -1,6 +1,7 @@
 """Real permission gate, lease, candidate inbox and archive, without external calls."""
 
 import json
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from itertools import count
 from uuid import UUID
@@ -39,6 +40,7 @@ pytestmark = pytest.mark.integration
 
 CREATE = "research.idea.create"
 ARGS: JsonObject = {"slug": "new-idea", "title": "private proposal"}
+PROJECT_IDEAS = [uid(880), uid(881), uid(893)]
 
 
 @dataclass
@@ -60,7 +62,7 @@ class Project:
 
 
 @pytest.fixture
-async def project(candidate_db: Database) -> Project:
+async def project(candidate_db: Database) -> AsyncIterator[Project]:
     db = candidate_db
     clock = FakeClock(NOW)
     serial = count(830)
@@ -100,7 +102,15 @@ async def project(candidate_db: Database) -> Project:
         clock=clock,
         permissions=guard,
     )
-    return Project(db, clock, bots, events, {t.name: t for t in tools}, ctx, runtime)
+    try:
+        yield Project(db, clock, bots, events, {t.name: t for t in tools}, ctx, runtime)
+    finally:
+        async with db.tenant_transaction(ALICE) as conn:
+            await conn.execute(
+                "DELETE FROM public.research_ideas WHERE owner_id=$1 AND id=ANY($2::uuid[])",
+                ALICE.user_id,
+                PROJECT_IDEAS,
+            )
 
 
 async def test_native_dispatch_creates_only_one_private_candidate(project: Project) -> None:
