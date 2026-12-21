@@ -48,7 +48,6 @@ from .memory_writer_protocol import (
 )
 from .protocol import Owner, UnitOfWork
 from .registry import tenant_query
-from .scopes_protocol import can_write
 
 _SETTLE = "SELECT admin.settle_memory_write($1, $2, $3, $4, $5)"
 _CONVERSATION = """
@@ -88,16 +87,16 @@ _LIST_LINEAGE = """
 """
 _LOCK_LINEAGES: dict[UndoTarget, str] = {
     "change": """
-        SELECT * FROM public.memory_lineage WHERE owner_id = ANY($1::uuid[]) AND id = $2
+        SELECT * FROM public.memory_lineage WHERE owner_kind = 'user' AND owner_id = $1 AND id = $2
         FOR NO KEY UPDATE
     """,
     "episode": """
-        SELECT * FROM public.memory_lineage WHERE owner_id = ANY($1::uuid[])
+        SELECT * FROM public.memory_lineage WHERE owner_kind = 'user' AND owner_id = $1
           AND (episode_id = $2 OR actor->>'episode_id' = $2::uuid::text) AND op <> 'undo'
         ORDER BY created_at DESC, id DESC FOR NO KEY UPDATE
     """,
     "import": """
-        SELECT * FROM public.memory_lineage WHERE owner_id = ANY($1::uuid[])
+        SELECT * FROM public.memory_lineage WHERE owner_kind = 'user' AND owner_id = $1
           AND actor->>'kind' = 'import' AND actor->>'import_job_id' = $2::uuid::text
           AND op <> 'undo' ORDER BY created_at DESC, id DESC FOR NO KEY UPDATE
     """,
@@ -105,7 +104,7 @@ _LOCK_LINEAGES: dict[UndoTarget, str] = {
 _UNDO_LINEAGE = """
     UPDATE public.memory_lineage SET undone_by = $4 WHERE owner_id = $1 AND owner_kind = $2 AND id = $3
 """
-_LOCK_MEMORY = _GET_MEMORY + " AND owner_id = $2 AND owner_kind = $3 FOR NO KEY UPDATE"
+_LOCK_MEMORY = _GET_MEMORY + " AND owner_kind = 'user' AND owner_id = $2 FOR NO KEY UPDATE"
 _LOCK_TARGETS = """
     SELECT id FROM public.memory_items WHERE owner_kind = 'user' AND owner_id = $1
       AND id = ANY($2::uuid[]) ORDER BY id FOR NO KEY UPDATE
@@ -324,19 +323,16 @@ class PostgresMemoryWriterStore:
     ) -> AnswerResult:
         async with self._database.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._database, ctx)
-            rows = await conn.fetch(
-                _LOCK_LINEAGES[target], [ctx.user_id, *ctx.group_write_ids], lineage_id
-            )
-            visible = [
-                line for line in rows if can_write(ctx, Owner(line["owner_kind"], line["owner_id"]))
-            ]
-            if not visible:
+            # Restoring a historical snapshot must not republish group content
+            # outside the current sharing policy.
+            rows = await conn.fetch(_LOCK_LINEAGES[target], ctx.user_id, lineage_id)
+            if not rows:
                 return "not_found"
-            if any(line["op"] == "undo" for line in visible):
+            if any(line["op"] == "undo" for line in rows):
                 return "conflict"
             steps = []
             touched: dict[UUID, MemoryItem] = {}
-            for line in visible:
+            for line in rows:
                 if line["undone_by"] is not None:
                     if require_pending:
                         return "conflict"
@@ -359,9 +355,7 @@ class PostgresMemoryWriterStore:
                     touched[replacement.id] = replacement
             current: dict[UUID, MemoryItem] = {}
             for version in sorted(touched.values(), key=lambda item: item.id):
-                locked = await conn.fetchrow(
-                    _LOCK_MEMORY, version.id, version.owner.id, version.owner.kind
-                )
+                locked = await conn.fetchrow(_LOCK_MEMORY, version.id, ctx.user_id)
                 if locked is None:
                     return "conflict"
                 item = _item(locked)

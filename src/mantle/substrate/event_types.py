@@ -147,6 +147,15 @@ class _GroupPayload(_UserPayload):
     role: Literal["owner", "editor", "viewer"] | None = None
 
 
+class _SpaceProposalPayload(_UserPayload):
+    group_id: UUID
+    proposal_id: UUID
+
+
+class _SharedMemoryPayload(_SpaceProposalPayload):
+    memory_id: UUID
+
+
 class _ScopePayload(_UserPayload):
     kind: str = Field(max_length=32, pattern=r"^[a-z]+$")
 
@@ -448,6 +457,9 @@ _EVENT_MODELS: Mapping[str, type[BaseModel]] = MappingProxyType(
         "record.deleted": _RecordPayload,
         "record.linked": _RecordPayload,
         "record.unlinked": _RecordPayload,
+        "memory.shared": _SharedMemoryPayload,
+        "memory.proposal.created": _SpaceProposalPayload,
+        "memory.proposal.decided": _SpaceProposalPayload,
         "memory.maintained": _MaintainedPayload,
         "learning.review.due": _LearningDuePayload,
         "memory.sensitive_requested": _MemoryRequestPayload,

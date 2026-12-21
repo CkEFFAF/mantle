@@ -49,6 +49,7 @@ class ContextSearch:
     automatic: bool = False
     bot_id: UUID | None = None
     run_id: UUID | None = None
+    exact_memory_scope: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,4 +124,5 @@ class ContextSource(Protocol):
         include_archived: bool,
         bot_id: UUID | None = None,
         run_id: UUID | None = None,
+        exact_memory_scope: str | None = None,
     ) -> tuple[ContextPiece, ...]: ...

@@ -13,6 +13,7 @@ from mantle.core.trust import TrustLevel, content_trust, external_sources
 
 from .context_protocol import ContextKind, ContextPiece, ContextSearch, Tier
 from .database import Database
+from .memory_protocol import MEMORY_KINDS
 from .registry import tenant_query
 
 _TIERS: dict[TrustLevel, Tier] = {
@@ -34,7 +35,7 @@ _CANDIDATES = r"""
         OR ($8::boolean AND m.status = 'archived'))
         -- The normal, unrestricted case needs no per-row grant lookup. Retain
         -- the policy function for every restricted or knowledge row.
-        AND CASE WHEN m.readers IS NULL AND m.kind <> 'knowledge'
+        AND CASE WHEN m.owner_kind<>'group' AND m.readers IS NULL AND m.kind <> 'knowledge'
                       AND m.sensitivity IN ('normal','personal') THEN true
                  ELSE public.memory_bot_readable(m, $13::uuid, $14::uuid) END
         AND (NOT $15::boolean OR m.kind <> 'knowledge')
@@ -219,6 +220,7 @@ _VISIBLE_PIECES = """
     FROM public.memory_items AS m JOIN public.scopes AS s
       ON (m.scope_id, m.owner_id, m.owner_kind) = (s.id, s.owner_id, s.owner_kind)
     WHERE m.id = ANY($1::uuid[]) AND s.status = 'active'
+      AND ($7::text IS NULL OR (m.owner_kind='group' AND m.scope_id=$7))
       AND public.memory_bot_readable(m, $5::uuid, $6::uuid)
       AND ((m.status = 'active' AND (m.valid_until IS NULL OR m.valid_until > $3))
         OR ($4::boolean AND m.status = 'archived'))
@@ -228,6 +230,7 @@ _VISIBLE_PIECES = """
     FROM public.episodes AS e JOIN public.scopes AS s
       ON (e.scope_id, e.owner_id, e.owner_kind) = (s.id, s.owner_id, s.owner_kind)
     WHERE e.id = ANY($2::uuid[]) AND s.status = 'active'
+      AND $7::text IS NULL
       AND public.memory_episode_readable(e,$5,$6)
       AND (e.status = 'active' OR ($4 AND e.status = 'archived'))
 """
@@ -270,6 +273,16 @@ class PostgresContextSource:
         personal = f"user:{ctx.user_id}"
         # Bind the personal root separately so it can never match unrelated projects.
         roots = tuple(root for root in search.roots if root != personal)
+        exact = personal if search.include_personal else None
+        kinds = search.kinds
+        if search.exact_memory_scope is not None:
+            exact = search.exact_memory_scope
+            if search.bot_id is None or exact not in {f"group:{group}" for group in ctx.group_ids}:
+                return ()
+            roots = ()
+            kinds = tuple(kind for kind in MEMORY_KINDS if not search.kinds or kind in search.kinds)
+            if not kinds:
+                return ()
         indexed = embedding is not None and len(embedding.vector) == 1024
         async with self._database.tenant_transaction(ctx) as conn:
             if indexed:
@@ -280,7 +293,7 @@ class PostgresContextSource:
                 await conn.execute("SET LOCAL hnsw.ef_search = 200")
             rows = await conn.fetch(
                 _CANDIDATES,
-                personal if search.include_personal else None,
+                exact,
                 list(roots),
                 search.text,
                 None if embedding is None else embedding.model,
@@ -288,7 +301,7 @@ class PostgresContextSource:
                 None if embedding is None else embedding.literal(),
                 search.now,
                 search.include_archived,
-                list(search.kinds),
+                list(kinds),
                 search.since,
                 search.until,
                 indexed,
@@ -358,8 +371,14 @@ class PostgresContextSource:
         include_archived: bool,
         bot_id: UUID | None = None,
         run_id: UUID | None = None,
+        exact_memory_scope: str | None = None,
     ) -> tuple[ContextPiece, ...]:
         if not memories and not episodes:
+            return ()
+        if exact_memory_scope is not None and (
+            bot_id is None
+            or exact_memory_scope not in {f"group:{group}" for group in ctx.group_ids}
+        ):
             return ()
         async with self._database.tenant_transaction(ctx) as conn:
             rows = await conn.fetch(
@@ -370,5 +389,6 @@ class PostgresContextSource:
                 include_archived,
                 bot_id,
                 run_id,
+                exact_memory_scope,
             )
         return tuple(_piece(row, ctx) for row in rows)

@@ -13,7 +13,7 @@ from mantle.core.trust import content_trust, external_sources
 
 from .context_protocol import ContextPiece, ContextSearch
 from .memory_fakes import InMemoryMemoryStore, _cosine_distance
-from .memory_protocol import MemoryItem, tokens
+from .memory_protocol import MEMORY_KINDS, MemoryItem, tokens
 from .protocol import Owner
 
 
@@ -35,9 +35,17 @@ class InMemoryContextSource:
         self, ctx: TenantContext, search: ContextSearch, *, withheld: bool = False
     ) -> list[MemoryItem]:
         personal = f"user:{ctx.user_id}"
+        exact = search.exact_memory_scope
+        if exact is not None and (
+            search.bot_id is None or exact not in {f"group:{group}" for group in ctx.group_ids}
+        ):
+            return []
         eligible = []
         for m in self._memory._items.values():
-            if not (
+            if exact is not None:
+                if m.scope_id != exact or m.kind not in MEMORY_KINDS:
+                    continue
+            elif not (
                 (search.include_personal and m.scope_id == personal)
                 or any(
                     r != personal and (m.scope_id == r or m.scope_id.startswith(r + "/"))
@@ -159,11 +167,21 @@ class InMemoryContextSource:
         include_archived: bool,
         bot_id: UUID | None = None,
         run_id: UUID | None = None,
+        exact_memory_scope: str | None = None,
     ) -> tuple[ContextPiece, ...]:
+        if exact_memory_scope is not None and (
+            bot_id is None
+            or exact_memory_scope not in {f"group:{group}" for group in ctx.group_ids}
+        ):
+            return ()
         pieces = []
         for key in dict.fromkeys(memories):
             item = await self._memory.get(ctx, key, bot_id=bot_id, run_id=run_id)
-            if item and self._active(item, now, include_archived):
+            if (
+                item
+                and (exact_memory_scope is None or item.scope_id == exact_memory_scope)
+                and self._active(item, now, include_archived)
+            ):
                 scope = await self._memory._scopes.get(ctx, item.scope_id)
                 if scope and scope.status == "active":
                     pieces.append(self._piece(ctx, item))

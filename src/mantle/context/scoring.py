@@ -76,7 +76,7 @@ def rank_candidates(
     ranked = []
     observed = set(exclude_ids)
     for piece in candidates:
-        proximity = boundary.proximity(piece.scope_id)
+        proximity = boundary.memory_proximity(piece.scope_id)
         if (
             not proximity
             or piece.id in observed

@@ -72,6 +72,8 @@ def build_core_tools(
         return await bind_memory(workspaces, call, args, write=False)
 
     async def prepare_remember(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolContext:
+        if str(args.get("project", "")).startswith("group:"):
+            raise ToolError("The bot cannot write to that scope")
         return await bind_memory(workspaces, call, args, write=True)
 
     async def recall(call: ToolContext, args: Mapping[str, JsonValue]) -> ToolResult:
@@ -170,7 +172,7 @@ def build_core_tools(
             raise ToolError("Project memory defaults require a permission check")
         if args["kind"] == "knowledge":
             raise ToolError("Knowledge is maintained by the learning workspace")
-        if not call.writable(scope):
+        if scope.startswith("group:") or not call.writable(scope):
             raise ToolError("The bot cannot write to that scope")
         draft = MemoryDraft(
             ids(),

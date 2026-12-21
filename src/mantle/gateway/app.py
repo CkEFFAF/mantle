@@ -68,6 +68,7 @@ from .routes import (
     memory,
     memory_audit,
     memory_policy,
+    memory_spaces,
     mfa,
     network,
     office,
@@ -353,6 +354,7 @@ def create_app(
                 memory_audit.configure(app, clock)
                 memory_policy.install(app)
                 protected_memory.configure(app, clock, next_id)
+            app.include_router(memory_spaces.router)
             memory.install(app, clock=clock, ids=next_id)
             refs.install(app, clock=clock, ids=next_id)
             search.install(app, clock=clock, expanded="m4" in config.features)

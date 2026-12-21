@@ -178,7 +178,9 @@ _TEXT_CANDIDATES = r"""
       SELECT id, owner_id, owner_kind, search FROM public.memory_items
       WHERE status = 'active' AND (valid_until IS NULL OR valid_until > $4)
         AND owner_id = ANY($7)
-        AND public.memory_bot_readable(memory_items,$8::uuid,$9::uuid)
+        AND CASE WHEN owner_kind<>'group' AND ($8::uuid IS NULL OR
+                     (readers IS NULL AND kind<>'knowledge' AND sensitivity<>'sensitive'))
+                 THEN true ELSE public.memory_bot_readable(memory_items,$8::uuid,$9::uuid) END
         AND (cardinality($3::text[]) = 0 OR kind = ANY($3::text[]))
         AND EXISTS (SELECT 1 FROM unnest($1::text[]) AS s(scope)
                     WHERE scope_id = s.scope OR ($5 AND starts_with(scope_id, s.scope || '/')))
@@ -203,7 +205,9 @@ _VECTOR_CANDIDATES = """
     JOIN public.memory_items AS m
       ON m.id = e.memory_id AND m.owner_id = e.owner_id AND m.owner_kind = e.owner_kind
     WHERE e.model = $2 AND e.dim = $7
-      AND public.memory_bot_readable(m,$9::uuid,$10::uuid)
+      AND CASE WHEN m.owner_kind<>'group' AND ($9::uuid IS NULL OR
+                   (m.readers IS NULL AND m.kind<>'knowledge' AND m.sensitivity<>'sensitive'))
+               THEN true ELSE public.memory_bot_readable(m,$9::uuid,$10::uuid) END
       AND m.status = 'active' AND (m.valid_until IS NULL OR m.valid_until > $4)
       AND (cardinality($3::text[]) = 0 OR m.kind = ANY($3::text[]))
       AND EXISTS (SELECT 1 FROM unnest($1::text[]) AS s(scope)

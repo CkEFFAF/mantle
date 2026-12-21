@@ -30,8 +30,16 @@ class KnowledgeBoundary:
     # Applies only to automatic memory retrieval. Explicit requests and
     # conversation access keep using the full knowledge boundary.
     memory_roots: tuple[str, ...] | None = None
+    shared_memory_root: str | None = None
+
+    def memory_proximity(self, scope: str) -> float:
+        if scope == self.shared_memory_root:
+            return 0.7
+        return self.proximity(scope)
 
     def allows_default_memory(self, scope: str) -> bool:
+        if scope == self.shared_memory_root:
+            return True
         return bool(self.proximity(scope)) and (
             self.memory_roots is None
             or scope == f"user:{self.user_id}"

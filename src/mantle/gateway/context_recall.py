@@ -26,6 +26,8 @@ from mantle.substrate.context_protocol import (
 from mantle.substrate.memory_grants_protocol import MemoryGrantStore
 from mantle.substrate.memory_protocol import Embedding
 
+from .shared_memory_read import SharedMemoryReads
+
 
 async def pending_sensitive(
     source: ContextSource,
@@ -100,12 +102,14 @@ class ContextRecall:
         embed: Callable[[TenantContext, str], Awaitable[Embedding | None]] | None = None,
         *,
         grants: MemoryGrantStore | None = None,
+        shared_memory: SharedMemoryReads | None = None,
     ) -> None:
         self._source = source
         self._bots = bots
         self._clock = clock
         self._embed = embed
         self._grants = grants
+        self._shared_memory = shared_memory
 
     async def legacy_pending(
         self, call: ToolContext, query: str, embedding: Embedding | None
@@ -133,8 +137,17 @@ class ContextRecall:
             or "memory.recall" not in bot.tools
         ):
             return False
+        shared = (
+            await self._shared_memory.bind(replace(call, bot=bot))
+            if self._shared_memory is not None and not selection.explicit_scope
+            else None
+        )
         boundary = KnowledgeBoundary(
-            call.tenant.user_id, bot.scope_id, tuple(bot.projects), memory_roots=call.memory_roots
+            call.tenant.user_id,
+            bot.scope_id,
+            tuple(bot.projects),
+            memory_roots=call.memory_roots,
+            shared_memory_root=shared.root if shared else None,
         )
         current = await self.refresh(call.tenant, boundary, selection)
         return current.pieces == selection.pieces
@@ -155,13 +168,33 @@ class ContextRecall:
             bot_id=selection.bot_id,
             run_id=selection.run_id,
         )
+        root = boundary.shared_memory_root
+        if root is not None and self._shared_memory is not None and not selection.explicit_scope:
+            ids = tuple(
+                piece.id
+                for piece in selection.pieces
+                if piece.scope_id == root and piece.kind != "episode"
+            )
+            if ids:
+                shared_tenant = await self._shared_memory.tenant(tenant.user_id, root)
+                if shared_tenant is not None:
+                    current += await self._source.visible_pieces(
+                        shared_tenant,
+                        ids,
+                        (),
+                        self._clock.now(),
+                        include_archived=selection.include_archived,
+                        bot_id=selection.bot_id,
+                        run_id=selection.run_id,
+                        exact_memory_scope=root,
+                    )
         by_source = {piece.source: piece for piece in current}
         return replace(
             selection,
             pieces=tuple(
                 piece
                 for piece in selection.pieces
-                if boundary.proximity(piece.scope_id)
+                if boundary.memory_proximity(piece.scope_id)
                 and (selection.explicit_scope or boundary.allows_default_memory(piece.scope_id))
                 and by_source.get(piece.source)
                 == replace(piece, text_rank=None, vector_rank=None, similarity=None)
@@ -178,13 +211,22 @@ class ContextRecall:
             raise ToolError("The bot is unavailable")
         if "memory.recall" not in bot.tools:
             raise ToolError("The bot does not have this recall tool")
+        scope = args.get("scope")
+        shared = (
+            await self._shared_memory.bind(replace(call, bot=bot))
+            if self._shared_memory is not None and scope is None
+            else None
+        )
         boundary = KnowledgeBoundary(
-            tenant.user_id, bot.scope_id, tuple(bot.projects), memory_roots=call.memory_roots
+            tenant.user_id,
+            bot.scope_id,
+            tuple(bot.projects),
+            memory_roots=call.memory_roots,
+            shared_memory_root=shared.root if shared else None,
         )
         personal = f"user:{tenant.user_id}"
         roots = boundary.roots() if call.memory_roots is None else call.memory_roots
         include_personal = True
-        scope = args.get("scope")
         if isinstance(scope, str):
             if not boundary.proximity(scope):
                 raise ToolError("The bot cannot read that scope")
@@ -209,6 +251,8 @@ class ContextRecall:
             run_id=call.run.id,
         )
         candidates = await self._source.candidates(tenant, search)
+        if shared is not None:
+            candidates += await shared.candidates(self._source, search)
         pending = await pending_sensitive(
             self._source,
             self._grants,

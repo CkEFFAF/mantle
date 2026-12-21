@@ -23,7 +23,9 @@ _REMEMBER = re.compile(
 )
 type WriteAction = Literal["add", "reinforce", "update", "supersede", "expire"]
 type LineageOperation = (
-    WriteAction | Literal["promote", "demote", "archive", "edit", "forget", "undo"]
+    WriteAction
+    | Literal["promote", "demote", "archive", "edit", "forget", "undo"]
+    | Literal["share", "propose", "approve", "reject"]
 )
 type SuggestedScope = Literal["task", "project", "bot", "personal"]
 type MemoryAnswer = Literal["use_new", "keep_old", "keep_both"]

@@ -66,6 +66,7 @@ from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_audit import PostgresMemoryAudit
 from mantle.substrate.memory_grants import PostgresMemoryGrantStore
 from mantle.substrate.memory_policy import PostgresMemoryPolicyStore
+from mantle.substrate.memory_spaces import PostgresMemorySpaceStore
 from mantle.substrate.memory_writer import PostgresMemoryWriterStore
 from mantle.substrate.nightly import PostgresNightStore
 from mantle.substrate.panels import PostgresPanelStore
@@ -473,6 +474,11 @@ TENANT_PROVIDER_QUERIES = {
 }
 # SECURITY DEFINER functions owned by the BYPASSRLS maintenance role (detailed design §3.1).
 MAINTENANCE_DEFINER_FUNCTIONS = {
+    "mantle_memory_space_role",
+    "mantle_lock_memory_space",
+    "mantle_memory_proposal_source",
+    "mantle_publish_memory_proposal",
+    "mantle_expire_memory_proposals",
     "mantle_due_triggers",
     "mantle_hook_identity",
     "mantle_calendar_feed",
@@ -525,6 +531,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresRecordStore,
             PostgresMemoryStore,
             PostgresMemoryGrantStore,
+            PostgresMemorySpaceStore,
             PostgresMemoryAudit,
             PostgresProtectedMemory,
             PostgresEpisodeStore,
@@ -626,6 +633,12 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_RECORD_QUERIES
         | TENANT_MEMORY_QUERIES
         | {  # test_memory_grants_store.py
+            "PostgresMemorySpaceStore.spaces",
+            "PostgresMemorySpaceStore.rules",
+            "PostgresMemorySpaceStore.put_rules",
+            "PostgresMemorySpaceStore.submit",
+            "PostgresMemorySpaceStore.proposals",
+            "PostgresMemorySpaceStore.decide",
             "PostgresMemoryGrantStore.request",
             "PostgresMemoryGrantStore.grants",
             "PostgresMemoryGrantStore.decide",
@@ -1309,6 +1322,10 @@ def test_maintenance_definer_functions_are_pinned(migrated_database: DatabaseUrl
             WHERE n.nspname = 'public' AND r.rolname = 'mantle_maintenance'
             """
         ).fetchall()
+    # The departure trigger is not an application RPC. No role may invoke it directly.
+    rows.remove(
+        ("mantle_detach_shared_memory", True, ["search_path=pg_catalog, pg_temp"], False, False)
+    )
     assert {name for name, *_ in rows} == MAINTENANCE_DEFINER_FUNCTIONS
     for name, definer, config, app, public in rows:
         assert definer and app and not public, name

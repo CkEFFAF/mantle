@@ -388,7 +388,10 @@ async def remember(
     idem: IdempotentRequest,
 ) -> Response:
     await authorize_scope(request, principal, GrantOperation.MEMORY_WRITE, body.scope)
-    _manage_access(principal, body, body.scope.partition("/")[0] == f"user:{principal.user_id}")
+    root = body.scope.partition("/")[0]
+    if root.startswith("group:"):
+        _fail(MemoryForbidden())
+    _manage_access(principal, body, root == f"user:{principal.user_id}")
     tenant = principal.tenant()
     ids: IdSource = request.app.state.memory_ids
     now = _now(request)
@@ -797,6 +800,8 @@ async def update_memory(
     store: StoreDependency,
 ) -> MemoryReply:
     prior = await _changeable(request, principal, store, memory_id)
+    if prior.owner.kind == "group":
+        _fail(MemoryForbidden())
     if prior.version != body.version:
         _fail(MemoryConflict(prior.version))
     _manage_access(principal, body, prior.owner == Owner.user(principal.user_id))
