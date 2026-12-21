@@ -1528,7 +1528,7 @@
       },
       "Argv": {
         "items": {
-          "$ref": "#/components/schemas/mantle__runtime__placement__Text"
+          "$ref": "#/components/schemas/Text"
         },
         "maxItems": 64,
         "minItems": 1,
@@ -1556,14 +1556,6 @@
             "title": "Expected Revision",
             "type": "integer"
           },
-          "history": {
-            "items": {
-              "$ref": "#/components/schemas/Turn"
-            },
-            "maxItems": 3,
-            "title": "History",
-            "type": "array"
-          },
           "question": {
             "$ref": "#/components/schemas/Question"
           }
@@ -1580,12 +1572,19 @@
       },
       "AskReply": {
         "properties": {
-          "answer": {
-            "$ref": "#/components/schemas/Text-Output"
-          },
           "bot_id": {
             "format": "uuid",
             "title": "Bot Id",
+            "type": "string"
+          },
+          "conversation_id": {
+            "format": "uuid",
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "message_id": {
+            "format": "uuid",
+            "title": "Message Id",
             "type": "string"
           },
           "source_quote": {
@@ -1599,7 +1598,8 @@
         },
         "required": [
           "bot_id",
-          "answer",
+          "conversation_id",
+          "message_id",
           "source_title",
           "source_quote"
         ],
@@ -5492,7 +5492,8 @@
         "enum": [
           "direct",
           "project",
-          "group"
+          "group",
+          "quick"
         ],
         "type": "string"
       },
@@ -5900,7 +5901,8 @@
             "default": "direct",
             "enum": [
               "direct",
-              "project"
+              "project",
+              "quick"
             ],
             "title": "Kind",
             "type": "string"
@@ -7619,7 +7621,7 @@
             "title": "Container"
           },
           "cwd": {
-            "$ref": "#/components/schemas/mantle__runtime__placement__Text"
+            "$ref": "#/components/schemas/Text"
           },
           "data_devices": {
             "default": [],
@@ -10253,6 +10255,18 @@
           },
           "feynman": {
             "$ref": "#/components/schemas/FeynmanReply"
+          },
+          "review_task_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Task Id"
           }
         },
         "required": [
@@ -10506,13 +10520,23 @@
             "title": "Id",
             "type": "string"
           },
+          "last_check": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonObject-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "node_id": {
             "format": "uuid",
             "title": "Node Id",
             "type": "string"
           },
           "note": {
-            "default": "关键词辅助检查：讲到了概念不等于讲对了，请自己核对。",
+            "default": "关键词初判：讲到了概念不等于讲对了，请自己核对。",
             "title": "Note",
             "type": "string"
           },
@@ -13426,6 +13450,18 @@
       "InterviewReply": {
         "additionalProperties": false,
         "properties": {
+          "coach_task_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coach Task Id"
+          },
           "covered": {
             "items": {
               "type": "integer"
@@ -17867,6 +17903,76 @@
         "title": "NewDocument",
         "type": "object"
       },
+      "NewReminder": {
+        "additionalProperties": false,
+        "description": "What a local agent sends: the chat and bot come from its MANTLE_* environment.",
+        "properties": {
+          "after": {
+            "anyOf": [
+              {
+                "maximum": 2592000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After"
+          },
+          "at": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "bot_id": {
+            "format": "uuid",
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "context_refs": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 8,
+            "title": "Context Refs",
+            "type": "array"
+          },
+          "conversation_id": {
+            "format": "uuid",
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "note": {
+            "maxLength": 600,
+            "minLength": 1,
+            "title": "Note",
+            "type": "string"
+          },
+          "scope": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "bot_id",
+          "conversation_id",
+          "note"
+        ],
+        "title": "NewReminder",
+        "type": "object"
+      },
       "NightPolicy": {
         "enum": [
           "quiet",
@@ -18785,6 +18891,63 @@
           "preview"
         ],
         "title": "OfficeOptions",
+        "type": "object"
+      },
+      "OnboardingReply": {
+        "additionalProperties": false,
+        "properties": {
+          "changed": {
+            "title": "Changed",
+            "type": "boolean"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "doc_id": {
+            "format": "uuid",
+            "title": "Doc Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "doc_id",
+          "code",
+          "kind",
+          "title",
+          "revision",
+          "changed",
+          "text",
+          "summary"
+        ],
+        "title": "OnboardingReply",
         "type": "object"
       },
       "Op": {
@@ -20434,6 +20597,16 @@
             "title": "Question Id",
             "type": "string"
           },
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonObject-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "score": {
             "title": "Score",
             "type": "number"
@@ -22003,10 +22176,7 @@
         "type": "object"
       },
       "ReminderDecision": {
-        "enum": [
-          "confirm",
-          "cancel"
-        ],
+        "const": "cancel",
         "type": "string"
       },
       "ReminderStatus": {
@@ -22843,6 +23013,18 @@
                 "type": "null"
               }
             ]
+          },
+          "review_task_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Task Id"
           },
           "score": {
             "title": "Score",
@@ -25918,10 +26100,9 @@
         "title": "TestEvalReply",
         "type": "object"
       },
-      "Text-Output": {
-        "maxLength": 2000,
+      "Text": {
+        "maxLength": 2048,
         "minLength": 1,
-        "pattern": "^[^\\x00]+$",
         "type": "string"
       },
       "TextSelection": {
@@ -26997,23 +27178,6 @@
         ],
         "type": "string"
       },
-      "Turn": {
-        "additionalProperties": false,
-        "properties": {
-          "answer": {
-            "$ref": "#/components/schemas/mantle__gateway__routes__learning_inquiry__Text"
-          },
-          "question": {
-            "$ref": "#/components/schemas/Question"
-          }
-        },
-        "required": [
-          "question",
-          "answer"
-        ],
-        "title": "Turn",
-        "type": "object"
-      },
       "Unit": {
         "enum": [
           "usd",
@@ -27244,7 +27408,7 @@
                 "items": {
                   "type": "string"
                 },
-                "maxItems": 18,
+                "maxItems": 19,
                 "type": "array"
               },
               {
@@ -31323,12 +31487,6 @@
         "title": "StartBody",
         "type": "object"
       },
-      "mantle__gateway__routes__learning_inquiry__Text": {
-        "maxLength": 2000,
-        "minLength": 1,
-        "pattern": "^[^\\x00]+$",
-        "type": "string"
-      },
       "mantle__gateway__routes__learning_marks__DecideBody": {
         "additionalProperties": false,
         "properties": {
@@ -33601,10 +33759,21 @@
             "title": "Note",
             "type": "string"
           },
-          "run_id": {
-            "format": "uuid",
-            "title": "Run Id",
+          "origin": {
+            "title": "Origin",
             "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
           },
           "scope_id": {
             "title": "Scope Id",
@@ -33651,6 +33820,7 @@
           "status",
           "version",
           "task_id",
+          "origin",
           "note",
           "context_refs",
           "task_status",
@@ -33681,10 +33851,21 @@
             "title": "Id",
             "type": "string"
           },
-          "run_id": {
-            "format": "uuid",
-            "title": "Run Id",
+          "origin": {
+            "title": "Origin",
             "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
           },
           "scope_id": {
             "title": "Scope Id",
@@ -33719,15 +33900,11 @@
           "created_at",
           "status",
           "version",
-          "task_id"
+          "task_id",
+          "origin"
         ],
         "title": "Summary",
         "type": "object"
-      },
-      "mantle__runtime__placement__Text": {
-        "maxLength": 2048,
-        "minLength": 1,
-        "type": "string"
       },
       "mantle__substrate__actions_protocol__ActorKind": {
         "enum": [
@@ -41315,6 +41492,101 @@
           }
         },
         "summary": "Update Conversation",
+        "tags": [
+          "conversations"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/conversations/{conversation_id}/keep": {
+      "post": {
+        "description": "Keep a quick thread as a normal chat, with its messages (0007 §4.2).",
+        "operationId": "keep_conversation_v1_conversations__conversation_id__keep_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Permission or CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conversation or message unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The conversation changed since it was read"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid conversation or message"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conversation storage unavailable"
+          }
+        },
+        "summary": "Keep Conversation",
         "tags": [
           "conversations"
         ],
@@ -55517,16 +55789,6 @@
               }
             },
             "description": "Too Many Requests"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Service Unavailable"
           }
         },
         "summary": "Ask",
@@ -57844,6 +58106,91 @@
           }
         },
         "summary": "Start Interview",
+        "tags": [
+          "learning"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/learning/interviews/{interview_id}": {
+      "get": {
+        "description": "Re-read an interview while the learning coach prepares the follow-up.",
+        "operationId": "get_interview_v1_learning_interviews__interview_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "interview_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Interview Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InterviewReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Already finished or changed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Get Interview",
         "tags": [
           "learning"
         ],
@@ -77862,6 +78209,105 @@
         "x-mantle-idempotent": false
       }
     },
+    "/v1/research/onboarding": {
+      "get": {
+        "description": "The project manual and onboarding docs for a bot (m32 §0.4, §4.14), marked as read.\n\nLocal agents read this at the start of a project chat (`mantle_sdk docs onboarding`).",
+        "operationId": "onboarding_v1_research_onboarding_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "scope",
+            "required": true,
+            "schema": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "title": "Scope",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Bot Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/OnboardingReply"
+                  },
+                  "title": "Response Onboarding V1 Research Onboarding Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Item unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The item changed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid value"
+          }
+        },
+        "summary": "Onboarding",
+        "tags": [
+          "research"
+        ]
+      }
+    },
     "/v1/research/queue": {
       "get": {
         "operationId": "get_queue_v1_research_queue_get",
@@ -79102,6 +79548,86 @@
         "tags": [
           "research"
         ]
+      },
+      "post": {
+        "operationId": "set_reminder_v1_research_reminders_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewReminder"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/mantle__research__reminders__Summary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Set Reminder",
+        "tags": [
+          "research"
+        ],
+        "x-mantle-idempotent": false
       }
     },
     "/v1/research/reminders/{reminder_id}/decision": {
@@ -79674,6 +80200,16 @@
             },
             "description": "Authentication required"
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -79757,6 +80293,16 @@
               }
             },
             "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
           },
           "404": {
             "content": {
@@ -79843,6 +80389,16 @@
             },
             "description": "Authentication required"
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -79928,6 +80484,16 @@
               }
             },
             "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
           },
           "404": {
             "content": {

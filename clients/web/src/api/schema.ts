@@ -1020,6 +1020,26 @@ export interface paths {
         patch: operations["update_conversation_v1_conversations__conversation_id__patch"];
         trace?: never;
     };
+    "/v1/conversations/{conversation_id}/keep": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keep Conversation
+         * @description Keep a quick thread as a normal chat, with its messages (0007 §4.2).
+         */
+        post: operations["keep_conversation_v1_conversations__conversation_id__keep_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/conversations/{conversation_id}/messages": {
         parameters: {
             query?: never;
@@ -3432,6 +3452,26 @@ export interface paths {
         put?: never;
         /** Start Interview */
         post: operations["start_interview_v1_learning_interviews_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/learning/interviews/{interview_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Interview
+         * @description Re-read an interview while the learning coach prepares the follow-up.
+         */
+        get: operations["get_interview_v1_learning_interviews__interview_id__get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -6205,6 +6245,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/research/onboarding": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Onboarding
+         * @description The project manual and onboarding docs for a bot (m32 §0.4, §4.14), marked as read.
+         *
+         *     Local agents read this at the start of a project chat (`mantle_sdk docs onboarding`).
+         */
+        get: operations["onboarding_v1_research_onboarding_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/research/queue": {
         parameters: {
             query?: never;
@@ -6410,7 +6472,8 @@ export interface paths {
         /** List Reminders */
         get: operations["list_reminders_v1_research_reminders_get"];
         put?: never;
-        post?: never;
+        /** Set Reminder */
+        post: operations["set_reminder_v1_research_reminders_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -8822,7 +8885,7 @@ export interface components {
             /** Task Id */
             task_id: string | null;
         };
-        Argv: components["schemas"]["mantle__runtime__placement__Text"][];
+        Argv: components["schemas"]["Text"][];
         /** AskBody */
         AskBody: {
             anchor: components["schemas"]["mantle__core__protocol__JsonObject__2"];
@@ -8838,18 +8901,25 @@ export interface components {
             bot_id: string;
             /** Expected Revision */
             expected_revision: number;
-            /** History */
-            history?: components["schemas"]["Turn"][];
             question: components["schemas"]["Question"];
         };
         /** AskReply */
         AskReply: {
-            answer: components["schemas"]["Text-Output"];
             /**
              * Bot Id
              * Format: uuid
              */
             bot_id: string;
+            /**
+             * Conversation Id
+             * Format: uuid
+             */
+            conversation_id: string;
+            /**
+             * Message Id
+             * Format: uuid
+             */
+            message_id: string;
             /** Source Quote */
             source_quote: string;
             /** Source Title */
@@ -10149,7 +10219,7 @@ export interface components {
             tokens: number;
         };
         /** @enum {string} */
-        ConversationKind: "direct" | "project" | "group";
+        ConversationKind: "direct" | "project" | "group" | "quick";
         /** ConversationReply */
         ConversationReply: {
             /** Archived At */
@@ -10266,7 +10336,7 @@ export interface components {
              * @default direct
              * @enum {string}
              */
-            kind: "direct" | "project";
+            kind: "direct" | "project" | "quick";
             /** Scope Id */
             scope_id?: string | null;
             /** Title */
@@ -10903,7 +10973,7 @@ export interface components {
         DeviceJob: {
             /** Container */
             container?: ("docker" | "podman") | null;
-            cwd: components["schemas"]["mantle__runtime__placement__Text"];
+            cwd: components["schemas"]["Text"];
             /**
              * Data Devices
              * @default []
@@ -11897,6 +11967,8 @@ export interface components {
             /** Covered */
             covered: number[];
             feynman: components["schemas"]["FeynmanReply"];
+            /** Review Task Id */
+            review_task_id?: string | null;
         };
         /** Export */
         Export: {
@@ -11979,6 +12051,7 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            last_check?: components["schemas"]["JsonObject-Output"] | null;
             /**
              * Node Id
              * Format: uuid
@@ -11986,7 +12059,7 @@ export interface components {
             node_id: string;
             /**
              * Note
-             * @default 关键词辅助检查：讲到了概念不等于讲对了，请自己核对。
+             * @default 关键词初判：讲到了概念不等于讲对了，请自己核对。
              */
             note: string;
             /** Question */
@@ -13029,6 +13102,8 @@ export interface components {
         };
         /** InterviewReply */
         InterviewReply: {
+            /** Coach Task Id */
+            coach_task_id?: string | null;
             /** Covered */
             covered: number[];
             /** Finished */
@@ -14601,6 +14676,32 @@ export interface components {
             /** Scope Id */
             scope_id: string;
         };
+        /**
+         * NewReminder
+         * @description What a local agent sends: the chat and bot come from its MANTLE_* environment.
+         */
+        NewReminder: {
+            /** After */
+            after?: number | null;
+            /** At */
+            at?: string | null;
+            /**
+             * Bot Id
+             * Format: uuid
+             */
+            bot_id: string;
+            /** Context Refs */
+            context_refs?: string[];
+            /**
+             * Conversation Id
+             * Format: uuid
+             */
+            conversation_id: string;
+            /** Note */
+            note: string;
+            /** Scope */
+            scope: string;
+        };
         /** @enum {string} */
         NightPolicy: "quiet" | "normal" | "urgent_only";
         /** NodeBody */
@@ -14885,6 +14986,28 @@ export interface components {
             editor: boolean;
             /** Preview */
             preview: boolean;
+        };
+        /** OnboardingReply */
+        OnboardingReply: {
+            /** Changed */
+            changed: boolean;
+            /** Code */
+            code: string;
+            /**
+             * Doc Id
+             * Format: uuid
+             */
+            doc_id: string;
+            /** Kind */
+            kind: string;
+            /** Revision */
+            revision: number;
+            /** Summary */
+            summary: string;
+            /** Text */
+            text: string | null;
+            /** Title */
+            title: string;
         };
         /** @enum {string} */
         Op: "shell.exec" | "compute.job";
@@ -15444,6 +15567,7 @@ export interface components {
              * Format: uuid
              */
             question_id: string;
+            review?: components["schemas"]["JsonObject-Output"] | null;
             /** Score */
             score: number;
             /** Sub Idx */
@@ -16037,8 +16161,8 @@ export interface components {
             /** Valid Until */
             valid_until?: string | null;
         };
-        /** @enum {string} */
-        ReminderDecision: "confirm" | "cancel";
+        /** @constant */
+        ReminderDecision: "cancel";
         /** @enum {string} */
         ReminderStatus: "pending" | "scheduled" | "cancelled" | "dispatched" | "budget_exceeded" | "failed";
         /** RemovedReply */
@@ -16325,6 +16449,8 @@ export interface components {
             /** Part */
             part: number;
             reveal: components["schemas"]["JsonObject-Output"] | null;
+            /** Review Task Id */
+            review_task_id?: string | null;
             /** Score */
             score: number;
         };
@@ -17407,7 +17533,7 @@ export interface components {
             /** Version */
             version: number;
         };
-        "Text-Output": string;
+        Text: string;
         /** TextSelection */
         TextSelection: {
             /**
@@ -17792,11 +17918,6 @@ export interface components {
         };
         /** @enum {string} */
         TrustLevel: "trusted" | "internal" | "untrusted";
-        /** Turn */
-        Turn: {
-            answer: components["schemas"]["mantle__gateway__routes__learning_inquiry__Text"];
-            question: components["schemas"]["Question"];
-        };
         /** @enum {string} */
         Unit: "usd" | "gpu_hours";
         /** UpdateAccount */
@@ -19182,7 +19303,6 @@ export interface components {
              */
             timed: boolean;
         };
-        mantle__gateway__routes__learning_inquiry__Text: string;
         /** DecideBody */
         mantle__gateway__routes__learning_marks__DecideBody: {
             /**
@@ -20004,11 +20124,10 @@ export interface components {
             id: string;
             /** Note */
             note: string;
-            /**
-             * Run Id
-             * Format: uuid
-             */
-            run_id: string;
+            /** Origin */
+            origin: string;
+            /** Run Id */
+            run_id: string | null;
             /** Scope Id */
             scope_id: string;
             status: components["schemas"]["ReminderStatus"];
@@ -20041,11 +20160,10 @@ export interface components {
              * Format: uuid
              */
             id: string;
-            /**
-             * Run Id
-             * Format: uuid
-             */
-            run_id: string;
+            /** Origin */
+            origin: string;
+            /** Run Id */
+            run_id: string | null;
             /** Scope Id */
             scope_id: string;
             status: components["schemas"]["ReminderStatus"];
@@ -20054,7 +20172,6 @@ export interface components {
             /** Version */
             version: number;
         };
-        mantle__runtime__placement__Text: string;
         /** @enum {string} */
         mantle__substrate__actions_protocol__ActorKind: "user" | "bot" | "writer" | "sdk" | "rule" | "system";
         /** @enum {string} */
@@ -25645,6 +25762,82 @@ export interface operations {
                 "application/json": components["schemas"]["UpdateConversation"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationReply"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Permission or CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conversation or message unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The conversation changed since it was read */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid conversation or message */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conversation storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    keep_conversation_v1_conversations__conversation_id__keep_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -36644,15 +36837,6 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Service Unavailable */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
         };
     };
     create_book_v1_learning_books_post: {
@@ -38394,6 +38578,73 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InterviewReply"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Item unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Already finished or changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid value */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_interview_v1_learning_interviews__interview_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                interview_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -53637,6 +53888,74 @@ export interface operations {
             };
         };
     };
+    onboarding_v1_research_onboarding_get: {
+        parameters: {
+            query: {
+                scope: string;
+                bot_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OnboardingReply"][];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Item unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The item changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid value */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     get_queue_v1_research_queue_get: {
         parameters: {
             query: {
@@ -54606,6 +54925,75 @@ export interface operations {
             };
         };
     };
+    set_reminder_v1_research_reminders_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewReminder"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["mantle__research__reminders__Summary"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     review_reminder_v1_research_reminders__reminder_id__decision_post: {
         parameters: {
             query?: never;
@@ -55038,6 +55426,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             /** @description Item unavailable */
             404: {
                 headers: {
@@ -55095,6 +55492,15 @@ export interface operations {
             };
             /** @description Authentication required */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -55163,6 +55569,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             /** @description Item unavailable */
             404: {
                 headers: {
@@ -55220,6 +55635,15 @@ export interface operations {
             };
             /** @description Authentication required */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
