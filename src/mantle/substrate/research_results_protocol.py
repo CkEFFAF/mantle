@@ -54,7 +54,7 @@ def _shape(values: Any, depth: int) -> list[int]:
         if (
             isinstance(values, bool)
             or not isinstance(values, int | float)
-            or not math.isfinite(values)
+            or (isinstance(values, float) and not math.isfinite(values))
         ):
             if values is not None:
                 raise InvalidResult("values")
@@ -80,10 +80,15 @@ def check_result(result: Result) -> None:
             or not isinstance(value, int | float)
         ):
             raise InvalidResult("at")
-        if not math.isfinite(value) or (
-            name == "step" and (not isinstance(value, int) or value < 0)
+        if (isinstance(value, float) and not math.isfinite(value)) or (
+            name == "step" and (not isinstance(value, int) or not 0 <= value <= 2**63 - 1)
         ):
             raise InvalidResult("at")
+    try:
+        if len(json.dumps(at)) > 1024:
+            raise InvalidResult("at")
+    except ValueError:
+        raise InvalidResult("at") from None
     payload: Any = result.payload
     if not isinstance(payload, dict):
         raise InvalidResult("payload")

@@ -69,6 +69,7 @@ async def test_results_are_stored_per_run_and_listed_in_the_catalog(store: Resul
         NOW,
     )
     assert [r.created_at for r in saved] == [NOW, NOW]
+    assert saved[0].at == {"epoch": 1, "step": 100} and saved[1].payload == TABLE
     await store.add(ME, [_r(3, SECOND, "val/confusion", "array", MATRIX, epoch=2)], LATER)
     rows = await store.for_runs(ME, SCOPE, [RUN, SECOND], ["val/confusion"])
     assert [(r.run_id, r.at) for r in rows] == [
@@ -90,6 +91,15 @@ async def test_results_are_stored_per_run_and_listed_in_the_catalog(store: Resul
         await store.add(THEM, [_r(4, RUN, "x", "table", TABLE)], NOW)
 
 
+async def test_batch_timestamps_use_result_id_for_a_stable_order(store: ResultStore) -> None:
+    first = _r(8, RUN, "val/order", "table", TABLE, step=1)
+    second = _r(9, RUN, "val/order", "table", TABLE, step=2)
+    await store.add(ME, [second, first], NOW)
+    rows = await store.for_runs(ME, SCOPE, [RUN], ["val/order"])
+    assert [r.id for r in rows] == [first.id, second.id]
+    assert (await store.catalog(ME, SCOPE))[0]["last_at"] == {"step": 2}
+
+
 @pytest.mark.parametrize(
     ("kind", "payload", "at"),
     [
@@ -99,6 +109,8 @@ async def test_results_are_stored_per_run_and_listed_in_the_catalog(store: Resul
         ("table", {"columns": ["a", "a"], "rows": []}, {}),
         ("table", {"columns": ["a"], "rows": [[1, 2]]}, {}),
         ("table", TABLE, {"step": -1}),
+        ("table", TABLE, {"step": 2**63}),
+        ("table", TABLE, {"epoch": 10**1100}),
         ("table", TABLE, {"bad axis": 1}),
     ],
 )

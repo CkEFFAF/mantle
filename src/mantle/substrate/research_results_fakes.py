@@ -10,6 +10,11 @@ from mantle.core.tenancy import TenantContext
 from .research_results_protocol import Result, ResultNotFound, check_result, describe
 
 
+def _order(row: Result) -> tuple[datetime, UUID]:
+    assert row.created_at is not None
+    return row.created_at, row.id
+
+
 class InMemoryResultStore:
     def __init__(self) -> None:
         self._rows: list[tuple[UUID, Result]] = []
@@ -27,14 +32,15 @@ class InMemoryResultStore:
     async def for_runs(
         self, ctx: TenantContext, scope_id: str, run_ids: list[UUID], keys: list[str]
     ) -> list[Result]:
-        return [
+        matches = [
             r
             for owner, r in self._rows
             if owner == ctx.user_id
             and r.scope_id == scope_id
             and r.run_id in run_ids
             and r.key in keys
-        ][:2000]
+        ]
+        return sorted(matches, key=_order)[:2000]
 
     async def catalog(self, ctx: TenantContext, scope_id: str) -> list[JsonObject]:
         groups: dict[tuple[str, str], list[Result]] = {}
@@ -42,8 +48,8 @@ class InMemoryResultStore:
             if owner == ctx.user_id and r.scope_id == scope_id:
                 groups.setdefault((r.key, r.kind), []).append(r)
         out: list[JsonObject] = []
-        for (key, kind), rows in sorted(groups.items()):
-            last = rows[-1]
+        for (key, kind), rows in sorted(groups.items())[:2000]:
+            last = max(rows, key=_order)
             shape = last.payload.get("axes") if kind == "array" else last.payload.get("columns")
             assert last.created_at is not None
             out.append(

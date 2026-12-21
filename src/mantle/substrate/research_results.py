@@ -1,8 +1,6 @@
 """Structured run result store (0087). Fixed statements only."""
 
-import json
 from datetime import datetime
-from typing import Any
 from uuid import UUID
 
 import asyncpg
@@ -25,16 +23,12 @@ _FOR = (
 )
 _CATALOG = (
     "SELECT key, kind, count(*) AS n, count(DISTINCT run_id) AS runs, max(created_at) AS last,"
-    " (array_agg(at ORDER BY created_at DESC))[1] AS last_at,"
+    " (array_agg(at ORDER BY created_at DESC, id DESC))[1] AS last_at,"
     " (array_agg(CASE WHEN kind='array' THEN payload->'axes' ELSE payload->'columns' END"
-    "   ORDER BY created_at DESC))[1] AS shape"
+    "   ORDER BY created_at DESC, id DESC))[1] AS shape"
     " FROM public.research_results WHERE owner_id=$1 AND scope_id=$2"
-    " GROUP BY key, kind ORDER BY key LIMIT 2000"
+    " GROUP BY key, kind ORDER BY key, kind LIMIT 2000"
 )
-
-
-def _json(value: Any) -> Any:
-    return json.loads(value) if isinstance(value, str) else value
 
 
 def _result(r: asyncpg.Record) -> Result:
@@ -44,8 +38,8 @@ def _result(r: asyncpg.Record) -> Result:
         r["run_id"],
         r["key"],
         r["kind"],
-        _json(r["payload"]) or {},
-        _json(r["at"]) or {},
+        r["payload"],
+        r["at"],
         r["created_at"],
     )
 
@@ -70,9 +64,9 @@ class PostgresResultStore:
                         r.run_id,
                         r.key,
                         r.kind,
-                        json.dumps(dict(r.at)),
+                        dict(r.at),
                         r.step,
-                        json.dumps(dict(r.payload)),
+                        dict(r.payload),
                         now,
                     )
                     if row is None:
@@ -100,9 +94,9 @@ class PostgresResultStore:
                 "kind": r["kind"],
                 "count": r["n"],
                 "runs": r["runs"],
-                "last_at": _json(r["last_at"]) or {},
+                "last_at": r["last_at"],
                 "updated_at": r["last"].isoformat(),
-                **describe(r["kind"], _json(r["shape"])),
+                **describe(r["kind"], r["shape"]),
             }
             for r in rows
         ]
