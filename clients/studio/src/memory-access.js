@@ -1,6 +1,12 @@
 // The parent settings view owns the account and the workspace selection.
-export function mount(root,{ws,uid,active,API,bots,stepUp,esc,ic,mgH,MKIND,TIER}) {
+export function mount(root,{ws,uid,active:mounted,API,bots,stepUp,esc,ic,mgH,MKIND,TIER}) {
   let rows=[], grants=[], selected=null, cursor=null, tab='browse', seq=0, busy=false;
+  let spaces=[], group=null, sharedId=null, preview=null, creating=false, stopped=false;
+  const active=()=>!stopped && mounted();
+  const session=memorySession(API,uid,active,()=>{
+    stopped=true;
+    root.textContent='登录账号已变化，请重新打开设置。';
+  });
   let refreshAudit;
   const filters={q:'',kind:'',tier:''};
   const names=new Map(bots.map(b=>[b.id,b.name]));
@@ -9,6 +15,7 @@ export function mount(root,{ws,uid,active,API,bots,stepUp,esc,ic,mgH,MKIND,TIER}
   const api='/v1/memory';
   const btn=(op,label,primary=false)=>`<button type="button" class="btn sm2 ${primary?'primary':''}" data-mem-op="${op}">${label}</button>`;
   const options=(list,value)=>Object.entries(list).map(([k,n])=>`<option value="${k}" ${k===value?'selected':''}>${n}</option>`).join('');
+  const shared=sharedMemoryUI({uid,esc,ic,MKIND,TIER,btn,options});
   const card=m=>`<button class="mcard ${selected?.id===m.id?'on':''} st-active" data-mem-id="${esc(m.id)}">
     <span class="mct">${esc(m.summary || m.content)}</span><span class="mcm"><span class="pill2 ${TIER[m.tier][1]}">${TIER[m.tier][0]}</span>
     <span class="small muted">${MKIND[m.kind]}</span>${m.sensitivity==='sensitive'?'<span class="pill2 bad2">敏感</span>':''}
@@ -29,32 +36,45 @@ export function mount(root,{ws,uid,active,API,bots,stepUp,esc,ic,mgH,MKIND,TIER}
        <div class="mdacts">${btn('save','保存权限',true)}</div>`;
     return `<aside class="mdet"><span class="pill2">${MKIND[m.kind]} · ${sensitivity[m.sensitivity]}</span>
       <p style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(m.content)}</p>
+      ${tab==='browse'?shared.share(spaces,m,preview):''}
       <h4>谁能读</h4>${editors}<p class="small muted">只在 Bot 已有范围内生效。修改后原授权失效。</p>
       ${grants.map((g,i)=>g.memory_id===m.id && g.version===m.version?grantActions(g,i,false):'').join('')}</aside>`;
   }
   function render(message='') {
+    const picker=ws==='all'?shared.picker(spaces,group?.space.group_id)+(creating?shared.create():''):'';
+    const title=mgH('记忆',group?esc(group.space.name):ws==='all'?'个人及各工作面的记忆':'此工作面和成员 Bot 的记忆',btn('refresh','刷新'));
+    if (tab==='group') {
+      root.innerHTML=title+picker+`<div class="small muted" role="status">${esc(message)}</div>`+
+        (group?shared.body(group.space,group,sharedId):'');
+      return;
+    }
     const pending=grants.filter(g=>g.state==='pending').length;
     const body=tab==='audit'?'<div data-memory-audit></div>':tab==='pending'?`<div class="mbrowse three"><div class="mlist" style="grid-column:span 2">${grants.map((g,i)=>grantActions(g,i,true)).join('')||'<p class="small muted">暂无敏感读取申请或授权</p>'}</div>${detail(selected)}</div>`:
       `<div class="mbrowse three"><form class="mfilt"><label class="ksearch">${ic('searchS',13)}<input aria-label="搜索记忆" name="q" maxlength="200" placeholder="搜索记忆" value="${esc(filters.q)}"></label>
       <b class="small muted">层级</b><div class="tchips">${[['','全部'],...Object.entries(TIER).map(([k,v])=>[k,v[0]])].map(([k,v])=>`<button type="button" class="tchip nob" aria-pressed="${filters.tier===k}" data-tier="${k}">${v}</button>`).join('')}</div>
       <b class="small muted">类型</b><div class="tchips">${[['','全部'],...Object.entries(MKIND)].map(([k,v])=>`<button type="button" class="tchip nob" aria-pressed="${filters.kind===k}" data-kind="${k}">${v}</button>`).join('')}</div></form>
       <div class="mlist">${rows.map(card).join('')||'<p class="small muted">没有符合的记忆</p>'}${cursor?btn('more','加载更多'):''}</div>${detail(selected)}</div>`;
-    root.innerHTML=mgH('记忆',ws==='all'?'个人及各工作面的记忆':'此工作面和成员 Bot 的记忆',btn('refresh','刷新'))+
+    root.innerHTML=title+picker+
       `<div class="mtabs" role="tablist"><button role="tab" data-mem-op="browse" aria-selected="${tab==='browse'}">${ic('grid',14)}浏览</button>
       <button role="tab" data-mem-op="pending" aria-selected="${tab==='pending'}">${ic('inbox',14)}待处理${pending?' <em>'+pending+'</em>':''}</button>
       <button role="tab" data-mem-op="audit" aria-selected="${tab==='audit'}">${ic('audit',14)}审计</button></div>
       <div class="small muted" role="status">${esc(message)}</div><div class="mtb">${body}</div>`;
-    refreshAudit=tab==='audit'?mountAudit(root.querySelector('[data-memory-audit]'),{uid,active,API,names,esc}):null;
+    refreshAudit=tab==='audit'?mountAudit(root.querySelector('[data-memory-audit]'),{uid,active,API:session,names,esc,initial:group?.space}):null;
   }
   async function load(more=false,message='') {
     const id=++seq;
+    preview=group=null; creating=false;
     const p=new URLSearchParams();
     if (ws!=='all') p.set('workspace',ws);
     for (const [key,value] of Object.entries(filters)) if (value) p.set(key,value);
     if (more && cursor) p.set('cursor',cursor);
     try {
-      const data=await API.get(api+'/access?'+p);
+      const [data,list]=await Promise.all([
+        session.get(api+'/access?'+p),
+        ws==='all'?session.get(api+'/spaces').then(checkedSpaces).catch(()=>null):[],
+      ]);
       if (id!==seq || !active()) return;
+      spaces=list;
       if (!Array.isArray(data.items) || data.items.some(m=>m.owner_id!==uid || m.owner_kind!=='user') || !Array.isArray(data.grants)) throw Error();
       rows=more?rows.concat(data.items):data.items;
       grants=data.grants; cursor=data.next_cursor;
@@ -62,19 +82,121 @@ export function mount(root,{ws,uid,active,API,bots,stepUp,esc,ic,mgH,MKIND,TIER}
       render(message);
     } catch {
       if (id===seq && active()) {
-        rows=[]; grants=[]; selected=cursor=null;
+        rows=[]; grants=[]; selected=cursor=spaces=null;
         render('无法读取记忆，请刷新重试。');
       }
     }
   }
-  root.addEventListener('submit',e=>{if(tab==='browse'){e.preventDefault();if(!busy){filters.q=e.target.elements.q.value.trim();load()}}});
+  async function openGroup(key,message='',more=false) {
+    const id=++seq, previous=more?group:null;
+    tab='group'; group=preview=selected=null; creating=false;
+    rows=[]; grants=[]; cursor=null;
+    if (!more) sharedId=null;
+    render('正在读取共享空间…');
+    try {
+      const data=await readSpace(session,key,uid,MKIND,TIER,previous);
+      if (!active() || seq!==id) return;
+      spaces=data.list; group=data;
+      render(message);
+    } catch {
+      if (active() && seq===id) {
+        spaces=null; tab='browse';
+        await load(false,'共享空间不可用，已返回我的记忆。');
+      }
+    }
+  }
+  async function showPreview(key) {
+    const s=spaces?.find(x=>x.group_id===key), m=selected;
+    if (!shareable(s,m)) return;
+    const id=++seq, current=()=>active() && seq===id;
+    preview={group_id:key,loading:true}; render();
+    try {
+      const result=await session.write('POST',api+'/'+m.id+'/share/preview',{group_id:key},current);
+      if (!current()) return;
+      if (result.group_id!==key || result.source_version!==m.version || result.rules_version!==s.rules.version ||
+          result.approval!==approvalFor(s,m.kind) || typeof result.text!=='string' || !result.text) throw Error();
+      preview=result; render();
+    } catch {
+      if (current()) await load(false,'无法预览，请核对记忆和共享规则后重试。');
+    }
+  }
+  async function spaceWrite(node,method,path,body,check,message) {
+    const id=++seq, current=()=>active() && id===seq && node.isConnected;
+    const key=group?.space.group_id;
+    busy=true;
+    try {
+      const reply=await session.write(method,path,body,current);
+      if (!current()) return;
+      const destination=check(reply);
+      if (!auditUuid(destination)) throw Error();
+      await openGroup(destination,typeof message==='function'?message(reply):message);
+    } catch(err) {
+      if (!current()) return;
+      const note=err.status===409?'记录或规则已变化，请核对后重试。':
+        err.status===403||err.status===404?'权限或内容已变化。':'操作无法确认，请核对最新记录。';
+      if (key) await openGroup(key,note);
+      else await load(false,note);
+    } finally {busy=false}
+  }
+  root.addEventListener('submit',e=>{
+    const form=e.target;
+    if (!form.matches('[data-space-create],[data-space-rules],.mfilt')) return;
+    e.preventDefault();
+    if (!active() || busy) return;
+    if (form.matches('[data-space-create]') && creating) {
+      const name=form.elements.spaceName.value.trim();
+      if (name) return spaceWrite(form,'POST','/v1/groups',{name},
+        r=>r.created_by===uid && r.role==='owner' && r.id,'共享空间已创建。');
+      root.querySelector('[role=status]').textContent='请输入空间名称。';
+      return;
+    }
+    if (form.matches('[data-space-rules]') && group?.space.role==='owner') {
+      const {rules,group_id:key}=group.space;
+      const body={...rules,submit:form.elements.namedItem('submit').value,redact:form.elements.redact.checked,
+        reader_policy:form.elements.reader_policy.value};
+      return spaceWrite(form,'PUT',api+'/spaces/'+key+'/rules',body,r=>r.version===rules.version+1 && key,'贡献规则已保存。');
+    }
+    if (tab==='browse' && form.matches('.mfilt')) {filters.q=form.elements.q.value.trim();load()}
+  });
   root.addEventListener('change',e=>{
+    if (e.target.name==='shareTarget' && active() && !busy) return showPreview(e.target.value);
     if (e.target.name==='mode') root.querySelector('[data-reader-list]').hidden=e.target.value!=='bots';
   });
   root.addEventListener('click',async e=>{
     const button=e.target.closest('button');
     if (!button || !active() || busy) return;
     const {memOp:op,memId,kind,tier}=button.dataset;
+    const {space,sharedId:item}=button.dataset;
+    if (space==='me') {tab='browse';group=null;preview=null;creating=false;render();return load()}
+    if (space && spaces?.some(s=>s.group_id===space)) return openGroup(space);
+    if (op==='new-space'||op==='cancel-space') {
+      ++seq; preview=null; creating=op==='new-space';render();
+      root.querySelector('[name=spaceName]')?.focus();
+      return;
+    }
+    if (tab==='group') {
+      if (!group) return;
+      const key=group.space.group_id;
+      if (op==='space-audit') {tab='audit';return render()}
+      if (op==='refresh'||op==='space-more') return openGroup(key,'',op==='space-more');
+      if (item) {sharedId=item;return render()}
+      const pid=button.closest('[data-proposal]')?.dataset.proposal;
+      const states={approve:'approved',reject:'rejected',withdraw:'withdrawn'};
+      if (Object.hasOwn(states,op) && group.proposals.some(p=>p.id===pid)) {
+        return spaceWrite(button,'POST',api+'/proposals/'+pid+'/'+op,{},r=>
+          r.group_id===key && r.id===pid && r.state===states[op] && key,'提议已处理。');
+      }
+      return;
+    }
+    if (op==='cancel-share') {++seq;preview=null;return render()}
+    if (op==='share') return showPreview(spaces.find(s=>shareable(s,selected))?.group_id);
+    if (op==='confirm-share' && preview && !preview.loading) {
+      const {group_id,source_version,rules_version}=preview;
+      return spaceWrite(button,'POST',api+'/'+selected.id+'/share',{group_id,source_version,rules_version,redact:true},
+        r=>r.group_id===group_id && r.user_id===uid && r.source_memory_id===selected.id &&
+          r.text===preview.text && ['pending','approved'].includes(r.state) && group_id,
+        r=>r.state==='approved'?'已发布到共享空间。':'已提交，请在共享空间查看待处理提议。');
+    }
     if (op==='audit') {if(tab!=='audit'){++seq;tab=op;selected=null;render()}return}
     if (tab==='audit' && op==='refresh') return refreshAudit();
     if (tab==='audit' && op!=='browse' && op!=='pending') return;
@@ -92,13 +214,13 @@ export function mount(root,{ws,uid,active,API,bots,stepUp,esc,ic,mgH,MKIND,TIER}
       if (leavingAudit) render();
       return load();
     }
-    if (memId) {selected=rows.find(m=>m.id===memId);return render()}
+    if (memId) {++seq;preview=null;selected=rows.find(m=>m.id===memId);return render()}
     const m=selected;
     const current=()=>active() && button.isConnected;
     busy=button.disabled=true;
     try {
       if (op==='review' && g) {
-        const item=await API.get(api+'/'+g.memory_id);
+        const item=await session.get(api+'/'+g.memory_id);
         if (!current()) return;
         if (item.owner_id!==uid || item.id!==g.memory_id || item.version!==g.version || item.status!=='active') return load(false,'记忆已变更，请重新核对。');
         selected=item;
@@ -114,9 +236,9 @@ export function mount(root,{ws,uid,active,API,bots,stepUp,esc,ic,mgH,MKIND,TIER}
         }
         const change={version:m.version,readers};
         if (op==='save') change.sensitivity=root.querySelector('[name=sensitivity]').value;
-        await API.patch(api+'/'+m.id,change);
+        await session.write('PATCH',api+'/'+m.id,change,current);
       } else if (g && g.memory_id===m.id && g.version===m.version) {
-        const send=()=>API.post(api+'/'+m.id+'/sensitive-grants',{bot_id:g.bot_id,version:m.version,mode:op,run_id:op==='revoke'?null:g.run_id});
+        const send=()=>session.write('POST',api+'/'+m.id+'/sensitive-grants',{bot_id:g.bot_id,version:m.version,mode:op,run_id:op==='revoke'?null:g.run_id},current);
         try {await send()} catch(err) {
           if(op!=='always' || err.code!=='step_up_required') throw err;
           if(!current() || !await stepUp() || !current()) return;
@@ -147,7 +269,7 @@ const auditCursor=v=>{
   return !rest.length && auditTime(stamp) && key?.startsWith('access:') && auditUuid(key.slice(7));
 };
 
-function mountAudit(panel,{uid,active,API,names,esc}) {
+function mountAudit(panel,{uid,active,API,names,esc,initial}) {
   const url='/v1/memory/audit', limit=40;
   const activePanel=()=>active() && panel.isConnected;
   const btn=(action,label)=>`<button type="button" class="btn sm2" data-ma-action="${action}">${label}</button>`;
@@ -169,6 +291,10 @@ function mountAudit(panel,{uid,active,API,names,esc}) {
   const exportMore=panel.querySelector('[data-ma-action="export-more"]');
   const base=()=>new URLSearchParams({view:'access',limit});
   let filters=base(), next=null, csvNext=null, csvPages=0, detailSeq=0, querySeq=0;
+  if (initial) {
+    space.add(new Option(initial.name,'group:'+initial.group_id,true,true));
+    filters.set('space',space.value);
+  }
   let loading=false, exporting=false, retention=null;
   const csvCursors=new Set(), cursors=new Set(), ids=new Set();
   function updateControls() {
@@ -183,7 +309,7 @@ function mountAudit(panel,{uid,active,API,names,esc}) {
       const data=await API.get('/v1/groups');
       if (!activePanel() || !Array.isArray(data?.items) || data.items.length>200) return;
       for (const group of data.items) {
-        if (auditUuid(group?.id) && typeof group.name==='string' && group.name.length<=80) {
+        if (auditUuid(group?.id) && group.id!==initial?.group_id && typeof group.name==='string' && group.name.length<=80) {
           space.add(new Option(group.name,'group:'+group.id));
         }
       }
@@ -252,11 +378,14 @@ function mountAudit(panel,{uid,active,API,names,esc}) {
     if (cursor) query.set('cursor',cursor);
     exporting=true; updateControls();
     try {
+      await API.verify();
+      if (!current()) return;
       const response=await fetch(url+'?'+query,{credentials:'same-origin',redirect:'error',headers:{Accept:'text/csv'}});
       if (response.status===401 && current()) location.replace('/login');
       if (response.status===404 && current()) return unavailable();
       if (!response.ok || response.headers.get('Content-Type')?.split(';',1)[0].trim()!=='text/csv') throw Error();
       const continuation=response.headers.get('X-Mantle-Next-Cursor'), file=await response.blob();
+      await API.verify();
       if (!current()) return;
       if (!auditCursor(continuation) || (cursor && csvCursors.has(continuation)) || file.size>64*1024) throw Error();
       if (!cursor) {csvCursors.clear();csvPages=0}
