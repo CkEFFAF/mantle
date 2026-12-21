@@ -7,12 +7,16 @@ import pytest
 from pydantic import SecretStr
 
 from mantle.fabric import connector_discovery as discovery
+from mantle.fabric.connector_catalog import MAX_DISCOVERY_BYTES
+from mantle.fabric.connector_catalog import discover_tools as validate_catalog
 from mantle.fabric.connector_discovery import (
-    MAX_DISCOVERY_BYTES,
+    MAX_CALL_TEXT_BYTES,
     MAX_PAGES,
+    ConnectorCallError,
     ConnectorDiscoveryError,
     DiscoveryRequest,
     DiscoveryResponse,
+    call_connector_tool,
     discover_connector_tools,
 )
 
@@ -286,10 +290,11 @@ async def test_discovery_rejects_invalid_cursors(cursor: object) -> None:
 
 
 async def test_discovery_rejects_repeated_cursors_and_duplicate_tool_names() -> None:
-    for first, last in [
+    pages: list[tuple[dict[str, object], dict[str, object]]] = [
         ({"tools": [], "nextCursor": "same"}, {"tools": [], "nextCursor": "same"}),
         ({"tools": [tool("saved")], "nextCursor": "new"}, {"tools": [tool("saved")]}),
-    ]:
+    ]
+    for first, last in pages:
         transport = OfflineTransport(initialized(), reply(202), rpc(2, first), rpc(3, last))
         with pytest.raises(ConnectorDiscoveryError, match="^invalid_response$"):
             await discover_connector_tools(transport, ENDPOINT)
@@ -377,3 +382,299 @@ async def test_discovery_rejects_incompatible_or_partial_responses(
     transport = OfflineTransport(*preceding, reply(status, body, **headers))
     with pytest.raises(ConnectorDiscoveryError, match="^invalid_response$"):
         await discover_connector_tools(transport, ENDPOINT)
+
+
+CALL_ENDPOINT = SecretStr("https://catalog.example.org/stream")
+APPROVED = validate_catalog([tool("lookup")])[0]
+CALL_SESSION = "private-call-session"
+
+
+def call_result(result: dict[str, object]) -> DiscoveryResponse:
+    return rpc(2 + MAX_PAGES, result)
+
+
+def call_responses(*responses: DiscoveryResponse) -> OfflineTransport:
+    return OfflineTransport(
+        initialized(session=CALL_SESSION),
+        reply(202),
+        rpc(2, {"tools": [tool("lookup")]}),
+        *responses,
+        reply(204),
+    )
+
+
+async def allow_call() -> None:
+    pass
+
+
+async def test_tool_call_rechecks_catalog_and_authority_on_the_same_session() -> None:
+    transport = OfflineTransport(
+        initialized(session=CALL_SESSION),
+        reply(202),
+        rpc(2, {"tools": [tool("ignored")], "nextCursor": "next"}),
+        rpc(3, {"tools": [tool("lookup")]}),
+        call_result(
+            {"content": [{"type": "text", "text": "first"}, {"type": "text", "text": "第二"}]}
+        ),
+        reply(405),
+    )
+    document = {"title": "private-account"}
+    checks = 0
+
+    async def check() -> None:
+        nonlocal checks
+        checks += 1
+        assert [msg["method"] for msg in transport.messages()] == [
+            "initialize",
+            "notifications/initialized",
+            "tools/list",
+            "tools/list",
+        ]
+        document["title"] = "changed after approval"
+
+    result = await call_connector_tool(
+        transport,
+        CALL_ENDPOINT,
+        approved_tool=APPROVED,
+        arguments={"document": document},
+        before_call=check,
+        bearer=BEARER,
+    )
+    assert result.trust == "untrusted"
+    assert result.text == "first\n第二"
+    assert "first" not in repr(result)
+    assert checks == 1
+    assert transport.messages()[-1] == {
+        "jsonrpc": "2.0",
+        "id": 2 + MAX_PAGES,
+        "method": "tools/call",
+        "params": {"name": "lookup", "arguments": {"document": {"title": "private-account"}}},
+    }
+    assert transport.closed == len(transport.requests) == 6
+    assert transport.requests[-1].method == "DELETE"
+    for request in transport.requests[1:]:
+        assert request.headers["MCP-Session-Id"] == CALL_SESSION
+        assert request.headers["MCP-Protocol-Version"] == "2025-06-18"
+        assert request.headers["Authorization"] == "Bearer private-token"
+        assert all(
+            private not in repr(request)
+            for private in ("private-account", "private-token", CALL_SESSION)
+        )
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [
+        tool("replaced"),
+        {**tool("lookup"), "description": "different semantics"},
+        {**tool("lookup"), "inputSchema": {"type": "object", "additionalProperties": False}},
+    ],
+)
+async def test_tool_call_rejects_changed_approved_entries_before_authorization(
+    listed: dict[str, object],
+) -> None:
+    transport = OfflineTransport(
+        initialized(session=CALL_SESSION), reply(202), rpc(2, {"tools": [listed]}), reply(204)
+    )
+
+    async def check() -> None:
+        pytest.fail("The call must stop on a missing or changed approved tool")
+
+    with pytest.raises(ConnectorCallError, match="^tool_changed$"):
+        await call_connector_tool(
+            transport, CALL_ENDPOINT, approved_tool=APPROVED, arguments={}, before_call=check
+        )
+    assert len(transport.messages()) == 3
+    assert transport.requests[-1].method == "DELETE"
+    assert transport.closed == len(transport.requests)
+
+
+@pytest.mark.parametrize("denied", [PermissionError("revoked"), TimeoutError("caller deadline")])
+async def test_tool_call_preserves_authorization_failure(denied: Exception) -> None:
+    transport = call_responses()
+
+    async def check() -> None:
+        raise denied
+
+    with pytest.raises(type(denied)) as error:
+        await call_connector_tool(
+            transport, CALL_ENDPOINT, approved_tool=APPROVED, arguments={}, before_call=check
+        )
+    assert error.value is denied
+    assert len(transport.messages()) == 3
+    assert transport.requests[-1].method == "DELETE"
+    assert transport.closed == len(transport.requests)
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (reply(404), "session_expired"),
+        (reply(401), "auth_required"),
+        (reply(301, Location="https://elsewhere.example.org/"), "unreachable"),
+        (
+            call_result({"isError": True, "content": [{"type": "text", "text": "private error"}]}),
+            "tool_failed",
+        ),
+        (call_result({"content": [], "isError": 0}), "invalid_response"),
+        (
+            call_result({"content": [], "structuredContent": {"private": "value"}}),
+            "invalid_response",
+        ),
+        (call_result({"content": [{"type": "image", "data": "ignored"}]}), "invalid_response"),
+        (call_result({"content": [{"type": "text", "text": "中" * 11_000}]}), "invalid_response"),
+        (call_result({"content": [{"type": "text", "text": "\ud800"}]}), "invalid_response"),
+        (
+            call_result(
+                {
+                    "content": [
+                        {"type": "text", "text": "private-"},
+                        {"type": "text", "text": "token"},
+                    ]
+                }
+            ),
+            "invalid_response",
+        ),
+        (call_result({"content": [{"type": "text", "text": CALL_SESSION}]}), "invalid_response"),
+    ],
+)
+async def test_tool_call_rejects_unsafe_results_without_retry(
+    answer: DiscoveryResponse, reason: str
+) -> None:
+    transport = call_responses(answer)
+    with pytest.raises(ConnectorCallError, match=f"^{reason}$") as error:
+        await call_connector_tool(
+            transport,
+            CALL_ENDPOINT,
+            approved_tool=APPROVED,
+            arguments={"query": "private-account"},
+            before_call=allow_call,
+            bearer=BEARER,
+        )
+    assert error.value.__context__ is None
+    assert len(transport.messages()) == 4
+    assert transport.messages()[-1]["method"] == "tools/call"
+    assert transport.requests[-1].method == "DELETE"
+    assert transport.closed == len(transport.requests) == 5
+
+
+async def test_tool_call_accepts_the_exact_utf8_text_limit() -> None:
+    first = "中" * ((MAX_CALL_TEXT_BYTES - 2) // 3)
+    second = "x" * (MAX_CALL_TEXT_BYTES - len(first.encode("utf-8")) - 1)
+    response = call_result(
+        {"content": [{"type": "text", "text": first}, {"type": "text", "text": second}]}
+    )
+    result = await call_connector_tool(
+        call_responses(response),
+        CALL_ENDPOINT,
+        approved_tool=APPROVED,
+        arguments={},
+        before_call=allow_call,
+    )
+    assert len(result.text.encode("utf-8")) == MAX_CALL_TEXT_BYTES
+
+
+@pytest.mark.parametrize(
+    "arguments", [{"num": float("nan")}, {"data": "x" * 65_536}, {"data": {1: "private"}}]
+)
+async def test_tool_call_rejects_invalid_arguments_before_network(
+    arguments: dict[str, object],
+) -> None:
+    transport = OfflineTransport()
+    with pytest.raises(ConnectorCallError, match="^invalid_arguments$") as error:
+        await call_connector_tool(
+            transport,
+            CALL_ENDPOINT,
+            approved_tool=APPROVED,
+            arguments=arguments,
+            before_call=allow_call,
+        )
+    assert error.value.__context__ is None
+    assert not transport.requests
+
+
+@pytest.mark.parametrize("endpoint", [ENDPOINT, SecretStr("https://127.0.0.1/stream")])
+async def test_tool_call_rejects_disallowed_endpoints(endpoint: SecretStr) -> None:
+    transport = OfflineTransport()
+    with pytest.raises(ConnectorCallError, match="^invalid_endpoint$"):
+        await call_connector_tool(
+            transport, endpoint, approved_tool=APPROVED, arguments={}, before_call=allow_call
+        )
+    assert not transport.requests
+
+
+async def test_tool_call_closes_session_on_cancellation_during_response() -> None:
+    received = asyncio.Event()
+
+    async def stream() -> AsyncIterator[bytes]:
+        received.set()
+        await asyncio.Event().wait()
+        yield b""
+
+    transport = call_responses(
+        DiscoveryResponse(200, (("content-type", "application/json"),), stream())
+    )
+    task = asyncio.create_task(
+        call_connector_tool(
+            transport, CALL_ENDPOINT, approved_tool=APPROVED, arguments={}, before_call=allow_call
+        )
+    )
+    await asyncio.wait_for(received.wait(), timeout=1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert len(transport.messages()) == 4
+    assert transport.requests[-1].method == "DELETE"
+    assert transport.closed == len(transport.requests) == 5
+
+
+async def test_tool_call_does_not_start_a_new_session_if_the_live_catalog_expires() -> None:
+    transport = OfflineTransport(
+        initialized(session=CALL_SESSION), reply(202), reply(404), reply(404)
+    )
+    with pytest.raises(ConnectorCallError, match="^session_expired$"):
+        await call_connector_tool(
+            transport, CALL_ENDPOINT, approved_tool=APPROVED, arguments={}, before_call=allow_call
+        )
+    assert [message["method"] for message in transport.messages()] == [
+        "initialize",
+        "notifications/initialized",
+        "tools/list",
+    ]
+    assert transport.requests[-1].method == "DELETE"
+
+
+async def test_tool_call_does_not_leak_transport_failure() -> None:
+    async def broken_body() -> AsyncIterator[bytes]:
+        yield b'{"jsonrpc":'
+        raise RuntimeError("private endpoint, private-token and private request body")
+
+    transport = call_responses(
+        DiscoveryResponse(200, (("content-type", "application/json"),), broken_body())
+    )
+    with pytest.raises(ConnectorCallError, match="^unreachable$") as error:
+        await call_connector_tool(
+            transport, CALL_ENDPOINT, approved_tool=APPROVED, arguments={}, before_call=allow_call
+        )
+    assert error.value.__context__ is None
+    assert len(transport.messages()) == 4
+    assert transport.requests[-1].method == "DELETE"
+
+
+async def test_tool_call_deadline_keeps_cleanup_separate(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def wait_for_timeout() -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(discovery, "CALL_TIMEOUT", 0)
+    transport = call_responses()
+    with pytest.raises(ConnectorCallError, match="^unreachable$") as error:
+        await call_connector_tool(
+            transport,
+            CALL_ENDPOINT,
+            approved_tool=APPROVED,
+            arguments={},
+            before_call=wait_for_timeout,
+        )
+    assert error.value.__context__ is None
+    assert len(transport.messages()) == 3
+    assert transport.requests[-1].method == "DELETE"
