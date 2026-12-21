@@ -81,8 +81,8 @@ function renderReaderQuestion(p) {
     ${p.error?`<span role="alert">${esc(p.error)}</span>`:''}</div>
     <form class="ansf"><input class="field" style="min-width:0" maxlength="1000" autocomplete="off" aria-label="问题" placeholder="${history.length?'追问…':'这里是什么意思？'}" ${off}>
     <button class="send" type="submit" aria-label="提问" ${off}>${ic('up',15,2)}</button></form>
-    ${history.length&&!busy?`<div class="ansact"><button class="btn sm2" data-qact="mark">存为批注</button>
-    <button class="btn sm2" data-qact="note">存为笔记</button>${p.kept?'<span class="small muted">已转存为会话</span>':
+    ${p.thread&&!busy?`<div class="ansact">${history.length?`<button class="btn sm2" data-qact="mark">存为批注</button>
+    <button class="btn sm2" data-qact="note">存为笔记</button>`:''}${p.kept?'<span class="small muted">已转存为会话</span>':
     '<button class="btn sm2" data-qact="keep">转存为会话</button>'}</div>`:''}`;
   const input=box.querySelector('input');
   input.value=p.draft;
@@ -107,7 +107,12 @@ async function awaitReaderReply(p,after) {
     if (!Array.isArray(rows)) throw Error();
     const mine=rows.findIndex(m=>m.id===after);
     const reply=mine<0?null:rows.slice(mine+1).find(m=>m.author_kind==='bot' && m.author_id===p.bot);
-    if (reply && reply.status!=='streaming' && reply.status!=='pending') return textOf(reply);
+    if (reply?.status==='complete') {
+      const text=textOf(reply);
+      if (text.trim()) return text;
+      throw Error();
+    }
+    if (reply?.status==='failed' || reply?.status==='redacted') throw Error();
   }
   throw Object.assign(Error(),{status:504});
 }

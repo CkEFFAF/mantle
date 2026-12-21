@@ -53,6 +53,7 @@ function livePracticeHtml(p,mode) {
   if (!d || !nodes.some(n=>n.id===d.node) || (p.node && p.node!==d.focus))
     d=newDrill(p,mode,nodes.find(n=>n.id===p.node)?.id || nodes[0].id);
   const {item,busy}=d, off=busy?'disabled':'', next=item?.turns?.some(t=>t.follow_up);
+  const pending=!f && d.coachPending;
   const start=!item || item.finished || d.stale;
   const button=(act,text,primary=false)=>`<button class="btn sm2 ${primary?'primary':''}" data-drill="${act}" ${off}>${text}</button>`;
   return `<div data-live-drill="${mode}" style="overflow-wrap:anywhere">
@@ -63,7 +64,7 @@ function livePracticeHtml(p,mode) {
       ${start?button('start',d.stale?(f?'重新读取题目':'重新开始'):item?'再练一次':f?'开始练习':'开始面试',true):''}
     </div>
     ${item?(f?`<div class="kfollow">${esc(item.question)}</div>`:drillTurns(item)):''}
-    ${item && !item.finished?`<label class="small muted" style="display:block;margin:8px 0">${f?'你的讲解':next?'回答追问':'你的回答'}
+    ${item && !item.finished && !pending?`<label class="small muted" style="display:block;margin:8px 0">${f?'你的讲解':next?'回答追问':'你的回答'}
       <textarea class="kta" rows="${f?4:next?2:3}" data-drill-text autocomplete="off"
         ${busy||d.stale?'readonly':''} placeholder="${f?'用自己的话讲清楚为什么…':next?'接着回答…':'用说的口气写下你的回答…'}">${esc(d.draft)}</textarea></label>
       ${d.stale?'':`<div style="display:flex;gap:6px;flex-wrap:wrap">${button('answer',f?ic('link2',14)+'检查因果链':next?'回答追问':'回答',true)}
@@ -82,7 +83,9 @@ function drillReply(p,d,f,act,text,reply) {
   const start=act==='start', old=start?null:d.item, item=f && !start?reply?.feynman:reply;
   if (!readerId(item?.id) || !validReaderVersion(item.version) || item.node_id!==d.node ||
       typeof item.question!=='string' || !item.question.trim() ||
-      (old && (item.id!==old.id || item.version!==old.version+1 || item.question!==old.question))) throw Error();
+      (old && (item.id!==old.id || item.question!==old.question ||
+        (item.version!==old.version+1 && (f || act!=='answer' || item.coach_task_id ||
+          item.version!==old.version+2))))) throw Error();
   if (f) {
     const chain=item.chain;
     if (!Array.isArray(chain) || !chain.length || chain.length>8 ||
@@ -128,7 +131,7 @@ async function submitDrill(p,mode,d,act,panel) {
   // A→B→A can restore the same cached space but not its original panel.
   const alive=()=>panel?.isConnected && practiceActive(p,mode) && p.practice[mode]===d;
   const f=mode==='feynman', start=act==='start', hint=act==='hint', old=d.item;
-  if (!alive() || d.busy || !['start','answer','hint'].includes(act) ||
+  if (!alive() || d.busy || (!f && d.coachPending) || !['start','answer','hint'].includes(act) ||
       !drillNodes(p).some(n=>n.id===d.node) ||
       (start?old && !old.finished && !d.stale:!old || old.finished || d.stale) ||
       (hint && (f || old.turns.filter(t=>t.hint).length>=2))) return;
@@ -190,6 +193,7 @@ async function awaitCoach(p,mode,d,panel) {
         if (now?.id!==item.id || now.attempts!==item.attempts || !c) continue;
         if (!drillCoverage(c.covered,item.chain.length) || !Array.isArray(c.rings)) throw Error();
         d.coach=c;
+        d.item=now;
       } else {
         const now=await API.get('/v1/learning/interviews/'+item.id);
         if (now?.id!==item.id || now.version===item.version) continue;
@@ -205,7 +209,8 @@ async function awaitCoach(p,mode,d,panel) {
   }
   if (!alive()) return;
   d.coachPending=false;
-  d.error=f?'学习教练暂时没有回复，先以关键词初判为准。':'学习教练暂时没有追问，可以接着补充回答。';
+  if (!f) d.stale=true;
+  d.error=f?'学习教练暂时没有回复，先以关键词初判为准。':'暂时无法确认追问，请重新开始面试。';
   paintPractice(p);
 }
 async function useDrillResult({p,mode,d},btn) {

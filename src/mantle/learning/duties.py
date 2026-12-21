@@ -166,6 +166,8 @@ class DutySpec:
         return self.model.model_json_schema()
 
 
+COACH_DUTIES = frozenset({"learning.feynman.check", "learning.interview", "learning.grade"})
+
 DUTIES = {
     "learning.extract": DutySpec(
         "source_id",

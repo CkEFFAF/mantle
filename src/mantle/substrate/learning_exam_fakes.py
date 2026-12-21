@@ -162,12 +162,23 @@ class InMemoryExamStore:
         part: float,
         score: float,
         review: JsonObject,
+        *,
+        expected_submission: tuple[int, int] | None = None,
     ) -> Attempt:
         for key, a in self._attempts.items():
             if key[0] != ctx.user_id or a.id != attempt_id:
                 continue
             session = self._sessions.get((ctx.user_id, a.session_id))
-            if a.response != response or a.gave_up or session is None or session.state != "running":
+            if (
+                a.response != response
+                or a.gave_up
+                or session is None
+                or session.state != "running"
+                or (
+                    expected_submission is not None
+                    and expected_submission != (a.tries, a.hints_used)
+                )
+            ):
                 break
             updated = replace(a, part=part, score=score, review=dict(review))
             self._attempts[key] = updated

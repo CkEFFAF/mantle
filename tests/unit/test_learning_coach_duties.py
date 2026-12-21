@@ -73,10 +73,28 @@ async def test_keyword_turn_is_the_fallback_without_a_coach() -> None:
     p, nodes, _ = await world()
     talk = await p.start_interview(ME, nodes["B+ 树"].id)
     talk = await p.answer(ME, talk.id, "B+ 树是多叉树", coach=True)
-    talk = await p.keyword_turn(ME, talk.id)
+    with pytest.raises(LearningConflict):
+        await p.answer(ME, talk.id, "上一轮的追问还没出来", coach=True)
+    with pytest.raises(LearningConflict):
+        await p.answer(ME, talk.id, "", hint=True)
+    turn = len(talk.turns) - 1
+    with pytest.raises(LearningConflict):
+        await p.keyword_turn(ME, talk.id, turn=turn, answer="不是这次的回答")
+    talk = await p.keyword_turn(ME, talk.id, turn=turn, answer="B+ 树是多叉树")
     assert "follow_up" in talk.turns[-1] and "你还没讲到" in str(talk.turns[-1]["follow_up"])
     with pytest.raises(LearningConflict):
         await p.keyword_turn(ME, talk.id)  # the last turn is no longer an answer
+
+
+async def test_interview_does_not_queue_coach_after_four_follow_ups() -> None:
+    p, nodes, _ = await world()
+    talk = await p.start_interview(ME, nodes["B+ 树"].id)
+    for _ in range(4):
+        talk = await p.answer(ME, talk.id, "还没想好", coach=True)
+        talk = await p.keyword_turn(ME, talk.id)
+    talk = await p.answer(ME, talk.id, "还是没想好", coach=True)
+    assert talk.finished_at is not None and talk.passed is False
+    assert sum("follow_up" in turn for turn in talk.turns) == 4
 
 
 async def test_coach_check_records_rings_and_a_pass() -> None:

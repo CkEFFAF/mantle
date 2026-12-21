@@ -78,7 +78,7 @@ class FeynmanReply(_Body):
     chain: list[JsonObject]
     attempts: int
     version: int
-    note: str = "关键词初判：讲到了概念不等于讲对了；学习教练会逐环检查。"
+    note: str = "关键词初判：讲到了概念不等于讲对了，请自己核对。"
     # The learning coach's ring-by-ring check of the latest attempt, once it has run.
     last_check: JsonObject | None = None
 

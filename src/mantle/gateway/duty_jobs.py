@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from mantle.auth.principal import background_principal
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
-from mantle.learning.duties import DUTIES, validate_output
+from mantle.learning.duties import COACH_DUTIES, DUTIES, validate_output
 from mantle.ops.jobs import Worker
 from mantle.research import duties as diagnostic
 from mantle.research import reminders
@@ -34,6 +34,7 @@ from mantle.substrate.jobs import PostgresJobQueue
 from mantle.substrate.jobs_protocol import Job, JobDraft
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.protocol import UnitOfWork
+from mantle.substrate.learning_protocol import LearningConflict, LearningNotFound
 from mantle.substrate.reminders import PostgresReminderStore
 from mantle.substrate.reminders_protocol import (
     REMIND,
@@ -169,9 +170,33 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
                     if not isinstance(project, str):
                         raise DutyNotFound
                     check_project(ctx, project)
+
+        async def interview_fallback(task: DutyTask) -> None:
+            if task.duty != "learning.interview":
+                return
+            target, turn, text = (
+                task.subject.get("interview_id"),
+                task.input.get("turn"),
+                task.input.get("text"),
+            )
+            if (
+                not isinstance(target, str)
+                or not isinstance(turn, int)
+                or not isinstance(text, str)
+            ):
+                return
+            try:
+                await LearningDuties(database, clock, ids).exams.practice.keyword_turn(
+                    ctx, UUID(target), turn=turn, answer=text
+                )
+            except (LearningConflict, LearningNotFound):
+                return
+
                     plan = Plan(
                         1,
                         reminders.INSTRUCTION,
+                if task.status != "done":
+                    await interview_fallback(task)
                         reminders.Advice.model_json_schema(),
                         reminders.validate,
                         reminders.draft,
@@ -221,8 +246,14 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
                     device,
                     workspaces=PostgresWorkspaceStore(database),
                 )
-                async with asyncio.timeout(600):
-                    result = await runner.execute(ctx, task, plan)
+                try:
+                    async with asyncio.timeout(120 if task.duty == "learning.interview" else 600):
+                        result = await runner.execute(ctx, task, plan)
+                except TimeoutError:
+                    await interview_fallback(task)
+                    raise
+                if result.status == "failed":
+                    await interview_fallback(result)
                 if result.status != "waiting":
                     return
                 after = clock.now() + timedelta(seconds=30)
@@ -231,6 +262,7 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
                     "background",
                     DUTY_RUN,
                     after,
+                        workspace="learning" if task.duty in COACH_DUTIES else None,
                     f"duty.check:{job.id}",
                     ctx.user_id,
                     {"task_id": str(task_id)},
@@ -242,3 +274,4 @@ def duty_worker(app: FastAPI, database: Database) -> Worker:
             return
 
     return worker
+                await interview_fallback(result)

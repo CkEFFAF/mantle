@@ -236,6 +236,8 @@ _SEARCH = f"""
         SELECT c.scope_id FROM public.conversations c WHERE c.id = m.conversation_id
     ) AS search_scope FROM public.messages m
     WHERE search @@ public.mantle_search_query($1) AND status <> 'redacted'
+      AND EXISTS (SELECT 1 FROM public.conversations c
+                  WHERE c.id = m.conversation_id AND c.owner_id = m.owner_id AND c.kind <> 'quick')
     ORDER BY pg_catalog.ts_rank_cd(search, public.mantle_search_query($1)) DESC, id DESC
     LIMIT $2
 """
@@ -312,9 +314,14 @@ class PostgresConversationStore:
 
     @tenant_query
     async def create(
-        self, ctx: TenantContext, draft: ConversationDraft, now: datetime
+        self,
+        ctx: TenantContext,
+        draft: ConversationDraft,
+        now: datetime,
+        *,
+        work: UnitOfWork | None = None,
     ) -> Conversation:
-        async with self._database.unit_of_work(ctx, None) as unit:
+        async with self._database.unit_of_work(ctx, work) as unit:
             conn = unit.connection_for(self._database, ctx)
             bots = list(dict.fromkeys(draft.bot_ids))
             if await conn.fetchval(_OWN_BOTS, bots) != len(bots):

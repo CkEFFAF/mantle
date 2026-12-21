@@ -362,10 +362,11 @@ async def test_quick_threads_hide_expire_and_can_be_kept(world: World) -> None:
     assert quick.id not in {c.id for c in await world.store.list_conversations(ALICE)}
     message = await world.store.post(
         ALICE,
-        MessageDraft(world.id(), quick.id, "user", ALICE.user_id, "user", [], "什么意思？"),
+        MessageDraft(world.id(), quick.id, "user", ALICE.user_id, "user", [], "quicksample"),
         now,
     )
     assert await world.store.get(ALICE, quick.id) is not None
+    assert await world.store.search(ALICE, "quicksample") == []
     assert await world.store.expire_quick(BOB, quick.id, now) is None
     idle = now + timedelta(days=7)
     assert await world.store.expire_quick(ALICE, quick.id, now + timedelta(days=1)) == idle
@@ -383,10 +384,16 @@ async def test_quick_threads_hide_expire_and_can_be_kept(world: World) -> None:
     other = await world.store.create(
         ALICE, ConversationDraft(world.id(), "quick", root, None, (bot,)), now
     )
+    saved_message = await world.store.post(
+        ALICE,
+        MessageDraft(world.id(), other.id, "user", ALICE.user_id, "user", [], "quicksample"),
+        now,
+    )
     with pytest.raises(ConversationNotFound):
         await world.store.keep(BOB, other.id, now)
     kept = await world.store.keep(ALICE, other.id, now)
     assert kept.kind == "direct" and kept.version == other.version + 1
     assert kept.id in {c.id for c in await world.store.list_conversations(ALICE)}
+    assert [m.id for m in await world.store.search(ALICE, "quicksample")] == [saved_message.id]
     assert await world.store.expire_quick(ALICE, other.id, now + timedelta(days=8)) is None
     assert (await world.store.get(ALICE, other.id)).archived_at is None  # type: ignore[union-attr]

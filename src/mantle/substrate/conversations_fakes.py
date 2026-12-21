@@ -629,6 +629,7 @@ class InMemoryConversationStore:
             for owner, m in self._messages.values()
             if owner == ctx.user_id
             and m.status != "redacted"
+            and self._conversations[m.conversation_id][1].kind != "quick"
             and words
             and all(word in m.text.lower() for word in words)
         ]

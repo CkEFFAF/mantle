@@ -5,6 +5,7 @@ import json
 from collections.abc import AsyncIterator
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import AsyncMock
 from uuid import UUID
 
 import psycopg
@@ -31,6 +32,8 @@ from mantle.substrate.database import Database
 from mantle.substrate.duties import PostgresDutyStore
 from mantle.substrate.learning import PostgresLearningStore
 from mantle.substrate.learning_content import PostgresContentStore
+from mantle.substrate.tasks import PostgresTaskStore
+from mantle.substrate.tasks_protocol import TaskNotFound
 
 PASSWORD = "synthetic cherry sky and sandy fields"
 
@@ -864,6 +867,19 @@ async def test_learning_web_http(
                 await owner.post(ask_path, json={**query, "history": []}, headers=mine)
             ).status_code == 422
             before_chats = (await owner.get("/v1/conversations")).json()
+            async with db.tenant_transaction(TenantContext(OWNER)) as conn:
+                quick_count = await conn.fetchval(
+                    "SELECT count(*) FROM public.conversations WHERE kind='quick'"
+                )
+            with monkeypatch.context() as denied_handoff:
+                denied_handoff.setattr(
+                    PostgresTaskStore, "create", AsyncMock(side_effect=TaskNotFound)
+                )
+                assert (await owner.post(ask_path, json=query, headers=mine)).status_code == 422
+            async with db.tenant_transaction(TenantContext(OWNER)) as conn:
+                assert quick_count == await conn.fetchval(
+                    "SELECT count(*) FROM public.conversations WHERE kind='quick'"
+                )
             asked = await owner.post(ask_path, json=query, headers=mine)
             assert asked.status_code == 200 and asked.headers["cache-control"] == "no-store"
             reply = asked.json()

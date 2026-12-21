@@ -197,6 +197,8 @@ class ExamStore(Protocol):
         part: float,
         score: float,
         review: JsonObject,
+        *,
+        expected_submission: tuple[int, int] | None = None,
     ) -> Attempt:
         """Re-score the same, still-open answer with the coach's grading."""
         ...

@@ -13,7 +13,7 @@ from mantle.auth.throttle import AttemptLimits
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
-from mantle.learning.duties import DUTIES, validate_input
+from mantle.learning.duties import COACH_DUTIES, DUTIES, validate_input
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.bots import PostgresBotStore
 from mantle.substrate.bots_protocol import Bot
@@ -137,6 +137,10 @@ class Duties:
         self, ctx: TenantContext, duty: str, target: UUID, bot: Bot, data: JsonObject
     ) -> DutyTask:
         spec = DUTIES[duty]
+        if duty in COACH_DUTIES and "learning" not in await bot_workspace_domains(
+            PostgresWorkspaceStore(self.db), ctx, bot
+        ):
+            raise DutyNotFound
         subject: JsonObject = {spec.subject_key: str(target)}
         snapshot = await self.learning.prepare(ctx, duty, subject, data)
         now = self.clock.now()
@@ -231,7 +235,7 @@ async def coach_task(request: Request, ctx: TenantContext, duty: str, target: UU
     try:
         current = (await api.tasks.assignments(ctx)).get(duty)
         bot = await api.bots.get(ctx, current) if current else None
-        if bot is None:
+        if current is None:
             domains = PostgresWorkspaceStore(api.db)
             for candidate in await api.bots.list_bots(ctx):
                 if (

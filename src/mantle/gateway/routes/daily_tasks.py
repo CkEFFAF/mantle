@@ -10,6 +10,7 @@ from mantle.core.tenancy import TenantContext
 from mantle.substrate.conversations import PostgresConversationStore
 from mantle.substrate.conversations_protocol import MessageDraft
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.tasks import PostgresTaskStore
 from mantle.substrate.tasks_protocol import TaskDraft, TaskNotFound
 
@@ -26,6 +27,7 @@ async def hand_to_bot(
     title: str,
     brief: str,
     source: str,
+    work: UnitOfWork | None = None,
 ) -> tuple[UUID, UUID]:
     """Post ``text`` as the user's message and give the bot a task carrying ``brief``.
 
@@ -36,7 +38,7 @@ async def hand_to_bot(
     clock: Clock = request.app.state.daily_clock
     events = PostgresEventLog(database, clock)
     conversations = PostgresConversationStore(database, events)
-    conversation = await conversations.get(ctx, conversation_id)
+    conversation = await conversations.get(ctx, conversation_id, work=work)
     if (
         conversation is None
         or conversation.archived_at is not None
@@ -48,7 +50,7 @@ async def hand_to_bot(
     message_id, task_id = ids(), ids()
     now = clock.now()
     try:
-        async with database.unit_of_work(ctx) as work:
+        async with database.unit_of_work(ctx, work) as unit:
             await conversations.post(
                 ctx,
                 MessageDraft(
@@ -61,7 +63,7 @@ async def hand_to_bot(
                     text[:4000],
                 ),
                 now,
-                work=work,
+                work=unit,
             )
             await tasks.create(
                 ctx,
@@ -84,14 +86,19 @@ async def hand_to_bot(
                     conversation_id=conversation.id,
                 ),
                 now,
-                work=work,
+                work=unit,
             )
-            await conversations.assign_task(ctx, message_id, task_id, work=work)
+            await conversations.assign_task(ctx, message_id, task_id, work=unit)
     except TaskNotFound:
         raise MantleError(
             ErrorCode.VALIDATION_FAILED, "The bot is not available", status_code=422
         ) from None
+    if work is None:
+        wake_task_dispatch(request)
+    return message_id, task_id
+
+
+def wake_task_dispatch(request: Request) -> None:
     wake = getattr(request.app.state, "supervision_run_wake", None)
     if wake is not None:
         wake.set()
-    return message_id, task_id

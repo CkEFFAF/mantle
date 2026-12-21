@@ -22,7 +22,7 @@ from mantle.substrate.learning_visuals import PostgresVisualStore
 from mantle.substrate.workspaces import PostgresWorkspaceStore
 
 from ..authentication import BrowserPrincipal, identity_database
-from .daily_tasks import hand_to_bot
+from .daily_tasks import hand_to_bot, wake_task_dispatch
 
 router = APIRouter(prefix="/v1/learning", tags=["learning"])
 type Question = Annotated[
@@ -101,27 +101,31 @@ async def ask(
     hub = f"user:{ctx.user_id}/domain:learning/project:hub"
     scope = hub if hub in bot.projects else f"user:{ctx.user_id}"
     conversations = PostgresConversationStore(db, PostgresEventLog(db, clock))
+    message, brief = question_text(passage, body.question)
     try:
-        thread = await conversations.create(
-            ctx,
-            ConversationDraft(
-                state.learning_ids(), "quick", scope, "问一句：" + body.question[:60], (bot.id,)
-            ),
-            clock.now(),
-        )
+        async with db.unit_of_work(ctx) as work:
+            thread = await conversations.create(
+                ctx,
+                ConversationDraft(
+                    state.learning_ids(), "quick", scope, "问一句：" + body.question[:60], (bot.id,)
+                ),
+                clock.now(),
+                work=work,
+            )
+            message_id, _ = await hand_to_bot(
+                request,
+                ctx,
+                bot_id=bot.id,
+                conversation_id=thread.id,
+                text=message,
+                title=("问一句：" + body.question)[:200],
+                brief=brief,
+                source="learning.ask",
+                work=work,
+            )
     except ConversationNotFound:
         raise MantleError(ErrorCode.NOT_FOUND, "Item unavailable", status_code=404) from None
-    message, brief = question_text(passage, body.question)
-    message_id, _ = await hand_to_bot(
-        request,
-        ctx,
-        bot_id=bot.id,
-        conversation_id=thread.id,
-        text=message,
-        title=("问一句：" + body.question)[:200],
-        brief=brief,
-        source="learning.ask",
-    )
+    wake_task_dispatch(request)
     return AskReply(
         bot_id=bot.id,
         conversation_id=thread.id,

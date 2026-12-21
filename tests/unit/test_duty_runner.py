@@ -104,6 +104,30 @@ async def test_bad_drafts_never_write(duty: DutyFixture) -> None:
     cast(AsyncMock, plan.write).assert_not_awaited()
 
 
+@pytest.mark.parametrize("revoked_during_dispatch", [False, True])
+async def test_learning_coach_needs_workspace_membership_at_dispatch_and_writeback(
+    duty: DutyFixture, revoked_during_dispatch: bool
+) -> None:
+    runner, bot, pending, plan, model, device = duty
+    authorized = replace(
+        bot, runtime={"kind": "acp"}, projects=[f"user:{ME.user_id}/domain:learning/project:hub"]
+    )
+    runner.bots = AsyncMock(get=AsyncMock(return_value=authorized))
+    keys = AsyncMock(return_value=frozenset({"learning"} if revoked_during_dispatch else ()))
+    runner.workspaces = AsyncMock(keys_for_bot=keys)
+
+    async def revoke(*args: object) -> JsonObject:
+        keys.return_value = frozenset()
+        return {"value": "ok"}
+
+    device.side_effect = revoke
+    result = await runner.execute(ME, pending, replace(plan, workspace="learning"))
+    assert result.status == "failed"
+    assert device.await_count == int(revoked_during_dispatch)
+    assert not model.calls
+    cast(AsyncMock, plan.write).assert_not_awaited()
+
+
 async def test_offline_wait_and_resume_do_not_fallback(duty: DutyFixture) -> None:
     runner, bot, pending, plan, model, device = duty
     runner.bots = AsyncMock(get=AsyncMock(return_value=replace(bot, runtime={"kind": "acp"})))

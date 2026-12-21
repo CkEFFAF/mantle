@@ -344,7 +344,9 @@ async def list_messages(
     response.headers["Cache-Control"] = "no-store"
     tenant = principal.tenant()
     conversation = await stores.store.get(tenant, conversation_id)
-    if conversation is None:
+    if conversation is None or (
+        conversation.kind == "quick" and principal.kind is not PrincipalKind.SESSION
+    ):
         _not_found()
     await authorize_scope(
         request, principal, GrantOperation.CONVERSATIONS_READ, conversation.scope_id
@@ -407,7 +409,9 @@ async def post_message(
     except InvalidMessage as error:
         _invalid(str(error))
     conversation = await stores.store.get(tenant, conversation_id)
-    if conversation is None:
+    if conversation is None or (
+        conversation.kind == "quick" and principal.kind is not PrincipalKind.SESSION
+    ):
         _not_found()
     await authorize_scope(request, principal, GrantOperation.MESSAGES_WRITE, conversation.scope_id)
 

@@ -35,6 +35,7 @@ class Plan:
     project: str | None = None
     budget: int | None = None
     guidance: tuple[Skill, ...] = ()
+    workspace: str | None = None
 
 
 type DeviceCall = Callable[[TenantContext, Bot, DutyTask, str], Awaitable[JsonObject]]
@@ -120,6 +121,10 @@ class DutyRunner:
             await self.tasks.check_lease(ctx, task.id, lease, self.clock.now())
             bot = await self.bots.get(ctx, task.bot_id)
             if bot is None or bot.status != "active" or task.scope_id != bot.scope_id:
+                raise PermissionError
+            if plan.workspace is not None and plan.workspace not in await bot_workspace_domains(
+                self.workspaces, ctx, bot
+            ):
                 raise PermissionError
             if task.duty == "learning.rewrite" and "block" in task.input:
                 # A pinned paragraph may queue while its writer is moved or

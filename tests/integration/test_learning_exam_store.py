@@ -321,6 +321,10 @@ async def test_coach_review_rescores_only_the_same_open_answer(
         await store.review_attempt(THEM, first.id, answer, 1.0, 1.0, {"by": "x"})
     with pytest.raises(LearningConflict):
         await store.review_attempt(ME, first.id, {"text": "别的"}, 1.0, 1.0, {"by": "x"})
+    with pytest.raises(LearningConflict):
+        await store.review_attempt(
+            ME, first.id, answer, 1.0, 1.0, {"by": "x"}, expected_submission=(1, 1)
+        )
     reviewed = await store.review_attempt(ME, first.id, answer, 0.5, 0.5, {"by": "教练"})
     assert (reviewed.part, reviewed.score, reviewed.review) == (0.5, 0.5, {"by": "教练"})
     again = await store.save_attempt(

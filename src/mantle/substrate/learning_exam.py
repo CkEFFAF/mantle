@@ -87,10 +87,11 @@ _A_SET = (
     "score=EXCLUDED.score,review=NULL RETURNING " + _A
 )
 _A_BY_ID = "SELECT " + _A + " FROM public.learn_attempts WHERE owner_id=$1 AND id=$2"
-# The coach's grading applies only to the same answer while the session still runs.
+# Coach writeback and settlement lock the session before touching any attempt.
 _A_REVIEW = (
     "UPDATE public.learn_attempts a SET part=$4,score=$5,review=$6"
     " WHERE a.owner_id=$1 AND a.id=$2 AND a.response IS NOT DISTINCT FROM $3 AND NOT a.gave_up"
+    " AND ($7::integer IS NULL OR a.tries=$7) AND ($8::integer IS NULL OR a.hints_used=$8)"
     " AND EXISTS (SELECT 1 FROM public.learn_sessions s WHERE s.owner_id=a.owner_id"
     " AND s.id=a.session_id AND s.state='running') RETURNING " + _A
 )
@@ -315,8 +316,20 @@ class PostgresExamStore:
         part: float,
         score: float,
         review: JsonObject,
+        *,
+        expected_submission: tuple[int, int] | None = None,
     ) -> Attempt:
         async with self._db.tenant_transaction(ctx) as conn:
+            session_id = await conn.fetchval(
+                "SELECT session_id FROM public.learn_attempts WHERE owner_id=$1 AND id=$2",
+                ctx.user_id,
+                attempt_id,
+            )
+            if session_id is None:
+                raise LearningConflict(0)
+            session = await conn.fetchrow(_S_LOCK, ctx.user_id, session_id)
+            if session is None or session["state"] != "running":
+                raise LearningConflict(session["version"] if session else 0)
             row = await conn.fetchrow(
                 _A_REVIEW,
                 ctx.user_id,
@@ -325,6 +338,7 @@ class PostgresExamStore:
                 part,
                 score,
                 review,
+                *(expected_submission or (None, None)),
             )
         if row is None:
             raise LearningConflict(0)

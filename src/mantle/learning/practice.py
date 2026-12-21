@@ -443,8 +443,10 @@ class Practice:
         already finds every ring.
         """
         item = await self.store.get_interview(ctx, interview_id)
-        if item.finished_at is not None or (
-            expected_version is not None and expected_version != item.version
+        if (
+            item.finished_at is not None
+            or (expected_version is not None and expected_version != item.version)
+            or "a" in item.turns[-1]
         ):
             raise LearningConflict(item.version)
         if not hint and (not text.strip() or len(text) > 4000 or "\x00" in text):
@@ -467,7 +469,11 @@ class Practice:
         turns.append({"a": text[:4000]})
         if len(turns) > MAX_INTERVIEW_TURNS:
             raise LearningConflict(item.version)
-        if coach and len(done) < len(item.chain):
+        if (
+            coach
+            and len(done) < len(item.chain)
+            and sum("follow_up" in turn for turn in turns) < MAX_FOLLOW_UPS
+        ):
             # 0009 LS-5-9: the learning coach decides the next follow-up (learning.interview).
             return await self.store.save_interview(
                 ctx,
@@ -551,11 +557,23 @@ class Practice:
             ctx, item, turns, done, follow_up.strip()[:300] or None, expected=item.version
         )
 
-    async def keyword_turn(self, ctx: TenantContext, interview_id: UUID) -> Interview:
+    async def keyword_turn(
+        self,
+        ctx: TenantContext,
+        interview_id: UUID,
+        *,
+        turn: int | None = None,
+        answer: str | None = None,
+    ) -> Interview:
         """The fallback when no coach can take the turn: the keyword follow-up."""
         item = await self.store.get_interview(ctx, interview_id)
         turns = list(item.turns)
-        if item.finished_at is not None or not turns or "a" not in turns[-1]:
+        if (
+            item.finished_at is not None
+            or not turns
+            or "a" not in turns[-1]
+            or (turn is not None and (turn != len(turns) - 1 or answer != turns[-1]["a"]))
+        ):
             raise LearningConflict(item.version)
         return await self._next_turn(
             ctx, item, turns, set(item.covered), None, expected=item.version

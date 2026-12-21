@@ -459,16 +459,20 @@ class Exams:
             "rings": len(points),
             "text": text[:4000],
             "response": attempt.response,
+            "tries": attempt.tries,
+            "hints_used": attempt.hints_used,
         }
 
     async def apply_review(
         self, ctx: TenantContext, attempt_id: UUID, data: JsonObject, output: JsonObject, by: str
     ) -> Attempt:
-        attempt = await self.store.get_attempt(ctx, attempt_id)
         points = output.get("points")
         labels = data.get("points")
         if not isinstance(points, list) or not isinstance(labels, list) or not labels:
             raise InvalidLearning("points")
+        tries, hints = data.get("tries"), data.get("hints_used")
+        if type(tries) is not int or type(hints) is not int:
+            raise InvalidLearning("submission")
         names = {int(str(p["idx"])): str(p["label"]) for p in labels if isinstance(p, dict)}
         judged = [
             {**p, "label": names.get(int(str(p["idx"])), "")} for p in points if isinstance(p, dict)
@@ -485,8 +489,9 @@ class Exams:
             attempt_id,
             data.get("response"),
             part,
-            score(part, attempt.hints_used),
+            score(part, hints),
             review,
+            expected_submission=(tries, hints),
         )
 
     async def finish(self, ctx: TenantContext, session_id: UUID, expected: int) -> ExamSession:
