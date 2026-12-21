@@ -1395,3 +1395,26 @@ ol.mst{margin:0;padding:0;list-style:none;display:grid;gap:0}ol.mst li{display:g
 .qchips{display:flex;flex-wrap:wrap;gap:4px 12px;max-height:180px;overflow:auto;padding:6px 0}
 .qchips label{white-space:nowrap}
 .ptab.heat td,.ptab.heat th{padding:2px 6px;text-align:center}
+/* Account cards from Studio settings v2. Keep the layout even if the optional settings chunk fails. */
+#mgmt[data-s="account"] .v4cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:16px;align-items:start}
+#mgmt[data-s="account"] .v4cols .sgroup{margin:0}
+#mgmt[data-s="account"] .v4st{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;color:var(--muted)}#mgmt[data-s="account"] .v4st i{width:8px;height:8px;border-radius:50%;background:var(--faint)}
+#mgmt[data-s="account"] .v4st.on{color:var(--ok)}#mgmt[data-s="account"] .v4st.on i{background:var(--ok);box-shadow:0 0 0 3px var(--ok-soft)}
+#mgmt[data-s="account"] .v5devs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:12px}
+#mgmt[data-s="account"] .v5dev{border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:12px 14px;display:flex;flex-direction:column;gap:9px;min-width:0}
+#mgmt[data-s="account"] .v5dev.off{background:var(--bg)}#mgmt[data-s="account"] .v5dev.off .v5dn b,.v5dev.off dd{color:var(--muted)}
+#mgmt[data-s="account"] .v5dh{display:flex;align-items:center;gap:10px}#mgmt[data-s="account"] .v5di{width:34px;height:34px;border-radius:9px;background:var(--gray-soft);display:inline-flex;align-items:center;justify-content:center}
+#mgmt[data-s="account"] .v5dn{flex:1;min-width:0;display:flex;flex-direction:column}#mgmt[data-s="account"] .v5dn b{font-weight:600}
+#mgmt[data-s="account"] .v5kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 12px;margin:0;font-size:12.5px}#mgmt[data-s="account"] .v5kv dt{color:var(--muted)}#mgmt[data-s="account"] .v5kv dd{margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#mgmt[data-s="account"] .v5gpu{display:flex;align-items:flex-end;gap:4px}#mgmt[data-s="account"] .v5gpu>span{width:14px;height:24px;border-radius:3px;background:var(--gray-soft);display:flex;align-items:flex-end;overflow:hidden}#mgmt[data-s="account"] .v5gpu i{display:block;width:100%;background:var(--teal-line)}#mgmt[data-s="account"] .v5gpu i.busy{background:var(--teal)}#mgmt[data-s="account"] .v5gpu small{margin-left:6px;align-self:center}
+#mgmt[data-s="account"] .v5tags{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center}
+#mgmt[data-s="account"] .v5job{padding-top:8px;border-top:1px solid var(--line2);display:flex;align-items:center;gap:5px}
+#mgmt[data-s="account"] .v8rem{display:flex;flex-wrap:wrap;gap:4px}#mgmt[data-s="account"] .v8rem .btn{height:28px;padding:0 9px;font-size:12px;gap:4px}#mgmt[data-s="account"] .v8rem .btn[disabled]{opacity:.45;cursor:default}
+#mgmt[data-s="account"] [hidden],#mgmt [data-account-gpu]:empty{display:none}
+#mgmt[data-s="account"] .v5dn b,#mgmt[data-s="account"] [id^="info-"]{overflow-wrap:anywhere}
+#mgmt [data-pair-host]{margin-bottom:12px}
+#mgmt [data-pair-form] .srow{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+#mgmt [data-pair-form] label.sl{flex:1 1 140px;min-width:0;font-size:12px;gap:5px}
+#mgmt [data-pair-form] input.field{width:100%;min-width:0}
+#mgmt [data-pair-form] select.field{width:auto}
+#mgmt [data-pair-form] code{flex:1 1 220px;overflow-wrap:anywhere;user-select:all;white-space:pre-wrap}

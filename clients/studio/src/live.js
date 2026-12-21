@@ -63,7 +63,11 @@ async function liveShell() {
   void liveResearchStart();
   await livePending();
   render();
-  if (['auto','memory','connectors'].includes(S.mg.s)) renderMgmt();
+  if (!S.mg.s && new URLSearchParams(location.search).get('settings') === 'account') {
+    if (typeof loadSettings === 'function') await loadSettings();
+    if (!S.mg.s) Object.assign(S.mg, {s:'account', ws:'all', bot:null});
+  }
+  if (['auto','memory','connectors','account'].includes(S.mg.s)) renderMgmt();
   loadMessages(S.ws, S.conv[S.ws]);
 }
 function spaceOfScope(scope) {

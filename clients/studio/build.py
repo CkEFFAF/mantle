@@ -50,6 +50,7 @@ def main() -> None:
         "automation.js",
         "connector-loader.js",
         "memory-loader.js",
+        "account-loader.js",
         "research-notices.js",
         "research-queue.js",
         "research-auto.js",
@@ -101,6 +102,12 @@ def main() -> None:
     (DIST / "memory-access.js").write_text(access, encoding="utf-8")
     connectors = (ROOT / "src/connectors.js").read_text(encoding="utf-8")
     (DIST / "connectors.js").write_text(connectors, encoding="utf-8")
+    pairing = (ROOT / "src/device-pairing.js").read_text(encoding="utf-8")
+    account = (ROOT / "src/account-devices.js").read_text(encoding="utf-8")
+    account = account.replace("./device-pairing.js'", f"./device-pairing.js?v={tag(pairing)}'")
+    (DIST / "device-pairing.js").write_text(pairing, encoding="utf-8", newline="\n")
+    (DIST / "account-devices.js").write_text(account, encoding="utf-8", newline="\n")
+    live = live.replace("__ACCOUNT_TAG__", tag(account))
     js, learning_prototype = split_learning(js)
     live, learning_live = split_learning(live)
     if not learning_prototype or not learning_live:

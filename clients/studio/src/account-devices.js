@@ -1,0 +1,248 @@
+import { bindPairing } from './device-pairing.js';
+
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const UNAVAILABLE = '—';
+const SECURITY = '/settings/security';
+const OS_NAMES = new Map([['darwin', 'macOS'], ['windows', 'Windows'], ['linux', 'Linux']]);
+const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
+
+const isId = value => typeof value === 'string' && UUID.test(value);
+const nonempty = value => typeof value === 'string' && value.trim();
+const hasSize = value => Number.isFinite(value) && value > 0;
+const canReadInventory = row => !row.shared_by || row.permissions?.['device.manage'] === true;
+
+async function browserGet(path) {
+  const response = await fetch(path, {
+    method: 'GET',
+    mode: 'same-origin',
+    credentials: 'same-origin',
+    cache: 'no-store',
+    redirect: 'error',
+    headers: { Accept: 'application/json' },
+  });
+  if (!response.ok) throw Object.assign(new Error('Request failed'), { status: response.status });
+  return response.json();
+}
+
+async function verifyIdentity(get, expected) {
+  const profile = await get('/v1/me');
+  if (!isId(profile?.user_id) || (expected && profile.user_id !== expected)) {
+    throw Object.assign(new Error('Identity changed'), { status: 401 });
+  }
+  return profile.user_id;
+}
+
+async function optional(get, path) {
+  try {
+    return await get(path);
+  } catch (error) {
+    if (error?.status === 401) throw error;
+    return null;
+  }
+}
+
+async function deviceList(get, active) {
+  const rows = new Map();
+  const cursors = new Set();
+  let cursor = null;
+  do {
+    if (!active()) return [];
+    const query = new URLSearchParams({ limit: '100' });
+    if (cursor) query.set('cursor', cursor);
+    const page = await get('/v1/devices?' + query);
+    if (!Array.isArray(page?.items)) throw new Error('Invalid device page');
+    for (const row of page.items) {
+      if (isId(row?.id) && nonempty(row.name)) rows.set(row.id, row);
+    }
+    cursor = page.next_cursor;
+    if (cursor != null && (!isId(cursor) || cursors.has(cursor))) {
+      throw new Error('Invalid device cursor');
+    }
+    cursors.add(cursor);
+  } while (cursor);
+  return [...rows.values()].filter(row => !row.revoked_at);
+}
+
+async function loadDevices(get, active) {
+  try {
+    const rows = await deviceList(get, active);
+    if (!rows.length || !active()) return [];
+    const graph = rows.some(row => !row.shared_by) ? await optional(get, '/v1/devices/graph') : null;
+    const nodes = new Map(Array.isArray(graph?.devices)
+      ? graph.devices.filter(node => isId(node?.id)).map(node => [node.id, node])
+      : []);
+    const readable = rows.filter(canReadInventory);
+    const inventories = new Map();
+    // Inventory is one request per eligible device. Bound concurrent requests on large lists.
+    for (let offset = 0; offset < readable.length && active(); offset += 8) {
+      await Promise.all(readable.slice(offset, offset + 8).map(async row => {
+        const inventory = await optional(get, '/v1/devices/' + row.id + '/inventory');
+        inventories.set(row.id, { sharedBy: row.shared_by, inventory });
+      }));
+    }
+    // Ownership and share permissions can change while topology and inventory are loading.
+    const current = await deviceList(get, active);
+    return current.map(row => {
+      const received = inventories.get(row.id);
+      const inventory = received && received.sharedBy === row.shared_by && canReadInventory(row)
+        ? received.inventory : null;
+      return { row, inventory, node: nodes.get(row.id) };
+    });
+  } catch (error) {
+    if (error?.status === 401) throw error;
+    return null;
+  }
+}
+
+function routeLabel(device) {
+  const { row, node } = device;
+  if (row.shared_by || !Array.isArray(node?.path)) return UNAVAILABLE;
+  if (!node.path.length) return '不可达';
+  if (node.online !== true || node.path.at(-1) !== row.id || !node.path.every(isId)) return UNAVAILABLE;
+  return node.path.length === 1 ? '直连' : '经中继';
+}
+
+function inventoryFields(inventory) {
+  const data = inventory?.data;
+  const excluded = new Set(Array.isArray(inventory?.excluded) ? inventory.excluded : []);
+  const category = key => excluded.has(key) ? null : data?.[key];
+  const system = category('system');
+  const processor = category('processor_memory');
+  const accelerators = category('accelerators')?.gpus;
+  const agents = category('agents_models');
+  const family = nonempty(system?.family);
+  const os = [OS_NAMES.get(family) || family, nonempty(system?.version), nonempty(system?.architecture)]
+    .filter(Boolean).join(' ');
+  const ram = hasSize(processor?.ram_bytes)
+    ? (processor.ram_bytes / 2 ** 30).toLocaleString('zh-CN', { maximumFractionDigits: 1 }) + ' GiB 内存'
+    : '';
+  const gpu = Array.isArray(accelerators) ? accelerators
+    .filter(item => nonempty(item?.model))
+    .map(item => item.model + (hasSize(item.vram_gb) ? ' · ' + item.vram_gb + ' GB' : '')) : [];
+  const tags = [['claude', 'Claude Code'], ['codex', 'Codex'], ['ollama', 'Ollama']]
+    .filter(([id]) => agents?.[id] === true).map(([, label]) => label);
+  const grouped = new Map();
+  for (const name of gpu) grouped.set(name, (grouped.get(name) || 0) + 1);
+  const models = [...grouped].map(([name, count]) => count > 1 ? count + ' × ' + name : name);
+  const hw = [...models, ram, nonempty(processor?.model)].filter(Boolean).join(' · ');
+  return { os, hw, tags };
+}
+
+function bindGpu(root, shell, active) {
+  const panels = root.querySelectorAll?.('[data-account-gpu]') || [];
+  for (const panel of panels) {
+    const paint = () => {
+      panel.replaceChildren();
+      if (!active()) return;
+      const samples = shell.gpuDisplay?.().groups.get(panel.dataset.accountGpu);
+      if (!samples?.length) return;
+      const bars = document.createElement('div');
+      bars.className = 'v5gpu';
+      bars.setAttribute('aria-label', 'GPU 占用');
+      for (const sample of samples) {
+        const bar = document.createElement('span'), fill = document.createElement('i');
+        bar.title = 'GPU ' + sample.index + ' · ' + sample.util + '%';
+        fill.style.height = Math.max(5, sample.util) + '%';
+        if (sample.util > 60) fill.className = 'busy';
+        bar.append(fill);
+        bars.append(bar);
+      }
+      const count = document.createElement('small');
+      count.className = 'muted';
+      count.textContent = samples.filter(item => item.state !== 'free').length + '/' + samples.length + ' 张在用';
+      bars.append(count);
+      panel.append(bars);
+    };
+    panel.addEventListener('mantle-gpu', paint);
+    paint();
+  }
+  if (panels.length) shell.liveGpuBind?.();
+}
+
+function renderCard(device, { ic, esc }) {
+  const { row, inventory } = device;
+  const { os, hw, tags } = inventoryFields(inventory);
+  const online = row.status === 'online';
+  const seen = typeof row.last_seen_at === 'string' ? Date.parse(row.last_seen_at) : NaN;
+  const name = esc(row.name);
+  if (row.shared_by) tags.unshift(row.permissions?.['device.manage'] === true ? '共享 · 可管理' : '共享');
+  return `<div class="v5dev ${online ? '' : 'off'}"><div class="v5dh"><span class="v5di">${ic('monitor',16)}</span><div class="v5dn"><b>${name}</b><span class="v4st ${online ? 'on' : ''}"><i></i>${online ? '在线' : '离线'}${Number.isFinite(seen) ? '<small> · 最后心跳 ' + esc(dateTime.format(seen)) + '</small>' : ''}</span></div><button class="iconbtn sm" type="button" aria-controls="info-${row.id}" aria-expanded="false" aria-label="管理 ${name}">${ic('gear',14)}</button></div>
+    <dl class="v5kv"><dt>系统</dt><dd title="${esc(os)}">${esc(os || UNAVAILABLE)}</dd><dt>硬件</dt><dd title="${esc(hw)}">${esc(hw || UNAVAILABLE)}</dd><dt>网络</dt><dd>${routeLabel(device)}</dd><dt>仓库</dt><dd>${UNAVAILABLE}</dd></dl>
+    <div id="info-${row.id}" class="small muted" hidden>${esc(hw || os || row.name)}${row.client_version ? '<br>客户端 ' + esc(row.client_version) : ''}${Number.isFinite(Date.parse(row.certificate_expires_at)) ? '<br>证书到期 ' + esc(dateTime.format(Date.parse(row.certificate_expires_at))) : ''}</div>
+    ${online && !row.shared_by ? '<div data-account-gpu="' + row.id + '"></div>' : ''}
+    <div class="v5tags">${tags.map(tag => `<span class="pill2">${esc(tag)}</span>`).join('')}</div>
+    <div class="v8rem">${[['终端','term'],['浏览器','globe'],['桌面','monitor'],['USB 手机','phone']].map(([label, icon]) =>
+      `<button type="button" class="btn sm2" disabled title="此处暂不支持${label}远程控制">${ic(icon,13)}${label}</button>`).join('')}</div>
+    <div class="v5job small muted">远程控制暂不可用</div></div>`;
+}
+
+export function installAccountDevices(shell) {
+  const { S, SEC, LIVE, API, mgH, sgroup, srow, ic } = shell;
+  const prototype = SEC.account;
+  const get = API?.get ? path => API.get(path) : browserGet;
+  let sequence = 0;
+  const securityLink = label => `<a class="btn sm2" href="${SECURITY}">${label}</a>`;
+  const blocked = (label, classes = '') =>
+    `<button class="btn sm2${classes}" type="button" disabled title="此处暂不支持${label}">${label}</button>`;
+  SEC.account = () => {
+    const revision = ++sequence;
+    if (!LIVE.on) return prototype?.() || mgH('账号与设备', '正在读取账号…');
+    const accountId = () => LIVE.uid ?? LIVE.me?.user_id;
+    const owner = accountId(), workspace = S.mg.ws;
+    queueMicrotask(async () => {
+      const panel = document.querySelector(`#mgmt [data-account-devices="${revision}"]`);
+      const devicePanel = panel?.nextElementSibling;
+      const active = () => panel?.isConnected && devicePanel?.isConnected && revision === sequence &&
+        LIVE.on && accountId() === owner && S.mg.s === 'account' && S.mg.ws === workspace;
+      if (!active()) return;
+      const passkeys = panel.querySelector('[data-account-passkeys]');
+      const sessions = panel.querySelector('[data-account-sessions]');
+      const total = devicePanel.querySelector('[data-account-device-count]');
+      const cards = devicePanel.querySelector('[data-account-device-cards]');
+      try {
+        const identity = await verifyIdentity(get, owner);
+        if (!active()) return;
+        const [mfa, signedIn, devices] = await Promise.all([
+          optional(get, '/v1/me/mfa'),
+          optional(get, '/v1/me/sessions'),
+          loadDevices(get, active),
+        ]);
+        if (!active()) return;
+        await verifyIdentity(get, identity);
+        if (!active()) return;
+        SEC.detachPairing = bindPairing(devicePanel, { owner: identity, live: LIVE, active, refresh: shell.renderMgmt });
+        passkeys.textContent = Array.isArray(mfa?.passkeys) ? `${mfa.passkeys.length} 个通行密钥` : '无法读取通行密钥';
+        sessions.textContent = Array.isArray(signedIn) ? `${signedIn.length} 个有效会话` : '无法读取会话';
+        if (devices) total.textContent = `在线 ${devices.filter(device => device.row.status === 'online').length} / ${devices.length}`;
+        cards.innerHTML = devices?.length ? devices.map(device => renderCard(device, shell)).join('') :
+          `<p class="small muted" role="status">${devices ? '暂无可用设备。' : '设备加载失败，请重新打开设置。'}</p>`;
+        cards.onclick = event => {
+          const button = event.target.closest('button[aria-controls]');
+          if (!button || !active()) return;
+          const info = button.closest('.v5dev').querySelector('[id^="info-"]');
+          info.hidden = !info.hidden;
+          button.setAttribute('aria-expanded', String(!info.hidden));
+        };
+        bindGpu(cards, shell, active);
+      } catch (error) {
+        if (!active()) return;
+        passkeys.textContent = '无法读取通行密钥';
+        sessions.textContent = '无法读取会话';
+        total.textContent = '';
+        cards.textContent = error?.status === 401 ? '请重新登录后查看设备。' : '设备加载失败，请重新打开设置。';
+      }
+    });
+    return mgH('账号与设备', '登录方式、已配对的设备和你的数据。') +
+      `<div class="v4cols" data-account-devices="${revision}">` +
+      sgroup('登录',
+        srow('密码', '', securityLink('修改')) +
+        srow('通行密钥', '<span data-account-passkeys>正在读取…</span>', securityLink('管理')) +
+        srow('已登录的会话', '<span data-account-sessions>正在读取…</span>', securityLink('查看'))) +
+      sgroup('数据',
+        srow('导出全部数据', '对话、记忆、资料库、集合', blocked('导出')) +
+        srow('删除账号', '需要再次验证身份，不可恢复', blocked('删除', ' danger'))) +
+      `</div><section class="sgroup"><h3 style="display:flex;align-items:center;gap:8px">设备 <span class="small muted" style="font-weight:400" data-account-device-count></span><button type="button" class="link small" style="margin-left:auto" data-pair-open aria-expanded="false" aria-controls="account-pairing" disabled>${ic('plus',12)} 配对新设备</button></h3>
+       <div id="account-pairing" data-pair-host hidden></div>
+       <div class="v5devs" data-account-device-cards aria-live="polite"><p class="small muted" role="status">正在读取设备…</p></div></section>`;
+  };
+}

@@ -4,7 +4,7 @@
 const gpuLifetime = 120000, gpuInterval = 10000;
 let researchGpu = null;
 const gpuVisible = () => document.visibilityState === 'visible' &&
-  !!document.querySelector('[data-live-gpu],[data-resource-gpu]');
+  !!document.querySelector('[data-live-gpu],[data-resource-gpu],[data-account-gpu]');
 const gpuCurrent = s => !!s && researchGpu===s && s.scope===liveResearchScope() && s.owner===LIVE.uid;
 const gpuNumber = (v,max) => Number.isSafeInteger(v) && v>=0 && v<=max;
 const gpuLabel = (name,fallback) => typeof name==='string' && /^[\p{L}\p{M}\p{N} ._()+®™-]{1,120}$/u.test(name)
@@ -60,6 +60,9 @@ function gpuCards(s,devices,queue,samples) {
 }
 
 function gpuPaint() {
+  for (const panel of document.querySelectorAll('[data-account-gpu]')) {
+    panel.dispatchEvent(new Event('mantle-gpu'));
+  }
   for (const panel of document.querySelectorAll('[data-live-gpu]')) panel.outerHTML = liveGpuPanel();
   liveResourcePaint();
 }
