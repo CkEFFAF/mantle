@@ -1,6 +1,7 @@
-// W-06. The parent settings view owns the account and the workspace selection.
+// The parent settings view owns the account and the workspace selection.
 export function mount(root,{ws,uid,active,API,bots,stepUp,esc,ic,mgH,MKIND,TIER}) {
   let rows=[], grants=[], selected=null, cursor=null, tab='browse', seq=0, busy=false;
+  let refreshAudit;
   const filters={q:'',kind:'',tier:''};
   const names=new Map(bots.map(b=>[b.id,b.name]));
   const sensitivity={normal:'普通',personal:'个人',sensitive:'敏感'};
@@ -33,15 +34,17 @@ export function mount(root,{ws,uid,active,API,bots,stepUp,esc,ic,mgH,MKIND,TIER}
   }
   function render(message='') {
     const pending=grants.filter(g=>g.state==='pending').length;
-    const body=tab==='pending'?`<div class="mbrowse three"><div class="mlist" style="grid-column:span 2">${grants.map((g,i)=>grantActions(g,i,true)).join('')||'<p class="small muted">暂无敏感读取申请或授权</p>'}</div>${detail(selected)}</div>`:
+    const body=tab==='audit'?'<div data-memory-audit></div>':tab==='pending'?`<div class="mbrowse three"><div class="mlist" style="grid-column:span 2">${grants.map((g,i)=>grantActions(g,i,true)).join('')||'<p class="small muted">暂无敏感读取申请或授权</p>'}</div>${detail(selected)}</div>`:
       `<div class="mbrowse three"><form class="mfilt"><label class="ksearch">${ic('searchS',13)}<input aria-label="搜索记忆" name="q" maxlength="200" placeholder="搜索记忆" value="${esc(filters.q)}"></label>
       <b class="small muted">层级</b><div class="tchips">${[['','全部'],...Object.entries(TIER).map(([k,v])=>[k,v[0]])].map(([k,v])=>`<button type="button" class="tchip nob" aria-pressed="${filters.tier===k}" data-tier="${k}">${v}</button>`).join('')}</div>
       <b class="small muted">类型</b><div class="tchips">${[['','全部'],...Object.entries(MKIND)].map(([k,v])=>`<button type="button" class="tchip nob" aria-pressed="${filters.kind===k}" data-kind="${k}">${v}</button>`).join('')}</div></form>
       <div class="mlist">${rows.map(card).join('')||'<p class="small muted">没有符合的记忆</p>'}${cursor?btn('more','加载更多'):''}</div>${detail(selected)}</div>`;
     root.innerHTML=mgH('记忆',ws==='all'?'个人及各工作面的记忆':'此工作面和成员 Bot 的记忆',btn('refresh','刷新'))+
       `<div class="mtabs" role="tablist"><button role="tab" data-mem-op="browse" aria-selected="${tab==='browse'}">${ic('grid',14)}浏览</button>
-      <button role="tab" data-mem-op="pending" aria-selected="${tab==='pending'}">${ic('inbox',14)}待处理${pending?' <em>'+pending+'</em>':''}</button></div>
+      <button role="tab" data-mem-op="pending" aria-selected="${tab==='pending'}">${ic('inbox',14)}待处理${pending?' <em>'+pending+'</em>':''}</button>
+      <button role="tab" data-mem-op="audit" aria-selected="${tab==='audit'}">${ic('audit',14)}审计</button></div>
       <div class="small muted" role="status">${esc(message)}</div><div class="mtb">${body}</div>`;
+    refreshAudit=tab==='audit'?mountAudit(root.querySelector('[data-memory-audit]'),{uid,active,API,names,esc}):null;
   }
   async function load(more=false,message='') {
     const id=++seq;
@@ -64,7 +67,7 @@ export function mount(root,{ws,uid,active,API,bots,stepUp,esc,ic,mgH,MKIND,TIER}
       }
     }
   }
-  root.addEventListener('submit',e=>{e.preventDefault();if(!busy){filters.q=e.target.elements.q.value.trim();load()}});
+  root.addEventListener('submit',e=>{if(tab==='browse'){e.preventDefault();if(!busy){filters.q=e.target.elements.q.value.trim();load()}}});
   root.addEventListener('change',e=>{
     if (e.target.name==='mode') root.querySelector('[data-reader-list]').hidden=e.target.value!=='bots';
   });
@@ -72,6 +75,9 @@ export function mount(root,{ws,uid,active,API,bots,stepUp,esc,ic,mgH,MKIND,TIER}
     const button=e.target.closest('button');
     if (!button || !active() || busy) return;
     const {memOp:op,memId,kind,tier}=button.dataset;
+    if (op==='audit') {if(tab!=='audit'){++seq;tab=op;selected=null;render()}return}
+    if (tab==='audit' && op==='refresh') return refreshAudit();
+    if (tab==='audit' && op!=='browse' && op!=='pending') return;
     const g=grants[button.closest('[data-grant]')?.dataset.grant];
     if (kind!==undefined || tier!==undefined) {
       filters.q=root.querySelector('[name=q]').value.trim();
@@ -80,7 +86,12 @@ export function mount(root,{ws,uid,active,API,bots,stepUp,esc,ic,mgH,MKIND,TIER}
       return load();
     }
     if (op==='refresh' || op==='more') return load(op==='more');
-    if (op==='browse'||op==='pending') {tab=op;selected=null;return load()}
+    if (op==='browse'||op==='pending') {
+      const leavingAudit=tab==='audit';
+      tab=op; selected=null;
+      if (leavingAudit) render();
+      return load();
+    }
     if (memId) {selected=rows.find(m=>m.id===memId);return render()}
     const m=selected;
     const current=()=>active() && button.isConnected;
@@ -118,4 +129,200 @@ export function mount(root,{ws,uid,active,API,bots,stepUp,esc,ic,mgH,MKIND,TIER}
     } finally {busy=button.disabled=false}
   });
   load();
+}
+
+const auditOps={recall:'召回',read:'读取',write:'写入',edit:'编辑',share:'分享',propose:'提议',approve:'批准',
+  reject:'拒绝',reveal_sensitive:'读取敏感记忆',export:'导出',forget:'忘记'};
+const auditActors={user:'用户',bot:'Bot',member_bot:'成员 Bot',system:'系统',token:'令牌'};
+const auditContexts={run:'运行',task:'任务',routine:'例程',conversation:'对话',import:'导入',maintenance:'维护'};
+const auditDecisions={allow:'允许',deny:'拒绝',ask:'等待批准',approved_once:'本次批准',approved_always:'长期允许'};
+const auditReasons={sensitive_requires_approval:'敏感记忆需要批准',reader_not_allowed:'不在可读范围',audit_export:'导出审计记录',
+  compiler_candidates:'编译候选，尚未筛选',visibility_check:'复核可见性',learning_projection:'学习知识关联'};
+const auditUuid=v=>typeof v==='string' && v.length===36 && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(v);
+const auditTime=v=>typeof v==='string' && /(?:Z|[+-]\d{2}:\d{2})$/.test(v) && Number.isFinite(Date.parse(v));
+const auditCursor=v=>{
+  if (v===null) return true;
+  if (typeof v!=='string' || v.length>140) return false;
+  const [stamp,key,...rest]=v.split('|');
+  return !rest.length && auditTime(stamp) && key?.startsWith('access:') && auditUuid(key.slice(7));
+};
+
+function mountAudit(panel,{uid,active,API,names,esc}) {
+  const url='/v1/memory/audit', limit=40;
+  const activePanel=()=>active() && panel.isConnected;
+  const btn=(action,label)=>`<button type="button" class="btn sm2" data-ma-action="${action}">${label}</button>`;
+  const input=(name,label,options)=>`<label class="small">${label}<input class="field" name="${name}" ${options}></label>`;
+  panel.innerHTML=`<form class="bopts" aria-label="筛选记忆审计">
+    <label class="small">空间<select name="space" class="field"><option value="">我的记忆</option></select></label>
+    ${input('actor','操作者 ID','maxlength="36" size="16" list="memAuditActors"')}
+    <datalist id="memAuditActors">${[...names].filter(([id])=>auditUuid(id)).map(([id,name])=>`<option value="${id}" label="${esc(name)}"></option>`).join('')}</datalist>
+    <label class="small">操作<select name="op" class="field"><option value="">全部</option>${Object.entries(auditOps).map(([op,label])=>`<option value="${op}">${label}</option>`).join('')}</select></label>
+    ${input('memory_id','记忆 ID','maxlength="36" size="16"')}
+    ${input('from','开始时间','type="datetime-local"')}${input('to','结束时间','type="datetime-local"')}
+    <button class="btn sm2" type="submit">筛选</button>${btn('export','导出')}${btn('export-more','导出下一页')}
+    </form><p class="small muted" data-ma-status role="status"></p>
+    <div class="tablewrap" style="overflow-x:auto"><table class="ptab"><thead><tr>${['时间','谁','动作','记忆','范围','用途','结果'].map(label=>`<th scope="col">${label}</th>`).join('')}</tr></thead><tbody></tbody></table></div>
+    <div>${btn('more','加载更多')}</div><aside data-ma-detail hidden></aside>`;
+  const form=panel.querySelector('form'), table=panel.querySelector('tbody'), status=panel.querySelector('[data-ma-status]');
+  const detail=panel.querySelector('[data-ma-detail]'), space=form.elements.space;
+  const more=panel.querySelector('[data-ma-action="more"]'), exportBtn=panel.querySelector('[data-ma-action="export"]');
+  const exportMore=panel.querySelector('[data-ma-action="export-more"]');
+  const base=()=>new URLSearchParams({view:'access',limit});
+  let filters=base(), next=null, csvNext=null, csvPages=0, detailSeq=0, querySeq=0;
+  let loading=false, exporting=false, retention=null;
+  const csvCursors=new Set(), cursors=new Set(), ids=new Set();
+  function updateControls() {
+    more.hidden=!next; more.disabled=loading;
+    exportMore.hidden=!csvNext; exportBtn.disabled=exportMore.disabled=loading || exporting || retention===null;
+  }
+  function say(message='') {
+    status.textContent=[retention===null?'':`审计记录保留 ${retention} 天。`,message].filter(Boolean).join(' ');
+  }
+  async function loadSpaces() {
+    try {
+      const data=await API.get('/v1/groups');
+      if (!activePanel() || !Array.isArray(data?.items) || data.items.length>200) return;
+      for (const group of data.items) {
+        if (auditUuid(group?.id) && typeof group.name==='string' && group.name.length<=80) {
+          space.add(new Option(group.name,'group:'+group.id));
+        }
+      }
+    } catch { /* Personal audit remains available. */ }
+  }
+  const owner=()=>filters.get('space')?{kind:'group',id:filters.get('space').slice(6)}:{kind:'user',id:uid};
+  const link=(kind,id)=>`<button type="button" class="link small" data-ma-link="${kind}" data-id="${id}" aria-label="${kind==='run'?'查看运行':'查看记忆'} ${id}">${id.slice(0,8)}</button>`;
+  function row(r) {
+    const expected=owner();
+    const scope=expected.kind+':'+expected.id;
+    if (!auditUuid(r?.id) || r.owner?.id!==expected.id || r.owner.kind!==expected.kind || !auditTime(r.at) ||
+        !auditUuid(r.actor?.id) || !Object.hasOwn(auditActors,r.actor.kind) || !Object.hasOwn(auditOps,r.op) ||
+        !Object.hasOwn(auditDecisions,r.decision) || !Array.isArray(r.memory_ids) ||
+        r.memory_ids.length>32 || !r.memory_ids.every(auditUuid) ||
+        (r.scope_id!==null && (typeof r.scope_id!=='string' || r.scope_id.length>1024 ||
+          (r.scope_id!==scope && !r.scope_id.startsWith(scope+'/')))) ||
+        (r.context!==null && (!auditUuid(r.context?.id) || !Object.hasOwn(auditContexts,r.context.kind)))) throw Error();
+    const actor=names.get(r.actor.id)||auditActors[r.actor.kind];
+    const context=r.context, purpose=context?(context.kind==='run'?'运行 '+link('run',context.id):auditContexts[context.kind]+' · '+context.id.slice(0,8)):'—';
+    const tone=r.decision==='deny'?'bad2':r.decision==='ask'?'f-open':'run';
+    const reason=Object.hasOwn(auditReasons,r.reason)?`<small class="muted" style="display:block">${auditReasons[r.reason]}</small>`:'';
+    return `<tr data-ma-row="${r.id}"><td class="small num"><time datetime="${esc(r.at)}">${esc(new Date(r.at).toLocaleString('zh-CN'))}</time></td>
+      <td class="small">${esc(actor)}<small class="muted" style="display:block">${r.actor.id}</small></td><td class="small">${auditOps[r.op]}</td>
+      <td class="small">${r.memory_ids.map(id=>link('memory',id)).join(' ')||'—'}</td><td class="small">${esc(r.scope_id || (expected.kind==='group'?'共享空间':'个人'))}</td>
+      <td class="small muted">${purpose}</td><td><span class="pill2 ${tone}">${auditDecisions[r.decision]}</span>${reason}</td></tr>`;
+  }
+  function closeDetail() { ++detailSeq; detail.hidden=true; detail.replaceChildren() }
+  function clearResults() {
+    ids.clear(); cursors.clear(); csvCursors.clear(); next=csvNext=null; csvPages=0; exporting=false;
+    table.replaceChildren(); retention=null; closeDetail();
+  }
+  function unavailable() {
+    ++querySeq;
+    filters=new URLSearchParams(filters);
+    loading=false; clearResults(); updateControls(); say('审计空间不可用。');
+  }
+  async function load(cursor=null) {
+    const request=++querySeq, query=new URLSearchParams(filters);
+    if (cursor) query.set('cursor',cursor);
+    else clearResults();
+    loading=true; updateControls(); say('正在读取审计记录…');
+    try {
+      const data=await API.get(url+'?'+query);
+      if (!activePanel() || querySeq!==request) return;
+      if (!Array.isArray(data?.items) || data.items.length>limit || data.retention_days!==180 ||
+          !auditCursor(data.next_cursor) || (data.next_cursor && (cursors.has(data.next_cursor) || !data.items.length))) throw Error();
+      const pageIds=new Set(data.items.map(r=>r?.id));
+      if (pageIds.size!==data.items.length || [...pageIds].some(id=>ids.has(id))) throw Error();
+      table.insertAdjacentHTML('beforeend',data.items.map(row).join(''));
+      for (const id of pageIds) ids.add(id);
+      retention=data.retention_days; next=data.next_cursor;
+      if (next) cursors.add(next);
+      say(ids.size?'':'没有符合的审计记录。');
+    } catch (err) {
+      if (!activePanel() || querySeq!==request) return;
+      if (err.status===404) unavailable();
+      else say('无法读取审计记录，请刷新重试。');
+    } finally {
+      if (activePanel() && querySeq===request) {loading=false;updateControls()}
+    }
+  }
+  async function exportPage(cursor) {
+    const selected=filters, query=new URLSearchParams(filters);
+    const current=()=>activePanel() && filters===selected;
+    query.set('format','csv'); query.set('limit','100');
+    if (cursor) query.set('cursor',cursor);
+    exporting=true; updateControls();
+    try {
+      const response=await fetch(url+'?'+query,{credentials:'same-origin',redirect:'error',headers:{Accept:'text/csv'}});
+      if (response.status===401 && current()) location.replace('/login');
+      if (response.status===404 && current()) return unavailable();
+      if (!response.ok || response.headers.get('Content-Type')?.split(';',1)[0].trim()!=='text/csv') throw Error();
+      const continuation=response.headers.get('X-Mantle-Next-Cursor'), file=await response.blob();
+      if (!current()) return;
+      if (!auditCursor(continuation) || (cursor && csvCursors.has(continuation)) || file.size>64*1024) throw Error();
+      if (!cursor) {csvCursors.clear();csvPages=0}
+      const href=URL.createObjectURL(file), download=document.createElement('a');
+      download.href=href; download.download=`mantle-memory-audit-${++csvPages}.csv`; download.click();
+      setTimeout(()=>URL.revokeObjectURL(href),1000);
+      csvNext=continuation;
+      if (csvNext) csvCursors.add(csvNext);
+      say(`已导出第 ${csvPages} 页。`);
+    } catch {
+      if (current()) say('无法导出审计记录，请重试。');
+    } finally {if(current()){exporting=false;updateControls()}}
+  }
+  async function showDetail(kind,id) {
+    const request=++detailSeq, expected=owner(), section=kind==='memory'?'记忆':'运行';
+    const current=()=>activePanel() && request===detailSeq;
+    detail.hidden=false;
+    detail.innerHTML=`<div class="mgcard"><b>${section} ${id}</b><p class="small" data-ma-detail-text>正在读取…</p>${btn('close','关闭')}</div>`;
+    const text=detail.querySelector('[data-ma-detail-text]');
+    try {
+      const item=await API.get((kind==='memory'?'/v1/memory/':'/v1/runs/')+id);
+      if (!current()) return;
+      if (item?.id!==id) throw Error();
+      if (kind==='memory') {
+        if (item.owner_id!==expected.id || item.owner_kind!==expected.kind || typeof item.content!=='string') throw Error();
+        text.textContent=item.content;
+        text.style.whiteSpace='pre-wrap'; text.style.overflowWrap='anywhere';
+      } else {
+        if (typeof item.status!=='string' || item.status.length>32) throw Error();
+        const labels={running:'进行中',paused:'已暂停',waiting:'等待中',done:'已完成',failed:'失败',cancelled:'已取消',lost:'已失联'};
+        text.textContent=Object.hasOwn(labels,item.status)?labels[item.status]:item.status;
+      }
+    } catch {if(current()) text.textContent=`此${section}不可用。`}
+  }
+  form.addEventListener('submit',event=>{
+    event.preventDefault();
+    const data=new FormData(form), query=base();
+    for (const field of ['actor','memory_id']) {
+      const value=data.get(field).trim();
+      if (value && !auditUuid(value)) return say('操作者和记忆 ID 必须是有效的 UUID。');
+      if (value) query.set(field,value.toLowerCase());
+    }
+    for (const field of ['from','to']) {
+      const value=data.get(field);
+      if (!value) continue;
+      const time=new Date(value);
+      if (!Number.isFinite(time.valueOf())) return say('请输入有效的时间。');
+      query.set(field,time.toISOString());
+    }
+    if (query.has('from') && query.has('to') && query.get('from')>query.get('to')) return say('开始时间须早于或等于结束时间。');
+    for (const field of ['op','space']) if (data.get(field)) query.set(field,data.get(field));
+    filters=query;
+    load();
+  });
+  panel.addEventListener('click',event=>{
+    const button=event.target.closest('button');
+    if (!button || !activePanel()) return;
+    const {maAction,maLink,id}=button.dataset;
+    if (maAction==='close') return closeDetail();
+    if (maLink && auditUuid(id)) return showDetail(maLink,id);
+    if (loading) return;
+    if (maAction==='more' && next) return load(next);
+    if (exporting) return;
+    if (maAction==='export') return exportPage(null);
+    if (maAction==='export-more' && csvNext) return exportPage(csvNext);
+  });
+  loadSpaces(); load();
+  return ()=>{filters=new URLSearchParams(filters);return load()};
 }
