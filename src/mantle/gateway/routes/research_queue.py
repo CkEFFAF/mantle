@@ -91,6 +91,11 @@ class QueueReply(_Body):
     recent: list[ItemReply]
 
 
+class ReplyTo(_Body):
+    conversation_id: UUID
+    bot_id: UUID
+
+
 class SubmitBody(_Body):
     scope: str = Field(min_length=1, max_length=1024)
     variant_id: UUID
@@ -101,6 +106,8 @@ class SubmitBody(_Body):
     estimated_seconds: int | None = Field(default=None, strict=True, ge=1, le=2**31 - 1)
     device_id: UUID | None = None
     env: dict[str, str] = Field(default_factory=dict, max_length=32)
+    reply_to: ReplyTo | None = None
+    """The chat and bot to report back to when the run ends (m32 §4.18)."""
 
 
 class OrderBody(_Body):
@@ -320,6 +327,15 @@ async def submit(body: SubmitBody, principal: SdkWriter, service: Service) -> It
             body.workdir,
             resources=resources,
             env=dict(body.env),
+            submitted_by=(
+                {
+                    "kind": "sdk",
+                    "conversation_id": str(body.reply_to.conversation_id),
+                    "bot_id": str(body.reply_to.bot_id),
+                }
+                if body.reply_to
+                else {"kind": "sdk"}
+            ),
         )
     except _HANDLED as error:
         _fail(error)
@@ -429,12 +445,14 @@ async def started(
 
 @router.post("/queue/items/{item_id}/failed", openapi_extra=_WRITE, responses=_ERRORS)
 async def failed(
-    item_id: UUID, body: FailedBody, principal: SdkWriter, service: Service
+    request: Request, item_id: UUID, body: FailedBody, principal: SdkWriter, service: Service
 ) -> ItemReply:
     try:
-        return _item(await service.failed_to_start(principal.tenant(), item_id, body.note))
+        item = await service.failed_to_start(principal.tenant(), item_id, body.note)
     except _HANDLED as error:
         _fail(error)
+    await report_back(request, principal.tenant(), item, f"没能启动：{body.note or '原因未知'}")
+    return _item(item)
 
 
 @router.post("/queue/items/{item_id}/finished", openapi_extra=_WRITE, responses=_ERRORS)
@@ -448,6 +466,7 @@ async def finished(
         _fail(error)
     if item.run_id is not None:
         await _close_after_exit(request, ctx, item, body.exit_code)
+    await report_back(request, ctx, item, None, exit_code=body.exit_code)
     return _item(item)
 
 
@@ -537,3 +556,73 @@ async def _close_after_exit(
         logging.getLogger("mantle.research.sync").warning(
             "Closing the run after process exit failed"
         )
+
+
+_REASONS = {
+    "finished": "完成",
+    "failed": "失败",
+    "crashed": "崩溃",
+    "stopped_by_user": "手动停止",
+    "stopped_by_rule": "止损停止",
+    "stopped_by_bot": "Bot 停止",
+}
+
+
+async def report_back(
+    request: Request,
+    ctx: TenantContext,
+    item: QueueItem,
+    problem: str | None,
+    *,
+    exit_code: int | None = None,
+) -> None:
+    """Continue in the chat that submitted the run (m32 §4.18): post the outcome and hand the bot
+    the record digest so it can analyse the result and decide the next step. Best effort: the
+    queue state is already recorded, so a missing chat or bot only skips the report."""
+    import logging
+
+    from .daily_tasks import hand_to_bot
+    from .research_records import records
+
+    origin = item.submitted_by
+    try:
+        conversation_id = UUID(str(origin.get("conversation_id")))
+        bot_id = UUID(str(origin.get("bot_id")))
+    except ValueError:
+        return
+    try:
+        database = await identity_database(request)
+        clock: Clock = request.app.state.research_clock
+        log = PostgresEventLog(database, clock)
+        archive = PostgresResearchStore(database, log)
+        variant = await archive.get_variant(ctx, item.variant_id)
+        idea = await archive.get_idea(ctx, variant.idea_id)
+        if idea.scope_id != item.scope_id:
+            return
+        outcome = problem
+        if outcome is None and item.run_id is not None:
+            info = await PostgresRunInfoStore(database, log).get(ctx, item.run_id)
+            label = _REASONS.get(str(info.end_reason), str(info.end_reason or "结束"))
+            outcome = label + (f"：{info.end_note}" if info.end_note else "")
+        if outcome is None:
+            outcome = f"进程退出（退出码 {exit_code}）"
+        service = await records(request)
+        brief = await service.digest(ctx, idea.id, variant.id)
+        run = f"运行 {item.run_id}" if item.run_id else "未创建运行"
+        text = (
+            f"【实验结果自动回报】{idea.slug} / {variant.slug}：{outcome}（{run}）。\n"
+            f"请读取实验记录（python -m mantle_sdk record show {idea.id} --variant {variant.id}），"
+            "分析这次变化的原因，把分析写入 record notes，再按项目手册决定下一步。"
+        )
+        await hand_to_bot(
+            request,
+            ctx,
+            bot_id=bot_id,
+            conversation_id=conversation_id,
+            text=text,
+            title=f"分析实验结果 {idea.slug}/{variant.slug}"[:200],
+            brief=brief,
+            source="research.run.report",
+        )
+    except Exception:  # noqa: BLE001 - reporting back must never fail the worker's report
+        logging.getLogger("mantle.research.sync").warning("Reporting a run back to its chat failed")

@@ -216,6 +216,49 @@ async def test_an_acp_agent_runs_in_an_allowed_folder(ops: Operations, tmp_path:
     assert missing.value.code == "not_found"
 
 
+async def test_a_research_chat_reaches_the_agent_as_environment(
+    ops: Operations, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mantle_device.acp import set_agent
+    from mantle_device.operations import research_env
+
+    fake = Path(__file__).with_name("fake_acp_agent.py")
+    set_agent(ops.directory, "fake", [sys.executable, str(fake)])
+    monkeypatch.setenv("MANTLE_TOKEN", "configured-on-device")
+    monkeypatch.delenv("MANTLE_SCOPE", raising=False)
+    work = tmp_path / "work"
+    work.mkdir(exist_ok=True)
+    owner = "0190a000-0000-7000-8000-000000000001"
+    research = {
+        "scope": f"user:{owner}/domain:research/project:vision",
+        "conversation_id": "0190a000-0000-7000-8000-000000000002",
+        "bot_id": "0190a000-0000-7000-8000-000000000003",
+        "task_id": "0190a000-0000-7000-8000-000000000004",
+    }
+
+    async def quiet(level: str, message: str) -> None:
+        return None
+
+    result = await ops.run(
+        "agent.run",
+        {"agent": "fake", "cwd": str(work), "prompt": "env", "research": research},
+        quiet,
+    )
+    seen = json.loads(result["text"])  # type: ignore[index]
+    assert seen == {
+        "MANTLE_BOT_ID": research["bot_id"],
+        "MANTLE_CONVERSATION_ID": research["conversation_id"],
+        "MANTLE_SCOPE": research["scope"],
+        "MANTLE_TASK_ID": research["task_id"],
+        "MANTLE_TOKEN": "configured-on-device",
+    }
+    plain = await ops.run("agent.run", {"agent": "fake", "cwd": str(work), "prompt": "env"}, quiet)
+    assert json.loads(plain["text"]) == {"MANTLE_TOKEN": "configured-on-device"}  # type: ignore[index]
+    assert research_env({**research, "scope": "user:x/domain:daily/project:y"}) is None
+    assert research_env({**research, "bot_id": "not-a-uuid"}) is None
+    assert research_env("nope") is None
+
+
 @pytest.mark.parametrize(
     ("answers", "chosen"),
     [

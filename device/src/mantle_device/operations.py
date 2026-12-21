@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 import platform
+import re
 import socket
 import sys
 import time
@@ -17,6 +18,7 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from mantle_protocol.model_completion import (
     MODEL_COMPLETE,
@@ -38,6 +40,33 @@ from .mcp import PERMISSION_TOOL, ToolRelay
 set_allowed = files.set_allowed
 
 MAX_LINE = 4000
+_SCOPE = re.compile(r"^user:[0-9a-f-]{36}/domain:research/project:[^\s\x00-\x1f]{1,200}$")
+
+
+def research_env(raw: object) -> dict[str, str] | None:
+    """Identifiers of the research project chat a local agent works in (m32 §4.18), as env vars.
+
+    Anything malformed is ignored: the agent then simply runs without the research context.
+    """
+    if not isinstance(raw, dict):
+        return None
+    scope = raw.get("scope")
+    if not isinstance(scope, str) or not _SCOPE.match(scope):
+        return None
+    env = {"MANTLE_SCOPE": scope}
+    for key, name in (
+        ("conversation_id", "MANTLE_CONVERSATION_ID"),
+        ("bot_id", "MANTLE_BOT_ID"),
+        ("task_id", "MANTLE_TASK_ID"),
+    ):
+        value = raw.get(key)
+        try:
+            env[name] = str(UUID(str(value)))
+        except ValueError:
+            return None
+    return env
+
+
 TAIL = 16 * 1024
 MAX_TIMEOUT = 24 * 3600
 FEATURES = (
@@ -240,6 +269,7 @@ class Operations:
         prompt = args.get("prompt")
         if not isinstance(prompt, str) or not prompt.strip():
             raise OperationError("validation_failed", "A prompt is required")
+        extra_env = None if duty else research_env(args.get("research"))
         session = args.get("session_id")
         fallback = args.get("fallback_prompt")
         ask = None
@@ -298,6 +328,7 @@ class Operations:
                     else lambda raw: self._inside(raw, must_exist=False, granted_root=granted_root),
                     emit,
                     session_id=session if isinstance(session, str) else None,
+                    extra_env=extra_env,
                     fallback_prompt=fallback if isinstance(fallback, str) else None,
                     timeout=min(float(args.get("timeout_s", 3600)), MAX_TIMEOUT),
                     mcp_servers=servers,

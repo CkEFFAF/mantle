@@ -788,6 +788,15 @@ run.event("data_reloaded", {"shard": 3})  # 自定义事件（类型自动加前
 - 导出：`python -m mantle_sdk codebase export --out 目录 [--repo …] [--idea …] [--license MIT --holder …] [--include glob]`。从入口和数据、模型、损失文件出发，沿仓库内的导入收集模块。附带配置（疑似密钥值替换为 `<REDACTED>`）、requirements 和许可。根据卡片生成 README，可附加服务器上的概述与实验记录结果表（最佳值加粗）。`EXPORT_REPORT.md` 列出仍需人工检查的本机绝对路径、内网地址和疑似密钥。源码原样复制，不做静默改写。导出目录不能位于仓库内部。
 - Studio 的代码面板会显示「基准代码库」：概述（可编辑，带版本）、框架、数据集、模型结构表、损失和入口。只有设备共享过的摘录才显示「看源码」，点开后在覆盖层内显示带行号的源码，全屏时同样适用。
 
+### 4.18 实现 → 运行 → 回报闭环（2026-12-20 所有者）
+
+所有者在项目会话里吩咐设备上的本地 Agent Bot（Claude Code、Codex 等）实现想法，GPU 设备执行，结果回到同一会话，由 Bot 分析后继续迭代。凭据沿用设备上配置的 `MANTLE_URL` / `MANTLE_TOKEN`，本节不增加新的凭据机制。
+
+- **上下文**：本地 Agent 在科研项目会话中运行时，服务端在 `agent.run` 参数里附 `research {scope, conversation_id, bot_id, task_id}`。设备校验后设成 Agent 进程的环境变量 `MANTLE_SCOPE`、`MANTLE_CONVERSATION_ID`、`MANTLE_BOT_ID`、`MANTLE_TASK_ID`，格式不对就忽略。新会话的提示词前附科研流程说明：读记录和代码库卡片、实现并推送、派生变体、写依据与预期、关联代码、提交队列。继续中的会话不再重复。职能任务不带这部分。
+- **登记**：`python -m mantle_sdk variant code-refs <变体> --repo <名称|UUID> --commit HEAD --path … [--lines a-b] [--role impl|config|data]`，同一文件加提交号的引用会被替换。对应 SDK `variant_code_ref`。
+- **提交**：`queue submit` 从环境变量读取会话和 Bot，作为 `reply_to` 发送，也可以显式传入。服务端把它存进队列项的 `submitted_by`。多卡任务用 `--gpus N`，可以用 `--device` 指定设备。不指定设备时，由服务端在允许的设备里挑空闲 GPU，并设置 `CUDA_VISIBLE_DEVICES`。
+- **回报**：运行结束（worker 上报 finished）或没能启动（failed）时，如果队列项带来源会话，服务端以所有者名义往该会话发一条「实验结果自动回报」，内容有结束原因、说明和读取记录的命令，并给该 Bot 建任务，附实验记录摘要（谱系、依据、分级对比、代码库卡片）。会话已归档或 Bot 已不在会话中时跳过。回报失败不影响队列状态。
+
 ### R-13 止损规则的适用范围与修改
 
 - 编辑和启停直接按属主、规则编号、版本核验，无想法的项目也可管理止损。查询 SDK 适用规则时，指定变体须属于请求项目，否则返回 404。

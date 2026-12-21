@@ -143,6 +143,17 @@ for line in sys.stdin:
     elif method == "session/prompt":
         session = params["sessionId"]
         prompt = params["prompt"][0]["text"]
+        if prompt == "env":
+            seen = {k: v for k, v in os.environ.items() if k.startswith("MANTLE_")}
+            update(
+                session,
+                {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": json.dumps(seen, sort_keys=True)},
+                },
+            )
+            send({"jsonrpc": "2.0", "id": message["id"], "result": {"stopReason": "end_turn"}})
+            continue
         if prompt.endswith("inspect-brief"):
             handoff = Path(".mantle/context.md")
             content = handoff.read_text(encoding="utf-8") if handoff.exists() else None

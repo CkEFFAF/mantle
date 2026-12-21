@@ -171,6 +171,9 @@ class World:
         return [m for m in page if m.author_kind == "bot"]
 
 
+RESEARCH = f"user:{ALICE.user_id}/domain:research/project:vision"
+
+
 async def _world(
     prepare: PrepareBriefs | None = None,
     *,
@@ -179,6 +182,7 @@ async def _world(
     ledger=None,
     questions=None,
     records=None,
+    research: bool = False,
 ) -> World:
     clock = FakeClock(START)
     events = InMemoryEventLog(clock)
@@ -298,9 +302,12 @@ async def _world(
         model=ScriptedModel([]),
         access=access,
     )
-    conversation = await conversations.create(
-        ALICE, ConversationDraft(ids(), "direct", root, None, (BOT,)), START
+    draft = (
+        ConversationDraft(ids(), "project", RESEARCH, None, (BOT,))
+        if research
+        else ConversationDraft(ids(), "direct", root, None, (BOT,))
     )
+    conversation = await conversations.create(ALICE, draft, START)
     return World(supervisor, device, access, tasks, conversations, conversation, clock)
 
 
@@ -801,3 +808,38 @@ async def test_mcp_owner_approval_resumes_the_exact_request_before_the_next_agen
     assert "completed the approved records.put" in world.device.prompts[-1]["prompt"]
     (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
     assert task.status == "done"
+
+
+async def test_research_chat_tells_the_agent_its_project_and_how_to_use_the_sdk() -> None:
+    world = await _world(research=True)
+    await world.say("Implement edge pooling as a new variant")
+    (pending,) = await world.access.approvals(ALICE)
+    await world.supervisor.decide_approval(ALICE, pending.id, APPROVE_ALWAYS)
+    await world.supervisor.wait_idle()
+    (first,) = world.device.prompts
+    (task,) = await world.tasks.list_tasks(ALICE, TaskFilter())
+    assert first["research"] == {
+        "scope": RESEARCH,
+        "conversation_id": str(world.conversation.id),
+        "bot_id": str(BOT),
+        "task_id": str(task.id),
+    }
+    prompt = str(first["prompt"])
+    assert prompt.startswith("[Mantle 科研项目上下文]")
+    assert "queue submit" in prompt and "Implement edge pooling" in prompt
+    await world.say("Also try a second seed")
+    second = world.device.prompts[-1]
+    assert second["session_id"] == "sess-1"
+    assert second["prompt"] == "Also try a second seed"  # the live session already has it
+    assert second["research"] == {**first["research"], "task_id": second["research"]["task_id"]}
+
+
+async def test_ordinary_chat_sends_no_research_context() -> None:
+    world = await _world()
+    await world.say("Fix the failing test")
+    (pending,) = await world.access.approvals(ALICE)
+    await world.supervisor.decide_approval(ALICE, pending.id, APPROVE_ALWAYS)
+    await world.supervisor.wait_idle()
+    (first,) = world.device.prompts
+    assert "research" not in first
+    assert "Mantle 科研项目上下文" not in str(first["prompt"])

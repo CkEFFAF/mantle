@@ -317,6 +317,7 @@ async def run_agent(
     ask: Ask | None = None,
     permission_wait: float = PERMISSION_WAIT_S,
     duty: bool = False,
+    extra_env: dict[str, str] | None = None,
 ) -> dict[str, object]:
     """Run one prompt turn and return the stop reason, the reply text and the session id."""
     if sys.platform == "win32":
@@ -331,7 +332,7 @@ async def run_agent(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
         limit=MAX_LINE,
-        env=dict(os.environ),
+        env={**os.environ, **(extra_env or {})},
         start_new_session=sys.platform != "win32",
     )
     servers = list(mcp_servers or [])

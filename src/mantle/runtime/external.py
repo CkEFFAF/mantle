@@ -61,6 +61,7 @@ from .agent_meter import invoke_agent, launch_description, launch_scope, select_
 from .agent_questions import AgentQuestions
 from .devices import DeviceBridge, DeviceOffline, InvokeOutcome
 from .model import Message
+from .research_context import agent_research_context
 from .tasks import TaskService
 from .tool_permissions import ToolPermissions
 from .tools import ToolContext, ToolError, ToolResult
@@ -642,6 +643,14 @@ class ExternalRuntime:
             "timeout_s": AGENT_TIMEOUT_S,
             **scope,
         }
+        research = agent_research_context(
+            handle.task.scope_id, handle.task.conversation_id, bot.id, handle.task.id
+        )
+        if research is not None and not scope:
+            args["research"] = research[0]
+            preface = research[1]
+        else:
+            preface = ""
         if saved is not None:
             args["session_id"] = saved.id
             fallback_turns = turns
@@ -677,6 +686,11 @@ class ExternalRuntime:
                 yield RunEvent("error", "The agent context is unavailable", {"code": "context"})
                 await self._end(handle, Transition("failed", error_code="agent_context"))
                 return
+        if preface:
+            # A continued agent session already has it; a fresh one (or the fallback) needs it.
+            for field in ("fallback_prompt",) if saved is not None else ("prompt",):
+                if field in args and isinstance(args[field], str):
+                    args[field] = f"{preface}\n{args[field]}"
         note = handle.run.checkpoint.get("mcp_completed")
         if isinstance(note, str):
             for field in ("prompt", "fallback_prompt"):

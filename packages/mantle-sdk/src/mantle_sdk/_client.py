@@ -341,6 +341,37 @@ class Client:
             body["code_refs"] = [dict(r) for r in code_refs]
         return self._object("POST", "/v1/research/variants", body)
 
+    def variant_code_ref(
+        self,
+        variant_id: str,
+        repo: str,
+        commit: str,
+        path: str,
+        *,
+        lines: tuple[int, int] | None = None,
+        role: str | None = None,
+        scope: str | None = None,
+    ) -> dict[str, Any]:
+        """Link a committed file (optionally a line range) to a variant; same file+commit replaces."""
+        if role not in (None, "impl", "config", "data"):
+            raise MantleError("Expected role impl, config or data")
+        repo_id = self.repo_id(repo, scope=scope)
+        current = self.variant(_research_id(variant_id))
+        ref: dict[str, Any] = {"repo_id": repo_id, "commit": commit, "path": path}
+        if lines:
+            ref["lines"] = [int(lines[0]), int(lines[1])]
+        if role:
+            ref["role"] = role
+        refs = [
+            r
+            for r in current.get("code_refs") or []
+            if (r.get("repo_id") or r.get("repo"), r.get("commit"), r.get("path"))
+            != (repo_id, commit, path)
+        ]
+        return self.variant_update(
+            str(current["id"]), int(current["version"]), code_refs=[*refs, ref][-32:]
+        )
+
     def variant_update(self, variant_id: str, version: int, **changes: Any) -> dict[str, Any]:
         return self._object(
             "PATCH", f"/v1/research/variants/{quote(variant_id)}", {"version": version, **changes}
@@ -1102,8 +1133,17 @@ class Client:
         device_id: str | None = None,
         env: Mapping[str, str] | None = None,
         scope: str | None = None,
+        reply_to: tuple[str, str] | None = None,
     ) -> dict[str, Any]:
-        """``variant`` is ``idea/variant``."""
+        """``variant`` is ``idea/variant``.
+
+        ``reply_to`` is ``(conversation_id, bot_id)``: when the run ends its result is posted to
+        that chat and the bot continues. A local agent in a research chat has them in
+        ``MANTLE_CONVERSATION_ID`` / ``MANTLE_BOT_ID``; they are used unless given here.
+        """
+        if reply_to is None:
+            chat, bot = os.environ.get("MANTLE_CONVERSATION_ID"), os.environ.get("MANTLE_BOT_ID")
+            reply_to = (chat, bot) if chat and bot else None
         variant_id = self.resolve(variant, scope=scope)["variant_id"]
         if not variant_id:
             raise VariantNotFound(f"{variant!r} names an idea, not a variant")
@@ -1124,6 +1164,16 @@ class Client:
                 ),
                 "device_id": device_id,
                 "env": dict(env or {}),
+                **(
+                    {
+                        "reply_to": {
+                            "conversation_id": _research_id(reply_to[0]),
+                            "bot_id": _research_id(reply_to[1]),
+                        }
+                    }
+                    if reply_to
+                    else {}
+                ),
             },
         )
 

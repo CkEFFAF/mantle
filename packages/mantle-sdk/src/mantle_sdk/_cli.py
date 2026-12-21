@@ -202,6 +202,13 @@ def _parser() -> argparse.ArgumentParser:
     v = g.add_parser("variant").add_subparsers(dest="action", required=True)
     v.add_parser("show").add_argument("variant_id")
     v.add_parser("resolve").add_argument("ref")
+    vc = v.add_parser("code-refs", help="link a committed file to a variant")
+    vc.add_argument("variant_id")
+    vc.add_argument("--repo", required=True, help="repository UUID or name")
+    vc.add_argument("--commit", default="HEAD", help="40-hex commit, or a git revision here")
+    vc.add_argument("--path", required=True)
+    vc.add_argument("--lines", help="start-end")
+    vc.add_argument("--role", choices=("impl", "config", "data"))
     vd = v.add_parser("derive")
     vd.add_argument("idea")
     vd.add_argument("slug")
@@ -449,6 +456,37 @@ def _codebase(args: argparse.Namespace) -> Any:
     return client.code_card_summary(repo, text, args.version)
 
 
+def _commit(rev: str) -> str:
+    if len(rev) == 40 and all(c in "0123456789abcdef" for c in rev):
+        return rev
+    import subprocess
+
+    try:
+        out = subprocess.run(  # noqa: S603
+            ["git", "rev-parse", "--verify", rev + "^{commit}"],  # noqa: S607
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        raise MantleError("Could not resolve the commit here; pass the 40-hex hash") from None
+    return out
+
+
+def _lines(raw: str | None) -> tuple[int, int] | None:
+    if not raw:
+        return None
+    first, _, last = raw.partition("-")
+    try:
+        start, end = int(first), int(last or first)
+    except ValueError:
+        raise MantleError("Expected --lines start-end") from None
+    if not 1 <= start <= end:
+        raise MantleError("Expected --lines start-end")
+    return start, end
+
+
 def _json_file(path: Path) -> dict[str, Any]:
     try:
         value = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -639,6 +677,15 @@ def _do(args: argparse.Namespace, client: Client) -> Any:  # noqa: C901, PLR0911
             return client.variant(args.variant_id)
         if a == "resolve":
             return client.resolve(args.ref)
+        if a == "code-refs":
+            return client.variant_code_ref(
+                args.variant_id,
+                args.repo,
+                _commit(args.commit),
+                args.path,
+                lines=_lines(args.lines),
+                role=args.role,
+            )
         config = json.loads(open(args.config).read()) if args.config else None  # noqa: SIM115, PTH123
         return client.variant_derive(
             args.idea, args.slug, args.title, parent=args.parent, change=args.change, config=config
