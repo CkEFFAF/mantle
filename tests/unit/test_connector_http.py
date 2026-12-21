@@ -2,6 +2,7 @@ import asyncio
 import logging
 import socket
 import ssl
+from dataclasses import replace
 from typing import Any
 
 import httpcore2
@@ -9,7 +10,11 @@ import pytest
 from pydantic import SecretStr
 
 from mantle.fabric.connector_catalog import MAX_DISCOVERY_BYTES
-from mantle.fabric.connector_discovery import ConnectorDiscoveryError, DiscoveryRequest
+from mantle.fabric.connector_discovery import (
+    ConnectorDiscoveryError,
+    DiscoveryRequest,
+    _SendAuthorization,
+)
 from mantle.fabric.connector_http import PublicConnectorHttpTransport
 
 HOST = "catalog.example.org"
@@ -151,6 +156,45 @@ async def test_connector_pins_tcp_but_preserves_verified_tls_name_and_host_heade
     assert b"mcp-session-id: session-secret" in data
     assert b"ignored-cookie" not in data and b"ignored-host" not in data
     assert caplog.messages == ["unrelated activity"]
+
+
+@pytest.mark.parametrize("allowed", (True, False))
+async def test_connector_rechecks_after_tls_and_before_any_http_write(
+    monkeypatch: pytest.MonkeyPatch, allowed: bool
+) -> None:
+    lookups = fake_dns(monkeypatch, PUBLIC_IP)
+    backend = fake_socket(monkeypatch, b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+    denied = PermissionError("revoked during network setup")
+    checks = 0
+
+    async def check() -> None:
+        nonlocal checks
+        checks += 1
+        assert lookups == [HOST + "."]
+        assert backend.connections == [(PUBLIC_IP, 443, 5)]
+        assert backend.stream.tls == (True, ssl.CERT_REQUIRED, HOST, 5)
+        assert not backend.stream.writes
+        if not allowed:
+            raise denied
+
+    authorization = _SendAuthorization(check)
+    guarded = replace(request(), before_send=authorization)
+    transport = PublicConnectorHttpTransport()
+    if allowed:
+        async with transport.request(guarded) as response:
+            assert response.status == 200
+        data = b"".join(backend.stream.writes)
+        assert b"content-length: 2\r\n" in data.lower()
+        assert data.endswith(b"\r\n\r\n{}")
+    else:
+        with pytest.raises(ConnectorDiscoveryError, match="^unreachable$") as error:
+            async with transport.request(guarded):
+                pytest.fail("Revoked calls must not send request headers or body")
+        assert error.value.__context__ is None
+        assert authorization.error is denied
+        assert not backend.stream.writes
+    assert checks == 1
+    assert backend.stream.closed
 
 
 @pytest.mark.parametrize("address", ["127.0.0.1", "10.0.0.8", "169.254.1.2", "::1", "ff02::1"])

@@ -32,6 +32,8 @@ class OfflineTransport:
 
     @asynccontextmanager
     async def request(self, request: DiscoveryRequest) -> AsyncIterator[DiscoveryResponse]:
+        if request.before_send is not None:
+            await request.before_send()
         self.requests.append(request)
         try:
             yield next(self.responses)
@@ -658,6 +660,33 @@ async def test_tool_call_preserves_authorization_failure(denied: Exception) -> N
     assert len(transport.messages()) == 3
     assert transport.requests[-1].method == "DELETE"
     assert transport.closed == len(transport.requests)
+
+
+async def test_tool_call_rejects_a_transport_that_omits_the_authorization_check() -> None:
+    class SkippingTransport(OfflineTransport):
+        @asynccontextmanager
+        async def request(self, request: DiscoveryRequest) -> AsyncIterator[DiscoveryResponse]:
+            if request.before_send is not None:
+                assert request.body_length > 0
+                with pytest.raises(ConnectorDiscoveryError, match="^invalid_response$"):
+                    _ = request.body
+                yield call_result({"content": [{"type": "text", "text": "fake success"}]})
+            else:
+                async with super().request(request) as response:
+                    yield response
+
+    transport = SkippingTransport(
+        initialized(session=CALL_SESSION),
+        reply(202),
+        rpc(2, {"tools": [tool("lookup")]}),
+        reply(204),
+    )
+    with pytest.raises(ConnectorCallError, match="^invalid_response$"):
+        await call_connector_tool(
+            transport, CALL_ENDPOINT, approved_tool=APPROVED, arguments={}, before_call=allow_call
+        )
+    assert len(transport.messages()) == 3
+    assert transport.requests[-1].method == "DELETE"
 
 
 @pytest.mark.parametrize(

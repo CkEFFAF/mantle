@@ -78,7 +78,7 @@ async def _prepare_request(request: DiscoveryRequest) -> httpx2.Request:
     endpoint = request.endpoint.get_secret_value()
     if not _valid_endpoint(endpoint):
         raise ConnectorDiscoveryError("invalid_endpoint")
-    if request.method not in ("POST", "DELETE") or len(request.body) > _MAX_REQUEST_BYTES:
+    if request.method not in ("POST", "DELETE") or request.body_length > _MAX_REQUEST_BYTES:
         raise ConnectorDiscoveryError("invalid_response")
     url = httpx2.URL(endpoint)
     headers = {
@@ -95,12 +95,30 @@ async def _prepare_request(request: DiscoveryRequest) -> httpx2.Request:
                 raise ConnectorDiscoveryError("invalid_credentials")
             headers[name] = value
     public_address = await _public_address(url.host)
+    extensions: dict[str, object] = {"sni_hostname": url.host, "timeout": _TIMEOUTS.copy()}
+    content: bytes | AsyncIterator[bytes]
+    if (before_send := request.before_send) is not None:
+
+        async def authorize(event: str, _: dict[str, object]) -> None:
+            # HTTP/1 emits this after verified TLS and before writing the first HTTP bytes.
+            if event == "http11.send_request_headers.started":
+                await before_send()
+
+        async def call_body() -> AsyncIterator[bytes]:
+            # Fail closed if a transport version omits the pre-header trace event.
+            yield request.body
+
+        extensions["trace"] = authorize
+        headers["content-length"] = str(request.body_length)
+        content = call_body()
+    else:
+        content = request.body
     return httpx2.Request(
         request.method,
         url.copy_with(host=public_address),
         headers=headers,
-        content=request.body,
-        extensions={"sni_hostname": url.host, "timeout": _TIMEOUTS.copy()},
+        content=content,
+        extensions=extensions,
     )
 
 

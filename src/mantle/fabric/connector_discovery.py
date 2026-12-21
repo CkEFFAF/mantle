@@ -69,12 +69,43 @@ class UntrustedConnectorText:
     trust: Literal["untrusted"] = field(default="untrusted", init=False)
 
 
+@dataclass(slots=True)
+class _SendAuthorization:
+    check: Callable[[], Awaitable[None]] = field(repr=False)
+    started: bool = field(default=False, init=False)
+    allowed: bool = field(default=False, init=False)
+    error: Exception | None = field(default=None, init=False, repr=False)
+
+    async def __call__(self) -> None:
+        if self.started:
+            raise ConnectorDiscoveryError("invalid_response")
+        self.started = True
+        try:
+            await self.check()
+        except Exception as error:
+            self.error = error
+        if self.error is not None:
+            raise ConnectorDiscoveryError("unreachable")
+        self.allowed = True
+
+
 @dataclass(frozen=True, slots=True)
 class DiscoveryRequest:
     method: Literal["POST", "DELETE"]
     endpoint: SecretStr = field(repr=False)
     headers: Mapping[str, str] = field(repr=False)
-    body: bytes = field(repr=False)
+    _body: bytes = field(repr=False)
+    before_send: _SendAuthorization | None = field(default=None, repr=False)
+
+    @property
+    def body_length(self) -> int:
+        return len(self._body)
+
+    @property
+    def body(self) -> bytes:
+        if self.before_send is not None and not self.before_send.allowed:
+            raise ConnectorDiscoveryError("invalid_response")
+        return self._body
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +123,8 @@ class ConnectorDiscoveryTransport(Protocol):
     Disable proxies, redirects, cookies, decompression and request logging. Return
     an identity-encoded raw body stream and close it on context exit. The adapter
     must also bound its headers, read buffers and timeouts before yielding data.
+    When before_send is set, await it exactly once after DNS and TLS setup, just
+    before writing HTTP headers. The tool body is available only after approval.
     """
 
     def request(
@@ -281,7 +314,10 @@ class _DiscoverySession:
                     raise ConnectorDiscoveryError("invalid_response")
 
     def _request(
-        self, method: Literal["POST", "DELETE"], body: bytes
+        self,
+        method: Literal["POST", "DELETE"],
+        body: bytes,
+        before_send: _SendAuthorization | None = None,
     ) -> AbstractAsyncContextManager[DiscoveryResponse]:
         headers = {"Accept": "application/json, text/event-stream", "Accept-Encoding": "identity"}
         if method == "POST":
@@ -292,7 +328,9 @@ class _DiscoverySession:
             headers["MCP-Protocol-Version"] = self.version
         if self.session_id is not None:
             headers["MCP-Session-Id"] = self.session_id.get_secret_value()
-        return self.transport.request(DiscoveryRequest(method, self.endpoint, headers, body))
+        return self.transport.request(
+            DiscoveryRequest(method, self.endpoint, headers, body, before_send)
+        )
 
     def _validate_response(self, response: DiscoveryResponse, status: int) -> None:
         if response.status in (401, 403):
@@ -322,9 +360,15 @@ class _DiscoverySession:
         return await self.post(_encode_message(method, identifier, params), identifier, self.budget)
 
     async def post(
-        self, content: bytes, identifier: int, budget: _ResponseBudget
+        self,
+        content: bytes,
+        identifier: int,
+        budget: _ResponseBudget,
+        before_send: _SendAuthorization | None = None,
     ) -> dict[str, object]:
-        async with self._request("POST", content) as response:
+        async with self._request("POST", content, before_send) as response:
+            if before_send is not None and not before_send.allowed:
+                raise ConnectorDiscoveryError("invalid_response")
             self._validate_response(response, 200)
             raw_type = _header(response, "content-type") or ""
             content_type = raw_type.partition(";")[0].strip().lower()
@@ -519,6 +563,7 @@ async def call_connector_tool(
         raise ConnectorCallError(failure)
     body = _call_request(approved_tool.name, arguments)
     session = _DiscoverySession(transport, endpoint, bearer, _ResponseBudget())
+    authorization = _SendAuthorization(before_call)
     deadline = asyncio.timeout(CALL_TIMEOUT)
     try:
         async with deadline:
@@ -535,12 +580,16 @@ async def call_connector_tool(
                 raise ConnectorCallError("invalid_response") from None
             if not valid:
                 raise ConnectorCallError("invalid_arguments")
-            await before_call()
-            result = await _call_io(session.post(body, _CALL_ID, _ResponseBudget()))
+            result = await _call_io(session.post(body, _CALL_ID, _ResponseBudget(), authorization))
             return _call_text(result, session._protected_values())
+    except ConnectorCallError:
+        if authorization.error is None:
+            raise
     except TimeoutError:
         if not deadline.expired():
             raise
     finally:
         await session.close()
+    if authorization.error is not None:
+        raise authorization.error
     raise ConnectorCallError("unreachable")
