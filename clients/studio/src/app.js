@@ -3112,6 +3112,7 @@ SEC.admin=()=>mgH('用户与邀请','你是这个实例的管理员：管理用�
  <h3 class="mg3">内测邀请码</h3><div class="tablewrap"><table class="ptab"><thead><tr><th scope="col">邀请码</th><th scope="col">可用次数</th><th scope="col">过期</th><th scope="col">默认上限</th><th scope="col">用掉的</th></tr></thead><tbody>${(S.mg.inv||[['MNTL-7Q2K-****','2 / 5','12/31','¥30 · 5 GB','学弟 A、同学 B']]).map(r=>`<tr>${r.map((x,i)=>`<td class="small ${i===0?'num':''}">${x}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
  <p class="small muted">邀请码只显示一次完整内容，存的是哈希。实例设置（注册方式、默认上限、可用模型）在「模型」和这里配置。</p>`;
 function renderMgmt(){
+  adminSettings.detach?.();
   modelSettings.detach?.();
   accountView.detachPairing?.();
   accountView.detachPairing = null;
@@ -3119,7 +3120,7 @@ function renderMgmt(){
   if(!S.mg.s){d&&d.remove();return}
   if(!d){d=document.createElement('div');d.id='mgmt';d.className='mgwrap';document.body.appendChild(d)}
   const sc=d.querySelector('.mgmain')?.scrollTop||0;
-  d.innerHTML=mgShell(S.mg.s==='account'?liveAccountSection():S.mg.s==='models'?liveModelsSection():SEC[S.mg.s]());
+  d.innerHTML=mgShell(S.mg.s==='account'?liveAccountSection():S.mg.s==='models'?liveModelsSection():S.mg.s==='admin'?liveAdminSection():SEC[S.mg.s]());
   const m=d.querySelector('.mgmain');
   if(m&&d.dataset.s===S.mg.s)m.scrollTop=sc;
   d.dataset.s=S.mg.s;
@@ -3327,7 +3328,7 @@ const srow=(label,help,ctl)=>`<div class="srow"><div class="sl"><b>${label}</b>$
 const sgroup=(title,rows,extra='')=>`<section class="sgroup">${title?`<h3>${title}</h3>`:''}<div class="sgbox">${rows}</div>${extra}</section>`;
 const sel=(opts,w)=>`<select class="field" style="width:${w||'auto'}">${opts.map(o=>`<option>${o}</option>`).join('')}</select>`;
 const tog=on=>`<label class="switch"><input type="checkbox" ${on?'checked':''}><span></span></label>`;
-mgShell=function(body){const s=S.mg.s,w=S.mg.ws;const groups=w==='all'?GSEC2:WSEC2;const all=groups.flatMap(g=>g[1]);const cur=all.find(x=>x[0]===s)||all[0];
+mgShell=function(body){const s=S.mg.s,w=S.mg.ws;const groups=w==='all'?adminGroups(GSEC2):WSEC2;const all=groups.flatMap(g=>g[1]);const cur=all.find(x=>x[0]===s)||all[0];
   return `<div class="mgbox" role="dialog" aria-label="设置"><div class="mgtop"><b>${ic('gear',16)} 设置</b>
     <div class="scopetabs" role="tablist" aria-label="范围">${[['all','全局','globe']].concat(Object.entries(WS).map(([k,v])=>[k,v.name,v.icon])).map(([k,n,i])=>`<button role="tab" aria-selected="${k===w}" data-act="mWs" data-w="${k}">${ic(i,15)}${esc(n)}</button>`).join('')}<button class="addws" data-workspace-add ${LIVE.spaces?.research?.id?'':'disabled'} aria-label="新工作面">${ic('plus',15)}</button></div>
     <label class="ksearch mgsearch">${ic('searchS',13)}<span class="sr-only">搜索设置</span><input placeholder="搜索设置"></label><button class="iconbtn" data-act="mClose" aria-label="关闭">${ic('x',18)}</button></div>
