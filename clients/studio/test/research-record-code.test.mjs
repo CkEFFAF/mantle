@@ -69,3 +69,31 @@ test('codebase card shows data and architecture, escapes text, links only shared
   assert.match(page.codeCardsHtml({ cards: [] }), /codebase scan --repo/);
   assert.equal(page.codeCardsHtml({ busy: true, cards: [] }), '');
 });
+
+test('only a card for the requested repository can use its identity or labels', async () => {
+  const page = load('research-code.js');
+  const responses = [
+    {repo_id:'foreign',card:{models:[{name:'Foreign model'}]}},
+    {repo_id:'r2',id:'foreign',name:'Foreign repository',summary:'Approved summary',
+      card:{models:[null,{name:'Approved model'}]},
+      excerpts:[null,{id:'live',path:'model.py'},{id:'./unexpected',path:'model.py'}]},
+  ];
+  const paths = [];
+  page.API = {get: async path => { paths.push(path); return responses.shift(); }};
+  const cards = await page.codeCards(new Map([['r1','First repository'],['r2','Second repository']]),()=>true);
+  assert.deepEqual(paths,['/v1/research/repos/r1/card','/v1/research/repos/r2/card']);
+  assert.equal(cards.length,1);
+  assert.equal(cards[0].id,'r2');
+  assert.equal(cards[0].excerpts.length,1);
+  assert.match(page.codeCardsHtml({cards}), /Second repository.*Approved model/s);
+  assert.doesNotMatch(page.codeCardsHtml({cards}), /Foreign/);
+});
+
+test('leaving the project stops the other card requests', async () => {
+  const page = load('research-code.js');
+  const paths = [];
+  let current = true;
+  page.API = {get: async path => { paths.push(path); current = false; return {repo_id:'r1',card:{}}; }};
+  await page.codeCards(new Map([['r1','First repository'],['r2','Second repository']]),()=>current);
+  assert.deepEqual(paths,['/v1/research/repos/r1/card']);
+});

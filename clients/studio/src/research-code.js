@@ -37,23 +37,27 @@ async function liveCodeBind() {
   const state = researchCurrent;
   if (!state || state.loading || state.error || state.code || !document.querySelector('[data-live-code]')) return;
   const code = state.code = {busy:true};
+  const current = () => state === researchCurrent && state.code === code;
+  const repos = new Map();
   try {
-    const repos = new Map();
     const rows = await API.get('/v1/research/repos?scope='+encodeURIComponent(state.scope));
-    if (state !== researchCurrent || state.code !== code) return;
+    if (!current()) return;
     for (const row of rows) {
       if (row.scope_id === state.scope && researchId(row.id)) repos.set(row.id,row.name);
     }
     Object.assign(code,researchCodeIndex(state,repos));
-    code.cards = await codeCards(repos);
-    if (state !== researchCurrent || state.code !== code) return;
     const key = code.byVariant.get(state.codeOrigin || state.variant)?.[0];
     code.index = key ? [...code.files.keys()].indexOf(key) : state.codeOrigin ? -1 : 0;
   } catch { code.error = true }
   finally {
     code.busy = false;
-    if (state === researchCurrent && state.code === code) liveCodePaint();
+    if (current()) liveCodePaint();
   }
+  if (code.error || !current()) return;
+  const cards = await codeCards(repos,current);
+  if (!current()) return;
+  code.cards = cards;
+  liveCodePaint();
 }
 function liveCodePanel() {
   const state = researchCurrent, code = state?.code;
@@ -132,12 +136,17 @@ document.addEventListener('click',async event=>{
 /* m32 §4.17 codebase cards: what a newcomer (person or bot) needs before discussing changes —
  * datasets, model architecture, losses, entry points, and the written overview. Code is shown
  * only from excerpts the owner's device chose to share; nothing here reads device paths. */
-async function codeCards(repos) {
+async function codeCards(repos,current) {
   const out = [];
   for (const [id,name] of [...repos].slice(0,6)) {
+    if (!current()) break;
     try {
       const card = await API.get('/v1/research/repos/'+id+'/card');
-      if (card?.repo_id===id && card.card && typeof card.card==='object') out.push({id,name,...card});
+      if (card?.repo_id!==id || !card.card || typeof card.card!=='object' || Array.isArray(card.card)) continue;
+      const {commit, summary, scanned_at, version} = card;
+      const excerpts = Array.isArray(card.excerpts) ? card.excerpts.filter(e=>typeof e?.id==='string' &&
+        typeof e.path==='string' && e.id.split('/').every(part=>part && part!=='.' && part!=='..')) : [];
+      out.push({id,name,commit,summary:typeof summary==='string'?summary:'',scanned_at,version,excerpts,card:card.card});
     } catch (err) { if (err?.status && err.status!==404) out.push({id,name,error:true}) }
   }
   return out;
@@ -152,7 +161,7 @@ function codeExcerptBtn(card,id,label='看源码') {
 }
 function codeCardHtml(card) {
   if (card.error) return `<div class="ccard"><b>${esc(card.name)}</b><p class="small muted">代码库卡片暂时无法读取。</p></div>`;
-  const c = card.card, list = k => Array.isArray(c[k]) ? c[k] : [];
+  const c = card.card, list = k => Array.isArray(c[k]) ? c[k].filter(v=>v!=null) : [];
   const fw = list('frameworks').map(f=>`<span class="tag">${codeStr(f,30)}</span>`).join('');
   const datasets = list('datasets').slice(0,12).map(d=>`<li><b>${codeStr(d.name,80)}</b>
     <span class="small muted">${codeStr(d.path,160)}${Array.isArray(d.init_args)&&d.init_args.length?` · (${d.init_args.slice(0,8).map(a=>codeStr(a,30)).join(', ')})`:''}</span>
@@ -192,17 +201,19 @@ function codeViewer(title,body) {
   d.innerHTML = `<div class="codeovh"><b style="overflow-wrap:anywhere">${esc(title)}</b>
     <button class="btn sm2" data-codeov-copy>${ic('copy',14)}复制</button><button class="btn sm2" data-codeov-close>关闭 <kbd>Esc</kbd></button></div>
     <div class="codeovb scroll">${body}</div>`;
-  (document.querySelector('.fsov') || document.body).appendChild(d);
-  const close = () => { d.remove(); document.removeEventListener('keydown',esc_) };
-  const esc_ = e => { if (e.key==='Escape') { e.stopPropagation(); close() } };
-  document.addEventListener('keydown',esc_,true);
-  d.querySelector('[data-codeov-close]').onclick = close;
+  (document.querySelector('#main .fsov') || document.getElementById('main')).appendChild(d);
+  d.querySelector('[data-codeov-close]').onclick = () => d.remove();
   d.querySelector('[data-codeov-close]').focus();
   return d;
 }
-async function codeExcerpt(repo,id) {
-  const ex = await API.get('/v1/research/repos/'+repo+'/card/excerpts/'+id.split('/').map(encodeURIComponent).join('/'));
-  if (typeof ex?.code!=='string' || typeof ex.path!=='string') throw new Error('excerpt');
+document.addEventListener('keydown',e=>{
+  const d = e.key==='Escape' && document.getElementById('codeov');
+  if (d) { e.preventDefault(); e.stopImmediatePropagation(); d.remove() }
+},true);
+async function codeExcerpt(repo,excerpt,current) {
+  const ex = await API.get('/v1/research/repos/'+repo+'/card/excerpts/'+excerpt.id.split('/').map(encodeURIComponent).join('/'));
+  if (!current()) return;
+  if (typeof ex?.code!=='string' || ex.path!==excerpt.path) throw new Error('excerpt');
   const start = Number.isSafeInteger(ex.start) && ex.start>0 ? ex.start : 1;
   const lines = ex.code.split('\n').map((l,i)=>`<tr><td class="ln num">${start+i}</td><td><code>${esc(l) || ' '}</code></td></tr>`).join('');
   const d = codeViewer(`${ex.path} · ${ex.name || ''}`,`<table class="codetab"><tbody>${lines}</tbody></table>`);
@@ -210,7 +221,7 @@ async function codeExcerpt(repo,id) {
     try { await navigator.clipboard.writeText(ex.code); toast('已复制源码') } catch { toast('无法访问剪贴板') }
   };
 }
-function codeSummaryEdit(card) {
+function codeSummaryEdit(card,current) {
   const d = codeViewer(card.name+' · 概述',`<div class="pad"><textarea class="field" rows="14" maxlength="8000" style="width:100%" data-codeov-text></textarea>
     <p class="small muted">数据是什么、模型怎么工作、训练入口、可以改哪里。Bot 讨论创新时会先读到它（不含源码）。</p>
     <div class="wrap"><button class="btn primary sm2" data-codeov-save>保存</button><span class="small muted" role="status" data-codeov-status></span></div></div>`);
@@ -218,12 +229,18 @@ function codeSummaryEdit(card) {
   text.value = card.summary || '';
   d.querySelector('[data-codeov-copy]').remove();
   d.querySelector('[data-codeov-save]').onclick = async e => {
+    if (!current() || !d.isConnected) return;
     e.target.disabled = true; status.textContent = '正在保存…';
     try {
       const saved = await API.req('PUT','/v1/research/repos/'+card.id+'/card/summary',{summary:text.value,version:card.version});
+      if (!current()) return;
+      if (saved?.repo_id!==card.id || typeof saved.summary!=='string' ||
+          !Number.isSafeInteger(saved.version) || saved.version<card.version) throw new Error('card');
       Object.assign(card,{summary:saved.summary,version:saved.version});
-      d.remove(); liveCodePaint(); toast('概述已保存');
+      liveCodePaint();
+      if (d.isConnected) { d.remove(); toast('概述已保存') }
     } catch (err) {
+      if (!current() || !d.isConnected) return;
       status.textContent = err?.code==='version_conflict' ? '卡片已被更新，请刷新后再改。' : '保存失败';
       e.target.disabled = false;
     }
@@ -231,12 +248,19 @@ function codeSummaryEdit(card) {
 }
 document.addEventListener('click',event=>{
   const b = event.target.closest('[data-code-excerpt],[data-code-summary],[data-code-back]');
-  const code = researchCurrent?.code;
-  if (!b || !b.closest('[data-live-code]')) return;
+  const state = researchCurrent, code = state?.code;
+  if (!b || S.ws!=='research' || !b.closest('[data-live-code]')) return;
   if (b.hasAttribute('data-code-back')) { S.fs = S.fsBack; S.fsBack = null; render(); return }
   const card = code?.cards?.find(c=>c.id===(b.dataset.codeRepo || b.dataset.codeSummary));
   if (!card) return;
-  if (b.dataset.codeSummary) { codeSummaryEdit(card); return }
+  const intent = code.viewer = {};
+  const current = () => state===researchCurrent && state.code===code && code.viewer===intent &&
+    S.ws==='research' && !!document.querySelector('[data-live-code]');
+  if (b.dataset.codeSummary) { codeSummaryEdit(card,current); return }
+  const excerpt = card.excerpts?.find(e=>e.id===b.dataset.codeExcerpt);
+  if (!excerpt) return;
   b.disabled = true;
-  codeExcerpt(card.id,b.dataset.codeExcerpt).catch(()=>toast('源码片段读取失败')).finally(()=>{ b.disabled = false });
+  codeExcerpt(card.id,excerpt,current).catch(()=>{
+    if (current()) toast('源码片段读取失败');
+  }).finally(()=>{ b.disabled = false });
 });

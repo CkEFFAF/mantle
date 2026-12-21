@@ -465,8 +465,11 @@ async function recordDiscuss(ctx,pane,active,close) {
   try {
     [bots, chats] = await Promise.all([API.get('/v1/bots'), API.get('/v1/conversations?limit=200')]);
     if (!active()) return;
-    bots = bots.filter(b=>grantBot(b,ctx.scope) && b.status!=='paused');
-    chats = chats.filter(c=>c.kind==='project' && c.scope_id===ctx.scope && !c.archived_at);
+    const projectBots = bots.filter(b=>grantBot(b,ctx.scope));
+    const members = new Set(projectBots.map(b=>b.id));
+    bots = projectBots.filter(b=>b.status==='active');
+    chats = chats.filter(c=>researchId(c?.id) && c.kind==='project' && c.scope_id===ctx.scope &&
+      !c.archived_at && Array.isArray(c.bot_ids) && c.bot_ids.every(id=>members.has(id)));
   } catch {
     if (active()) { pane.innerHTML = '<p class="small muted">无法读取项目 Bot。</p><button class="btn sm2">关闭</button>'; pane.querySelector('button').onclick = close }
     return;
@@ -492,6 +495,8 @@ async function recordDiscuss(ctx,pane,active,close) {
   pane.querySelectorAll('[data-q]').forEach(b=>b.onclick=()=>{ question.value = b.dataset.q; question.focus() });
   pane.querySelector('[data-cancel]').onclick = close;
   send.onclick = async () => {
+    if (!active() || send.disabled || !bots.some(b=>b.id===bot.value) ||
+        !chats.some(c=>c.id===chat.value && c.bot_ids.includes(bot.value))) return;
     const text = question.value.trim();
     if (!text) { status.textContent = '请先写下要讨论的问题。'; return }
     send.disabled = true; status.textContent = '正在发送…';
@@ -500,7 +505,10 @@ async function recordDiscuss(ctx,pane,active,close) {
     try {
       try { await post() } catch (err) {
         if (err.code!=='step_up_required') throw err;
-        if (!await stepUp() || !active()) { send.disabled = false; status.textContent = '已取消。'; return }
+        if (!active()) return;
+        const confirmed = await stepUp();
+        if (!active()) return;
+        if (!confirmed) { send.disabled = false; status.textContent = '已取消。'; return }
         await post();
       }
       if (!active()) return;

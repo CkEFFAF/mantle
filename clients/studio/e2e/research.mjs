@@ -28,6 +28,18 @@ const idea = {
 }
 const source = {repo_id:id(30),commit:'a'.repeat(40),path:'spectral/light.py',role:'impl',lines:[12,18]}
 const changed = {...source,commit:'b'.repeat(40),lines:[13,21]}
+const cardPath = '/v1/research/repos/'+source.repo_id+'/card'
+const excerptId = 'spectral/light.py:Spectrum'
+const excerptPath = cardPath+'/excerpts/spectral/light.py%3ASpectrum'
+const excerpt = {path:source.path,name:'Spectrum',code:'class Spectrum:\n    return "<spectrum>"',start:12,end:13}
+const codeCard = {repo_id:source.repo_id,commit:source.commit,summary:'光谱仓库说明',scanned_at:now,version:1,
+  card:{models:[{name:'Spectrum',path:source.path,excerpt:excerptId}]},
+  excerpts:[{id:excerptId,path:source.path,name:'Spectrum',start:12,end:13}]}
+const bot = (n,name,scope,status='active') => ({id:id(n),name,projects:[scope],status,version:1,tools:[],executor:{kind:'native'}})
+const researchBot = bot(32,'光谱 Bot',hub), foreignBot = bot(33,'其他项目 Bot',other), degradedBot = bot(34,'不可用 Bot',hub,'degraded')
+const chat = (n,title,scope,bot_ids) => ({id:id(n),kind:'project',title,scope_id:scope,bot_ids,archived_at:null})
+const projectChat = chat(35,'光谱项目会话',hub,[researchBot.id])
+const discussPath = '/v1/research/ideas/'+idea.id+'/discuss'
 idea.variants[0].code_refs = [source, {...source,path:'../private-file'}, {...source,repo_id:id(31),path:'private-other.py'}]
 idea.variants[1].code_refs = [changed,{...source,path:'config/sample.yml',role:'config'}]
 const run = {
@@ -64,8 +76,8 @@ function gate() {
   const promise = new Promise(resolve => {release = resolve})
   return {promise,release}
 }
-const session = gate(), delayed = gate(), repoReply = gate()
-let holdRepos = false, mismatchRecord = true
+const session = gate(), delayed = gate(), repoReply = gate(), cardReply = gate(), excerptReply = gate(), discussReply = gate()
+let holdRepos = false, holdCard = false, holdExcerpt = false, holdDiscuss = false, mismatchRecord = true
 let holdArchive = false
 const origin = 'https://mantle.invalid'
 const files = new Map([['/','index.html'],['/studio/boot.js','boot.js'],['/studio/app.js','app.js'],['/studio/app.css','app.css']])
@@ -111,6 +123,10 @@ try {
     if (path === '/v1/auth/session') await session.promise
     if (method !== 'GET') writes.push({method,path,body:request.postDataJSON()})
     if (path in fixtures) return reply(fixtures[path])
+    if (path === '/v1/bots' && method === 'GET') return reply([researchBot,foreignBot,degradedBot])
+    if (path === '/v1/conversations' && method === 'GET' && url.searchParams.get('limit')==='200')
+      return reply([projectChat,chat(36,'其他项目会话',other,[foreignBot.id]),
+        chat(37,'混合会话',hub,[researchBot.id,foreignBot.id])])
     if (path === '/v1/scopes' && url.searchParams.get('parent') === parent && url.searchParams.get('limit') === '100')
       return reply({items:projects,next_cursor:null})
     if (path === '/v1/research/queue/order' && method === 'PUT') {
@@ -119,7 +135,7 @@ try {
       return reply(queue(hub))
     }
     if (method === 'GET' && [hub,other].includes(scope)) {
-      if (path === '/v1/research/repos' && holdRepos) await repoReply.promise
+      if (path === '/v1/research/repos' && holdRepos && scope === hub) await repoReply.promise
       if (path === '/v1/research/repos') return reply(scope===hub ? [
         {id:id(30),name:'光谱仓库',scope_id:hub,path:'private-path',remote_url:'private-remote'},
         {id:id(31),name:'private-repo',scope_id:other},
@@ -131,6 +147,28 @@ try {
       if (path === '/v1/research/queue') return reply(queue(scope))
       if (path === '/v1/research/reports' && url.searchParams.get('period') === 'this')
         return reply(scope === hub ? [report] : [])
+    }
+    if (method === 'GET' && path === cardPath) {
+      if (holdCard) await cardReply.promise
+      return reply(codeCard)
+    }
+    if (method === 'GET' && path === excerptPath) {
+      if (holdExcerpt) await excerptReply.promise
+      return reply(excerpt)
+    }
+    if (method === 'PUT' && path === cardPath+'/summary') {
+      const body = request.postDataJSON()
+      assert.deepEqual(body,{summary:'更新后的光谱仓库说明',version:1})
+      codeCard.summary = body.summary
+      codeCard.version++
+      return reply(codeCard)
+    }
+    if (method === 'POST' && path === discussPath) {
+      if (holdDiscuss) {
+        await discussReply.promise
+        return route.fulfill({status:401,json:{error:{code:'step_up_required'}}})
+      }
+      return route.fulfill({status:201,json:{message_id:id(38),task_id:id(39)}})
     }
     if (method==='GET' && path==='/v1/research/ideas/'+idea.id+'/record' && url.searchParams.get('variant_id')===id(4)) {
       const mismatch = mismatchRecord
@@ -197,6 +235,7 @@ try {
   const reportPanel = page.locator('[data-live-report]')
   const order = () => queuePanel.locator('[data-qv]').evaluateAll(nodes => nodes.map(el => el.dataset.qv))
   const tab = name => page.locator('[data-act=actTab][data-pid="'+name+'"]')
+  const nextPaint = () => page.evaluate(() => new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
   await page.goto(origin+'/',{waitUntil:'domcontentloaded'})
   await archive.waitFor()
   await queuePanel.waitFor()
@@ -309,6 +348,7 @@ try {
   const code = page.locator('[data-live-code]')
   await tab('code').click()
   await code.getByText('光谱仓库 / spectral/light.py').waitFor()
+  await code.getByText('光谱仓库说明',{exact:true}).waitFor()
   await code.getByText('12–18',{exact:true}).waitFor()
   await code.getByText(/feature\/light（有未提交改动）/).waitFor()
   assert.equal(await code.locator('.xfiles button').count(),3)
@@ -326,16 +366,61 @@ try {
   await code.getByText('当前项目的实验变体还没有代码引用').waitFor()
   assert.doesNotMatch(await code.innerText(),/光谱仓库|light.py/)
   holdRepos = true
-  const requestedRepos = page.waitForRequest(r=>new URL(r.url()).pathname==='/v1/research/repos')
+  const isHubRepos = r=>new URL(r.url()).pathname==='/v1/research/repos' && new URL(r.url()).searchParams.get('scope')===hub
+  const requestedRepos = page.waitForRequest(isHubRepos)
   await selector.selectOption(hub)
   await requestedRepos
   await selector.selectOption(other)
   await code.getByText('当前项目的实验变体还没有代码引用').waitFor()
-  const receivedRepos = page.waitForResponse(r=>new URL(r.url()).pathname==='/v1/research/repos')
+  const receivedRepos = page.waitForResponse(isHubRepos)
+  holdRepos = false
   repoReply.release()
   await (await receivedRepos).finished()
   await page.evaluate(() => new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
   assert.doesNotMatch(await code.innerText(),/光谱仓库|light.py/)
+  holdCard = true
+  const requestedCard = page.waitForRequest(r=>new URL(r.url()).pathname===cardPath)
+  await selector.selectOption(hub)
+  const lateCard = await requestedCard
+  await code.getByText('光谱仓库 / spectral/light.py').waitFor()
+  await selector.selectOption(other)
+  await code.getByText('当前项目的实验变体还没有代码引用').waitFor()
+  holdCard = false
+  cardReply.release()
+  await (await lateCard.response()).finished()
+  await nextPaint()
+  assert.doesNotMatch(await code.innerText(),/光谱仓库|Spectrum|light.py/)
+
+  await selector.selectOption(hub)
+  await code.getByText('光谱仓库说明',{exact:true}).waitFor()
+  const viewer = page.locator('#codeov')
+  await code.locator('[data-code-excerpt]').click()
+  await viewer.getByText('class Spectrum:',{exact:true}).waitFor()
+  assert.equal(await viewer.locator('code').last().innerText(),'    return "<spectrum>"')
+  await page.keyboard.press('Escape')
+  await viewer.waitFor({state:'detached'})
+  await code.locator('[data-code-summary]').click()
+  await viewer.locator('[data-codeov-text]').fill('更新后的光谱仓库说明')
+  await viewer.locator('[data-codeov-save]').click()
+  await code.getByText('更新后的光谱仓库说明',{exact:true}).waitFor()
+  holdExcerpt = true
+  const requestedExcerpt = page.waitForRequest(r=>new URL(r.url()).pathname===excerptPath)
+  await code.locator('[data-code-excerpt]').click()
+  const lateExcerpt = await requestedExcerpt
+  await selector.selectOption(other)
+  await code.getByText('当前项目的实验变体还没有代码引用').waitFor()
+  holdExcerpt = false
+  excerptReply.release()
+  await (await lateExcerpt.response()).finished()
+  await nextPaint()
+  assert.equal(await viewer.count(),0)
+  assert.doesNotMatch(await code.innerText(),/光谱仓库|Spectrum|light.py/)
+  await selector.selectOption(hub)
+  await code.getByText('更新后的光谱仓库说明',{exact:true}).waitFor()
+  await code.locator('[data-code-summary]').click()
+  await viewer.waitFor()
+  await selector.selectOption(other)
+  await viewer.waitFor({state:'detached'})
   await selector.selectOption(hub)
   await tab('draft').click()
   const draft = page.locator('[data-live-draft]')
@@ -356,6 +441,35 @@ try {
   await selector.selectOption(other)
   await draft.getByText('该项目暂无已保存的文档').waitFor()
   assert.doesNotMatch(await draft.innerText(),/光谱研究草稿|r-03/)
+  const discussion = page.locator('[data-record-editor=discuss]')
+  async function openDiscussion() {
+    await selector.selectOption(hub)
+    await tab('exprec').click()
+    await archive.locator('.xlr[data-research-variant="'+id(4)+'"]').click()
+    await archive.locator('[data-live-record] summary').click()
+    await archive.locator('[data-record-open=discuss]').click()
+    await discussion.getByRole('button',{name:'核查',exact:true}).click()
+    assert.deepEqual(await discussion.locator('[name=bot] option').allTextContents(),['光谱 Bot'])
+    assert.deepEqual(await discussion.locator('[name=chat] option').allTextContents(),['光谱项目会话'])
+  }
+  await openDiscussion()
+  holdDiscuss = true
+  const requestedDiscuss = page.waitForRequest(r=>new URL(r.url()).pathname===discussPath)
+  await discussion.locator('[data-send]').click()
+  const lateDiscuss = await requestedDiscuss
+  await selector.selectOption(other)
+  await checkEmpty()
+  holdDiscuss = false
+  discussReply.release()
+  await (await lateDiscuss.response()).finished()
+  await nextPaint()
+  assert.equal(await page.locator('#vstep').count(),0)
+  await openDiscussion()
+  await discussion.locator('[data-send]').click()
+  await archive.getByText('已发到项目会话，Bot 会基于这份记录回复。').waitFor()
+  assert.deepEqual(writes.filter(w=>w.path===discussPath).map(w=>w.body),Array(2).fill({
+    bot_id:researchBot.id,conversation_id:projectChat.id,question:'检查这条结论是否可靠：缺哪些对照、种子或基线？',variant_id:id(4),
+  }))
   assert.deepEqual(unexpected,[])
   assert.deepEqual(errors,[])
   console.log('PASS Studio projects, archive, queue, reports, boards, code references, draft, snapshots and LaTeX export')
@@ -363,5 +477,8 @@ try {
   session.release()
   delayed.release()
   repoReply.release()
+  cardReply.release()
+  excerptReply.release()
+  discussReply.release()
   await browser.close()
 }
