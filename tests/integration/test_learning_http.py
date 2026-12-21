@@ -483,6 +483,8 @@ async def test_learning_web_http(
             ).status_code == 422
             # 0009 LS-5-9: the learning coach asks each follow-up through its duty task.
             replies: list[ModelReply] = []
+            first_claimed = asyncio.Event()
+            release_first = asyncio.Event()
 
             class CoachModel:
                 """Answers only the interview duty; earlier Feynman checks stay unanswered."""
@@ -492,12 +494,25 @@ async def test_learning_web_http(
                 ) -> AsyncIterator[ModelPiece]:
                     if "interview_id" not in str(call.messages[-1].content) or not replies:
                         raise ModelUnavailable("no scripted coach reply")
+                    if not first_claimed.is_set():
+                        first_claimed.set()
+                        await release_first.wait()
                     yield ModelPiece("done", reply=replies[-1])
 
             monkeypatch.setattr(duty_jobs, "process_router", lambda *_: CoachModel())
             monkeypatch.setattr(duty_jobs, "RouterCaller", lambda caller: caller)
             worker = duty_jobs.duty_worker(app, db)
+            duties = PostgresDutyStore(db)
             for n in range(5):
+                # The lifespan worker can start before POST returns. Script the next
+                # answer index before enqueueing, using the previous turn count.
+                follow = {
+                    "interview_id": current["id"],
+                    "turn": len(current["turns"]),
+                    "covered": [],
+                    "follow_up": f"教练追问 {n + 1}",
+                }
+                replies.append(ModelReply(json.dumps(follow), (), "sim"))
                 answered = await owner.post(
                     answers,
                     json={"text": "暂无答案", "expected_version": current["version"]},
@@ -508,15 +523,27 @@ async def test_learning_web_http(
                 if current["finished"]:
                     break
                 assert current["coach_task_id"] and current["turns"][-1] == {"a": "暂无答案"}
-                follow = {
-                    "interview_id": current["id"],
-                    "turn": len(current["turns"]) - 1,
-                    "covered": [],
-                    "follow_up": f"教练追问 {n + 1}",
-                }
-                replies.append(ModelReply(json.dumps(follow), (), "sim"))
+                assert follow["turn"] == len(current["turns"]) - 1
+                task_id = UUID(current["coach_task_id"])
+                if n == 0:
+                    # Force a busy background coach while the manual worker drains.
+                    await first_claimed.wait()
                 while await worker.run_once():
                     pass
+                if n == 0:
+                    assert (await duties.get(TenantContext(OWNER), task_id)).status == "running"
+                    pending = await owner.get(f"/v1/learning/interviews/{current['id']}")
+                    assert pending.status_code == 200
+                    assert pending.json()["turns"][-1] == {"a": "暂无答案"}
+                    release_first.set()
+                # An empty queue does not imply that a claimed job has committed.
+                # The existing test-wide timeout also bounds this wait.
+                while True:
+                    coach_task = await duties.get(TenantContext(OWNER), task_id)
+                    if coach_task.status not in ("queued", "running"):
+                        break
+                    await asyncio.sleep(0.01)
+                assert coach_task.status == "done"
                 current = (await owner.get(f"/v1/learning/interviews/{current['id']}")).json()
                 if not current["finished"]:
                     assert current["turns"][-1] == {"follow_up": f"教练追问 {n + 1}"}
