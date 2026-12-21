@@ -971,6 +971,46 @@ class Client:
             draft["variant_id"] = _research_id(variant_id)
         return draft
 
+    # --- codebase cards (m32 §4.17) ---------------------------------------------------------
+    def repos(self, *, scope: str | None = None) -> list[dict[str, Any]]:
+        return self._objects("GET", "/v1/research/repos" + _q(scope=self._scope(scope)))
+
+    def repo_id(self, ref: str, *, scope: str | None = None) -> str:
+        """A repository UUID from its UUID or its name in the project."""
+        try:
+            return str(UUID(ref))
+        except ValueError:
+            pass
+        hits = [r for r in self.repos(scope=scope) if r.get("name") == ref]
+        if len(hits) != 1:
+            raise MantleError("No single repository with that name in the project")
+        return str(hits[0]["id"])
+
+    def code_card(self, repo_id: str) -> dict[str, Any]:
+        return self._object("GET", f"/v1/research/repos/{_research_id(repo_id)}/card")
+
+    def code_excerpt(self, repo_id: str, excerpt_id: str) -> dict[str, Any]:
+        return self._object(
+            "GET",
+            f"/v1/research/repos/{_research_id(repo_id)}/card/excerpts/{quote(excerpt_id, safe='/:')}",
+        )
+
+    def code_card_push(
+        self, repo_id: str, card: Mapping[str, Any], excerpts: Mapping[str, Any], commit: str = ""
+    ) -> dict[str, Any]:
+        return self._object(
+            "PUT",
+            f"/v1/research/repos/{_research_id(repo_id)}/card",
+            {"commit": commit[:64], "card": dict(card), "excerpts": dict(excerpts)},
+        )
+
+    def code_card_summary(self, repo_id: str, summary: str, version: int) -> dict[str, Any]:
+        return self._object(
+            "PUT",
+            f"/v1/research/repos/{_research_id(repo_id)}/card/summary",
+            {"summary": summary, "version": version},
+        )
+
     # --- weekly reports and manuscript checks -----------------------------------------------
     def reports(
         self, period: str | None = None, *, scope: str | None = None

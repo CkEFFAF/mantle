@@ -9,6 +9,7 @@
     board list|show|create|update|refresh     report list|generate      draft check
     snapshot --print|list|show|create|status|version    export table
     record show|config|derive|inherit|template|set-template|notes|attach|board|freeze|discuss
+    codebase scan|show|excerpt|summary|export   (scan and export read local files only)
     audit list    candidate list|show    reminder list    lookup ideas|idea|variant|search|backlinks
 
 ``MANTLE_URL``, ``MANTLE_TOKEN`` and ``MANTLE_SCOPE`` configure the server and project. Output is
@@ -25,6 +26,7 @@ from ._client import _AUDIT_ACTORS, _CANDIDATE_STATES, Client, connect
 from ._run import MantleError
 
 GROUPS = (
+    "codebase",
     "queue",
     "test-eval",
     "idea",
@@ -372,7 +374,79 @@ def _parser() -> argparse.ArgumentParser:
     export.add_argument(
         "--text", action="store_true", help="Write raw table to stdout and warnings to stderr"
     )
+    cb = g.add_parser("codebase").add_subparsers(dest="action", required=True)
+    sc = cb.add_parser("scan", help="read datasets, model architecture, entry points (local)")
+    sc.add_argument("--path", type=Path, default=Path())
+    sc.add_argument("--repo", help="repository UUID or name; with --push uploads the card")
+    sc.add_argument("--push", action="store_true")
+    sc.add_argument("--no-excerpts", action="store_true", help="share the card only, no code")
+    cb.add_parser("show").add_argument("repo")
+    ce = cb.add_parser("excerpt")
+    ce.add_argument("repo")
+    ce.add_argument("excerpt_id", help="path:Class as listed by show")
+    cs = cb.add_parser("summary", help="write the overview a newcomer reads first")
+    cs.add_argument("repo")
+    cs.add_argument("--file", type=Path, required=True, help="UTF-8 text, at most 8000 characters")
+    cs.add_argument("--version", type=int, required=True)
+    ex = cb.add_parser("export", help="build a clean open-source folder (local)")
+    ex.add_argument("--path", type=Path, default=Path())
+    ex.add_argument("--out", type=Path, required=True)
+    ex.add_argument("--repo", help="take the written summary from this repository's card")
+    ex.add_argument("--idea", help="add this idea's record table as results")
+    ex.add_argument("--license", dest="license_name", choices=("MIT",))
+    ex.add_argument("--holder", default="")
+    ex.add_argument("--title")
+    ex.add_argument("--include", action="append", default=[], help="extra glob, e.g. assets/*")
     return p
+
+
+def _codebase(args: argparse.Namespace) -> Any:
+    from . import _codebase as cb
+
+    a = args.action
+    if a == "scan":
+        card, excerpts = cb.scan(args.path, excerpts=not args.no_excerpts)
+        if not args.push:
+            return {"card": card, "excerpts": sorted(excerpts)}
+        if not args.repo:
+            raise MantleError("--push needs --repo")
+        client = connect(args.scope)
+        return client.code_card_push(
+            client.repo_id(args.repo), card, excerpts, card.get("commit") or ""
+        )
+    if a == "export":
+        summary = results = ""
+        if args.repo or args.idea:
+            client = connect(args.scope)
+            if args.repo:
+                summary = client.code_card(client.repo_id(args.repo)).get("summary") or ""
+            if args.idea:
+                results = cb.results_table(client.record(args.idea))
+        try:
+            return cb.export(
+                args.path,
+                args.out,
+                card=None,
+                summary=summary,
+                results=results,
+                license_name=args.license_name,
+                holder=args.holder,
+                title=args.title,
+                extra=args.include,
+            )
+        except ValueError as error:
+            raise MantleError(str(error)) from None
+    client = connect(args.scope)
+    repo = client.repo_id(args.repo)
+    if a == "show":
+        return client.code_card(repo)
+    if a == "excerpt":
+        return client.code_excerpt(repo, args.excerpt_id)
+    try:
+        text = args.file.read_text(encoding="utf-8-sig")
+    except (OSError, ValueError):
+        raise MantleError("Could not read the summary file") from None
+    return client.code_card_summary(repo, text, args.version)
 
 
 def _json_file(path: Path) -> dict[str, Any]:
@@ -663,6 +737,8 @@ def main(argv: list[str]) -> int:
     try:
         if args.group == "record" and args.action == "discuss":
             result = _discussion(args)
+        elif args.group == "codebase":
+            result = _codebase(args)
         else:
             result = _do(args, connect(args.scope))
     except MantleError as error:

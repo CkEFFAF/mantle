@@ -23,6 +23,7 @@ from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.library import PostgresLibraryStore
 from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_boards_protocol import BoardNotFound, InvalidBoard
+from mantle.substrate.research_code import PostgresCodeCardStore
 from mantle.substrate.research_lookup import PostgresResearchLookup
 from mantle.substrate.research_lookup_protocol import safe_text
 from mantle.substrate.research_protocol import (
@@ -152,6 +153,7 @@ async def records(request: Request) -> Records:
         library=PostgresLibraryStore(db, clock),
         conversations=PostgresConversationStore(db, events),
         bots=PostgresBotStore(db, events),
+        cards=PostgresCodeCardStore(db),
     )
 
 
