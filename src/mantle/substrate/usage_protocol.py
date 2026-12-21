@@ -75,6 +75,20 @@ class HostedQuote:
 
 
 @dataclass(frozen=True, slots=True)
+class DailyUsage:
+    """One UTC day, scope, Bot, model and currency. None currency means unpriced."""
+
+    day: date
+    scope_id: str | None
+    bot_id: UUID | None
+    model: str
+    currency: Currency | None
+    requests: int
+    tokens: int
+    cost: Decimal | None
+
+
+@dataclass(frozen=True, slots=True)
 class UsageEntry:
     """One model call, whatever its outcome. Cost is ``None`` when no price is known."""
 
@@ -236,6 +250,12 @@ class UsageStore(Protocol):
         self, ctx: TenantContext, start: datetime, end: datetime
     ) -> dict[str, float]:
         """Return the lower-quintile bytes per token for adapters with at least 12 samples."""
+        ...
+
+    async def daily_usage(
+        self, ctx: TenantContext, start: datetime, end: datetime
+    ) -> list[DailyUsage]:
+        """Project hourly usage into UTC days for [start, end), with hour-aligned bounds."""
         ...
 
     async def totals(

@@ -16,6 +16,7 @@ from mantle.core.protocol import Clock, IdSource
 from mantle.models.limits import period_bounds, state
 from mantle.models.pricing import hour_bar, next_switch, rate_period
 from mantle.models.protocol import ProviderError
+from mantle.models.usage_overview import UsageOverview, UsagePeriod, overview
 from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.providers import PostgresProviderStore
 from mantle.substrate.providers_protocol import AccountNotFound
@@ -37,6 +38,8 @@ from mantle.substrate.usage_protocol import (
     WindowStatus,
     WindowUnit,
 )
+from mantle.substrate.workspaces import PostgresWorkspaceStore
+from mantle.substrate.workspaces_protocol import NotFound
 
 from ..authentication import BrowserPrincipal, identity_database, require_grant
 from .providers import account_adapter
@@ -232,6 +235,25 @@ async def usage_totals(
         _invalid("Use a time range with a zone, at most 400 days long")
     totals = await store.totals(principal.tenant(), group_by, start, end)
     return UsageReply(group_by=group_by, start=start, end=end, items=[_row(t) for t in totals])
+
+
+@router.get("/overview", openapi_extra=_READ, responses=_ERRORS)
+async def usage_overview(
+    request: Request,
+    response: Response,
+    principal: BrowserPrincipal,
+    store: Store,
+    period: UsagePeriod = "14d",
+    workspace_id: UUID | None = None,
+) -> UsageOverview:
+    response.headers["Cache-Control"] = "private, no-store"
+    spaces = PostgresWorkspaceStore(await identity_database(request))
+    try:
+        return await overview(
+            principal.tenant(), store, spaces, _clock(request), period, workspace_id
+        )
+    except NotFound:
+        raise MantleError(ErrorCode.NOT_FOUND, "Workspace unavailable", status_code=404) from None
 
 
 @router.get("/windows", openapi_extra=_READ, responses=_ERRORS)

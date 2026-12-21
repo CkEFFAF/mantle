@@ -447,6 +447,7 @@ TENANT_USAGE_QUERIES = {
         "workflow_budget",
         "block_workflow_budget",
         "prompt_calibration",
+        "daily_usage",
         "totals",
         "spent",
         "windows",
