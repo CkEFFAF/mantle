@@ -233,6 +233,8 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | M7-08 | 全面安全评审与修复 | 系统设计 §5 |
 | M7-09 | 🔶 [验收结果](releases/1.0/acceptance.md)、[发布说明草案](releases/1.0/release-notes.md)与[发布检查清单](releases/1.0/checklist.md)已整理。[设备空闲采样](development/m7-device-idle.md)已覆盖两种配置，Windows 和 Ubuntu 同步配置内存仍超标，发布待签收 | m29、m30 |
 
+> **状态说明（2026-12-21）**：M8、ML、MD、MW 的工作项大多已在 `studio/prototype-live` 分支实现，但尚未合并 main，所以下表仍是 ⬜。合并前的逐项进度、偏离与验收以 `docs/handoff/2026-12-19-remaining-work.md` 为准；合并时按该文件更新本表。
+
 ### M8 研究工作台
 
 规格见 [m32 研究工作台](specs/modules/m32-research-workspace.md)、[m33 论文阅读](specs/modules/m33-paper-reader.md)。交互原型见 [`docs/design/prototypes/research-workspace.html`](design/prototypes/research-workspace.html)。取代 M7-03 中「假设、启动、面板」部分。学习面见下方 ML。
@@ -491,6 +493,8 @@ M3 于 2026-12-10 重新设计（设计文档“M3 redesign: memory and import�
 | 0077 | 预留：MCP 连接器、工具清单变化 | W-04 |
 | 0078 | 预留：记忆敏感度与可读范围、共享空间规则、共享提议 | W-06、W-07 |
 | 0079 | 预留：记忆访问审计（按月分区） | W-08 |
+
+> 以上「预留」编号在 `studio/prototype-live` 上已被实际顺延（实际迁移到 0093，下一号 0094）。实际编号与内容见交接文件 §2 的迁移表。
 
 ---
 
