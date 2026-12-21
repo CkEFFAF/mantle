@@ -408,6 +408,9 @@ class MemoryBrowse:
 
 
 class MemoryStore(Protocol):
+    async def active_count(self, ctx: TenantContext, scope_id: str, at: datetime) -> int:
+        """Count an owner's active memories at the exact scope, without reading content."""
+
     async def browse(
         self, ctx: TenantContext, filters: MemoryBrowse, *, bot_id: UUID | None = None
     ) -> list[MemoryItem]:

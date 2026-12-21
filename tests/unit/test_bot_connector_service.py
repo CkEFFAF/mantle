@@ -122,6 +122,29 @@ class Fixture:
         )
 
 
+async def test_preview_intersects_grant_policy_and_membership_without_secrets() -> None:
+    f = Fixture()
+    await f.seed()
+    bot = await f.bots.get(USER, BOT)
+    assert bot is not None
+    spaces = await f.workspaces.list_workspaces(USER)
+    assert not await f.service.preview(USER, bot, spaces)
+    await f.bind()
+    catalog = await f.service.preview(USER, bot, spaces)
+    assert {r.tool for r in catalog} == {"read", "send"}
+    assert all(r.workspace_id == WORKSPACE and r.connector_id == CONNECTOR for r in catalog)
+    assert "private" not in repr(catalog) and "https://" not in repr(catalog)
+    assert not await f.service.preview(OTHER, bot, spaces)
+    (grant,) = await f.service.list_grants(USER, BOT)
+    await f.service.bind(
+        USER, BOT, CONNECTOR, connector_version=2, if_grant_id=grant.grant_id, tools=("send",)
+    )
+    (selected,) = await f.service.preview(USER, bot, spaces)
+    assert selected.tool == "send" and selected.decision == "ask"
+    await f.workspaces.replace_bots(USER, WORKSPACE, 1, (), NOW)
+    assert not await f.service.preview(USER, bot, await f.workspaces.list_workspaces(USER))
+
+
 async def test_live_selection_is_intersection_with_task_and_current_membership() -> None:
     f = Fixture()
     await f.seed()

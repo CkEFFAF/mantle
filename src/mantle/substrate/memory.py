@@ -78,6 +78,11 @@ _READER_BOTS = """
     SELECT count(*) FROM public.bots
     WHERE owner_kind='user' AND owner_id=$1 AND id=ANY($2::uuid[])
 """
+_ACTIVE_COUNT = """
+    SELECT count(*) FROM public.memory_items
+    WHERE owner_kind='user' AND owner_id=$1 AND scope_id=$2 AND status='active'
+      AND (valid_until IS NULL OR valid_until > $3)
+"""
 _BROWSE = """
     SELECT id, owner_kind, owner_id, scope_id, kind, content, summary, importance, confidence,
       trust, provenance, status, superseded_by, authority_bot_id, valid_until, last_used_at,
@@ -537,6 +542,14 @@ class PostgresMemoryStore:
             run_id=run_id,
             token_id=self._token_id,
         )
+
+    @tenant_query
+    async def active_count(self, ctx: TenantContext, scope_id: str, at: datetime) -> int:
+        async with self._database.tenant_transaction(ctx) as conn:
+            scope = await conn.fetchrow(_SCOPE, scope_id)
+            if not scope or scope["owner_kind"] != "user" or scope["owner_id"] != ctx.user_id:
+                raise MemoryNotFound
+            return int(await conn.fetchval(_ACTIVE_COUNT, ctx.user_id, scope_id, at))
 
     @tenant_query
     async def browse(

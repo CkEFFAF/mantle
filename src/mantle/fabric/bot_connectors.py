@@ -12,6 +12,7 @@ from mantle.substrate.bot_connectors_protocol import (
     BotConnectorGrant,
     BotConnectorNotFound,
     BotConnectorStore,
+    ConnectorPreview,
     InvalidBotConnector,
 )
 from mantle.substrate.bots_protocol import Bot, BotStore, bot_scope
@@ -147,6 +148,49 @@ class BotConnectorService:
         item = await self._connector(ctx, connector_id)
         workspaces = await self._workspaces.list_workspaces(ctx)
         return self._binding(ctx, bot, scope_id, grant, item, tool_name, workspaces)
+
+    async def preview(
+        self,
+        ctx: TenantContext,
+        bot: Bot,
+        spaces: list[Workspace],
+        hosts: frozenset[UUID] = frozenset(),
+    ) -> tuple[ConnectorPreview, ...]:
+        """Project the same binding checks as the runtime without making a tool call."""
+        if bot.scope_id != bot_scope(ctx.user_id, bot.slug) or bot.status != "active":
+            return ()
+        grants = await self._grants.list(ctx, bot.id)
+        if not grants:
+            return ()
+        items = {item.id: item for item in await self._connectors.list(ctx)}
+        result = []
+        for grant in grants:
+            item = items.get(grant.connector_id)
+            if not item or item.owner.kind != "user" or item.owner.id != ctx.user_id:
+                continue
+            if item.stdio and item.stdio.device_id not in hosts:
+                continue
+            for workspace in spaces:
+                if workspace.id not in item.workspaces:
+                    continue
+                for tool in item.tools:
+                    try:
+                        binding = self._binding(
+                            ctx, bot, workspace.scope_id, grant, item, tool.name, spaces
+                        )
+                    except BotConnectorNotFound:
+                        continue
+                    result.append(
+                        ConnectorPreview(
+                            workspace.id,
+                            item.id,
+                            item.name,
+                            tool.name,
+                            binding.action_class,
+                            binding.decision,
+                        )
+                    )
+        return tuple(result)
 
     async def available(
         self, ctx: TenantContext, bot_id: UUID, scope_id: str

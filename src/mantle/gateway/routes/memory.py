@@ -20,6 +20,7 @@ from mantle.core.trust import content_trust, recorded_origin
 from mantle.runtime.memory_defaults import read_roots
 from mantle.runtime.permissions import ActionRequest, evaluate
 from mantle.substrate.bots import PostgresBotStore
+from mantle.substrate.bots_protocol import bot_scope
 from mantle.substrate.context_protocol import MemoryUse
 from mantle.substrate.context_traces import PostgresContextTraceStore
 from mantle.substrate.events import PostgresEventLog
@@ -635,6 +636,7 @@ async def access_page(
     principal: BrowserPrincipal,
     store: StoreDependency,
     workspace: Annotated[str | None, Query(min_length=1, max_length=48)] = None,
+    bot_id: UUID | None = None,
     q: Annotated[str, Query(max_length=200)] = "",
     kind: MemoryKind | None = None,
     tier: MemoryTier | None = None,
@@ -657,12 +659,28 @@ async def access_page(
             db, PostgresEventLog(db, request.app.state.memory_clock)
         ).list_bots(tenant)
         roots = (row.scope_id, *(b.scope_id for b in bots if b.id in members))
+    private_scope = None
+    if bot_id is not None:
+        db = await identity_database(request)
+        bot = await PostgresBotStore(db, PostgresEventLog(db, request.app.state.memory_clock)).get(
+            tenant, bot_id
+        )
+        if (
+            bot is None
+            or bot.id != bot_id
+            or bot.scope_id != bot_scope(tenant.user_id, bot.slug)
+            or (roots is not None and bot.scope_id not in roots)
+        ):
+            _fail(MemoryNotFound())
+        private_scope = bot.scope_id
+        roots = (private_scope,)
     try:
         rows = await store.browse(
             tenant,
             MemoryBrowse(
                 at=now,
                 roots=roots,
+                scope=private_scope,
                 text=q.strip(),
                 kind=kind,
                 tier=tier,
@@ -673,6 +691,10 @@ async def access_page(
     except (InvalidMemory, MemoryNotFound) as error:
         _fail(error)
     grants = await (await _grant_store(request)).grants(tenant, now, roots=roots)
+    if private_scope is not None:
+        # A profile's private page must not disclose grants on descendants or other pages.
+        visible = {row.id for row in rows[:limit]}
+        grants = tuple(g for g in grants if g.memory_id in visible)
     return AccessPage(
         items=[_reply(r, principal.user_id) for r in rows[:limit]],
         next_cursor=_cursor(rows[limit - 1]) if len(rows) > limit else None,

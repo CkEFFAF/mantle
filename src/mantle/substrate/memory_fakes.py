@@ -188,6 +188,19 @@ class InMemoryMemoryStore:
         except MemoryNotFound:
             return None
 
+    async def active_count(self, ctx: TenantContext, scope_id: str, at: datetime) -> int:
+        scope = await self._scopes.get(ctx, scope_id)
+        if scope is None or scope.owner != Owner.user(ctx.user_id):
+            raise MemoryNotFound
+        return sum(
+            1
+            for item in self._items.values()
+            if item.owner == scope.owner
+            and item.scope_id == scope_id
+            and item.status == "active"
+            and (item.valid_until is None or item.valid_until > at)
+        )
+
     async def browse(
         self, ctx: TenantContext, filters: MemoryBrowse, *, bot_id: UUID | None = None
     ) -> list[MemoryItem]:

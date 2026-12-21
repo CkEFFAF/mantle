@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Literal, NoReturn
 from uuid import UUID
 
@@ -23,6 +23,7 @@ from mantle.core.permissions import (
 from mantle.core.principal import Principal
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
+from mantle.runtime.bot_capabilities import BotCapabilities, CapabilityService
 from mantle.runtime.permissions import ActionRequest, Amount, evaluate
 from mantle.runtime.research_policy import RESEARCH_READS, RESEARCH_WRITES
 from mantle.substrate.bots import PostgresBotStore, PostgresTemplateStore
@@ -38,7 +39,11 @@ from mantle.substrate.bots_protocol import (
 )
 from mantle.substrate.device_access_protocol import InvalidPath, normal_path
 from mantle.substrate.devices import PostgresDeviceRegistry
+from mantle.substrate.duties import PostgresDutyStore
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.memory import PostgresMemoryStore
+from mantle.substrate.memory_access_log import PostgresMemoryAccessLog
+from mantle.substrate.memory_protocol import MemoryNotFound
 from mantle.substrate.protocol import UnitOfWork
 from mantle.substrate.scopes import PostgresScopeStore
 from mantle.substrate.skills import PostgresSkillStore
@@ -51,6 +56,7 @@ from mantle.substrate.skills_protocol import (
     check_bindings,
 )
 from mantle.substrate.tasks import PostgresTaskStore
+from mantle.substrate.workspaces import PostgresWorkspaceStore
 
 from ..authentication import (
     BrowserPrincipal,
@@ -61,6 +67,8 @@ from ..authentication import (
 )
 from ..idempotency import IdempotentRequest, WriteResponse
 from ..skills import BUILTINS
+from ..supervision import context_tool_registry
+from . import bot_connectors
 from .routing import BindingBody
 
 router = APIRouter(tags=["bots"])
@@ -477,6 +485,35 @@ async def get_bot(bot_id: UUID, principal: BotReader, found: Found) -> BotReply:
     if bot is None:
         _not_found()
     return _reply(bot)
+
+
+@router.get("/v1/bots/{bot_id}/capabilities", openapi_extra=_READ, responses=_ERRORS)
+async def capabilities(
+    bot_id: UUID, request: Request, response: Response, principal: BrowserPrincipal, found: Found
+) -> BotCapabilities:
+    response.headers["Cache-Control"] = "no-store"
+    database = await identity_database(request)
+    events = PostgresEventLog(database, found.clock)
+    connectors = await bot_connectors.configured_service(request)
+    service = CapabilityService(
+        bots=found.bots,
+        workspaces=PostgresWorkspaceStore(database),
+        tools=context_tool_registry(request.app, database),
+        skills=PostgresSkillStore(database, BUILTINS),
+        duties=PostgresDutyStore(database),
+        devices=found.devices,
+        tasks=PostgresTaskStore(database, events),
+        access=PostgresMemoryAccessLog(database),
+        memory=PostgresMemoryStore(database, events),
+        connectors=connectors.preview if connectors else None,
+        clock=found.clock,
+        heartbeat=timedelta(seconds=request.app.state.device_settings.device_heartbeat_s),
+        policy_enabled=request.app.state.action_permissions,
+    )
+    try:
+        return await service.preview(principal.tenant(), bot_id)
+    except (BotConflict, BotNotFound, MemoryNotFound, SkillNotFound) as error:
+        _fail(error)
 
 
 async def _update(

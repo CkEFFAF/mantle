@@ -126,6 +126,24 @@ async def test_sensitive_grants_browser_http(
                 await owner.get(api + "/access", params={"cursor": page["next_cursor"]})
             ).json()
             assert page2["items"][0]["id"] != page["items"][0]["id"]
+            personal = api + "/access?bot_id=" + bot
+            assert (await owner.get(personal)).json()["items"] == []
+            assert (await stranger.get(personal)).status_code == 404
+            assert (await owner.get(api + "/access?bot_id=invalid")).status_code == 422
+            assert (await owner.get(personal + "&workspace=learning")).status_code == 404
+            bot_scope = (await owner.get("/v1/bots/" + bot)).json()["scope_id"]
+            private = await owner.post(
+                api,
+                json={"scope": bot_scope, "content": "private fixture"},
+                headers={**headers, "Idempotency-Key": "create-private-0001"},
+            )
+            assert private.status_code == 201
+            assert (await owner.get(api + "/access?bot_id=" + second)).json()["items"] == []
+            private_page = (await owner.get(personal + "&workspace=research")).json()
+            assert [m["id"] for m in private_page["items"]] == [private.json()["id"]]
+            info = (await owner.get("/v1/bots/" + bot + "/capabilities")).json()
+            assert info["memory"]["private_count"] == 1
+            assert "private fixture" not in str(info)
             assert (await stranger.get(path)).status_code == 404
             target = {"memory_id": item["id"]}
             assert (await owner.get(queue, params=target)).json() == []

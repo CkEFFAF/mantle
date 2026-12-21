@@ -7,6 +7,7 @@ from typing import Literal, Protocol
 from uuid import UUID
 
 from mantle.core import context
+from mantle.core.permissions import ActionClass, Verdict
 from mantle.core.tenancy import TenantContext
 
 from .connectors_protocol import MAX_TOOLS, TOOL_NAME
@@ -34,6 +35,18 @@ class BotConnectorGrant:
     connector_id: UUID
     grant_id: UUID
     tools: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectorPreview:
+    """Reviewed tools in one workspace, without schemas, credentials or invocation handles."""
+
+    workspace_id: UUID
+    connector_id: UUID
+    name: str
+    tool: str
+    action_class: ActionClass
+    decision: Verdict | None
 
 
 class BotConnectorStore(Protocol):

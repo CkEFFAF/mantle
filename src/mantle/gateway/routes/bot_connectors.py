@@ -48,6 +48,12 @@ async def _service(request: Request) -> BotConnectorService:
     )
 
 
+async def configured_service(request: Request) -> BotConnectorService | None:
+    if getattr(request.app.state, "credential_cipher", None) is None:
+        return None
+    return await _service(request)
+
+
 _Service = Annotated[BotConnectorService, Depends(_service)]
 
 

@@ -2878,6 +2878,152 @@
         "title": "BotActivity",
         "type": "object"
       },
+      "BotCapabilities": {
+        "properties": {
+          "automation_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Automation Count"
+          },
+          "bot_id": {
+            "format": "uuid",
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "connectors": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ConnectorPreview"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connectors"
+          },
+          "devices": {
+            "items": {
+              "$ref": "#/components/schemas/HostSummary"
+            },
+            "title": "Devices",
+            "type": "array"
+          },
+          "duties": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Duties",
+            "type": "array"
+          },
+          "executor": {
+            "$ref": "#/components/schemas/Execution"
+          },
+          "memory": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemorySummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pending": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending"
+          },
+          "permissions": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Verdict"
+            },
+            "title": "Permissions",
+            "type": "object"
+          },
+          "recent_tasks": {
+            "items": {
+              "$ref": "#/components/schemas/TaskSummary"
+            },
+            "title": "Recent Tasks",
+            "type": "array"
+          },
+          "running": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Running"
+          },
+          "skills": {
+            "items": {
+              "$ref": "#/components/schemas/MountedSkillPreview"
+            },
+            "title": "Skills",
+            "type": "array"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/components/schemas/ToolSummary"
+            },
+            "title": "Tools",
+            "type": "array"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "workspaces": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceSummary"
+            },
+            "title": "Workspaces",
+            "type": "array"
+          }
+        },
+        "required": [
+          "bot_id",
+          "version",
+          "status",
+          "workspaces",
+          "tools",
+          "connectors",
+          "skills",
+          "executor",
+          "devices",
+          "duties",
+          "memory",
+          "permissions",
+          "automation_count",
+          "pending",
+          "running",
+          "recent_tasks"
+        ],
+        "title": "BotCapabilities",
+        "type": "object"
+      },
       "BotConnectorGrant": {
         "properties": {
           "bot_id": {
@@ -5312,6 +5458,52 @@
           "items"
         ],
         "title": "ConnectorList",
+        "type": "object"
+      },
+      "ConnectorPreview": {
+        "description": "Reviewed tools in one workspace, without schemas, credentials or invocation handles.",
+        "properties": {
+          "action_class": {
+            "$ref": "#/components/schemas/ActionClass"
+          },
+          "connector_id": {
+            "format": "uuid",
+            "title": "Connector Id",
+            "type": "string"
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Verdict"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "tool": {
+            "title": "Tool",
+            "type": "string"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "connector_id",
+          "name",
+          "tool",
+          "action_class",
+          "decision"
+        ],
+        "title": "ConnectorPreview",
         "type": "object"
       },
       "ConnectorReply": {
@@ -10225,6 +10417,64 @@
         "title": "EvidenceReply",
         "type": "object"
       },
+      "Execution": {
+        "properties": {
+          "agent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent"
+          },
+          "device_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Id"
+          },
+          "fallback": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fallback"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profile"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "Execution",
+        "type": "object"
+      },
       "ExperimentList": {
         "properties": {
           "items": {
@@ -12594,6 +12844,40 @@
           "created_at"
         ],
         "title": "HistoryItem",
+        "type": "object"
+      },
+      "HostSummary": {
+        "properties": {
+          "allowed": {
+            "title": "Allowed",
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "online": {
+            "title": "Online",
+            "type": "boolean"
+          },
+          "preferred": {
+            "title": "Preferred",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "online",
+          "preferred",
+          "allowed"
+        ],
+        "title": "HostSummary",
         "type": "object"
       },
       "HostedBinding": {
@@ -17446,6 +17730,35 @@
         ],
         "type": "string"
       },
+      "MemorySummary": {
+        "properties": {
+          "private_count": {
+            "title": "Private Count",
+            "type": "integer"
+          },
+          "recent": {
+            "items": {
+              "$ref": "#/components/schemas/RecallSummary"
+            },
+            "title": "Recent",
+            "type": "array"
+          },
+          "scopes": {
+            "items": {
+              "$ref": "#/components/schemas/ReadScope"
+            },
+            "title": "Scopes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "private_count",
+          "scopes",
+          "recent"
+        ],
+        "title": "MemorySummary",
+        "type": "object"
+      },
       "MemoryTier": {
         "enum": [
           "confirmed",
@@ -18065,6 +18378,29 @@
           }
         },
         "title": "Mount",
+        "type": "object"
+      },
+      "MountedSkillPreview": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "pinned": {
+            "title": "Pinned",
+            "type": "boolean"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "source",
+          "pinned"
+        ],
+        "title": "MountedSkillPreview",
         "type": "object"
       },
       "Name": {
@@ -21658,6 +21994,35 @@
         "title": "ReadNotices",
         "type": "object"
       },
+      "ReadScope": {
+        "properties": {
+          "roots": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Roots",
+            "type": "array"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Id"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "roots"
+        ],
+        "title": "ReadScope",
+        "type": "object"
+      },
       "ReaderChoice": {
         "additionalProperties": false,
         "properties": {
@@ -21831,6 +22196,30 @@
           "parts"
         ],
         "title": "RecallHit",
+        "type": "object"
+      },
+      "RecallSummary": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "decision": {
+            "title": "Decision",
+            "type": "string"
+          },
+          "hits": {
+            "title": "Hits",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "at",
+          "decision",
+          "hits"
+        ],
+        "title": "RecallSummary",
         "type": "object"
       },
       "Receipt": {
@@ -26205,6 +26594,25 @@
         ],
         "type": "string"
       },
+      "TaskSummary": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "created_at",
+          "status"
+        ],
+        "title": "TaskSummary",
+        "type": "object"
+      },
       "Template": {
         "additionalProperties": false,
         "properties": {
@@ -26888,6 +27296,29 @@
           }
         },
         "title": "ToolPolicy",
+        "type": "object"
+      },
+      "ToolSummary": {
+        "properties": {
+          "action_class": {
+            "title": "Action Class",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "action_class",
+          "source"
+        ],
+        "title": "ToolSummary",
         "type": "object"
       },
       "TotpConfirmationReply": {
@@ -30248,6 +30679,30 @@
           "automations"
         ],
         "title": "WorkspaceReply",
+        "type": "object"
+      },
+      "WorkspaceSummary": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "primary": {
+            "title": "Primary",
+            "type": "boolean"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "primary"
+        ],
+        "title": "WorkspaceSummary",
         "type": "object"
       },
       "WriteAction": {
@@ -38879,6 +39334,100 @@
           }
         },
         "summary": "Update Bot",
+        "tags": [
+          "bots"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/bots/{bot_id}/capabilities": {
+      "get": {
+        "operationId": "capabilities_v1_bots__bot_id__capabilities_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Bot Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotCapabilities"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication or recent confirmation required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Permission or CSRF verification failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bot unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Slug taken or the bot changed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid bot"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bot storage unavailable"
+          }
+        },
+        "summary": "Capabilities",
         "tags": [
           "bots"
         ],
@@ -66807,6 +67356,23 @@
                 }
               ],
               "title": "Workspace"
+            }
+          },
+          {
+            "in": "query",
+            "name": "bot_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Bot Id"
             }
           },
           {

@@ -194,6 +194,22 @@ async def test_personal_browse_filters_before_paging_and_ignores_shared_rows(
         MemoryBrowse(text="\x00")
 
 
+async def test_active_count_only_covers_the_owners_exact_scope(stores: Stores) -> None:
+    root = await stores.project()
+    now = stores.clock.now()
+    expiry = now + timedelta(minutes=2)
+    await stores.remember(2871, root, "temporary", valid_until=expiry)
+    await stores.remember(2872, root, "permanent")
+    await stores.remember(2873, ALICE_ROOT, "unrelated")
+    assert await stores.memory.active_count(WRITER, root, now) == 2
+    assert await stores.memory.active_count(WRITER, root, expiry) == 1
+    assert await stores.memory.active_count(WRITER, ALICE_ROOT, now) == 1
+    with pytest.raises(MemoryNotFound):
+        await stores.memory.active_count(READER, root, now)
+    with pytest.raises(MemoryNotFound):
+        await stores.memory.active_count(WRITER, LAB_ROOT, now)
+
+
 async def test_remember_update_and_retract(stores: Stores) -> None:
     project = await stores.project()
     memory_id = await stores.remember(2110, project, "Alice prefers PyTorch over JAX")

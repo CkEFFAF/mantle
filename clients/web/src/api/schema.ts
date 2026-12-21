@@ -683,6 +683,23 @@ export interface paths {
         patch: operations["update_bot_v1_bots__bot_id__patch"];
         trace?: never;
     };
+    "/v1/bots/{bot_id}/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Capabilities */
+        get: operations["capabilities_v1_bots__bot_id__capabilities_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/bots/{bot_id}/connectors": {
         parameters: {
             query?: never;
@@ -9410,6 +9427,44 @@ export interface components {
             /** Schedule */
             schedule: number;
         };
+        /** BotCapabilities */
+        BotCapabilities: {
+            /** Automation Count */
+            automation_count: number | null;
+            /**
+             * Bot Id
+             * Format: uuid
+             */
+            bot_id: string;
+            /** Connectors */
+            connectors: components["schemas"]["ConnectorPreview"][] | null;
+            /** Devices */
+            devices: components["schemas"]["HostSummary"][];
+            /** Duties */
+            duties: string[];
+            executor: components["schemas"]["Execution"];
+            memory: components["schemas"]["MemorySummary"] | null;
+            /** Pending */
+            pending: number | null;
+            /** Permissions */
+            permissions: {
+                [key: string]: components["schemas"]["Verdict"];
+            };
+            /** Recent Tasks */
+            recent_tasks: components["schemas"]["TaskSummary"][];
+            /** Running */
+            running: number | null;
+            /** Skills */
+            skills: components["schemas"]["MountedSkillPreview"][];
+            /** Status */
+            status: string;
+            /** Tools */
+            tools: components["schemas"]["ToolSummary"][];
+            /** Version */
+            version: number;
+            /** Workspaces */
+            workspaces: components["schemas"]["WorkspaceSummary"][];
+        };
         /** BotConnectorGrant */
         BotConnectorGrant: {
             /**
@@ -10238,6 +10293,28 @@ export interface components {
         ConnectorList: {
             /** Items */
             items: components["schemas"]["ConnectorReply"][];
+        };
+        /**
+         * ConnectorPreview
+         * @description Reviewed tools in one workspace, without schemas, credentials or invocation handles.
+         */
+        ConnectorPreview: {
+            action_class: components["schemas"]["ActionClass"];
+            /**
+             * Connector Id
+             * Format: uuid
+             */
+            connector_id: string;
+            decision: components["schemas"]["Verdict"] | null;
+            /** Name */
+            name: string;
+            /** Tool */
+            tool: string;
+            /**
+             * Workspace Id
+             * Format: uuid
+             */
+            workspace_id: string;
         };
         /** ConnectorReply */
         ConnectorReply: {
@@ -12047,6 +12124,19 @@ export interface components {
             /** Source Id */
             source_id: string | null;
         };
+        /** Execution */
+        Execution: {
+            /** Agent */
+            agent?: string | null;
+            /** Device Id */
+            device_id?: string | null;
+            /** Fallback */
+            fallback?: string | null;
+            /** Kind */
+            kind: string;
+            /** Profile */
+            profile?: string | null;
+        };
         /** ExperimentList */
         ExperimentList: {
             /** Items */
@@ -12915,6 +13005,22 @@ export interface components {
             values: components["schemas"]["JsonObject-Output"];
             /** Version */
             version: number;
+        };
+        /** HostSummary */
+        HostSummary: {
+            /** Allowed */
+            allowed: boolean;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Online */
+            online: boolean;
+            /** Preferred */
+            preferred: boolean;
         };
         /** HostedBinding */
         HostedBinding: {
@@ -14601,6 +14707,15 @@ export interface components {
         };
         /** @enum {string} */
         MemoryStatus: "active" | "superseded" | "expired" | "archived" | "deleted";
+        /** MemorySummary */
+        MemorySummary: {
+            /** Private Count */
+            private_count: number;
+            /** Recent */
+            recent: components["schemas"]["RecallSummary"][];
+            /** Scopes */
+            scopes: components["schemas"]["ReadScope"][];
+        };
         /** @enum {string} */
         MemoryTier: "confirmed" | "observed" | "tentative";
         /** MemoryUse */
@@ -14821,6 +14936,15 @@ export interface components {
             pinned: boolean;
             /** Skill Id */
             skill_id?: string | null;
+        };
+        /** MountedSkillPreview */
+        MountedSkillPreview: {
+            /** Name */
+            name: string;
+            /** Pinned */
+            pinned: boolean;
+            /** Source */
+            source: string;
         };
         Name: string;
         /** NativeExecutor */
@@ -16037,6 +16161,13 @@ export interface components {
             /** Ids */
             ids: string[];
         };
+        /** ReadScope */
+        ReadScope: {
+            /** Roots */
+            roots: string[];
+            /** Workspace Id */
+            workspace_id: string | null;
+        };
         /** ReaderChoice */
         ReaderChoice: {
             /** Bot Ids */
@@ -16101,6 +16232,18 @@ export interface components {
             };
             /** Score */
             score: number;
+        };
+        /** RecallSummary */
+        RecallSummary: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Decision */
+            decision: string;
+            /** Hits */
+            hits: number;
         };
         /** Receipt */
         Receipt: {
@@ -17651,6 +17794,16 @@ export interface components {
         };
         /** @enum {string} */
         TaskStatus: "queued" | "running" | "waiting" | "paused" | "done" | "failed" | "cancelled";
+        /** TaskSummary */
+        TaskSummary: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Status */
+            status: string;
+        };
         /** Template */
         Template: {
             body: components["schemas"]["JsonObject-Output"];
@@ -17889,6 +18042,15 @@ export interface components {
              * @default false
              */
             enabled: boolean;
+        };
+        /** ToolSummary */
+        ToolSummary: {
+            /** Action Class */
+            action_class: string;
+            /** Name */
+            name: string;
+            /** Source */
+            source: string;
         };
         /** TotpConfirmationReply */
         TotpConfirmationReply: {
@@ -18965,6 +19127,18 @@ export interface components {
             title: string;
             /** Version */
             version: number;
+        };
+        /** WorkspaceSummary */
+        WorkspaceSummary: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Primary */
+            primary: boolean;
+            /** Title */
+            title: string;
         };
         /** @enum {string} */
         WriteAction: "add" | "reinforce" | "update" | "supersede" | "expire";
@@ -23741,6 +23915,82 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BotReply"];
+                };
+            };
+            /** @description Authentication or recent confirmation required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Permission or CSRF verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Bot unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Slug taken or the bot changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid bot */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Bot storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    capabilities_v1_bots__bot_id__capabilities_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BotCapabilities"];
                 };
             };
             /** @description Authentication or recent confirmation required */
@@ -45115,6 +45365,7 @@ export interface operations {
         parameters: {
             query?: {
                 workspace?: string | null;
+                bot_id?: string | null;
                 q?: string;
                 kind?: components["schemas"]["MemoryKind"] | null;
                 tier?: components["schemas"]["MemoryTier"] | null;

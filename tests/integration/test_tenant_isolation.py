@@ -217,6 +217,7 @@ TENANT_MEMORY_QUERIES = {"PostgresMemoryPolicyStore.get", "PostgresMemoryPolicyS
         "remember",
         "get",
         "list_items",
+        "active_count",
         "browse",
         "update",
         "retract",

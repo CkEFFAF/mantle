@@ -139,11 +139,16 @@ async def supervisor(request: Request) -> Supervisor:
     return _supervisor(request.app, await identity_database(request))
 
 
+def context_tool_registry(app: FastAPI, database: Database) -> ToolRegistry:
+    _supervisor(app, database)
+    registry: ToolRegistry = app.state.supervision_tools
+    return registry
+
+
 async def context_tool_definitions(
     app: FastAPI, database: Database, ctx: TenantContext, bot: Bot
 ) -> tuple[ToolDef, ...]:
-    _supervisor(app, database)
-    registry: ToolRegistry = app.state.supervision_tools
+    registry = context_tool_registry(app, database)
     return tuple(tool.definition() for tool in await registry.available_for(ctx, bot))
 
 
