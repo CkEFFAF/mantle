@@ -103,7 +103,7 @@ def main() -> None:
     access = (ROOT / "src/memory-access.js").read_text(encoding="utf-8")
     (DIST / "memory-access.js").write_text(access, encoding="utf-8")
     connectors = (ROOT / "src/connectors.js").read_text(encoding="utf-8")
-    (DIST / "connectors.js").write_text(connectors, encoding="utf-8")
+    (DIST / "connectors.js").write_text(connectors, encoding="utf-8", newline="\n")
     pairing = (ROOT / "src/device-pairing.js").read_text(encoding="utf-8")
     account = (ROOT / "src/account-devices.js").read_text(encoding="utf-8")
     account = account.replace("./device-pairing.js'", f"./device-pairing.js?v={tag(pairing)}'")

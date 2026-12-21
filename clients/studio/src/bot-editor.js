@@ -44,13 +44,17 @@ function grantsByConnector(rows, botId) {
   return grants;
 }
 
-function canBindTools(bot) {
+function placedOn(bot, device) {
+  const devices=bot.allowed_devices;
+  return uuid(device) && Array.isArray(devices) &&
+    (devices.length ? devices.includes(device) : bot.home_device===device);
+}
+
+function canBindTools(bot, target) {
+  if (target && !placedOn(bot,target)) return false;
   const runtime = bot.runtime;
   if (runtime?.kind === 'native') return true;
-  if (!['acp','local_agent'].includes(runtime?.kind) || !uuid(runtime.device_id)) return false;
-  const devices = bot.allowed_devices;
-  return Array.isArray(devices) && (devices.length ? devices.includes(runtime.device_id) :
-    bot.home_device === runtime.device_id);
+  return ['acp','local_agent'].includes(runtime?.kind) && placedOn(bot,runtime.device_id);
 }
 
 function renderGrants(target, bot, spaces, catalog, rows) {
@@ -65,7 +69,9 @@ function renderGrants(target, bot, spaces, catalog, rows) {
         !item.workspaces.every(uuid) || !validTools(item.tools.map(t=>t.name))) throw Error();
     seen.add(item.id);
     const prior = grants.get(item.id);
-    const available = supported && item.status === 'ok' && item.transport === 'http' &&
+    const local = item.transport==='device_stdio';
+    const available = supported && item.status === 'ok' &&
+      (item.transport==='http' || (local && placedOn(bot,item.device_id))) &&
       item.workspaces.some(id=>member.has(id));
     const names = available ? item.tools.map(t=>t.name).filter(name => {
       const p = Object.hasOwn(item.tool_policy, name) && item.tool_policy[name];
@@ -76,7 +82,7 @@ function renderGrants(target, bot, spaces, catalog, rows) {
     block.className = 'v5tags';
     const caption = document.createElement('span');
     caption.className = 'small muted';
-    caption.textContent = item.name;
+    caption.textContent = item.name + (local ? ' · 设备 stdio' : '');
     block.append(caption);
     function option(text, checked) {
       const label = document.createElement('label'), input = document.createElement('input');
@@ -101,7 +107,7 @@ function renderGrants(target, bot, spaces, catalog, rows) {
         if (keep?.checked) return null;
         const tools = choices.filter(c=>c.input.checked).map(c=>c.name);
         if (!legacy && sameTools(prior?.tools || [],tools)) return null;
-        return {id:item.id, version:item.version, previous:prior?.grant_id, tools};
+        return {id:item.id, version:item.version, previous:prior?.grant_id, tools, target:local?item.device_id:null};
       },
     });
     content.append(block);
@@ -325,7 +331,7 @@ export function openBotEditor(ctx) {
           if (change.tools.length) {
             await verifyOwner(owner, active);
             const latest = await API.get(path);
-            if (!valid(latest) || latest.version !== bot.version || !canBindTools(latest))
+            if (!valid(latest) || latest.version !== bot.version || !canBindTools(latest,change.target))
               throw Object.assign(new Error(), {status:409});
           }
           LIVE.csrf = await verifyOwner(owner, active);
