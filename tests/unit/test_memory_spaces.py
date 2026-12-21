@@ -183,6 +183,45 @@ async def test_withdraw_reject_and_exact_expiry(lab: Lab) -> None:
         await lab.service.decide(OWNER, third.id, "approve")
 
 
+async def test_preview_rechecks_source_and_membership_before_direct_share(lab: Lab) -> None:
+    await lab.service.put_rules(OWNER, GROUP, SpaceRules(submit="direct", redact=False))
+    item = await lab.memory.remember(
+        EDITOR,
+        MemoryDraft(SOURCE, user_root(EDITOR.user_id), "fact", "Review synthetic@example.test"),
+        lab.clock.now(),
+    )
+    preview = await lab.service.preview_share(EDITOR, item.id, GROUP)
+    assert preview.approval == "direct" and "synthetic@" not in preview.text
+    assert preview.source_version == item.version
+    await lab.memory.update(
+        EDITOR,
+        item.id,
+        MemoryChanges(content="This was never previewed."),
+        item.version,
+        lab.clock.now(),
+    )
+    with pytest.raises(MemoryConflict):
+        await lab.service.share(
+            EDITOR,
+            item.id,
+            GROUP,
+            source_version=preview.source_version,
+            rules_version=preview.rules_version,
+        )
+    fresh = await lab.service.preview_share(EDITOR, item.id, GROUP)
+    await lab.groups.remove_member(OWNER, GROUP, EDITOR.user_id, lab.clock.now())
+    with pytest.raises(MemoryNotFound):
+        await lab.service.share(
+            EDITOR,
+            item.id,
+            GROUP,
+            source_version=fresh.source_version,
+            rules_version=fresh.rules_version,
+        )
+    assert await lab.service.proposals(OWNER, GROUP) == []
+    assert (await lab.service.spaces(OWNER))[0].memory_count == 0
+
+
 async def test_changed_rules_and_changed_or_deleted_source_cannot_publish(lab: Lab) -> None:
     item = await lab.memory.remember(
         EDITOR,

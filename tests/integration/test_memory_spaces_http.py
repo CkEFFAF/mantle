@@ -161,6 +161,52 @@ async def _personal_memory(
 
 
 @pytest.mark.integration
+async def test_share_preview_and_versioned_confirmation(space_http: _SpaceHttp) -> None:
+    owner, editor = space_http.owner, space_http.editor
+    source = await _personal_memory(editor, "Lab notes. Contact synthetic@example.test.", 1902)
+    share = f"{_API}/{source}/share"
+    preview = share + "/preview"
+    target = {"group_id": str(_TEAM)}
+    _error(await editor.client.post(preview, json=target), 403, "forbidden")
+    for other in (owner, space_http.stranger):
+        result = await other.client.post(preview, json=target, headers=other.csrf)
+        _error(result, 404, "not_found")
+        assert "Lab notes" not in result.text
+    shown = await editor.client.post(preview, json=target, headers=editor.csrf)
+    assert shown.status_code == 200 and shown.headers["Cache-Control"] == "private, no-store"
+    data = shown.json()
+    assert set(data) == {"group_id", "text", "approval", "source_version", "rules_version"}
+    assert data["group_id"] == str(_TEAM) and data["approval"] == "admin_approval"
+    assert "Lab notes." in data["text"] and "synthetic@" not in shown.text
+    assert (await owner.client.get(_PROPOSALS)).json() == []
+    body = {**target, "source_version": data["source_version"]}
+    _error(
+        await editor.client.post(share, json=body, headers=editor.csrf), 422, "validation_failed"
+    )
+    changed = await owner.client.put(
+        _RULES, json={"submit": "direct", "redact": False, "version": 0}, headers=owner.csrf
+    )
+    assert changed.status_code == 200
+    body["rules_version"] = data["rules_version"]
+    _error(await editor.client.post(share, json=body, headers=editor.csrf), 409, "state_conflict")
+    assert (await owner.client.get(_PROPOSALS)).json() == []
+    fresh = (await editor.client.post(preview, json=target, headers=editor.csrf)).json()
+    assert fresh["approval"] == "direct"
+    confirmed = await editor.client.post(
+        share,
+        json={**body, "redact": False, "rules_version": fresh["rules_version"]},
+        headers=editor.csrf,
+    )
+    assert confirmed.status_code == 201 and confirmed.json()["state"] == "approved"
+    assert confirmed.json()["text"] == fresh["text"] == data["text"]
+    scope = {"scope": f"group:{_TEAM}"}
+    visible = await space_http.viewer.client.get(_API, params=scope)
+    assert visible.status_code == 200 and visible.json()["items"][0]["content"] == fresh["text"]
+    assert source not in visible.text and "synthetic@" not in visible.text
+    assert (await space_http.stranger.client.get(_API, params=scope)).status_code == 404
+
+
+@pytest.mark.integration
 async def test_share_visibility_and_browser_permissions(space_http: _SpaceHttp) -> None:
     anon = space_http.anonymous
     owner, editor, viewer, stranger = (

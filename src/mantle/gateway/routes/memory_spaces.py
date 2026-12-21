@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.protocol import Clock, IdSource
-from mantle.memory.spaces import MemorySpaceService
+from mantle.memory.spaces import MemorySpaceService, SharePreview
 from mantle.substrate.memory_protocol import (
     MEMORY_KINDS,
     InvalidMemory,
@@ -56,9 +56,14 @@ class _Input(BaseModel):
         return data
 
 
-class _ShareBody(_Input):
+class _PreviewBody(_Input):
     group_id: UUID
+
+
+class _ShareBody(_PreviewBody):
     redact: Annotated[bool, Field(strict=True)] = True
+    source_version: Annotated[int, Field(strict=True, ge=0, le=2_147_483_647)] | None = None
+    rules_version: Annotated[int, Field(strict=True, ge=0, le=2_147_483_647)] | None = None
 
 
 class _RulesBody(_Input):
@@ -193,6 +198,18 @@ async def submit_memory_space_proposal(
         return _visible(proposal, principal.user_id)
 
 
+@router.post("/{memory_id}/share/preview", openapi_extra=_META)
+async def preview_memory_share(
+    memory_id: UUID,
+    body: _PreviewBody,
+    response: Response,
+    principal: BrowserPrincipal,
+    service: Service,
+) -> SharePreview:
+    with _errors(response):
+        return await service.preview_share(principal.tenant(), memory_id, body.group_id)
+
+
 @router.post("/{memory_id}/share", status_code=201, openapi_extra=_META)
 async def share_memory(
     memory_id: UUID,
@@ -202,7 +219,14 @@ async def share_memory(
     service: Service,
 ) -> Proposal:
     with _errors(response):
-        proposal = await service.share(principal.tenant(), memory_id, body.group_id, body.redact)
+        proposal = await service.share(
+            principal.tenant(),
+            memory_id,
+            body.group_id,
+            body.redact,
+            source_version=body.source_version,
+            rules_version=body.rules_version,
+        )
         return _visible(proposal, principal.user_id)
 
 
