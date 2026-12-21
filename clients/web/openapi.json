@@ -2878,6 +2878,78 @@
         "title": "BotActivity",
         "type": "object"
       },
+      "BotConnectorGrant": {
+        "properties": {
+          "bot_id": {
+            "format": "uuid",
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "connector_id": {
+            "format": "uuid",
+            "title": "Connector Id",
+            "type": "string"
+          },
+          "grant_id": {
+            "format": "uuid",
+            "title": "Grant Id",
+            "type": "string"
+          },
+          "tools": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tools",
+            "type": "array"
+          }
+        },
+        "required": [
+          "bot_id",
+          "connector_id",
+          "grant_id",
+          "tools"
+        ],
+        "title": "BotConnectorGrant",
+        "type": "object"
+      },
+      "BotConnectorSelection": {
+        "additionalProperties": false,
+        "properties": {
+          "connector_version": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Connector Version",
+            "type": "integer"
+          },
+          "if_grant_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "If Grant Id"
+          },
+          "tools": {
+            "items": {
+              "pattern": "^[A-Za-z0-9_.-]{1,128}$",
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "Tools",
+            "type": "array"
+          }
+        },
+        "required": [
+          "connector_version",
+          "tools"
+        ],
+        "title": "BotConnectorSelection",
+        "type": "object"
+      },
       "BotReply": {
         "properties": {
           "allowed_devices": {
@@ -38402,6 +38474,173 @@
         "summary": "Update Bot",
         "tags": [
           "bots"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/bots/{bot_id}/connectors": {
+      "get": {
+        "operationId": "list_bot_connectors_v1_bots__bot_id__connectors_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Bot Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/BotConnectorGrant"
+                  },
+                  "title": "Response List Bot Connectors V1 Bots  Bot Id  Connectors Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Bot Connectors",
+        "tags": [
+          "connectors"
+        ],
+        "x-mantle-idempotent": false
+      }
+    },
+    "/v1/bots/{bot_id}/connectors/{connector_id}": {
+      "delete": {
+        "operationId": "revoke_bot_connector_v1_bots__bot_id__connectors__connector_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Bot Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "connector_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Connector Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "if_grant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "If Grant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Revoke Bot Connector",
+        "tags": [
+          "connectors"
+        ],
+        "x-mantle-idempotent": false
+      },
+      "put": {
+        "operationId": "set_bot_connector_v1_bots__bot_id__connectors__connector_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Bot Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "connector_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Connector Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BotConnectorSelection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotConnectorGrant"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set Bot Connector",
+        "tags": [
+          "connectors"
         ],
         "x-mantle-idempotent": false
       }

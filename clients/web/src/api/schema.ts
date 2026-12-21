@@ -683,6 +683,41 @@ export interface paths {
         patch: operations["update_bot_v1_bots__bot_id__patch"];
         trace?: never;
     };
+    "/v1/bots/{bot_id}/connectors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Bot Connectors */
+        get: operations["list_bot_connectors_v1_bots__bot_id__connectors_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/bots/{bot_id}/connectors/{connector_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set Bot Connector */
+        put: operations["set_bot_connector_v1_bots__bot_id__connectors__connector_id__put"];
+        post?: never;
+        /** Revoke Bot Connector */
+        delete: operations["revoke_bot_connector_v1_bots__bot_id__connectors__connector_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/bots/{bot_id}/pause": {
         parameters: {
             query?: never;
@@ -9323,6 +9358,35 @@ export interface components {
             remind: number;
             /** Schedule */
             schedule: number;
+        };
+        /** BotConnectorGrant */
+        BotConnectorGrant: {
+            /**
+             * Bot Id
+             * Format: uuid
+             */
+            bot_id: string;
+            /**
+             * Connector Id
+             * Format: uuid
+             */
+            connector_id: string;
+            /**
+             * Grant Id
+             * Format: uuid
+             */
+            grant_id: string;
+            /** Tools */
+            tools: string[];
+        };
+        /** BotConnectorSelection */
+        BotConnectorSelection: {
+            /** Connector Version */
+            connector_version: number;
+            /** If Grant Id */
+            if_grant_id?: string | null;
+            /** Tools */
+            tools: string[];
         };
         /** BotReply */
         BotReply: {
@@ -23551,6 +23615,105 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_bot_connectors_v1_bots__bot_id__connectors_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BotConnectorGrant"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_bot_connector_v1_bots__bot_id__connectors__connector_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bot_id: string;
+                connector_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BotConnectorSelection"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BotConnectorGrant"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_bot_connector_v1_bots__bot_id__connectors__connector_id__delete: {
+        parameters: {
+            query: {
+                if_grant_id: string;
+            };
+            header?: never;
+            path: {
+                bot_id: string;
+                connector_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

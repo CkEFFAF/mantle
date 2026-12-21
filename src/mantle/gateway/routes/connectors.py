@@ -22,6 +22,11 @@ from mantle.fabric.connectors import (
     ConnectorService,
     ToolReview,
 )
+from mantle.substrate.bot_connectors_protocol import (
+    BotConnectorConflict,
+    BotConnectorNotFound,
+    InvalidBotConnector,
+)
 from mantle.substrate.connectors import PostgresConnectorStore
 from mantle.substrate.connectors_protocol import (
     MAX_TOOLS,
@@ -194,7 +199,7 @@ def _errors(response: Response) -> Iterator[None]:
     response.headers.update(_CACHE)
     try:
         yield
-    except ConnectorNotFound:
+    except (ConnectorNotFound, BotConnectorNotFound):
         raise MantleError(
             ErrorCode.NOT_FOUND, "Connector resource unavailable", status_code=404, headers=_CACHE
         ) from None
@@ -213,7 +218,14 @@ def _errors(response: Response) -> Iterator[None]:
             details={"current_version": error.current},
             headers=_CACHE,
         ) from None
-    except InvalidConnector:
+    except BotConnectorConflict:
+        raise MantleError(
+            ErrorCode.STATE_CONFLICT,
+            "Connector binding changed",
+            status_code=409,
+            headers=_CACHE,
+        ) from None
+    except (InvalidConnector, InvalidBotConnector):
         raise MantleError(
             ErrorCode.VALIDATION_FAILED,
             "Invalid connector request",

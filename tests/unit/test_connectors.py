@@ -26,7 +26,7 @@ from mantle.fabric.connectors import ConnectorCheckFailed, ConnectorService, Too
 from mantle.gateway import authentication
 from mantle.gateway.app import create_app
 from mantle.gateway.fakes import FakeReadiness
-from mantle.gateway.routes import connectors
+from mantle.gateway.routes import bot_connectors, connectors
 from mantle.substrate.auth_protocol import SessionIdentity, SessionRecord
 from mantle.substrate.connectors_fakes import InMemoryConnectorStore
 from mantle.substrate.connectors_protocol import (
@@ -382,6 +382,9 @@ async def test_connector_http_validation_and_error_responses_hide_credentials(
 async def test_connector_unsafe_requests_use_browser_csrf(monkeypatch: pytest.MonkeyPatch) -> None:
     _, transport, clock, service = _fixture()
     app = _app(clock, service)
+    app.include_router(bot_connectors.router)
+    grant_service = AsyncMock()
+    app.dependency_overrides[bot_connectors._service] = lambda: grant_service
     owner_session = UUID(int=7)
     token, token_hash = new_secret()
     csrf, csrf_hash = new_secret()
@@ -406,6 +409,12 @@ async def test_connector_unsafe_requests_use_browser_csrf(monkeypatch: pytest.Mo
     async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
         client.cookies.set(SESSION_COOKIE, token)
         assert (await client.get(_PATH)).status_code == 200
+        grant_path = f"/v1/bots/{UUID(int=9)}/connectors/{_CONNECTOR}"
+        selection = {"connector_version": 1, "tools": ["read"]}
+        assert (await client.put(grant_path, json=selection)).status_code == 403
+        assert (await client.delete(grant_path + f"?if_grant_id={UUID(int=8)}")).status_code == 403
+        grant_service.bind.assert_not_awaited()
+        grant_service.revoke.assert_not_awaited()
         body = {"name": "Calendar", "url": _URL}
         denied = await client.post(_PATH, json=body)
         assert denied.status_code == 403
