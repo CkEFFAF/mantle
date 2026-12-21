@@ -6,7 +6,7 @@ import type { components } from '../../api/schema'
 export type Bot = components['schemas']['BotReply']
 export type Conversation = components['schemas']['ConversationReply']
 export type ChatMessage = components['schemas']['MessageReply']
-export type Task = components['schemas']['TaskReply']
+export type Task = components['schemas']['mantle__gateway__routes__tasks__TaskReply']
 export type TaskStatus = Task['status']
 
 const MESSAGE_PAGE = 40

@@ -20,7 +20,7 @@ import styles from './continuity.module.css'
 
 type Template = components['schemas']['Template']
 type CopyRow = components['schemas']['Instance']
-type Draft = components['schemas']['Draft']
+type Draft = components['schemas']['mantle__substrate__continuity_protocol__Draft']
 type Mode = { action: 'create' } | { action: 'edit' | 'use' | 'erase'; source: Template } | { action: 'forget'; source: CopyRow }
 const icons = { prompt: FileText, bot: Bot, workflow: ListChecks, record_schema: Table2, layout: LayoutGrid }
 const kinds = Object.keys(icons) as Draft['kind'][]

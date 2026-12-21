@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { lazyRouteComponent, Link, useSearch } from '@tanstack/react-router'
-import { BellRing, CheckCheck, ChevronDown, CircleAlert, CircleCheck, Clock3, Inbox, ListChecks, MessageCircleQuestion, Settings2, ShieldCheck } from 'lucide-react'
+import { BellRing, CheckCheck, ChevronDown, CircleAlert, CircleCheck, Clock3, FlaskConical, Inbox, ListChecks, MessageCircleQuestion, Settings2, ShieldCheck } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
@@ -25,7 +25,7 @@ const priority = ['urgent', 'high', 'normal', 'low']
 const icons = {
   'task.done': CircleCheck, 'task.failed': CircleAlert, 'task.waiting': BellRing,
   'message.question': MessageCircleQuestion, 'approval.requested': ShieldCheck, 'memory.question': ListChecks,
-  'digest.ready': Inbox, 'trigger.disabled': ShieldCheck, 'workflow.notice': ListChecks,
+  'digest.ready': Inbox, 'trigger.disabled': ShieldCheck, 'workflow.notice': ListChecks, 'research.notice': FlaskConical,
 }
 
 function Destination({ row }: { row: Notice }) {
@@ -45,7 +45,7 @@ function Digest({ body }: { body: string }) {
   const { t, i18n } = useTranslation()
   const zone = useViewer().profile.time_zone ?? undefined
   try {
-    const row: Schema['Summary'] = JSON.parse(body)
+    const row: Schema['mantle__substrate__channels_protocol__Summary'] = JSON.parse(body)
     if (![row.completed, row.failed, row.questions, row.requests, row.tokens].every(Number.isSafeInteger)) return null
     return <p className={styles.noticeBody}>
       {formatTime(row.since, i18n.language, zone)} – {formatTime(row.until, i18n.language, zone)}<br />
@@ -88,7 +88,7 @@ export function Entry({ row, view, label, user }: { row: Notice; view: View; lab
         <time dateTime={row.updated_at}>{formatTime(row.updated_at, i18n.language, zone)}</time>
       </div>
       {row.kind === 'digest.ready' && <Digest body={row.body} />}
-      {(row.kind === 'workflow.notice' || row.kind === 'trigger.disabled') && row.body &&
+      {(row.kind === 'workflow.notice' || row.kind === 'research.notice' || row.kind === 'trigger.disabled') && row.body &&
         <p className={styles.noticeBody}>{row.body}</p>}
       <div className={styles.meta}>
         <span>{label}</span>

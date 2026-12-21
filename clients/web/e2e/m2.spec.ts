@@ -7,6 +7,7 @@ import AxeBuilder from '@axe-core/playwright'
 import { expect, test } from '@playwright/test'
 import type { Locator, Page, WebSocketRoute } from '@playwright/test'
 import type { components } from '../src/api/schema'
+import type { Task } from '../src/features/workbench/queries'
 import { mappedPdf, redPixel, sampleNotebook, samplePdf, sampleSheet, scanPdf } from './viewer-fixtures'
 
 type Schemas = components['schemas']
@@ -27,6 +28,7 @@ const bot: Schemas['BotReply'] = {
   ...base, id: botId, slug: 'researcher', name: 'Researcher', avatar_color: '#4371cb', role: 'general',
   instructions: '', scope_id: `user:${user}/agent:researcher`, projects: [], publishes: [], sidebar: ['tasks'],
   permission_mode: {}, notify: {}, model_profiles: {}, tools: [], max_concurrent_runs: 3, night_policy: 'normal', status: 'active',
+  executor: { kind: 'native' }, skills: [],
 }
 const chats: Schemas['ConversationReply'][] = [
   { ...base, id: chatId, kind: 'direct', scope_id: `user:${user}`, title: 'Research planning', bot_ids: [botId], archived_at: null, last_message_at: now },
@@ -71,7 +73,7 @@ async function expectAligned(field: Locator, action: Locator) {
 
 async function installWorkspace(page: Page) {
   const messages = [structuredClone(question)]
-  const tasks: Schemas['TaskReply'][] = ['Review sources', 'Measure latency', 'Write report'].map((title, index) => ({
+  const tasks: Task[] = ['Review sources', 'Measure latency', 'Write report'].map((title, index) => ({
     ...base, id: id(10 + index), bot_id: botId, scope_id: `user:${user}`, conversation_id: chatId,
     title, description: '', status: 'running', has_device_job: false, progress: { percent: 35 }, priority: 0,
     waiting_on: null, waiting_reason: null, parent_id: null,
@@ -339,6 +341,7 @@ async function installMemory(page: Page) {
   const seed: Schemas['MemoryReply'] = {
     ...base, id: id(61), owner_kind: 'user', owner_id: user, scope_id: `user:${user}`,
     kind: 'preference', content: 'Use a short summary before the detailed analysis.', summary: null,
+    sensitivity: 'normal', readers: null,
     tier: 'confirmed', confidence: 1, importance: 0.6, trust: 'trusted', provenance: { kind: 'user' },
     status: 'active', episode_id: id(80), valid_until: null, last_used_at: now, use_count: 3, feedback: 0,
   }
@@ -390,7 +393,10 @@ async function installMemory(page: Page) {
     if (path === '/v1/memory') {
       const input = request.postDataJSON() as Schemas['RememberBody']
       expect(request.headers()['idempotency-key']).toBeTruthy()
-      rows.unshift({ ...seed, ...input, id: id(65) })
+      rows.unshift({
+        ...seed, ...input, id: id(65), scope_id: input.scope, sensitivity: input.sensitivity ?? seed.sensitivity,
+        readers: input.readers ? { ...input.readers, bot_ids: input.readers.bot_ids ?? [] } : null,
+      })
       return reply(rows[0], 201)
     }
     const item = rows.find((item) => path === `/v1/memory/${item.id}`)
@@ -4603,7 +4609,7 @@ test.describe('Mantle assistant', () => {
   test('creates a bot, saves its settings and gives it a task without navigation', async ({ page }, info) => {
     await installLayouts(page)
     let member: Schemas['BotReply'] | undefined
-    const jobs: Schemas['TaskReply'][] = []
+    const jobs: Task[] = []
     await page.route('**/v1/role-templates', r => r.fulfill({ json: [
       { id: 'research', role: 'research', name: '研究伙伴', instructions: '核对资料和实验结果' },
     ] }))

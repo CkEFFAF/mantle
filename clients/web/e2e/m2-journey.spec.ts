@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import type { Page, WebSocket } from '@playwright/test'
 import type { components } from '../src/api/schema'
+import type { Task } from '../src/features/workbench/queries'
 
 type Schemas = components['schemas']
 const password = 'synthetic riverbank sunset and spruce trees'
@@ -79,7 +80,7 @@ test('journey 7 routes, queues and cancels tasks without blocking another bot, a
   await expect(clarification.getByRole('button', { name: /Compare the samples.*Selected/ })).toBeDisabled()
   const listed = await page.request.get('/v1/tasks', { params: { conversation: chatId } })
   expect(listed.ok()).toBe(true)
-  const candidates = await listed.json() as Schemas['TaskReply'][]
+  const candidates = await listed.json() as Task[]
   const selectedTask = candidates.find((task) => task.title === tasks[1])
   expect(selectedTask).toBeDefined()
   expect(candidates).toHaveLength(3)
