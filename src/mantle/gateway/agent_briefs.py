@@ -60,6 +60,7 @@ class AgentBriefs:
             ctx,
             bot,
             query=query,
+            run_id=handle.run.id,
             instructions=instructions,
             window_tokens=8192,
             output_tokens=0,

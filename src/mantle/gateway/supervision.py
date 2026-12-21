@@ -67,6 +67,7 @@ from mantle.substrate.learning import PostgresLearningStore
 from mantle.substrate.library import PostgresLibraryStore
 from mantle.substrate.library_protocol import Blob, Missing
 from mantle.substrate.memory import PostgresMemoryStore
+from mantle.substrate.memory_grants import PostgresMemoryGrantStore
 from mantle.substrate.memory_protocol import Embedding
 from mantle.substrate.records import PostgresRecordStore
 from mantle.substrate.refs import PostgresRefStore
@@ -170,13 +171,15 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         return await query_embedding(router, ctx, text)
 
     context_source = PostgresContextSource(database)
-    context_recall = (
-        ContextRecall(
-            context_source, bot_store, clock, None if app.state.embedder is None else embed_query
-        )
-        if app.state.local_background_models
-        else None
+    grants = PostgresMemoryGrantStore(database, clock, ids)
+    recall_service = ContextRecall(
+        context_source,
+        bot_store,
+        clock,
+        None if app.state.embedder is None else embed_query,
+        grants=grants,
     )
+    context_recall = recall_service if app.state.local_background_models else None
 
     async def record_effect(call: ToolContext, device: UUID, op: str) -> None:
         try:
@@ -213,6 +216,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 ids=ids,
                 embed_query=None if app.state.embedder is None else embed_query,
                 context_recall=context_recall,
+                sensitive_recall=recall_service.legacy_pending,
                 workspaces=memory_settings,
             ),
             *build_device_tools(
@@ -335,6 +339,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         scopes=PostgresScopeStore(database, events),
         workspaces=memory_settings,
         learning=PostgresLearningStore(database),
+        grants=grants,
         clock=clock,
     )
     traces = PostgresContextTraceStore(database)
@@ -424,6 +429,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 conversation=conversation,
                 scope_id=task.scope_id,
                 task_id=task.id,
+                run_id=handle.run.id,
                 before_message=message_id,
                 before_at=before_at,
                 task_scope=selected_scope
@@ -493,7 +499,14 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
 
         def retained(pieces: tuple[ContextPiece, ...]) -> tuple[ContextPiece, ...]:
             return tuple(
-                originals[piece.id]
+                # A retrieved preference may also be present among profile rows
+                # but ineligible for the stable block. Preserve its recall ranks.
+                replace(
+                    originals[piece.id],
+                    text_rank=piece.text_rank,
+                    vector_rank=piece.vector_rank,
+                    similarity=piece.similarity,
+                )
                 for piece in pieces
                 if piece.id in originals
                 and (initial_piece := raw.get(piece.id, originals[piece.id])) is not None
@@ -511,8 +524,6 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
             previous: tuple[Message, ...], suffix: tuple[Message, ...]
         ) -> tuple[Message, ...]:
             nonlocal sources
-            if not previous and not suffix and reader is None:
-                return initial
             if message_id is not None:
                 updated = await conversations.get_message(ctx, message_id)
                 if updated is None or updated.status != "complete" or updated.text != query:
@@ -542,6 +553,8 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                     live = (
                         await context_recall.refresh(ctx, refreshed.boundary, message.recall)
                         if "memory.recall" in current_bot.tools
+                        and message.recall.bot_id == current_bot.id
+                        and message.recall.run_id == handle.run.id
                         else replace(message.recall, pieces=())
                     )
                     withdrew |= len(live.pieces) != len(message.recall.pieces)
@@ -651,6 +664,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
         steering_message=steering_message,
         siblings=siblings,
         prepare_prompt=prepare_prompt if app.state.local_background_models else None,
+        check_recall=recall_service.legacy_visible,
     )
 
     async def confirm_absence(ctx: TenantContext, device: UUID, agent: str, offline: bool) -> bool:

@@ -60,6 +60,7 @@ _ITEMS = """
     ) AS reverted
     FROM public.memory_items m
     WHERE m.owner_kind='user' AND m.owner_id=$1 AND ($2::uuid IS NULL OR m.id>$2)
+      AND m.kind <> 'knowledge'
     ORDER BY m.id LIMIT $3 FOR UPDATE OF m
 """
 # Only independent episodes supporting the current assertion count. The same
@@ -86,6 +87,7 @@ _NEIGHBOURS = """
             AND k.owner_id=$1 AND k.owner_kind='user'
             AND k.id<m.id AND k.scope_id=m.scope_id AND k.status='active'
             AND k.kind=m.kind AND k.tier=m.tier AND k.trust=m.trust
+            AND k.sensitivity=m.sensitivity AND k.readers IS NOT DISTINCT FROM m.readers
             AND k.authority_bot_id IS NOT DISTINCT FROM m.authority_bot_id
             AND k.valid_until IS NOT DISTINCT FROM m.valid_until AND k.feedback>=0
             AND NOT k.provenance ? 'import_job_id'
@@ -102,6 +104,7 @@ _NEIGHBOURS = """
         AND k.owner_id=$1 AND k.owner_kind='user'
         AND k.id<m.id AND k.scope_id=m.scope_id AND k.status='active'
         AND k.kind=m.kind AND k.tier=m.tier AND k.trust=m.trust
+            AND k.sensitivity=m.sensitivity AND k.readers IS NOT DISTINCT FROM m.readers
         AND k.authority_bot_id IS NOT DISTINCT FROM m.authority_bot_id
         AND k.valid_until IS NOT DISTINCT FROM m.valid_until AND k.feedback>=0
         AND NOT k.provenance ? 'import_job_id'

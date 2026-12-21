@@ -67,7 +67,9 @@
 
 **`connector_tool_changes`**：`id`、`owner_*`、`connector_id`、`at`、`added text[]`、`removed text[]`、`changed text[]`（输入 Schema 哈希变化）、`acknowledged bool`。工具清单变化后新工具默认停用，需用户确认。
 
-### 2.3 0078 记忆敏感度、可读范围与共享空间
+### 2.3 记忆敏感度、可读范围与共享空间
+
+原定 0078 已被实验记录占用。W-06 实际迁移为 0085，L-13 复用该读权限并在 0086 同步学习知识点。以下 `shared_from`、共享空间规则、提议和分享谱系属于 W-07，§2.4 审计属于 W-08，均需顺延。
 
 **`memory_items` 增加列**：
 
@@ -117,13 +119,15 @@
 | `GET /v1/memory/spaces/{group_id}/proposals?state=` | 提议列表（管理员看全部，成员看自己的） |
 | `POST /v1/memory/proposals/{id}/{approve\|reject\|withdraw}` | 审批或撤回 |
 | `GET /v1/memory/audit?actor=&op=&memory_id=&from=&to=&space=` | 审计；个人看自己的记忆，群组 `owner` 看共享空间的；游标分页 |
-| `POST /v1/memory/{id}/sensitive-grants` | 体：`{bot_id, mode: once\|always}`；`always` 需二次验证 |
+| `GET /v1/memory/access` | 本人记忆与授权，支持 workspace、q、kind、tier、cursor、limit |
+| `GET /v1/memory/sensitive-grants` | 本人当前可处理的申请和有效授权，可按 memory_id 查 |
+| `POST /v1/memory/{id}/sensitive-grants` | bot_id 和 mode 必填，mode 取 once、always、deny、revoke，可传 version 和 run_id，长期允许需二次验证 |
 
 跨租户、无权访问的群组一律 404。
 
 ### 3.3 事件
 
-产生：`workspace.changed`、`connector.changed`、`connector.tools_changed`、`memory.shared`、`memory.proposal.created`、`memory.proposal.decided`、`memory.sensitive_requested`。负载不含记忆文本与工具参数。
+产生：`workspace.changed`、`connector.changed`、`connector.tools_changed`、`memory.shared`、`memory.proposal.created`、`memory.proposal.decided`、`memory.sensitive_requested`、`memory.sensitive_decided`。负载不含记忆文本与工具参数。
 
 ### 3.4 机器人工具
 
@@ -190,10 +194,14 @@
 2. 用户在面板中查看自己的记忆不受敏感度限制；在共享空间中他人的敏感记忆按 `forbidden_sensitivity` 本就不会存在。
 3. 写入器对敏感类别的判定用固定规则（关键词与种类白名单，见 `context/sensitivity.py`），不调用模型；用户修改后以用户为准。
 
-#### W-06 分支进度 · 本地敏感度规则
+#### W-06 实现边界（0085）
 
-- `context/sensitivity.py` 逐项检查正文和摘要，任何一项匹配即为 `sensitive`。采用固定中英文短语和健康、证件、财务、位置、他人隐私五类标签白名单。分类前去除零宽字符与变体选择符，执行 NFKC 规范化和大小写折叠。纯数字及未列入白名单的文本不自动推断，技术用语如 health check 和位置编码本身不触发。规则输出只含敏感度，不记录输入，不调用模型。
-- 首个接入点是 m31 §4.13 的 `learning.known` 自动上下文。命中敏感标签的候选直接排除。此阶段未变更普通记忆表、历史数据、用户显式选择、单次与长期授权或独立加密记忆。规则无法覆盖所有隐私表达，不能替代记忆读取权限与审批。
+- `core/sensitivity.py` 由写入器、迁移和 `context/sensitivity.py` 共用。逐项检查正文和摘要，任何一项匹配即为 `sensitive`。采用固定中英文短语和健康、证件、财务、位置、他人隐私五类标签白名单。分类前去除零宽字符与变体选择符，执行 NFKC 规范化和大小写折叠。纯数字及未列入白名单的文本不自动推断，技术用语如 health check 和位置编码本身不触发。规则输出只含敏感度，不记录输入，不调用模型。
+- 升级时分批检查历史正文和摘要。规则无法覆盖所有隐私表达，用户可以调整普通记忆。读者设置只缩小原有范围。缺省沿用作用域，all_bots 仍须通过范围和权限检查，bots 仅允许指定 Bot，none 只留给本人。personal 与 normal 遵守同样的 Bot 范围限制，sensitive 另需批准。独立加密记忆的权限沿用原约束。
+- Studio 沿用设置里的「浏览」「待处理」。未选工作面时展示本人的记忆，指定本人工作面 key 或 UUID 后限该作用域和所属 Bot 的记忆。授权列表仅在浏览器会话中提供，最多 500 项，待处理优先。写请求校验 CSRF，跨账号访问指定对象返回 404。预览允许用户指定 bot_id 模拟其召回，不接受客户端传入运行身份，也不产生审批。外部令牌不能模拟 Bot 或更改授权，排除敏感、指定读者和学习知识记忆。
+- 编译与召回在排序和限条数之前检查读取条件。固定引用、画像、派生的历史摘要以及重试时的旧召回结果也须复核。授权按本人、记忆、版本及 Bot 绑定。敏感内容在获批前只出现匿名提示，实际运行最多合并申请一次，每次最多 32 条。事件只含标识、计数或决定，不含记忆和搜索词。预览和没有聊天运行身份的职能任务不得借用单次授权。
+- once 和 deny 必须对应唯一有效的待批运行，存在歧义时须提供 run_id。always 需要近期验证，未指定运行时可独立授权当前版本。revoke 对该记忆与 Bot 取消授权和申请。修改记忆或范围使旧批准失效。运行不会因为出现提示而强制暂停，批准在后续召回或重编译时生效，单次授权在运行结束时失效。已传送给模型或设备的文本无法追回。
+- 学习知识记忆由 m31 §4.13 维护。用户可撤下或禁止 Bot 读取，通用接口不能伪造知识点。主动讲解与自动上下文仅采用已核实且可读的关系，敏感标签不自动拼入。旧版本无法表达新的权限，降级应停服并恢复匹配快照，不可用旧进程直接读取新库。
 
 ### 4.5 共享空间
 
@@ -262,9 +270,9 @@
 | W-03 | 自动化总览 `/v1/automation/overview`（触发器、例程、研究自动规则） | W-01、D-07、R-17（缺失时对应部分为空） |
 | W-04 | 连接器（0077）：HTTP、OAuth、工具发现、动作类别映射、权限引擎接入 | W-01 |
 | W-05 | 设备侧 stdio 连接器 | W-04、M6-02 |
-| W-06 | 记忆敏感度与可读 Bot（0078 前半）、编译器过滤与敏感批准 | — |
-| W-07 | 共享空间规则、分享与提议（0078 后半） | W-06 |
-| W-08 | 记忆访问审计（0079）、审计查询与导出 | W-06 |
+| W-06 | 记忆敏感度与可读 Bot（0085）、编译器过滤与敏感批准 | — |
+| W-07 | 共享空间规则、分享与提议（编号顺延） | W-06 |
+| W-08 | 记忆访问审计（编号顺延）、审计查询与导出 | W-06 |
 | W-09 | 前端：设置按工作面、Bot 卡片与详情、连接器、记忆五个页签 | W-01–W-08 |
 
 ## 10. 待定

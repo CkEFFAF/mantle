@@ -197,6 +197,9 @@ async def test_context_load(migrated_database: DatabaseUrls) -> None:
                         None,
                         None,
                         True,
+                        bot.id,
+                        None,
+                        True,
                     )
                     print("\n".join(row[0] for row in rows))
                     print(

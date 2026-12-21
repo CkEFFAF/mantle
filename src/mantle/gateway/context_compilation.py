@@ -17,12 +17,14 @@ from mantle.substrate.bots_protocol import Bot
 from mantle.substrate.context_protocol import ContextPiece, ContextSearch, ContextSource
 from mantle.substrate.conversations_protocol import Conversation, ConversationStore
 from mantle.substrate.learning_protocol import LearningStore
+from mantle.substrate.memory_grants_protocol import MemoryGrantStore
 from mantle.substrate.memory_protocol import Embedding, MemoryItem, MemoryNotFound, MemoryStore
 from mantle.substrate.records_protocol import RecordStore
 from mantle.substrate.refs_protocol import Ref, RefNotFound, RefStore
 from mantle.substrate.scopes_protocol import ScopeStore
 from mantle.substrate.workspaces_protocol import WorkspaceStore
 
+from .context_recall import pending_sensitive
 from .learning_context import learning_known
 
 _RECENT_MESSAGES = 32
@@ -81,6 +83,7 @@ class ContextCompilation:
         clock: Clock,
         workspaces: WorkspaceStore | None = None,
         learning: LearningStore | None = None,
+        grants: MemoryGrantStore | None = None,
     ) -> None:
         self._source = source
         self._conversations = conversations
@@ -91,6 +94,7 @@ class ContextCompilation:
         self._clock = clock
         self._workspaces = workspaces
         self._learning = learning
+        self._grants = grants
 
     async def prepare(
         self,
@@ -106,6 +110,7 @@ class ContextCompilation:
         scope_id: str | None = None,
         task_scope: str | None = None,
         task_id: UUID | None = None,
+        run_id: UUID | None = None,
         before_message: UUID | None = None,
         before_at: datetime | None = None,
         query_trust: TrustLevel = "trusted",
@@ -129,7 +134,12 @@ class ContextCompilation:
         profiles: tuple[ContextPiece, ...] = ()
         try:
             profile_items = await self._memory.list_items(
-                ctx, personal, kinds=("profile", "preference"), limit=30
+                ctx,
+                personal,
+                kinds=("profile", "preference"),
+                limit=30,
+                bot_id=bot.id,
+                run_id=run_id,
             )
             profiles = tuple(_memory_piece(item, ctx) for item in profile_items)
         except MemoryNotFound:
@@ -137,18 +147,32 @@ class ContextCompilation:
         pinned_scopes = dict.fromkeys((bot.scope_id, scope, personal))
         if task_scope is not None:
             pinned_scopes[task_scope] = None
-        pins = await self._pins(ctx, boundary, tuple(pinned_scopes))
+        pins, memory_pins = await self._pins(ctx, boundary, tuple(pinned_scopes), bot.id, run_id)
         earlier: tuple[ContextPiece, ...] = ()
         recent: tuple[ContextPiece, ...] = ()
         if conversation is not None and boundary.proximity(conversation.scope_id):
             earlier, recent = await self._history(
-                ctx, conversation, before_at or now, task_id, before_message
+                ctx, conversation, before_at or now, task_id, before_message, bot.id, run_id
             )
-        candidates = await self._source.candidates(
+        search = ContextSearch(
+            boundary.roots() if roots is None else roots,
+            query[:2000],
+            now,
+            embedding,
+            bot_id=bot.id,
+            run_id=run_id,
+            automatic=True,
+        )
+        candidates = await self._source.candidates(ctx, search)
+        pending = await pending_sensitive(
+            self._source,
+            self._grants,
             ctx,
-            ContextSearch(
-                boundary.roots() if roots is None else roots, query[:2000], now, embedding
-            ),
+            bot,
+            boundary,
+            search,
+            pins=memory_pins,
+            profiles=True,
         )
         candidates = tuple(c for c in candidates if boundary.allows_default_memory(c.scope_id))
         if (
@@ -184,12 +208,19 @@ class ContextCompilation:
             candidates=candidates,
             earlier=earlier,
             recent=recent,
+            sensitive_pending=pending,
         )
 
     async def _pins(
-        self, ctx: TenantContext, boundary: KnowledgeBoundary, scopes: tuple[str, ...]
-    ) -> tuple[ContextPiece, ...]:
+        self,
+        ctx: TenantContext,
+        boundary: KnowledgeBoundary,
+        scopes: tuple[str, ...],
+        bot_id: UUID,
+        run_id: UUID | None,
+    ) -> tuple[tuple[ContextPiece, ...], tuple[UUID, ...]]:
         pins = []
+        memory_pins: list[UUID] = []
         for scope in scopes:
             if not boundary.proximity(scope):
                 continue
@@ -201,12 +232,21 @@ class ContextCompilation:
                 ref = pin.ref
                 if not boundary.proximity(ref.scope_id):
                     continue
-                piece = await self._pin_target(ctx, ref)
+                piece = await self._pin_target(ctx, ref, bot_id, run_id, memory_pins)
                 if piece is not None and boundary.proximity(piece.scope_id):
+                    if ref.kind == "memory" and not boundary.allows_default_memory(piece.scope_id):
+                        continue
                     pins.append(piece)
-        return tuple(pins)
+        return tuple(pins), tuple(memory_pins)
 
-    async def _pin_target(self, ctx: TenantContext, ref: Ref) -> ContextPiece | None:
+    async def _pin_target(
+        self,
+        ctx: TenantContext,
+        ref: Ref,
+        bot_id: UUID,
+        run_id: UUID | None,
+        memory_pins: list[UUID],
+    ) -> ContextPiece | None:
         source = f"ref:{ref.id}"
         if ref.kind == "scope":
             scope = await self._scopes.get(ctx, ref.target_id)
@@ -243,8 +283,9 @@ class ContextCompilation:
         except ValueError:
             return None
         if ref.kind == "memory":
-            item = await self._memory.get(ctx, target_id)
-            if item is None or item.status != "active":
+            memory_pins.append(target_id)
+            item = await self._memory.get(ctx, target_id, bot_id=bot_id, run_id=run_id)
+            if item is None or item.status != "active" or item.kind == "knowledge":
                 return None
             scope = await self._scopes.get(ctx, item.scope_id)
             return None if scope is None or scope.status != "active" else _memory_piece(item, ctx)
@@ -274,6 +315,8 @@ class ContextCompilation:
         cutoff: datetime,
         task_id: UUID | None,
         before_message: UUID | None,
+        bot_id: UUID,
+        run_id: UUID | None,
     ) -> tuple[tuple[ContextPiece, ...], tuple[ContextPiece, ...]]:
         messages = await self._conversations.messages(
             ctx, conversation.id, limit=_RECENT_MESSAGES, task_id=task_id, before=before_message
@@ -293,5 +336,7 @@ class ContextCompilation:
             for msg in messages
             if msg.status == "complete" and msg.text and msg.author_kind != "system"
         )
-        earlier = await self._source.earlier(ctx, conversation.id, cutoff, task_id=task_id)
+        earlier = await self._source.earlier(
+            ctx, conversation.id, cutoff, task_id=task_id, bot_id=bot_id, run_id=run_id
+        )
         return earlier, recent

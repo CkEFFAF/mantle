@@ -35,8 +35,10 @@ from .memory_protocol import (
     MemoryNotFound,
     MemoryStatus,
     MemoryTier,
+    Readers,
     RecallQuery,
     ScoredMemory,
+    Sensitivity,
     Signal,
     Trust,
     memory_event,
@@ -55,25 +57,38 @@ _INSERT = """
     INSERT INTO public.memory_items (
       id, owner_kind, owner_id, scope_id, kind, content, summary, importance, confidence,
       trust, provenance, authority_bot_id, valid_until, created_at, updated_at, tier, episode_id,
-      statement_at
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14, $15, $16, $17)
+      statement_at,sensitivity,readers
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14, $15, $16, $17,$18,$19)
     RETURNING id, owner_kind, owner_id, scope_id, kind, content, summary, importance,
       confidence, trust, provenance, status, superseded_by, authority_bot_id, valid_until,
-      last_used_at, use_count, feedback, version, created_at, updated_at, tier, episode_id, statement_at
+      last_used_at, use_count, feedback, version, created_at, updated_at, tier, episode_id, statement_at,
+      sensitivity,readers
 """
 _GET = """
     SELECT id, owner_kind, owner_id, scope_id, kind, content, summary, importance, confidence,
       trust, provenance, status, superseded_by, authority_bot_id, valid_until, last_used_at,
-      use_count, feedback, version, created_at, updated_at, tier, episode_id, statement_at
+      use_count, feedback, version, created_at, updated_at, tier, episode_id, statement_at,
+      sensitivity,readers
     FROM public.memory_items WHERE id = $1
 """
+_GET_VISIBLE = _GET + " AND public.memory_bot_readable(memory_items,$2::uuid,$3::uuid)"
 _GET_LOCKED = _GET + " FOR NO KEY UPDATE"
+_READER_BOTS = """
+    SELECT count(*) FROM public.bots
+    WHERE owner_kind='user' AND owner_id=$1 AND id=ANY($2::uuid[])
+"""
 _BROWSE = """
     SELECT id, owner_kind, owner_id, scope_id, kind, content, summary, importance, confidence,
       trust, provenance, status, superseded_by, authority_bot_id, valid_until, last_used_at,
-      use_count, feedback, version, created_at, updated_at, tier, episode_id, statement_at
+      use_count, feedback, version, created_at, updated_at, tier, episode_id, statement_at,
+      sensitivity,readers
     FROM public.memory_items
     WHERE owner_kind = 'user' AND owner_id = $1
+      AND public.memory_bot_readable(memory_items,$14::uuid,NULL::uuid)
+      AND ($15::text[] IS NULL OR EXISTS (
+          SELECT FROM unnest($15::text[]) AS root(path)
+          WHERE scope_id = root.path OR starts_with(scope_id, root.path || '/')
+      ))
       AND (CASE WHEN status = 'active' AND valid_until <= $10::timestamptz
                 THEN 'expired' ELSE status END) = $2
       AND ($3::text IS NULL OR kind = $3)
@@ -94,9 +109,11 @@ _BROWSE = """
 _LIST = """
     SELECT id, owner_kind, owner_id, scope_id, kind, content, summary, importance, confidence,
       trust, provenance, status, superseded_by, authority_bot_id, valid_until, last_used_at,
-      use_count, feedback, version, created_at, updated_at, tier, episode_id, statement_at
+      use_count, feedback, version, created_at, updated_at, tier, episode_id, statement_at,
+      sensitivity,readers
     FROM public.memory_items
     WHERE scope_id = $1 AND status = $2
+      AND public.memory_bot_readable(memory_items,$12::uuid,$13::uuid)
       AND (cardinality($3::text[]) = 0 OR kind = ANY($3::text[]))
       AND ($4::timestamptz IS NULL OR (updated_at, id) < ($4::timestamptz, $5::uuid))
       AND ($7::text = '' OR strpos(lower(content), lower($7)) > 0
@@ -115,14 +132,15 @@ _UPDATE = """
     SET content = $2, summary = $3, kind = $4, importance = $5, valid_until = $6,
         status = $7, feedback = $8, version = version + 1, updated_at = $9,
         trust = $10, provenance = $11, tier = $12, episode_id = $13,
-        superseded_by = $14, confidence = $15, statement_at = $16,
+        superseded_by = $14, confidence = $15, statement_at = $16, sensitivity=$17, readers=$18,
         recalled_runs = CASE WHEN content = $2 THEN recalled_runs ELSE 0 END,
         used_runs = CASE WHEN content = $2 THEN used_runs ELSE 0 END,
         nightly_demoted = CASE WHEN content = $2 THEN nightly_demoted ELSE false END
     WHERE id = $1
     RETURNING id, owner_kind, owner_id, scope_id, kind, content, summary, importance,
       confidence, trust, provenance, status, superseded_by, authority_bot_id, valid_until,
-      last_used_at, use_count, feedback, version, created_at, updated_at, tier, episode_id, statement_at
+      last_used_at, use_count, feedback, version, created_at, updated_at, tier, episode_id, statement_at,
+      sensitivity,readers
 """
 _DROP_EMBEDDINGS = "DELETE FROM public.memory_embeddings WHERE memory_id = $1"
 _STORE_EMBEDDING = """
@@ -160,6 +178,7 @@ _TEXT_CANDIDATES = r"""
       SELECT id, owner_id, owner_kind, search FROM public.memory_items
       WHERE status = 'active' AND (valid_until IS NULL OR valid_until > $4)
         AND owner_id = ANY($7)
+        AND public.memory_bot_readable(memory_items,$8::uuid,$9::uuid)
         AND (cardinality($3::text[]) = 0 OR kind = ANY($3::text[]))
         AND EXISTS (SELECT 1 FROM unnest($1::text[]) AS s(scope)
                     WHERE scope_id = s.scope OR ($5 AND starts_with(scope_id, s.scope || '/')))
@@ -184,6 +203,7 @@ _VECTOR_CANDIDATES = """
     JOIN public.memory_items AS m
       ON m.id = e.memory_id AND m.owner_id = e.owner_id AND m.owner_kind = e.owner_kind
     WHERE e.model = $2 AND e.dim = $7
+      AND public.memory_bot_readable(m,$9::uuid,$10::uuid)
       AND m.status = 'active' AND (m.valid_until IS NULL OR m.valid_until > $4)
       AND (cardinality($3::text[]) = 0 OR m.kind = ANY($3::text[]))
       AND EXISTS (SELECT 1 FROM unnest($1::text[]) AS s(scope)
@@ -194,15 +214,19 @@ _VECTOR_CANDIDATES = """
 _BY_IDS = """
     SELECT id, owner_kind, owner_id, scope_id, kind, content, summary, importance, confidence,
       trust, provenance, status, superseded_by, authority_bot_id, valid_until, last_used_at,
-      use_count, feedback, version, created_at, updated_at, tier, episode_id, statement_at
+      use_count, feedback, version, created_at, updated_at, tier, episode_id, statement_at,
+      sensitivity,readers
     FROM public.memory_items WHERE id = ANY($1::uuid[])
+      AND public.memory_bot_readable(memory_items,$2::uuid,$3::uuid)
 """
 _SEARCH = """
     SELECT id, owner_kind, owner_id, scope_id, kind, content, summary, importance, confidence,
       trust, provenance, status, superseded_by, authority_bot_id, valid_until, last_used_at,
-      use_count, feedback, version, created_at, updated_at, tier, episode_id, statement_at
+      use_count, feedback, version, created_at, updated_at, tier, episode_id, statement_at,
+      sensitivity,readers
     FROM public.memory_items
     WHERE status = 'active' AND search @@ public.mantle_search_query($1)
+      AND public.memory_bot_readable(memory_items,$4::uuid,NULL::uuid)
       AND ($3::timestamptz IS NULL OR valid_until IS NULL OR valid_until > $3)
     ORDER BY pg_catalog.ts_rank_cd(search, public.mantle_search_query($1)) DESC,
              updated_at DESC, id DESC
@@ -216,6 +240,12 @@ _TOUCH = """
 
 def _item(row: asyncpg.Record) -> MemoryItem:
     provenance = row["provenance"]
+    raw = row["readers"]
+    if isinstance(raw, str):
+        raw = json.loads(raw)
+    readers = None
+    if raw is not None:
+        readers = Readers(raw["mode"], tuple(UUID(v) for v in raw.get("bot_ids", ())))
     return MemoryItem(
         id=row["id"],
         owner=Owner(cast(OwnerKind, row["owner_kind"]), row["owner_id"]),
@@ -242,6 +272,8 @@ def _item(row: asyncpg.Record) -> MemoryItem:
         tier=cast(MemoryTier, row["tier"]),
         episode_id=row["episode_id"],
         statement_at=row["statement_at"],
+        sensitivity=cast(Sensitivity, row["sensitivity"]),
+        readers=readers,
     )
 
 
@@ -339,6 +371,17 @@ class PostgresMemoryStore:
             raise MemoryNotFound
         return _item(locked)
 
+    @staticmethod
+    async def _validate_readers(
+        conn: Connection, ctx: TenantContext, owner: Owner, readers: Readers | None
+    ) -> None:
+        if not readers or not readers.bot_ids:
+            return
+        if owner != Owner.user(ctx.user_id) or await conn.fetchval(
+            _READER_BOTS, ctx.user_id, list(readers.bot_ids)
+        ) != len(readers.bot_ids):
+            raise MemoryNotFound
+
     async def _save(
         self,
         conn: Connection,
@@ -364,6 +407,8 @@ class PostgresMemoryStore:
             changed.superseded_by,
             changed.confidence,
             changed.statement_at,
+            changed.sensitivity,
+            changed.readers.as_json() if changed.readers else None,
         )
         assert row is not None
         return _item(row)
@@ -388,6 +433,7 @@ class PostgresMemoryStore:
                 raise MemoryForbidden
             if scope["status"] != "active":
                 raise InvalidMemory
+            await self._validate_readers(conn, ctx, owner, draft.readers)
             row = await conn.fetchrow(
                 _INSERT,
                 draft.id,
@@ -407,6 +453,8 @@ class PostgresMemoryStore:
                 draft.tier_for(ctx.user_id),
                 draft.episode_id,
                 draft.statement_at or now,
+                draft.classification(),
+                draft.readers.as_json() if draft.readers else None,
             )
             assert row is not None
             if (
@@ -433,10 +481,16 @@ class PostgresMemoryStore:
 
     @tenant_query
     async def get(
-        self, ctx: TenantContext, memory_id: UUID, *, include_deleted: bool = False
+        self,
+        ctx: TenantContext,
+        memory_id: UUID,
+        *,
+        include_deleted: bool = False,
+        bot_id: UUID | None = None,
+        run_id: UUID | None = None,
     ) -> MemoryItem | None:
         async with self._database.tenant_transaction(ctx) as conn:
-            row = await conn.fetchrow(_GET, memory_id)
+            row = await conn.fetchrow(_GET_VISIBLE, memory_id, bot_id, run_id)
         return (
             None
             if row is None or (row["status"] == "deleted" and not include_deleted)
@@ -444,7 +498,9 @@ class PostgresMemoryStore:
         )
 
     @tenant_query
-    async def browse(self, ctx: TenantContext, filters: MemoryBrowse) -> list[MemoryItem]:
+    async def browse(
+        self, ctx: TenantContext, filters: MemoryBrowse, *, bot_id: UUID | None = None
+    ) -> list[MemoryItem]:
         before_at, before_id = filters.before or (None, None)
         async with self._database.tenant_transaction(ctx) as conn:
             if filters.scope is not None:
@@ -470,6 +526,8 @@ class PostgresMemoryStore:
                 filters.tier,
                 list(REUSABLE_ORIGIN_KINDS),
                 ORIGIN_REF_PATTERN,
+                bot_id,
+                list(filters.roots) if filters.roots is not None else None,
             )
         return [_item(row) for row in rows]
 
@@ -485,6 +543,8 @@ class PostgresMemoryStore:
         text: str = "",
         before: tuple[datetime, UUID] | None = None,
         limit: int = 50,
+        bot_id: UUID | None = None,
+        run_id: UUID | None = None,
     ) -> list[MemoryItem]:
         if not 1 <= limit <= 201 or status == "deleted" or len(text) > 200 or "\x00" in text:
             raise InvalidMemory
@@ -505,6 +565,8 @@ class PostgresMemoryStore:
                 list(REUSABLE_ORIGIN_KINDS),
                 ORIGIN_REF_PATTERN,
                 ctx.user_id,
+                bot_id,
+                run_id,
             )
         return [_item(row) for row in rows]
 
@@ -524,31 +586,8 @@ class PostgresMemoryStore:
             current = await self._writable(conn, ctx, memory_id)
             if current.version != expected_version:
                 raise MemoryConflict(current.version)
-            trust, provenance = changes.content_source(current, ctx.user_id)
-            changed = replace(
-                current,
-                trust=trust,
-                provenance=provenance,
-                tier=changes.tier_for(current, ctx.user_id),
-                statement_at=current.statement_at if changes.content is None else now,
-                content=current.content if changes.content is None else changes.content,
-                summary=changes.summary_for(current, ctx.user_id),
-                kind=current.kind if changes.kind is None else changes.kind,
-                importance=current.importance if changes.importance is None else changes.importance,
-                valid_until=current.valid_until
-                if changes.valid_until is None
-                else changes.valid_until,
-            )
-            validate_draft(
-                MemoryDraft(
-                    changed.id,
-                    changed.scope_id,
-                    changed.kind,
-                    changed.content,
-                    changed.summary,
-                    changed.importance,
-                )
-            )
+            changed = changes.apply(current, ctx.user_id, now)
+            await self._validate_readers(conn, ctx, current.owner, changes.readers)
             if changed.content != current.content:
                 await conn.execute(_DROP_EMBEDDINGS, memory_id)
             item = await self._save(conn, current, changed, now)
@@ -594,6 +633,8 @@ class PostgresMemoryStore:
             current = await self._writable(conn, ctx, memory_id)
             if expected_version is not None and current.version != expected_version:
                 raise MemoryConflict(current.version)
+            if current.kind == "knowledge":
+                raise MemoryForbidden
             if signal == "useful":
                 changed = replace(current, feedback=current.feedback + 1)
             elif signal == "wrong":
@@ -672,6 +713,8 @@ class PostgresMemoryStore:
                 query.descendants,
                 CANDIDATES,
                 list(owners),
+                query.bot_id,
+                query.run_id,
             )
             vector_rows: list[asyncpg.Record] = []
             if query.embedding is not None:
@@ -685,11 +728,17 @@ class PostgresMemoryStore:
                     CANDIDATES,
                     len(query.embedding.vector),
                     query.embedding.literal(),
+                    query.bot_id,
+                    query.run_id,
                 )
             text_ranks = {row["id"]: rank for rank, row in enumerate(text_rows, start=1)}
             vector_ranks = {row["id"]: rank for rank, row in enumerate(vector_rows, start=1)}
             candidates = list({*text_ranks, *vector_ranks})
-            rows = await conn.fetch(_BY_IDS, candidates) if candidates else []
+            rows = (
+                await conn.fetch(_BY_IDS, candidates, query.bot_id, query.run_id)
+                if candidates
+                else []
+            )
             results = score([_item(row) for row in rows], text_ranks, vector_ranks, query, now)
             if query.touch and results:
                 await conn.execute(_TOUCH, [entry.item.id for entry in results], now)
@@ -697,10 +746,16 @@ class PostgresMemoryStore:
 
     @tenant_query
     async def search(
-        self, ctx: TenantContext, text: str, *, limit: int = 20, at: datetime | None = None
+        self,
+        ctx: TenantContext,
+        text: str,
+        *,
+        limit: int = 20,
+        at: datetime | None = None,
+        bot_id: UUID | None = None,
     ) -> list[MemoryItem]:
         if not text.strip() or len(text) > 500 or not 1 <= limit <= 100:
             raise InvalidMemory
         async with self._database.tenant_transaction(ctx) as conn:
-            rows = await conn.fetch(_SEARCH, text, limit, at)
+            rows = await conn.fetch(_SEARCH, text, limit, at, bot_id)
         return [_item(row) for row in rows]

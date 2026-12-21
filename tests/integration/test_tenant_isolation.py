@@ -64,6 +64,7 @@ from mantle.substrate.learning_visuals import PostgresVisualStore
 from mantle.substrate.library import PostgresLibraryStore, PostgresLibraryUnit
 from mantle.substrate.memory import PostgresMemoryStore
 from mantle.substrate.memory_audit import PostgresMemoryAudit
+from mantle.substrate.memory_grants import PostgresMemoryGrantStore
 from mantle.substrate.memory_policy import PostgresMemoryPolicyStore
 from mantle.substrate.memory_writer import PostgresMemoryWriterStore
 from mantle.substrate.nightly import PostgresNightStore
@@ -292,6 +293,7 @@ TENANT_EVALUATION_QUERIES = {
 }
 TENANT_CONTEXT_QUERIES = {
     "PostgresContextSource.candidates",
+    "PostgresContextSource.sensitive",
     "PostgresContextSource.earlier",
     "PostgresContextSource.visible_pieces",
     "PostgresContextTraceStore.get",
@@ -521,6 +523,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresScopeStore,
             PostgresRecordStore,
             PostgresMemoryStore,
+            PostgresMemoryGrantStore,
             PostgresMemoryAudit,
             PostgresProtectedMemory,
             PostgresEpisodeStore,
@@ -620,6 +623,11 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
         | TENANT_SCOPE_QUERIES
         | TENANT_RECORD_QUERIES
         | TENANT_MEMORY_QUERIES
+        | {  # test_memory_grants_store.py
+            "PostgresMemoryGrantStore.request",
+            "PostgresMemoryGrantStore.grants",
+            "PostgresMemoryGrantStore.decide",
+        }
         | {"PostgresMemoryAudit.page"}  # test_memory_audit_store.py
         | {  # test_protected_memory_store.py
             "PostgresProtectedMemory.list",

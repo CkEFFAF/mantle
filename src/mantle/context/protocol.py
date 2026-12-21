@@ -76,6 +76,7 @@ class CompileRequest:
     earlier: tuple[ContextPiece, ...] = ()
     recent: tuple[ContextPiece, ...] = ()
     wake: WakePacket | None = None
+    sensitive_pending: bool = False
 
 
 @dataclass(frozen=True, slots=True)

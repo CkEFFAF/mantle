@@ -112,6 +112,19 @@ class _RegistrationInvitePayload(_UserPayload):
     invitation_id: UUID
 
 
+class _MemoryRequestPayload(_UserPayload):
+    bot_id: UUID
+    run_id: UUID
+    approval_id: UUID
+    count: int = Field(ge=1, le=32)
+
+
+class _MemoryDecisionPayload(_UserPayload):
+    bot_id: UUID
+    memory_id: UUID
+    decision: Literal["once", "always", "deny", "revoke"]
+
+
 class _GrantPayload(_DevicePayload):
     grant_id: UUID | None = None
     grantee_id: UUID | None = None
@@ -203,7 +216,9 @@ class _MaintainedPayload(_UserPayload):
 
 class _MemoryPayload(_UserPayload):
     memory_id: UUID
-    kind: Literal["fact", "preference", "decision", "procedure", "result", "todo", "profile"]
+    kind: Literal[
+        "fact", "preference", "decision", "procedure", "result", "todo", "profile", "knowledge"
+    ]
     signal: Literal["useful", "wrong", "stale"] | None = None
 
 
@@ -430,6 +445,8 @@ _EVENT_MODELS: Mapping[str, type[BaseModel]] = MappingProxyType(
         "record.linked": _RecordPayload,
         "record.unlinked": _RecordPayload,
         "memory.maintained": _MaintainedPayload,
+        "memory.sensitive_requested": _MemoryRequestPayload,
+        "memory.sensitive_decided": _MemoryDecisionPayload,
         "memory.created": _MemoryPayload,
         "episode.closed": _EpisodePayload,
         "import.created": _ImportPayload,

@@ -9,6 +9,7 @@ from uuid import UUID
 from pydantic import TypeAdapter
 
 from mantle.core.protocol import IdSource, JsonObject
+from mantle.core.sensitivity import classify
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import origin
 
@@ -380,6 +381,18 @@ class PostgresMemoryWriterStore:
             for step in steps:
                 if not self._matches_revision(expected_states[step.expected.id], step.expected):
                     return "conflict"
+                active = expected_states[step.expected.id]
+                # Undo is a content operation, never a permission editor. In particular
+                # an old snapshot must not reopen a memory or revive a withdrawn node.
+                if active.kind == "knowledge" or (
+                    step.before is not None
+                    and (
+                        step.before.kind == "knowledge"
+                        or step.before.readers != active.readers
+                        or step.before.sensitivity != active.sensitivity
+                    )
+                ):
+                    return "conflict"
                 expected_states[step.expected.id] = step.before or tombstone(step.expected)
                 if step.replacement is not None:
                     if not self._matches_revision(
@@ -444,6 +457,10 @@ class PostgresMemoryWriterStore:
         now: datetime,
     ) -> MemoryItem:
         available = await self._available_episode(conn, target.owner, target.episode_id)
+        # Pre-0084 snapshots do not carry a classification. Recheck restored
+        # text with today's rules before exposing it to another reader.
+        if classify(target.content, target.summary) == "sensitive":
+            target = replace(target, sensitivity="sensitive")
         target = replace(target, episode_id=available)
         renewed = target.content != current.content or target.status == "deleted"
         if renewed:
@@ -587,6 +604,9 @@ class PostgresMemoryWriterStore:
             or target.scope_id != decision.scope_id
             or target.version != decision.target_version
             or target.status != "active"
+            or target.kind == "knowledge"
+            or target.readers is not None
+            or target.sensitivity == "sensitive"
             or proposal.target_id != target.id
             or not set(proposal.evidence_ids) <= {row.message_id for row in evidence}
         ):
@@ -639,6 +659,9 @@ class PostgresMemoryWriterStore:
             or current.scope_id != decision.scope_id
             or current.version != decision.target_version
             or current.status != "active"
+            or current.kind == "knowledge"
+            or current.readers is not None
+            or current.sensitivity == "sensitive"
         ):
             return
         if decision.disposition == "ask":
@@ -706,6 +729,9 @@ class PostgresMemoryWriterStore:
                     current,
                     content=proposal.text.strip(),
                     summary=None,
+                    sensitivity="sensitive"
+                    if classify(proposal.text) == "sensitive"
+                    else current.sensitivity,
                     tier=decision.tier,
                     trust=decision.trust,
                     provenance=_source(ctx, episode, user),

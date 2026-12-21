@@ -486,6 +486,8 @@ class MemoryWriter:
                     limit=10,
                     touch=False,
                     vector_first=True,
+                    # Background distillation has no Bot identity or user consent grant.
+                    bot_id=UUID(int=0),
                 ),
                 self._clock.now(),
             )

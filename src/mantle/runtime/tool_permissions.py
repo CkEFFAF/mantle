@@ -352,7 +352,12 @@ class ToolPermissions:
                 target_scope = record.scope_id
             elif ref.kind == "memory":
                 item = (
-                    await self._memory.get(call.tenant, _identifier(ref.target_id))
+                    await self._memory.get(
+                        call.tenant,
+                        _identifier(ref.target_id),
+                        bot_id=call.bot.id,
+                        run_id=call.run.id,
+                    )
                     if self._memory
                     else None
                 )

@@ -94,6 +94,27 @@ async def test_candidates_fuse_episodes_and_memory_without_broadening_personal_s
         assert [piece.id for piece in await store.earlier(ctx, CONVERSATION, before)] == [EPISODE]
         assert not await store.earlier(ctx, CONVERSATION, clock.now())
         assert not await store.earlier(TenantContext(BOB), CONVERSATION, before)
+        # A linked episode can quote the original memory even when the memory
+        # itself no longer appears in lexical or vector results.
+        for_bot = replace(request, bot_id=UUID(int=78_125))
+        assert {p.id for p in await store.candidates(ctx, for_bot)} == {PERSONAL, PROJECT, EPISODE}
+        async with db.tenant_transaction(ctx) as conn:
+            await conn.execute(
+                """UPDATE public.memory_items SET episode_id=$2, readers='{"mode":"none"}'
+                   WHERE id=$1""",
+                PROJECT,
+                EPISODE,
+            )
+        assert {p.id for p in await store.candidates(ctx, for_bot)} == {PERSONAL}
+        assert not await store.visible_pieces(
+            ctx, (PROJECT,), (EPISODE,), clock.now(), include_archived=True, bot_id=for_bot.bot_id
+        )
+        assert not await store.earlier(ctx, CONVERSATION, before, bot_id=for_bot.bot_id)
+        assert [p.id for p in await store.earlier(ctx, CONVERSATION, before)] == [EPISODE]
+        async with db.tenant_transaction(ctx) as conn:
+            await conn.execute(
+                "UPDATE public.memory_items SET episode_id=NULL,readers=NULL WHERE id=$1", PROJECT
+            )
         async with db.tenant_transaction(ctx) as conn:
             await conn.execute(
                 "UPDATE public.episodes SET status = 'archived' WHERE id = $1", EPISODE

@@ -7,6 +7,7 @@ from math import ceil
 from uuid import UUID
 
 from mantle.core.trust import RefId, TrustLevel, external_text
+from mantle.substrate.context_protocol import SENSITIVE_NOTICE
 
 from .protocol import (
     CompiledContext,
@@ -183,6 +184,12 @@ class ContextCompiler:
         memories = episodes = 0
         result = []
         remaining = min(budget, _RECALL_TOKENS)
+        if request.sensitive_pending:
+            cost = self._estimator.count(SENSITIVE_NOTICE)
+            if cost <= remaining:
+                # No item, source, trace id, count or scope accompanies this notice.
+                result.append(_Fragment(CompiledMessage("user", SENSITIVE_NOTICE), cost))
+                remaining -= cost
         ranked = rank_candidates(
             request.query,
             request.candidates,

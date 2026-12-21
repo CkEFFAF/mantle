@@ -24,6 +24,7 @@ from .memory_protocol import (
     MemoryNotFound,
     MemoryStatus,
     MemoryTier,
+    Readers,
     RecallQuery,
     ScoredMemory,
     Signal,
@@ -49,6 +50,7 @@ class InMemoryMemoryStore:
     def __init__(self, events: InMemoryEventLog, scopes: InMemoryScopeStore) -> None:
         self._events = events
         self._scopes = scopes
+        self.bots: set[tuple[UUID, UUID]] = set()
         self._items: dict[UUID, MemoryItem] = {}
         self._embeddings: dict[tuple[UUID, str], Embedding] = {}
 
@@ -73,6 +75,25 @@ class InMemoryMemoryStore:
         ):
             raise MemoryNotFound
         return item
+
+    def _validate_readers(self, ctx: TenantContext, owner: Owner, readers: Readers | None) -> None:
+        if (
+            readers
+            and readers.bot_ids
+            and (
+                owner != Owner.user(ctx.user_id)
+                or any((owner.id, bot) not in self.bots for bot in readers.bot_ids)
+            )
+        ):
+            raise MemoryNotFound
+
+    @staticmethod
+    def _allowed(item: MemoryItem, bot_id: UUID | None) -> bool:
+        return bot_id is None or (
+            item.kind != "knowledge"
+            and item.sensitivity != "sensitive"
+            and (item.readers is None or item.readers.allows(bot_id))
+        )
 
     def _writable(self, ctx: TenantContext, memory_id: UUID) -> MemoryItem:
         item = self._visible(ctx, memory_id)
@@ -115,6 +136,7 @@ class InMemoryMemoryStore:
                 raise MemoryForbidden
             if scope.status != "active":
                 raise InvalidMemory
+            self._validate_readers(ctx, scope.owner, draft.readers)
             item = MemoryItem(
                 draft.id,
                 scope.owner,
@@ -139,6 +161,8 @@ class InMemoryMemoryStore:
                 tier=draft.tier_for(ctx.user_id),
                 episode_id=draft.episode_id,
                 statement_at=draft.statement_at or now,
+                sensitivity=draft.classification(),
+                readers=draft.readers,
             )
             self._events._append(unit, memory_event(ctx, item, "memory.created"))
             self._items[item.id] = item
@@ -150,14 +174,23 @@ class InMemoryMemoryStore:
             return item
 
     async def get(
-        self, ctx: TenantContext, memory_id: UUID, *, include_deleted: bool = False
+        self,
+        ctx: TenantContext,
+        memory_id: UUID,
+        *,
+        include_deleted: bool = False,
+        bot_id: UUID | None = None,
+        run_id: UUID | None = None,
     ) -> MemoryItem | None:
         try:
-            return self._visible(ctx, memory_id, include_deleted=include_deleted)
+            item = self._visible(ctx, memory_id, include_deleted=include_deleted)
+            return item if self._allowed(item, bot_id) else None
         except MemoryNotFound:
             return None
 
-    async def browse(self, ctx: TenantContext, filters: MemoryBrowse) -> list[MemoryItem]:
+    async def browse(
+        self, ctx: TenantContext, filters: MemoryBrowse, *, bot_id: UUID | None = None
+    ) -> list[MemoryItem]:
         if filters.scope is not None:
             scope = await self._scopes.get(ctx, filters.scope)
             if scope is None or scope.owner != Owner.user(ctx.user_id):
@@ -167,6 +200,7 @@ class InMemoryMemoryStore:
             item
             for item in self._items.values()
             if item.owner == Owner.user(ctx.user_id)
+            and self._allowed(item, bot_id)
             and (
                 "expired"
                 if item.status == "active"
@@ -179,6 +213,7 @@ class InMemoryMemoryStore:
             and (filters.kind is None or item.kind == filters.kind)
             and (filters.tier is None or item.visible_tier(ctx.user_id) == filters.tier)
             and (filters.scope is None or item.scope_id == filters.scope)
+            and (filters.roots is None or in_scopes(item.scope_id, filters.roots, True) is not None)
             and (filters.since is None or item.created_at >= filters.since)
             and (filters.before is None or (item.updated_at, item.id) < filters.before)
             and (text in item.content.lower() or text in (item.summary or "").lower())
@@ -197,6 +232,8 @@ class InMemoryMemoryStore:
         text: str = "",
         before: tuple[datetime, UUID] | None = None,
         limit: int = 50,
+        bot_id: UUID | None = None,
+        run_id: UUID | None = None,
     ) -> list[MemoryItem]:
         if not 1 <= limit <= 201 or status == "deleted" or len(text) > 200 or "\x00" in text:
             raise InvalidMemory
@@ -206,6 +243,7 @@ class InMemoryMemoryStore:
             item
             for item in self._items.values()
             if item.scope_id == scope_id
+            and self._allowed(item, bot_id)
             and item.status == status
             and readable(ctx, item.owner)
             and (tier is None or item.visible_tier(ctx.user_id) == tier)
@@ -232,31 +270,8 @@ class InMemoryMemoryStore:
             current = self._writable(ctx, memory_id)
             if current.version != expected_version:
                 raise MemoryConflict(current.version)
-            trust, provenance = changes.content_source(current, ctx.user_id)
-            changed = replace(
-                current,
-                trust=trust,
-                provenance=provenance,
-                tier=changes.tier_for(current, ctx.user_id),
-                statement_at=current.statement_at if changes.content is None else now,
-                content=current.content if changes.content is None else changes.content,
-                summary=changes.summary_for(current, ctx.user_id),
-                kind=current.kind if changes.kind is None else changes.kind,
-                importance=current.importance if changes.importance is None else changes.importance,
-                valid_until=current.valid_until
-                if changes.valid_until is None
-                else changes.valid_until,
-            )
-            validate_draft(
-                MemoryDraft(
-                    changed.id,
-                    changed.scope_id,
-                    changed.kind,
-                    changed.content,
-                    changed.summary,
-                    changed.importance,
-                )
-            )
+            changed = changes.apply(current, ctx.user_id, now)
+            self._validate_readers(ctx, current.owner, changes.readers)
             item = self._replace(unit, current, changed, now)
             self._events._append(unit, memory_event(ctx, item, "memory.updated"))
             return item
@@ -291,6 +306,8 @@ class InMemoryMemoryStore:
             current = self._writable(ctx, memory_id)
             if expected_version is not None and current.version != expected_version:
                 raise MemoryConflict(current.version)
+            if current.kind == "knowledge":
+                raise MemoryForbidden
             if signal == "useful":
                 changed = replace(current, feedback=current.feedback + 1)
             elif signal == "wrong":
@@ -326,6 +343,7 @@ class InMemoryMemoryStore:
             for item in self._items.values()
             if item.status == "active"
             and readable(ctx, item.owner)
+            and self._allowed(item, query.bot_id)
             and (item.valid_until is None or item.valid_until > now)
             and (not query.kinds or item.kind in query.kinds)
             and in_scopes(item.scope_id, query.scopes, query.descendants) is not None
@@ -363,7 +381,13 @@ class InMemoryMemoryStore:
         return results
 
     async def search(
-        self, ctx: TenantContext, text: str, *, limit: int = 20, at: datetime | None = None
+        self,
+        ctx: TenantContext,
+        text: str,
+        *,
+        limit: int = 20,
+        at: datetime | None = None,
+        bot_id: UUID | None = None,
     ) -> list[MemoryItem]:
         if not text.strip() or len(text) > 500 or not 1 <= limit <= 100:
             raise InvalidMemory
@@ -373,6 +397,7 @@ class InMemoryMemoryStore:
             for item in self._items.values()
             if item.status == "active"
             and readable(ctx, item.owner)
+            and self._allowed(item, bot_id)
             and (at is None or item.valid_until is None or item.valid_until > at)
             and wanted
             and wanted <= tokens(f"{item.summary or ''} {item.content}")

@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
 from mantle.core.errors import ErrorCode, ErrorEnvelope, MantleError
 from mantle.core.grants import GrantOperation
-from mantle.core.principal import Principal
+from mantle.core.principal import Principal, PrincipalKind
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.substrate.database import Database
@@ -97,21 +97,21 @@ class PinReply(BaseModel):
     created_at: datetime
 
 
-def _reply(ref: Ref) -> RefReply:
+def _reply(ref: Ref, *, external: bool = False) -> RefReply:
     return RefReply(
         id=ref.id,
         scope_id=ref.scope_id,
         kind=ref.kind,
         target=ref.target_id,
-        snapshot=ref.snapshot,
+        snapshot={} if external and ref.kind == "memory" else ref.snapshot,
         created_by=ref.created_by,
         created_at=ref.created_at,
     )
 
 
-def _pin(pin: Pin) -> PinReply:
+def _pin(pin: Pin, *, external: bool = False) -> PinReply:
     return PinReply(
-        ref=_reply(pin.ref),
+        ref=_reply(pin.ref, external=external),
         position=pin.position,
         pinned_by=pin.pinned_by,
         created_at=pin.created_at,
@@ -138,7 +138,9 @@ class Targets:
         self._memory = PostgresMemoryStore(database, events)
         self._scopes = PostgresScopeStore(database, events)
 
-    async def snapshot(self, ctx: TenantContext, kind: RefKind, target: str) -> JsonObject | None:
+    async def snapshot(
+        self, ctx: TenantContext, kind: RefKind, target: str, *, external: bool = False
+    ) -> JsonObject | None:
         if kind == "url":
             parts = urlsplit(target)
             if parts.scheme not in ("http", "https") or not parts.netloc:
@@ -163,7 +165,7 @@ class Targets:
                 "version": record.version,
                 "updated_at": record.updated_at.isoformat(),
             }
-        item = await self._memory.get(ctx, target_id)
+        item = await self._memory.get(ctx, target_id, bot_id=UUID(int=0) if external else None)
         if item is None:
             return None
         return {"title": item.summary or item.content[:120], "kind": item.kind}
@@ -215,7 +217,9 @@ async def create_ref(
 
     async def create(work: UnitOfWork | None) -> WriteResponse:
         try:
-            snapshot = await services.targets.snapshot(tenant, body.kind, body.target)
+            snapshot = await services.targets.snapshot(
+                tenant, body.kind, body.target, external=principal.kind is not PrincipalKind.SESSION
+            )
             if snapshot is None:
                 raise RefNotFound
             draft = RefDraft(ids(), body.scope, body.kind, body.target, snapshot)
@@ -281,7 +285,7 @@ async def get_ref(
     if ref is None:
         _fail(RefNotFound())
     await _read_scope(request, principal, ref.scope_id)
-    return _reply(ref)
+    return _reply(ref, external=principal.kind is not PrincipalKind.SESSION)
 
 
 @router.get("/pins", openapi_extra=_READ, responses=_ERRORS)
@@ -295,7 +299,10 @@ async def list_pins(
     response.headers["Cache-Control"] = "no-store"
     await _read_scope(request, principal, scope)
     try:
-        return [_pin(pin) for pin in await services.store.pins(principal.tenant(), scope)]
+        return [
+            _pin(pin, external=principal.kind is not PrincipalKind.SESSION)
+            for pin in await services.store.pins(principal.tenant(), scope)
+        ]
     except RefNotFound as error:
         _fail(error)
 
@@ -316,7 +323,7 @@ async def pin_ref(
         )
     except (RefNotFound, RefForbidden, InvalidRef) as error:
         _fail(error)
-    return _pin(pin)
+    return _pin(pin, external=principal.kind is not PrincipalKind.SESSION)
 
 
 @router.delete("/pins", status_code=204, openapi_extra=_WRITE, responses=_ERRORS)

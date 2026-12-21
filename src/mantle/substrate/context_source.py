@@ -32,6 +32,12 @@ _CANDIDATES = r"""
       SELECT m.* FROM public.memory_items AS m
       WHERE ((m.status = 'active' AND (m.valid_until IS NULL OR m.valid_until > $7))
         OR ($8::boolean AND m.status = 'archived'))
+        -- The normal, unrestricted case needs no per-row grant lookup. Retain
+        -- the policy function for every restricted or knowledge row.
+        AND CASE WHEN m.readers IS NULL AND m.kind <> 'knowledge'
+                      AND m.sensitivity IN ('normal','personal') THEN true
+                 ELSE public.memory_bot_readable(m, $13::uuid, $14::uuid) END
+        AND (NOT $15::boolean OR m.kind <> 'knowledge')
         AND (pg_catalog.cardinality($9::text[]) = 0 OR m.kind = ANY($9))
         AND ($10::timestamptz IS NULL OR m.updated_at >= $10)
         AND ($11::timestamptz IS NULL OR m.updated_at < $11)
@@ -43,6 +49,7 @@ _CANDIDATES = r"""
     ), episode_visible AS NOT MATERIALIZED (
       SELECT e.* FROM public.episodes AS e
       WHERE (e.status = 'active' OR ($8 AND e.status = 'archived'))
+        AND public.memory_episode_readable(e,$13,$14)
         AND (pg_catalog.cardinality($9) = 0 OR 'episode' = ANY($9))
         AND ($10 IS NULL OR e.ended_at >= $10) AND ($11 IS NULL OR e.ended_at < $11)
         AND EXISTS (
@@ -147,12 +154,43 @@ _CANDIDATES = r"""
     )
     SELECT c.*, m.scope_id, m.kind, m.content AS body, m.trust::text, m.provenance,
       m.updated_at AS observed_at, m.valid_until, m.tier
-    FROM candidates AS c JOIN public.memory_items AS m ON c.domain = 'memory' AND c.id = m.id
+    FROM candidates AS c JOIN memory_visible AS m ON c.domain = 'memory' AND c.id = m.id
     UNION ALL
     SELECT c.*, e.scope_id, 'episode', e.summary, e.trust::text, e.provenance, e.ended_at, NULL, NULL
-    FROM candidates AS c JOIN public.episodes AS e ON c.domain = 'episode' AND c.id = e.id
+    FROM candidates AS c JOIN episode_visible AS e ON c.domain = 'episode' AND c.id = e.id
 """
 
+
+# Only the caller's own, active items can generate an approval. Never fetch
+# the body, summary, provenance, scores or embeddings of a withheld memory.
+_SENSITIVE = """
+    SELECT m.id, m.scope_id
+    FROM public.memory_items m JOIN public.scopes s
+      ON (s.id, s.owner_id, s.owner_kind) = (m.scope_id, m.owner_id, m.owner_kind)
+    WHERE m.owner_kind='user' AND m.owner_id=$1 AND s.status='active'
+      AND m.sensitivity='sensitive' AND m.status='active'
+      AND (m.valid_until IS NULL OR m.valid_until > $2)
+      AND public.memory_bot_allowed(m, $3::uuid)
+      AND NOT public.memory_bot_readable(m, $3::uuid, $4::uuid)
+      AND (m.scope_id = $5::text OR EXISTS (
+        SELECT FROM pg_catalog.unnest($6::text[]) AS root(path)
+        WHERE m.scope_id = root.path OR pg_catalog.starts_with(m.scope_id, root.path || '/')
+      ))
+      AND (pg_catalog.cardinality($7::text[]) = 0 OR m.kind = ANY($7))
+      AND ($8::timestamptz IS NULL OR m.updated_at >= $8)
+      AND ($9::timestamptz IS NULL OR m.updated_at < $9)
+      AND (m.id = ANY($10::uuid[])
+        OR ($11::boolean AND m.scope_id = $5 AND m.kind IN ('profile','preference')
+            AND m.tier='confirmed' AND m.trust <> 'untrusted')
+        OR m.search @@ public.mantle_search_query($12::text)
+        OR EXISTS (
+          SELECT FROM public.memory_embeddings v
+          WHERE (v.memory_id,v.owner_id,v.owner_kind) = (m.id,m.owner_id,m.owner_kind)
+            AND v.model=$13 AND v.dim=$14
+            AND (v.embedding OPERATOR(public.<=>) $15::text::public.vector) <= 0.65
+        ))
+    ORDER BY m.id LIMIT 32
+"""
 
 _EARLIER = """
     SELECT e.id, e.scope_id, 'episode' AS kind, e.summary AS body, e.trust::text, e.provenance,
@@ -162,6 +200,7 @@ _EARLIER = """
       ON (e.owner_id, e.owner_kind, e.source_id) = (c.owner_id, c.owner_kind, c.id)
     WHERE c.id = $1 AND e.source_kind = 'conversation' AND e.thread_id IS NULL
       AND e.status = 'active' AND e.ended_at < $2
+      AND public.memory_episode_readable(e,$4::uuid,$5::uuid)
       AND ($3::uuid IS NULL OR (
         pg_catalog.cardinality(e.message_ids) > 0 AND NOT EXISTS (
           SELECT FROM pg_catalog.unnest(e.message_ids) AS evidence(id)
@@ -180,6 +219,7 @@ _VISIBLE_PIECES = """
     FROM public.memory_items AS m JOIN public.scopes AS s
       ON (m.scope_id, m.owner_id, m.owner_kind) = (s.id, s.owner_id, s.owner_kind)
     WHERE m.id = ANY($1::uuid[]) AND s.status = 'active'
+      AND public.memory_bot_readable(m, $5::uuid, $6::uuid)
       AND ((m.status = 'active' AND (m.valid_until IS NULL OR m.valid_until > $3))
         OR ($4::boolean AND m.status = 'archived'))
     UNION ALL
@@ -188,6 +228,7 @@ _VISIBLE_PIECES = """
     FROM public.episodes AS e JOIN public.scopes AS s
       ON (e.scope_id, e.owner_id, e.owner_kind) = (s.id, s.owner_id, s.owner_kind)
     WHERE e.id = ANY($2::uuid[]) AND s.status = 'active'
+      AND public.memory_episode_readable(e,$5,$6)
       AND (e.status = 'active' OR ($4 AND e.status = 'archived'))
 """
 
@@ -251,8 +292,45 @@ class PostgresContextSource:
                 search.since,
                 search.until,
                 indexed,
+                search.bot_id,
+                search.run_id,
+                search.automatic,
             )
         return tuple(_piece(row, ctx) for row in rows)
+
+    @tenant_query
+    async def sensitive(
+        self,
+        ctx: TenantContext,
+        search: ContextSearch,
+        pins: tuple[UUID, ...] = (),
+        *,
+        profiles: bool = False,
+    ) -> tuple[tuple[UUID, str], ...]:
+        if search.bot_id is None:
+            return ()
+        personal = f"user:{ctx.user_id}"
+        vector = search.embedding if search.text.strip() else None
+        async with self._database.tenant_transaction(ctx) as conn:
+            rows = await conn.fetch(
+                _SENSITIVE,
+                ctx.user_id,
+                search.now,
+                search.bot_id,
+                search.run_id,
+                personal if search.include_personal else None,
+                [root for root in search.roots if root != personal],
+                list(search.kinds),
+                search.since,
+                search.until,
+                list(pins),
+                profiles,
+                search.text,
+                vector.model if vector else None,
+                len(vector.vector) if vector else None,
+                vector.literal() if vector else None,
+            )
+        return tuple((r["id"], r["scope_id"]) for r in rows)
 
     @tenant_query
     async def earlier(
@@ -262,9 +340,11 @@ class PostgresContextSource:
         before: datetime,
         *,
         task_id: UUID | None = None,
+        bot_id: UUID | None = None,
+        run_id: UUID | None = None,
     ) -> tuple[ContextPiece, ...]:
         async with self._database.tenant_transaction(ctx) as conn:
-            rows = await conn.fetch(_EARLIER, conversation_id, before, task_id)
+            rows = await conn.fetch(_EARLIER, conversation_id, before, task_id, bot_id, run_id)
         return tuple(_piece(row, ctx) for row in reversed(rows))
 
     @tenant_query
@@ -276,11 +356,19 @@ class PostgresContextSource:
         now: datetime,
         *,
         include_archived: bool,
+        bot_id: UUID | None = None,
+        run_id: UUID | None = None,
     ) -> tuple[ContextPiece, ...]:
         if not memories and not episodes:
             return ()
         async with self._database.tenant_transaction(ctx) as conn:
             rows = await conn.fetch(
-                _VISIBLE_PIECES, list(memories), list(episodes), now, include_archived
+                _VISIBLE_PIECES,
+                list(memories),
+                list(episodes),
+                now,
+                include_archived,
+                bot_id,
+                run_id,
             )
         return tuple(_piece(row, ctx) for row in rows)

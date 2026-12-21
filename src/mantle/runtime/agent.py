@@ -21,6 +21,7 @@ from mantle.core.protocol import Clock, JsonObject
 from mantle.core.tenancy import TenantContext
 from mantle.core.trust import RefId, TrustLevel, derive, external_text, known_origin, origin
 from mantle.substrate.bots_protocol import Bot
+from mantle.substrate.context_protocol import RecallSelection
 from mantle.substrate.tasks_protocol import (
     Run,
     RunNotFound,
@@ -206,6 +207,7 @@ class AgentRuntime:
         steering_message: SteeringMessage = _no_steering,
         siblings: History = _no_history,
         prepare_prompt: PrepareRunPrompt | None = None,
+        check_recall: Callable[[ToolContext, RecallSelection], Awaitable[bool]] | None = None,
         limits: Limits | None = None,
         permissions: ToolPermissions | None = None,
         read_external: ReadExternal | None = None,
@@ -223,6 +225,7 @@ class AgentRuntime:
         self._steering_message = steering_message
         self._siblings = siblings
         self._prepare_prompt = prepare_prompt
+        self._check_recall = check_recall
         self._limits = limits or Limits()
         self._cancelled: set[UUID] = set()
 
@@ -496,7 +499,10 @@ class AgentRuntime:
         older_checkpoint = (
             summaries_only and run.checkpoint.get("tool_result_summaries_only") is not True
         )
-        if completed and older_checkpoint:
+        if completed and (
+            older_checkpoint
+            or any(s.startswith(("memory.recall:", "refs.open:")) for s in completed)
+        ):
             completed = ["Earlier tools completed. Check current state before repeating any write."]
         prior = completed.copy()
         in_flight = run.checkpoint.get("in_flight_tool")
@@ -569,6 +575,25 @@ class AgentRuntime:
                     (i for i, m in enumerate(outgoing) if m.role != "system"), len(outgoing)
                 )
                 outgoing = (*outgoing[:first], handle.skill_note, *outgoing[first:])
+            if refit is None and self._check_recall is not None:
+                # Legacy prompts cannot safely rewrite prior assistant text that
+                # may quote a revoked tool result. Fail closed before dispatch.
+                for message in outgoing:
+                    if not message.recall or not message.recall.pieces:
+                        continue
+                    try:
+                        ctx_read = await tools["memory.recall"].prepare(
+                            ToolContext(ctx, bot, task, run), {}
+                        )
+                        if await self._check_recall(ctx_read, message.recall):
+                            continue
+                    except (KeyError, ToolError):
+                        pass
+                    yield RunEvent(
+                        "error", "Memory access changed", {"code": "context_unavailable"}
+                    )
+                    await self._end(handle, Transition("failed", error_code="context_unavailable"))
+                    return
             call = ModelCall(
                 profile=routing_profile,
                 messages=outgoing,
@@ -692,7 +717,12 @@ class AgentRuntime:
                         result.isolation_sources(),
                         "Extract facts relevant to the requested tool operation.",
                     )
-                if summaries_only or (is_research_tool(ref.name) or ref.name.startswith("skill.")):
+                private_result = result.ok and ref.name in ("memory.recall", "refs.open")
+                if (
+                    summaries_only
+                    or private_result
+                    or (is_research_tool(ref.name) or ref.name.startswith("skill."))
+                ):
                     outcome = "completed" if result.ok else "failed"
                 else:
                     outcome = (
@@ -728,7 +758,11 @@ class AgentRuntime:
                 yield RunEvent(
                     "tool_result",
                     outcome
-                    if (is_research_tool(ref.name) or ref.name.startswith("skill."))
+                    if (
+                        private_result
+                        or is_research_tool(ref.name)
+                        or ref.name.startswith("skill.")
+                    )
                     else content,
                     {"id": ref.id, "ok": result.ok, "trust": result_trust},
                     result_trust,

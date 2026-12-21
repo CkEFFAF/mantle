@@ -46,6 +46,8 @@ class ProposedWrite(BaseModel):
 
     @model_validator(mode="after")
     def check_action(self) -> Self:
+        if self.kind == "knowledge":
+            raise ValueError("Only learning can create knowledge memories")
         writes_text = self.action in ("add", "update", "supersede")
         if (self.target_id is None) != (self.action == "add"):
             raise ValueError("Only operations on an existing memory require a target")
