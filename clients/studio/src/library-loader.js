@@ -1,0 +1,22 @@
+const demoLibrary=SEC.library;
+SEC.library=()=>{
+  if (!LIVE.on) return demoLibrary();
+  const uid=LIVE.uid,ws=S.mg.ws;
+  const scope=()=>S.mg.ws==='all'?(S.mg.filter??null):S.mg.ws;
+  const filter=scope(),workspace=filter?LIVE.spaces?.[filter]:null;
+  queueMicrotask(async()=>{
+    const root=document.querySelector('#mgmt [data-library-settings]');
+    const active=()=>root?.isConnected && LIVE.on && uid===LIVE.uid && S.mg.s==='library' &&
+      S.mg.ws===ws && scope()===filter;
+    if (!active() || root.dataset.started) return;
+    root.dataset.started='1';
+    try {
+      if (!uid || (filter && (!workspace?.id || workspace.scope_id!=='user:'+uid+'/domain:'+filter))) throw Error();
+      const {mount}=await import('/studio/library-settings.js?v=__LIBRARY_TAG__');
+      if (active()) mount(root,{active,uid,workspace,API,esc,mgH,ic});
+    } catch {
+      if (active()) root.textContent='资料库暂不可用，请重新打开。';
+    }
+  });
+  return '<div data-library-settings><p class="small muted" role="status">正在读取资料库…</p></div>';
+};

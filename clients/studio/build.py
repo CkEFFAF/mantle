@@ -51,6 +51,7 @@ def main() -> None:
         "connector-loader.js",
         "channel-loader.js",
         "usage-loader.js",
+        "library-loader.js",
         "memory-loader.js",
         "account-loader.js",
         "bot-editor-loader.js",
@@ -114,6 +115,9 @@ def main() -> None:
     usage = (ROOT / "src/usage.js").read_text(encoding="utf-8") + "\n" + session
     (DIST / "usage.js").write_text(usage, encoding="utf-8", newline="\n")
     live = live.replace("__USAGE_TAG__", tag(usage))
+    library = (ROOT / "src/library-settings.js").read_text(encoding="utf-8") + "\n" + session
+    (DIST / "library-settings.js").write_text(library, encoding="utf-8", newline="\n")
+    live = live.replace("__LIBRARY_TAG__", tag(library))
     connectors = (ROOT / "src/connectors.js").read_text(encoding="utf-8")
     (DIST / "connectors.js").write_text(connectors, encoding="utf-8", newline="\n")
     pairing = (ROOT / "src/device-pairing.js").read_text(encoding="utf-8")
