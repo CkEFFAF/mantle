@@ -12,8 +12,9 @@ from mantle.core.secrets import KeyRing
 from mantle.core.tenancy import TenantContext
 
 from . import sealed_json
-from .database import Connection, Database
+from .database import Connection, Database, DatabaseUnitOfWork
 from .events_protocol import EventActor, EventDraft, EventLog
+from .memory_access_record import record_access
 from .memory_audit import SensitiveCategory
 from .protocol import Owner, UnitOfWork
 from .registry import tenant_query
@@ -94,14 +95,14 @@ class PostgresProtectedMemory:
         item: ProtectedMemory,
         event_type: str,
         request_id: UUID | None,
-        work: UnitOfWork,
+        work: DatabaseUnitOfWork,
         *,
         outcome: Decision | None = None,
     ) -> None:
         payload: JsonObject = {"memory_id": str(item.id), "category": item.category}
         if outcome is not None:
             payload.update(outcome=outcome, protected=True)
-        await self._events.append(
+        event = await self._events.append(
             ctx,
             EventDraft(
                 Owner.user(ctx.user_id),
@@ -112,6 +113,25 @@ class PostgresProtectedMemory:
                 request_id=request_id,
             ),
             uow=work,
+        )
+        await record_access(
+            work.connection_for(self._database, ctx),
+            ctx,
+            event.ts,
+            "reveal_sensitive"
+            if outcome
+            else "write"
+            if event_type == "memory.protected_created"
+            else "forget",
+            (item.id,),
+            scope=f"user:{ctx.user_id}",
+            decision="ask"
+            if outcome == "approval_required"
+            else "deny"
+            if outcome == "rejected"
+            else "approved_once"
+            if outcome == "approved"
+            else "allow",
         )
 
     async def _lock(self, conn: Connection, ctx: TenantContext, memory_id: UUID) -> None:

@@ -33,6 +33,8 @@ from .learning_protocol import (
     check_source,
     check_space,
 )
+from .memory_access_record import record_reads
+from .protocol import Owner
 from .registry import tenant_query
 
 _SPACE = "id,title,kind,trunk_order,version,created_at"
@@ -116,22 +118,26 @@ _KNOWN_RELATIONS = """
         )
         ORDER BY t.id, char_length(t.matched) DESC, t.ord
     )
-    SELECT l.id, src.label AS src, dst.label AS dst, l.type, t.matched
+    SELECT l.id, src.label AS src, dst.label AS dst, l.type, t.matched,
+        projection.id AS memory_id, projection.scope_id, projection.sensitivity
     FROM targets t
     JOIN public.learn_links l ON l.owner_id = $1 AND (l.src = t.id OR l.dst = t.id)
     JOIN public.learn_nodes src ON (src.owner_id, src.owner_kind, src.id) =
         (l.owner_id, l.owner_kind, l.src)
     JOIN public.learn_nodes dst ON (dst.owner_id, dst.owner_kind, dst.id) =
         (l.owner_id, l.owner_kind, l.dst)
+    LEFT JOIN LATERAL (
+        SELECT m.id, m.scope_id, m.sensitivity FROM public.memory_items m
+        WHERE $3::uuid IS NOT NULL AND m.owner_id=$1 AND m.owner_kind='user'
+          AND m.kind='knowledge' AND m.provenance->>'source'='learn.node:'||t.id::text
+          AND m.status='active' AND public.memory_bot_readable(m,$3,$4::uuid)
+        ORDER BY m.id LIMIT 1
+    ) projection ON true
     WHERE l.status = 'accepted' AND l.verified AND l.type <> 'undecided'
       AND (CASE WHEN t.id = l.src THEN dst.known_state ELSE src.known_state END) = 'confirmed'
       AND ($3::uuid IS NULL OR (
           NOT src.knowledge_suppressed AND NOT dst.knowledge_suppressed
-          AND EXISTS (
-              SELECT 1 FROM public.memory_items m WHERE m.owner_id=$1 AND m.owner_kind='user'
-                AND m.kind='knowledge' AND m.provenance->>'source'='learn.node:'||t.id::text
-                AND m.status='active' AND public.memory_bot_readable(m,$3,$4::uuid)
-          )
+          AND projection.id IS NOT NULL
           AND NOT EXISTS (
               SELECT 1 FROM public.memory_items m WHERE m.owner_id=$1 AND m.owner_kind='user'
                 AND m.kind='knowledge' AND m.provenance->>'source'='learn.node:'||
@@ -346,7 +352,7 @@ class PostgresLearningStore:
             touched = [r["node_id"] for r in await conn.fetch(_SPACE_NODES, ctx.user_id, space_id)]
             if await conn.fetchval(_SPACE_DEL, ctx.user_id, space_id) is None:
                 raise LearningNotFound
-            await sync_knowledge(conn, ctx.user_id, self._ids, self._clock.now(), touched)
+            await sync_knowledge(conn, ctx, self._ids, self._clock.now(), touched)
 
     @tenant_query
     async def nodes(
@@ -384,7 +390,7 @@ class PostgresLearningStore:
             except asyncpg.UniqueViolationError:
                 raise LearningConflict(expected or 1) from None
             if expected is not None:
-                await sync_knowledge(conn, ctx.user_id, self._ids, now, [node.id])
+                await sync_knowledge(conn, ctx, self._ids, now, [node.id])
         assert row is not None
         return _node(row)
 
@@ -395,7 +401,7 @@ class PostgresLearningStore:
             touched = await affected_nodes(conn, ctx.user_id, node_id)
             if await conn.fetchval(_NODE_DEL, ctx.user_id, node_id) is None:
                 raise LearningNotFound
-            await sync_knowledge(conn, ctx.user_id, self._ids, self._clock.now(), touched)
+            await sync_knowledge(conn, ctx, self._ids, self._clock.now(), touched)
 
     @tenant_query
     async def memberships(
@@ -423,7 +429,7 @@ class PostgresLearningStore:
             except asyncpg.ForeignKeyViolationError:
                 raise LearningNotFound from None
             touched = await affected_nodes(conn, ctx.user_id, membership.node_id)
-            await sync_knowledge(conn, ctx.user_id, self._ids, now, touched)
+            await sync_knowledge(conn, ctx, self._ids, now, touched)
         assert row is not None
         return _member(row)
 
@@ -434,7 +440,7 @@ class PostgresLearningStore:
             if await conn.fetchval(_MEMBER_DEL, ctx.user_id, space_id, node_id) is None:
                 raise LearningNotFound
             touched = await affected_nodes(conn, ctx.user_id, node_id)
-            await sync_knowledge(conn, ctx.user_id, self._ids, self._clock.now(), touched)
+            await sync_knowledge(conn, ctx, self._ids, self._clock.now(), touched)
 
     @tenant_query
     async def links(
@@ -467,6 +473,23 @@ class PostgresLearningStore:
             return []
         async with self._db.tenant_transaction(ctx) as conn:
             rows = await conn.fetch(_KNOWN_RELATIONS, ctx.user_id, text, bot_id, run_id, space_id)
+            if bot_id is not None and rows:
+                # Several known neighbours may originate from the same projection.
+                owner = Owner.user(ctx.user_id)
+                await record_reads(
+                    self._db,
+                    conn,
+                    ctx,
+                    self._clock.now(),
+                    dict.fromkeys(
+                        (owner, r["memory_id"], r["scope_id"], r["sensitivity"] == "sensitive")
+                        for r in rows
+                    ),
+                    op="recall",
+                    reason="learning_projection",
+                    bot_id=bot_id,
+                    run_id=run_id,
+                )
         return [KnownRelation(r["id"], r["src"], r["dst"], r["type"], r["matched"]) for r in rows]
 
     @tenant_query
@@ -515,7 +538,7 @@ class PostgresLearningStore:
                 raise LearningConflict(expected or 1) from None
             except asyncpg.ForeignKeyViolationError:
                 raise LearningNotFound from None
-            await sync_knowledge(conn, ctx.user_id, self._ids, now, touched)
+            await sync_knowledge(conn, ctx, self._ids, now, touched)
         assert row is not None
         return _link(row)
 
@@ -526,9 +549,7 @@ class PostgresLearningStore:
             old = await conn.fetchrow(_LINK_DEL, ctx.user_id, link_id)
             if old is None:
                 raise LearningNotFound
-            await sync_knowledge(
-                conn, ctx.user_id, self._ids, self._clock.now(), [old["src"], old["dst"]]
-            )
+            await sync_knowledge(conn, ctx, self._ids, self._clock.now(), [old["src"], old["dst"]])
 
     @tenant_query
     async def settings(self, ctx: TenantContext) -> Settings:

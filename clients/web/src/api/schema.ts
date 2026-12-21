@@ -4219,6 +4219,63 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** AccessActor */
+        AccessActor: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            kind: components["schemas"]["AccessActorKind"];
+            /** User Id */
+            user_id?: string | null;
+        };
+        /** @enum {string} */
+        AccessActorKind: "user" | "bot" | "member_bot" | "system" | "token";
+        /** AccessContext */
+        AccessContext: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            kind: components["schemas"]["AccessContextKind"];
+        };
+        /** @enum {string} */
+        AccessContextKind: "run" | "task" | "routine" | "conversation" | "import" | "maintenance";
+        /** @enum {string} */
+        AccessDecision: "allow" | "deny" | "ask" | "approved_once" | "approved_always";
+        /** AccessEntry */
+        AccessEntry: {
+            actor: components["schemas"]["AccessActor"];
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            context?: components["schemas"]["AccessContext"] | null;
+            /** @default allow */
+            decision: components["schemas"]["AccessDecision"];
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Memory Ids
+             * @default []
+             */
+            memory_ids: string[];
+            op: components["schemas"]["AccessOp"];
+            owner: components["schemas"]["Owner"];
+            reason?: components["schemas"]["AccessReason"] | null;
+            /** Scope Id */
+            scope_id?: string | null;
+        };
+        /** @enum {string} */
+        AccessOp: "recall" | "read" | "write" | "edit" | "share" | "propose" | "approve" | "reject" | "reveal_sensitive" | "export" | "forget";
+        /** @enum {string} */
+        AccessReason: "sensitive_requires_approval" | "reader_not_allowed" | "audit_export" | "compiler_candidates" | "visibility_check" | "learning_projection";
         /** AccountProfile */
         AccountProfile: {
             /** Email */
@@ -7646,6 +7703,18 @@ export interface components {
             /** Username */
             username: string;
         };
+        /** MemoryAccessAuditPage */
+        MemoryAccessAuditPage: {
+            /** Items */
+            items: components["schemas"]["AccessEntry"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+            /**
+             * Retention Days
+             * @default 180
+             */
+            retention_days: number;
+        };
         /** @enum {string} */
         MemoryAnswer: "use_new" | "keep_old" | "keep_both";
         /** MemoryAuditEntry */
@@ -8269,6 +8338,20 @@ export interface components {
         Operator: "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "in" | "contains" | "exists";
         /** @enum {string} */
         Outcome: "queued" | "done" | "failed" | "cancelled" | "skipped";
+        /**
+         * Owner
+         * @description The owner kind and identifier stored together on a tenant row.
+         */
+        Owner: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            kind: components["schemas"]["OwnerKind"];
+        };
+        /** @enum {string} */
+        OwnerKind: "user" | "group" | "global";
         /** Packet */
         Packet: {
             layout?: components["schemas"]["LayoutBody"] | null;
@@ -24179,6 +24262,14 @@ export interface operations {
                 limit?: number;
                 filter?: components["schemas"]["AuditFilter"];
                 scope?: string | null;
+                view?: "access" | null;
+                format?: ("csv" | "json") | null;
+                actor?: string | null;
+                op?: components["schemas"]["AccessOp"] | null;
+                memory_id?: string | null;
+                from?: string | null;
+                to?: string | null;
+                space?: string | null;
             };
             header?: never;
             path?: never;
@@ -24189,10 +24280,13 @@ export interface operations {
             /** @description Successful Response */
             200: {
                 headers: {
+                    /** @description Continuation cursor when more CSV rows match the filters */
+                    "X-Mantle-Next-Cursor"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["MemoryAuditPage"];
+                    "application/json": components["schemas"]["MemoryAuditPage"] | components["schemas"]["MemoryAccessAuditPage"];
+                    "text/csv": string;
                 };
             };
             /** @description Authentication required */
@@ -24206,6 +24300,15 @@ export interface operations {
             };
             /** @description Browser session required */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Audit space unavailable */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

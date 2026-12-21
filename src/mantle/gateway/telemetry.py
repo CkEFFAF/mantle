@@ -65,6 +65,11 @@ class JsonLogFormatter(logging.Formatter):
 class Metrics:
     def __init__(self) -> None:
         self.registry = CollectorRegistry()
+        self.memory_audit_failures = Counter(
+            "mantle_memory_recall_audit_failures_total",
+            "Non-sensitive recall operations with a failed audit insert",
+            registry=self.registry,
+        )
         self.requests = Counter(
             "mantle_http_requests_total",
             "Completed HTTP requests",

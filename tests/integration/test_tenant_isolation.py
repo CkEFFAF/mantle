@@ -63,6 +63,7 @@ from mantle.substrate.learning_sites import PostgresSiteStore
 from mantle.substrate.learning_visuals import PostgresVisualStore
 from mantle.substrate.library import PostgresLibraryStore, PostgresLibraryUnit
 from mantle.substrate.memory import PostgresMemoryStore
+from mantle.substrate.memory_access_log import PostgresMemoryAccessLog
 from mantle.substrate.memory_audit import PostgresMemoryAudit
 from mantle.substrate.memory_grants import PostgresMemoryGrantStore
 from mantle.substrate.memory_policy import PostgresMemoryPolicyStore
@@ -533,6 +534,7 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             PostgresMemoryGrantStore,
             PostgresMemorySpaceStore,
             PostgresMemoryAudit,
+            PostgresMemoryAccessLog,
             PostgresProtectedMemory,
             PostgresEpisodeStore,
             PostgresMemoryWriterStore,
@@ -644,6 +646,10 @@ def test_every_postgres_repository_method_is_registered_and_covered() -> None:
             "PostgresMemoryGrantStore.decide",
         }
         | {"PostgresMemoryAudit.page"}  # test_memory_audit_store.py
+        | {  # test_memory_access_log_store.py
+            "PostgresMemoryAccessLog.append",
+            "PostgresMemoryAccessLog.page",
+        }
         | {  # test_protected_memory_store.py
             "PostgresProtectedMemory.list",
             "PostgresProtectedMemory.create",

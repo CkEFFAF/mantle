@@ -22,7 +22,7 @@ _USER = UUID(int=100)
 
 async def test_memory_audit_requires_browser_session(monkeypatch: pytest.MonkeyPatch) -> None:
     app = create_app(readiness=FakeReadiness())
-    memory_audit.configure(app, FakeClock())
+    memory_audit.configure(app, FakeClock(), lambda: UUID(int=1))
     load = AsyncMock()
     monkeypatch.setattr(memory_audit, "identity_database", load)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -38,7 +38,7 @@ async def test_memory_audit_is_private_and_validates_pagination(
 ) -> None:
     clock = FakeClock()
     app = create_app(readiness=FakeReadiness())
-    memory_audit.configure(app, clock)
+    memory_audit.configure(app, clock, lambda: UUID(int=1))
     session = _issue_principal(kind=PrincipalKind.SESSION, user_id=_USER, session_id=UUID(int=101))
     app.dependency_overrides[resolve_principal] = FakeAuth(session).resolve_principal
     row = MemoryAuditEntry(

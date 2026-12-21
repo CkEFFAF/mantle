@@ -12,8 +12,11 @@ from mantle.core.tenancy import TenantContext
 from mantle.core.trust import TrustLevel, content_trust, external_sources
 
 from .context_protocol import ContextKind, ContextPiece, ContextSearch, Tier
-from .database import Database
+from .database import Connection, Database
+from .memory_access_log_protocol import AccessReason
+from .memory_access_record import record_reads
 from .memory_protocol import MEMORY_KINDS
+from .protocol import Owner, OwnerKind
 from .registry import tenant_query
 
 _TIERS: dict[TrustLevel, Tier] = {
@@ -154,10 +157,10 @@ _CANDIDATES = r"""
       FULL JOIN semantic AS v USING (domain, id)
     )
     SELECT c.*, m.scope_id, m.kind, m.content AS body, m.trust::text, m.provenance,
-      m.updated_at AS observed_at, m.valid_until, m.tier
+      m.updated_at AS observed_at, m.valid_until, m.tier, m.owner_kind, m.owner_id, m.sensitivity
     FROM candidates AS c JOIN memory_visible AS m ON c.domain = 'memory' AND c.id = m.id
     UNION ALL
-    SELECT c.*, e.scope_id, 'episode', e.summary, e.trust::text, e.provenance, e.ended_at, NULL, NULL
+    SELECT c.*, e.scope_id, 'episode', e.summary, e.trust::text, e.provenance, e.ended_at, NULL, NULL, NULL, NULL, NULL
     FROM candidates AS c JOIN episode_visible AS e ON c.domain = 'episode' AND c.id = e.id
 """
 
@@ -216,7 +219,7 @@ _EARLIER = """
 _VISIBLE_PIECES = """
     SELECT m.id, m.scope_id, m.kind, m.content AS body, m.trust::text, m.provenance,
       m.updated_at AS observed_at, 'memory' AS domain, m.valid_until,
-      NULL AS text_rank, NULL AS vector_rank, NULL AS similarity, m.tier
+      NULL AS text_rank, NULL AS vector_rank, NULL AS similarity, m.tier, m.owner_kind, m.owner_id, m.sensitivity
     FROM public.memory_items AS m JOIN public.scopes AS s
       ON (m.scope_id, m.owner_id, m.owner_kind) = (s.id, s.owner_id, s.owner_kind)
     WHERE m.id = ANY($1::uuid[]) AND s.status = 'active'
@@ -226,7 +229,7 @@ _VISIBLE_PIECES = """
         OR ($4::boolean AND m.status = 'archived'))
     UNION ALL
     SELECT e.id, e.scope_id, 'episode', e.summary, e.trust::text, e.provenance,
-      e.ended_at, 'episode', NULL, NULL, NULL, NULL, NULL
+      e.ended_at, 'episode', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
     FROM public.episodes AS e JOIN public.scopes AS s
       ON (e.scope_id, e.owner_id, e.owner_kind) = (s.id, s.owner_id, s.owner_kind)
     WHERE e.id = ANY($2::uuid[]) AND s.status = 'active'
@@ -262,6 +265,39 @@ def _piece(row: asyncpg.Record, ctx: TenantContext) -> ContextPiece:
 class PostgresContextSource:
     def __init__(self, database: Database) -> None:
         self._database = database
+
+    async def _audit(
+        self,
+        conn: Connection,
+        ctx: TenantContext,
+        rows: list[asyncpg.Record],
+        now: datetime,
+        bot_id: UUID | None,
+        run_id: UUID | None,
+        reason: AccessReason,
+    ) -> None:
+        # Record the actual memories delivered to the compiler. Episodes use a
+        # different ID namespace. No snippets or query text enter the ledger.
+        await record_reads(
+            self._database,
+            conn,
+            ctx,
+            now,
+            (
+                (
+                    Owner(cast(OwnerKind, r["owner_kind"]), r["owner_id"]),
+                    r["id"],
+                    r["scope_id"],
+                    r["sensitivity"] == "sensitive",
+                )
+                for r in rows
+                if r["domain"] == "memory"
+            ),
+            op="recall",
+            reason=reason,
+            bot_id=bot_id,
+            run_id=run_id,
+        )
 
     @tenant_query
     async def candidates(
@@ -308,6 +344,9 @@ class PostgresContextSource:
                 search.bot_id,
                 search.run_id,
                 search.automatic,
+            )
+            await self._audit(
+                conn, ctx, rows, search.now, search.bot_id, search.run_id, "compiler_candidates"
             )
         return tuple(_piece(row, ctx) for row in rows)
 
@@ -391,4 +430,6 @@ class PostgresContextSource:
                 run_id,
                 exact_memory_scope,
             )
+            if memories:
+                await self._audit(conn, ctx, rows, now, bot_id, run_id, "visibility_check")
         return tuple(_piece(row, ctx) for row in rows)

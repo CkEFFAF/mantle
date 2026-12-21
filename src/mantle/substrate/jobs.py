@@ -153,3 +153,7 @@ class PostgresJobQueue:
     async def maintain_event_partitions(self, now: datetime) -> None:
         async with self._database.unscoped_transaction() as connection:
             await connection.execute("SELECT admin.maintain_event_partitions($1)", now)
+
+    async def maintain_memory_access_partitions(self) -> None:
+        async with self._database.unscoped_transaction() as connection:
+            await connection.execute("SELECT admin.maintain_memory_access_partitions()")

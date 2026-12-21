@@ -31,6 +31,188 @@
         "title": "Accept",
         "type": "object"
       },
+      "AccessActor": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AccessActorKind"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Id"
+          }
+        },
+        "required": [
+          "kind",
+          "id"
+        ],
+        "title": "AccessActor",
+        "type": "object"
+      },
+      "AccessActorKind": {
+        "enum": [
+          "user",
+          "bot",
+          "member_bot",
+          "system",
+          "token"
+        ],
+        "type": "string"
+      },
+      "AccessContext": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AccessContextKind"
+          }
+        },
+        "required": [
+          "kind",
+          "id"
+        ],
+        "title": "AccessContext",
+        "type": "object"
+      },
+      "AccessContextKind": {
+        "enum": [
+          "run",
+          "task",
+          "routine",
+          "conversation",
+          "import",
+          "maintenance"
+        ],
+        "type": "string"
+      },
+      "AccessDecision": {
+        "enum": [
+          "allow",
+          "deny",
+          "ask",
+          "approved_once",
+          "approved_always"
+        ],
+        "type": "string"
+      },
+      "AccessEntry": {
+        "properties": {
+          "actor": {
+            "$ref": "#/components/schemas/AccessActor"
+          },
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AccessContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "decision": {
+            "$ref": "#/components/schemas/AccessDecision",
+            "default": "allow"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "memory_ids": {
+            "default": [],
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Memory Ids",
+            "type": "array"
+          },
+          "op": {
+            "$ref": "#/components/schemas/AccessOp"
+          },
+          "owner": {
+            "$ref": "#/components/schemas/Owner"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AccessReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scope_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Id"
+          }
+        },
+        "required": [
+          "id",
+          "owner",
+          "at",
+          "actor",
+          "op"
+        ],
+        "title": "AccessEntry",
+        "type": "object"
+      },
+      "AccessOp": {
+        "enum": [
+          "recall",
+          "read",
+          "write",
+          "edit",
+          "share",
+          "propose",
+          "approve",
+          "reject",
+          "reveal_sensitive",
+          "export",
+          "forget"
+        ],
+        "type": "string"
+      },
+      "AccessReason": {
+        "enum": [
+          "sensitive_requires_approval",
+          "reader_not_allowed",
+          "audit_export",
+          "compiler_candidates",
+          "visibility_check",
+          "learning_projection"
+        ],
+        "type": "string"
+      },
       "AccountProfile": {
         "properties": {
           "email": {
@@ -9531,6 +9713,39 @@
         "title": "MemberReply",
         "type": "object"
       },
+      "MemoryAccessAuditPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AccessEntry"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "retention_days": {
+            "default": 180,
+            "title": "Retention Days",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "MemoryAccessAuditPage",
+        "type": "object"
+      },
       "MemoryAnswer": {
         "enum": [
           "use_new",
@@ -11332,6 +11547,33 @@
           "failed",
           "cancelled",
           "skipped"
+        ],
+        "type": "string"
+      },
+      "Owner": {
+        "description": "The owner kind and identifier stored together on a tenant row.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/OwnerKind"
+          }
+        },
+        "required": [
+          "kind",
+          "id"
+        ],
+        "title": "Owner",
+        "type": "object"
+      },
+      "OwnerKind": {
+        "enum": [
+          "user",
+          "group",
+          "global"
         ],
         "type": "string"
       },
@@ -36244,6 +36486,144 @@
               ],
               "title": "Scope"
             }
+          },
+          {
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "const": "access",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "View"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "csv",
+                    "json"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Format"
+            }
+          },
+          {
+            "in": "query",
+            "name": "actor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Actor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "op",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/AccessOp"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Op"
+            }
+          },
+          {
+            "in": "query",
+            "name": "memory_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Memory Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "From"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "To"
+            }
+          },
+          {
+            "in": "query",
+            "name": "space",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 48,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Space"
+            }
           }
         ],
         "responses": {
@@ -36251,11 +36631,32 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/MemoryAuditPage"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/MemoryAuditPage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/MemoryAccessAuditPage"
+                    }
+                  ],
+                  "title": "Response List Memory Audit V1 Memory Audit Get"
+                }
+              },
+              "text/csv": {
+                "schema": {
+                  "type": "string"
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "headers": {
+              "X-Mantle-Next-Cursor": {
+                "description": "Continuation cursor when more CSV rows match the filters",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "401": {
             "content": {
@@ -36276,6 +36677,16 @@
               }
             },
             "description": "Browser session required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Audit space unavailable"
           },
           "422": {
             "content": {

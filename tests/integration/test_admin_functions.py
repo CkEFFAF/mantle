@@ -59,6 +59,7 @@ APP_ADMIN_FUNCTIONS = {
     "list_record_schemas",
     "job_health",
     "maintain_event_partitions",
+    "maintain_memory_access_partitions",
     "purge_completed_jobs",
     "purge_context_traces",
     "record_longmemeval",

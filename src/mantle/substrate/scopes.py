@@ -170,7 +170,7 @@ class PostgresScopeStore:
             if scope.id == f"user:{ctx.user_id}/domain:learning/project:hub":
                 # The owner may already have joined points before bootstrap.
                 await lock_graph(conn, ctx.user_id)
-                await sync_knowledge(conn, ctx.user_id, self._ids, now)
+                await sync_knowledge(conn, ctx, self._ids, now)
             if scope.kind == "project":
                 trust, provenance = source or ("trusted", origin("user", f"user:{ctx.user_id}"))
                 await self._records.create(

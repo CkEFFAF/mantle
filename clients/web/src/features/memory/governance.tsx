@@ -96,9 +96,13 @@ export function AuditLog({ user, scopes, show, scope, choose }: {
   const labels = zh ? ['全部', '写入与修改', '敏感读取', '共享空间', '拒绝与等待'] : ['All', 'Changes', 'Sensitive reads', 'Shared', 'Denied or pending']
   const [filter, select] = useState<Filter>('all')
   const { action, busy, error } = useAction()
-  const load = async (cursor?: string, signal?: AbortSignal) => responseData(await api.GET('/v1/memory/audit', {
-    params: { query: { cursor, limit: 100, filter, scope: scope || undefined } }, signal,
-  }))
+  const load = async (cursor?: string, signal?: AbortSignal) => {
+    const page = responseData(await api.GET('/v1/memory/audit', {
+      params: { query: { cursor, limit: 100, filter, scope: scope || undefined } }, signal,
+    }))
+    if (typeof page === 'string' || !('summary' in page)) throw new Error('Unexpected memory audit response')
+    return page
+  }
   const query = useInfiniteQuery({
     queryKey: [...memoryKey(user), 'audit', scope, filter], initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }) => load(pageParam, signal),

@@ -53,6 +53,8 @@ from mantle.substrate.imports_protocol import (
     ReviewRequest,
 )
 from mantle.substrate.jobs_fakes import InMemoryJobQueue
+from mantle.substrate.memory_access_log import PostgresMemoryAccessLog
+from mantle.substrate.memory_access_log_protocol import AccessFilter
 from mantle.substrate.memory_writer import PostgresMemoryWriterStore
 from mantle.substrate.scopes import PostgresScopeStore
 from mantle.worker import import_worker
@@ -353,6 +355,7 @@ async def test_http_import_pipeline(
         memory = await conn.fetchrow("SELECT * FROM public.memory_items WHERE owner_id=$1", OWNER)
         assert memory and memory["content"] == "I prefer the Nebula dataset."
         assert memory["tier"] == "tentative" and memory["scope_id"] == project.id
+        assert memory["episode_id"] is not None
         assert (
             await conn.fetchval(
                 "SELECT count(*) FROM public.memory_questions WHERE owner_id=$1", OWNER
@@ -371,6 +374,11 @@ async def test_http_import_pipeline(
             )
             == 42
         )
+    ledger = PostgresMemoryAccessLog(db)
+    write_filter = AccessFilter(memory_id=memory["id"], op="write")
+    (created,) = await ledger.page(ME, write_filter)
+    assert created.actor.id == OWNER and created.scope_id == project.id
+    assert await ledger.page(OTHER, write_filter) == []
     async with db.tenant_transaction(OTHER) as conn:
         assert (
             await conn.fetchval("SELECT count(*) FROM public.import_jobs WHERE owner_id=$1", OWNER)
@@ -415,6 +423,7 @@ async def test_http_import_pipeline(
     await drain()
     finished = (await client.get(second_url)).json()
     assert finished["status"] == "done" and finished["stats"]["memories"] == 0, finished
+    assert await ledger.page(ME, write_filter) == [created]
     async with db.tenant_transaction(ME) as conn:
         assert (
             await conn.fetchval(
@@ -443,12 +452,16 @@ async def test_http_import_pipeline(
             memory["id"],
         )
         assert [row["actor"]["import_job_id"] for row in actors] == [second_id]
+    (reassigned,) = await ledger.page(ME, AccessFilter(memory_id=memory["id"], op="edit"))
+    assert reassigned.actor.id == OWNER and reassigned.scope_id == project.id
     removed = await client.delete(
         second_url + "/data", params={"version": finished["version"]}, headers=headers
     )
     assert removed.status_code == 202, removed.text
     await drain()
     assert (await client.get(second_url)).json()["status"] == "undone"
+    (forgotten,) = await ledger.page(ME, AccessFilter(memory_id=memory["id"], op="forget"))
+    assert forgotten.actor.id == OWNER and forgotten.scope_id == project.id
     async with db.tenant_transaction(ME) as conn:
         for query in (
             "SELECT count(*) FROM public.conversations WHERE owner_id=$1",
@@ -774,6 +787,12 @@ async def test_octopus_migration_rehearsal(
     assert response.status_code == 200, response.text
     matches = response.json()
     assert {row["content"] for row in matches} == {"I prefer weekly notes.", "Use metric units."}
+    ledger = PostgresMemoryAccessLog(import_database)
+    for match in matches:
+        (created,) = await ledger.page(
+            ME, AccessFilter(memory_id=UUID(match["memory_id"]), op="write")
+        )
+        assert created.actor.id == OWNER
     async with import_database.tenant_transaction(ME) as conn:
         assert (
             await conn.fetchval(

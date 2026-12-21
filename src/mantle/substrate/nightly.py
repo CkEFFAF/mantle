@@ -14,6 +14,7 @@ from .events import PostgresEventLog
 from .events_protocol import EventActor, EventDraft
 from .jobs import PostgresJobQueue
 from .memory import _item
+from .memory_access_record import record_access
 from .memory_lineage import snapshot
 from .memory_policy import policy_for_work
 from .memory_writer import _EXPIRE_QUESTIONS
@@ -200,6 +201,10 @@ class PostgresNightStore:
             if night.hour is None:
                 # Turning off automatic editing leaves the existing forget-retention rule active.
                 purged = await conn.fetch(_PURGE_ONLY, ctx.user_id, now - timedelta(days=30), PAGE)
+                if purged:
+                    await record_access(
+                        conn, ctx, now, "forget", tuple(r["id"] for r in purged), system=True
+                    )
                 return len(purged) < PAGE
             await conn.execute(_BEGIN, ctx.user_id, night.day, now)
             row = await conn.fetchrow(_LOCK, ctx.user_id)
@@ -349,9 +354,14 @@ class PostgresNightStore:
                 totals["reembed"] += 1
         if edits:
             await conn.executemany(_APPLY, edits)
+            await record_access(conn, ctx, now, "edit", tuple(row[1] for row in edits), system=True)
             await record_maintenance(self.db, conn, ctx, actions, now)
         if purge:
             deleted = await conn.fetch(_PURGE, ctx.user_id, purge, cutoff - timedelta(days=30))
+            if deleted:
+                await record_access(
+                    conn, ctx, now, "forget", tuple(r["id"] for r in deleted), system=True
+                )
             totals["purge"] += len(deleted)
         return rows[-1]["id"] if len(rows) == PAGE else None
 

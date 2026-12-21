@@ -19,6 +19,7 @@ from .evaluations import capture_case
 from .events import PostgresEventLog
 from .jobs import PostgresJobQueue
 from .jobs_protocol import JobDraft
+from .memory_access_record import record_access, record_reads
 from .memory_lineage import append_lineage, snapshot
 from .memory_protocol import (
     CANDIDATES,
@@ -289,6 +290,7 @@ class PostgresMemoryStore:
         *,
         embedding_model: str | None = None,
         ids: IdSource = _MEMORY_IDS,
+        token_id: UUID | None = None,
         collect_evaluations: bool = False,
     ) -> None:
         self._database = database
@@ -296,6 +298,7 @@ class PostgresMemoryStore:
         self._embedding_model = embedding_model
         self._jobs = PostgresJobQueue(database)
         self._ids = ids
+        self._token_id = token_id
         self._collect_evaluations = collect_evaluations
 
     async def _record_edit(
@@ -325,6 +328,18 @@ class PostgresMemoryStore:
             snapshot(item),
             actor,
             now,
+        )
+        await record_access(
+            conn,
+            ctx,
+            now,
+            "write" if op == "add" else "forget" if op == "forget" else "edit",
+            (item.id,),
+            owner=item.owner,
+            scope=item.scope_id,
+            bot_id=bot_id,
+            run_id=bot_origin(item.provenance)[1] if bot_id else None,
+            token_id=self._token_id,
         )
         if actor["kind"] != "import":
             await record_action(
@@ -495,10 +510,32 @@ class PostgresMemoryStore:
     ) -> MemoryItem | None:
         async with self._database.tenant_transaction(ctx) as conn:
             row = await conn.fetchrow(_GET_VISIBLE, memory_id, bot_id, run_id)
-        return (
-            None
-            if row is None or (row["status"] == "deleted" and not include_deleted)
-            else _item(row)
+            if row is None or (row["status"] == "deleted" and not include_deleted):
+                return None
+            item = _item(row)
+            await self._reads(conn, ctx, [item], bot_id, run_id)
+            return item
+
+    async def _reads(
+        self,
+        conn: Connection,
+        ctx: TenantContext,
+        items: list[MemoryItem],
+        bot_id: UUID | None,
+        run_id: UUID | None = None,
+        *,
+        recall_at: datetime | None = None,
+    ) -> None:
+        await record_reads(
+            self._database,
+            conn,
+            ctx,
+            recall_at or self._events.clock.now(),
+            ((i.owner, i.id, i.scope_id, i.sensitivity == "sensitive") for i in items),
+            op="recall" if recall_at else "read",
+            bot_id=bot_id,
+            run_id=run_id,
+            token_id=self._token_id,
         )
 
     @tenant_query
@@ -533,7 +570,9 @@ class PostgresMemoryStore:
                 bot_id,
                 list(filters.roots) if filters.roots is not None else None,
             )
-        return [_item(row) for row in rows]
+            items = [_item(row) for row in rows]
+            await self._reads(conn, ctx, items, bot_id)
+            return items
 
     @tenant_query
     async def list_items(
@@ -572,7 +611,9 @@ class PostgresMemoryStore:
                 bot_id,
                 run_id,
             )
-        return [_item(row) for row in rows]
+            items = [_item(row) for row in rows]
+            await self._reads(conn, ctx, items, bot_id, run_id)
+            return items
 
     @tenant_query
     async def update(
@@ -744,6 +785,9 @@ class PostgresMemoryStore:
                 else []
             )
             results = score([_item(row) for row in rows], text_ranks, vector_ranks, query, now)
+            await self._reads(
+                conn, ctx, [r.item for r in results], query.bot_id, query.run_id, recall_at=now
+            )
             if query.touch and results:
                 await conn.execute(_TOUCH, [entry.item.id for entry in results], now)
         return results
@@ -762,4 +806,6 @@ class PostgresMemoryStore:
             raise InvalidMemory
         async with self._database.tenant_transaction(ctx) as conn:
             rows = await conn.fetch(_SEARCH, text, limit, at, bot_id)
-        return [_item(row) for row in rows]
+            items = [_item(row) for row in rows]
+            await self._reads(conn, ctx, items, bot_id)
+            return items

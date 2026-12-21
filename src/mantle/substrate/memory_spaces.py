@@ -15,10 +15,11 @@ from .database import Connection, Database
 from .events import PostgresEventLog
 from .groups_protocol import GroupRole, group_event
 from .memory import _item
+from .memory_access_record import record_access
 from .memory_lineage import snapshot
 from .memory_protocol import InvalidMemory, MemoryConflict, MemoryForbidden, MemoryNotFound
 from .memory_spaces_protocol import Decision, Proposal, ProposalState, Space, SpaceRules, Submission
-from .protocol import UnitOfWork
+from .protocol import Owner, UnitOfWork
 from .registry import tenant_query
 
 _ROLE = "SELECT public.mantle_memory_space_role($1)"
@@ -353,9 +354,39 @@ class PostgresMemorySpaceStore:
                 ),
                 uow=unit,
             )
+            if draft.source_memory_id is not None:
+                # Only the source owner may learn the private identifier.
+                await record_access(
+                    conn,
+                    ctx,
+                    now,
+                    "share",
+                    (draft.source_memory_id,),
+                    decision="allow" if approval == "direct" else "ask",
+                )
+            if approval != "direct":
+                await record_access(
+                    conn,
+                    ctx,
+                    now,
+                    "propose",
+                    owner=Owner.group(group),
+                    scope=f"group:{group}",
+                    bot_id=draft.bot_id,
+                    decision="ask",
+                )
             if approval == "direct":
                 pending = await self._one(conn, group, proposal_id)
                 memory_id = await self._publish(conn, ctx, pending, now)
+                await record_access(
+                    conn,
+                    ctx,
+                    now,
+                    "share" if draft.source_memory_id else "propose",
+                    (memory_id,),
+                    owner=Owner.group(group),
+                    scope=f"group:{group}",
+                )
                 await self._events.append(
                     ctx,
                     group_event(
@@ -409,6 +440,16 @@ class PostgresMemorySpaceStore:
             if pending.state == "pending":
                 if decision == "approve":
                     memory_id = await self._publish(conn, ctx, pending, now, reason)
+                    await record_access(
+                        conn,
+                        ctx,
+                        now,
+                        "approve",
+                        (memory_id,),
+                        owner=Owner.group(group),
+                        scope=f"group:{group}",
+                        decision="approved_once",
+                    )
                     await self._events.append(
                         ctx,
                         group_event(
@@ -421,6 +462,15 @@ class PostgresMemorySpaceStore:
                         uow=unit,
                     )
                 else:
+                    await record_access(
+                        conn,
+                        ctx,
+                        now,
+                        "reject",
+                        owner=Owner.group(group),
+                        scope=f"group:{group}",
+                        decision="deny",
+                    )
                     state = "withdrawn" if decision == "withdraw" else "rejected"
                     await conn.execute(
                         _RESOLVE, group, proposal_id, state, ctx.user_id, now, reason

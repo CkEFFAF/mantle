@@ -25,6 +25,8 @@ from mantle.core.settings import Settings
 from mantle.models.embedding import LocalEmbedder
 from mantle.runtime.transfer_jobs import TransferJobs
 from mantle.substrate.events import PostgresOutbox
+from mantle.substrate.memory_access_record import AccessLogUnavailable
+from mantle.substrate.memory_protocol import MemoryNotFound
 
 from .conversation_summaries import run_summaries
 from .device_links import install_challenge, run_device_links
@@ -171,6 +173,7 @@ def create_app(
         app.state.password_hasher = passwords
         observed.password_queue.set_function(lambda: passwords.waiting)
         app.state.credential_cipher = CredentialCipher(secrets.data_key)
+        databases.audit_failure = observed.memory_audit_failures.inc
         databases.action_ids = next_id
         databases.action_keys = secrets.data_key
         app.state.databases = databases
@@ -231,6 +234,19 @@ def create_app(
     @app.exception_handler(MantleError)
     async def mantle_error(request: Request, error: MantleError) -> JSONResponse:
         return _error_response(request, error)
+
+    @app.exception_handler(MemoryNotFound)
+    async def missing_memory(request: Request, error: MemoryNotFound) -> JSONResponse:
+        return _error_response(
+            request, MantleError(ErrorCode.NOT_FOUND, "Memory unavailable", status_code=404)
+        )
+
+    @app.exception_handler(AccessLogUnavailable)
+    async def audit_error(request: Request, error: AccessLogUnavailable) -> JSONResponse:
+        return _error_response(
+            request,
+            MantleError(ErrorCode.SERVICE_UNAVAILABLE, "Memory audit unavailable", status_code=503),
+        )
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, error: HTTPException) -> JSONResponse:
@@ -351,7 +367,7 @@ def create_app(
             scopes.install(app, clock=clock, ids=next_id)
             records.install(app, clock=clock, ids=next_id)
             if "m3" in config.features:
-                memory_audit.configure(app, clock)
+                memory_audit.configure(app, clock, next_id)
                 memory_policy.install(app)
                 protected_memory.configure(app, clock, next_id)
             app.include_router(memory_spaces.router)

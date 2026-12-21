@@ -566,6 +566,7 @@ async def _run(config: Settings) -> None:
             async def maintain_events(_job: Job) -> None:
                 now = clock.now()
                 await queue.maintain_event_partitions(now)
+                await queue.maintain_memory_access_partitions()
                 await queue.purge_completed(now)
 
             if context_enabled:

@@ -5,8 +5,10 @@ from uuid import UUID
 
 from mantle.core.protocol import IdSource
 from mantle.core.sensitivity import classify
+from mantle.core.tenancy import TenantContext
 
 from .database import Connection
+from .memory_access_record import record_access
 
 _LOCK = "SELECT pg_advisory_xact_lock(hashtextextended('learning-knowledge:' || $1::text,0))"
 _AFFECTED = """
@@ -53,11 +55,16 @@ async def affected_nodes(conn: Connection, user: UUID, node_id: UUID) -> list[UU
 
 
 async def sync_knowledge(
-    conn: Connection, user: UUID, ids: IdSource, now: datetime, nodes: list[UUID] | None = None
+    conn: Connection,
+    ctx: TenantContext,
+    ids: IdSource,
+    now: datetime,
+    nodes: list[UUID] | None = None,
 ) -> None:
     """Caller holds lock_graph. A null node list is for initial hub creation only."""
     if nodes == []:
         return
+    user = ctx.user_id
     hub = f"user:{user}/domain:learning/project:hub"
     sources = [f"learn.node:{node}" for node in nodes] if nodes is not None else None
     desired = {f"learn.node:{r['node_id']}": r for r in await conn.fetch(_WANT, user, nodes)}
@@ -73,20 +80,39 @@ async def sync_knowledge(
     if updates:
         await conn.executemany(_CHANGE, updates)
         await conn.execute(_REMOVE_VECTORS, user, [row[1] for row in updates])
-    if desired:
-        await conn.executemany(
-            _CREATE,
-            [
-                (
-                    user,
-                    ids(),
-                    hub,
-                    item["body"],
-                    source,
-                    f"learn_node:{item['node_id']}",
+        for state in ("active", "expired"):
+            affected = tuple(row[1] for row in updates if row[2] == state)
+            if affected:
+                await record_access(
+                    conn,
+                    ctx,
                     now,
-                    classify(item["body"]),
+                    "edit" if state == "active" else "forget",
+                    affected,
+                    scope=hub,
+                    system=True,
                 )
-                for source, item in desired.items()
-            ],
+    if desired:
+        created = [
+            (
+                user,
+                ids(),
+                hub,
+                item["body"],
+                source,
+                f"learn_node:{item['node_id']}",
+                now,
+                classify(item["body"]),
+            )
+            for source, item in desired.items()
+        ]
+        await conn.executemany(_CREATE, created)
+        await record_access(
+            conn,
+            ctx,
+            now,
+            "write",
+            tuple(r[1] for r in created),
+            scope=hub,
+            system=True,
         )

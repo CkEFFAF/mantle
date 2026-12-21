@@ -9,6 +9,7 @@ from mantle.core.tenancy import TenantContext
 from .database import Database
 from .events import PostgresEventLog
 from .events_protocol import EventActor, EventDraft
+from .memory_access_record import record_access
 from .memory_grants_protocol import Decision, MemoryGrant
 from .memory_protocol import InvalidMemory, MemoryConflict, MemoryNotFound
 from .protocol import Owner
@@ -121,6 +122,16 @@ class PostgresMemoryGrantStore:
             )
             if not pending:
                 return False
+            await record_access(
+                conn,
+                ctx,
+                now,
+                "reveal_sensitive",
+                tuple(r["memory_id"] for r in pending),
+                bot_id=bot_id,
+                run_id=run_id,
+                decision="ask",
+            )
             await self._events.append(
                 ctx,
                 EventDraft(
@@ -208,6 +219,19 @@ class PostgresMemoryGrantStore:
                         raise MemoryNotFound
                 else:
                     raise InvalidMemory
+            await record_access(
+                conn,
+                ctx,
+                now,
+                "reject" if decision in ("deny", "revoke") else "approve",
+                (memory_id,),
+                run_id=run_id if decision != "revoke" else None,
+                decision="approved_once"
+                if decision == "once"
+                else "approved_always"
+                if decision == "always"
+                else "deny",
+            )
             await self._events.append(
                 ctx,
                 EventDraft(

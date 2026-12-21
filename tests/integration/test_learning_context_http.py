@@ -29,6 +29,8 @@ from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.learning import PostgresLearningStore
 from mantle.substrate.learning_protocol import Link, Membership, Node, Space
 from mantle.substrate.memory import PostgresMemoryStore
+from mantle.substrate.memory_access_log import PostgresMemoryAccessLog
+from mantle.substrate.memory_access_log_protocol import AccessFilter
 from mantle.substrate.memory_protocol import MemoryChanges, Readers
 
 
@@ -147,6 +149,12 @@ async def test_learning_coach_preload_and_live_withdrawal(
             assert (await memory.get(ME, entry.id, bot_id=UUID(coach))) == entry
             assert await memory.get(ME, entry.id, bot_id=UUID(other)) is None
             assert not await store.known_relations(ME, "correlation", bot_id=UUID(other))
+            ledger = PostgresMemoryAccessLog(learning_db)
+            audit = await ledger.page(ME, AccessFilter(memory_id=entry.id, op="recall"))
+            projections = [row for row in audit if row.reason == "learning_projection"]
+            assert projections and all(row.actor.id == UUID(coach) for row in projections)
+            assert all(row.memory_ids == (entry.id,) and row.scope_id == hub for row in projections)
+            assert "correlation" not in repr(projections)
             # Filtering the coach should revoke only the bot's view.
             await memory.update(
                 ME, entry.id, MemoryChanges(readers=Readers("none")), entry.version, now

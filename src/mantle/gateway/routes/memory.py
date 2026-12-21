@@ -275,6 +275,7 @@ async def memory_store(request: Request, principal: CurrentPrincipal) -> Postgre
     return PostgresMemoryStore(
         database,
         PostgresEventLog(database, clock),
+        token_id=principal.token_id,
         embedding_model=request.app.state.embedding_model,
         collect_evaluations=request.app.state.local_background_models
         and principal.kind is PrincipalKind.SESSION,

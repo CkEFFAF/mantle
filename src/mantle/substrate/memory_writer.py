@@ -26,6 +26,7 @@ from .inbox_delivery import schedule_notice
 from .jobs_protocol import Job
 from .memory import _DROP_EMBEDDINGS, PostgresMemoryStore, _item
 from .memory import _GET as _GET_MEMORY
+from .memory_access_record import record_access
 from .memory_lineage import append_lineage, load_snapshot, snapshot
 from .memory_policy import policy_for_work
 from .memory_protocol import (
@@ -426,6 +427,25 @@ class PostgresMemoryWriterStore:
                     now,
                     episode_id=await self._available_episode(conn, restored.owner, step.episode_id),
                 )
+                await record_access(
+                    conn,
+                    ctx,
+                    now,
+                    "forget" if restored.status == "deleted" else "edit",
+                    (restored.id,),
+                    scope=restored.scope_id,
+                    owner=restored.owner,
+                )
+                if removed is not None:
+                    await record_access(
+                        conn,
+                        ctx,
+                        now,
+                        "forget",
+                        (removed.id,),
+                        scope=removed.scope_id,
+                        owner=removed.owner,
+                    )
                 await conn.execute(
                     _UNDO_LINEAGE, previous.owner.id, previous.owner.kind, step.id, undo_id
                 )
@@ -767,6 +787,16 @@ class PostgresMemoryWriterStore:
     ) -> None:
         action = decision.proposal.action
         lineage_id = self._ids()
+        await record_access(
+            conn,
+            ctx,
+            now,
+            "write" if before is None else "edit",
+            (item.id,) if replacement is None else (item.id, replacement.id),
+            scope=item.scope_id,
+            owner=item.owner,
+            system=not user and item.owner.kind == "user",
+        )
         refs = frozenset(decision.proposal.evidence_ids)
         citations: tuple[JsonObject, ...] = tuple(
             {"message_id": str(row.message_id), "at": row.at.isoformat(), "trust": row.trust}
