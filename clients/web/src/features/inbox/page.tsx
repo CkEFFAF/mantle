@@ -25,7 +25,7 @@ const priority = ['urgent', 'high', 'normal', 'low']
 const icons = {
   'task.done': CircleCheck, 'task.failed': CircleAlert, 'task.waiting': BellRing,
   'message.question': MessageCircleQuestion, 'approval.requested': ShieldCheck, 'memory.question': ListChecks,
-  'digest.ready': Inbox, 'trigger.disabled': ShieldCheck, 'workflow.notice': ListChecks, 'research.notice': FlaskConical,
+  'digest.ready': Inbox, 'trigger.disabled': ShieldCheck, 'workflow.notice': ListChecks, 'research.notice': FlaskConical, 'connector.tools_changed': ListChecks,
 }
 
 function Destination({ row }: { row: Notice }) {
@@ -88,6 +88,7 @@ export function Entry({ row, view, label, user }: { row: Notice; view: View; lab
         <time dateTime={row.updated_at}>{formatTime(row.updated_at, i18n.language, zone)}</time>
       </div>
       {row.kind === 'digest.ready' && <Digest body={row.body} />}
+      {row.kind === 'connector.tools_changed' && <p className={styles.noticeBody}>{t('inbox.connectorReview')}</p>}
       {(row.kind === 'workflow.notice' || row.kind === 'research.notice' || row.kind === 'trigger.disabled') && row.body &&
         <p className={styles.noticeBody}>{row.body}</p>}
       <div className={styles.meta}>

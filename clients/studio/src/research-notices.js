@@ -59,7 +59,10 @@ function noticeItems(rows) {
     if (!researchId(n?.id) || seen.has(n.id) || n.read_at || n.delivered?.in_app===false) continue;
     const firing = n.source?.research_firing_id;
     const item = {id:'n:'+n.id,real:n.id,type:'notice',kind:'info',k:'通知',acts:[['知道了','','已标为已读']]};
-    if (n.kind==='research.notice' || firing!=null) {
+    if (n.kind==='connector.tools_changed') {
+      if (!researchId(n.source?.connector_change_id) || firing!=null) continue;
+      items.push({...item,by:'g',ws:S.ws,title:'连接器工具已变化',body:'请在设置的「连接器」中核对变更，再决定是否启用。'});
+    } else if (n.kind==='research.notice' || firing!=null) {
       if (n.kind!=='research.notice' || !researchId(firing) || firings.has(firing)) continue;
       items.push({...item,by:'g',ws:'research',firing});
       firings.add(firing);

@@ -14,7 +14,9 @@ async def schedule_notice(
     db: Database,
     unit: DatabaseUnitOfWork,
     now: datetime,
-    source: Literal["message", "task", "approval", "memory", "trigger", "workflow", "research"],
+    source: Literal[
+        "message", "task", "approval", "memory", "trigger", "workflow", "research", "connector"
+    ],
     target: UUID,
     event_id: int | None = None,
     *,

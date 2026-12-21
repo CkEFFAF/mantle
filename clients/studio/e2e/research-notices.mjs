@@ -192,10 +192,15 @@ try {
   assert.doesNotMatch(await window.innerText(),/基线候选|代数训练/)
   assert.equal(await counts.innerText(),'1')
   const callsBefore = calls.length
+  rows=[...rows,{...ordinary,id:id(99),kind:'connector.tools_changed',title:'unverified-title',
+    body:'private-url',source:{connector_change_id:id(95)}}]
   const daily = page.waitForResponse(matching('/v1/notifications'))
   await pulse()
   await (await daily).finished()
   await frame()
+  await window.getByText('连接器工具已变化',{exact:true}).waitFor()
+  assert.doesNotMatch(await window.innerText(),/private-url|unverified-title/)
+  assert.equal(await counts.innerText(),'2')
   assert.equal(calls.length,callsBefore)
   assert.deepEqual(unexpected,[])
   assert.deepEqual(errors,[])

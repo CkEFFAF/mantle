@@ -72,6 +72,11 @@ _CHANGE = """
 # A job can run after its subject has changed. Check it again inside the
 # transaction that holds the per-owner lock and completes the job.
 _LIVE = {
+    "connector": """
+        SELECT 1 FROM public.connector_tool_changes
+        WHERE owner_id=$1 AND owner_kind='user' AND id=$2 AND NOT acknowledged
+        FOR SHARE
+    """,
     "research": """
         SELECT 1 FROM public.research_auto_firings
         WHERE owner_id=$1 AND id=$2 AND outcome IN ('done','needs_approval')

@@ -12,6 +12,9 @@ from alembic.config import Config
 from conftest import ALICE, BOB, ROOT, DatabaseUrls, psycopg_url
 from isolated_postgres import isolated_database
 from pydantic import SecretBytes, SecretStr
+from test_group_store import group_db as group_db
+from test_research_inbox import ME, THEM, queued
+from test_research_inbox import notice_db as notice_db
 
 from mantle.auth.credential_cipher import CredentialCipher
 from mantle.core.clock import SystemClock
@@ -35,6 +38,10 @@ from mantle.substrate.connectors_protocol import (
 )
 from mantle.substrate.database import Database
 from mantle.substrate.events import PostgresEventLog
+from mantle.substrate.inbox import PostgresInboxStore
+from mantle.substrate.inbox_delivery import schedule_notice
+from mantle.substrate.inbox_protocol import NoticeSource
+from mantle.worker import inbox_worker
 
 OWNER = TenantContext(ALICE)
 STRANGER = TenantContext(BOB)
@@ -236,6 +243,56 @@ async def test_versions_and_credential_rotation(store: ConnectorStore) -> None:
     assert await store.credential(OWNER, ID, if_version=4) is None
     with pytest.raises(InvalidConnector):
         await store.update(OWNER, ID, ConnectorPatch(auth_kind="bearer"), NOW, if_version=4)
+
+
+@pytest.mark.integration
+async def test_tool_changes_queue_private_notices_atomically(
+    notice_db: Database, migrated_database: DatabaseUrls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(SystemClock().now())
+    db = notice_db
+    store = _postgres_store(db)
+    inbox = PostgresInboxStore(db, PostgresEventLog(db, clock))
+    worker = inbox_worker(db, clock)
+    now = clock.now()
+    row = await store.create(ME, _draft(workspaces=()), now)
+
+    async def fail(*args: object) -> None:
+        raise RuntimeError("No queue")
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr("mantle.substrate.connectors.schedule_notice", fail)
+            with pytest.raises(RuntimeError, match="No queue"):
+                await store.refresh(ME, ID, (READ_TOOL,), "ok", now, if_version=row.version)
+        assert await store.get(ME, ID) == row
+        assert not await store.changes(ME, ID) and not queued(migrated_database)
+        saved = await store.refresh(ME, ID, (READ_TOOL,), "ok", now, if_version=row.version)
+        (change,) = await store.changes(ME, ID)
+        assert queued(migrated_database) == [{"source": "connector", "target": str(change.id)}]
+        async with db.unit_of_work(THEM) as unit:
+            await schedule_notice(db, unit, now, "connector", change.id)
+        await worker.run_once()
+        assert await worker.run_once() == 0
+        assert await inbox.page(THEM, "inbox", now) == ([], 0)
+        [item], count = await inbox.page(ME, "inbox", now)
+        assert item.kind == "connector.tools_changed" and item.count == count == 1
+        assert item.source == NoticeSource(connector_change_id=change.id)
+        assert item.delivered.in_app and not item.delivered.external
+        for private in (URL, SECRET.get_secret_value(), SEND_TOOL.description):
+            assert private not in item.model_dump_json()
+        # Acknowledgement before the next worker lease suppresses the stale reminder.
+        pending = await store.refresh(ME, ID, (), "ok", now, if_version=saved.version)
+        await store.update(
+            ME, ID, ConnectorPatch(acknowledge_changes=True), now, if_version=pending.version
+        )
+        await worker.run_once()
+        assert await inbox.page(ME, "inbox", now) == ([item], 1)
+    finally:
+        with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+            conn.execute(
+                "DELETE FROM public.connectors WHERE owner_id=%s AND id=%s", (ME.user_id, ID)
+            )
 
 
 @pytest.mark.integration

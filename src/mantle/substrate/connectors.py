@@ -29,6 +29,7 @@ from .connectors_protocol import (
 )
 from .database import Connection, Database
 from .events import PostgresEventLog
+from .inbox_delivery import schedule_notice
 from .protocol import Owner, require_tenant
 from .registry import tenant_query
 
@@ -317,6 +318,7 @@ class PostgresConnectorStore:
                 await self._events.append(
                     ctx, connector_event(row, "tools_changed", change), uow=work
                 )
+                await schedule_notice(self._database, work, now, "connector", change.id)
         return row
 
     @tenant_query

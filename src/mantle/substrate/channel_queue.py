@@ -72,6 +72,9 @@ async def notification_scope(
     conn = unit.connection_for(db, ctx)
     user = ctx.user_id
     blocked = WorkspaceNotifications(channels=frozenset())
+    if source.connector_change_id:
+        # Configuration changes belong to the owner, never a workspace's external channels.
+        return None, blocked
     if source.research_firing_id or source.question_id:
         if source.research_firing_id:
             row = await conn.fetchrow(_RESEARCH_SCOPE, user, source.research_firing_id)
