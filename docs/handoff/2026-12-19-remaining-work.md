@@ -10,13 +10,17 @@
 >   - 费曼检查、面试追问、简答评分交给学习教练的职能 `learning.feynman.check`、`learning.interview`、`learning.grade`（0007 §2、0009 LS-3-3 / LS-5-8 / LS-5-9）。关键词规则保留为即时初判和无教练时的兜底；教练结果到达后替换初判（费曼记在该次讲解的 `checked`，面试由教练给出追问，简答在交卷前改写得分，`learn_attempts.review`）。未分配时自动由学习工作面里启用的 `study-coach` 承担。
 > 规则：需求有疑问时以所有者原话（m32 §0、0007、0011）为准；收紧 Bot 能力属于需求变更，先问所有者，不要以「保守」为由改掉已定的方向。
 
-> **2026-12-21 双端预验收**　Windows 笔记本和 Linux x86_64 云主机已接独立 0094 测试环境，正式站保持原版。验收期间不导入 Octopus，按所有者要求暂停迁移。用户将亲自检查功能。两端重连和短时在线已核实，三平台 24 小时及 Linux GPU 验收保留。参见[验收记录](../releases/1.0/acceptance.md#windows-与-linux-功能预验收)。
+> **2026-12-21 双端预验收（切换前）**　Windows 笔记本和 Linux x86_64 云主机已接独立 0094 测试环境，当时正式站仍为 `studio-0059` / `0056`。验收期间不导入 Octopus，按所有者要求暂停迁移。用户将亲自检查功能。两端重连和短时在线已核实，三平台 24 小时及 Linux GPU 验收保留。参见[验收记录](../releases/1.0/acceptance.md#windows-与-linux-功能预验收)。
 
 本文件是 `studio/prototype-live` 分支（原始交接提交 `02cfc8c`，最新进度见下文）的交接说明：哪些已经做完、怎么做的、偏离了规格的地方、还剩什么、每一项的设计与验收要求。接手者先读 `AGENTS.md`，再读本文件，然后按 §5 的顺序开发。
 
-> **0094 开发候选（2026-12-21）** `studio/prototype-live` 已推送 `5bce572`。下一迁移 0095。按所有者决定，验收完整前保持线上 studio-0059 / 0056，不合并 main、不发正式标签。离线重建了网关、协议、SDK 和 Studio，详见 [1.0 验收记录](../releases/1.0/acceptance.md)与[未签名清单](../releases/1.0/evidence/5bce572.json)。
+> **0094 开发候选（2026-12-21）** `studio/prototype-live` 已推送 `5bce572`。下一迁移 0095。北京时间 20:46:37，所有者授权把该候选用于真实域名功能验收。线上 server 与 worker 已运行 `mantle-cloud:studio-0094-5bce572`，数据库迁移头为 `0094`。1.0 继续暂缓，未合并 main 或签发 1.0。
 >
-> **检查** Ruff 和格式 1,421 文件通过，mypy 794 个源文件通过，导入契约 6 项通过。Windows Python 3.12 单测 2,347 通过，4 项原有平台条件未触发。PostgreSQL 16 全量 1,097 通过。0093 → 0094 → 0093 → 0094 非空往返、租户隔离、授权与事件原子回滚、合成 0050a 和 0056 备份恢复升级与证书重连均已验证。真实快照演练只到 0093。独立安装包首次全量出现学习面试读早，原包重跑 1,097 项通过。`3da1f7d` 复现后台领取后队列已空的时序，新增任务状态断言，详见[联调记录](../releases/1.0/acceptance.md#0094-安装包联调与面试追问)。Windows 设备独立测试 134 通过，诊断硬预算连续两轮通过，默认配置和其他平台待验收。
+> **真实域名切换证据** 使用 0056 备份完成离线预演。正式切换前停写、备份并通过 SHA-256 校验，另保留数据库与存储快照。0056 → 0094 前后七组计数一致。API 就绪、登录入口及认证配置返回 200，未登录访问工作面返回 401。首次切换时生产 Studio 的 9 个文件 SHA-256 与 `5bce572` 构建一致，既有 Windows 笔记本自动重连。生产 Caddy 的 Studio 静态根及后续部署要求见 §6。
+>
+> **待验收** 所有者功能走查、独立主机完整恢复、三平台各 24 小时在线、GPU 真机、ACP 与真实中继、正式制品和签名。W-00 离线构建默认科研首屏为 292,611 字节 gzip，线上首屏传输量仍待实测。Octopus 历史迁移继续暂缓。参见 [0094 真实域名功能验收](../releases/1.0/acceptance.md#0094-真实域名功能验收)与[未签名清单](../releases/1.0/evidence/5bce572.json)。
+>
+> **检查** 已离线重建网关、协议、SDK 和 Studio。Ruff 和格式 1,421 文件通过，mypy 794 个源文件通过，导入契约 6 项通过。Windows Python 3.12 单测 2,347 通过，4 项原有平台条件未触发。PostgreSQL 16 全量 1,097 通过。0093 → 0094 → 0093 → 0094 非空往返、租户隔离、授权与事件原子回滚、合成 0050a 和 0056 备份恢复升级与证书重连均已验证。前一轮真实 0056 快照在隔离环境演练到 0093。独立安装包首次全量出现学习面试读早，原包重跑 1,097 项通过。`3da1f7d` 复现后台领取后队列已空的时序，新增任务状态断言，详见[联调记录](../releases/1.0/acceptance.md#0094-安装包联调与面试追问)。Windows 设备独立测试 134 通过，诊断硬预算连续两轮通过，默认配置和其他平台待验收。
 >
 > **W-04 / B-05** 已完成绑定、权限和服务器内部调用流程的离线联调。原生与本地 Agent 调度入口均仍关闭。下一步处理审批等待期间的参数密封、运行恢复防重放、污染来源跨轮次保留和可信预算接入，随后联调 Bot 和现有界面。完整差距见 §4.5。日常优先于论文阅读。
 
@@ -433,7 +437,7 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 6. W-01 到 W-03、W-06、L-13 及 W-07 主流程已在分支验证。保留 §4.5 待定项。W-08 已验证。继续 W-04 余项 → W-05 → W-09。
 7. 日常 D-09–D-12，补 D-08 设备或 worker 侧订阅。
 8. 论文阅读放在功能开发最后，P-01 → P-07 → P-02 → P-03 → P-04 → P-05 → P-06。
-9. 部署（§6），然后交给所有者统一测试。
+9. 0094 候选已部署，进入所有者真实域名功能验收（§6）。后续切换按 §6 核对部署目标。
 
 ### 后续并行分工
 
@@ -446,8 +450,10 @@ SDK（`packages/mantle-sdk/src/mantle_sdk/`，只用标准库，版本 0.3.0）�
 
 ## 6. 部署方法（线上服务器）
 
-- 上次记录的线上镜像为 `mantle-cloud:studio-0059`（迁移 0056）。切换前重新核验镜像和数据库版本。部署 0057–0093 所有迁移时，运行镜像须带 Node 22.13+ 和新版 wheel 内的图解检查脚本。沿用旧镜像时同步补齐 Node 运行时依赖，并以服务用户复跑根 Dockerfile 中的图解校验。回退至 0079 之前先停止新增排期，取消已排期提醒并等已派发任务结束。
-- 按原计划构建 wheel。新镜像 `FROM` 上一个镜像，同步整个 `migrations/` 目录到 `/opt/release/migrations/`，包括 `memory_spaces.py`、`memory_space_access.py` 等辅助模块。0088 出现共享数据后会拒绝直接降级，须恢复匹配版本快照。先在快照上演练（`rehearse00NN.sh`），再切换（`cutover00NN.sh`），工作目录 `/root/mantle-itest`。线上 postgres 超级用户是 `mantle_admin`。
-- 前端部署前先核对实际静态目录。旧交接记载绑定挂载 `/root/mantle-rollout-7901113/web` → `/opt/mantle-web`。当前 `clients/studio/deploy.sh` 用 `MANTLE_DEPLOY_HOST`，写 `/var/www/mantle-studio`，构建端须有 Node 22.13+ 以及仓库的 `packages/mantle-visuals`。先复制带哈希的学习分块、`connectors.js`、`memory-access.js`、`visual-player.js`、`visual-player.html`，再复制 `app.js`、`app.css` 和 `boot.js`，最后替换 `index.html`。核对学习分块、`/studio/connectors.js`、`/studio/memory-access.js`、`/studio/visual-player.html`、`/studio/visual-player.js` 的路径、MIME 类型和缓存，确认同站页面允许沙箱嵌入。保留 `sandbox="allow-scripts"` 与禁网策略。12 月 21 日复核确认公开 `/studio/` 与 `/var/www/mantle-studio/index.html` 摘要一致。旧 Web 仍独立挂载。切换前再次核实，保留旧文件用于回退。
+- 当前线上 server 与 worker 运行 `mantle-cloud:studio-0094-5bce572`，迁移头为 `0094`。切换前的基线为 `mantle-cloud:studio-0059` / `0056`。下一次切换前重新核验镜像和数据库版本。运行镜像须带 Node 22.13+ 和新版 wheel 内的图解检查脚本，并以服务用户复跑根 Dockerfile 中的图解校验。回退至 0079 之前先停止新增排期，取消已排期提醒并等已派发任务结束。
+- 构建服务端镜像时同步整个 `migrations/` 目录，包括 `memory_spaces.py`、`memory_space_access.py` 等辅助模块。先演练恢复和迁移，再走停写、备份校验和切换。0088 出现共享数据后会拒绝直接降级，须恢复匹配版本快照。降至 0093 会移除 0094 的 Bot 连接器授权表。
+- 2026-12-22 生产 Caddy 当前 Studio 静态根为 `/var/www/mantle-studio-0094-account-551670b`。上一版为 `/var/www/mantle-studio-0094-account-16917c0`。保留线上设置模块 `6186666` 及学习分块。后续切换前先核对设置源文件和加载器，避免全量构建覆盖未合入当前分支的内容。旧 `clients/studio/deploy.sh` 仍默认写 `/var/www/mantle-studio`，只更新旧目录不会改变公开 `/studio/`。后续部署先核实 Caddy 活动静态根与脚本目标，切换后核对公开资源摘要并保留旧静态树供回退。切换前曾核对公开 `/studio/` 与旧静态根入口的摘要一致。独立 Web 使用原有挂载。
+- 从 `/studio/?settings=account` 检查设备页。账号与设备使用真实清单和硬件数据，设备登记和近期验证在同一页完成。部分其他设置仍保留原型行为，不能据此判断实际服务已启用。接入记录详见[发布验收记录](../releases/1.0/acceptance.md)。
+- Studio 构建端须有 Node 22.13+ 及仓库的 `packages/mantle-visuals`。先复制带哈希的学习分块、`connectors.js`、`memory-access.js`、`visual-player.js` 和 `visual-player.html`，再复制 `app.js`、`app.css` 和 `boot.js`，最后替换 `index.html`。核对静态路径、MIME 类型及缓存，确认同站页面允许沙箱嵌入。保留 `sandbox="allow-scripts"` 与禁网策略。
 - 本地环境会杀进程（exit 137/144）：重任务放到服务器上用 nohup 跑并轮询，小步提交。
 - 测试账号只通过环境变量 `MANTLE_E2E_USER` / `MANTLE_E2E_PASS` 使用，不写入文件；不要提交 `.env` 与密钥；服务器 root 口令与 GitHub 令牌不得保存。
