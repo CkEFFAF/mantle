@@ -52,13 +52,14 @@ TESTED_TRANSITIONS = frozenset(
         ("0082", "0083"),
         ("0083", "0084"),
         ("0084", "0085"),
+        ("0085", "0086"),
     }
 )
 
 
 # End-to-end restore, migration and mTLS reconnect drills (test_backup_reconnect).
 # Deliberately pin both endpoints. Never infer support by traversing adjacent steps.
-REHEARSED_UPGRADES = frozenset({("0050a", "0085"), ("0056", "0085")})
+REHEARSED_UPGRADES = frozenset({("0050a", "0086"), ("0056", "0086")})
 
 
 class PreflightError(Exception):

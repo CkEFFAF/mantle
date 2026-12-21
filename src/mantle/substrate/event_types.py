@@ -112,6 +112,10 @@ class _RegistrationInvitePayload(_UserPayload):
     invitation_id: UUID
 
 
+class _LearningDuePayload(_UserPayload):
+    count: int = Field(ge=1)
+
+
 class _MemoryRequestPayload(_UserPayload):
     bot_id: UUID
     run_id: UUID
@@ -445,6 +449,7 @@ _EVENT_MODELS: Mapping[str, type[BaseModel]] = MappingProxyType(
         "record.linked": _RecordPayload,
         "record.unlinked": _RecordPayload,
         "memory.maintained": _MaintainedPayload,
+        "learning.review.due": _LearningDuePayload,
         "memory.sensitive_requested": _MemoryRequestPayload,
         "memory.sensitive_decided": _MemoryDecisionPayload,
         "memory.created": _MemoryPayload,

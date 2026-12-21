@@ -165,7 +165,7 @@ def normalize(kind: CaptureKind, proposal: JsonObject) -> JsonObject:
     else:
         out["text"] = _str(proposal, "text", 500, required=True)
         memory_kind = proposal.get("kind", "fact")
-        if memory_kind not in MEMORY_KINDS:
+        if memory_kind == "knowledge" or memory_kind not in MEMORY_KINDS:
             raise InvalidCapture("kind")
         out["kind"] = memory_kind
         if (scope := _str(proposal, "scope_id", 1024)) is not None:

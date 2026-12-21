@@ -44,6 +44,7 @@ class InMemoryChannelStore:
         self._secret = secrets.token_bytes(32)
         self.rows: dict[tuple[UUID, UUID], _Row] = {}
         self.jobs: list[JobDraft] = []
+        self.review_dates: dict[tuple[UUID, UUID], datetime] = {}
         self.routes: dict[tuple[UUID, UUID], ExternalRoute] = {}
         self.notices: dict[tuple[UUID, UUID], Notice] = {}
         self.throttle: dict[UUID, tuple[datetime, int]] = {}
@@ -250,8 +251,20 @@ class InMemoryChannelStore:
             in ("approval.requested", "task.waiting", "message.question", "memory.question")
             and not n.read_at
         )
-        if not ready or not questions or since >= now:
+        learning_due = (
+            sum(owner == ctx.user_id and at <= now for (owner, _), at in self.review_dates.items())
+            if overdue
+            else 0
+        )
+        if not ready or not (questions or learning_due) or since >= now:
             return None
         return Summary(
-            since=since, until=now, completed=0, failed=0, questions=questions, requests=0, tokens=0
+            since=since,
+            until=now,
+            completed=0,
+            failed=0,
+            questions=questions,
+            learning_due=learning_due,
+            requests=0,
+            tokens=0,
         )

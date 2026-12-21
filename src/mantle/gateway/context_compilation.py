@@ -192,6 +192,7 @@ class ContextCompilation:
                 query[:2000],
                 query_trust,
                 now,
+                run_id=run_id,
             )
         return CompileRequest(
             boundary=boundary,

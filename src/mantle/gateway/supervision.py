@@ -93,6 +93,7 @@ from .context_recall import ContextRecall, recall_excerpt, render_recall
 from .device_work import LinkBridge
 from .duty_acp import missing_agent
 from .duty_jobs import duty_worker
+from .learning_context import scoped_explanation
 from .model_router import RouterCaller, process_router, query_embedding
 from .quarantine import allowed_preload, isolate_selected, isolated_reader
 from .readiness import DatabaseProvider
@@ -197,7 +198,7 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
             raise ToolError("Action history unavailable. Device operation was not sent.") from None
 
     data_keys = app.state.secrets.data_key if getattr(app.state, "secrets", None) else None
-    learning_suggest, learning_graph, learning_explain = learning_callables(database, clock, ids)
+    learning_suggest, learning_graph, _ = learning_callables(database, clock, ids)
     learning_chapter, learning_write = content_callables(database, clock, ids)
     daily_inbox = build_inbox(database, clock, ids, memory, data_keys)
 
@@ -247,7 +248,13 @@ def _supervisor(app: FastAPI, database: Database) -> Supervisor:
                 write_question=question_writer(database, clock, ids),
                 suggest_edit=edit_suggester(database, clock, ids),
                 write_visual=visual_writer(database, clock, ids),
-                explain_from_known=learning_explain,
+                scoped_explain=scoped_explanation(
+                    PostgresLearningStore(database, ids, clock),
+                    memory_settings,
+                    PostgresScopeStore(database, events),
+                    conversations,
+                    clock,
+                ),
             ),
             *project_tools(
                 database, clock, ids, events, bot_store, tasks, proposals=permissions is not None

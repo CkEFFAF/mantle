@@ -213,6 +213,7 @@ class Summary(Model):
     completed: int
     failed: int
     questions: int
+    learning_due: int = Field(default=0, ge=0)
     requests: int
     tokens: int
 

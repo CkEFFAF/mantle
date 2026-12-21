@@ -240,7 +240,15 @@ class LearningStore(Protocol):
         node_ids: tuple[UUID, ...] | None = None,
     ) -> list[Link]: ...
 
-    async def known_relations(self, ctx: TenantContext, text: str) -> list[KnownRelation]:
+    async def known_relations(
+        self,
+        ctx: TenantContext,
+        text: str,
+        *,
+        bot_id: UUID | None = None,
+        run_id: UUID | None = None,
+        space_id: UUID | None = None,
+    ) -> list[KnownRelation]:
         """Up to 50 verified links from joined points to confirmed neighbours in the same space.
 
         Match only unambiguous labels or aliases across the owner's web. Keep the longest

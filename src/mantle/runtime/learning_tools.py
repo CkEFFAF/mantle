@@ -68,6 +68,7 @@ def build_learning_tools(
     suggest_edit: WriteQuestion | None = None,
     write_visual: WriteQuestion | None = None,
     explain_from_known: GraphText | None = None,
+    scoped_explain: Callable[[ToolContext, UUID | None, str], Awaitable[str]] | None = None,
     duty_handlers: dict[str, LearningHandler] | None = None,
 ) -> list[Tool]:
     def define(
@@ -84,7 +85,6 @@ def build_learning_tools(
     async def from_known(
         call: ToolContext | LearningCall, args: Mapping[str, JsonValue]
     ) -> ToolResult:
-        assert explain_from_known is not None
         space = _uuid(args.get("space_id"))
         if "space_id" in args and space is None:
             raise ToolError("Expected a learning space id")
@@ -92,6 +92,11 @@ def build_learning_tools(
         if not isinstance(concept, str) or not concept.strip():
             raise ToolError("Expected a concept")
         try:
+            if scoped_explain is not None:
+                if not isinstance(call, ToolContext):
+                    raise ToolError("Learning conversation required")
+                return ToolResult(await scoped_explain(call, space, concept), trust="untrusted")
+            assert explain_from_known is not None
             return ToolResult(await explain_from_known(call.tenant, space, concept))
         except LearningNotFound:
             raise ToolError("No such learning space") from None
@@ -406,7 +411,7 @@ def build_learning_tools(
                     from_known,
                 )
             ]
-            if explain_from_known is not None
+            if explain_from_known is not None or scoped_explain is not None
             else []
         ),
     ]

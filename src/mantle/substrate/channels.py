@@ -33,7 +33,7 @@ from .channels_protocol import (
     send_job,
 )
 from .database import Connection, Database
-from .events_protocol import EventLog
+from .events_protocol import EventActor, EventDraft, EventLog
 from .inbox import _GET as GET_NOTICE
 from .inbox import _INSERT as INSERT_NOTICE
 from .inbox import _lock
@@ -49,6 +49,7 @@ from .inbox_protocol import (
 )
 from .jobs import PostgresJobQueue
 from .jobs_protocol import Job
+from .protocol import Owner
 from .registry import tenant_query
 
 _READ = """SELECT id,kind,name,minimum,enabled,verified_at,version,requested_at,last_result,last_attempt,destination,failures,generation FROM public.notification_channels
@@ -482,14 +483,36 @@ class PostgresChannelStore:
                 return None
             totals = row["digest_counts"] if overdue else row["away_counts"]
             questions = await conn.fetchval(_SUMMARY, user, now)
-            if not any(totals) and not questions:
+            # Rely on the existing locked digest checkpoint for at most one
+            # learning reminder per morning. Away summaries do not repeat it.
+            learning_due = 0
+            if overdue:
+                learning_due = await conn.fetchval(
+                    "SELECT count(*) FROM public.learn_reviews WHERE owner_id=$1 AND due_at<=$2",
+                    user,
+                    now,
+                )
+            ordinary = bool(any(totals) or questions)
+            if not ordinary and not learning_due:
                 return None
+            if learning_due:
+                await self.events.append(
+                    ctx,
+                    EventDraft(
+                        Owner.user(user),
+                        EventActor("system", None, "internal"),
+                        "learning.review.due",
+                        {"user_id": str(user), "count": learning_due},
+                    ),
+                    uow=unit,
+                )
             summary = Summary(
                 since=since,
                 until=now,
                 completed=totals[0],
                 failed=totals[1],
                 questions=questions,
+                learning_due=learning_due,
                 requests=totals[2],
                 tokens=totals[3],
             )
@@ -498,7 +521,9 @@ class PostgresChannelStore:
             item = Notice(
                 kind="digest.ready",
                 priority="normal",
-                title="Activity summary",
+                title=f"每日摘要 · {learning_due} 项复习到期"
+                if learning_due
+                else "Activity summary",
                 body=summary.model_dump_json(),
                 source=NoticeSource(digest_id=key),
                 id=key,
@@ -509,7 +534,10 @@ class PostgresChannelStore:
                 created_at=now,
                 updated_at=now,
             )
-            item = await queue_channels(self.db, unit, user, item)
+            # Learning data is for the owner's inbox. External renderers
+            # retain the original activity totals only.
+            if ordinary:
+                item = await queue_channels(self.db, unit, user, item)
             await conn.execute(
                 INSERT_NOTICE,
                 user,

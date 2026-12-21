@@ -5,6 +5,7 @@ from dataclasses import replace
 from datetime import datetime
 from uuid import UUID
 
+from mantle.core.sensitivity import classify
 from mantle.core.tenancy import TenantContext
 
 from .learning_protocol import (
@@ -35,6 +36,8 @@ def _stamp(created: datetime | None) -> float:
 
 class InMemoryLearningStore:
     def __init__(self) -> None:
+        self.coaches: dict[UUID, UUID] = {}
+        self.hidden_points: set[_Key] = set()
         self._spaces: dict[_Key, Space] = {}
         self._nodes: dict[_Key, Node] = {}
         self._members: dict[tuple[UUID, UUID, UUID], Membership] = {}
@@ -178,7 +181,15 @@ class InMemoryLearningStore:
         ]
         return sorted(found, key=lambda link: (_stamp(link.created_at), str(link.id)))
 
-    async def known_relations(self, ctx: TenantContext, text: str) -> list[KnownRelation]:
+    async def known_relations(
+        self,
+        ctx: TenantContext,
+        text: str,
+        *,
+        bot_id: UUID | None = None,
+        run_id: UUID | None = None,
+        space_id: UUID | None = None,
+    ) -> list[KnownRelation]:
         if not text.strip() or "\x00" in text:
             return []
         text = text.lower()
@@ -192,7 +203,7 @@ class InMemoryLearningStore:
 
         joined: dict[UUID, set[UUID]] = defaultdict(set)
         memberships: dict[UUID, set[UUID]] = defaultdict(set)
-        for m in await self.memberships(ctx):
+        for m in await self.memberships(ctx, space_id):
             memberships[m.node_id].add(m.space_id)
             if m.state == "joined":
                 joined[m.node_id].add(m.space_id)
@@ -213,6 +224,18 @@ class InMemoryLearningStore:
                 continue
             src, dst = nodes[link.src], nodes[link.dst]
             for target, other in ((src, dst), (dst, src)):
+                if bot_id is not None and (
+                    self.coaches.get(ctx.user_id) != bot_id
+                    or (ctx.user_id, target.id) in self.hidden_points
+                    or (ctx.user_id, other.id) in self.hidden_points
+                    or classify("\n".join((target.label, target.sense, target.gist))) == "sensitive"
+                    or (
+                        joined[other.id]
+                        and classify("\n".join((other.label, other.sense, other.gist)))
+                        == "sensitive"
+                    )
+                ):
+                    continue
                 if (
                     target.id in targets
                     and other.known_state == "confirmed"

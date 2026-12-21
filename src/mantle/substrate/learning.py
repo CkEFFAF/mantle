@@ -7,9 +7,13 @@ from uuid import UUID
 
 import asyncpg
 
+from mantle.core.clock import SystemClock
+from mantle.core.ids import UUID7Source
+from mantle.core.protocol import Clock, IdSource
 from mantle.core.tenancy import TenantContext
 
 from .database import Connection, Database
+from .learning_knowledge import affected_nodes, lock_graph, sync_knowledge
 from .learning_protocol import (
     Evidence,
     KnownRelation,
@@ -45,6 +49,7 @@ _SPACE_SET = (
     "version=version+1 WHERE owner_id=$1 AND id=$2 AND version=$7 RETURNING " + _SPACE
 )
 _SPACE_VERSION = "SELECT version FROM public.learn_spaces WHERE owner_id=$1 AND id=$2"
+_SPACE_NODES = "SELECT node_id FROM public.learn_memberships WHERE owner_id=$1 AND space_id=$2"
 _SPACE_DEL = "DELETE FROM public.learn_spaces WHERE owner_id=$1 AND id=$2 RETURNING id"
 
 _NODE = "id,label,sense,gist,aliases,known_state,version,created_at"
@@ -120,13 +125,27 @@ _KNOWN_RELATIONS = """
         (l.owner_id, l.owner_kind, l.dst)
     WHERE l.status = 'accepted' AND l.verified AND l.type <> 'undecided'
       AND (CASE WHEN t.id = l.src THEN dst.known_state ELSE src.known_state END) = 'confirmed'
+      AND ($3::uuid IS NULL OR (
+          NOT src.knowledge_suppressed AND NOT dst.knowledge_suppressed
+          AND EXISTS (
+              SELECT 1 FROM public.memory_items m WHERE m.owner_id=$1 AND m.owner_kind='user'
+                AND m.kind='knowledge' AND m.provenance->>'source'='learn.node:'||t.id::text
+                AND m.status='active' AND public.memory_bot_readable(m,$3,$4::uuid)
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM public.memory_items m WHERE m.owner_id=$1 AND m.owner_kind='user'
+                AND m.kind='knowledge' AND m.provenance->>'source'='learn.node:'||
+                    (CASE WHEN t.id=l.src THEN l.dst ELSE l.src END)::text
+                AND (m.status<>'active' OR NOT public.memory_bot_readable(m,$3,$4))
+          )
+      ))
       AND EXISTS (
           SELECT 1 FROM public.learn_memberships m
           JOIN public.learn_memberships peer
             ON (peer.owner_id, peer.owner_kind, peer.space_id) =
                (m.owner_id, m.owner_kind, m.space_id)
           WHERE m.owner_id = l.owner_id AND m.owner_kind = l.owner_kind
-            AND m.node_id = t.id AND m.state = 'joined'
+            AND m.node_id = t.id AND m.state = 'joined' AND ($5::uuid IS NULL OR m.space_id=$5)
             AND peer.node_id = CASE WHEN t.id = l.src THEN l.dst ELSE l.src END
       )
     ORDER BY char_length(t.matched) DESC, l.id, t.id
@@ -144,7 +163,7 @@ _LINK_SET = (
     "version=version+1 WHERE owner_id=$1 AND id=$2 AND version=$15 RETURNING " + _LINK
 )
 _LINK_VERSION = "SELECT version FROM public.learn_links WHERE owner_id=$1 AND id=$2"
-_LINK_DEL = "DELETE FROM public.learn_links WHERE owner_id=$1 AND id=$2 RETURNING id"
+_LINK_DEL = "DELETE FROM public.learn_links WHERE owner_id=$1 AND id=$2 RETURNING src,dst"
 
 _SETTINGS = (
     "SELECT auto_threshold,auto_types,ask_batch,auto_calibrate,version"
@@ -289,8 +308,12 @@ async def _conflict(conn: Connection, statement: str, owner: UUID, key: UUID) ->
 
 
 class PostgresLearningStore:
-    def __init__(self, database: Database) -> None:
+    def __init__(
+        self, database: Database, ids: IdSource | None = None, clock: Clock | None = None
+    ) -> None:
         self._db = database
+        self._clock = clock or SystemClock()
+        self._ids = ids or UUID7Source(self._clock)
 
     @tenant_query
     async def spaces(self, ctx: TenantContext) -> list[Space]:
@@ -319,8 +342,11 @@ class PostgresLearningStore:
     @tenant_query
     async def delete_space(self, ctx: TenantContext, space_id: UUID) -> None:
         async with self._db.tenant_transaction(ctx) as conn:
+            await lock_graph(conn, ctx.user_id)
+            touched = [r["node_id"] for r in await conn.fetch(_SPACE_NODES, ctx.user_id, space_id)]
             if await conn.fetchval(_SPACE_DEL, ctx.user_id, space_id) is None:
                 raise LearningNotFound
+            await sync_knowledge(conn, ctx.user_id, self._ids, self._clock.now(), touched)
 
     @tenant_query
     async def nodes(
@@ -345,6 +371,7 @@ class PostgresLearningStore:
             node.known_state,
         )
         async with self._db.tenant_transaction(ctx) as conn:
+            await lock_graph(conn, ctx.user_id)
             try:
                 if expected is None:
                     row = await conn.fetchrow(_NODE_NEW, ctx.user_id, node.id, *values, now)
@@ -356,14 +383,19 @@ class PostgresLearningStore:
                         raise await _conflict(conn, _NODE_VERSION, ctx.user_id, node.id)
             except asyncpg.UniqueViolationError:
                 raise LearningConflict(expected or 1) from None
+            if expected is not None:
+                await sync_knowledge(conn, ctx.user_id, self._ids, now, [node.id])
         assert row is not None
         return _node(row)
 
     @tenant_query
     async def delete_node(self, ctx: TenantContext, node_id: UUID) -> None:
         async with self._db.tenant_transaction(ctx) as conn:
+            await lock_graph(conn, ctx.user_id)
+            touched = await affected_nodes(conn, ctx.user_id, node_id)
             if await conn.fetchval(_NODE_DEL, ctx.user_id, node_id) is None:
                 raise LearningNotFound
+            await sync_knowledge(conn, ctx.user_id, self._ids, self._clock.now(), touched)
 
     @tenant_query
     async def memberships(
@@ -377,6 +409,7 @@ class PostgresLearningStore:
         self, ctx: TenantContext, membership: Membership, now: datetime
     ) -> Membership:
         async with self._db.tenant_transaction(ctx) as conn:
+            await lock_graph(conn, ctx.user_id)
             try:
                 row = await conn.fetchrow(
                     _MEMBER_SET,
@@ -389,14 +422,19 @@ class PostgresLearningStore:
                 )
             except asyncpg.ForeignKeyViolationError:
                 raise LearningNotFound from None
+            touched = await affected_nodes(conn, ctx.user_id, membership.node_id)
+            await sync_knowledge(conn, ctx.user_id, self._ids, now, touched)
         assert row is not None
         return _member(row)
 
     @tenant_query
     async def remove_membership(self, ctx: TenantContext, space_id: UUID, node_id: UUID) -> None:
         async with self._db.tenant_transaction(ctx) as conn:
+            await lock_graph(conn, ctx.user_id)
             if await conn.fetchval(_MEMBER_DEL, ctx.user_id, space_id, node_id) is None:
                 raise LearningNotFound
+            touched = await affected_nodes(conn, ctx.user_id, node_id)
+            await sync_knowledge(conn, ctx.user_id, self._ids, self._clock.now(), touched)
 
     @tenant_query
     async def links(
@@ -416,11 +454,19 @@ class PostgresLearningStore:
         return [_link(r) for r in rows]
 
     @tenant_query
-    async def known_relations(self, ctx: TenantContext, text: str) -> list[KnownRelation]:
+    async def known_relations(
+        self,
+        ctx: TenantContext,
+        text: str,
+        *,
+        bot_id: UUID | None = None,
+        run_id: UUID | None = None,
+        space_id: UUID | None = None,
+    ) -> list[KnownRelation]:
         if not text.strip() or "\x00" in text:
             return []
         async with self._db.tenant_transaction(ctx) as conn:
-            rows = await conn.fetch(_KNOWN_RELATIONS, ctx.user_id, text)
+            rows = await conn.fetch(_KNOWN_RELATIONS, ctx.user_id, text, bot_id, run_id, space_id)
         return [KnownRelation(r["id"], r["src"], r["dst"], r["type"], r["matched"]) for r in rows]
 
     @tenant_query
@@ -450,6 +496,12 @@ class PostgresLearningStore:
             dict(link.created_by),
         )
         async with self._db.tenant_transaction(ctx) as conn:
+            await lock_graph(conn, ctx.user_id)
+            touched = [link.src, link.dst]
+            if expected is not None:
+                old = await conn.fetchrow(_LINK_GET, ctx.user_id, link.id)
+                if old is not None:
+                    touched.extend([old["src"], old["dst"]])
             try:
                 if expected is None:
                     row = await conn.fetchrow(_LINK_NEW, ctx.user_id, link.id, *values, now)
@@ -463,14 +515,20 @@ class PostgresLearningStore:
                 raise LearningConflict(expected or 1) from None
             except asyncpg.ForeignKeyViolationError:
                 raise LearningNotFound from None
+            await sync_knowledge(conn, ctx.user_id, self._ids, now, touched)
         assert row is not None
         return _link(row)
 
     @tenant_query
     async def delete_link(self, ctx: TenantContext, link_id: UUID) -> None:
         async with self._db.tenant_transaction(ctx) as conn:
-            if await conn.fetchval(_LINK_DEL, ctx.user_id, link_id) is None:
+            await lock_graph(conn, ctx.user_id)
+            old = await conn.fetchrow(_LINK_DEL, ctx.user_id, link_id)
+            if old is None:
                 raise LearningNotFound
+            await sync_knowledge(
+                conn, ctx.user_id, self._ids, self._clock.now(), [old["src"], old["dst"]]
+            )
 
     @tenant_query
     async def settings(self, ctx: TenantContext) -> Settings:

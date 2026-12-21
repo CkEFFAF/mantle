@@ -13,6 +13,7 @@ from mantle.core.trust import ContentSource, origin
 
 from .database import Connection, Database
 from .events import PostgresEventLog
+from .learning_knowledge import lock_graph, sync_knowledge
 from .protocol import Owner, OwnerKind, UnitOfWork, validate_scope_limit
 from .records import PostgresRecordStore
 from .records_protocol import PROJECT_TYPE, RecordDraft, project_body
@@ -166,6 +167,10 @@ class PostgresScopeStore:
                 raise ScopeExists from None
             assert row is not None
             scope = _scope(row)
+            if scope.id == f"user:{ctx.user_id}/domain:learning/project:hub":
+                # The owner may already have joined points before bootstrap.
+                await lock_graph(conn, ctx.user_id)
+                await sync_knowledge(conn, ctx.user_id, self._ids, now)
             if scope.kind == "project":
                 trust, provenance = source or ("trusted", origin("user", f"user:{ctx.user_id}"))
                 await self._records.create(

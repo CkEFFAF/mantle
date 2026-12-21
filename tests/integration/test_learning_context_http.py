@@ -3,6 +3,7 @@
 import asyncio
 from pathlib import Path
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 import psycopg
 import pytest
@@ -24,8 +25,11 @@ from mantle.gateway.model_router import RouterCaller
 from mantle.models.gateway import ModelRouter
 from mantle.substrate.auth import PostgresAuthStore
 from mantle.substrate.database import Database
+from mantle.substrate.events import PostgresEventLog
 from mantle.substrate.learning import PostgresLearningStore
 from mantle.substrate.learning_protocol import Link, Membership, Node, Space
+from mantle.substrate.memory import PostgresMemoryStore
+from mantle.substrate.memory_protocol import MemoryChanges, Readers
 
 
 @pytest.mark.integration
@@ -135,9 +139,30 @@ async def test_learning_coach_preload_and_live_withdrawal(
             assert "Dot product" not in await preview(other)
             await store.remove_membership(ME, space.id, point.id)
             assert "Dot product" not in await preview(coach)
+            await store.set_membership(ME, Membership(space.id, point.id, state="joined"), now)
+            assert "Dot product" in await preview(coach)
+            memory = PostgresMemoryStore(learning_db, PostgresEventLog(learning_db, clock))
+            hub = f"user:{OWNER}/domain:learning/project:hub"
+            [entry] = await memory.list_items(ME, hub, kinds=("knowledge",))
+            assert (await memory.get(ME, entry.id, bot_id=UUID(coach))) == entry
+            assert await memory.get(ME, entry.id, bot_id=UUID(other)) is None
+            assert not await store.known_relations(ME, "correlation", bot_id=UUID(other))
+            # Filtering the coach should revoke only the bot's view.
+            await memory.update(
+                ME, entry.id, MemoryChanges(readers=Readers("none")), entry.version, now
+            )
+            assert not await store.known_relations(ME, "correlation", bot_id=UUID(coach))
+            assert await store.known_relations(ME, "correlation")
+            assert "Dot product" not in await preview(coach)
+            await store.remove_membership(ME, space.id, point.id)
+            assert "Dot product" not in await preview(coach)
     finally:
         with psycopg.connect(psycopg_url(migrated_database.admin)) as conn:
+            conn.execute("DELETE FROM public.memory_lineage WHERE owner_id=%s", (OWNER,))
             conn.execute("DELETE FROM public.conversations WHERE owner_id=%s", (OWNER,))
+            conn.execute(
+                "DELETE FROM public.memory_items WHERE owner_id=%s AND kind='knowledge'", (OWNER,)
+            )
             conn.execute("DELETE FROM public.bots WHERE owner_id=%s", (OWNER,))
             conn.execute("DELETE FROM public.events WHERE owner_id=%s", (OWNER,))
             conn.execute(

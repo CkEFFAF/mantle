@@ -138,3 +138,36 @@ async def test_ignore_substrings_duplicates_and_sensitive_terms_before_limiting(
     assert any("&lt;sample&gt;" in m.text for m in result.messages)
     assert all("<sample>" not in m.text for m in result.messages)
     assert not (await prepare(query="explaining a trainer")).candidates
+
+
+async def test_chat_tool_requires_live_workspace_and_exact_target():
+    from mantle.gateway.learning_context import scoped_explanation
+    from mantle.runtime.learning_tools import build_learning_tools
+    from mantle.runtime.tools import ToolContext
+
+    _, coach, graph, store, scopes = await _setup()
+    chats = AsyncMock()
+    chats.get.return_value = ROOM
+    explain = scoped_explanation(graph, store, scopes, chats, FakeClock(NOW))
+    tools = build_learning_tools(
+        suggest=AsyncMock(), graph_text=AsyncMock(), scoped_explain=explain
+    )
+    tool = next(t for t in tools if t.name == "learning.explain_from_known")
+    run = UUID(int=80)
+    space = UUID(int=9)
+    call = ToolContext(
+        ME,
+        coach,
+        SimpleNamespace(conversation_id=ROOM.id, scope_id=HUB),
+        SimpleNamespace(id=run),
+        "trusted",
+    )
+    args = {"concept": "注意力", "space_id": str(space)}
+    result = await tool.handler(call, args)
+    assert result.content == "点积 —先学→ 注意力" and result.trust == "untrusted"
+    graph.known_relations.assert_awaited_once_with(
+        ME, "注意力", bot_id=coach.id, run_id=run, space_id=space
+    )
+    assert "点积" not in (await tool.handler(call, {**args, "concept": "注意力层"})).content
+    await _change(store, ME, "learning")
+    assert "点积" not in (await tool.handler(call, args)).content
