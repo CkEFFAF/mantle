@@ -1,4 +1,5 @@
 // Run after the Studio build. The browser is offline and every API response is local.
+import { fulfillLearningAsset } from './learning-asset.mjs'
 import assert from 'node:assert/strict'
 import {createRequire} from 'node:module'
 import {readFileSync} from 'node:fs'
@@ -45,6 +46,8 @@ try {
     const req = route.request(), method = req.method()
     const {origin,pathname:p,searchParams:query} = new URL(req.url())
     if (origin!=='https://mantle.invalid') return route.abort()
+    const learningAsset = fulfillLearningAsset(route)
+    if (learningAsset) return learningAsset
     if (files[p]) return route.fulfill({body:readFileSync(new URL('../dist/'+files[p],import.meta.url)),
       contentType:p==='/'?'text/html; charset=utf-8':p.endsWith('css')?'text/css':'application/javascript'})
     if (p==='/studio/boot.js') return route.fulfill({body:'',contentType:'application/javascript'})

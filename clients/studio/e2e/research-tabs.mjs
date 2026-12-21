@@ -1,4 +1,5 @@
 // Build clients/studio first. All network traffic is intercepted in an offline browser.
+import { fulfillLearningAsset } from './learning-asset.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -41,6 +42,8 @@ try {
     const req=route.request(), u=new URL(req.url()), p=u.pathname, method=req.method()
     const reply = (json,status=200)=>route.fulfill({json,status})
     if (u.origin!==origin) return route.abort()
+    const learningAsset = fulfillLearningAsset(route, dist)
+    if (learningAsset) return learningAsset
     if (files.has(p)) return route.fulfill({body:readFileSync(join(dist,files.get(p))),
       contentType:p==='/'?'text/html; charset=utf-8':p.endsWith('.js')?'text/javascript':'text/css'})
     const scope = u.searchParams.get('scope')
@@ -83,6 +86,9 @@ try {
   await page.goto(origin+'/?view=live&ignore=private',{waitUntil:'domcontentloaded'})
   await select.waitFor()
   await page.locator('[data-live-archive] h2').filter({hasText:'声学'}).waitFor()
+
+  // Finish startup renders before sending the first touch gesture.
+  await page.waitForLoadState('networkidle')
 
   // Touch scrolling in a small split must not move the group tools out of reach.
   const strip=group('exprec').locator('.gtabstrip')

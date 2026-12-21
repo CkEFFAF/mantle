@@ -1,4 +1,5 @@
 // Reader questions open a quick thread with the chosen bot (0007 §4.2); rewrites stay explicit.
+import { fulfillLearningAsset } from './learning-asset.mjs'
 import assert from 'node:assert/strict'
 import {createRequire} from 'node:module'
 import {readFileSync} from 'node:fs'
@@ -45,6 +46,8 @@ try {
   await page.route('**/*',async route=>{
     const req=route.request(),{origin,pathname:path}=new URL(req.url())
     if (origin!=='https://mantle.invalid') return route.abort()
+    const learningAsset = fulfillLearningAsset(route)
+    if (learningAsset) return learningAsset
     if (files[path]) return route.fulfill({body:readFileSync(new URL('../dist/'+files[path],import.meta.url)),
       contentType:path==='/'?'text/html; charset=utf-8':path.endsWith('css')?'text/css':'application/javascript'})
     if (path==='/studio/boot.js') return route.fulfill({body:'',contentType:'application/javascript'})

@@ -1,7 +1,5 @@
 /* L-15. Import one pinned research revision into the chosen private space.
  * Research metadata never becomes a document body or a Bot task in Studio. */
-const learningResearchPath='/v1/learning/research/';
-const researchRevision=n=>Number.isSafeInteger(n) && n>0;
 const researchRef=m=>researchId(m?.key) && ['doc','finding'].includes(m.kind) && researchRevision(m.revision);
 const sourceProject=(id,owner)=>typeof id==='string' && id.startsWith('user:'+owner+'/domain:research/project:');
 const researchLabel=m=>m.kind==='finding'?'发现':m.onboarding?'Bot 入门文档':'领域文档';

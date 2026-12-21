@@ -1,5 +1,6 @@
 // L-12. Exercise the real reader, confirmation and step-up controls. No public
 // page, credentials or external service is used by this offline test.
+import { fulfillLearningAsset } from './learning-asset.mjs'
 import assert from 'node:assert/strict'
 import {createRequire} from 'node:module'
 import {readFileSync} from 'node:fs'
@@ -56,6 +57,8 @@ try {
     return {release,request:page.waitForRequest(match),reply:page.waitForResponse(r=>match(r.request()))}
   }
   await page.route('**/*',async route=>{
+    const learningAsset = fulfillLearningAsset(route)
+    if (learningAsset) return learningAsset
     const req=route.request(), {origin,pathname,searchParams}=new URL(req.url()), method=req.method()
     if (origin!=='https://mantle.invalid') {external.push(origin);return route.abort()}
     if (files[pathname]) return route.fulfill({body:readFileSync(new URL('../dist/'+files[pathname],import.meta.url)),

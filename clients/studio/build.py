@@ -2,7 +2,7 @@
 
 The prototype (docs/design/prototypes/research-workspace.html) is the UI contract. This build splits it
 into files that run under a strict script CSP (no inline script) and adds the session gate.
-Output: clients/studio/dist contains the app shell, settings modules and visual player.
+Output: clients/studio/dist contains the app shell, learning workspace, settings modules and visual player.
 """
 
 import hashlib
@@ -14,6 +14,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT.parent.parent / "docs/design/prototypes/research-workspace.html"
 DIST = ROOT / "dist"
+
+
+LEARNING_BLOCK = re.compile(r"/\*@START_LEARNING@\*/(.*?)/\*@END_LEARNING@\*/", re.S)
+
+
+def split_learning(source: str) -> tuple[str, str]:
+    return LEARNING_BLOCK.sub("", source), "\n".join(LEARNING_BLOCK.findall(source))
 
 
 def main() -> None:
@@ -43,21 +50,6 @@ def main() -> None:
         "automation.js",
         "connector-loader.js",
         "memory-loader.js",
-        "learning-reader.js",
-        "learning-visuals.js",
-        "learning-player.js",
-        "learning-notes.js",
-        "learning-marks.js",
-        "learning-edits.js",
-        "learning-inquiry.js",
-        "learning-progress.js",
-        "learning-due.js",
-        "learning-practice.js",
-        "learning-quiz.js",
-        "learning-exam.js",
-        "learning-overview.js",
-        "learning-site.js",
-        "learning-research.js",
         "research-notices.js",
         "research-queue.js",
         "research-auto.js",
@@ -82,19 +74,49 @@ def main() -> None:
         "research-gpu.js",
         "live-resources.js",
         "research.js",
+        "learning-loader.js",
+    )
+    learning_layers = (
+        "learning-reader.js",
+        "learning-visuals.js",
+        "learning-player.js",
+        "learning-notes.js",
+        "learning-marks.js",
+        "learning-edits.js",
+        "learning-inquiry.js",
+        "learning-progress.js",
+        "learning-due.js",
+        "learning-practice.js",
+        "learning-quiz.js",
+        "learning-exam.js",
+        "learning-overview.js",
+        "learning-site.js",
+        "learning-research.js",
     )
     live = "\n".join((ROOT / "src" / layer).read_text(encoding="utf-8") for layer in layers)
-    js = js.replace("/*@LIVE@*/", live, 1)
     tag = lambda text: hashlib.sha256(text.encode()).hexdigest()[:10]  # noqa: E731
     subprocess.run(["node", str(ROOT / "build-player.mjs")], check=True)
     frame = (DIST / "visual-player.html").read_text(encoding="utf-8")
-    js = js.replace("__VISUAL_TAG__", tag(frame))
     access = (ROOT / "src/memory-access.js").read_text(encoding="utf-8")
     (DIST / "memory-access.js").write_text(access, encoding="utf-8")
-    js = js.replace("__MEMORY_TAG__", tag(access))
     connectors = (ROOT / "src/connectors.js").read_text(encoding="utf-8")
     (DIST / "connectors.js").write_text(connectors, encoding="utf-8")
-    js = js.replace("__CONNECTOR_TAG__", tag(connectors))
+    js, learning_prototype = split_learning(js)
+    live, learning_live = split_learning(live)
+    if not learning_prototype or not learning_live:
+        raise SystemExit("missing Studio learning split markers")
+    learning_sources = (learning_prototype, learning_live) + tuple(
+        (ROOT / "src" / layer).read_text(encoding="utf-8") for layer in learning_layers
+    )
+    learning = (ROOT / "src/learning-surface.js").read_text(encoding="utf-8")
+    learning = learning.replace("/*@LEARNING@*/", "\n".join(learning_sources), 1)
+    learning = learning.replace("__VISUAL_TAG__", tag(frame))
+    learning_tag = tag(learning)
+    (DIST / f"learning-surface-{learning_tag}.js").write_text(
+        learning, encoding="utf-8", newline="\n"
+    )
+    js = js.replace("/*@LIVE@*/", live.replace("__LEARNING_TAG__", learning_tag), 1)
+    js = js.replace("__MEMORY_TAG__", tag(access)).replace("__CONNECTOR_TAG__", tag(connectors))
     (DIST / "app.css").write_text(css, encoding="utf-8")
     (DIST / "app.js").write_text(js, encoding="utf-8")
     (DIST / "boot.js").write_text((ROOT / "boot.js").read_text(encoding="utf-8"), encoding="utf-8")

@@ -1,4 +1,5 @@
 // V-07, offline. Exercise the real gallery and owner review over intercepted requests.
+import { fulfillLearningAsset } from './learning-asset.mjs'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
@@ -53,6 +54,8 @@ try {
   await page.route('**/*',async route=>{
     const req = route.request(), {origin,pathname,searchParams} = new URL(req.url())
     if (origin!=='https://mantle.invalid') return route.abort()
+    const learningAsset = fulfillLearningAsset(route)
+    if (learningAsset) return learningAsset
     const file = files[pathname]
     if (file) {
       if (blocked && req.url().endsWith(blocked.suffix)) {

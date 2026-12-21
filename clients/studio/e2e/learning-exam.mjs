@@ -1,4 +1,5 @@
 // Exercise the shipped shell and its real quiz controls with no network.
+import { fulfillLearningAsset } from './learning-asset.mjs'
 import { strict as assert } from 'node:assert'
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
@@ -28,6 +29,8 @@ try {
   await page.route('**/*',async route=>{
     const req=route.request(),{origin,pathname:path,searchParams:q}=new URL(req.url())
     if (origin!=='https://mantle.invalid') return route.abort()
+    const learningAsset = fulfillLearningAsset(route)
+    if (learningAsset) return learningAsset
     if (files[path]) return route.fulfill({body:readFileSync(new URL('../dist/'+files[path],import.meta.url)),
       contentType:path==='/'?'text/html; charset=utf-8':path.endsWith('css')?'text/css':'application/javascript'})
     if (path==='/studio/boot.js') return route.fulfill({body:'',contentType:'application/javascript'})

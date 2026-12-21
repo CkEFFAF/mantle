@@ -59,6 +59,7 @@ async function liveShell() {
     st: ({ running: '运行中', queued: '排队', waiting: '等待 · ' + (t.waiting_reason || '等你'), paused: '已暂停' })[t.status], p: Math.round(t.progress?.percent || 0), wait: t.status === 'waiting',
   }));
   livePanelStart();
+  updateLearning();
   void liveResearchStart();
   await livePending();
   render();
@@ -906,6 +907,7 @@ document.addEventListener('click', e => {
  * 资料由学习教练抽取（群聊任务），候选按你的接入设置自动接入或等你确认。没有学习空间时保留原型示例。
  */
 const LEARN = { on: false, refresh: 0, spaces: [], graphs: new Map(), sources: new Map() };
+/*@START_LEARNING@*/
 const LT_CODE = { 前置: 'pre', 因果: 'cause', 组成: 'part', 类比: 'ana', 对立: 'con', 举例: 'ex' };
 const LT_NAME = { pre: '前置', cause: '因果', part: '组成', ana: '类比', con: '对立', ex: '举例', undecided: '待定' };
 const LEARN_SAMPLE = Object.assign({}, COURSES);
@@ -1079,6 +1081,7 @@ function dutyForge() {
     <div class="rcard"><b>${ic('history',14)} 协作记录 · 全部学习空间</b><ul class="fglog">${DUTY.tasks.map(dutyLog).join('') || '<li>暂无协作记录</li>'}</ul>
     <p class="small muted">点击 Bot 可引用到私聊草稿。反馈只记录到该 Bot 的记忆，批准大纲需单独操作。</p></div></div>`;
 }
+/*@END_LEARNING@*/
 // The prototype shares one composer. Keep unsent text isolated across rooms and workspaces.
 const roomDrafts = new Map();
 let draftRoom = null;
@@ -1093,6 +1096,7 @@ function syncDraftRoom() {
   }
   draftRoom = key;
 }
+/*@START_LEARNING@*/
 async function dutyReference(task) {
   const ref = await API.get('/v1/duties/tasks/' + task.id + '/reference');
   const cid = LIVE.keyOf[task.bot_id];
@@ -1194,7 +1198,7 @@ async function liveLearning() {
     const g = graphs[i]; if (!g) return;
     installLearningGraph(s,g,sources[i]);
   });
-  // The shell always calls km(), even outside Learning. Never fall back to a sample course.
+  // Learning panels still expect a course object when the account has no spaces.
   if (!Object.keys(COURSES).length) COURSES.empty = { id:'empty', title:'学习', total:0,
     known:[], trunk:[], more:[], links0:[], chapters:[], notes:[], materials:[], feyn:[] };
   if (!COURSES[S.lc]) S.lc = Object.keys(COURSES)[0];
@@ -1296,9 +1300,4 @@ document.addEventListener('click', e => {
     learnThen(API.post('/v1/learning/links', { src: id, dst: to, type, note: x.slice(0, 200) }), `「${nodeName(id)}」多了一个「${b.dataset.t}」角度`);
   }
 }, true);
-const _liveDailyLearning = liveDaily;
-liveDaily = async function () { await _liveDailyLearning(); await liveLearning().catch(() => {}); };
-(function kickLearning(tries) {
-  if (LIVE.spaces) { liveLearning().then(render, () => {}); return }
-  if (tries < 60) setTimeout(() => kickLearning(tries + 1), 500);
-})(0);
+/*@END_LEARNING@*/

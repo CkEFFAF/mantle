@@ -1,4 +1,5 @@
 // Exercise the real Studio shell with a changing server roster, completely offline.
+import { fulfillLearningAsset } from './learning-asset.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -37,6 +38,8 @@ try {
   await page.route('**/*',async route=>{
     const req=route.request(),url=new URL(req.url()),path=url.pathname,verb=req.method()
     if (url.origin!==origin) return route.abort()
+    const learningAsset = fulfillLearningAsset(route)
+    if (learningAsset) return learningAsset
     if (files.has(path)) return route.fulfill({
       body:readFileSync(new URL('../dist/'+files.get(path),import.meta.url)),
       contentType:path==='/'?'text/html; charset=utf-8':path.endsWith('.css')?'text/css':'application/javascript',

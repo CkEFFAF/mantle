@@ -1,4 +1,5 @@
 // L-10. The packaged review UI uses the server's FSRS queue, never local points.
+import { fulfillLearningAsset } from './learning-asset.mjs'
 import assert from 'node:assert/strict'
 import {createRequire} from 'node:module'
 import {readFileSync} from 'node:fs'
@@ -48,6 +49,8 @@ try {
     return {release,request:page.waitForRequest(match),response:page.waitForResponse(match)}
   }
   await page.route('**/*',async route=>{
+    const learningAsset = fulfillLearningAsset(route)
+    if (learningAsset) return learningAsset
     const req=route.request(), {origin,pathname,searchParams}=new URL(req.url())
     if (origin!=='https://mantle.invalid') {outside.push(origin); return route.abort()}
     if (files[pathname]) return route.fulfill({body:readFileSync(new URL('../dist/'+files[pathname],import.meta.url)),

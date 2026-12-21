@@ -216,18 +216,15 @@ function libraryChip(row) {
 // Private learning references are opt-in. Never merge them into the project
 // backlink feed or carry the response into another selection.
 function libraryCanQueryChapters(state,row) {
-  return LIVE.on && S.ws==='research' && LEARN.on && !DUTY.failed && libraryCurrent(state) &&
+  return LIVE.on && S.ws==='research' && libraryCurrent(state) &&
     researchProjects.has(state.scope) && row && row===state.rows.get(state.selected) &&
     (row.group==='domain' || row.group==='finding');
-}
-function libraryBook(item) {
-  return DUTY.books.find(b=>b.id===item.book_id && COURSES[b.space_id]?._real);
 }
 function libraryChapterLinks(state,row) {
   if (!libraryCanQueryChapters(state,row)) return '';
   const q=state.study?.row===row?state.study:null;
   const links=q?.items?.map((c,i)=>{
-    if (!libraryBook(c)) return '';
+    if (!learningRuntime.bookForChapter(c)) return '';
     const title=esc(`${c.book_title} · 第 ${c.chapter_idx+1} 章 ${c.chapter_title} · 材料修订 ${c.revision}`);
     return `<button class="lk lk-doc" data-library-chapter="${i}" title="${title}">${ic('book',13)}<span class="lsub">${title}</span></button>`;
   }).join('');
@@ -248,18 +245,21 @@ async function libraryChapters(state,row,index) {
   libraryPaint();
   const active=()=>state.study===q && LIVE.uid===owner && libraryCanQueryChapters(state,row);
   try {
-    await learningOwner(owner);
+    const runtime=await activateLearning();
+    if (!active()) return;
+    if (!runtime.canQueryChapters()) throw Error();
+    await runtime.learningOwner(owner);
     if (!active()) return;
     if (open) {
-      const book=item && libraryBook(item);
+      const book=item && runtime.bookForChapter(item);
       if (!book) throw Error();
-      await openLiveBook(book,item.chapter_idx,item.chapter_id);
+      await runtime.openLiveBook(book,item.chapter_idx,item.chapter_id);
       return;
     }
     const items=await API.get(learningResearchPath+'chapters?project_id='+encodeURIComponent(state.scope)+
       '&kind='+row.type+'&key='+row.id);
     if (!active()) return;
-    await learningOwner(owner);
+    await runtime.learningOwner(owner);
     if (!active()) return;
     if (!Array.isArray(items) || items.length>50 || !items.every(c=>researchId(c?.book_id) &&
         researchId(c.chapter_id) && researchId(c.source_id) && researchRevision(c.revision) &&

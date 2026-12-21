@@ -1,4 +1,5 @@
 // Build first with python clients/studio/build.py. Chromium runs offline, no login or server.
+import { fulfillLearningAsset } from './learning-asset.mjs'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
@@ -40,6 +41,8 @@ try {
   await page.route('**/*', async route => {
     const req = route.request(), { origin,pathname: path } = new URL(req.url())
     if (origin !== 'https://mantle.invalid') return route.abort()
+    const learningAsset = fulfillLearningAsset(route)
+    if (learningAsset) return learningAsset
     if (staticFiles.has(path)) return route.fulfill({ body: readFileSync(new URL('../dist/' + staticFiles.get(path), import.meta.url)),
       contentType: path === '/' ? 'text/html; charset=utf-8' : path.endsWith('css') ? 'text/css' : 'application/javascript' })
     if (path === '/studio/boot.js') return route.fulfill({ body: '', contentType: 'application/javascript' })
@@ -57,11 +60,11 @@ try {
     if (path === '/v1/duties/tasks/regular') return route.fulfill({ status:404, json:{} })
     return route.fulfill({ json: mocks[path] ?? [] })
   })
-  const ready = page.waitForResponse(r => r.url().includes('/learning/sources'))
   await page.goto('https://mantle.invalid/')
-  await ready
   const act = a => page.locator('[data-act="' + a + '"]:visible').first()
+  const ready = page.waitForResponse(r => r.url().includes('/learning/sources'))
   await page.locator('[data-act="ws"][data-ws="learning"]').first().click()
+  await ready
   await act('lNew').click()
   assert.equal(await page.locator('#nwT').inputValue(),'真实空间')
   await page.locator('#nwT').fill('测试标题')

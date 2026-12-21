@@ -558,6 +558,8 @@ const CHATS=[{key:'chat:g',label:'3DSSG 群聊 · 13:15',refs:['var:edge-pool/v2
 const V=id=>VARS.find(v=>v.id===id), I=id=>IDEAS.find(i=>i.id===id), F=id=>FINDS.find(f=>f.id===id), D=id=>DOCS.find(d=>d.id===id);
 const STL={run:'运行中',queue:'排队',idea:'想法',done:'已完成'};
 function ent(k){const [t,...r]=k.split(':'),id=r.join(':');
+  if(k.startsWith('key:')){const x=KEY[k.slice(4)];return {l:CAT[x.cat][0].split(' ')[0],sub:x.sum,ic:'star',c:'paper'}}
+  if(k.startsWith('fig:')){return {l:'图 1',sub:'Pipeline',ic:'image',c:'paper'}}
   if(t==='idea'){const x=I(id);return {l:x.id,sub:x.t,ic:'flask',c:'idea'}}
   if(t==='var'){const x=V(id);return {l:x.idea+' / '+x.n,sub:x.t,ic:'branch',c:'var'}}
   if(t==='find'){const x=F(id);return {l:x.id,sub:x.t,ic:'bulb',c:'find'}}
@@ -685,7 +687,8 @@ const PANEL_EXTRA={
         <div class="small muted">数据源 runs: edge-pool-v2, ocrl-base · 指标 val/mR@50 · 横轴训练轮数</div></div>
       ${tailBars()}</div>`}
 };
-function goKey(k){const [t,...r]=k.split(':'),id=r.join(':');if(S.ws!=='research'&&t!=='paper')S.ws='research';
+function goKey(k){const [t,...r]=k.split(':'),id=r.join(':');if(t==='key'||t==='fig'){openPanel('paper');render();setTimeout(()=>rdJump(t==='fig'?'fig-1':id),40);return}
+  if(S.ws!=='research'&&t!=='paper')S.ws='research';
   if(t==='idea'){S.xsel={idea:id,v:null};S.xopen[id]=1;S.browse.exp=0;openPanel('exprec')}
   else if(t==='var'){const v=V(id);S.xsel={idea:v.idea,v:id};S.xopen[v.idea]=1;S.browse.exp=0;openPanel('exprec');render();setTimeout(()=>rdJump('xvd'),20);return}
   else if(t==='find'||t==='doc'||t==='man'){S.kbSel=id;S.browse.kb=0;openPanel('kb')}
@@ -984,10 +987,31 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(
   if(b.dataset.act==='loosenYes'&&pendingLoosen){S.perm[pendingLoosen.b][pendingLoosen.i]=pendingLoosen.nv;pendingLoosen=null;document.getElementById('loosen')?.remove();renderMain();toast('已放宽，记入审计')}
   if(b.dataset.act==='loosenNo'){pendingLoosen=null;document.getElementById('loosen')?.remove()}});
 
-/* ---------- 学习模块：主题与大纲 / 笔记 / 间隔复习 / 卡片库 / 小测 ---------- */
+/* 共享图标和原型群聊初始值 */
 P.layers='<path d="m12 2 10 5-10 5L2 7z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/>';
 P.cards='<rect x="3" y="5" width="14" height="16" rx="2"/><path d="M7 3h12a2 2 0 0 1 2 2v14"/>';
 P.help='<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 4.8 1c0 1.7-2.3 2-2.3 3M12 17h.01"/>';
+P.speaker='<path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/>';
+P.upload='<path d="M12 15V3M7 8l5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>';
+P.repeat='<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>';
+P.mic='<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/>';
+P.network='<circle cx="12" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M12 7v4M12 11l-6 6M12 11l6 6"/>';
+P.globe='<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>';
+P.play='<path d="m7 4 13 8-13 8z"/>'; P.pause2='<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>';
+P.sliders='<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>';
+P.zin='<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5M8 11h6M11 8v6"/>'; P.zout='<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5M8 11h6"/>'; P.fit='<path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4"/>';
+P.link2='<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>';
+P.gear='<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>';
+P.phone='<rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/>';
+P.medal='<circle cx="12" cy="15" r="6"/><path d="M8.5 10.5 6 2h4l2 5 2-5h4l-2.5 8.5"/>';
+P.board='<rect x="2" y="4" width="20" height="13" rx="1"/><path d="M8 21h8M12 17v4M6 9h6M6 12h9"/>';
+P.stop='<rect x="6" y="6" width="12" height="12" rx="1"/>';
+P.wand='<path d="M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8 19 13M15 9h.01M17.8 6.2 19 5M3 21l9-9M12.2 6.2 11 5"/>';
+MSG.learning.g=[{by:'co',t:'08:30',text:'早。「Transformer 注意力机制」还在生成：Codex 画的动图等你批准，审校发现 2 处问题。MySQL 那本今天有 1 个孤立点。'},
+ {me:1,text:'先看看动图。'},{by:'co',t:'08:31',text:'在生成工坊里：首末帧检查通过，分 4 步讲「它」怎么给其他词打分。',card:'<button class="ref" data-act="goForge" data-id="tf">'+ic('wand',15)+'<span style="flex:1">打开生成工坊：Transformer 注意力机制</span><span class="small muted">等你批准</span></button>'}];
+
+/*@START_LEARNING@*/
+/* ---------- 学习模块：主题与大纲 / 笔记 / 间隔复习 / 卡片库 / 小测 ---------- */
 const TOPICS=[
  {id:'t-3dsg',t:'3D 场景图基础',goal:'能独立读懂 3DSSG 方向论文的方法和实验部分，并复现一篇',mastery:62,due:12,cards:46,src:['paper:edge-aware','doc:D-01','doc:D-04'],
   lessons:[['点云与 PointNet','done',92],['物体与关系的表示','done',88],['图神经网络回顾','done',81],['场景图预测任务','done',76],['评价指标 R@K 与 mR@K','learning',58],['消息传递机制','learning',41],['场景图数据集与标注','todo',0],['长尾问题','todo',0],['多模态辅助训练','todo',0],['复现一篇论文','todo',0]],cur:5},
@@ -1001,18 +1025,17 @@ const CARDS=[
  {id:'K-090',type:'qa',topic:'t-3dsg',lesson:3,front:'3DSSG 有多少物体类和谓词？',back:'160 个物体类，26 个谓词（不含 none）。',src:'doc:D-04',due:'今天',state:'复习中',iv:['10 分钟','2 天','6 天','14 天']},
  {id:'K-201',type:'qa',topic:'t-gnn',lesson:2,front:'GAT 的注意力系数和门控有什么区别？',back:'GAT 每条边一个标量，在邻居间 softmax 归一化；门控逐通道、各边独立，不做归一化。',src:'note:lnote',due:'今天',state:'复习中',iv:['10 分钟','1 天','3 天','8 天']},
  {id:'K-305',type:'cloze',topic:'t-write',lesson:1,front:'We {{aim to}} improve recall on tail predicates {{without losing}} accuracy on frequent ones.',back:'',src:'key:h-goal1',due:'明天',state:'复习中',iv:['10 分钟','1 天','5 天','12 天']}];
+function addPaperCard(id){const k=KEY[id];const nid='K-'+(300+CARDS.length);CARDS.push({id:nid,type:k.en?'cloze':'qa',topic:'t-3dsg',lesson:5,front:k.en?k.en.replace(/(\b\w{6,}\b)/,'{{$1}}'):k.sum,back:k.sum,src:'key:'+k.id,due:'今天',state:'新卡',iv:['1 分钟','10 分钟','1 天','3 天']});
+      toast(`已生成卡片 ${nid}，放进「3D 场景图基础 · 第 6 节」`)}
 const TODAY=['K-101','K-114','K-115','K-116','K-090','K-201'];
 S.lt={sel:'t-3dsg',mode:'review',rvI:0,rvShow:false,rvDone:[],quiz:{},cq:'',cf:'all'};
 const LST={done:['已掌握','ok'],learning:['学习中','run'],todo:['未开始','']};
 const T=id=>TOPICS.find(t=>t.id===id);
 const _ent3=ent; ent=function(k){if(k.startsWith('topic:')){const t=T(k.slice(6));return {l:t.t,sub:'学习主题',ic:'layers',c:'topic'}}
   if(k.startsWith('card:')){const c=CARDS.find(x=>x.id===k.slice(5));return {l:c.id,sub:c.front.replace(/[{}]/g,''),ic:'cards',c:'card'}}
-  if(k.startsWith('key:')){const x=KEY[k.slice(4)];return {l:CAT[x.cat][0].split(' ')[0],sub:x.sum,ic:'star',c:'paper'}}
-  if(k.startsWith('fig:')){return {l:'图 1',sub:'Pipeline',ic:'image',c:'paper'}}
   if(k.startsWith('note:')){return {l:'学习笔记',sub:'消息传递机制',ic:'pen',c:'doc'}}
   return _ent3(k)};
 const _go3=goKey; goKey=function(k){const [t,id]=[k.split(':')[0],k.slice(k.indexOf(':')+1)];
-  if(t==='key'||t==='fig'){openPanel('paper');render();setTimeout(()=>rdJump(t==='fig'?'fig-1':id),40);return}
   if(t==='topic'){S.lt.sel=id;S.ws='learning';openPanel('topics');render();return}
   if(t==='card'){S.lt.cq=id;S.ws='learning';openPanel('cards');render();return}
   if(t==='note'){S.ws='learning';openPanel('lnote');render();return}
@@ -1074,12 +1097,12 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(
     case 'ltReset':lt.rvDone=[];lt.quiz={};renderMain();break;
     case 'ltQuiz':lt.quiz[b.dataset.i]=+b.dataset.j;renderMain();break;
     case 'ltCf':lt.cf=b.dataset.f;renderMain();break;
-    case 'toLearn':{const k=KEY[b.dataset.id];const nid='K-'+(300+CARDS.length);CARDS.push({id:nid,type:k.en?'cloze':'qa',topic:'t-3dsg',lesson:5,front:k.en?k.en.replace(/(\b\w{6,}\b)/,'{{$1}}'):k.sum,back:k.sum,src:'key:'+k.id,due:'今天',state:'新卡',iv:['1 分钟','10 分钟','1 天','3 天']});
-      toast(`已生成卡片 ${nid}，放进「3D 场景图基础 · 第 6 节」`);break}
+    case 'toLearn':addPaperCard(b.dataset.id);break
   }});
 document.addEventListener('keydown',e=>{if(e.key===' '&&!e.target.closest('input,textarea,select,button')&&document.querySelector('[data-act=ltShow]')){e.preventDefault();S.lt.rvShow=true;renderMain()}});
 document.addEventListener('input',e=>{if(e.target.id==='cardQ'){S.lt.cq=e.target.value;const host=document.getElementById('cardList');const tmp=document.createElement('div');tmp.innerHTML=PANEL_EXTRA.cards();host.innerHTML=tmp.querySelector('#cardList').innerHTML}});
 
+/*@END_LEARNING@*/
 /* ---------- 批注（Word / PDF 式编号批注）与就地问答弹窗 ---------- */
 P.comment='<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/>';
 S.cm=[
@@ -1110,7 +1133,7 @@ function notesSide(){const cs=cmSorted();return (cs.length?cs.map(c=>`<button cl
 function addCm(pid,quote,text){const id=uid();S.cm.push({id,pid,quote:quote.slice(0,120),text:text||'',who:'你',time:'刚刚',replies:[]});S.cmEdit=text?null:id;S.rd.side=true;S.rd.stab='notes';renderMain();
   setTimeout(()=>{rdJump('cm-'+id);const ta=document.getElementById('cmTa-'+id);if(ta)ta.focus()},30);return id}
 /* 就地问答弹窗 */
-let ans=null;
+const answerState={value:null};
 const BOTN={rp:'研究伙伴',ex:'实验员',cd:'代码助手',xm:'小墨'};
 function answerFor(q,bot){const t=q.toLowerCase();
   if(bot==='ex')return ['对照我们的实验：edge-pool-v2 第 34 轮尾部 mR@50 14.14，比基线高 4.43；去掉残差的 v1 常见谓词掉 0.9，和这里的说法一致。',['var:edge-pool/v2','find:F-02']];
@@ -1118,18 +1141,18 @@ function answerFor(q,bot){const t=q.toLowerCase();
   if(t.includes('图 1')||t.includes('pipeline'))return ['这张图是整体流程：点云 → 物体与边嵌入 → 若干层门控消息传递 → 分类。论文唯一的改动在第三步：消息乘以由边特征算出的门控，再加残差。',['key:h-m1','key:h-m3']];
   if(t.includes('gate')||t.includes('门控')||t.includes('aggregation'))return ['意思是只改「怎么合并邻居消息」：每条边先算一个和消息同维的门控向量，按通道缩放消息。罕见关系因此不会被常见关系的消息盖过，不需要重采样数据。',['key:h-c1','key:h-k2']];
   return ['这句在说：罕见关系不是模型看不到，而是在聚合时被高频关系的消息淹没。作者因此只改聚合方式，用边特征给每条消息加权。依据见 §1 ¶1 和 §4.3。',['key:h-k1','key:h-o3']]}
-function openAnswer(rect,quote,pid){ans={rect,quote,pid,bot:'rp',qa:[{q:'这里是什么意思？',a:null,src:[]}]};renderAns();setTimeout(()=>fillAns(),450)}
-function fillAns(){if(!ans)return;const last=ans.qa[ans.qa.length-1];if(last.a)return;const [a,src]=answerFor(ans.quote+' '+last.q,ans.bot);last.a=a;last.src=src;renderAns()}
-function renderAns(){let d=document.getElementById('askans');if(!ans){d&&d.remove();return}
+function openAnswer(rect,quote,pid){answerState.value={rect,quote,pid,bot:'rp',qa:[{q:'这里是什么意思？',a:null,src:[]}]};renderAns();setTimeout(()=>fillAns(),450)}
+function fillAns(){if(!answerState.value)return;const last=answerState.value.qa[answerState.value.qa.length-1];if(last.a)return;const [a,src]=answerFor(answerState.value.quote+' '+last.q,answerState.value.bot);last.a=a;last.src=src;renderAns()}
+function renderAns(){let d=document.getElementById('askans');if(!answerState.value){d&&d.remove();return}
   if(!d){d=document.createElement('div');d.id='askans';d.setAttribute('role','dialog');d.setAttribute('aria-label','问答');document.body.appendChild(d)}
-  const q=ans.quote.length>160?ans.quote.slice(0,160)+'…':ans.quote;
-  d.innerHTML=`<div class="ansh"><span class="small muted">问</span><label class="sr-only" for="ansBot">回答者</label><select id="ansBot" class="ansbot">${Object.entries(BOTN).map(([k,n])=>`<option value="${k}" ${ans.bot===k?'selected':''}>${n}</option>`).join('')}</select>
+  const q=answerState.value.quote.length>160?answerState.value.quote.slice(0,160)+'…':answerState.value.quote;
+  d.innerHTML=`<div class="ansh"><span class="small muted">问</span><label class="sr-only" for="ansBot">回答者</label><select id="ansBot" class="ansbot">${Object.entries(BOTN).map(([k,n])=>`<option value="${k}" ${answerState.value.bot===k?'selected':''}>${n}</option>`).join('')}</select>
       <span class="small muted" style="flex:1">只在这里回答，不写进对话</span><button class="iconbtn sm" data-act="ansClose" aria-label="关闭">${ic('x',14)}</button></div>
     <blockquote class="ansq">${esc(q)}</blockquote>
-    <div class="ansb">${ans.qa.map(x=>`<div class="mine" style="align-self:flex-end">${esc(x.q)}</div>${x.a?`<div class="ansa"><p>${esc(x.a)}</p><div class="lks">${x.src.map(k=>lk(k)).join('')}</div></div>`:`<div class="ansa muted"><span class="dotpulse"></span> ${BOTN[ans.bot]}正在看这段…</div>`}`).join('')}</div>
+    <div class="ansb">${answerState.value.qa.map(x=>`<div class="mine" style="align-self:flex-end">${esc(x.q)}</div>${x.a?`<div class="ansa"><p>${esc(x.a)}</p><div class="lks">${x.src.map(k=>lk(k)).join('')}</div></div>`:`<div class="ansa muted"><span class="dotpulse"></span> ${BOTN[answerState.value.bot]}正在看这段…</div>`}`).join('')}</div>
     <form class="ansf" id="ansForm"><label class="sr-only" for="ansIn">追问</label><input id="ansIn" class="field" placeholder="追问…" autocomplete="off"><button class="send" type="submit" aria-label="追问">${ic('up',15,2)}</button></form>
     <div class="ansact"><button class="btn sm2" data-act="ansToCm">${ic('comment',14)}存为批注</button><button class="btn sm2" data-act="ansToCard">${ic('cards',14)}做成卡片</button><button class="btn sm2" data-act="ansToChat">${ic('chat',14)}发到对话…</button></div>`;
-  const w=Math.min(400,innerWidth-16);d.style.width=w+'px';const h=d.offsetHeight,r=ans.rect;
+  const w=Math.min(400,innerWidth-16);d.style.width=w+'px';const h=d.offsetHeight,r=answerState.value.rect;
   d.style.left=Math.max(8,Math.min(innerWidth-w-8,r.left))+'px';d.style.top=(r.bottom+8+h<innerHeight?r.bottom+8:Math.max(8,r.top-h-8))+'px';
   const b=d.querySelector('.ansb');b.scrollTop=b.scrollHeight}
 function openAnswerFrom(b){const pid=b.dataset.pid||b.dataset.para||b.dataset.fig||(b.dataset.key&&document.getElementById(b.dataset.key)?.closest('.pp')?.id)||'';
@@ -1145,33 +1168,24 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(
     case 'cmAddP':{const el=document.getElementById(b.dataset.pid);addCm(b.dataset.pid,(el?el.querySelector('.en').textContent:'').trim().split(/\s+/).slice(0,5).join(' '),'');break}
     case 'cmAddFig':{const f=FIGS.find(x=>x.id===b.dataset.pid);addCm(b.dataset.pid,f?f.n:'图表','');break}
     case 'selCm':{const p=document.getElementById('selpop');const t=String(getSelection()).trim();p&&p.remove();addCm(b.dataset.pid,t,'');break}
-    case 'ansClose':ans=null;renderAns();break;
-    case 'ansToCm':{if(!ans)return;const last=[...ans.qa].reverse().find(x=>x.a);const pid=ans.pid||'s-abs-p1';const id=addCm(pid,ans.quote.split(/\s+/).slice(0,6).join(' '),(last?BOTN[ans.bot]+'：'+last.a:''));ans=null;renderAns();toast('已存为批注 '+cmNum(id));break}
+    case 'ansClose':answerState.value=null;renderAns();break;
+    case 'ansToCm':{if(!answerState.value)return;const last=[...answerState.value.qa].reverse().find(x=>x.a);const pid=answerState.value.pid||'s-abs-p1';const id=addCm(pid,answerState.value.quote.split(/\s+/).slice(0,6).join(' '),(last?BOTN[answerState.value.bot]+'：'+last.a:''));answerState.value=null;renderAns();toast('已存为批注 '+cmNum(id));break}
     case 'ansToCard':toast('已从这次问答生成复习卡草稿（学习 › 待确认）');break;
-    case 'ansToChat':{if(!ans)return;const r=document.getElementById('askans').getBoundingClientRect();openAsk(r.left,r.bottom-200,ans.quote,'段');break}
+    case 'ansToChat':{if(!answerState.value)return;const r=document.getElementById('askans').getBoundingClientRect();openAsk(r.left,r.bottom-200,answerState.value.quote,'段');break}
   }});
-document.addEventListener('change',e=>{if(e.target.id==='ansBot'&&ans){ans.bot=e.target.value;ans.qa.push({q:'换'+BOTN[ans.bot]+'来回答',a:null,src:[]});renderAns();setTimeout(fillAns,450)}});
+document.addEventListener('change',e=>{if(e.target.id==='ansBot'&&answerState.value){answerState.value.bot=e.target.value;answerState.value.qa.push({q:'换'+BOTN[answerState.value.bot]+'来回答',a:null,src:[]});renderAns();setTimeout(fillAns,450)}});
 document.addEventListener('submit',e=>{
-  if(e.target.id==='ansForm'){e.preventDefault();const v=document.getElementById('ansIn').value.trim();if(!v||!ans)return;ans.qa.push({q:v,a:null,src:[]});renderAns();setTimeout(fillAns,450);return}
+  if(e.target.id==='ansForm'){e.preventDefault();const v=document.getElementById('ansIn').value.trim();if(!v||!answerState.value)return;answerState.value.qa.push({q:v,a:null,src:[]});renderAns();setTimeout(fillAns,450);return}
   const rid=e.target.dataset&&e.target.dataset.cmreply;if(rid){e.preventDefault();const c=S.cm.find(x=>x.id===rid);const v=document.getElementById('cmRp-'+rid).value.trim();if(v){c.replies.push({who:'你',text:v,time:'刚刚'});if(/@研究伙伴/.test(v))setTimeout(()=>{c.replies.push({who:'研究伙伴',text:'（原型）收到，会在这里回复并附上原文锚点。',time:'刚刚'});renderMain()},500)}S.cmReply=null;renderMain()}});
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&ans&&!document.getElementById('askpop')){ans=null;renderAns()}});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&answerState.value&&!document.getElementById('askpop')){answerState.value=null;renderAns()}});
 document.addEventListener('mouseover',e=>{const el=e.target.closest&&e.target.closest('[data-cm]');document.querySelectorAll('[data-cm].on').forEach(x=>{if(!el||x.dataset.cm!==el.dataset.cm)x.classList.remove('on')});if(el)document.querySelectorAll(`[data-cm="${el.dataset.cm}"]`).forEach(x=>x.classList.add('on'))});
 /* 选区操作条：问 / 批注 / 高亮 / 做成复习卡 */
 document.addEventListener('mouseup',e=>{if(!e.target.closest('.paper2'))return;setTimeout(()=>{const p=document.getElementById('selpop');if(!p)return;const sel=getSelection();if(!sel.rangeCount)return;
   const node=sel.anchorNode&&(sel.anchorNode.nodeType===1?sel.anchorNode:sel.anchorNode.parentElement);const blk=node&&node.closest('.pp,.pfig,.peq');const pid=blk?blk.id:'';const t=String(sel).trim();
   p.innerHTML=`<button class="primary" data-act="askPick" data-q="${esc(t)}" data-pid="${pid}">${ic('ask',14)}问</button><button data-act="selCm" data-pid="${pid}">${ic('comment',14)}批注</button><button data-act="selHl">高亮</button><button data-act="toast" data-msg="已生成复习卡草稿，放进「3D 场景图基础」">做成复习卡</button>`},0)});
 
+/*@START_LEARNING@*/
 /* ---------- 学习空间（移植自线上「学习」工作面，并加改进） ---------- */
-P.speaker='<path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/>';
-P.upload='<path d="M12 15V3M7 8l5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>';
-P.repeat='<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>';
-P.mic='<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/>';
-P.network='<circle cx="12" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M12 7v4M12 11l-6 6M12 11l6 6"/>';
-P.globe='<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>';
-P.play='<path d="m7 4 13 8-13 8z"/>'; P.pause2='<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>';
-P.sliders='<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>';
-P.zin='<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5M8 11h6M11 8v6"/>'; P.zout='<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5M8 11h6"/>'; P.fit='<path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4"/>';
-P.link2='<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>';
 const LT=['前置','因果','组成','类比','对立','举例'];
 const LTC={'前置':'--accent','因果':'--amber','组成':'--teal','类比':'--violet','对立':'--rose','举例':'--ok'};
 /* 课程数据 */
@@ -1459,15 +1473,7 @@ document.addEventListener('mouseup',e=>{if(!e.target.closest('.chb'))return;cons
   d.innerHTML=`<button class="primary" data-act="askPick" data-q="${esc(t)}">${ic('ask',14)}问</button><button data-act="toast" data-msg="已记为待弄懂，学习教练会在复习时问你">记为待弄懂</button><button data-act="toast" data-msg="已作为材料加入「挂接」，可抽取知识点和联系">加入挂接</button>`;document.body.appendChild(d)});
 
 /* ---------- 学习工作面补全：导入 / 起草审核 / 逐句出处 / 考核制掌握度 / 校准 / 图解讲解与板书 / 配音 / 公开站 / 笔记 / 手机端 / 总览 ---------- */
-P.gear='<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>';
-P.phone='<rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/>';
-P.medal='<circle cx="12" cy="15" r="6"/><path d="M8.5 10.5 6 2h4l2 5 2-5h4l-2.5 8.5"/>';
-P.board='<rect x="2" y="4" width="20" height="13" rx="1"/><path d="M8 21h8M12 17v4M6 9h6M6 12h9"/>';
-P.stop='<rect x="6" y="6" width="12" height="12" rx="1"/>';
-P.wand='<path d="M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8 19 13M15 9h.01M17.8 6.2 19 5M3 21l9-9M12.2 6.2 11 5"/>';
 /* 学习教练对话与上下文跟着课程走 */
-MSG.learning.g=[{by:'co',t:'08:30',text:'早。MySQL 八股今天有 1 个孤立点「B+ 树索引」，还有 5 条联系等你判断。先从孤立点开始？'},{me:1,text:'好，用我懂的讲一下 B+ 树。'},
- {by:'co',t:'08:31',text:'从你懂的「二叉搜索树」说起：它把二分变成了树，但一层只分两叉。数据在磁盘上按页读（你懂的「磁盘 IO 与页」），树每深一层就多一次 IO。B+ 树让一个节点就是一页、一页放上千个键，于是只有 3 层。',card:'<button class="ref" data-act="kmNode" data-id="bpt">'+ic('network',15)+'<span style="flex:1">打开节点卡：B+ 树索引</span><span class="small muted">L0 孤立</span></button>'}];
 Object.defineProperty(CTX,'learning',{get(){const c=COURSES[S.lc],k=km();return c.title+(k.chap!==null&&k.chap>=0?' · 第 '+(k.chap+1)+' 章':k.sel?' · '+nodeName(k.sel):'')},configurable:true});
 SUGS.learning=['用我懂的讲一遍','出 3 道诊断题','给孤立点补联系'];
 /* 设置与考核数据 */
@@ -1817,6 +1823,7 @@ Object.assign(COURSES.tf,{trunk:[['att','自注意力','每个词元按相关度
   hook:{src:'Attention Is All You Need（摘录）',text:'Scaled dot-product attention computes softmax(QKᵀ/√dₖ)V. Multi-head attention runs several attention functions in parallel.',auto:3,sugg:[['t1','att','类比','注意力就是按相关度加权平均'],['t2','qkv','组成','Q、K、V 都是矩阵乘法得到的'],['t3','scale','因果','softmax 对大数值很敏感']],ask:['att','t1','对立','「自注意力」和普通加权平均最大的不同是什么？']}});
 
 /* ---------- 学习收纳 / 学习内容阅读器 / 生成工坊（多 Agent）/ 学一个新东西 ---------- */
+/*@END_LEARNING@*/
 /* 通用：浮层不超出视口 */
 function clampPop(el){if(!el||!el.getBoundingClientRect)return;const r=el.getBoundingClientRect();
   if(r.bottom>innerHeight-8){const up=r.top-(r.bottom-innerHeight+8);el.style.top=Math.max(8,up)+'px'}
@@ -1830,6 +1837,7 @@ function placeAddMenu(menu,btn){const r=btn.getBoundingClientRect();const below=
   menu.style.left=Math.max(8,Math.min(innerWidth-218,r.right-210))+'px';
   if(up){menu.style.top='auto';menu.style.bottom=(innerHeight-r.top+6)+'px'}else{menu.style.top=(r.bottom+6)+'px';menu.style.bottom='auto'}}
 
+/*@START_LEARNING@*/
 /* Agent 目录：项目 Bot / 外部 Agent / 模型 API */
 const AGENTS={
   coach:{n:'学习教练',k:'项目 Bot',ic:'cap',d:'Mantle 内置 · 懂你的知识网'},
@@ -2132,8 +2140,7 @@ learnNav=function(){const k=km(),s=kstats();const shelf=LIVE.on?DUTY.books:BOOKS
 learnTop=function(){return `<button class="chip primary-chip" data-act="lNew">${ic('plus',14)}学一个新东西</button><button class="iconbtn" data-act="bkBack" aria-label="学习收纳" title="学习收纳">${ic('books',16)}</button><button class="iconbtn" data-act="kmMode" data-m="review" aria-label="复习" title="复习">${ic('repeat',16)}</button>
   ${LIVE.on?`<button class="iconbtn" data-act="lImport" aria-label="导入资料" title="导入资料">${ic('upload',16)}</button>`:''}<button class="iconbtn" data-act="lVoice" aria-label="配音设置" title="配音设置">${ic('speaker',16)}</button><button class="iconbtn" data-act="lMobile" aria-label="手机端预览" title="手机端预览">${ic('phone',16)}</button>`};
 Object.defineProperty(CTX,'learning',{get(){const b=bookById(S.bk.id);return b&&S.bk.id?b.title+' · 第 '+(S.bk.ch+1)+' 章':'学习收纳'},configurable:true});
-MSG.learning.g=[{by:'co',t:'08:30',text:'早。「Transformer 注意力机制」还在生成：Codex 画的动图等你批准，审校发现 2 处问题。MySQL 那本今天有 1 个孤立点。'},
- {me:1,text:'先看看动图。'},{by:'co',t:'08:31',text:'在生成工坊里：首末帧检查通过，分 4 步讲「它」怎么给其他词打分。',card:'<button class="ref" data-act="goForge" data-id="tf">'+ic('wand',15)+'<span style="flex:1">打开生成工坊：Transformer 注意力机制</span><span class="small muted">等你批准</span></button>'}];
+
 
 /* 事件 */
 document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(!b)return;const a=b.dataset.act;const bk=bookById(S.bk.id);
@@ -2336,17 +2343,17 @@ const KA=[[/16KB|1170|2190|两千万|14 字节/,'这是在估算一页能放多�
   [/prepare|两阶段|binlog/,'两阶段提交是为了让 redo 和 binlog 要么都有、要么都没有。中间崩溃时，以 binlog 为准：binlog 写完了就提交，没写完就回滚，这样主库和从库一致。'],
   [/间隙|next-key|幻读/,'间隙锁锁的是「两行之间的空位」，不是行本身。锁住空位，别人就插不进新行，范围查询前后就不会多出一行。'],
   [/IO|磁盘|页/,'关键是「读一页 = 一次磁盘 IO」，而磁盘比内存慢几个数量级。所以索引设计的目标是少读页，而不是少比较。这正接上你已经懂的「磁盘 IO 与页」。']];
-function bookAnswer(q,bot){const sk=ans&&ans.pid;const s=sk&&sentOf(sk);const cite=s&&s[1];
+function bookAnswer(q,bot){const sk=answerState.value&&answerState.value.pid;const s=sk&&sentOf(sk);const cite=s&&s[1];
   if(bot==='ck')return [cite?`审校 Bot：这句的出处是${cite.s?'资料「'+((SRCS[S.bk.id]||[]).find(x=>x.id===cite.s)||{n:cite.s}).n+'」':'「'+(CK[cite.k]||'出处')+'」'}，原文是「${cite.q}」。和正文意思一致 ✓${cite.k==='calc'?'；这是估算，数值为示意。':''}`:'审校 Bot：这一句没有出处。公开时会被去掉；建议补一个出处，或改成「经验上」这类不下定论的说法。',[]];
   if(bot==='rp')return ['研究伙伴：从工程角度补充一下——线上排查时可以用 EXPLAIN 和 performance_schema 验证这里说的行为，比如看 rows、Extra 列和读的页数。需要的话我把相关命令整理成一张卡片。',[]];
   const hit=KA.find(([re])=>re.test(q));const c=COURSES[S.lc];const nodes=[...c.trunk,...c.more,...c.known].filter(n=>q.includes(n[1])).slice(0,2);
   let a=hit?hit[1]:nodes.length?nodes.map(n=>`「${n[1]}」：${n[2]||'这一章的知识点'}。`).join(''):'这句话的意思是：'+q.slice(0,40)+(q.length>40?'…':'')+'。它依赖前面讲过的「磁盘按页读」这个前提。';
   const ls=nodes.length?km().links.filter(l=>l.a===nodes[0][0]||l.b===nodes[0][0]).slice(0,2):[];if(ls.length)a+=ls.map(l=>`它和「${nodeName(l.a===nodes[0][0]?l.b:l.a)}」是${l.t}关系：${l.x}。`).join('');
   return [a+' 要不要我出一道题确认你懂了？',[]]}
-const _answerFor=answerFor;answerFor=function(q,bot){return ans&&ans.book?bookAnswer(q,bot):_answerFor(q,bot)};
-function openBookAsk(rect,q,sk){setBots('book');ans={rect,quote:q,pid:sk,bot:'co',book:true,qa:[{q:'这里是什么意思？',a:null,src:[]}]};renderAns();setTimeout(fillAns,450)}
-document.addEventListener('click',e=>{const b=e.target.closest('[data-act="ansToCm"]');if(!b||!ans||!ans.book)return;e.stopImmediatePropagation();
-  const last=[...ans.qa].reverse().find(x=>x.a);const fig=ans.pid.split(':').length===4;const id=uid();A.cm.push({id,sk:ans.pid,pos:fig?{x:6,y:8}:undefined,q:ans.quote.slice(0,40),text:last?BOTN[ans.bot]+'：'+last.a:'',who:'你',time:'刚刚',replies:[]});ans=null;renderAns();renderMain();toast('已存为批注 '+bcmNum(id))},true);
+const _answerFor=answerFor;answerFor=function(q,bot){return answerState.value&&answerState.value.book?bookAnswer(q,bot):_answerFor(q,bot)};
+function openBookAsk(rect,q,sk){setBots('book');answerState.value={rect,quote:q,pid:sk,bot:'co',book:true,qa:[{q:'这里是什么意思？',a:null,src:[]}]};renderAns();setTimeout(fillAns,450)}
+document.addEventListener('click',e=>{const b=e.target.closest('[data-act="ansToCm"]');if(!b||!answerState.value||!answerState.value.book)return;e.stopImmediatePropagation();
+  const last=[...answerState.value.qa].reverse().find(x=>x.a);const fig=answerState.value.pid.split(':').length===4;const id=uid();A.cm.push({id,sk:answerState.value.pid,pos:fig?{x:6,y:8}:undefined,q:answerState.value.quote.slice(0,40),text:last?BOTN[answerState.value.bot]+'：'+last.a:'',who:'你',time:'刚刚',replies:[]});answerState.value=null;renderAns();renderMain();toast('已存为批注 '+bcmNum(id))},true);
 
 /* 选区工具条 */
 let bsel=null;
@@ -2833,6 +2840,7 @@ document.addEventListener('drop',e=>{const li=e.target.closest&&e.target.closest
 document.addEventListener('dragend',()=>{qzdrag=null;document.querySelectorAll('.qorder li.dragging,.qorder li.over').forEach(x=>x.classList.remove('dragging','over'))});
 const _ln8=learnNav;learnNav=function(){if(LIVE.on)return _ln8();return _ln8().replace('<button data-act="kmIso">',`<button data-act="qzTab" data-t="per">${ic('medal',15)}<span>本周小测</span><em>6 题</em></button><button data-act="kmIso">`)};
 
+/*@END_LEARNING@*/
 /* ---------- 个人日常：日历、目标、待办、信息库、AI 热点、设备代办、每日汇报 ---------- */
 P.trophy='<path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3"/>';
 P.news='<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h6M7 12h10M7 16h10"/>';
