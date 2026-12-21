@@ -18,8 +18,9 @@ function recordMetrics(table,variant) {
   const deltas = table.deltas?.[variant] || {};
   const grade = (key,item) => {
     if (!Number.isFinite(item?.delta)) return '';
-    const tone = item.level > 0 ? 'ok' : item.level < 0 ? 'warn' : '';
-    return `<span class="rst ${tone}">${esc(key)} · ${esc(item.label)} ${item.delta>0?'+':''}${boardNumber(item.delta)}</span>`;
+    const code = /^(flat|up[1-4]|down[1-4])$/.test(item.code) ? item.code : 'flat';
+    const arrow = code==='flat' ? '→' : code.startsWith('up') ? '↑'.repeat(Math.min(+code.slice(-1),3)) : '↓'.repeat(Math.min(+code.slice(-1),3));
+    return `<span class="gd ${code}" title="${esc(key)}：${esc(item.label)}"><i aria-hidden="true">${arrow}</i>${esc(key)} · ${esc(item.label)} ${item.delta>0?'+':''}${boardNumber(item.delta)}</span>`;
   };
   const rows = table.cells.filter(cell=>cell.row===index).map(cell=>{
     const change = Object.hasOwn(deltas,cell.metric) ? deltas[cell.metric] : null;
@@ -29,7 +30,8 @@ function recordMetrics(table,variant) {
       <td>${parent || '—'}</td><td>${baselines || '—'}</td><td class="muted">${esc(cell.citation || '—')}</td></tr>`;
   }).join('');
   if (!rows) return '';
-  return `<h4>指标对比</h4><div style="overflow:auto"><table class="ptab">
+  const legend = ['up4','up3','up2','up1','flat','down1','down2','down3','down4'].map(c=>`<span class="gd ${c}"></span>`).join('');
+  return `<h4>指标对比 <span class="gdlegend" title="非常高 → 非常低">${legend}</span></h4><div style="overflow:auto"><table class="ptab">
     <thead><tr><th>指标</th><th>当前值</th><th>相对父变体</th><th>相对基线</th><th>来源</th></tr></thead>
     <tbody>${rows}</tbody></table></div><p class="small muted">按优化方向计算差值，正数表示改善。</p>`;
 }
@@ -38,7 +40,10 @@ function recordDetail(view,entry) {
   const fields = [['依据',notes.rationale],['假设',notes.hypothesis],['分析',notes.analysis]];
   const text = fields.filter(([,v])=>typeof v==='string' && v.trim())
     .map(([label,v])=>`<dt>${label}</dt><dd>${esc(v)}</dd>`).join('');
-  const explain = (entry.analysis?.lines || []).map(line=>`<p class="small muted">${esc(line)}</p>`).join('');
+  const verdict = entry.analysis?.verdict;
+  const vtone = {'符合预期':'ok','部分符合预期':'warn','不符合预期':'bad'}[verdict] || '';
+  const explain = (verdict?`<p><span class="rst ${vtone}">${esc(verdict)}</span></p>`:'') +
+    (entry.analysis?.lines || []).map(line=>`<p class="small muted">${esc(line)}</p>`).join('');
   const curves = (view.figures || []).filter(f=>f.kind==='curve').map(f=>{
     const labels = f.spec.rows.map((r,i)=>`<span style="color:${boardColor(i)}">${esc(r.label)}</span>`).join(' · ');
     return `<h4>${esc(f.metric)} · ${labels}</h4>` + boardCurve(f.cells);
@@ -82,7 +87,8 @@ async function loadRecord(el, message='') {
     host.innerHTML = `<div class="wrap" data-record-tools>
       <button class="btn sm2" data-record-open="notes">${ic('pen',14)}编辑备注</button>
       <button class="btn sm2" data-record-open="variant">${ic('table',14)}记录模板</button>
-      <button class="btn sm2" data-record-open="image">${ic('clip',14)}关联图片</button></div>
+      <button class="btn sm2" data-record-open="image">${ic('clip',14)}关联图片</button>
+      <button class="btn sm2" data-record-open="discuss">${ic('comment',14)}与 Bot 讨论</button></div>
       <div data-record-slot></div><p class="small muted" data-record-message role="status">${esc(message)}</p>
       ${recordDetail(data,entries[0])}${recordAttachments(data)}`;
     host.onclick = event=>{
@@ -210,6 +216,10 @@ async function recordOpen(ctx,kind) {
   };
   if (kind==='image') {
     recordPicker(ctx,pane,active,close);
+    return;
+  }
+  if (kind==='discuss') {
+    void recordDiscuss(ctx,pane,active,close);
     return;
   }
   const draft = ctx.drafts.get(ctx.id);
@@ -444,4 +454,63 @@ function recordPicker(ctx,pane,active,close) {
     }
   };
   void read();
+}
+
+/* Start a discussion or innovation round with a project bot from this record. The server builds
+ * the brief (lineage, notes, graded results, codebase card) and posts it into a project chat the
+ * bot belongs to; posting needs a recent sign-in confirmation. */
+async function recordDiscuss(ctx,pane,active,close) {
+  pane.textContent = '正在读取项目 Bot 与项目会话…';
+  let bots, chats;
+  try {
+    [bots, chats] = await Promise.all([API.get('/v1/bots'), API.get('/v1/conversations?limit=200')]);
+    if (!active()) return;
+    bots = bots.filter(b=>grantBot(b,ctx.scope) && b.status!=='paused');
+    chats = chats.filter(c=>c.kind==='project' && c.scope_id===ctx.scope && !c.archived_at);
+  } catch {
+    if (active()) { pane.innerHTML = '<p class="small muted">无法读取项目 Bot。</p><button class="btn sm2">关闭</button>'; pane.querySelector('button').onclick = close }
+    return;
+  }
+  const slug = esc(ctx.data.lineage.find(e=>e.id===ctx.id)?.slug || '');
+  pane.innerHTML = `<h4>基于当前记录与 Bot 讨论 · ${slug}</h4>
+    <div class="wrap"><label>Bot<select class="field" name="bot">${bots.map(b=>`<option value="${b.id}">${esc(b.name)}</option>`).join('')}</select></label>
+      <label style="flex:1;min-width:140px">项目会话<select class="field" name="chat"></select></label></div>
+    <div class="wrap">${[['为什么这一步提升/下降了？下一步改什么？','分析'],['基于数据集和网络结构，提出 3 个可实现的创新点，并说明改哪些模块。','创新'],['检查这条结论是否可靠：缺哪些对照、种子或基线？','核查']].map(([q,l])=>`<button type="button" class="btn sm2" data-q="${esc(q)}">${l}</button>`).join('')}</div>
+    <textarea class="field" name="question" rows="4" maxlength="2000" style="width:100%" placeholder="想让 Bot 讨论什么"></textarea>
+    <p class="small muted">Bot 会收到实验谱系、每步的依据与分析、分级对比和基准代码库的数据集/网络结构（不含源码）。</p>
+    <div class="wrap"><button type="button" class="btn primary sm2" data-send>发送到会话</button><button type="button" class="btn sm2" data-cancel>取消</button>
+      <span class="small muted" role="status" data-status></span></div>`;
+  const bot = pane.querySelector('[name=bot]'), chat = pane.querySelector('[name=chat]');
+  const question = pane.querySelector('[name=question]'), send = pane.querySelector('[data-send]'), status = pane.querySelector('[data-status]');
+  const fill = () => {
+    const mine = chats.filter(c=>c.bot_ids.includes(bot.value));
+    chat.innerHTML = mine.map(c=>`<option value="${c.id}">${esc(c.title || '项目会话')}</option>`).join('');
+    send.disabled = !mine.length || !bot.value;
+    status.textContent = !bots.length ? '这个项目还没有可用 Bot。' : !mine.length ? '这个 Bot 还没有加入任何项目会话，请先在项目里创建一个会话。' : '';
+  };
+  bot.onchange = fill; fill();
+  pane.querySelectorAll('[data-q]').forEach(b=>b.onclick=()=>{ question.value = b.dataset.q; question.focus() });
+  pane.querySelector('[data-cancel]').onclick = close;
+  send.onclick = async () => {
+    const text = question.value.trim();
+    if (!text) { status.textContent = '请先写下要讨论的问题。'; return }
+    send.disabled = true; status.textContent = '正在发送…';
+    const body = {bot_id:bot.value, conversation_id:chat.value, question:text, variant_id:ctx.id};
+    const post = () => API.post('/v1/research/ideas/'+ctx.idea+'/discuss',body);
+    try {
+      try { await post() } catch (err) {
+        if (err.code!=='step_up_required') throw err;
+        if (!await stepUp() || !active()) { send.disabled = false; status.textContent = '已取消。'; return }
+        await post();
+      }
+      if (!active()) return;
+      close();
+      ctx.host.querySelector('[data-record-message]').textContent = '已发到项目会话，Bot 会基于这份记录回复。';
+      toast('已开始与 Bot 讨论');
+    } catch (err) {
+      if (!active()) return;
+      send.disabled = false;
+      status.textContent = err.status===404 ? '会话或 Bot 已不可用，请刷新。' : '发送失败。';
+    }
+  };
 }

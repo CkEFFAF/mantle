@@ -770,6 +770,24 @@ run.event("data_reloaded", {"shard": 3})  # 自定义事件（类型自动加前
 - 讨论必须由本人在近期验证的浏览器会话发起，且目标为同项目未归档的会话，Bot 已启用、已分配至该项目且属于此会话。项目无法核实时拒绝发送。讨论摘要不包含原始配置。Bot 只读和提议，候选仍由人审核。
 - 运行 `python -m mantle_sdk record` 可用 `show`、`config`、`derive`、`inherit`、`template`、`set-template`、`notes`、`attach`、`board`、`freeze`、`discuss`。对应 SDK 为 `record`、`variant_config`、`record_derive`、`variant_inherit`、`record_template`、`record_set_template`、`record_notes`、`record_attach`、`record_board`、`record_freeze`、`record_discussion_draft`。最后一项仅在本地生成未发送的草稿。模板和备注可提交版本号，遇 409 不自动重试。
 
+### 4.16a 记录界面：分级样式、分析与讨论（2026-12-20 所有者）
+
+- 指标变化按优化方向计算后分级：`flat` 持平，`up1..up4` 为略有提升、较高、高、非常高，`down1..down4` 为略有降低、较低、很低、非常低。Studio 每级使用不同样式：提升用绿色，降低从琥珀到红色，等级越高颜色越深，箭头越多（↑ ↑↑ ↑↑↑，→ 表示持平）。表头附九级图例。未知等级按持平显示，不解析为 HTML。
+- 每个变体显示依据（通常来自之前的分析或讨论）、假设、分析，以及服务端判定的符合预期、部分符合预期或不符合预期。
+- 记录工具栏有「与 Bot 讨论」。可选择本项目已启用的 Bot，以及这个 Bot 所在的未归档项目会话，填写问题后提交 `POST /ideas/{id}/discuss`。提供分析、创新、核查三个预设问题。服务器要求近期二次验证时先完成验证再重试一次，取消即停止。没有可用会话时不发送，并提示先建会话。
+- 全屏查看记录时点击代码引用，代码面板也以全屏打开，并提供「返回」回到原来的全屏面板。源码在覆盖层内显示，按 Esc 关闭，不再打开在全屏层后面的小分组里。
+
+### 4.17 基准代码库卡片（实际迁移 0084）
+
+新 Bot 需要先了解训练代码中的数据集和网络结构，才能讨论创新。开源时也要能直接导出干净的代码。
+
+- `research_code_cards` 每个项目仓库一张卡片，按租户隔离，外键指向 `research_repos` 并级联删除。字段包括扫描结果 `card`（≤256 KB，键限 commit、branch、language、frameworks、entry、datasets、models、losses、configs、files、deps、license、tree、warnings）、设备选择共享的源码摘录 `excerpts`（≤200 段、合计 ≤512 KB、每段 ≤20,000 字符）、书面概述 `summary`（≤8,000 字）、`summary_by`、`scanned_at` 和版本。
+- 接口：`GET /v1/research/repos/{id}/card` 返回卡片和摘录目录，不含源码。`GET …/card/excerpts/{excerpt_id}` 返回一段源码。`PUT …/card` 写入设备的新扫描，保留已写概述，首次写入以外都要匹配版本。`PUT …/card/summary {summary, version}` 修改概述。读取需要 `experiments.read`，写入需要 `experiments.write`，跨租户返回 404。
+- 扫描在设备上运行：`python -m mantle_sdk codebase scan [--path .] [--repo 名称|UUID --push] [--no-excerpts]`。扫描器只用 `ast` 解析，不导入也不执行代码。识别 `Dataset` 子类（初始化参数、`__getitem__`/`__len__`）、`nn.Module` 子类（`self.x = Y(...)` 子模块、forward 输入）、损失、带 `__main__` 的入口及其 argparse 参数、配置键、依赖、许可和目录。配置中疑似密钥的字段记为警告。
+- 讨论摘要只加入卡片中的名称和结构（框架、数据集、模型子模块、输入、损失）及书面概述，均经 `safe_text` 过滤。不包含源码、路径和命令行参数。Bot 需要源码时用 SDK 读取摘录（`codebase show|excerpt`）。
+- 导出：`python -m mantle_sdk codebase export --out 目录 [--repo …] [--idea …] [--license MIT --holder …] [--include glob]`。从入口和数据、模型、损失文件出发，沿仓库内的导入收集模块。附带配置（疑似密钥值替换为 `<REDACTED>`）、requirements 和许可。根据卡片生成 README，可附加服务器上的概述与实验记录结果表（最佳值加粗）。`EXPORT_REPORT.md` 列出仍需人工检查的本机绝对路径、内网地址和疑似密钥。源码原样复制，不做静默改写。导出目录不能位于仓库内部。
+- Studio 的代码面板会显示「基准代码库」：概述（可编辑，带版本）、框架、数据集、模型结构表、损失和入口。只有设备共享过的摘录才显示「看源码」，点开后在覆盖层内显示带行号的源码，全屏时同样适用。
+
 ### R-13 止损规则的适用范围与修改
 
 - 编辑和启停直接按属主、规则编号、版本核验，无想法的项目也可管理止损。查询 SDK 适用规则时，指定变体须属于请求项目，否则返回 404。
