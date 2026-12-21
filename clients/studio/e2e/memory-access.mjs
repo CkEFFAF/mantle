@@ -74,6 +74,7 @@ try {
   assert.equal(await panel.locator('img').count(),0)
   const click=k=>panel.locator('[data-mem-op='+k+']').click()
   await click('pending');await click('review')
+  await panel.locator('.mdet').getByText(/测试内容/).waitFor()
   assert.match(await panel.locator('.mdet').textContent(),/测试内容/)
   await click('always')
   await page.locator('#vstep input').fill('fixture-only')
