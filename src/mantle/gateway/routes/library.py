@@ -18,12 +18,13 @@ from mantle.core.principal import PrincipalKind
 from mantle.core.protocol import Clock, IdSource, JsonObject
 from mantle.core.settings import Settings
 from mantle.files.objects import Staging, backend
-from mantle.files.service import Library, byte_range
+from mantle.files.service import Library, LibraryOverview, byte_range
 from mantle.substrate.library import PostgresLibraryStore
 from mantle.substrate.library_protocol import (
     Blob,
     Conflict,
     Duplicate,
+    FileFilter,
     FileVersion,
     Invalid,
     Item,
@@ -33,8 +34,9 @@ from mantle.substrate.library_protocol import (
     Upload,
 )
 from mantle.substrate.protocol import UnitOfWork
+from mantle.substrate.workspaces import PostgresWorkspaceStore
 
-from ..authentication import CurrentPrincipal, authorize_scope, identity_database
+from ..authentication import BrowserPrincipal, CurrentPrincipal, authorize_scope, identity_database
 from ..idempotency import IdempotentRequest, WriteResponse
 
 router = APIRouter(prefix="/v1", tags=["library"])
@@ -294,6 +296,26 @@ async def create_item(
         )
 
     return await idem.execute(lib.ctx, body.model_dump(mode="json"), create)
+
+
+@router.get("/library/overview", responses=_ERRORS, openapi_extra=_READ)
+async def library_overview(
+    request: Request,
+    principal: BrowserPrincipal,
+    lib: Service,
+    source: FileFilter = "all",
+    workspace_id: UUID | None = None,
+    cursor: UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> LibraryOverview:
+    await _authorize(request, principal, f"user:{principal.user_id}")
+    return await lib.overview(
+        PostgresWorkspaceStore(await identity_database(request)),
+        workspace_id,
+        source,
+        cursor,
+        limit,
+    )
 
 
 @router.get("/library/{item_id}", responses=_ERRORS, openapi_extra=_READ)

@@ -18,11 +18,14 @@ from .jobs import PostgresJobQueue
 from .jobs_protocol import JobDraft
 from .library_protocol import (
     Blob,
+    CatalogFile,
     Comment,
     Conflict,
     Document,
     DocumentFormat,
     Duplicate,
+    FileCatalog,
+    FileFilter,
     FileVersion,
     Item,
     LibraryUnit,
@@ -36,6 +39,52 @@ from .library_protocol import (
 from .protocol import UnitOfWork
 from .registry import tenant_query
 
+# Resolve live paths from roots so deleted subtrees and broken parent chains cannot leak.
+# One owner and scope qualify both sides of each attachment. Never return message contents.
+_CATALOG = """
+    WITH RECURSIVE tree AS (
+        SELECT i.id,i.scope_id,i.name::text AS path,i.kind,i.current_version_id,i.updated_at,
+               i.provenance->>'ref' AS ref
+        FROM public.library_items i JOIN public.scopes s ON s.id=i.scope_id AND s.owner_id=i.owner_id
+        WHERE i.owner_kind='user' AND i.owner_id=$1 AND s.owner_kind='user'
+          AND s.kind IN ('user','project','agent') AND s.status='active'
+          AND (s.id=$2 OR starts_with(s.id,$2 || '/'))
+          AND i.parent_id IS NULL AND i.deleted_at IS NULL
+        UNION ALL
+        SELECT i.id,i.scope_id,t.path || ' / ' || i.name,i.kind,i.current_version_id,i.updated_at,
+               i.provenance->>'ref'
+        FROM tree t JOIN public.library_items i ON i.parent_id=t.id AND i.scope_id=t.scope_id
+        WHERE t.kind='folder' AND i.owner_kind='user' AND i.owner_id=$1 AND i.deleted_at IS NULL
+    ), attached AS (
+        SELECT c.scope_id, block->>'library_item_id' AS item, count(DISTINCT c.id) AS total
+        FROM public.conversations c JOIN public.messages m
+          ON m.owner_id=c.owner_id AND m.conversation_id=c.id
+        CROSS JOIN LATERAL jsonb_array_elements(m.content) block
+        WHERE c.owner_kind='user' AND c.owner_id=$1 AND m.owner_kind='user'
+          AND (c.scope_id=$2 OR starts_with(c.scope_id,$2 || '/'))
+          AND c.archived_at IS NULL AND c.kind<>'quick' AND m.status='complete'
+          AND m.content @> '[{"type":"attachment"}]'::jsonb AND block->>'type'='attachment'
+        GROUP BY 1,2
+    ), files AS (
+        SELECT t.id,t.scope_id,t.path,v.id AS version_id,t.updated_at,b.size,
+               coalesce(t.ref='library:' || t.id::text AND v.author->>'kind'='user'
+                    AND v.author->>'id'=$1::uuid::text AND v.author->>'via'='session',false) AS uploaded,
+               coalesce(a.total,0) AS conversation_count
+        FROM tree t JOIN public.file_versions v
+          ON v.item_id=t.id AND v.id=t.current_version_id AND v.owner_id=$1
+        JOIN public.blobs b ON b.owner_id=v.owner_id AND b.sha256=v.blob_sha256
+        LEFT JOIN attached a ON a.scope_id=t.scope_id AND a.item=t.id::text
+        WHERE t.kind='file'
+    ), totals AS (
+        SELECT count(*) AS files, coalesce(sum(size),0)::bigint AS bytes,
+               count(*) FILTER (WHERE conversation_count>0) AS attachments FROM files
+    )
+    SELECT totals.*,page.* FROM totals LEFT JOIN (
+        SELECT * FROM files WHERE ($3::uuid IS NULL OR id>$3)
+          AND ($4='all' OR ($4='up' AND uploaded) OR ($4='chat' AND conversation_count>0))
+        ORDER BY id LIMIT $5
+    ) page ON true ORDER BY page.id
+"""
 _LIST = """
     SELECT i.* FROM public.library_items i
     WHERE i.owner_id=$1 AND i.scope_id=$2 AND ($3::uuid IS NULL OR i.id>$3)
@@ -554,6 +603,27 @@ class PostgresLibraryUnit:
         )
         if found is None:
             raise Missing
+
+    @tenant_query
+    async def catalog(
+        self, root: str, source: FileFilter, after: UUID | None, limit: int
+    ) -> FileCatalog:
+        rows = await self.conn.fetch(_CATALOG, self.user, root, after, source, limit)
+        items = [
+            CatalogFile(
+                row["id"],
+                row["scope_id"],
+                row["path"],
+                row["version_id"],
+                row["updated_at"],
+                row["size"],
+                row["uploaded"],
+                row["conversation_count"],
+            )
+            for row in rows
+            if row["id"] is not None
+        ]
+        return FileCatalog(rows[0]["files"], rows[0]["bytes"], rows[0]["attachments"], items)
 
     @tenant_query
     async def items(

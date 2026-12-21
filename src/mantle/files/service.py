@@ -6,7 +6,7 @@ import re
 import unicodedata
 from collections.abc import AsyncIterator
 from contextlib import suppress
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 from urllib.parse import urlsplit
@@ -23,7 +23,9 @@ from mantle.substrate.library_protocol import (
     PREVIEW,
     PURGE,
     Blob,
+    CatalogFile,
     Conflict,
+    FileFilter,
     FileVersion,
     Invalid,
     Item,
@@ -35,6 +37,7 @@ from mantle.substrate.library_protocol import (
     Upload,
 )
 from mantle.substrate.protocol import Owner, UnitOfWork
+from mantle.substrate.workspaces_protocol import WorkspaceStore
 
 from .objects import BlobStore, Staging, object_key
 
@@ -131,6 +134,19 @@ async def _live(tx: LibraryUnit, key: UUID) -> Item:
     return row
 
 
+@dataclass(frozen=True, slots=True)
+class LibraryOverview:
+    workspace_id: UUID | None
+    source: FileFilter
+    files: int
+    attachments: int
+    size: int
+    stored: int | None
+    quota: int | None
+    items: list[CatalogFile]
+    next_cursor: UUID | None
+
+
 class Library:
     def __init__(
         self,
@@ -181,6 +197,39 @@ class Library:
         if row.deleted_at:
             await self._schedule(tx, PURGE, row.deleted_at + TRASH)
         return row
+
+    async def overview(
+        self,
+        workspaces: WorkspaceStore,
+        workspace_id: UUID | None,
+        source: FileFilter,
+        after: UUID | None,
+        limit: int,
+    ) -> LibraryOverview:
+        """Personal active files. Workspace views never include global storage totals."""
+        if self.via != "session" or not 1 <= limit <= 100:
+            raise Invalid
+        root = f"user:{self.user}"
+        if workspace_id is not None:
+            rows = await workspaces.list_workspaces(self.ctx)
+            space = next((w for w in rows if w.id == workspace_id), None)
+            if not space or space.scope_id != f"{root}/domain:{space.key}":
+                raise Missing
+            root = space.scope_id
+        async with self.store.transaction(self.ctx) as tx:
+            page = await tx.catalog(root, source, after, limit + 1)
+            stored = (await tx.usage(self.clock.now()))[0] if workspace_id is None else None
+        return LibraryOverview(
+            workspace_id,
+            source,
+            page.files,
+            page.attachments,
+            page.size,
+            stored,
+            self.quota if workspace_id is None else None,
+            page.items[:limit],
+            page.items[limit - 1].id if len(page.items) > limit else None,
+        )
 
     async def list_items(
         self,

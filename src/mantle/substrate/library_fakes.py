@@ -14,11 +14,14 @@ from .events_protocol import EventDraft
 from .jobs_protocol import JobDraft
 from .library_protocol import (
     Blob,
+    CatalogFile,
     Comment,
     Conflict,
     Document,
     DocumentFormat,
     Duplicate,
+    FileCatalog,
+    FileFilter,
     FileVersion,
     Item,
     LibraryUnit,
@@ -36,6 +39,7 @@ class FakeLibraryUnit:
     scopes: set[str]
     owner: UUID
     rows: dict[UUID, Item] = field(default_factory=dict)
+    attachments: dict[tuple[str, UUID], set[UUID]] = field(default_factory=dict)
     history: dict[tuple[UUID, UUID], FileVersion] = field(default_factory=dict)
     objects: dict[str, Blob] = field(default_factory=dict)
     sessions: dict[UUID, Upload] = field(default_factory=dict)
@@ -237,6 +241,63 @@ class FakeLibraryUnit:
     async def scope(self, scope: str) -> None:
         if scope not in self.scopes:
             raise Missing
+
+    async def catalog(
+        self, root: str, source: FileFilter, after: UUID | None, limit: int
+    ) -> FileCatalog:
+        items: list[CatalogFile] = []
+        files = size = attached = 0
+        for row in sorted(self.rows.values(), key=lambda x: x.id):
+            if row.deleted_at or row.kind != "file" or not row.current_version_id:
+                continue
+            if row.scope_id not in self.scopes or not (
+                row.scope_id == root or row.scope_id.startswith(root + "/")
+            ):
+                continue
+            parents = [row.name]
+            entry = row
+            while entry.parent_id:
+                parent = self.rows.get(entry.parent_id)
+                if (
+                    not parent
+                    or parent.deleted_at
+                    or parent.kind != "folder"
+                    or parent.scope_id != row.scope_id
+                    or len(parents) > len(self.rows)
+                ):
+                    break
+                parents.append(parent.name)
+                entry = parent
+            if entry.parent_id:
+                continue
+            version = self.history[row.id, row.current_version_id]
+            chats = len(self.attachments.get((row.scope_id, row.id), set()))
+            uploaded = (
+                row.provenance.get("ref") == f"library:{row.id}"
+                and version.author.get("kind") == "user"
+                and version.author.get("id") == str(self.owner)
+                and version.author.get("via") == "session"
+            )
+            files += 1
+            size += version.size
+            attached += int(bool(chats))
+            if (after and row.id <= after) or len(items) >= limit:
+                continue
+            if source == "up" and not uploaded or source == "chat" and not chats:
+                continue
+            items.append(
+                CatalogFile(
+                    row.id,
+                    row.scope_id,
+                    " / ".join(reversed(parents)),
+                    version.id,
+                    row.updated_at,
+                    version.size,
+                    uploaded,
+                    chats,
+                )
+            )
+        return FileCatalog(files, size, attached, items)
 
     async def items(
         self,

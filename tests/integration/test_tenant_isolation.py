@@ -254,6 +254,7 @@ TENANT_LIBRARY_QUERIES = {"PostgresLibraryStore.transaction"} | {
     f"PostgresLibraryUnit.{name}"
     for name in (
         "scope",
+        "catalog",
         "items",
         "item",
         "save",

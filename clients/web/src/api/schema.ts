@@ -4185,6 +4185,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/library/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Library Overview */
+        get: operations["library_overview_v1_library_overview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/library/{item_id}": {
         parameters: {
             query?: never;
@@ -9700,6 +9717,34 @@ export interface components {
              */
             vision: boolean;
         };
+        /** CatalogFile */
+        CatalogFile: {
+            /** Conversation Count */
+            conversation_count: number;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Path */
+            path: string;
+            /** Scope Id */
+            scope_id: string;
+            /** Size */
+            size: number;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Uploaded */
+            uploaded: boolean;
+            /**
+             * Version Id
+             * Format: uuid
+             */
+            version_id: string;
+        };
         /** CellSelection */
         CellSelection: {
             /** Column */
@@ -12239,6 +12284,8 @@ export interface components {
              */
             state: "body" | "note";
         };
+        /** @enum {string} */
+        FileFilter: "all" | "up" | "chat";
         /** FileVersion */
         FileVersion: {
             author: components["schemas"]["JsonObject-Output"];
@@ -13638,6 +13685,26 @@ export interface components {
             title: string;
             /** Version */
             version: number;
+        };
+        /** LibraryOverview */
+        LibraryOverview: {
+            /** Attachments */
+            attachments: number;
+            /** Files */
+            files: number;
+            /** Items */
+            items: components["schemas"]["CatalogFile"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+            /** Quota */
+            quota: number | null;
+            /** Size */
+            size: number;
+            source: components["schemas"]["FileFilter"];
+            /** Stored */
+            stored: number | null;
+            /** Workspace Id */
+            workspace_id: string | null;
         };
         /** LibraryPage */
         LibraryPage: {
@@ -42739,6 +42806,94 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LibraryReply"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Grant or CSRF check failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Resource unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Version, upload or sibling name conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Part too large or quota exceeded */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid input, part or digest */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    library_overview_v1_library_overview_get: {
+        parameters: {
+            query?: {
+                source?: "all" | "up" | "chat";
+                workspace_id?: string | null;
+                cursor?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryOverview"];
                 };
             };
             /** @description Authentication required */

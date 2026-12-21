@@ -104,6 +104,29 @@ class Blob:
     extracted: bool = False
 
 
+type FileFilter = Literal["all", "up", "chat"]
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogFile:
+    id: UUID
+    scope_id: str
+    path: str
+    version_id: UUID
+    updated_at: datetime
+    size: int
+    uploaded: bool
+    conversation_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class FileCatalog:
+    files: int
+    size: int
+    attachments: int
+    items: list[CatalogFile]
+
+
 @dataclass(frozen=True, slots=True)
 class FileVersion:
     id: UUID
@@ -257,6 +280,10 @@ class LibraryUnit(Protocol):
         self, row: Document, delta: bytes | None, event: EventDraft | None
     ) -> None: ...
     async def scope(self, scope: str) -> None: ...
+
+    async def catalog(
+        self, root: str, source: FileFilter, after: UUID | None, limit: int
+    ) -> FileCatalog: ...
     async def items(
         self,
         scope: str,
