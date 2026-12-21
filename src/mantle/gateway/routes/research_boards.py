@@ -20,6 +20,7 @@ from mantle.substrate.research import PostgresResearchStore
 from mantle.substrate.research_boards import PostgresBoardStore
 from mantle.substrate.research_boards_protocol import Board, BoardConflict, SnapshotKind
 from mantle.substrate.research_findings import PostgresFindingStore
+from mantle.substrate.research_results import PostgresResultStore
 from mantle.substrate.research_runs import PostgresRunInfoStore
 
 from ..authentication import identity_database
@@ -55,6 +56,11 @@ class ChangeBoard(BoardBody):
 class Comparison(_Body):
     scope: str = Field(min_length=1, max_length=1024)
     spec: JsonObject
+
+
+class QueryBody(_Body):
+    scope: str = Field(min_length=1, max_length=1024)
+    query: JsonObject
 
 
 class Freeze(Comparison):
@@ -101,6 +107,7 @@ def build_boards(db: Database, ids: IdSource, clock: Clock) -> Boards:
         PostgresExperimentStore(db),
         ids,
         clock,
+        PostgresResultStore(db),
     )
 
 
@@ -146,6 +153,28 @@ async def update_board(
             current, name=body.name, definition=body.definition, baseline_id=body.baseline_id
         )
         return asdict(await service.save(ctx, changed, body.version))
+
+
+@router.post("/board-query", openapi_extra=_META)
+async def preview_query(body: QueryBody, principal: SdkReader, service: Service) -> JsonObject:
+    """Evaluate one composable query (m32 §4.20) without saving it: the editor's live preview."""
+    from mantle.research.board_query import run_query
+
+    check_scope_owner(principal, body.scope)
+    with _errors():
+        return await run_query(
+            service, service.results, principal.tenant(), body.scope, dict(body.query)
+        )
+
+
+@router.get("/board-catalog")
+async def board_catalog(principal: SdkReader, service: Service, scope: Scope) -> JsonObject:
+    """Scalar keys, axis candidates and structured result keys a board can use."""
+    from mantle.research.board_query import catalog
+
+    check_scope_owner(principal, scope)
+    with _errors():
+        return await catalog(service, service.results, principal.tenant(), scope)
 
 
 @router.post("/boards/{board_id}/refresh", openapi_extra=_META)

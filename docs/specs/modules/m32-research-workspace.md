@@ -807,6 +807,11 @@ run.event("data_reloaded", {"shard": 3})  # 自定义事件（类型自动加前
 - **规则文件** `.mantle/capture.toml`：`axes`；`[[stdout]]` 正则（分组名里的 `__` 表示 `/`）；`[[files]]` 路径模板（`{名字}` 读作位置，`{key}` 读作键），支持 json / jsonl / csv / tsv / npy / npz / txt，可指定标签；包含 tfevents 的路径在装了 tensorboard 时读取。`python -m mantle_sdk run -- …` 和队列 worker 发现规则后会自动逐行采集、每 10 秒扫描文件，结束时再扫一次。
 - **命令**：`capture check`（离线试跑，可附 `--log` 已保存的输出）、`capture init`（根据输出文件生成规则草稿，路径里的 `ep12` 会变成 `{epoch}`）、`capture backfill --run`（把已跑完的结果补录进来）。
 
+### 4.20 可组合看板查询
+
+- 看板定义新增部件 `{"type": "query", …}`，与原有四种部件并存。结构为：`select`（`rows` 显式引用：`idea/variant`、运行 UUID、基线编号，每行可单独设 `point`；`idea` 选该想法的全部变体；`runs` 取 `latest` 或 `all`）→ `metrics`（键或通配，按所选运行的键展开，最多 60 个）或 `result`（结构化结果键）→ `point`（`series` / `last` / `best` 按某指标的最优步 / `at` 在任意轴的某个值）→ `transforms`（`aggregate` 聚合同一变体的多次运行，支持 mean/std/min/max/n；`delta` / `ratio` 相对 first、parent 或第几行，带九级分级；`sort`；`top`；数组可用 `normalize` 按行、列或全局归一，`diff` 相对参考行求差，`top_cells` 取前 K 个非对角格）→ `view` / `encode`，原样交给前端。
+- 接口：`POST /board-query {scope, query}` 预览单个查询；`GET /board-catalog?scope` 列出标量键及出现的运行数、可作轴的键（`step`，以及取值为整数的 epoch 等键）和结构化结果目录。计算是确定的，不调用模型。
+
 ### R-13 止损规则的适用范围与修改
 
 - 编辑和启停直接按属主、规则编号、版本核验，无想法的项目也可管理止损。查询 SDK 适用规则时，指定变体须属于请求项目，否则返回 404。

@@ -4,7 +4,7 @@ import hashlib
 import json
 import math
 from dataclasses import dataclass
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
@@ -26,6 +26,9 @@ from mantle.substrate.research_protocol import check_scope
 from mantle.substrate.research_runs_protocol import RunInfo, RunInfoStore
 
 from .archive import Archive
+
+if TYPE_CHECKING:
+    from mantle.substrate.research_results_protocol import ResultStore
 
 type Key = Annotated[str, Field(min_length=1, max_length=160, pattern=r"^[^\x00-\x1f]+$")]
 type Pick = Annotated[str, Field(pattern=r"^(latest|best_val|step:[0-9]{1,12})$")]
@@ -88,10 +91,17 @@ class Table(Shape):
     metrics: list[Key] = Field(min_length=1, max_length=20)
 
 
+class QueryWidget(BaseModel):
+    """A composable query (m32 §4.20); validated in full by ``board_query.Query``."""
+
+    model_config = ConfigDict(extra="allow", hide_input_in_errors=True, allow_inf_nan=False)
+    type: Literal["query"]
+
+
 class Definition(Shape):
-    widgets: list[Annotated[Tile | Line | Bars | Table, Field(discriminator="type")]] = Field(
-        min_length=1, max_length=16
-    )
+    widgets: list[
+        Annotated[Tile | Line | Bars | Table | QueryWidget, Field(discriminator="type")]
+    ] = Field(min_length=1, max_length=16)
 
 
 def _encode(obj: object) -> bytes:
@@ -142,6 +152,7 @@ class Boards:
     experiments: ExperimentStore
     ids: IdSource
     clock: Clock
+    results: "ResultStore | None" = None
 
     async def _run(self, ctx: TenantContext, scope: str, row: Row) -> RunInfo | None:
         if row.kind == "run":
@@ -323,6 +334,18 @@ class Boards:
                 raise BoardNotFound
             baseline = Row(kind="baseline", id=base.id, label=base.code)
         for widget in layout.widgets:
+            if isinstance(widget, QueryWidget):
+                from .board_query import run_query
+
+                try:
+                    widgets.append(
+                        await run_query(
+                            self, self.results, ctx, scope, widget.model_dump(mode="json")
+                        )
+                    )
+                except ValidationError:
+                    raise InvalidBoard("widgets") from None
+                continue
             if isinstance(widget, Tile):
                 refs, keys = [widget.run], [widget.metric]
             elif isinstance(widget, Table):
