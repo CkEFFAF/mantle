@@ -554,8 +554,9 @@
   flex:1 1 auto; min-width:0; height:30px; padding:0 8px; gap:5px; font-size:12.5px; font-weight:400;
 }
 .shell[data-studio] .tab .tabText svg { width:13px; height:13px; color:inherit; }
-.shell[data-studio] .tab > a { display:none; }
-.shell[data-studio] .tab:is(:hover,:focus-within) > a { display:inline-flex; min-width:16px; }
+/* Keep the detach action in the keyboard sequence, even before hover. */
+.shell[data-studio] .tab > a { display:inline-flex; min-width:0; width:0; padding:0; overflow:hidden; opacity:0; }
+.shell[data-studio] .tab:is(:hover,:focus-within) > a { min-width:16px; width:auto; opacity:1; }
 .shell[data-studio] .tab > button:not(.tabText) {
   min-width:0; width:0; height:18px; overflow:hidden; opacity:0;
   transition:width .12s, opacity .12s;

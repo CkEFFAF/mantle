@@ -27,15 +27,16 @@ function summaryColumns(items: Experiment[], count = 4): string[] {
 
 export function StartHint({ project = 'vision' }: { project?: string }) {
   const { t } = useTranslation()
+  const [expanded, setExpanded] = useState(false)
   const origin = typeof window === 'undefined' ? 'https://mantle.example.com' : window.location.origin
   return <div className={styles.onboard}>
     <ChartNoAxesCombined size={28} />
     <h2>{t('experiments.none')}</h2>
     <p>{t('experiments.startHint')}</p>
     <Link to="/settings/security"><KeyRound size={15} />{t('experiments.tokenLink')}</Link>
-    <details>
+    <details onToggle={event => setExpanded(event.currentTarget.open)}>
       <summary><Code2 size={16} />{t('experiments.start')}<ChevronDown size={15} /></summary>
-      <pre className={styles.snippet}><code>{`pip install ./packages/mantle-sdk
+      {expanded && <pre className={styles.snippet}><code>{`pip install ./packages/mantle-sdk
 export MANTLE_URL=${origin}
 export MANTLE_TOKEN=…
 
@@ -43,7 +44,7 @@ import mantle_sdk as mantle
 mantle.init(project=${JSON.stringify(project)}, name="resnet50", config={"lr": 0.1})
 for step in range(steps):
     mantle.log({"train/loss": loss, "val/acc": acc}, step=step)
-mantle.finish()`}</code></pre>
+mantle.finish()`}</code></pre>}
     </details>
   </div>
 }

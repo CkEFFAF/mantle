@@ -767,6 +767,30 @@ async function installLayouts(page: Page) {
   return { ...live, rows }
 }
 
+test('workspace uses the deployed Studio entry without opening the Web fallback', async ({ page }) => {
+  await installLayouts(page)
+  let probes = 0
+  await page.route('**/studio/', route => {
+    if (route.request().isNavigationRequest()) {
+      return route.fulfill({ contentType: 'text/html', body: '<main>Studio ready</main>' })
+    }
+    probes++
+    return route.fulfill({ contentType: 'text/html', body: '<script src="/studio/boot.js?v=abc"></script>' })
+  })
+  await page.goto('/workspace')
+  await expect(page.getByText('Studio ready')).toBeVisible()
+  await expect(page).toHaveURL(/\/studio\/$/)
+  expect(probes).toBe(1)
+})
+
+test('workspace keeps Web usable when Studio is unavailable', async ({ page }) => {
+  await installLayouts(page)
+  await page.route('**/studio/', route => route.fulfill({ status: 404 }))
+  await page.goto('/workspace')
+  await expect(page.getByText(prompt)).toBeVisible()
+  await expect(page).toHaveURL(/\/workspace$/)
+})
+
 test('command palette mixes navigation and results and keeps actions local', async ({ page }, testInfo) => {
   await installLayouts(page)
   const terms: string[] = []

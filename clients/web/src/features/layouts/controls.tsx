@@ -308,7 +308,7 @@ export function WorkspaceFrame({ ctx, store, layouts, fallback, mobile, palette,
         </button>
         <div role="group" className={styles.statusTools} aria-label={zh ? '工作面状态' : 'Workspace status'}>
           <LiveTools />
-          <SearchTrigger />
+          <SearchTrigger label={zh ? '搜索内容或命令 · Ctrl K' : 'Search content or commands · Ctrl K'} />
         </div>
         <WorkspaceFullscreenButton />
         <ProfileButton />

@@ -101,7 +101,7 @@ function Sidebar({ ctx, bots, projects, store, active, toggle }: Directory & { s
         <Activity bots={ctx.bots} ctx={ctx} />
       </>}
       {/* Prototype: projects switch from the research heading; layouts live in the header menu. Only the overview keeps this list. */}
-      {!ctx.studio && <details className={styles.projects} open={research && !ctx.scope && !!projects.length || undefined}>
+      {!ctx.studio && <details className={styles.projects} open={!!projects.length || undefined}>
         <summary>{zh ? '项目与布局' : 'Projects and layouts'}</summary>
         {store && <ViewIndex ctx={ctx} store={store} />}
       <div className={surfaceStyles.heading}>
@@ -111,7 +111,7 @@ function Sidebar({ ctx, bots, projects, store, active, toggle }: Directory & { s
       {projects.map(project => <div className={surfaceStyles.tile} key={project.id} data-active={ctx.scope === project.id}>
         <Link to="/workspace" onClick={event => {
           if (research && !event.ctrlKey && !event.metaKey && !event.shiftKey) desk?.moveReading(project.id)
-        }} aria-label={projectName(project) + ' · ' + t('m2.project')} search={{ scope: project.id, space: research ? 'research' : undefined }}>
+        }} aria-label={projectName(project) + ' · ' + t('m2.project')} search={{ scope: project.id, space: research ? 'research' : 'home' }}>
           <strong><Microscope size={17} />{projectName(project)}{ctx.scope === project.id && <Check size={15} />}</strong>
           <small>{zh ? '项目' : 'Project'} · {bots.filter(bot => bot.projects.includes(project.id)).length} Bot</small>
         </Link>
@@ -262,7 +262,7 @@ function Board({ directory, open, handoff, layout: selected, resumeLayout, welco
   const layout = resumeLayout && !query.data?.some(item => item.id === selected) ? undefined : selected
   const saved = query.data?.find(row => layout ? row.id === layout : row.is_default)
   const space = directory.ctx.space ?? (!handoff && !open && !directory.ctx.scope
-    ? starterSpace(saved?.tree) ?? (!query.data?.length ? empty ? 'daily' : 'research' : undefined) : undefined)
+    ? starterSpace(saved?.tree) ?? (!query.data?.length && empty ? 'daily' : undefined) : undefined)
   const ctx = surfaceContext(directory.ctx, space, profile.user_id, i18n.language.startsWith('zh'))
   const active = layout && surfaceKind(profile.user_id, layout) && saved && !ctx.scope ? saved : undefined
   if (active) ctx.name = active.name
@@ -402,12 +402,29 @@ function WorkspaceBoard() {
   return <DirectoryPage space={search.space} scope={search.scope} open={search.open} layout={search.layout} view={search.view} />
 }
 
-// The workspace UI is now the studio (built from the prototype, served at /studio/). Handoff links still open here.
+// The reverse proxy serves Studio separately. A bare Web deployment can also
+// return its own SPA fallback with status 200 for /studio/.
+async function hasStudio() {
+  try {
+    const response = await fetch('/studio/', {
+      mode: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(3000),
+    })
+    if (!response.ok || !response.headers.get('content-type')?.toLowerCase().startsWith('text/html')) return false
+    return /<script\b[^>]*\bsrc=["']\/studio\/boot\.js(?:\?[^"']*)?["']/i.test(await response.text())
+  } catch {
+    return false
+  }
+}
+
 export function WorkspacePage() {
   const search = useSearch({ from: '/workspace/m2/workspace' })
-  const studio = !search.handoff
-  useLayoutEffect(() => { if (studio) window.location.replace('/studio/') }, [studio])
-  return studio ? null : <WorkspaceBoard />
+  const studio = useQuery({
+    queryKey: ['studio-entry'], queryFn: hasStudio, enabled: !search.handoff,
+    staleTime: 60_000, refetchOnWindowFocus: false, networkMode: 'always',
+  })
+  const redirect = !search.handoff && studio.data === true
+  useLayoutEffect(() => { if (redirect) window.location.replace('/studio/') }, [redirect])
+  return search.handoff || studio.data === false ? <WorkspaceBoard /> : null
 }
 
 export function DeviceFilesPage() {

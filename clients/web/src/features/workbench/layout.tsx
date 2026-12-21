@@ -84,11 +84,11 @@ export function Assistant({ docked = false, minimal, scope }: { docked?: boolean
   return <Companion docked={docked} minimal={minimal} scope={scope} />
 }
 
-export function SearchTrigger() {
+export function SearchTrigger({ label }: { label?: string }) {
   const { search } = useWorkbench()
   const { t } = useTranslation()
   return <button type="button" className={styles.searchTrigger} onClick={search} aria-haspopup="dialog"
-    aria-label={t('commands.title')} aria-keyshortcuts="Control+k Meta+k /" title={t('commands.title') + ' · Ctrl / ⌘ K'}>
+    aria-label={label ?? t('commands.title')} aria-keyshortcuts="Control+k Meta+k /" title={t('commands.title') + ' · Ctrl / ⌘ K'}>
     <Search size={18} /><span>{t('commands.button')}</span><kbd aria-hidden="true" data-shortcut="Ctrl K" />
   </button>
 }
