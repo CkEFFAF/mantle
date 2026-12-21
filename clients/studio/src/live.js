@@ -62,7 +62,7 @@ async function liveShell() {
   void liveResearchStart();
   await livePending();
   render();
-  if (S.mg.s==='auto') renderMgmt();
+  if (S.mg.s==='auto' || S.mg.s==='memory') renderMgmt();
   loadMessages(S.ws, S.conv[S.ws]);
 }
 function spaceOfScope(scope) {

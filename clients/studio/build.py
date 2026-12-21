@@ -2,7 +2,7 @@
 
 The prototype (docs/design/prototypes/research-workspace.html) is the UI contract. This build splits it
 into files that run under a strict script CSP (no inline script) and adds the session gate.
-Output: clients/studio/dist/{index.html, app.js, app.css, boot.js, visual-player.html, visual-player.js}
+Output: clients/studio/dist/{index.html, app.js, app.css, boot.js, memory-access.js, visual-player.html, visual-player.js}
 """
 
 import hashlib
@@ -41,6 +41,7 @@ def main() -> None:
         "live.js",
         "workspaces.js",
         "automation.js",
+        "memory-loader.js",
         "learning-reader.js",
         "learning-visuals.js",
         "learning-player.js",
@@ -85,6 +86,9 @@ def main() -> None:
     subprocess.run(["node", str(ROOT / "build-player.mjs")], check=True)
     frame = (DIST / "visual-player.html").read_text(encoding="utf-8")
     js = js.replace("__VISUAL_TAG__", tag(frame))
+    access = (ROOT / "src/memory-access.js").read_text(encoding="utf-8")
+    (DIST / "memory-access.js").write_text(access, encoding="utf-8")
+    js = js.replace("__MEMORY_TAG__", tag(access))
     (DIST / "app.css").write_text(css, encoding="utf-8")
     (DIST / "app.js").write_text(js, encoding="utf-8")
     (DIST / "boot.js").write_text((ROOT / "boot.js").read_text(encoding="utf-8"), encoding="utf-8")
